@@ -504,6 +504,7 @@ func (h *gpuMultiWindowHost) updatePrimaryBody() error {
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
+	w.viewTick(time.Now())
 	if w.err == nil && w.notificationAreaUpdate() {
 		return ebiten.Termination
 	}
@@ -762,6 +763,10 @@ func (s *secondaryGPUWindow) update() error {
 		pt := scale.logicalPoint(float64(frame.cursorPx.X), float64(frame.cursorPx.Y))
 		s.win.pointerInput(pt, frame.mouseDown, frame.mouseJustPressed, frame.wheelDelta)
 		s.win.keyboard()
+	}
+	s.win.viewTick(time.Now())
+	if s.win.viewAnimating {
+		s.needsDraw = true
 	}
 	if s.win.err == nil && s.shown && s.hwnd.Load() != 0 {
 		s.win.accessibilityUpdate()

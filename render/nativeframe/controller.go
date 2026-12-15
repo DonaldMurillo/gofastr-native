@@ -140,6 +140,12 @@ type session struct {
 	// watch it; liveRetries counts watches tried again in a row.
 	liveRecovered bool
 	liveRetries   int
+	// viewRevision is the runtime's view baseline revision for a screen
+	// with a view when view-patch/v1 was negotiated, or 0. viewBase is
+	// that baseline, which a patch applies to; it can differ from
+	// screen.View after an action replied with a screen.
+	viewRevision uint64
+	viewBase     *nativeui.View
 }
 
 type secureInput struct {
@@ -351,6 +357,8 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityListReorder,
 	nativeui.CapabilitySecondaryWindows,
 	nativeui.CapabilityMediaControls,
+	nativeui.CapabilityView,
+	nativeui.CapabilityViewPatch,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -1900,30 +1908,48 @@ func (c *Controller) reload(then func()) {
 			c.refreshMedia(old, func() { next(i + 1) })
 			return
 		}
-		// A list is read again with its query and page; its selection
-		// is kept here and carried over.
-		values := old.screen.Values
-		if old.screen.List != nil || old.screen.Table != nil {
-			values = queryValues(old.screen, values)
-		}
-		c.open(old.screen.Route, values, func(fresh *session) {
-			if at := slices.Index(c.stack, old); at >= 0 {
-				c.adopt(old, fresh)
-				if old.screen.RichText != nil && fresh.screen.RichText != nil ||
-					old.screen.Progress != nil && fresh.screen.Progress != nil {
-					fresh.paneSerial = old.paneSerial
+		// A view refreshes in place when the runtime can send a patch,
+		// keeping the instance and the pane's key.
+		if c.viewPatchable(old) {
+			c.refreshView(old, func(ok bool) {
+				if ok {
+					next(i + 1)
+				} else {
+					c.reopen(old, func() { next(i + 1) })
 				}
-				fresh.pending = old.pending
-				c.stack[at] = fresh
-				c.closeSession(old)
-			} else {
-				c.closeSession(fresh)
-			}
-			next(i + 1)
-		}, func(string) { next(i + 1) })
+			})
+			return
+		}
+		c.reopen(old, func() { next(i + 1) })
 	}
 	c.begin(status)
 	next(0)
+}
+
+// reopen opens the screen of old again with its values and puts the new
+// instance in its place, then runs then, also when the read fails.
+func (c *Controller) reopen(old *session, then func()) {
+	// A list is read again with its query and page; its selection
+	// is kept here and carried over.
+	values := old.screen.Values
+	if old.screen.List != nil || old.screen.Table != nil {
+		values = queryValues(old.screen, values)
+	}
+	c.open(old.screen.Route, values, func(fresh *session) {
+		if at := slices.Index(c.stack, old); at >= 0 {
+			c.adopt(old, fresh)
+			if old.screen.RichText != nil && fresh.screen.RichText != nil ||
+				old.screen.Progress != nil && fresh.screen.Progress != nil {
+				fresh.paneSerial = old.paneSerial
+			}
+			fresh.pending = old.pending
+			c.stack[at] = fresh
+			c.closeSession(old)
+		} else {
+			c.closeSession(fresh)
+		}
+		then()
+	}, func(string) { then() })
 }
 
 // leaveFrom leaves every session from level up, top first, then calls
@@ -2134,6 +2160,9 @@ func (c *Controller) open(route string, values map[string]string, done func(*ses
 			values: initialValues(*reply.Screen, reply.Editor), serial: c.serial, paneSerial: c.serial, listKey: c.serial, gridKey: c.serial, row: -1, opened: c.opened}
 		if live := reply.Screen.Live; live != nil {
 			fresh.dataVersion = firstNonEmpty(reply.DataVersion, live.Version)
+		}
+		if reply.Screen.View != nil && reply.ViewRevision != 0 {
+			fresh.viewRevision, fresh.viewBase = reply.ViewRevision, reply.Screen.View
 		}
 		fresh.picked = initialSelection(*reply.Screen)
 		fresh.tableOrder = initialTableOrder(*reply.Screen)

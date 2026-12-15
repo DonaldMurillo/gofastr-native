@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -137,6 +138,16 @@ type PaneView struct {
 	FileDrop *FileDropTarget
 	// Notice says what part of the screen this window does not draw yet.
 	Notice string
+	// View is the screen's composable view tree when the renderer provides
+	// view/v1, or nil. The controller replaces the pointer when the tree
+	// changes and never modifies a tree it has handed out, so a window can
+	// compare pointers to see whether the tree changed.
+	View *nativeui.View
+	// Theme is the screen's theme for View, or nil.
+	Theme *nativeui.ScreenTheme
+	// Components are the screen's extension components. View's slots mount
+	// them by ID.
+	Components []extension.Component
 }
 
 // Default is the action Enter runs in this pane, or "".
@@ -282,6 +293,9 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nat
 	}
 	pane.AppMenu = screen.AppMenu
 	pane.NotificationAreaMenu = screen.NotificationAreaMenu
+	if screen.View != nil && r.Capabilities[nativeui.CapabilityView] == nativeui.SupportAvailable {
+		pane.View, pane.Theme, pane.Components = screen.View, screen.Theme, screen.Components
+	}
 	for _, action := range screen.Actions {
 		view := ActionView{ID: action.ID, Label: action.Label, Icon: action.Icon, Primary: action.Primary, Shortcut: action.Shortcut}
 		switch {
