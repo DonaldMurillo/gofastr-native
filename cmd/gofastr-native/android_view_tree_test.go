@@ -118,6 +118,9 @@ class ViewTree {
         Predicate<View> longClick;
         final Overlay overlay = new Overlay();
         float alpha = 1f;
+        boolean enabled = true;
+        void setEnabled(boolean value) { enabled = value; }
+        boolean isEnabled() { return enabled; }
         void setFocusable(boolean enabled) {}
         void setClickable(boolean enabled) {}
         void setLongClickable(boolean enabled) {}
@@ -141,7 +144,6 @@ class ViewTree {
         Button(Context context, Object attrs, int style) {}
         void setAllCaps(boolean value) {}
         void setText(String value) {}
-        void setEnabled(boolean value) {}
     }
     static class android {
         static class R { static class attr { static int borderlessButtonStyle; } }
@@ -203,6 +205,10 @@ class ViewTree {
         check(card.longClick.test(card), "accessibility hold was not handled");
         check(tree.actions.equals(List.of("tap", "hold")), "accessibility did not dispatch both actions");
         tree.actions.clear();
+        card.setEnabled(false);
+        card.click.accept(card);
+        check(!card.longClick.test(card) && tree.actions.isEmpty(), "disabled node dispatched a keyboard or TalkBack action");
+        card.setEnabled(true);
 
         check(card.touch.onTouch(card, new MotionEvent(MotionEvent.ACTION_DOWN, 2)), "edge down reached View.onTouchEvent");
         check(card.touch.onTouch(card, new MotionEvent(MotionEvent.ACTION_UP, 2)), "edge up reached View.onTouchEvent");
@@ -564,7 +570,41 @@ func TestAndroidViewTreePatchAndMotionMath(t *testing.T) {
 	runAndroidJavaFixture(t, "ViewPatchMotionFixture", `import java.util.*;
 
 class ViewPatchMotionFixture {
-    static class JSONException extends RuntimeException {
+`+androidJSONFixtureStubs+`    static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        check(applyRubberBand(-200, -100, 0, false) == -100, "clamp failed");
+        double rb = applyRubberBand(-220, -100, 0, true);
+        check(rb < -100 && rb > -172, "rubber band out of asymptotic range: " + rb);
+        check(Math.abs(evaluateMotionBinding(0.5, 0, 1, 1.0, 0.4, true) - 0.7) < 1e-6, "binding interpolation failed");
+        check(Math.abs(evaluateMotionBinding(2.0, 0, 1, 1.0, 0.4, true) - 0.4) < 1e-6, "binding clamp failed");
+        check(chooseMotionSnapIndex(-90, 0, new double[][]{{0, 0}, {-120, 0}}) == 1, "snap selection failed");
+
+        JSONObject base = new JSONObject(`+strconv.Quote(string(baseRaw))+`);
+        JSONObject patch = new JSONObject(`+strconv.Quote(string(patchRaw))+`);
+        JSONObject next = applyPatchToNode(base, patch);
+        check(next != null, "Go-generated patch returned null");
+        JSONArray kids = next.optJSONArray("children");
+        check(kids != null && kids.length() == 5, "unexpected child count: " + (kids == null ? -1 : kids.length()));
+        check("ins0".equals(kids.optJSONObject(0).optString("id", "")) && "InsZero".equals(kids.optJSONObject(0).optString("text", "")), "index-0 insert mismatch");
+        check("c".equals(kids.optJSONObject(1).optString("id", "")) && !kids.optJSONObject(1).optBoolean("checked", false) && "toggle2".equals(kids.optJSONObject(1).optString("action", "")), "reordered switch action/checked mismatch");
+        check("a".equals(kids.optJSONObject(2).optString("id", "")) && "39".equals(kids.optJSONObject(2).optString("text", "")), "patched text mismatch");
+        JSONObject btn = kids.optJSONObject(3);
+        check("btn".equals(btn.optString("id", "")) && "New".equals(btn.optString("label", "")) && "new-act".equals(btn.optString("action", ""))
+            && "2".equals(btn.optJSONObject("values").optString("item", "")) && "New button".equals(btn.optString("accessibilityLabel", "")), "set-gestures/accessibility button mismatch: " + btn);
+        check("v".equals(kids.optJSONObject(4).optString("id", "")) && "M0 0".equals(kids.optJSONObject(4).optString("pathData", "")), "inserted vector mismatch");
+
+        JSONObject badPatch = new JSONObject("{\"ops\":[{\"op\":\"set-text\",\"path\":[9],\"text\":\"oops\"}]}");
+        check(applyPatchToNode(base, badPatch) == null, "out-of-range path did not return null");
+    }
+`+pure+"\n}")
+}
+
+// androidJSONFixtureStubs is a small org.json stand-in for JVM fixtures that
+// run extracted ViewTree.java sections on Go-generated JSON.
+const androidJSONFixtureStubs = `    static class JSONException extends RuntimeException {
         JSONException(String msg) { super(msg); }
     }
     static class JSONObject {
@@ -662,34 +702,4 @@ class ViewPatchMotionFixture {
         String num = s.substring(start, p[0]);
         return num.contains(".") ? Double.parseDouble(num) : Integer.parseInt(num);
     }
-    static void check(boolean ok, String msg) {
-        if (!ok) throw new AssertionError(msg);
-    }
-
-    public static void main(String[] args) {
-        check(applyRubberBand(-200, -100, 0, false) == -100, "clamp failed");
-        double rb = applyRubberBand(-220, -100, 0, true);
-        check(rb < -100 && rb > -172, "rubber band out of asymptotic range: " + rb);
-        check(Math.abs(evaluateMotionBinding(0.5, 0, 1, 1.0, 0.4, true) - 0.7) < 1e-6, "binding interpolation failed");
-        check(Math.abs(evaluateMotionBinding(2.0, 0, 1, 1.0, 0.4, true) - 0.4) < 1e-6, "binding clamp failed");
-        check(chooseMotionSnapIndex(-90, 0, new double[][]{{0, 0}, {-120, 0}}) == 1, "snap selection failed");
-
-        JSONObject base = new JSONObject(`+strconv.Quote(string(baseRaw))+`);
-        JSONObject patch = new JSONObject(`+strconv.Quote(string(patchRaw))+`);
-        JSONObject next = applyPatchToNode(base, patch);
-        check(next != null, "Go-generated patch returned null");
-        JSONArray kids = next.optJSONArray("children");
-        check(kids != null && kids.length() == 5, "unexpected child count: " + (kids == null ? -1 : kids.length()));
-        check("ins0".equals(kids.optJSONObject(0).optString("id", "")) && "InsZero".equals(kids.optJSONObject(0).optString("text", "")), "index-0 insert mismatch");
-        check("c".equals(kids.optJSONObject(1).optString("id", "")) && !kids.optJSONObject(1).optBoolean("checked", false) && "toggle2".equals(kids.optJSONObject(1).optString("action", "")), "reordered switch action/checked mismatch");
-        check("a".equals(kids.optJSONObject(2).optString("id", "")) && "39".equals(kids.optJSONObject(2).optString("text", "")), "patched text mismatch");
-        JSONObject btn = kids.optJSONObject(3);
-        check("btn".equals(btn.optString("id", "")) && "New".equals(btn.optString("label", "")) && "new-act".equals(btn.optString("action", ""))
-            && "2".equals(btn.optJSONObject("values").optString("item", "")) && "New button".equals(btn.optString("accessibilityLabel", "")), "set-gestures/accessibility button mismatch: " + btn);
-        check("v".equals(kids.optJSONObject(4).optString("id", "")) && "M0 0".equals(kids.optJSONObject(4).optString("pathData", "")), "inserted vector mismatch");
-
-        JSONObject badPatch = new JSONObject("{\"ops\":[{\"op\":\"set-text\",\"path\":[9],\"text\":\"oops\"}]}");
-        check(applyPatchToNode(base, badPatch) == null, "out-of-range path did not return null");
-    }
-`+pure+"\n}")
-}
+`
