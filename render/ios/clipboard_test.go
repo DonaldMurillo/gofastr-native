@@ -266,7 +266,7 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
 		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
 		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", filepath.Join(directory, "module-cache")}
+		"-module-cache-path", sharedSwiftModuleCache(t, "maccatalyst", directory)}
 	args = append(args, sources...)
 	args = append(args, filepath.Join("testdata", "clipboard_renderer.swift"), "-o", executable)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
