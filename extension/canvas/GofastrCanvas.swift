@@ -193,6 +193,28 @@ final class GofastrCanvasTextLayer: CALayer {
     }
 }
 
+/// A canvas hit-region button that responds to touch, Full Keyboard Access
+/// (Space/Return via .primaryActionTriggered) and VoiceOver activation.
+final class GofastrCanvasRegionButton: UIButton {
+    var regionKey: String = ""
+    private var primaryTrigger: UIAction?
+
+    func setPrimaryTrigger(_ action: @escaping () -> Void) {
+        if let existing = primaryTrigger {
+            removeAction(existing, for: .primaryActionTriggered)
+        }
+        let next = UIAction { _ in action() }
+        primaryTrigger = next
+        addAction(next, for: .primaryActionTriggered)
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        sendActions(for: .primaryActionTriggered)
+        return true
+    }
+}
+
 final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
     private typealias Scene = GofastrCanvasScene
     private struct Rest: Equatable { let rotation, scaleX, scaleY, offsetX, offsetY: Double }
@@ -206,7 +228,8 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
     private var rests: [String: Rest] = [:]
     private var starts: [String: (Scene.Animation, CFTimeInterval)] = [:]
     private var cycleWorkItems: [DispatchWorkItem] = []
-    private var regions: [UIButton] = []
+    private var regions: [GofastrCanvasRegionButton] = []
+    private var summaryElement: UIAccessibilityElement?
     private var aspect: NSLayoutConstraint?
     private let minimum: NSLayoutConstraint
     /// Reports the system Reduce Motion setting; every canvas animation reads it here.
@@ -808,55 +831,100 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
     // MARK: Hit regions and accessibility
 
     private func rebuildRegions() {
-        regions.forEach { $0.removeFromSuperview() }
-        regions = (scene.hitRegions ?? []).map { region in
-            let button = UIButton(type: .custom)
+        var existingByKey: [String: GofastrCanvasRegionButton] = [:]
+        for button in regions {
+            existingByKey[button.regionKey] = button
+        }
+        var nextRegions: [GofastrCanvasRegionButton] = []
+        var keptKeys = Set<String>()
+        for region in scene.hitRegions ?? [] {
+            let key = region.key
+            let button: GofastrCanvasRegionButton
+            if let reused = existingByKey[key], !keptKeys.contains(key) {
+                button = reused
+                keptKeys.insert(key)
+            } else {
+                button = GofastrCanvasRegionButton(type: .custom)
+                button.regionKey = key
+                host.addSubview(button)
+            }
             button.isAccessibilityElement = true
             button.accessibilityLabel = region.label
             button.accessibilityTraits = .button
-            button.accessibilityIdentifier = "native.canvas.region.\(region.key)"
-            let key = region.key
-            button.addAction(UIAction { [weak self] _ in
+            button.accessibilityIdentifier = "native.canvas.region.\(key)"
+            button.setPrimaryTrigger { [weak self] in
                 guard let self, !self.disposed else { return }
                 self.emit?(key)
-            }, for: .touchUpInside)
-            host.addSubview(button)
-            return button
+            }
+            // Keep subview z-order aligned with declaration order for overlapping hit tests.
+            host.bringSubviewToFront(button)
+            nextRegions.append(button)
         }
+        for button in regions where !nextRegions.contains(where: { $0 === button }) {
+            button.removeFromSuperview()
+        }
+        regions = nextRegions
         let label = scene.accessibilityLabel ?? ""
         host.isUserInteractionEnabled = !regions.isEmpty
         if regions.isEmpty {
             // A static scene is one image; without a label it is decoration.
+            summaryElement = nil
             host.isAccessibilityElement = !label.isEmpty
             host.accessibilityElementsHidden = label.isEmpty
             host.accessibilityLabel = label.isEmpty ? nil : label
             host.accessibilityTraits = label.isEmpty ? [] : .image
             host.accessibilityElements = nil
         } else {
-            // The optional summary image comes first, then one button per hit region.
             host.isAccessibilityElement = false
             host.accessibilityElementsHidden = false
             host.accessibilityLabel = nil
             host.accessibilityTraits = []
-            var elements: [Any] = []
             if !label.isEmpty {
-                let summary = UIAccessibilityElement(accessibilityContainer: host)
+                let summary = summaryElement ?? UIAccessibilityElement(accessibilityContainer: host)
                 summary.accessibilityLabel = label
                 summary.accessibilityTraits = .image
                 summary.accessibilityFrameInContainerSpace = host.bounds
-                elements.append(summary)
+                summaryElement = summary
+            } else {
+                summaryElement = nil
             }
-            host.accessibilityElements = elements + regions
+            updateAccessibilityOrder(useFrames: false)
         }
+    }
+
+    /// Orders hit-region buttons in visual reading order (top-to-bottom, leading-to-trailing)
+    /// so VoiceOver and Full Keyboard Access Tab order agree while subviews keep z-order.
+    private func updateAccessibilityOrder(useFrames: Bool) {
+        guard !regions.isEmpty else { return }
+        let rtl = host.effectiveUserInterfaceLayoutDirection == .rightToLeft
+        let specs = scene.hitRegions ?? []
+        let indexed = regions.enumerated().map { (idx: $0.offset, button: $0.element) }
+        let ordered = indexed.sorted { a, b in
+            let rectA: CGRect = useFrames
+                ? a.button.frame
+                : (a.idx < specs.count ? CGRect(x: specs[a.idx].x, y: specs[a.idx].y, width: specs[a.idx].w, height: specs[a.idx].h).standardized : .zero)
+            let rectB: CGRect = useFrames
+                ? b.button.frame
+                : (b.idx < specs.count ? CGRect(x: specs[b.idx].x, y: specs[b.idx].y, width: specs[b.idx].w, height: specs[b.idx].h).standardized : .zero)
+            let leadA = rtl ? -rectA.maxX : rectA.minX
+            let leadB = rtl ? -rectB.maxX : rectB.minX
+            let keyA = (Int(rectA.minY.rounded()), Int(leadA.rounded()), a.idx)
+            let keyB = (Int(rectB.minY.rounded()), Int(leadB.rounded()), b.idx)
+            return keyA < keyB
+        }.map(\.button)
+        var elements: [Any] = []
+        if let summary = summaryElement {
+            summary.accessibilityFrameInContainerSpace = host.bounds
+            elements.append(summary)
+        }
+        host.accessibilityElements = elements + ordered
     }
 
     private func layoutRegions(_ fit: CGAffineTransform) {
         for (button, region) in zip(regions, scene.hitRegions ?? []) {
             button.frame = CGRect(x: region.x, y: region.y, width: region.w, height: region.h).applying(fit).standardized
         }
-        for case let summary as UIAccessibilityElement in host.accessibilityElements ?? [] {
-            summary.accessibilityFrameInContainerSpace = host.bounds
-        }
+        updateAccessibilityOrder(useFrames: true)
     }
 
     func dispose() {
@@ -871,6 +939,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         host.appearanceChanged = nil
         regions.forEach { $0.removeFromSuperview() }
         regions.removeAll()
+        summaryElement = nil
         host.accessibilityElements = nil
         root.sublayers?.forEach { $0.removeAllAnimations(); $0.removeFromSuperlayer() }
     }
