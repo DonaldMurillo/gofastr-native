@@ -42,7 +42,7 @@ go tool gofastr-native dev --platform android-emu --renderer native --pkg ./hell
 for whatever is missing. `init` creates a module with Go screens, a private
 item store, durable drafts, tests, and the CLI pinned as a `go tool`. It
 never writes into an existing directory. Run from this checkout, the new
-`go.mod` uses it through a `replace`. Pass `--native v0.5.0` to require the
+`go.mod` uses it through a `replace`. Pass `--native v0.6.0` to require the
 release instead. `dev` rebuilds, reinstalls and restarts the app after each
 change. Use `--platform ios-sim` for the iOS simulator or
 [`--platform android-device`](docs/developer-workflow.md#develop-on-an-android-phone)
@@ -88,7 +88,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `nativeui/` | Screens and actions defined in Go, routing, and the runtime that coordinates drafts and actions. |
 | `behavior/` | Editor checkpoints and draft storage that do not depend on a renderer. |
 | `device/` | Typed services including files, contacts, audio and video, calendars, notifications, jobs, motion, location, Bluetooth LE, NFC, passkeys, purchases and widgets. See the [service guides](docs/README.md#device-services). |
-| `extension/` | File, component and service APIs, with `arkit`, `barcode`, `camera`, `capture`, `car`, `geocoding`, `health`, `maps`, `media`, `medialibrary`, `nearby`, `offlinemaps`, `photos`, `transfers`, `usb`, `wallet` and `watch`. See the [extension guides](docs/README.md#extensions-and-plugins) for platform limits. |
+| `extension/` | File, component and service APIs, with `arkit`, `barcode`, `camera`, `canvas`, `capture`, `car`, `geocoding`, `haptics`, `health`, `maps`, `media`, `medialibrary`, `nearby`, `offlinemaps`, `photos`, `qr`, `transfers`, `usb`, `wallet` and `watch`. See the [extension guides](docs/README.md#extensions-and-plugins) for platform limits. |
 | `render/ios/`, `render/android/` | UIKit (Swift) and Android views (Java), compiled into the app without an Xcode project or Gradle. |
 | `render/webview/` | The WebView renderer for the same definitions, with its component styles in `render/webview/mobileui`. |
 | `render/desktop/` | A GoFastr desktop host for Windows, macOS and Linux with composable Go views, custom GPU drawing, and optional Windows controls. |
@@ -153,15 +153,15 @@ signature-exact Android stubs when a working `javac` (JDK 17+) is on
 
 ## Status
 
-See [renderer coverage](docs/design/status.md#v050-renderer-coverage) for
-[on-device speech policies](docs/speech.md#processing-policy), optional
+See [renderer coverage](docs/design/status.md#v060-renderer-coverage) for
+composable `view/v1` and `view-patch/v1` screens, [on-device speech policies](docs/speech.md#processing-policy), optional
 UIKit and Android adapters, and desktop support for files and windows.
 
-The phone side has run on the iOS 26.5 simulator, on Android emulators and
+The phone side has run on the iOS simulator, on Android emulators and
 in the Chromium phone simulator. Chord Harp built, installed, launched and
 played sound on a physical iPhone running iOS 27.2.1. The [Gallery and Notes
-deployment checks](docs/ios-device-acceptance.md) used v0.4.0. Physical
-iPhone and Android acceptance for v0.5.0 changes is **NOT RUN**.
+deployment checks](docs/ios-device-acceptance.md) used v0.4.0. Full physical
+iPhone and Android acceptance for v0.5.0 and v0.6.0 changes is **NOT RUN**.
 The terminal library has tests against an in-memory terminal emulator
 and real ptys on macOS. Its Go tests passed on Windows. Interactive
 Windows console checks are **NOT RUN**. What has been checked, what has not,
