@@ -1399,12 +1399,115 @@ test('view/v1 holds repeat local mutations', async () => {
   fixture.depart();
 });
 
+test('view/v1 control changes reach Go when a local mutation hides the control', async (t) => {
+  const options = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }];
+  for (const { name, control, selected, key } of [
+    { name: 'segments', control: { kind: 'picker', options, selected: 'a' }, selected: 'b', key: 'tab' },
+    { name: 'menu', control: { kind: 'picker', pickerStyle: 'menu', options, selected: 'a' }, selected: 'b', key: 'tab' },
+    { name: 'slider', control: { kind: 'slider', min: 5, max: 99, sliderValue: 5 }, selected: '7', key: 'likes' },
+  ]) {
+    await t.test(name, async (subtest) => {
+      const view = localView();
+      const visible = key === 'tab' ? { key, op: 'eq', string: 'a' } : { key, op: 'eq', number: 5 };
+      view.children = [{
+        kind: 'box', id: 'container', bindings: { visible }, children: [{
+          ...control, id: 'control', action: 'like', values: { source: name },
+          localMutation: { key, op: 'set' },
+        }],
+      }];
+      const fixture = await localFixture(async (cmd) => {
+        if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+        if (cmd.kind === 'refresh-view') return { changed: false, viewRevision: cmd.viewRevision };
+        return {};
+      }, { view });
+      subtest.after(() => fixture.depart());
+      const input = fixture.byID('control');
+      assert.ok(input);
+      if (name === 'segments') {
+        input.children.find((child) => child.dataset.gfwPickValue === selected).click();
+      } else {
+        input.value = selected;
+        fixture.document.dispatchEvent({ type: 'change', target: input });
+      }
+      assert.equal(fixture.byID('container'), null, 'the local update immediately hides the ancestor');
+      await flush();
+      assert.deepEqual(fixture.actions(), ['like']);
+      const { source, value } = fixture.commands.find((cmd) => cmd.kind === 'action').values;
+      assert.deepEqual({ source, value }, { source: name, value: selected });
+    });
+  }
+});
+
 const runFrames = (fixture, until) => {
   for (let i = 0; i < 200 && fixture.clock < until; i++) {
     fixture.clock += 16;
     if (!fixture.tick(16)) break;
   }
 };
+
+test('view/v1 clearing a retained sequence resets its pose and cancels its completions', async (t) => {
+  for (const reduced of [false, true]) {
+    await t.test(reduced ? 'reduced motion' : 'running frames', async (subtest) => {
+      const fixture = await localFixture(async (cmd) => {
+        if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+        if (cmd.kind === 'refresh-view') return {
+          changed: true, viewRevision: cmd.viewRevision + 1,
+          viewPatch: { baseRevision: cmd.viewRevision, ops: [{ op: 'set-animation', path: [8], clearAnimation: true }] },
+        };
+        return {};
+      }, { reduced });
+      subtest.after(() => fixture.depart());
+      const die = fixture.byID('die');
+      fixture.byID('roll').click();
+      if (!reduced) {
+        fixture.clock = 50;
+        assert.ok(fixture.tick(16));
+        assert.match(die.style.rotate || '', /deg$/);
+      }
+
+      fixture.byID('plus').click();
+      await flush();
+      assert.ok(fixture.byID('die') === die, 'the patch retains the element');
+      assert.equal(die.hasAttribute('data-gfw-seq'), false);
+      assert.equal(die.style.rotate || '', '', 'removing the sequence immediately clears its pose');
+      fixture.tick(0);
+      runFrames(fixture, 300);
+      await flush();
+      assert.ok(fixture.byID('face'), 'the canceled step did not run its local completion');
+      assert.equal(die.style.scale || '', '', 'no later frame reapplied the pose');
+      assert.deepEqual(fixture.actions(), ['like'], 'the canceled sequence did not send a Go action');
+    });
+  }
+});
+
+test('view/v1 clearing a sequence drops its queued Go completion', async (t) => {
+  let replyToAction;
+  const actionReply = new Promise((resolve) => { replyToAction = resolve; });
+  const fixture = await localFixture(async (cmd) => {
+    if (cmd.kind === 'action' && cmd.action === 'like') return actionReply;
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+    if (cmd.kind === 'refresh-view') return {
+      changed: true, viewRevision: cmd.viewRevision + 1,
+      viewPatch: { baseRevision: cmd.viewRevision, ops: [{ op: 'set-animation', path: [8], clearAnimation: true }] },
+    };
+    return {};
+  });
+  t.after(() => fixture.depart());
+  fixture.byID('plus').click();
+  await flush();
+  const like = fixture.commands.find((cmd) => cmd.kind === 'action');
+  assert.equal(like.action, 'like');
+  fixture.byID('roll').click();
+  runFrames(fixture, 260);
+  assert.equal(fixture.byID('face'), null, 'the animation finished while Go was busy');
+
+  replyToAction(okAction(like));
+  await flush();
+  assert.equal(fixture.byID('die').hasAttribute('data-gfw-seq'), false);
+  fixture.tick(50);
+  await flush();
+  assert.deepEqual(fixture.actions(), ['like']);
+});
 
 test('view/v1 sequences wait for their trigger, run their steps and fire onComplete and onCompleteAction', async () => {
   const fixture = await localFixture(async (cmd) => (cmd.kind === 'action' || cmd.kind === 'complete') ? okAction(cmd) : {});

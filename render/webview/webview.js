@@ -2763,9 +2763,10 @@
   const seqReduced = () => typeof window.matchMedia === 'function' && !!window.matchMedia('(prefers-reduced-motion: reduce)')?.matches;
 
   // Sends a sequence's completion action, after any action in flight.
-  const sendSeqAction = (root, state, anim, el) => {
+  const sendSeqAction = (root, state, run) => {
+    const { anim, el } = run;
     const send = () => {
-      if (!current(state) || !root.isConnected) return;
+      if (seqStates.get(el) !== run || !current(state) || !root.isConnected) return;
       if (state.busy) {
         setTimeout(send, 50);
         return;
@@ -2784,7 +2785,7 @@
     }
     if (to >= steps.length && from < to) {
       if (run.anim.onComplete) runViewLocalIn(root, state, run.anim.onComplete);
-      if (run.anim.onCompleteAction) sendSeqAction(root, state, run.anim, run.el);
+      if (run.anim.onCompleteAction) sendSeqAction(root, state, run);
     }
   };
 
@@ -3466,12 +3467,14 @@
     }
   };
 
-  const dispatchViewValue = (el, action, value) => {
-    if (!action) return;
+  const dispatchViewValue = (el, action, value, control) => {
     const root = el.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
-    void dispatchViewAction(root, state, action, { ...parseViewValues(el.dataset.gfwViewValues), value }, el);
+    const values = { ...parseViewValues(el.dataset.gfwViewValues), value };
+    // Rendering the local change can detach the control before dispatch.
+    if (control) runViewLocal(el, el.getAttribute('data-gfw-local'), control);
+    void dispatchViewAction(root, state, action, values, el);
   };
 
   const flushViewChange = (input) => {
@@ -3511,8 +3514,7 @@
     if (group.dataset.gfwViewSelected === segment.dataset.gfwPickValue) return;
     group.dataset.gfwViewSelected = segment.dataset.gfwPickValue;
     const value = segment.dataset.gfwPickValue;
-    runViewLocal(group, group.getAttribute('data-gfw-local'), { type: 'string', string: value });
-    dispatchViewValue(group, group.dataset.gfwViewPicker, value);
+    dispatchViewValue(group, group.dataset.gfwViewPicker, value, { type: 'string', string: value });
   };
 
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
@@ -3539,6 +3541,12 @@
   };
 
   const syncElementAttributes = (cur, next) => {
+    const sequence = seqStates.get(cur);
+    if (sequence && !next.hasAttribute?.('data-gfw-seq')) {
+      sequence.token = sequence.pending = null;
+      seqStates.delete(cur);
+      seqApplyPose(cur, seqRest());
+    }
     const prevVstyle = cur.getAttribute?.('data-gfw-vstyle') || '';
     const nextVstyle = next.getAttribute?.('data-gfw-vstyle') || '';
     const curNames = cur.getAttributeNames ? cur.getAttributeNames() : [];
@@ -4580,13 +4588,13 @@
     if (target && typeof target.hasAttribute === 'function' && !target.disabled) {
       if (target.hasAttribute('data-gfw-view-slider')) {
         delete target.dataset.gfwSliding;
-        runViewLocal(target, target.getAttribute('data-gfw-local'), { type: 'number', number: Number(target.value) || 0 });
-        dispatchViewValue(target, target.dataset.gfwViewSlider, String(target.value ?? ''));
+        const value = String(target.value ?? '');
+        dispatchViewValue(target, target.dataset.gfwViewSlider, value, { type: 'number', number: Number(value) || 0 });
         return;
       }
       if (target.hasAttribute('data-gfw-view-select')) {
-        runViewLocal(target, target.getAttribute('data-gfw-local'), { type: 'string', string: String(target.value ?? '') });
-        dispatchViewValue(target, target.dataset.gfwViewSelect, String(target.value ?? ''));
+        const value = String(target.value ?? '');
+        dispatchViewValue(target, target.dataset.gfwViewSelect, value, { type: 'string', string: value });
         return;
       }
     }
