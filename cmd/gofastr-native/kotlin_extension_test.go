@@ -144,6 +144,7 @@ func TestIOSFrameworkArgs(t *testing.T) {
 func TestAndroidExtensionQueriesAndFeaturesManifest(t *testing.T) {
 	a := nativeApp(t).forAndroid(35)
 	a.AndroidNFC = true
+	a.BluetoothLE = true
 	a.Extensions = []compiledExtension{
 		{manifest: extension.Manifest{Name: "example.one/v1", Android: &extension.Android{
 			Queries:  []string{"com.example.scanner", "android.media.action.IMAGE_CAPTURE"},
@@ -151,17 +152,22 @@ func TestAndroidExtensionQueriesAndFeaturesManifest(t *testing.T) {
 		}}},
 		{manifest: extension.Manifest{Name: "example.two/v1", Android: &extension.Android{
 			Queries:  []string{"com.example.scanner"},
-			Features: []extension.AndroidFeature{{Name: "android.hardware.usb.host", Required: true}, {Name: "android.software.leanback"}},
+			Features: []extension.AndroidFeature{{Name: "android.hardware.nfc"}, {Name: "android.hardware.usb.host", Required: true}, {Name: "android.software.leanback"}},
 		}}},
 	}
 	queries := a.AndroidExtensionQueries()
 	if len(queries) != 2 || queries[0].Action != "android.media.action.IMAGE_CAPTURE" || queries[1].Package != "com.example.scanner" {
 		t.Fatalf("queries = %+v", queries)
 	}
-	features := a.AndroidExtensionFeatures()
-	want := []extension.AndroidFeature{{Name: "android.hardware.usb.host", Required: true}, {Name: "android.software.leanback"}}
+	features := a.AndroidManifestFeatures()
+	want := []extension.AndroidFeature{
+		{Name: "android.hardware.bluetooth_le"},
+		{Name: "android.hardware.nfc", Required: true},
+		{Name: "android.hardware.usb.host", Required: true},
+		{Name: "android.software.leanback"},
+	}
 	if !slices.Equal(features, want) {
-		t.Fatalf("features = %+v, want %+v (the template already declares nfc)", features, want)
+		t.Fatalf("features = %+v, want %+v", features, want)
 	}
 	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
 	if err != nil {
@@ -171,6 +177,8 @@ func TestAndroidExtensionQueriesAndFeaturesManifest(t *testing.T) {
 	for _, expected := range []string{
 		`<package android:name="com.example.scanner" />`,
 		`<intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>`,
+		`<uses-feature android:name="android.hardware.nfc" android:required="true" />`,
+		`<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />`,
 		`<uses-feature android:name="android.hardware.usb.host" android:required="true" />`,
 		`<uses-feature android:name="android.software.leanback" android:required="false" />`,
 	} {

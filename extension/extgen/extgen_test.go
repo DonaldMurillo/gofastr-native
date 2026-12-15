@@ -408,6 +408,8 @@ built.ready = false
 print(try WireWire.encode(request))
 print(try WireWire.encode(result))
 print(try WireWire.encode(built))
+let unsigned = try WireWire.JSONValue(json: #"{"ids":[9223372036854775807,9223372036854775808,18446744073709551615]}"#)
+print(try unsigned.json())
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -422,12 +424,19 @@ print(try WireWire.encode(built))
 		t.Fatalf("Swift round trip: %v\n%s", err, output)
 	}
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		t.Fatalf("Swift output:\n%s", output)
 	}
 	checkRoundTrip(t, "Swift", lines[0], wantRequest, new(goRequest))
 	checkRoundTrip(t, "Swift", lines[1], wantResult, new(goResult))
 	checkRoundTrip(t, "Swift", lines[2], `{"operation":"built","ready":false}`, new(goResult))
+	var raw struct {
+		IDs []uint64 `json:"ids"`
+	}
+	wantIDs := []uint64{1<<63 - 1, 1 << 63, 1<<64 - 1}
+	if err := json.Unmarshal([]byte(lines[3]), &raw); err != nil || !slices.Equal(raw.IDs, wantIDs) {
+		t.Errorf("Swift raw unsigned values: got %s (%v), want %v", lines[3], err, wantIDs)
+	}
 }
 
 func javaStubs(t *testing.T) []string {
