@@ -7,6 +7,7 @@
   const live = window.__gofastr_live;
   const components = window.__gofastr_components;
   const rendering = window.__gofastr_rendering;
+  const viewports = window.__gofastr_viewport;
   const modalOpen = () => presentations.has() || !!files?.has() || !!services?.has();
   if (document.__gfwBound) return;
   document.__gfwBound = true;
@@ -231,9 +232,12 @@
     ['number-field/v1', 'secure-text-field/v1', 'slider/v1', 'progress/v1', 'rich-text/v1'],
     ['table/v1', 'grid/v1', 'sectioned-list/v1', 'list-reorder/v1'],
     ['view/v1', 'view-patch/v1'],
+    ['viewport/v1'],
   ];
   const sendHello = async (root, hello) => {
     const capabilities = { ...hello.capabilities };
+    // Negotiate viewport/v1 before sending any viewport object: an older
+    // runtime rejects unknown JSON fields in hello before checking capabilities.
     let reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities } });
     while (reply.error?.code === 'protocol') {
       const missing = /^nativeui: invalid capability "([^"]+)"$/.exec(reply.error.message || '')?.[1];
@@ -242,6 +246,7 @@
       for (const name of group) delete capabilities[name];
       reply = await request(root, { kind: 'hello', hello: { ...hello, capabilities } });
     }
+    reply.viewport = capabilities['viewport/v1'] === 'available' && reply.contract?.capabilities?.['viewport/v1'] !== 'unavailable';
     if (reply.error) throw new Error(reply.error.message);
     return reply;
   };
@@ -263,6 +268,7 @@
       'haptics/v1': typeof navigator.vibrate === 'function' ? 'fallback' : 'unavailable', 'announcement/v1': 'available',
       'presentation/v1': 'available', 'files/v1': files?.capability || 'unavailable',
       'photos/v1': files?.photoCapability?.() || 'unavailable', 'camera/v1': files?.photoCapability?.() || 'unavailable',
+      ...(viewports ? { 'viewport/v1': 'available' } : {}),
       ...(files?.capabilities?.() || {}),
       ...discovered.capabilities,
     },
@@ -272,8 +278,9 @@
   const command = async (root, state, kind, extra = {}, options = {}) => {
     if (!['checkpoint', 'watch', 'render-media', 'render-screen'].includes(kind)) state.checkpointEpoch = (state.checkpointEpoch || 0) + 1;
     const hello = await connect(root);
+    const viewport = kind === 'open' && hello.viewport ? viewportWatch?.current : undefined;
     return request(root, { kind, connection: hello.connection, instance: state.instance,
-      revision: state.revision, values: currentValues(state, kind === 'action'), ...extra }, options);
+      revision: state.revision, values: currentValues(state, kind === 'action'), ...(viewport ? { viewport } : {}), ...extra }, options);
   };
 
   const markUncertain = (root, state) => {
@@ -364,9 +371,10 @@
     state.hasEditor = !!reply.screen?.form;
     state.viewModel = reply.screen?.view || null;
     state.viewRevision = reply.viewRevision || 0;
-    // Go's first paint shows declared local values; from here the store
-    // owns them, and sequences start.
-    if (viewUsesLocal(state.viewModel)) renderLocalView(root, state);
+    // Reconcile the initial view DOM against the viewport-aware open screen
+    // (and start local state / sequences) so the mounted DOM matches the
+    // patch baseline even on a first visit before the viewport cookie exists.
+    if (state.viewModel && (viewUsesLocal(state.viewModel) || hello.viewport)) renderLocalView(root, state);
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
     if (live && reply.screen?.list && !state.hasEditor) {
@@ -1387,6 +1395,35 @@
     clearTimeout(tabSaveTimer);
     tabSaveTimer = setTimeout(() => { for (const state of activeScreens) saveTab(state); }, 120);
   }, { passive: true });
+  // viewport/v1: report the window's size once a resize or rotation has
+  // settled. The runtime keeps it for the connection; a screen with a view
+  // reads its patch for the new size, and any other screen that is not an
+  // editor is read again when a layout class (orientation, size class or
+  // device class) changes.
+  const viewportChanged = async (next, previous) => {
+    if (!connection) return;
+    let hello;
+    try { hello = await connection; } catch (_) { return; }
+    if (!hello.viewport) return;
+    const screens = Array.from(activeScreens).filter(state => current(state) && state.root.isConnected);
+    const root = screens[0]?.root || document.querySelector('[data-gfw-screen]');
+    if (!root) return;
+    let reply;
+    try { reply = await request(root, { kind: 'viewport', connection: hello.connection, viewport: next }); } catch (_) { return; }
+    if (reply.error) return;
+    const reclassified = viewports.classKey(next) !== viewports.classKey(previous);
+    for (const state of screens) {
+      if (!current(state) || !state.root.isConnected || state.busy || state.uncertain || state.hasEditor ||
+          state.composing.size || modalOpen() || historyBarrier?.pending) continue;
+      const hasView = Boolean(state.viewModel && state.root.querySelector('[data-gfw-view]'));
+      if (hasView && await refreshViewPatch(state.root, state)) continue;
+      if ((hasView || reclassified) && current(state) && state.root.isConnected && !state.busy) {
+        navigate(state.root, state, state.config.route, { replace: true, force: true });
+      }
+    }
+  };
+  const viewportWatch = viewports?.watch({ win: window, doc: document, onChange: (next, previous) => void viewportChanged(next, previous) });
+
   window.__gofastr_webview = {
     async openRoute(destination) {
       const state = Array.from(activeScreens).find(item => item.root.isConnected);

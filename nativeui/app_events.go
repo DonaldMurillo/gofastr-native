@@ -33,6 +33,7 @@ type AppEvents struct {
 	battery             latestEvent[deviceinfo.Battery]
 	locale              latestEvent[deviceinfo.Locale]
 	thermal             latestEvent[deviceinfo.Thermal]
+	viewport            latestEvent[Viewport]
 	audioRoute          audioRouteStream
 	audioInterruption   audioInterruptionStream
 	motion              motionEvents
@@ -115,6 +116,35 @@ func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) 
 	}
 }
 
+// SubscribeViewport receives the latest window size a renderer reported, if
+// any, and later changes. Renderers with viewport/v1 report it on connect
+// and when the window is resized or rotated; with several windows open the
+// newest report wins. A slow reader receives the newest pending viewport.
+// Cancel discards the pending viewport and closes the channel. Cancel is
+// safe to call twice.
+func (events *AppEvents) SubscribeViewport() (<-chan Viewport, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := events.viewport.subscribe(events.closed)
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		events.viewport.cancel(ch)
+	}
+}
+
+// publishViewport records a normalized viewport. A nil AppEvents ignores it.
+func (events *AppEvents) publishViewport(viewport Viewport) {
+	if events == nil {
+		return
+	}
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	if !events.closed {
+		events.viewport.publish(viewport)
+	}
+}
+
 // SubscribeNotificationReplies receives inline replies, including those that
 // launch the app. Subscribe before connecting the renderer. A slow reader keeps
 // the latest 64 replies. Cancel discards pending replies and closes the channel.
@@ -193,6 +223,9 @@ func (events *AppEvents) Close() {
 	}
 	for ch := range events.thermal.subscribers {
 		events.thermal.cancel(ch)
+	}
+	for ch := range events.viewport.subscribers {
+		events.viewport.cancel(ch)
 	}
 	for ch := range events.audioRoute.subscribers {
 		events.audioRoute.cancel(ch)

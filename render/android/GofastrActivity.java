@@ -116,6 +116,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
     };
     private volatile long clipboardGeneration;
+    // viewport/v1: the window's latest size, the one Go last heard, and
+    // whether Go accepted the capability.
+    private volatile ScreenViewport screenViewport, reportedViewport;
+    private volatile boolean viewportEnabled, hasHinge;
+    private final Runnable viewportReport = this::sendViewport;
     private long foregroundGeneration;
     private Extensions.ForegroundScope extensionScope;
     private int watchGeneration;
@@ -191,6 +196,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         bar = row(); shell.addView(bar);
         viewport = new FrameLayout(this); shell.addView(viewport, new LinearLayout.LayoutParams(-1, 0, 1));
         tabs = row(); shell.addView(tabs); setContentView(shell); systemBars();
+        hasHinge = getPackageManager().hasSystemFeature(ScreenViewport.HINGE_FEATURE);
+        screenViewport = currentViewport();
+        getWindow().getDecorView().addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) observeViewport();
+        });
         viewport.addView(text("Opening app...", 18));
         pendingRoute = launchRoute(state);
         lifecycle.execute(() -> {
@@ -218,6 +228,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put(RichText.CAPABILITY, "available");
                 caps.put("view/v1", "available");
                 caps.put("view-patch/v1", "available");
+                caps.put("viewport/v1", "available");
                 boolean storeReview = StoreReview.available(this);
                 caps.put(StoreReview.CAPABILITY, storeReview ? "available" : "unavailable");
                 caps.put("number-field/v1", "available");
@@ -330,6 +341,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 connection = reply.getString("connection");
                 eventSource = reply.optBoolean("appEvents");
                 JSONObject contract = reply.optJSONObject("contract");
+                JSONObject acceptedCapabilities = contract == null ? null : contract.optJSONObject("capabilities");
+                viewportEnabled = acceptedCapabilities != null && "available".equals(acceptedCapabilities.optString(ScreenViewport.CAPABILITY));
                 JSONObject acceptedOperations = contract == null ? null : contract.optJSONObject("operations");
                 JSONArray network = acceptedOperations == null ? null : acceptedOperations.optJSONArray("network/v1");
                 JSONArray deviceInfo = acceptedOperations == null ? null : acceptedOperations.optJSONArray("deviceinfo/v1");
@@ -462,6 +475,30 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // Keep the mounted editor controls, including focus and selection.
         for (ArrayList<Frame> stack : stacks.values()) for (Frame frame : stack) frame.update();
         toolbar();
+        observeViewport();
+    }
+    private ScreenViewport currentViewport() {
+        return ScreenViewport.of(getWindow().getDecorView(), getResources().getConfiguration(), getResources().getDisplayMetrics(), hasHinge);
+    }
+    /** Schedules a viewport report when the window's whole-dp size, density or device class changed. */
+    private void observeViewport() {
+        ScreenViewport next = currentViewport();
+        if (destroyed || next == null || next.equals(screenViewport)) return;
+        screenViewport = next;
+        main.removeCallbacks(viewportReport);
+        main.postDelayed(viewportReport, ScreenViewport.SETTLE_MILLIS);
+    }
+    /** A view screen reads its patch for the new size in place; otherwise Go keeps the size for the next render. */
+    private void sendViewport() {
+        ScreenViewport next = screenViewport;
+        if (destroyed || !viewportEnabled || connection.isEmpty() || next == null || next.equals(reportedViewport)) return;
+        reportedViewport = next;
+        Frame f = current;
+        if (f != null && foreground && !navigationPending && !f.busy && !f.retired && !f.instance.isEmpty()
+                && tryRefreshView(f, f.screen.optString("route"), new LinkedHashMap<>(f.values), f.instance, f.revision, privacyGeneration, next.wire())) {
+            return;
+        }
+        shortCall(JSON.object("kind", "viewport", "connection", connection, "viewport", next.wire()), reply -> {});
     }
     private void systemBars() {
         getWindow().setStatusBarColor(background());
@@ -1017,6 +1054,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if (omitUnknownCapability(hello, VideoPlayer.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, RichText.CAPABILITY, message)) continue;
                 if (omitUnknownCapability(hello, "view/v1", message)) continue;
+                if (omitUnknownCapability(hello, "viewport/v1", message)) continue;
                 if (omitUnknownCapability(hello, "number-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "secure-text-field/v1", message)) continue;
                 if (omitUnknownCapability(hello, "slider/v1", message)) continue;
@@ -1117,6 +1155,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (initialPhotoOps != null && !initialPhotoOps.contains(PhotoLibrary.LIBRARY)) {
                 advertised.put(PhotoLibrary.CAPABILITY, "unavailable");
             }
+            advertised.remove("viewport/v1");
             hello.remove("operations");
             return command(JSON.object("kind", "hello", "hello", hello));
         }
@@ -1257,6 +1296,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(current!=null) current.listRenderer.setInteractive(false);
         int generation=privacyGeneration;
         JSONObject request=JSON.object("kind","open","connection",connection,"route",route,"revision",0,"values",new JSONObject(values));
+        ScreenViewport openViewport = screenViewport;
+        if (viewportEnabled && openViewport != null) { put(request, "viewport", openViewport.wire()); reportedViewport = openViewport; }
         shortCall(request, reply -> {
             if(generation!=privacyGeneration){if(reply.has("instance"))retire(reply.optString("instance"));return;}
             navigationPending=false;
@@ -1896,14 +1937,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return true;
     }
     private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
+        return tryRefreshView(f, route, query, instance, revision, generation, null);
+    }
+    /** With a viewport, sends viewport/v1's viewport command, which Go answers like refresh-view. */
+    private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation, JSONObject viewport) {
         boolean viewOnly = f.screen.has("view") && f.viewTree != null
                 && !f.screen.has("form") && !f.screen.has("list")
                 && !f.screen.has("table") && !f.screen.has("grid")
                 && !f.screen.has("richText");
         if (!viewOnly || f.viewRevision == 0) return false;
         long baseRevision = f.viewRevision;
-        JSONObject req = JSON.object("kind", "refresh-view", "connection", connection, "instance", instance,
+        JSONObject req = JSON.object("kind", viewport == null ? "refresh-view" : "viewport", "connection", connection, "instance", instance,
                 "revision", revision, "viewRevision", baseRevision);
+        if (viewport != null) put(req, "viewport", viewport);
         shortCall(req, reply -> {
             if (destroyed || generation != privacyGeneration || navigationPending || f != current || f.busy || f.retired
                     || revision != f.revision || !instance.equals(f.instance) || f.viewRevision != baseRevision) {

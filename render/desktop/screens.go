@@ -39,6 +39,7 @@ var screensRenderer = nativeframe.Renderer{Name: ScreensRenderer, Label: "GPU", 
 	nativeui.CapabilityLive:         nativeui.SupportAvailable,
 	nativeui.CapabilityView:         nativeui.SupportAvailable,
 	nativeui.CapabilityViewPatch:    nativeui.SupportAvailable,
+	nativeui.CapabilityViewport:     nativeui.SupportAvailable,
 }}
 
 // MainScreens runs RunScreens until the window closes and returns the
@@ -526,6 +527,13 @@ func (w *screens) resized(width int, focus string) bool {
 	return true
 }
 
+// viewportChanged takes the window's logical size and display scale and
+// passes them to the controller, which reports them to the runtime once
+// the size holds still.
+func (w *screens) viewportChanged(width, height int, scale float64) {
+	w.controller.SetViewport(nativeui.Viewport{Width: float64(width), Height: float64(height), Scale: scale, DeviceClass: nativeui.DeviceClassDesktop})
+}
+
 // visibilityChanged updates foreground visibility when the GPU window is
 // minimized, hidden, or restored, and reports whether the view changed.
 func (w *screens) visibilityChanged(visible bool) bool {
@@ -584,7 +592,7 @@ func (w *screens) build() View {
 		tray = w.screenNotificationArea(frame)
 	}
 	return View{
-		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
+		Title: title, Content: content, Focus: focus, Close: w.close, resize: w.resized, viewport: w.viewportChanged, visibility: w.visibilityChanged, fileDrops: w.fileDrops,
 		appMenu: w.screenAppMenu(frame), notificationArea: tray,
 		teardown: w.controller.FinalizeKeepAwake,
 		shortcut: func(focus, dialog string, letter byte, shift bool) bool {

@@ -227,6 +227,12 @@ type Controller struct {
 	keepAwakeOwner       *session
 	cancelKeepAwakeRetry func() // a screen left while the host request was still active
 
+	// viewport is the window's latest normalized size, sentViewport the
+	// one the runtime has, and cancelViewport stops a pending report.
+	viewport       nativeui.Viewport
+	sentViewport   nativeui.Viewport
+	cancelViewport func()
+
 	mediaControlEvents   bool
 	mediaControlsUpdates bool
 	mediaRelay           *mediaControlsRelay
@@ -359,6 +365,7 @@ var legacyDowngradableCapabilities = []nativeui.Capability{
 	nativeui.CapabilityMediaControls,
 	nativeui.CapabilityView,
 	nativeui.CapabilityViewPatch,
+	nativeui.CapabilityViewport,
 }
 
 func omitLegacyCapability(hello *nativeui.Hello, reply nativeui.Reply) bool {
@@ -442,6 +449,7 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 			attempt.Operations[capability] = slices.Clone(operations)
 		}
 	}
+	// Older runtimes must be able to decode hello before negotiating viewport/v1.
 	c.command(nativeui.Command{Kind: "hello", Hello: &attempt}, func(reply nativeui.Reply, err error) {
 		// Retry only a decoding rejection. A lost or malformed reply can
 		// follow a successful hello.
@@ -470,6 +478,9 @@ func (c *Controller) sendHello(hello *nativeui.Hello, root string, failed func(s
 		}
 		c.renderer.Capabilities = maps.Clone(hello.Capabilities)
 		c.connection = reply.Connection
+		if reply.Contract == nil || reply.Contract.Capabilities[nativeui.CapabilityViewport] != nativeui.SupportAvailable {
+			delete(c.renderer.Capabilities, nativeui.CapabilityViewport)
+		}
 		c.fileDrop = c.renderer.FileDrop && reply.Contract != nil &&
 			reply.Contract.OperationSupport(nativeui.CapabilityFiles, nativeui.FileDropOperation) == nativeui.SupportAvailable
 		c.mediaControlEvents = reply.MediaControlEvents && c.services.MediaControls != nil
@@ -505,6 +516,7 @@ func (c *Controller) Shutdown() error {
 		return nil
 	}
 	c.shutdown = true
+	c.stopViewport()
 	c.cancelService()
 	if c.ocr != nil {
 		c.closeSession(c.ocr.owner)
@@ -2145,7 +2157,12 @@ func (c *Controller) closeSession(s *session) {
 
 // open opens an instance of route. A failure goes to failed as a message.
 func (c *Controller) open(route string, values map[string]string, done func(*session), failed func(string)) {
-	c.command(nativeui.Command{Kind: "open", Route: route, Values: maps.Clone(values)}, func(reply nativeui.Reply, err error) {
+	command := nativeui.Command{Kind: "open", Route: route, Values: maps.Clone(values)}
+	if viewport := c.reportedViewport(c.renderer.Capabilities); viewport != nil && c.connection != "" {
+		command.Viewport = viewport
+		c.sentViewport = *viewport
+	}
+	c.command(command, func(reply nativeui.Reply, err error) {
 		if message := replyFailure(reply, err, "Couldn't open this screen."); message != "" {
 			failed(message)
 			return
