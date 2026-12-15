@@ -194,7 +194,14 @@ func TestIOSManifestPlistRequirements(t *testing.T) {
 		{"markup", `{` + adapter + `,"bonjourServices":["_a<b._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_a<b._tcp"; use _name._tcp or _name._udp`},
 		{"duplicate service", `{` + adapter + `,"bonjourServices":["_nearby._tcp","_Nearby._tcp"]}`, `extension: invalid or duplicate iOS Bonjour service "_Nearby._tcp"; use _name._tcp or _name._udp`},
 		{"too many services", `{` + adapter + `,"bonjourServices":["_a._tcp","_b._tcp","_c._tcp","_d._tcp","_e._tcp","_f._tcp","_g._tcp","_h._tcp","_i._tcp"]}`, "extension: at most 8 iOS Bonjour services"},
-		{"unknown usage key", `{` + adapter + `,"usageDescriptions":{"NSContactsUsageDescription":"Read contacts."}}`, `extension: unsupported iOS usage description key "NSContactsUsageDescription"; use one of NSBluetoothAlwaysUsageDescription, NSCameraUsageDescription, NSLocalNetworkUsageDescription, NSMicrophoneUsageDescription, NSMotionUsageDescription`},
+		{"unknown usage key", `{` + adapter + `,"usageDescriptions":{"NSDesktopFolderUsageDescription":"Read files."}}`, `extension: unsupported iOS usage description key "NSDesktopFolderUsageDescription"; use an iOS purpose key listed in extension.IOSUsageKeys, such as NSContactsUsageDescription`},
+		{"expanded usage keys", `{` + adapter + `,"usageDescriptions":{"NSContactsUsageDescription":"Read contacts.","NSFaceIDUsageDescription":"Unlock.","NFCReaderUsageDescription":"Read tags.","NSHealthShareUsageDescription":"Read steps.","NSUserTrackingUsageDescription":"Measure ads.","NSPhotoLibraryAddUsageDescription":"Save images."}}`, ""},
+		{"frameworks", `{` + adapter + `,"frameworks":["CoreNFC","HealthKit"],"weakFrameworks":["ActivityKit"]}`, ""},
+		{"frameworks without adapter", `{"frameworks":["CoreNFC"]}`, "extension: invalid manifest"},
+		{"framework path", `{` + adapter + `,"frameworks":["../Evil"]}`, `extension: invalid or duplicate iOS framework "../Evil"; use a system framework name such as CoreNFC, listed once in frameworks or weakFrameworks`},
+		{"framework flag", `{` + adapter + `,"weakFrameworks":["-lc"]}`, `extension: invalid or duplicate iOS framework "-lc"; use a system framework name such as CoreNFC, listed once in frameworks or weakFrameworks`},
+		{"framework both lists", `{` + adapter + `,"frameworks":["CoreNFC"],"weakFrameworks":["CoreNFC"]}`, `extension: invalid or duplicate iOS framework "CoreNFC"; use a system framework name such as CoreNFC, listed once in frameworks or weakFrameworks`},
+		{"too many frameworks", `{` + adapter + `,"frameworks":["A1","A2","A3","A4","A5","A6","A7","A8","A9","B1","B2","B3","B4","B5","B6","B7","B8"]}`, "extension: at most 16 iOS frameworks and 16 weak frameworks"},
 		{"blank usage", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"  "}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
 		{"long usage", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"` + long + `"}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
 		{"control character", `{` + adapter + `,"usageDescriptions":{"NSCameraUsageDescription":"Scan\u0000codes"}}`, "extension: iOS usage description NSCameraUsageDescription must be 1 to 256 bytes of text without control characters"},
@@ -215,7 +222,9 @@ func TestIOSManifestPlistRequirements(t *testing.T) {
 		})
 	}
 	if !(extension.Manifest{IOS: extension.IOS{BonjourServices: []string{"_a._tcp"}}}).HasIOS() ||
-		!(extension.Manifest{IOS: extension.IOS{UsageDescriptions: map[string]string{"NSCameraUsageDescription": "x"}}}).HasIOS() {
+		!(extension.Manifest{IOS: extension.IOS{UsageDescriptions: map[string]string{"NSCameraUsageDescription": "x"}}}).HasIOS() ||
+		!(extension.Manifest{IOS: extension.IOS{Frameworks: []string{"CoreNFC"}}}).HasIOS() ||
+		!(extension.Manifest{IOS: extension.IOS{WeakFrameworks: []string{"CoreNFC"}}}).HasIOS() {
 		t.Fatal("HasIOS ignores Info.plist requirements")
 	}
 }

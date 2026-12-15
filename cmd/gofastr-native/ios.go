@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -151,6 +152,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		// its link flags, so the final link names them.
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
+	args = append(args, iosFrameworkArgs(a.Extensions)...)
 	args = append(args, sources...)
 	// The simulator supports push and Associated Domains through linker entitlements.
 	if !t.device && (a.Push || len(a.IOSAssociatedDomains()) != 0) {
@@ -328,6 +330,31 @@ func runIOS(r *runner, a app, appDir string, opts runOpts) error {
 }
 
 // simArch is the simulator architecture of this Mac.
+// iosFrameworkArgs links the system frameworks compiled extensions list.
+// A framework one extension links weakly and another requires is linked
+// normally: the second extension needs it whatever the first allows.
+func iosFrameworkArgs(definitions []compiledExtension) []string {
+	strong, weak := map[string]bool{}, map[string]bool{}
+	for _, definition := range definitions {
+		for _, framework := range definition.manifest.IOS.Frameworks {
+			strong[framework] = true
+		}
+		for _, framework := range definition.manifest.IOS.WeakFrameworks {
+			weak[framework] = true
+		}
+	}
+	var args []string
+	for _, framework := range slices.Sorted(maps.Keys(strong)) {
+		args = append(args, "-framework", framework)
+	}
+	for _, framework := range slices.Sorted(maps.Keys(weak)) {
+		if !strong[framework] {
+			args = append(args, "-weak_framework", framework)
+		}
+	}
+	return args
+}
+
 func simArch() string {
 	if runtime.GOARCH == "amd64" {
 		return "x86_64"

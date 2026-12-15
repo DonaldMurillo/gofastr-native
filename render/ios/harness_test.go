@@ -11,9 +11,45 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+var (
+	swiftModuleCacheMu  sync.Mutex
+	swiftModuleCacheDir string
+)
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "gofastr-ios-module-cache-")
+	if err == nil {
+		swiftModuleCacheDir = dir
+	}
+	code := m.Run()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+	os.Exit(code)
+}
+
+// sharedSwiftModuleCache returns a process-shared Clang/Swift module cache
+// directory partitioned by target kind ("macosx", "iphonesimulator", "maccatalyst")
+// so repeated swiftc invocations in one go test run reuse compiled SDK modules.
+func sharedSwiftModuleCache(t *testing.T, target, fallbackDir string) string {
+	t.Helper()
+	swiftModuleCacheMu.Lock()
+	base := swiftModuleCacheDir
+	swiftModuleCacheMu.Unlock()
+	if base == "" {
+		return filepath.Join(fallbackDir, "module-cache")
+	}
+	path := filepath.Join(base, target)
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
 
 // requireSwift skips executable Swift checks unless the macOS toolchain is present.
 func requireSwift(t *testing.T) {
@@ -29,7 +65,7 @@ func requireSwift(t *testing.T) {
 // rendererSourceFiles lists every renderer Swift source compiled by the executable Foundation checks.
 var rendererSourceFiles = []string{
 	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrBookmarks.swift", "GofastrFolderImport.swift", "GofastrMediaPicker.swift",
-	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift",
+	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift", "GofastrExtensionHost.swift", "GofastrSwiftUIBridge.swift",
 	"GofastrIncomingShares.swift", "GofastrSecureStorage.swift", "GofastrCalendar.swift", "GofastrWidgets.swift", "GofastrLocation.swift", "GofastrScanner.swift", "GofastrBackgroundRefresh.swift", "GofastrIAPWire.swift",
 	"GofastrDeviceSnapshots.swift", "GofastrSpeechSession.swift",
 	"GofastrWebLinks.swift", "GofastrARPlacement.swift", "GofastrPushInbox.swift", "GofastrNotifications.swift", "GofastrClipboard.swift",
@@ -99,7 +135,7 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	if err := os.WriteFile(checksPath, []byte(checks), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-module-cache-path", filepath.Join(directory, "module-cache")}, pre...)
+	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
 	executable := filepath.Join(directory, name)
 	arguments = append(arguments, checksPath, "-o", executable)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
@@ -138,7 +174,7 @@ func uikitSimulatorArguments(t *testing.T, directory string, flags ...string) []
 		append(flags,
 			"-target", simulatorArchitecture()+"-apple-ios16.0-simulator",
 			"-sdk", strings.TrimSpace(string(sdk)),
-			"-module-cache-path", filepath.Join(directory, "module-cache"))...)
+			"-module-cache-path", sharedSwiftModuleCache(t, "iphonesimulator", directory))...)
 }
 
 // requireXcrun runs xcrun with arguments and fails with fail as the message.
@@ -206,7 +242,7 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
 		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
 		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", filepath.Join(directory, "module-cache")}
+		"-module-cache-path", sharedSwiftModuleCache(t, "maccatalyst", directory)}
 	args = append(args, sources...)
 	args = append(args, fixture, "-o", executable)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)

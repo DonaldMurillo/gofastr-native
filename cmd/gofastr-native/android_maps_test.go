@@ -78,7 +78,7 @@ func TestAndroidMapComponentOperations(t *testing.T) {
 		{"Extensions.java", string(source)},
 		{"ExtensionHost.java", "package dev.gofastr.nativeui; final class ExtensionHost {}"},
 		{"View.java", "package android.view; public class View {}"},
-		{"JSONObject.java", "package org.json; public class JSONObject {}"},
+		{"JSONObject.java", "package org.json; public class JSONObject { public JSONObject put(String key, Object value) { return this; } }"},
 	}
 	classes := filepath.Join(dir, "classes")
 	args := []string{"--release", "11", "-d", classes, filepath.Join("testdata", "AndroidComponentOperationsTest.java")}

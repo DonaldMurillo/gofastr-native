@@ -41,11 +41,25 @@ func parseIOSBonjourServices(raw string) ([]string, error) {
 // camera and microphone access. For other keys, the first extension by name
 // supplies the text. The build reports additions and conflicting declarations.
 func mergeIOSExtensionPlist(a app) (app, []string) {
+	// Keys Info.plist.tmpl already writes for the app's own features. A
+	// feature that is on owns its key even when its text is empty.
 	appUsage := map[string]string{
-		"NSCameraUsageDescription":       a.CameraUsage,
-		"NSMicrophoneUsageDescription":   a.MicrophoneUsage,
-		"NSLocalNetworkUsageDescription": a.IOSLocalNetworkUsage,
+		"NSCameraUsageDescription":            a.CameraUsage,
+		"NSMicrophoneUsageDescription":        a.MicrophoneUsage,
+		"NSLocalNetworkUsageDescription":      a.IOSLocalNetworkUsage,
+		"NSPhotoLibraryUsageDescription":      a.PhotoLibraryUsage,
+		"NSSpeechRecognitionUsageDescription": a.SpeechUsage,
 	}
+	owned := func(on bool, keys ...string) {
+		for _, key := range keys {
+			if on {
+				appUsage[key] = "app"
+			}
+		}
+	}
+	owned(a.Calendar, "NSCalendarsFullAccessUsageDescription", "NSCalendarsWriteOnlyAccessUsageDescription", "NSCalendarsUsageDescription")
+	owned(a.SecureStorage, "NSFaceIDUsageDescription")
+	owned(a.Location, "NSLocationWhenInUseUsageDescription")
 	definitions := slices.Clone(a.Extensions)
 	sort.SliceStable(definitions, func(first, second int) bool {
 		return definitions[first].manifest.Name < definitions[second].manifest.Name

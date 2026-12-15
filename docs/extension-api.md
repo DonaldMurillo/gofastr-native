@@ -2,9 +2,9 @@
 
 An extension is a Go package, usually in its own module, that adds native
 behaviour to gofastr-native apps without changes to this repository. It
-embeds a manifest and one adapter per renderer: Swift for UIKit, Java for
-native Android and JavaScript for the WebView. Apps import the package and
-select it; they write no Swift, Java or JavaScript.
+embeds a manifest and one adapter per renderer: Swift for UIKit, Java or
+Kotlin for native Android and JavaScript for the WebView. Apps import the
+package and select it; they write no Swift, Kotlin, Java or JavaScript.
 
 Start with [the walkthrough](extension-walkthrough.md). This page is the
 reference: what each kind is, what the manifest may say, and the exact
@@ -51,12 +51,16 @@ it. Unknown fields and trailing content are rejected.
 | `capabilities` | Capabilities the library reports. A component declares exactly its `name`. A service declares its `name` (unless it only replaces a core capability, like `extension/barcode`, and then supplies no callbacks), plus any core capability it lists in `replaces`. At most 8. |
 | `replaces` | Core capabilities the library intentionally serves instead of the renderer: `photos/v1` and `camera/v1` for a file extension, `scanner/v1` for a service extension. Each must also be in `capabilities`. Claiming a core capability without listing it here is an error. |
 | `ios.factory`, `ios.sources` | The Swift type and up to 16 Swift files. Omit `ios` for a library without a UIKit adapter. |
+| `ios.frameworks`, `ios.weakFrameworks` | Up to 16 system frameworks each, such as `CoreNFC` or `HealthKit`, linked with `-framework` or `-weak_framework`. Weak-link a framework the app must still start without. A name may not appear in both lists. |
+| `ios.usageDescriptions` | Purpose strings keyed by an iOS usage key from `extension.IOSUsageKeys` (`NSContactsUsageDescription`, `NFCReaderUsageDescription`, `NSHealthShareUsageDescription` and the rest). The first library by name supplies each key the app does not already write; camera and microphone text must come from the app. |
 | `ios.bind` | Up to 4 package-relative Go packages that gomobile binds beside the app for the generated native iOS host. Adapters with binding-independent Swift accept injected closures from the host, as capture does. |
-| `android.factory` | A Java class with a public no-argument constructor. Use a fully qualified name in your own package, such as `acme.steps.v1.AcmeStepsV1Service`. A bare name means package `dev.gofastr.nativeui`, which only built-in extensions should use. |
-| `android.sources` | Up to 16 Java files. |
+| `android.factory` | A Java or Kotlin class with a public no-argument constructor. Use a fully qualified name in your own package, such as `acme.steps.v1.AcmeStepsV1Service`. A bare name means package `dev.gofastr.nativeui`, which only built-in extensions should use. |
+| `android.sources` | Up to 16 `.java` and `.kt` files, in any mix. |
 | `android.bind` | Up to 4 package-relative Go packages that gomobile binds beside the app, so the library's Java can call the library's Go. |
 | `android.permissions` | `android.permission.*` entries merged into the app manifest. Health Connect permissions require the app to [supply a privacy policy activity](health.md#android-privacy-policy-activity). |
 | `android.services` | Library-owned `android.app.Service` classes (qualified names allowed), with an optional `foregroundServiceType` such as `camera|location`. |
+| `android.queries` | Up to 16 package-visibility entries for `<queries>`: a package name such as `com.example.scanner`, or an intent action whose last segment is upper case, such as `android.media.action.IMAGE_CAPTURE`. |
+| `android.features` | Up to 16 `{"name": "android.hardware.nfc", "required": false}` entries for `<uses-feature>`. `required` defaults to false; a feature any selected library requires is required. Features the app template already declares are not repeated. |
 | `webview.script` | One bundled JavaScript file. Never a URL. |
 | `webview.permissions` | Browser features the script uses: `camera`, `geolocation`. |
 
@@ -103,6 +107,74 @@ Give apps typed helpers so they never see the wire: `Acquire(...)
 (extension.Component, error)`, or `Read() (*extension.ServiceOperation,
 error)` and `ParseResult(string) (Reading, error)`.
 
+`extension.TypedService[Req, Res]` and `extension.TypedComponent[Props]`
+write that layer for you from Go structs. They build the `Definition`
+callbacks and encode, validate and decode with the same rules:
+
+```go
+var steps = extension.MustTypedService[StepsRequest, StepsReading](assets)
+
+func Definition() extension.Definition { return steps.Definition() }
+
+// Read is what apps call; the result arrives as a typed reading.
+func Read(days int) (*extension.ServiceOperation, error) { return steps.Operation(StepsRequest{Days: days}) }
+func ParseResult(result string) (StepsReading, error) { return steps.DecodeResult(result) }
+```
+
+A request, result or props type with a `Validate() error` method (on the
+value or the pointer) is checked on both sides. `Accept` adds a check that
+needs the request and result together; `ExplicitAction` marks requests that
+must come from a user action. `TypedComponent` gives `Component(id, props,
+destinations)` and `DecodeProps`.
+
+### Events from adapters
+
+An adapter can send Go an event without a pending request: a sensor
+reading, a hardware button, a finished background download. Subscribe with
+the app's `nativeui.AppEvents`:
+
+```go
+events, cancel := appEvents.SubscribeExtension("acme.steps/v1")
+defer cancel()
+for event := range events {
+	var reading StepsReading
+	if event.Decode(&reading) == nil { /* ... */ }
+}
+```
+
+The name must be a library the app selected, and each payload one JSON
+object of at most 64 KiB (`extension.MaxServiceResult`); the runtime drops
+anything else. Up to 64 events wait per subscriber, and a slow reader loses
+the oldest. Swift sends with `MobileExtensionHost.emitEvent(extensionName:payload:)`
+or `emitEvent(extensionName:encodable:)`; Java and Kotlin call
+`host.emitExtensionEvent(name, JSONObject)`. Events need a native renderer
+connected with app events; the WebView renderer does not deliver them.
+
+### Generating wire types
+
+`gofastr-native extension gen --pkg ./steps` reads the package's payload
+structs and writes matching Swift `Codable` structs, Kotlin data classes and
+Java classes with org.json helpers, named after the json tags.
+
+| Go | Swift | Kotlin | Java |
+|---|---|---|---|
+| `string`, `bool` | `String`, `Bool` | `String`, `Boolean` | `String`, `boolean` |
+| `int`, `int64`, `int32` | `Int`, `Int64`, `Int32` | `Long`, `Long`, `Int` | `long`, `long`, `int` |
+| `uint`, `uint64`, `uint32` | `UInt`, `UInt64`, `UInt32` | `Long` | `long` |
+| `float32`, `float64` | `Float`, `Double` | `Float`, `Double` | `float`, `double` |
+| `[]byte` | `Data` (base64 on the wire) | `ByteArray` | `byte[]` |
+| `json.RawMessage` | `JSONValue` | `Any` (an org.json value) | `Object` |
+| `[]T`, `map[string]T`, `*T` | arrays, dictionaries, optionals | `List`, `Map`, nullable | `List`, `Map`, nullable boxes |
+| a string or integer type with constants | an `enum` with raw values | an `enum class` with `wireValue` | an `enum` with `wireValue` |
+
+Kotlin and Java hold unsigned integers in a `long` and reject negative
+values and values above 2^63-1. An unknown enum value fails decoding, as a
+missing required field does. `--lang` takes `swift`, `kotlin`, `java`, `all`
+or a comma list. The default is Swift plus the manifest's Android language:
+Kotlin when its Android sources are `.kt` files. `--skeleton` also writes an
+adapter to start from: a Swift `MobileAsyncServiceExtensionFactory` or
+`MobileSwiftUIComponentView`, and a Kotlin or Java factory.
+
 An app selects libraries per app:
 
 ```go
@@ -112,13 +184,30 @@ app, err := nativeui.NewWithExtensions("/", []extension.Definition{steps.Definit
 Importing a package publishes its WebView asset; it does not select it, grant
 a permission or bypass Go authorization.
 
-## Native Android (Java)
+## Native Android (Java or Kotlin)
 
-Java is compiled with the app by `javac --release 11` against the Android SDK,
-without Gradle. A factory implements one interface from
-`dev.gofastr.nativeui.Extensions` and may use only
-`dev.gofastr.nativeui.ExtensionHost` from the renderer. Other classes in that
-package are renderer internals and can change in any release.
+Android adapters are compiled with the app against the Android SDK, without
+Gradle. Java is compiled by `javac --release 11`. When a selected library
+lists `.kt` sources, the build first runs `kotlinc` (JVM target 11) over the
+Kotlin with every Java source visible, then `javac` with the Kotlin classes
+on its classpath, so Kotlin and Java in one library can call each other.
+`kotlin-stdlib` 2.1.21 is compiled against and dexed into the app, replacing
+the stdlib that Play Billing brings. The CLI includes the pinned stdlib's
+Apache-2.0 license and copyright in `assets/kotlin/` in the APK or AAB.
+
+The compiler is the first of: `$GOFASTR_KOTLINC`, `kotlinc` on `PATH`, or
+the pinned Kotlin 2.1.21 compiler jars from Maven Central, run with the
+JDK's `java`. Each pinned jar is checked against its SHA-256. The build
+downloads missing jars into the user cache (or `$GOFASTR_NATIVE_KOTLIN_CACHE`);
+run `gofastr-native kotlin-toolchain` to fetch them ahead of time and
+`gofastr-native kotlin-toolchain --check` to see what a build would use. The
+stdlib always comes from the pinned jar.
+
+A factory implements one interface from `dev.gofastr.nativeui.Extensions`
+and may use only `dev.gofastr.nativeui.ExtensionHost` from the renderer.
+Other classes in that package are renderer internals and can change in any
+release. A Kotlin factory is a `class` (not an `object`) with a no-argument
+constructor, since the generated catalog calls `new Factory()` from Java.
 
 ```java
 package acme.steps.v1;
@@ -137,7 +226,30 @@ public final class AcmeStepsV1Service implements Extensions.ServiceFactory {
 | every factory | `Map<String,String> capabilities(ExtensionHost)` | each declared capability as `available`, `fallback` or `unavailable`; never prompts |
 | `FileFactory` | `acquire(host, JSONObject request, Consumer<JSONObject> result)` | once, on main: `{"status":"completed","file":host.document(...)}` or another status |
 | `ComponentFactory` | `Component mount(host, JSONObject payload, Consumer<String> emit)` | a `Component` with `view()`, `update(payload, emit)`, `resume()`, `suspend()` and `dispose()`. The default `resume()` does nothing. |
-| `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once: `{"status":"completed","result":{...}}` (a JSON object) or another status with an optional one-line `message` of at most 512 bytes. A result from another thread is moved to main; a late or second one is ignored. |
+| `ServiceFactory` | `perform(host, JSONObject request, Consumer<JSONObject> result)` | once: `{"status":"completed","result":{...}}` (a JSON object) or another status with an optional one-line `message` of at most 512 bytes. A result from another thread is moved to main; a late or second one is ignored. `Extensions.ServiceResults.completed(json)`, `cancelled()`, `denied(message)`, `failed(message)` and `unsupported(message)` build these objects. |
+
+The same factory in Kotlin:
+
+```kotlin
+package acme.steps.v1
+
+import dev.gofastr.nativeui.ExtensionHost
+import dev.gofastr.nativeui.Extensions
+import java.util.function.Consumer
+import org.json.JSONObject
+
+class AcmeStepsV1Service : Extensions.ServiceFactory {
+    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf("acme.steps/v1" to "available")
+
+    override fun perform(host: ExtensionHost, request: JSONObject, result: Consumer<JSONObject>) {
+        val typed = StepsWire.Request.fromJSON(request)
+        host.execute {
+            val reading = StepsWire.Reading(count = countSteps(typed.days))
+            host.post { result.accept(Extensions.ServiceResults.completed(reading.toJSON())) }
+        }
+    }
+}
+```
 
 An Android `ComponentFactory` can implement `operations(host)` to return a
 `List<String>` of optional operation names. The renderer reports the names
@@ -200,6 +312,9 @@ The renderer still checks live availability when it dispatches a service.
 | `document(name, mediaType, bytes)` | The `file` object of a completed file result. |
 | `dp`, `dark`, `ink`, `muted`, `background`, `accent`, `text(String, int)` | Match the renderer's spacing, colours and type. |
 | `identifyView(View, String)` | A stable identifier for UI automation and accessibility tools. |
+| `isPermissionGranted(String)` | Whether a runtime permission is granted now; never prompts. |
+| `launchForResult(Intent, BiConsumer<Integer,Intent>)` | Start an activity and receive its result code and data inside the current file or service task, for activities that return more than a `Uri`. Throws `IllegalStateException` outside a task or while another activity is open. |
+| `emitExtensionEvent(String, JSONObject)` | Send Go an event for `AppEvents.SubscribeExtension`; callable from any thread. |
 
 `ExtensionHost.API_VERSION` is 2. Components are placed in the screen's
 content column, which already has the screen's side padding; give your view
@@ -215,6 +330,53 @@ they can use the renderer's Swift types. The supported ones are:
 | `file` | `MobileFileExtensionFactory` | `static name`, `static capabilities()`, `static valid(_:)`, `static make(_:identifier:source:focus:queue:respond:) -> MobileForegroundTask?` |
 | `component` | `MobileComponentExtensionFactory` | `static name`, `static capabilities()`, `static make(payload:compact:emit:) throws -> MobileComponentExtensionView` (`view`, `update(payload:emit:)`, `dispose()`) |
 | `service` | `MobileServiceExtensionFactory` | `static name`, `static capabilities()`, `static perform(payload:presenter:respond:)`, which responds once with a `MobileServiceExtensionResult` (`.completed(json)`, `.cancelled`, `.denied(message)`, `.unsupported(message)` or `.failed(message)`), and optionally `static cancel()`, which dismisses any UI and responds |
+| `service` | `MobileAsyncServiceExtensionFactory` | `static name`, `static capabilities()`, `@MainActor static performAsync(payload:presenter:context:) async throws -> MobileServiceExtensionResult`. The protocol supplies `perform` and `cancel()`. |
+
+`MobileAsyncServiceExtensionFactory` lets a service adapter use Swift
+concurrency. Its returned outcome settles the request once. A thrown
+`MobileServiceExtensionError` (`.cancelled`, `.denied`, `.unsupported`,
+`.failed`) settles with that outcome, `CancellationError` settles as
+cancelled, a `DecodingError` fails as an invalid request, and other errors
+fail with their `LocalizedError` description. `cancel()` cancels the running
+task, and a new request cancels one still running.
+`MobileServiceExtensionResult.completed(encodable:)` encodes a result type
+with sorted keys:
+
+```swift
+enum AcmeStepsV1Service: MobileAsyncServiceExtensionFactory {
+    static let name = "acme.steps/v1"
+    static func capabilities() -> [String: String] { [name: "available"] }
+
+    @MainActor
+    static func performAsync(payload: String, presenter: UIViewController?,
+                             context: MobileServiceExtensionContext) async throws -> MobileServiceExtensionResult {
+        let request = try StepsWire.decode(StepsWire.Request.self, from: payload)
+        return try .completed(encodable: StepsWire.Reading(count: try await countSteps(days: request.days)))
+    }
+}
+```
+
+`MobileSwiftUIComponentView` hosts SwiftUI as a component. It decodes each
+payload as the props type, re-renders on `update`, sizes itself from the
+SwiftUI content, and passes a `MobileSwiftUIComponentContext` with `compact`
+and `emit(_:)`:
+
+```swift
+enum AcmeBadgeV1Component: MobileComponentExtensionFactory {
+    static let name = "acme.badge/v1"
+    static func capabilities() -> [String: String] { [name: "available"] }
+    static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {
+        try MobileSwiftUIComponentView(payload: payload, compact: compact, emit: emit) { (props: BadgeWire.Props, context) in
+            Button("\(props.count) new") { context.emit("open") }
+        }
+    }
+}
+```
+
+`MobileExtensionHost` gives Swift adapters the same services `ExtensionHost`
+gives Android: `isDark()`, the `ink`, `muted`, `background` and `accent`
+colours, `haptic(_:)`, `identify(_:_:)` for stable view identifiers, and
+`emitEvent(extensionName:payload:)` for events to Go.
 
 Service adapters that present action-only UI can also implement
 `static perform(payload:presenter:context:respond:)`. Check
@@ -237,9 +399,10 @@ while an explicit OS permission prompt is in flight. The renderer then
 retains it across app inactivity and disposes it on background or navigation.
 
 Swift can only be compiled on macOS with Xcode. `extension check` checks the
-factory declaration's text on any platform, not method signatures; the
-[walkthrough](extension-walkthrough.md#ios) shows the `ios-sim` build that
-compiles it on macOS.
+factory declaration's text on any platform; `extension check --swift`
+type-checks the library's Swift against the UIKit renderer and the iOS
+simulator SDK on macOS. The [walkthrough](extension-walkthrough.md#ios)
+shows the `ios-sim` build that compiles and links it.
 
 ## WebView (JavaScript)
 
@@ -273,12 +436,13 @@ normalization, is in [compiled extensions](compiled-extensions.md) and
 
 | Check | Runs | Proves |
 |---|---|---|
-| `extensiontest.Check(t, Definition())` in `go test` | Registration, WebView publication, manifest, API version, core capabilities, Swift and Java declarations, and the WebView registration in Node when installed | The library is consistent |
+| `extensiontest.Check(t, Definition())` in `go test` | Registration, WebView publication, manifest, API version, core capabilities, Swift, Java and Kotlin declarations, and the WebView registration in Node when installed | The library is consistent |
 | `nativeuitest.Open(...)`, `Action`, `FileResult`, `ServiceResult` | The real runtime and your Go policy, through the renderer protocol | Your continuation receives what your adapter returns, and bad results are rejected |
-| `gofastr-native extension check --pkg ./app --java` | The same static checks for every library the app imports (without running package init), plus `javac` against the Android SDK and renderer | Java compiles against adapter API 2 |
+| `gofastr-native extension check --pkg ./app --android` | The same static checks for every library the app imports (without running package init), plus `kotlinc` and `javac` against the Android SDK and renderer (`--java` is the older name) | Java and Kotlin compile against adapter API 2 |
+| `gofastr-native extension check --pkg ./app --swift` | `swiftc -typecheck` of each library's Swift with the UIKit renderer and the generated factory catalog, on macOS with Xcode | Swift compiles against adapter API 2 |
 | `go run ./cmd/preview` in an app made by `init` | The WebView renderer in headless or windowed Chromium | The WebView adapter mounts and runs in a browser |
 
-None of these run Swift or Java on a device. Build the app with
+None of these run Swift, Kotlin or Java on a device. Build the app with
 `gofastr-native build --renderer native` for Android, or on macOS for iOS, and
 try it on a device before calling a feature done.
 
@@ -309,4 +473,4 @@ API 1 is what gofastr-native v0.0.1 generated. To move a library to API 2:
    `scanner/v1`), list it in `replaces`. A library that served `scanner/v1` as
    a file extension with stub callbacks becomes `"kind": "service"` with no
    callbacks.
-5. Run `go test` with `extensiontest.Check` and `extension check --java`.
+5. Run `go test` with `extensiontest.Check` and `extension check --android`.

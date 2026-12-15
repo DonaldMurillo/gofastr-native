@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdmaps "maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -250,6 +251,73 @@ func (a app) AndroidExtensionPermissions() []string {
 	}
 	sort.Strings(permissions)
 	return permissions
+}
+
+// androidQuery is one <queries> child an extension asks for: a package
+// name, or an intent action.
+type androidQuery struct {
+	Package, Action string
+}
+
+// AndroidExtensionQueries lists the package and intent-action queries
+// compiled extensions declare, without repeats, in a stable order.
+func (a app) AndroidExtensionQueries() []androidQuery {
+	seen := map[string]bool{}
+	var names []string
+	for _, definition := range a.Extensions {
+		if definition.manifest.Android == nil {
+			continue
+		}
+		for _, query := range definition.manifest.Android.Queries {
+			if !seen[query] {
+				seen[query] = true
+				names = append(names, query)
+			}
+		}
+	}
+	sort.Strings(names)
+	queries := make([]androidQuery, 0, len(names))
+	for _, name := range names {
+		if extension.AndroidQueryIsAction(name) {
+			queries = append(queries, androidQuery{Action: name})
+		} else {
+			queries = append(queries, androidQuery{Package: name})
+		}
+	}
+	return queries
+}
+
+// AndroidManifestFeatures lists each host or extension feature once.
+// Host features are optional unless an extension requires them.
+func (a app) AndroidManifestFeatures() []extension.AndroidFeature {
+	camera := a.AndroidDeclaresCamera()
+	host := map[string]bool{
+		"android.hardware.bluetooth_le":       a.BluetoothLE,
+		"android.hardware.nfc":                a.AndroidNFC,
+		"android.hardware.sensor.stepcounter": a.AndroidSteps,
+		"android.hardware.camera.ar":          a.ARCoreAAR != "",
+		"android.hardware.camera":             camera,
+		"android.hardware.camera.autofocus":   camera,
+	}
+	required := map[string]bool{}
+	for name, enabled := range host {
+		if enabled {
+			required[name] = false
+		}
+	}
+	for _, definition := range a.Extensions {
+		if definition.manifest.Android == nil {
+			continue
+		}
+		for _, feature := range definition.manifest.Android.Features {
+			required[feature.Name] = required[feature.Name] || feature.Required
+		}
+	}
+	features := make([]extension.AndroidFeature, 0, len(required))
+	for _, name := range slices.Sorted(stdmaps.Keys(required)) {
+		features = append(features, extension.AndroidFeature{Name: name, Required: required[name]})
+	}
+	return features
 }
 
 // AndroidUSBReceiverPermission protects the USB permission callback on API 24–32.

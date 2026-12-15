@@ -75,7 +75,7 @@ func TestFolderImportUIKitSimulatorZeroWarnings(t *testing.T) {
 	// Strict -warnings-as-errors typecheck on standalone Foundation folder-import sources (macOS SDK).
 	macDir := t.TempDir()
 	macArgs := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-typecheck", "-warnings-as-errors",
-		"-module-cache-path", filepath.Join(macDir, "module-cache")}
+		"-module-cache-path", sharedSwiftModuleCache(t, "macosx", macDir)}
 	macArgs = append(macArgs, swiftSources(t, macDir, Sources,
 		"GofastrComponents.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrFolderImport.swift",
 	)...)

@@ -1,0 +1,194 @@
+# Writing view/v1 screens
+
+`nativeui.View` trees can be written two ways. The struct constructors
+(`TextNode`, `ButtonNode`, `WithStyle`, ...) spell out every field. The
+builder methods in `nativeui/view_builder.go` chain small modifiers onto a
+`View` and need no pointers or `&Struct{}` literals. Both produce the same
+`View`, so they mix freely and renderers see no difference.
+
+## Before and after
+
+A settings card with a title, a switch, an optional warning and a save
+button, first with struct literals:
+
+```go
+func settingsCard(enabled, dirty bool) nativeui.View {
+	children := []nativeui.View{
+		nativeui.TextNode("Sync", &nativeui.TextStyle{Size: 20, Weight: "semibold", ColorHex: "#F3F5F8"}),
+		nativeui.SwitchNode("Sync over cellular", enabled, "toggle", map[string]string{"key": "cellular"}),
+	}
+	if dirty {
+		children = append(children, nativeui.BadgeNode("Unsaved",
+			&nativeui.ViewStyle{Background: nativeui.Solid("#FBBF242E"), Padding: &nativeui.EdgeInsets{Top: 4, Leading: 8, Bottom: 4, Trailing: 8}, ClipShape: "capsule"},
+			&nativeui.TextStyle{Size: 13, Weight: "semibold", ColorHex: "#FBBF24"}))
+	}
+	save := nativeui.ButtonNode("Save", "save", nil).WithStyle(nativeui.ViewStyle{
+		Background: nativeui.Solid("#6AA8FF"),
+		Border:     &nativeui.BorderStyle{Radius: 10},
+		Padding:    &nativeui.EdgeInsets{Top: 12, Leading: 16, Bottom: 12, Trailing: 16},
+	})
+	save.Typography = &nativeui.TextStyle{Size: 16, Weight: "semibold", ColorHex: "#0B1220"}
+	children = append(children, save)
+	return nativeui.VStack(8, children...).WithStyle(nativeui.ViewStyle{
+		Background: nativeui.Solid("#1B202B"),
+		Border:     &nativeui.BorderStyle{ColorHex: "#2C3443", Width: 1, Radius: 16},
+		Padding:    nativeui.UniformPadding(16),
+	})
+}
+```
+
+The same card with the builder and design tokens:
+
+```go
+var tk = nativeui.DarkTokens()
+
+func settingsCard(enabled, dirty bool) nativeui.View {
+	return tk.Card(
+		tk.Headline("Sync"),
+		nativeui.Switch("Sync over cellular", enabled, "toggle").Param("key", "cellular"),
+		nativeui.When(dirty, tk.Badge("Unsaved", tk.Warning)),
+		tk.PrimaryButton("Save", "save"),
+	)
+}
+```
+
+## Modifiers return copies
+
+Every method takes the `View` by value and returns a new one. Before it
+changes `Style`, `Typography`, `Gestures`, `Animation` or the `Values` map, it
+copies that part, and `Append` builds a new `Children` slice. A styled base
+can be branched without either branch reaching back into it:
+
+```go
+tile := nativeui.Box().Bg(tk.SurfaceElevated).Radius(tk.RadiusLG).Padding(tk.SpaceLG)
+selected := tile.Border(tk.Accent, 2, tk.RadiusLG) // tile has no border
+pressed := tile.Opacity(0.6).Scale(0.98)          // tile is unchanged
+```
+
+Order matters where two methods touch the same field. `Border(hex, width,
+radius)` replaces the whole border, while `Radius(r)` changes only the
+radius. `Font(size, weight, color)` leaves a property alone when its argument
+is zero or empty.
+
+Methods use different names where a `View` field already has the obvious
+one:
+
+| Method | Sets |
+| --- | --- |
+| `Named(id)` | `ID` (same as `WithID`) |
+| `Gap`, `ColGap` | `Spacing`, `ColumnSpacing` |
+| `AlignItems`, `JustifyContent` | `Align`, `Justify` |
+| `Lines(n)` | `MaxLines` |
+| `SetDisabled(b)` | `Disabled` |
+| `WithLabel`, `WithIcon`, `WithPlaceholder`, `WithKeyboard` | `Label`, `Icon`, `Placeholder`, `Keyboard` |
+| `AsSecure`, `AsMultiline`, `LimitLength(n)`, `OnChange(action)` | text input fields |
+| `Stepped(step)`, `AsMenu()`, `ContentFit(mode)` | `Step`, `PickerStyle`, `ContentMode` |
+| `Tint`, `PlaceholderColor`, `Backdrop`, `DismissWith` | `TintHex`, `PlaceholderHex`, `BackdropHex`, `DismissAction` |
+| `Param`, `Params` | `Values` |
+| `Navigate(route)` | `Destination` |
+| `A11y`, `A11yLabel`, `A11yHint`, `A11yID` | accessibility fields |
+
+Style modifiers cover background (`Bg`, `BgLinear`, `BgRadial`, `Blur`),
+border and shadow (`Border`, `BorderGradient`, `Radius`, `Shadow`), padding
+(`Padding`, `PaddingXY`, `PaddingEdges` in top, leading, bottom, trailing
+order), size (`Flex`, `Width`, `Height`, `Size`, `MinSize`, `MaxSize`,
+`WidthFrac`, `HeightFrac`, `AspectRatio`), transforms (`Opacity`, `Rotate`,
+`Scale`, `Offset`) and clipping (`ClipToBounds`, `ClipCircle`, `ClipCapsule`,
+`ClipRounded`). Text modifiers are `Font`, `FontSize`, `FontWeight`,
+`TextColor`, `TextAlign`, `Tabular`, `Monospace`, `AdjustsToFit` and
+`TextShadow`.
+
+## Gestures and animation
+
+Gestures and animations take functional options instead of struct pointers.
+Adding one gesture keeps the others on the node.
+
+```go
+row := tk.Card(tk.Body(task.Title)).
+	Named("task-"+task.ID).
+	OnTap("open", nativeui.TapParam("id", task.ID), nativeui.TapFlash("#FFFFFF22")).
+	OnHold("menu", nativeui.HoldDelay(400), nativeui.HoldHaptic("medium")).
+	Draggable(task.ID, nativeui.DragPreview(task.Title, tk.Accent)).
+	Animate("spring", 300, nativeui.AnimDamping(0.8))
+
+trash := nativeui.Box(tk.Caption("Drop to delete")).
+	Padding(tk.SpaceLG).
+	DropTarget("delete", nativeui.DropHighlight(tk.Danger+"33"), nativeui.DropBanner("Deleted"))
+```
+
+The options are `TapHaptic`, `TapFlash`, `TapGuard`, `TapGuardEdges`,
+`TapParam(s)`; `HoldDelay`, `HoldRepeat`, `HoldDragCancel`, `HoldHaptic`,
+`HoldParam(s)`; `DragPreview`, `DragMultiTouchRemove`, `DragSwirl`,
+`DragBanners`, `DragExcludeTarget`, `DragSnapshotSource`; `DropHighlight`,
+`DropBanner`, `DropParam(s)`; and `AnimDelay`, `AnimDamping`, `AnimRepeat`,
+`AnimInfinite`, `AnimAutoReverse`. `WithMotion` still attaches a motion
+driver next to them.
+
+## Conditions and lists
+
+`When(cond, view)` returns a zero `View` when `cond` is false. A zero view is
+not a valid node, so put it only where zero views are dropped: the `*Compact`
+containers (`VStackCompact`, `HStackCompact`, `ZStackCompact`, `BoxCompact`,
+`GridCompact`, `AdaptiveGridCompact`, `ScrollCompact`), the overlays
+(`Sheet`, `CenterModal`, `Popover`, `FullScreenOverlay`), `Append`,
+`CompactViews` and `MapViews`. `tk.Card` and `tk.Sheet` drop them too.
+
+```go
+rows := nativeui.MapViews(tasks, func(i int, t Task) nativeui.View {
+	return nativeui.When(!t.Archived, taskRow(t))
+})
+
+body := nativeui.VStackCompact(tk.SpaceLG,
+	tk.Title("Tasks"),
+	nativeui.If(len(rows) == 0, tk.Muted("Nothing to do."), nativeui.VStack(tk.SpaceSM, rows...)),
+	nativeui.When(canEdit, tk.PrimaryButton("New task", "new")),
+)
+```
+
+## Leaf constructors
+
+`Text(s)`, `Button(label, action)`, `IconButton(icon, a11yLabel, action)`,
+`Badge(label)`, `Switch(label, checked, action)`, `Divider(hex)`,
+`ImageView(source)`, `TextInput(value, action)`, `Slider(value, lo, hi,
+action)` and `Picker(options, selected, action)` with `PickerOption(value,
+label)` cover the common controls. `ImageView` and `PickerOption` have those
+names because the package already has `Image` and `Option` types. `Stop(hex,
+location)` builds a gradient stop for `BgLinear`, `BgRadial` and
+`BorderGradient`.
+
+## Design tokens
+
+`DesignTokens` holds a palette, a spacing scale (`SpaceXS` to `SpaceXL`),
+corner radii (`RadiusSM`, `RadiusMD`, `RadiusLG`, `RadiusPill`) and type sizes
+(`SizeCaption` to `SizeDisplay`). `DarkTokens()` and `LightTokens()` are the
+presets. In both, every text color reaches a 4.5:1 contrast ratio on
+`Canvas`, `Surface` and `SurfaceElevated`, and `AccentInk` reaches it on
+`Accent` and `Danger`; the unit tests check this. Copy a preset and change
+fields to make your own:
+
+```go
+brand := nativeui.LightTokens()
+brand.Accent = "#0F766E"
+```
+
+Token methods build styled views: `Display`, `Title`, `Headline`, `Body`,
+`Caption`, `Muted`, `Card`, `PrimaryButton`, `SecondaryButton`,
+`DangerButton`, `Badge(label, hex)`, `Divider`, `TextInput(value,
+placeholder, action)` and `Sheet(open, dismissAction, children...)`. Their
+results are ordinary views, so any modifier can follow them.
+
+`tk.ScreenTheme(fullBleed)` returns the matching `*ScreenTheme`:
+
+```go
+func screen(ctx context.Context, req nativeui.Request) (nativeui.Screen, error) {
+	root := nativeui.VStackCompact(tk.SpaceLG,
+		tk.Title("Settings"),
+		settingsCard(prefs.Cellular, prefs.Dirty),
+	).Padding(tk.SpaceLG).SafeArea()
+	return nativeui.Screen{Title: "Settings", View: &root, Theme: tk.ScreenTheme(false)}, nil
+}
+```
+
+The builder does not validate anything itself. `App.Render` validates the
+finished tree as before, so an undeclared action, a bad hex color or an
+out-of-range value is still reported there.

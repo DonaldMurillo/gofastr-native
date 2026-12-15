@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
@@ -39,6 +40,7 @@ type AppEvents struct {
 	backgroundLocation  eventQueue[location.Fix]
 	notificationReplies eventQueue[notifications.Reply]
 	mediaControls       mediaControlEvents
+	extensions          map[string]*eventQueue[ExtensionEvent]
 }
 
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
@@ -201,6 +203,7 @@ func (events *AppEvents) Close() {
 	events.geofences.close()
 	events.backgroundLocation.close()
 	events.notificationReplies.close()
+	events.closeExtensions()
 	events.mediaControls.close()
 	events.motion.close()
 	for _, source := range events.sources {
@@ -560,6 +563,9 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 	switch command.Kind {
 	case "notification-reply":
 		events.notificationReplies.offer(*command.NotificationReply)
+	case "extension-event":
+		wire := command.ExtensionEvent
+		events.offerExtension(ExtensionEvent{Name: wire.Name, Payload: json.RawMessage(wire.Payload)})
 	case "lifecycle":
 		if !source.lifecycle {
 			reply.Error = commandFailure("unsupported", "App lifecycle events are unavailable.")

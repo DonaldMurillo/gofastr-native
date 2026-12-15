@@ -1,6 +1,6 @@
-// Package extgen generates Swift and Java wire types from the Go structs an
-// extension library already uses for its payloads, so adapters decode the
-// same JSON the Go side encodes without hand-copied structs.
+// Package extgen generates Swift, Kotlin and Java wire types from the Go
+// structs an extension library already uses for its payloads, so adapters
+// decode the same JSON the Go side encodes without hand-copied structs.
 //
 // Generate reads one Go package directory with go/parser; it does not build
 // or import the package. It starts from Config.Types, or from every struct
@@ -10,27 +10,44 @@
 //
 // Field types map as follows:
 //
-//	Go                Swift            Java
-//	string            String           String
-//	bool              Bool             boolean
-//	int, int64        Int, Int64       long
-//	int32             Int32            int
-//	float32, float64  Float, Double    float, double
-//	[]T               [T]              List<T>
-//	map[string]T      [String: T]      Map<String, T>
-//	*T                T?               boxed T, null when absent
-//	struct S          S                S
+//	Go                Swift              Kotlin             Java
+//	string            String             String             String
+//	bool              Bool               Boolean            boolean
+//	int, int64        Int, Int64         Long               long
+//	int32             Int32              Int                int
+//	uint, uint64      UInt, UInt64       Long               long
+//	uint32            UInt32             Long               long
+//	float32, float64  Float, Double      Float, Double      float, double
+//	[]byte            Data               ByteArray          byte[]
+//	json.RawMessage   JSONValue          Any                Object
+//	[]T               [T]                List<T>            List<T>
+//	map[string]T      [String: T]        Map<String, T>     Map<String, T>
+//	*T                T?                 T?                 boxed T, null when absent
+//	struct S          S                  S                  S
+//	enum E            E                  E                  E
 //
-// Named types in the package with one of these as underlying type, such as
-// "type Operation string", map as that type. Any other type (channels,
-// functions, interfaces, []byte, fixed arrays, unsigned integers, types
-// from other packages, embedded or anonymous structs) is an error that
-// names the field.
+// []byte travels as standard base64 with padding, as encoding/json writes
+// it. Kotlin and Java hold unsigned integers in a long and reject negative
+// values and values above 2^63-1. json.RawMessage holds any JSON value: in
+// Swift the generated JSONValue enum, in Kotlin and Java the org.json value
+// (JSONObject, JSONArray, String, Number, Boolean or JSONObject.NULL).
 //
-// A field is optional (Swift Optional, Java boxed and nullable) when it is a
-// pointer or its json tag has omitempty or omitzero. A required slice or map
-// decodes a missing or null value as empty, matching Go's encoding of a nil
-// slice or map.
+// A named type in the package with string or integer underlying type and
+// at least one exported constant of that type, such as "type Mode string"
+// with "const Fast Mode = "fast"", is an enum: a Swift enum with raw values,
+// a Kotlin enum class and a Java enum, each with the constants' wire values.
+// Decoding a value that is not one of the constants fails, so give a
+// required enum field a constant for its zero value or mark it omitempty.
+// Any other named type with one of the supported types as underlying type,
+// such as "type Operation string" without constants, maps as that type. Any
+// other type (channels, functions, interfaces, fixed arrays, uint8 and
+// uint16, types from other packages, embedded or anonymous structs) is an
+// error that names the field.
+//
+// A field is optional (Swift Optional, Kotlin nullable, Java boxed and
+// nullable) when it is a pointer or its json tag has omitempty or omitzero. A
+// required slice, map or []byte decodes a missing or null value as empty,
+// matching Go's encoding of a nil slice or map.
 package extgen
 
 import (
@@ -59,9 +76,13 @@ const Directive = "//gofastr:extgen"
 type Language string
 
 const (
-	Swift Language = "swift"
-	Java  Language = "java"
+	Swift  Language = "swift"
+	Kotlin Language = "kotlin"
+	Java   Language = "java"
 )
+
+// Languages lists every supported language in generation order.
+var Languages = []Language{Swift, Kotlin, Java}
 
 // Config describes one generation run.
 type Config struct {
@@ -70,14 +91,17 @@ type Config struct {
 	// Types lists the root struct names. Empty means every struct with a
 	// Directive line in its doc comment, or every exported struct if none has.
 	Types []string
-	// Languages defaults to Swift and Java.
+	// Languages defaults to Swift and Java, with Kotlin in place of Java
+	// when the manifest's Android sources list <Namespace>.kt, or list Kotlin
+	// sources and no <Namespace>.java.
 	Languages []Language
-	// Namespace names the Swift enum and the Java class that hold the
-	// generated types. It defaults to the Go package name in UpperCamelCase
-	// followed by "Wire", such as WalletWire.
+	// Namespace names the Swift enum, the Kotlin object and the Java class
+	// that hold the generated types. It defaults to the Go package name in
+	// UpperCamelCase followed by "Wire", such as WalletWire.
 	Namespace string
-	// JavaPackage defaults to the package of the manifest's Android factory,
-	// or dev.gofastr.nativeui when there is no manifest or the factory is a
+	// JavaPackage is the package of the Kotlin and Java output. It defaults
+	// to the package of the manifest's Android factory, or
+	// dev.gofastr.nativeui when there is no manifest or the factory is a
 	// simple class name.
 	JavaPackage string
 	// Skeleton also returns adapter skeletons for a service or component
@@ -99,13 +123,9 @@ type File struct {
 
 // Generate parses cfg.Dir and returns the generated files, sorted by name.
 func Generate(cfg Config) ([]File, error) {
-	languages := cfg.Languages
-	if len(languages) == 0 {
-		languages = []Language{Swift, Java}
-	}
-	for _, language := range languages {
-		if language != Swift && language != Java {
-			return nil, fmt.Errorf("extgen: unknown language %q; use swift or java", language)
+	for _, language := range cfg.Languages {
+		if !slices.Contains(Languages, language) {
+			return nil, fmt.Errorf("extgen: unknown language %q; use swift, kotlin or java", language)
 		}
 	}
 	pkg, err := load(cfg.Dir, cfg.Types)
@@ -140,12 +160,23 @@ func Generate(cfg Config) ([]File, error) {
 	if !javaPackagePattern.MatchString(javaPackage) {
 		return nil, fmt.Errorf("extgen: invalid Java package %q", javaPackage)
 	}
+	languages := cfg.Languages
+	if len(languages) == 0 {
+		languages = defaultLanguages(manifest, hasManifest, namespace)
+	}
+	languages = slices.Clone(languages)
+	slices.SortFunc(languages, func(first, second Language) int {
+		return slices.Index(Languages, first) - slices.Index(Languages, second)
+	})
+	languages = slices.Compact(languages)
 	g := &generator{pkg: pkg, namespace: namespace, javaPackage: javaPackage}
 	var files []File
 	for _, language := range languages {
 		switch language {
 		case Swift:
 			files = append(files, File{Name: namespace + ".swift", Language: Swift, Content: g.swift()})
+		case Kotlin:
+			files = append(files, File{Name: namespace + ".kt", Language: Kotlin, Content: g.kotlin()})
 		case Java:
 			files = append(files, File{Name: namespace + ".java", Language: Java, Content: g.java()})
 		}
@@ -169,6 +200,19 @@ func Generate(cfg Config) ([]File, error) {
 	}
 	sort.Slice(files, func(first, second int) bool { return files[first].Name < files[second].Name })
 	return files, nil
+}
+
+// defaultLanguages is Swift and Java, with Kotlin in place of Java when the
+// manifest's Android adapter is written in Kotlin.
+func defaultLanguages(manifest extension.Manifest, hasManifest bool, namespace string) []Language {
+	android := Java
+	if hasManifest && manifest.Android != nil {
+		sources := manifest.Android.Sources
+		if slices.Contains(sources, namespace+".kt") || manifest.Android.HasKotlin() && !slices.Contains(sources, namespace+".java") {
+			android = Kotlin
+		}
+	}
+	return []Language{Swift, android}
 }
 
 func readManifest(dir string) (extension.Manifest, bool, error) {
@@ -203,6 +247,8 @@ var reservedTypeNames = map[string]bool{
 	"Iterator": true, "JSONArray": true, "JSONDecoder": true, "JSONEncoder": true, "JSONException": true,
 	"JSONObject": true, "LinkedHashMap": true, "ArrayList": true, "List": true, "Long": true, "Map": true,
 	"Number": true, "Object": true, "Optional": true, "Self": true, "String": true, "Type": true, "UTF8": true,
+	"ByteArray": true, "JSONValue": true, "UInt": true, "UInt32": true, "UInt64": true, "Unit": true,
+	"Enum": true, "Companion": true, "Base64": true,
 }
 
 type kind int
@@ -218,14 +264,42 @@ const (
 	kList
 	kMap
 	kStruct
+	kUint
+	kUint32
+	kUint64
+	kBytes
+	kRaw
+	kEnum
 )
 
 // typeRef is a resolved field type.
 type typeRef struct {
 	kind     kind
-	elem     *typeRef // kList, kMap
-	name     string   // kStruct
-	nullable bool     // reached through a pointer
+	elem     *typeRef  // kList, kMap
+	name     string    // kStruct, kEnum
+	enum     *enumType // kEnum
+	nullable bool      // reached through a pointer
+}
+
+// enumType is a named string or integer type with exported constants.
+type enumType struct {
+	name   string
+	base   kind // kString or an integer kind
+	values []enumValue
+}
+
+type enumValue struct {
+	goName string
+	text   string // string enums
+	number int64  // integer enums
+}
+
+// constDecl is one exported constant whose declared type is a local named
+// type, kept until that type turns out to be an enum.
+type constDecl struct {
+	name  string
+	value ast.Expr
+	iota  int64
 }
 
 type field struct {
@@ -243,6 +317,23 @@ type structType struct {
 type pkgModel struct {
 	name    string
 	structs []*structType // sorted by name
+	enums   []*enumType   // sorted by name
+}
+
+// uses reports whether any field reaches a type of kind k.
+func (p *pkgModel) uses(k kind) bool {
+	var reaches func(ref *typeRef) bool
+	reaches = func(ref *typeRef) bool {
+		return ref != nil && (ref.kind == k || reaches(ref.elem))
+	}
+	for _, s := range p.structs {
+		for _, f := range s.fields {
+			if reaches(f.ref) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *pkgModel) has(name string) bool {
@@ -250,12 +341,15 @@ func (p *pkgModel) has(name string) bool {
 }
 
 type loader struct {
-	fset    *token.FileSet
-	specs   map[string]*ast.TypeSpec
-	marked  []string
-	done    map[string]*structType
-	queue   []string
-	pending map[string]bool
+	fset        *token.FileSet
+	specs       map[string]*ast.TypeSpec
+	marked      []string
+	done        map[string]*structType
+	queue       []string
+	pending     map[string]bool
+	consts      map[string][]constDecl
+	enums       map[string]*enumType
+	jsonAliases map[string]bool
 }
 
 // load parses the package's non-test Go files and resolves the root structs
@@ -265,7 +359,8 @@ func load(dir string, roots []string) (*pkgModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &loader{fset: token.NewFileSet(), specs: map[string]*ast.TypeSpec{}, done: map[string]*structType{}, pending: map[string]bool{}}
+	l := &loader{fset: token.NewFileSet(), specs: map[string]*ast.TypeSpec{}, done: map[string]*structType{}, pending: map[string]bool{},
+		consts: map[string][]constDecl{}, enums: map[string]*enumType{}, jsonAliases: map[string]bool{}}
 	pkgName := ""
 	for _, entry := range entries {
 		name := entry.Name()
@@ -281,8 +376,21 @@ func load(dir string, roots []string) (*pkgModel, error) {
 		} else if file.Name.Name != pkgName {
 			return nil, fmt.Errorf("extgen: %s has packages %s and %s", dir, pkgName, file.Name.Name)
 		}
+		for _, imported := range file.Imports {
+			if path, err := strconv.Unquote(imported.Path.Value); err == nil && path == "encoding/json" {
+				alias := "json"
+				if imported.Name != nil {
+					alias = imported.Name.Name
+				}
+				l.jsonAliases[alias] = true
+			}
+		}
 		for _, decl := range file.Decls {
 			gen, ok := decl.(*ast.GenDecl)
+			if ok && gen.Tok == token.CONST {
+				l.collectConsts(gen)
+				continue
+			}
 			if !ok || gen.Tok != token.TYPE {
 				continue
 			}
@@ -345,6 +453,10 @@ func load(dir string, roots []string) (*pkgModel, error) {
 		model.structs = append(model.structs, s)
 	}
 	sort.Slice(model.structs, func(first, second int) bool { return model.structs[first].name < model.structs[second].name })
+	for _, e := range l.enums {
+		model.enums = append(model.enums, e)
+	}
+	sort.Slice(model.enums, func(first, second int) bool { return model.enums[first].name < model.enums[second].name })
 	if err := checkCycles(model); err != nil {
 		return nil, err
 	}
@@ -458,6 +570,15 @@ func (l *loader) resolve(expr ast.Expr, where string, seen map[string]bool) (*ty
 			if spec.TypeParams != nil {
 				return nil, fmt.Errorf("extgen: %s: generic type %s is not supported", where, node.Name)
 			}
+			if len(l.consts[node.Name]) > 0 {
+				enum, err := l.enum(node.Name, where)
+				if err != nil {
+					return nil, err
+				}
+				if enum != nil {
+					return &typeRef{kind: kEnum, name: node.Name, enum: enum}, nil
+				}
+			}
 			return l.resolve(spec.Type, where+" ("+node.Name+")", seen)
 		}
 		switch node.Name {
@@ -475,10 +596,16 @@ func (l *loader) resolve(expr ast.Expr, where string, seen map[string]bool) (*ty
 			return &typeRef{kind: kFloat32}, nil
 		case "float64":
 			return &typeRef{kind: kFloat64}, nil
+		case "uint":
+			return &typeRef{kind: kUint}, nil
+		case "uint32":
+			return &typeRef{kind: kUint32}, nil
+		case "uint64":
+			return &typeRef{kind: kUint64}, nil
 		case "any":
 			return nil, fmt.Errorf("extgen: %s: any is not supported; use a named struct", where)
 		}
-		return nil, fmt.Errorf("extgen: %s: type %s is not supported; use string, bool, int, int32, int64, float32, float64, a slice, map[string]T, a pointer or a struct in this package", where, node.Name)
+		return nil, fmt.Errorf("extgen: %s: type %s is not supported; use string, bool, int, int32, int64, uint, uint32, uint64, float32, float64, []byte, json.RawMessage, a slice, map[string]T, a pointer, or a struct or enum in this package", where, node.Name)
 	case *ast.StarExpr:
 		ref, err := l.resolve(node.X, where, seen)
 		if err != nil {
@@ -492,7 +619,7 @@ func (l *loader) resolve(expr ast.Expr, where string, seen map[string]bool) (*ty
 			return nil, fmt.Errorf("extgen: %s: fixed-size arrays are not supported; use a slice", where)
 		}
 		if ident, ok := node.Elt.(*ast.Ident); ok && (ident.Name == "byte" || ident.Name == "uint8") && l.specs[ident.Name] == nil {
-			return nil, fmt.Errorf("extgen: %s: []byte is not supported; use a base64 string field", where)
+			return &typeRef{kind: kBytes}, nil
 		}
 		elem, err := l.resolve(node.Elt, where+"[]", copySeen(seen))
 		if err != nil {
@@ -510,6 +637,9 @@ func (l *loader) resolve(expr ast.Expr, where string, seen map[string]bool) (*ty
 		}
 		return &typeRef{kind: kMap, elem: elem}, nil
 	case *ast.SelectorExpr:
+		if pkg, ok := node.X.(*ast.Ident); ok && l.jsonAliases[pkg.Name] && node.Sel.Name == "RawMessage" {
+			return &typeRef{kind: kRaw}, nil
+		}
 		return nil, fmt.Errorf("extgen: %s: type %s from another package is not supported; declare the wire shape in this package", where, exprString(node))
 	case *ast.InterfaceType:
 		return nil, fmt.Errorf("extgen: %s: interface types are not supported; use a named struct", where)
