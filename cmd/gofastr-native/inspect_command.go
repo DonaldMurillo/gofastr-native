@@ -110,10 +110,10 @@ func inspectProfiles() []inspectProfile {
 	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
 	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
 		"table", "grid", "rich-text", "view", "view-patch", "sectioned-list", "list-reorder", "photos",
-		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review")
+		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review", "viewport")
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "widgets")
 	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table", "view", "view-patch")
+	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table", "view", "view-patch", "viewport")
 	setSupport(android, "available", "screen-orientation", "sectioned-list", "list-reorder")
 	android[string(nativeui.CapabilityStatusBar)] = "available"
 	android[string(nativeui.CapabilityVideo)] = "available"
@@ -124,7 +124,7 @@ func inspectProfiles() []inspectProfile {
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets", "widget-actions")
 	// WebView with the bundled file adapter and no host or optional browser APIs.
 	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live",
-		"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "view", "view-patch", "sectioned-list", "list-reorder")
+		"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "view", "view-patch", "sectioned-list", "list-reorder", "viewport")
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
 	// Trusted Android WebView on API 29+ with handlers and network status enabled.
@@ -190,7 +190,7 @@ func inspectProfiles() []inspectProfile {
 			setSupport(caps, "available", "live")
 		}
 		if renderer == "gpu" {
-			setSupport(caps, "available", "view", "view-patch")
+			setSupport(caps, "available", "view", "view-patch", "viewport")
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
 		if renderer == "appkit" {

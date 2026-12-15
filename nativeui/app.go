@@ -333,6 +333,7 @@ func (app *App) actionRequest(ctx context.Context, destination, action string, v
 			}
 		}
 	}
+	request.Viewport = viewportFrom(ctx)
 	return screen, request, err
 }
 
@@ -555,6 +556,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 	if err != nil {
 		return Screen{}, err
 	}
+	request.Viewport = viewportFrom(ctx)
 	screen, err := route.Screen(ctx, request)
 	if err != nil {
 		return Screen{}, err

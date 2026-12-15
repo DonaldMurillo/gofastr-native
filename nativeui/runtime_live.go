@@ -47,6 +47,7 @@ func (runtime *Runtime) watch(ctx context.Context, session *runtimeSession, comm
 		reply.Error = commandFailure("invalid_request", "This route does not support live reads.")
 		return reply
 	}
+	request.Viewport = viewportFrom(ctx)
 	runtime.cancelWatch(session)
 	if session.watchWorker {
 		reply.Error = commandFailure("pending", "The preceding live read is stopping.")

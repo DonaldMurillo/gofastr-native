@@ -63,19 +63,23 @@ var liveAdapter string
 //go:embed lifecycle.js
 var lifecycleAdapter string
 
+//go:embed viewport.js
+var viewportAdapter string
+
 var rendererStyle = registry.RegisterStyle("gfm-webview", func(style.Theme) string { return stylesheet })
 var rendererForeground = registry.RegisterBehavior("gfm-webview-foreground", foregroundAdapter, registry.Markers("[data-gfw-screen]"))
 var rendererServices = registry.RegisterBehavior("gfm-webview-services", servicesAdapter, registry.Markers("[data-gfw-screen]"),
 	registry.Requires("gfm-webview-foreground", "gfm-webview-components"))
 var rendererLive = registry.RegisterBehavior("gfm-webview-live", liveAdapter, registry.Markers("[data-gfw-screen]"), registry.Requires("gfm-webview-components"))
 var rendererLifecycle = registry.RegisterBehavior("gfm-webview-lifecycle", lifecycleAdapter, registry.Markers("[data-gfw-screen]"), registry.Requires(headless.LeaveGuardBehaviorName))
+var rendererViewport = registry.RegisterBehavior("gfm-webview-viewport", viewportAdapter, registry.Markers("[data-gfw-screen]"))
 var rendererComponents = registry.RegisterBehavior("gfm-webview-components", componentsAdapter, registry.Markers("[data-gfw-screen]"))
 var rendererRendering = registry.RegisterBehavior("gfm-webview-rendering", renderingAdapter, registry.Markers("[data-gfw-screen]"))
 var rendererFiles = registry.RegisterBehavior("gfm-webview-files", filesAdapter, registry.Markers("[data-gfw-screen]"),
 	registry.Requires("gfm-webview-foreground", "gfm-webview-components"))
 var rendererPresentation = registry.RegisterBehavior("gfm-webview-presentation", presentationAdapter, registry.Markers("[data-gfw-screen]"), registry.Requires("gfm-webview-foreground"))
 var rendererBehavior = registry.RegisterBehavior("gfm-webview", behavior, registry.Markers("[data-gfw-screen]"),
-	registry.Requires(headless.LeaveGuardBehaviorName, "gfm-webview-presentation", "gfm-webview-files", "gfm-webview-components", "gfm-webview-rendering", "gfm-webview-services", "gfm-webview-live", "gfm-webview-lifecycle"),
+	registry.Requires(headless.LeaveGuardBehaviorName, "gfm-webview-presentation", "gfm-webview-files", "gfm-webview-components", "gfm-webview-rendering", "gfm-webview-services", "gfm-webview-live", "gfm-webview-lifecycle", "gfm-webview-viewport"),
 	registry.Interactions(registry.Interaction{Event: "click", Selector: "[data-gfw-screen] [form=\"gfw-form\"]"}))
 
 // Renderer adapts an immutable registry to the existing GoFastr web host.
@@ -186,7 +190,13 @@ func (screen *pageScreen) Load(ctx context.Context) error {
 			destination = root.RequestURI()
 		}
 	}
-	definition, err := screen.renderer.screens.Render(ctx, destination, nil)
+	var definition nativeui.Screen
+	var err error
+	if viewport, ok := requestViewport(appui.RequestFromContext(ctx)); ok {
+		definition, err = screen.renderer.screens.RenderWithViewport(ctx, destination, nil, viewport)
+	} else {
+		definition, err = screen.renderer.screens.Render(ctx, destination, nil)
+	}
 	screen.definition, screen.err = &definition, err
 	return nil
 }

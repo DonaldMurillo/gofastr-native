@@ -257,6 +257,11 @@ type Request struct {
 	// for a device-service continuation. Values may contain newer editor text.
 	Service       *ServiceRequest
 	ServiceValues map[string]string
+	// Viewport is the latest window size the renderer connection reported,
+	// or the zero value when it reported none. Use it to choose a phone,
+	// tablet or landscape layout. A "viewport" command renders the screen
+	// again when the window changes.
+	Viewport Viewport
 }
 
 // Navigation requests one native stack operation. Push and sheet destinations
