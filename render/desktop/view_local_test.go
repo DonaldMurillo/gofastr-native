@@ -174,12 +174,13 @@ func TestViewLocalSequenceRunsOnTriggerAndCompletesInOrder(t *testing.T) {
 	}
 
 	vh.tap(vh.center("#roll"))
-	vh.clock.advance(200 * time.Millisecond)
+	vh.clock.advance(100 * time.Millisecond)
 	if acted, animating := vh.host.tick(vh.clock.now()); acted || !animating {
 		t.Fatalf("mid-spin: acted %v, animating %v", acted, animating)
 	}
-	if m := vh.visual("#die").m; m.simple() {
-		t.Fatal("the die does not turn mid-spin")
+	// A quarter of the way through 720 degrees is half a turn.
+	if m := vh.visual("#die").m; !viewNear(m.a, -1) || !viewNear(m.d, -1) {
+		t.Fatalf("the die is not half turned mid-spin: %+v", m)
 	}
 	// A second roll restarts the run, dropping the first one's completions.
 	vh.tap(vh.center("#roll"))
