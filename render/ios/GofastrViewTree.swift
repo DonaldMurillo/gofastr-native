@@ -10,6 +10,9 @@ final class MobileViewTreeHost: UIView {
     var onAction: ((String, [String: String]) -> Void)?
     var onDestination: ((String) -> Void)?
     var onComponentEvent: ((MobileComponentEvent) -> Void)?
+    /// Reports the system Reduce Motion setting. Every view/v1 animation,
+    /// motion spring, drag puck bounce and repeating animation reads it here.
+    var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
 
     private var active = true
     private var currentTree: MobileViewNode?
@@ -22,8 +25,9 @@ final class MobileViewTreeHost: UIView {
     private var motionNodes: [MountedNode] = []
     private var slotHostsByID: [String: MobileComponentViews] = [:]
     private var mountedSlotIDs = Set<String>()
-    private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel)] = []
+    private var dropZones: [(id: String, view: UIView, zone: MobileViewDropZone, highlightView: UIView, bannerLabel: UILabel, disabled: Bool)] = []
     private var interactiveHoldViews: [MobileInteractiveNodeView] = []
+    private var accessibleWrappers: [MountedNode] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
 
@@ -135,6 +139,8 @@ final class MobileViewTreeHost: UIView {
         }
         addGestureRecognizer(touchCounter)
         setupDragPuck()
+        NotificationCenter.default.addObserver(self, selector: #selector(reduceMotionStatusDidChange),
+                                               name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -208,6 +214,7 @@ final class MobileViewTreeHost: UIView {
         motionNodes.removeAll()
         interactiveHoldViews.removeAll()
         dropZones.removeAll()
+        accessibleWrappers.removeAll()
 
         if let tree {
             let oldRoot = rootMounted
@@ -248,6 +255,7 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
+            refreshAccessibility()
         } else {
             rootMounted?.rootView.removeFromSuperview()
             rootMounted = nil
@@ -277,6 +285,7 @@ final class MobileViewTreeHost: UIView {
         mountedByID.removeAll()
         motionNodes.removeAll()
         dropZones.removeAll()
+        accessibleWrappers.removeAll()
         disposeSlots()
         rootMounted?.rootView.removeFromSuperview()
         rootMounted = nil
@@ -428,11 +437,13 @@ final class MobileViewTreeHost: UIView {
             }
         }
         if let wrapper = m.rootView as? MobileInteractiveNodeView {
+            accessibleWrappers.append(m)
             if node.gestures?.onTap != nil || node.gestures?.onHold != nil {
                 interactiveHoldViews.append(wrapper)
             }
             if let drop = node.gestures?.dropTarget, let hl = m.dropHighlight, let banner = m.dropBanner {
-                dropZones.append((id: node.id ?? ObjectIdentifier(wrapper).debugDescription, view: wrapper, zone: drop, highlightView: hl, bannerLabel: banner))
+                dropZones.append((id: node.id ?? ObjectIdentifier(wrapper).debugDescription, view: wrapper, zone: drop,
+                                  highlightView: hl, bannerLabel: banner, disabled: node.disabled == true))
             }
         }
         if node.gestures?.motion != nil {
@@ -463,7 +474,7 @@ final class MobileViewTreeHost: UIView {
                 prev.accessibilityHint != next.accessibilityHint ||
                 prev.accessibilityId != next.accessibilityId ||
                 prev.text != next.text || prev.label != next.label {
-                applyAccessibility(existing.rootView, node: next)
+                applyAccessibility(existing.rootView, inner: existing.innerView, node: next)
             }
             if prev.animation != next.animation, let anim = next.animation {
                 applyAnimation(anim, to: existing.rootView, nodeID: next.id)
@@ -542,7 +553,7 @@ final class MobileViewTreeHost: UIView {
         if let btn = inner as? UIButton {
             btn.addAction(UIAction { [weak mounted] _ in
                 mounted?.buttonAction?()
-            }, for: .touchUpInside)
+            }, for: .primaryActionTriggered)
         } else if node.kind == "switch", let row = inner as? UIStackView,
                   let toggle = row.arrangedSubviews.last as? UISwitch {
             toggle.addAction(UIAction { [weak mounted] action in
@@ -556,7 +567,7 @@ final class MobileViewTreeHost: UIView {
         if let wrapper = rootView as? MobileInteractiveNodeView {
             setupWrapper(mounted, wrapper: wrapper, inner: inner, node: node)
         }
-        applyAccessibility(rootView, node: node)
+        applyAccessibility(rootView, inner: inner, node: node)
         if let anim = node.animation {
             applyAnimation(anim, to: rootView, nodeID: node.id)
         }
@@ -978,6 +989,7 @@ final class MobileViewTreeHost: UIView {
         toggle.accessibilityLabel = node.accessibilityLabel ?? lbl.text
         toggle.accessibilityHint = node.accessibilityHint
         lbl.isAccessibilityElement = false
+        lbl.accessibilityElementsHidden = true // the switch carries this label
         toggle.isOn = node.checked == true
         toggle.isEnabled = node.disabled != true
         if let hex = node.tintHex {
@@ -1138,6 +1150,9 @@ final class MobileViewTreeHost: UIView {
             if m.dropHighlight == nil {
                 let hl = UIView()
                 hl.isUserInteractionEnabled = false
+                // Drop feedback is visual only; VoiceOver drops through the source's custom actions.
+                hl.isAccessibilityElement = false
+                hl.accessibilityElementsHidden = true
                 hl.alpha = 0
                 hl.layer.cornerRadius = CGFloat(style?.border?.radius ?? 14)
                 hl.layer.cornerCurve = .continuous
@@ -1153,6 +1168,8 @@ final class MobileViewTreeHost: UIView {
                 banner.clipsToBounds = true
                 banner.alpha = 0
                 banner.isUserInteractionEnabled = false
+                banner.isAccessibilityElement = false
+                banner.accessibilityElementsHidden = true
                 banner.translatesAutoresizingMaskIntoConstraints = false
                 wrapper.contentHolder.addSubview(banner)
 
@@ -1180,9 +1197,11 @@ final class MobileViewTreeHost: UIView {
             m.motionRecognizer = nil
         }
         wrapper.hasMotionRecognizer = false
+        wrapper.offersMotionActions = false
         wrapper.onPressChanged = nil
         if let motion = gestures?.motion {
             wrapper.hasMotionRecognizer = true
+            wrapper.offersMotionActions = motion.axis != "press" && !(motion.snapPoints ?? []).isEmpty
             if isMount, let initID = motion.initialSnapId,
                let snap = motion.snapPoints?.first(where: { $0.id == initID }) {
                 m.motionTX = CGFloat(snap.x ?? 0)
@@ -1193,7 +1212,7 @@ final class MobileViewTreeHost: UIView {
                 wrapper.onPressChanged = { [weak self, weak m] pressed in
                     guard let self, let m else { return }
                     m.motionPressActive = pressed
-                    let dur = UIAccessibility.isReduceMotionEnabled ? 0.0 : Double(motion.springDurationMs ?? 220) / 1000.0
+                    let dur = self.reducesMotion() ? 0.0 : Double(motion.springDurationMs ?? 220) / 1000.0
                     let damp = CGFloat(motion.springDamping ?? 0.78)
                     let apply = {
                         self.applyMotionTransformAndBindings(m, motion: motion, tx: m.motionTX, ty: m.motionTY, press: pressed ? 1.0 : 0.0)
@@ -1360,28 +1379,34 @@ final class MobileViewTreeHost: UIView {
                     finalY = allowY ? CGFloat(snap.y ?? 0) : finalY
                 }
             }
-            m.motionTX = finalX
-            m.motionTY = finalY
-            let dur = UIAccessibility.isReduceMotionEnabled ? 0.0 : Double(motion.springDurationMs ?? 280) / 1000.0
-            let damp = CGFloat(motion.springDamping ?? 0.78)
-            let settle = {
-                self.applyMotionTransformAndBindings(m, motion: motion, tx: finalX, ty: finalY, press: 0.0)
-            }
-            if dur <= 0 {
-                settle()
-            } else {
-                UIView.animate(withDuration: dur, delay: 0, usingSpringWithDamping: damp, initialSpringVelocity: 0.5, options: [.allowUserInteraction], animations: settle)
-            }
-            if gr.state == .ended, let snap = chosenSnap, let onSnap = motion.onSnap {
-                if let haptic = onSnap.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
-                var vals = onSnap.values ?? [:]
-                vals["snapId"] = snap.id
-                vals["x"] = "\(Int(finalX.rounded()))"
-                vals["y"] = "\(Int(finalY.rounded()))"
-                onAction?(onSnap.action, vals)
-            }
+            settleMotion(m, motion: motion, x: finalX, y: finalY, snap: gr.state == .ended ? chosenSnap : nil)
         default:
             break
+        }
+    }
+
+    /// Springs a motion node to its resting offset and reports the snap point
+    /// it landed on. Finger pans and VoiceOver snap actions share this path.
+    private func settleMotion(_ m: MountedNode, motion: MobileViewMotion, x finalX: CGFloat, y finalY: CGFloat, snap: MobileMotionSnap?) {
+        m.motionTX = finalX
+        m.motionTY = finalY
+        let dur = reducesMotion() ? 0.0 : Double(motion.springDurationMs ?? 280) / 1000.0
+        let damp = CGFloat(motion.springDamping ?? 0.78)
+        let settle = {
+            self.applyMotionTransformAndBindings(m, motion: motion, tx: finalX, ty: finalY, press: 0.0)
+        }
+        if dur <= 0 {
+            settle()
+        } else {
+            UIView.animate(withDuration: dur, delay: 0, usingSpringWithDamping: damp, initialSpringVelocity: 0.5, options: [.allowUserInteraction], animations: settle)
+        }
+        if let snap, let onSnap = motion.onSnap {
+            if let haptic = onSnap.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+            var vals = onSnap.values ?? [:]
+            vals["snapId"] = snap.id
+            vals["x"] = "\(Int(finalX.rounded()))"
+            vals["y"] = "\(Int(finalY.rounded()))"
+            onAction?(onSnap.action, vals)
         }
     }
 
@@ -1397,6 +1422,7 @@ final class MobileViewTreeHost: UIView {
         dragPuck.layer.shadowOffset = .zero
         dragPuck.isHidden = true
         dragPuck.isUserInteractionEnabled = false
+        dragPuck.accessibilityElementsHidden = true
 
         let ringPath = UIBezierPath(arcCenter: CGPoint(x: 29, y: 29), radius: 34, startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true)
         dragPuckRing.path = ringPath.cgPath
@@ -1427,6 +1453,7 @@ final class MobileViewTreeHost: UIView {
 
         dragSnapshotView.contentMode = .scaleAspectFit
         dragSnapshotView.isUserInteractionEnabled = false
+        dragSnapshotView.accessibilityElementsHidden = true
         dragSnapshotView.isHidden = true
         dragSnapshotView.layer.shadowOpacity = 0.72
         dragSnapshotView.layer.shadowRadius = 14
@@ -1478,7 +1505,7 @@ final class MobileViewTreeHost: UIView {
                 dragHiddenSourceView = srcView
                 srcView.alpha = 0
                 bringSubviewToFront(dragSnapshotView)
-                UIView.animate(withDuration: 0.16, delay: 0, usingSpringWithDamping: 0.72, initialSpringVelocity: 0.6) {
+                animateMotion(0.16, damping: 0.72, velocity: 0.6) {
                     self.dragSnapshotView.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
                 }
             } else {
@@ -1489,7 +1516,7 @@ final class MobileViewTreeHost: UIView {
                 dragPuck.alpha = 1
                 dragPuck.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
                 bringSubviewToFront(dragPuck)
-                UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.68, initialSpringVelocity: 0.8) {
+                animateMotion(0.22, damping: 0.68, velocity: 0.8) {
                     self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
                 }
             }
@@ -1518,9 +1545,11 @@ final class MobileViewTreeHost: UIView {
                     let gen = UIImpactFeedbackGenerator(style: .medium)
                     gen.prepare()
                     gen.impactOccurred(intensity: CGFloat(intensity))
-                    dragPuck.transform = CGAffineTransform(scaleX: 1.30, y: 1.30)
-                    UIView.animate(withDuration: 0.22, delay: 0, usingSpringWithDamping: 0.58, initialSpringVelocity: 0.7) {
-                        self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                    if !reducesMotion() {
+                        dragPuck.transform = CGAffineTransform(scaleX: 1.30, y: 1.30)
+                        animateMotion(0.22, damping: 0.58, velocity: 0.7) {
+                            self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                        }
                     }
                 }
                 CATransaction.begin()
@@ -1559,7 +1588,7 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
-            UIView.animate(withDuration: 0.14, animations: {
+            animateMotion(0.14, changes: {
                 self.dragPuck.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
                 self.dragPuck.alpha = 0
                 self.dragSnapshotView.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
@@ -1578,18 +1607,128 @@ final class MobileViewTreeHost: UIView {
                 dz.bannerLabel.alpha = 0
             }
             if gr.state == .ended, let dropID, let target = dropZones.first(where: { $0.id == dropID }) {
-                var vals = target.zone.values ?? [:]
-                vals["dragPayload"] = src.payload
-                vals["dropTarget"] = dropID
-                vals["count"] = "\(wasRemove ? -count : count)"
-                vals["remove"] = wasRemove ? "true" : "false"
                 Self.fireHaptic(wasRemove ? "medium" : "heavy")
-                onAction?(target.zone.action, vals)
+                dispatchDrop(src, on: dropID, zone: target.zone, count: count, remove: wasRemove)
             }
         default:
             break
         }
     }
+
+    private func dispatchDrop(_ src: MobileViewDragSource, on dropID: String, zone: MobileViewDropZone, count: Int, remove: Bool) {
+        var vals = zone.values ?? [:]
+        vals["dragPayload"] = src.payload
+        vals["dropTarget"] = dropID
+        vals["count"] = "\(remove ? -count : count)"
+        vals["remove"] = remove ? "true" : "false"
+        onAction?(zone.action, vals)
+    }
+
+    /// Runs a spring or transform change, or applies it at once under Reduce Motion.
+    private func animateMotion(_ duration: TimeInterval, damping: CGFloat? = nil, velocity: CGFloat = 0,
+                               changes: @escaping () -> Void, completion: ((Bool) -> Void)? = nil) {
+        if reducesMotion() {
+            changes()
+            completion?(true)
+        } else if let damping {
+            UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: damping, initialSpringVelocity: velocity,
+                           options: [], animations: changes, completion: completion)
+        } else {
+            UIView.animate(withDuration: duration, animations: changes, completion: completion)
+        }
+    }
+
+    // MARK: - VoiceOver actions
+
+    /// Recomputes each styled or gestured node's accessibility after a reconcile:
+    /// traits, VoiceOver drop and snap actions, and whether it is one element or
+    /// a container that keeps nested controls reachable.
+    private func refreshAccessibility() {
+        for m in accessibleWrappers {
+            guard let wrapper = m.rootView as? MobileInteractiveNodeView else { continue }
+            let node = m.node
+            let ownsState = node.kind != "button" && node.kind != "switch"
+            wrapper.actionsDisabled = ownsState && node.disabled == true
+            wrapper.accessibilitySelectedState = ownsState && node.checked == true
+            var actions: [UIAccessibilityCustomAction] = []
+            if !wrapper.actionsDisabled {
+                if let src = node.gestures?.draggable {
+                    actions += dropAccessibilityActions(src, from: wrapper)
+                }
+                if let motion = node.gestures?.motion {
+                    actions += snapAccessibilityActions(m, motion: motion)
+                }
+            }
+            wrapper.hostAccessibilityActions = actions
+        }
+        for m in accessibleWrappers {
+            (m.rootView as? MobileInteractiveNodeView)?.refreshAccessibility()
+        }
+    }
+
+    /// One "Drop on" action per enabled drop zone, and a "Remove from" action
+    /// when the source supports two-finger removal, so a drag needs no finger path.
+    private func dropAccessibilityActions(_ src: MobileViewDragSource, from source: UIView) -> [UIAccessibilityCustomAction] {
+        var actions: [UIAccessibilityCustomAction] = []
+        for dz in dropZones where dz.view !== source && !dz.disabled {
+            if let excluded = src.excludeTargetId, !excluded.isEmpty, dz.id == excluded { continue }
+            let name = Self.spokenName(dz.zone.banner) ?? Self.spokenName(dz.view.accessibilityLabel) ?? Self.spokenToken(dz.id)
+            let dropID = dz.id
+            let modes = src.multiTouchRemove == true ? [false, true] : [false]
+            for remove in modes {
+                let title = remove ? "Remove from \(name)" : "Drop on \(name)"
+                actions.append(UIAccessibilityCustomAction(name: title) { [weak self] _ in
+                    guard let self, self.active, let target = self.dropZones.first(where: { $0.id == dropID }) else { return false }
+                    self.dispatchDrop(src, on: dropID, zone: target.zone, count: 1, remove: remove)
+                    return true
+                })
+            }
+        }
+        return actions
+    }
+
+    /// One "Move to" action per snap point of a pan motion node.
+    private func snapAccessibilityActions(_ m: MountedNode, motion: MobileViewMotion) -> [UIAccessibilityCustomAction] {
+        guard motion.axis != "press", let snaps = motion.snapPoints else { return [] }
+        let allowX = motion.axis == "x" || motion.axis == "both"
+        let allowY = motion.axis == "y" || motion.axis == "both"
+        return snaps.map { snap in
+            UIAccessibilityCustomAction(name: "Move to \(Self.spokenToken(snap.id))") { [weak self, weak m] _ in
+                guard let self, let m, self.active else { return false }
+                let x = allowX ? CGFloat(snap.x ?? 0) : m.motionTX
+                let y = allowY ? CGFloat(snap.y ?? 0) : m.motionTY
+                self.settleMotion(m, motion: motion, x: x, y: y, snap: snap)
+                UIAccessibility.post(notification: .layoutChanged, argument: m.rootView)
+                return true
+            }
+        }
+    }
+
+    private static func spokenName(_ value: String?) -> String? {
+        let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    /// Turns a wire token such as "seat_2" or "half-open" into spoken words.
+    static func spokenToken(_ token: String) -> String {
+        token.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+    }
+
+    /// Removes or restores repeating animations when the Reduce Motion setting changes.
+    @objc func reduceMotionStatusDidChange() {
+        guard active, let root = rootMounted else { return }
+        refreshRepeatingAnimations(root)
+    }
+
+    private func refreshRepeatingAnimations(_ m: MountedNode) {
+        if let anim = m.node.animation, Self.repeatingAnimationKeys[anim.kind] != nil {
+            Self.repeatingAnimationKeys.values.forEach { m.rootView.layer.removeAnimation(forKey: $0) }
+            if !reducesMotion() { applyAnimation(anim, to: m.rootView, nodeID: m.node.id) }
+        }
+        m.children.forEach(refreshRepeatingAnimations)
+    }
+
+    static let repeatingAnimationKeys = ["spin": "gofastr.view.spin", "flip-y": "gofastr.view.flipy", "pulse": "gofastr.view.pulse"]
 
     private static func contrastInk(for color: UIColor) -> UIColor {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -1693,27 +1832,25 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
-    private func applyAccessibility(_ view: UIView, node: MobileViewNode) {
-        if let label = node.accessibilityLabel { view.accessibilityLabel = label }
-        if let hint = node.accessibilityHint { view.accessibilityHint = hint }
+    private func applyAccessibility(_ view: UIView, inner: UIView, node: MobileViewNode) {
+        let label = Self.spokenName(node.accessibilityLabel)
+        // A wrapper keeps an explicit label and otherwise reads its visible
+        // text children when VoiceOver asks, so later text changes stay current.
+        view.accessibilityLabel = label
+        view.accessibilityHint = Self.spokenName(node.accessibilityHint)
         if let id = node.accessibilityId ?? node.id { view.accessibilityIdentifier = id }
-        if view.isAccessibilityElement, (view.accessibilityLabel ?? "").isEmpty {
-            let texts = Self.collectLabelText(in: view)
-            if !texts.isEmpty {
-                view.accessibilityLabel = texts.joined(separator: ", ")
-            }
+        if view !== inner, inner is UIButton || inner is UILabel {
+            // A styled button or text is wrapped; the control itself is what VoiceOver focuses.
+            inner.accessibilityLabel = label
+            inner.accessibilityHint = view.accessibilityHint
         }
-    }
-
-    private static func collectLabelText(in view: UIView) -> [String] {
-        var out: [String] = []
-        if let lbl = view as? UILabel, let text = lbl.text, !text.isEmpty {
-            out.append(text)
+        if let vector = inner as? MobileVectorIconView {
+            // A labeled vector is an image; an unlabeled one is decoration.
+            vector.isAccessibilityElement = label != nil
+            vector.accessibilityElementsHidden = label == nil
+            vector.accessibilityLabel = label
+            vector.accessibilityTraits = label == nil ? [] : .image
         }
-        for sub in view.subviews {
-            out.append(contentsOf: collectLabelText(in: sub))
-        }
-        return out
     }
 
     private func applyAnimation(_ anim: MobileViewAnimation, to view: UIView, nodeID: String? = nil) {
@@ -1729,7 +1866,7 @@ final class MobileViewTreeHost: UIView {
                 }
                 let elapsed = max(0, CACurrentMediaTime() - existing.startedAt)
                 if anim.kind == "ease-out" {
-                    if elapsed >= existing.delay + existing.duration || UIAccessibility.isReduceMotionEnabled {
+                    if elapsed >= existing.delay + existing.duration || reducesMotion() {
                         view.alpha = 1
                         return
                     }
@@ -1758,7 +1895,7 @@ final class MobileViewTreeHost: UIView {
                     view.alpha = 0
                     return
                 }
-                if UIAccessibility.isReduceMotionEnabled {
+                if reducesMotion() {
                     let remDelay = existing.delay - elapsed
                     if remDelay <= 0 {
                         view.alpha = 0
@@ -1797,7 +1934,7 @@ final class MobileViewTreeHost: UIView {
                 duration: effectiveDuration
             )
         }
-        if UIAccessibility.isReduceMotionEnabled {
+        if reducesMotion() {
             if anim.kind == "fade-out" {
                 DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak view] in
                     view?.alpha = 0
@@ -1941,7 +2078,16 @@ private final class MobileInteractiveNodeView: UIView {
     var hasVisualBackground = false
     var hasDragRecognizer = false
     var hasMotionRecognizer = false
+    /// A pan motion with snap points, which VoiceOver reaches through "Move to" actions.
+    var offersMotionActions = false
     var onPressChanged: ((Bool) -> Void)?
+    /// Go ignores actions from a disabled node, so touches and VoiceOver do not send them.
+    var actionsDisabled = false
+    var accessibilitySelectedState = false
+    /// Drop and snap actions the host builds after each reconcile.
+    var hostAccessibilityActions: [UIAccessibilityCustomAction] = []
+    private var explicitAccessibilityLabel: String?
+    private var accessibilityProxy: MobileWrapperAccessibilityElement?
 
     private static func isInteractiveDescendant(_ view: UIView, stopAt ancestor: UIView) -> Bool {
         var cur: UIView? = view
@@ -2144,29 +2290,144 @@ private final class MobileInteractiveNodeView: UIView {
         dispatch = nil
         onBeginHold = nil
         onCancelHold = nil
-        accessibilityCustomActions = nil
-        accessibilityTraits.remove(.button)
+        refreshAccessibility()
     }
 
     func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, dispatch: @escaping (String, [String: String], String?) -> Void) {
         self.tapAction = tap
         self.holdAction = hold
         self.dispatch = dispatch
-        if tap != nil || hold != nil {
-            isAccessibilityElement = true
-            accessibilityTraits.insert(.button)
-            if let hold, tap != nil {
-                accessibilityCustomActions = [
-                    UIAccessibilityCustomAction(name: "Hold") { [weak self] _ in
-                        self?.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
-                        return true
-                    }
-                ]
-            }
+        refreshAccessibility()
+    }
+
+    // MARK: Accessibility
+
+    /// Whether VoiceOver can act on this node: tap, hold, drag or snap.
+    var providesAccessibilityActions: Bool {
+        tapAction != nil || holdAction != nil || hasDragRecognizer || offersMotionActions
+    }
+
+    /// The explicit label, or else the visible text of non-interactive
+    /// descendants, read at the moment VoiceOver asks.
+    override var accessibilityLabel: String? {
+        get {
+            if let explicitAccessibilityLabel { return explicitAccessibilityLabel }
+            let texts = Self.accessibilityText(in: contentHolder)
+            return texts.isEmpty ? nil : texts.joined(separator: ", ")
+        }
+        set {
+            let trimmed = newValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            explicitAccessibilityLabel = trimmed.isEmpty ? nil : trimmed
         }
     }
 
+    override var accessibilityElements: [Any]? {
+        get {
+            guard providesAccessibilityActions, !isAccessibilityElement, let proxy = accessibilityProxy else {
+                return super.accessibilityElements
+            }
+            return [proxy] + Self.interactiveAccessibilityDescendants(in: contentHolder, includeTransparent: false)
+        }
+        set {
+            super.accessibilityElements = newValue
+        }
+    }
+
+    /// An actionable node with no nested controls is one VoiceOver element
+    /// whose label reads its text children once. One with nested controls stays
+    /// a container: a proxy element carries its own actions, followed by each
+    /// visible nested control, so neither is hidden or read twice. Structural
+    /// membership ignores transient alpha so controls animated in via ease-out
+    /// or ViewMotion appear dynamically once visible without another reconcile.
+    func refreshAccessibility() {
+        var traits: UIAccessibilityTraits = []
+        if tapAction != nil || holdAction != nil { traits.insert(.button) }
+        if actionsDisabled { traits.insert(.notEnabled) }
+        if accessibilitySelectedState { traits.insert(.selected) }
+        var actions: [UIAccessibilityCustomAction] = []
+        if !actionsDisabled {
+            if let hold = holdAction, tapAction != nil {
+                actions.append(UIAccessibilityCustomAction(name: "Hold") { [weak self] _ in
+                    guard let self, !self.actionsDisabled else { return false }
+                    self.dispatch?(hold.action, hold.values ?? [:], hold.haptic)
+                    return true
+                })
+            }
+            actions += hostAccessibilityActions
+        }
+        guard providesAccessibilityActions else {
+            isAccessibilityElement = false
+            accessibilityElements = nil
+            accessibilityTraits = []
+            accessibilityCustomActions = nil
+            accessibilityProxy = nil
+            return
+        }
+        let structuralNested = Self.interactiveAccessibilityDescendants(in: contentHolder, includeTransparent: true)
+        if structuralNested.isEmpty {
+            accessibilityProxy = nil
+            accessibilityElements = nil
+            isAccessibilityElement = true
+            accessibilityTraits = traits
+            accessibilityCustomActions = actions.isEmpty ? nil : actions
+            return
+        }
+        isAccessibilityElement = false
+        accessibilityTraits = []
+        accessibilityCustomActions = nil
+        let proxy = accessibilityProxy ?? MobileWrapperAccessibilityElement(owner: self)
+        proxy.accessibilityTraits = traits
+        proxy.accessibilityCustomActions = actions.isEmpty ? nil : actions
+        proxy.accessibilityIdentifier = accessibilityIdentifier
+        proxy.accessibilityHint = accessibilityHint
+        accessibilityProxy = proxy
+        accessibilityElements = nil
+    }
+
+    static func isAccessibilityHidden(_ view: UIView, ignoreAlpha: Bool = false) -> Bool {
+        view.isHidden || (!ignoreAlpha && view.alpha < 0.01) || view.accessibilityElementsHidden
+    }
+
+    /// Controls, scroll views, component slots and actionable nodes keep their own VoiceOver stops.
+    static func isInteractiveForAccessibility(_ view: UIView) -> Bool {
+        if view is UIControl || view is UIScrollView || view is MobileComponentViews { return true }
+        if let node = view as? MobileInteractiveNodeView { return node.providesAccessibilityActions }
+        return false
+    }
+
+    static func interactiveAccessibilityDescendants(in view: UIView, includeTransparent: Bool = false) -> [UIView] {
+        var out: [UIView] = []
+        for sub in view.subviews where !isAccessibilityHidden(sub, ignoreAlpha: includeTransparent) {
+            if isInteractiveForAccessibility(sub) {
+                out.append(sub)
+            } else {
+                out.append(contentsOf: interactiveAccessibilityDescendants(in: sub, includeTransparent: includeTransparent))
+            }
+        }
+        return out
+    }
+
+    /// Labels of visible, non-interactive descendants in reading order.
+    static func accessibilityText(in view: UIView) -> [String] {
+        var out: [String] = []
+        for sub in view.subviews where !isAccessibilityHidden(sub) && !isInteractiveForAccessibility(sub) {
+            // UILabel reads its text directly: its default accessibility label
+            // exists only once the system loads accessibility support.
+            let leaf: String?? = (sub as? UILabel).map { $0.accessibilityLabel ?? $0.text }
+                ?? (sub.isAccessibilityElement ? .some(sub.accessibilityLabel) : nil)
+            if let leaf {
+                if let label = leaf?.trimmingCharacters(in: .whitespacesAndNewlines), !label.isEmpty {
+                    out.append(label)
+                }
+            } else {
+                out.append(contentsOf: accessibilityText(in: sub))
+            }
+        }
+        return out
+    }
+
     override func accessibilityActivate() -> Bool {
+        if actionsDisabled { return false }
         if let tap = tapAction {
             dispatch?(tap.action, tap.values ?? [:], tap.haptic)
             return true
@@ -2192,6 +2453,8 @@ private final class MobileInteractiveNodeView: UIView {
             super.touchesBegan(touches, with: event)
             return
         }
+        // A disabled node still owns its touches, so a tappable parent does not act on them.
+        if actionsDisabled { return }
         let pt = touch.location(in: self)
         if let gi = tapAction?.guardInsets {
             let top = CGFloat(gi.top ?? 0)
@@ -2208,8 +2471,12 @@ private final class MobileInteractiveNodeView: UIView {
             }
         }
         if let flashHex = tapAction?.flashHex, !flashHex.isEmpty {
+            // The press flash is an opacity fade, the Reduce Motion substitute
+            // for movement, and is never a VoiceOver element.
             let flash = UIView(frame: bounds)
             flash.isUserInteractionEnabled = false
+            flash.isAccessibilityElement = false
+            flash.accessibilityElementsHidden = true
             flash.backgroundColor = MobileViewTreeHost.color(hex: flashHex)
             flash.layer.cornerRadius = borderRadius
             flash.layer.cornerCurve = .continuous
@@ -2262,6 +2529,35 @@ private final class MobileInteractiveNodeView: UIView {
         }
         _ = onCancelHold?()
         cancelPendingTouch()
+    }
+}
+
+/// Stands in for an actionable wrapper that also contains controls, so
+/// VoiceOver reaches the wrapper's own tap, hold, drop and snap actions
+/// without hiding the nested controls.
+private final class MobileWrapperAccessibilityElement: UIAccessibilityElement {
+    private weak var owner: MobileInteractiveNodeView?
+
+    init(owner: MobileInteractiveNodeView) {
+        self.owner = owner
+        super.init(accessibilityContainer: owner)
+    }
+
+    override var accessibilityLabel: String? {
+        get { owner?.accessibilityLabel }
+        set {}
+    }
+
+    override var accessibilityFrame: CGRect {
+        get {
+            guard let owner else { return .zero }
+            return UIAccessibility.convertToScreenCoordinates(owner.bounds, in: owner)
+        }
+        set {}
+    }
+
+    override func accessibilityActivate() -> Bool {
+        owner?.accessibilityActivate() ?? false
     }
 }
 
