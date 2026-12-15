@@ -9,6 +9,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -112,4 +113,37 @@ public interface ExtensionHost {
 
     /** Gives a view a stable identifier for UI automation and accessibility tools. */
     void identifyView(View view, String id);
+
+    /**
+     * Whether the app holds an Android runtime permission now. Never prompts.
+     * The renderer's host checks the activity; the default reports false.
+     */
+    default boolean isPermissionGranted(String permission) {
+        return false;
+    }
+
+    /**
+     * Starts an activity for a result inside the current file or service task,
+     * with the same rules as choose: call it once per task from
+     * FileFactory.acquire or ServiceFactory.perform. Unlike choose, the
+     * callback receives every outcome on main, including cancellation: the
+     * activity's result code (such as Activity.RESULT_OK or RESULT_CANCELED)
+     * and its data Intent, which may be null. The callback must deliver the
+     * task's result. The default throws UnsupportedOperationException;
+     * the renderer's host implements it.
+     */
+    default void launchForResult(Intent intent, BiConsumer<Integer, Intent> callback) {
+        throw new UnsupportedOperationException("launchForResult needs the gofastr-native renderer host");
+    }
+
+    /**
+     * Sends one event from a compiled extension to Go, where
+     * AppEvents.SubscribeExtension(extensionName) receives it. extensionName is
+     * the library's manifest name and payload a JSON object of at most 64 KiB.
+     * Callable from any thread. Delivery is best effort: the renderer drops the
+     * event when the app's Go side has no app event connection, and Go drops
+     * events for unregistered names and the oldest pending events of a
+     * subscriber that falls behind. The default does nothing.
+     */
+    default void emitExtensionEvent(String extensionName, JSONObject payload) {}
 }

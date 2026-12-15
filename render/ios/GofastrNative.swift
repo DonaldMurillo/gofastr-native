@@ -253,6 +253,7 @@ final class MobileHost {
     private(set) var supportsDraftNumbers = false
     private var appEvents = false
     private var acceptsNotificationReplies = false
+    private var extensionEventSink: UUID?
     private(set) var supportsAudioRouteSelection = false
     private let watchWorkers: OperationQueue = {
         let queue = OperationQueue()
@@ -407,6 +408,12 @@ final class MobileHost {
                 self.connection = reply.connection ?? ""
                 self.connected = true
                 self.appEvents = reply.appEvents == true
+                if self.appEvents {
+                    if let previous = self.extensionEventSink { MobileExtensionHost.uninstallEventSink(previous) }
+                    self.extensionEventSink = MobileExtensionHost.installEventSink { [weak host = self] name, payload in
+                        host?.sendExtensionEvent(name: name, payload: payload) ?? false
+                    }
+                }
                 let acceptedOps = reply.contract?.operations ?? [:]
                 self.acceptsNotificationReplies = self.appEvents && (acceptedOps["notifications/v1"]?.contains("inline-reply") ?? false)
                 self.bookmarksEnabled = MobileBookmarkStore.contractSupportsBookmarks(
@@ -447,8 +454,19 @@ final class MobileHost {
         return true
     }
 
+    /// Sends a compiled extension's event to Go. Main thread.
+    func sendExtensionEvent(name: String, payload: String) -> Bool {
+        guard connected, appEvents, MobileExtensionHost.validEvent(extensionName: name, payload: payload) else { return false }
+        sendAppEvent(["kind": "extension-event", "extensionEvent": ["name": name, "payload": payload]])
+        return true
+    }
+
     func closeAppEvents() {
         sendAppEvent(["kind": "events-close"])
+        if let token = extensionEventSink {
+            MobileExtensionHost.uninstallEventSink(token)
+            extensionEventSink = nil
+        }
         connected = false
         appEvents = false
         acceptsNotificationReplies = false

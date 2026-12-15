@@ -34,10 +34,14 @@ func javaType(ref *typeRef, boxed bool) string {
 		return "String"
 	case kBool:
 		return pick(boxed, "Boolean", "boolean")
-	case kInt, kInt64:
+	case kInt, kInt64, kUint, kUint32, kUint64:
 		return pick(boxed, "Long", "long")
 	case kInt32:
 		return pick(boxed, "Integer", "int")
+	case kBytes:
+		return "byte[]"
+	case kRaw:
+		return "Object"
 	case kFloat32:
 		return pick(boxed, "Float", "float")
 	case kFloat64:
@@ -59,10 +63,16 @@ func pick(condition bool, yes, no string) string {
 
 func primitive(ref *typeRef) bool {
 	switch ref.kind {
-	case kBool, kInt, kInt32, kInt64, kFloat32, kFloat64:
+	case kBool, kInt, kInt32, kInt64, kFloat32, kFloat64, kUint, kUint32, kUint64:
 		return true
 	}
 	return false
+}
+
+// tolerant reports whether a required field of this kind decodes a missing
+// or null value as empty, as Go encodes a nil slice, map or []byte.
+func tolerant(ref *typeRef) bool {
+	return ref.kind == kList || ref.kind == kMap || ref.kind == kBytes
 }
 
 // javaDecode returns an expression that decodes the Object expression src,
@@ -82,6 +92,20 @@ func javaDecode(ref *typeRef, src string, depth int) string {
 		value = "asFloat(" + src + ")"
 	case kFloat64:
 		value = "asDouble(" + src + ")"
+	case kUint, kUint64:
+		value = "asUint64(" + src + ")"
+	case kUint32:
+		value = "asUint32(" + src + ")"
+	case kBytes:
+		value = "decodeBytes(" + src + ")"
+	case kRaw:
+		value = src
+	case kEnum:
+		if ref.enum.base == kString {
+			value = ref.name + ".fromWire(asString(" + src + "))"
+		} else {
+			value = ref.name + ".fromWire(asLong(" + src + "))"
+		}
 	case kList:
 		value = "decodeList(" + src + ", " + javaDecoder(ref.elem, depth) + ")"
 	case kMap:
@@ -96,7 +120,7 @@ func javaDecode(ref *typeRef, src string, depth int) string {
 func javaDecoder(ref *typeRef, depth int) string {
 	parameter := "v" + strconv.Itoa(depth)
 	body := javaDecode(ref, parameter, depth+1)
-	if ref.nullable {
+	if ref.nullable && ref.kind != kRaw {
 		body = parameter + " == JSONObject.NULL ? null : " + body
 	}
 	return parameter + " -> " + body
@@ -112,6 +136,10 @@ func javaEncode(ref *typeRef, value string, depth int) string {
 		return "encodeMap(" + value + ", " + javaEncoder(ref.elem, depth) + ")"
 	case kStruct:
 		return value + ".toJSON()"
+	case kBytes:
+		return "encodeBytes(" + value + ")"
+	case kEnum:
+		return value + ".wireValue"
 	}
 	return value
 }
@@ -132,6 +160,33 @@ func (g *generator) java() []byte {
 	b.WriteString(" * follow the Go structs' json tags. An optional field is null when absent.\n */\n")
 	fmt.Fprintf(&b, "public final class %s {\n", g.namespace)
 	fmt.Fprintf(&b, "    private %s() {}\n", g.namespace)
+	for _, enum := range g.pkg.enums {
+		wire := "String"
+		if enum.base != kString {
+			wire = "long"
+		}
+		fmt.Fprintf(&b, "\n    public enum %s {\n", enum.name)
+		for index, value := range enum.values {
+			end := ","
+			if index == len(enum.values)-1 {
+				end = ";"
+			}
+			literal := strconv.FormatInt(value.number, 10) + "L"
+			if enum.base == kString {
+				literal = javaString(value.text)
+			}
+			fmt.Fprintf(&b, "        %s(%s)%s\n", constantCase(enum, value), literal, end)
+		}
+		fmt.Fprintf(&b, "\n        public final %s wireValue;\n\n", wire)
+		fmt.Fprintf(&b, "        %s(%s wireValue) {\n            this.wireValue = wireValue;\n        }\n\n", enum.name, wire)
+		fmt.Fprintf(&b, "        public static %s fromWire(%s value) throws JSONException {\n", enum.name, wire)
+		match := "entry.wireValue == value"
+		if enum.base == kString {
+			match = "entry.wireValue.equals(value)"
+		}
+		fmt.Fprintf(&b, "            for (%s entry : values()) if (%s) return entry;\n", enum.name, match)
+		fmt.Fprintf(&b, "            throw new JSONException(\"unknown %s \" + value);\n        }\n    }\n", enum.name)
+	}
 	for _, s := range g.pkg.structs {
 		fmt.Fprintf(&b, "\n    public static final class %s {\n", s.name)
 		for _, f := range s.fields {
@@ -146,9 +201,11 @@ func (g *generator) java() []byte {
 			name, key := javaName(f.goName), strconv.Quote(f.key)
 			switch {
 			case f.optional:
-				fmt.Fprintf(&b, "            result.%s = optional(json, %s, %s);\n", name, key, javaDecoder(&typeRef{kind: f.ref.kind, elem: f.ref.elem, name: f.ref.name}, 0))
-			case f.ref.kind == kList || f.ref.kind == kMap:
+				fmt.Fprintf(&b, "            result.%s = optional(json, %s, %s);\n", name, key, javaDecoder(&typeRef{kind: f.ref.kind, elem: f.ref.elem, name: f.ref.name, enum: f.ref.enum}, 0))
+			case tolerant(f.ref):
 				fmt.Fprintf(&b, "            result.%s = %s;\n", name, javaDecode(f.ref, "json.opt("+key+")", 0))
+			case f.ref.kind == kRaw:
+				fmt.Fprintf(&b, "            result.%s = requiredRaw(json, %s);\n", name, key)
 			default:
 				fmt.Fprintf(&b, "            result.%s = %s;\n", name, javaDecode(f.ref, "required(json, "+key+")", 0))
 			}
@@ -162,13 +219,53 @@ func (g *generator) java() []byte {
 				fmt.Fprintf(&b, "            json.put(%s, %s);\n", key, name)
 				continue
 			}
+			if !f.optional && f.ref.kind == kRaw {
+				fmt.Fprintf(&b, "            json.put(%s, %s == null ? JSONObject.NULL : %s);\n", key, name, name)
+				continue
+			}
 			fmt.Fprintf(&b, "            if (%s != null) json.put(%s, %s);\n", name, key, javaEncode(f.ref, name, 0))
 		}
 		b.WriteString("            return json;\n        }\n    }\n")
 	}
 	b.WriteString(javaHelpers)
+	if g.pkg.uses(kUint) || g.pkg.uses(kUint32) || g.pkg.uses(kUint64) {
+		b.WriteString(javaUnsignedHelpers)
+	}
+	if g.pkg.uses(kBytes) {
+		b.WriteString(javaBytesHelpers)
+	}
+	if g.pkg.uses(kRaw) {
+		b.WriteString(javaRawHelpers)
+	}
 	b.WriteString("}\n")
 	return b.Bytes()
+}
+
+// javaString quotes text as a Java or Kotlin string literal.
+func javaString(text string) string {
+	var b bytes.Buffer
+	b.WriteByte('"')
+	for _, r := range text {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '$':
+			// Kotlin would start a template; \u0024 means $ in both languages.
+			b.WriteString(`\u0024`)
+		case r < 0x20 || r == 0x7f || r > 0xffff:
+			if r > 0xffff {
+				r -= 0x10000
+				fmt.Fprintf(&b, `\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+				continue
+			}
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
 }
 
 const javaHelpers = `
@@ -211,6 +308,9 @@ const javaHelpers = `
         double real = number.doubleValue();
         if ((number instanceof Double || number instanceof Float) && (real != Math.rint(real) || Double.isInfinite(real))) {
             throw new JSONException("expected an integer");
+        }
+        if (!(number instanceof Long || number instanceof Integer) && (real >= 0x1p63 || real < -0x1p63)) {
+            throw new JSONException("integer out of range");
         }
         return number.longValue();
     }
@@ -266,5 +366,74 @@ const javaHelpers = `
         JSONObject object = new JSONObject();
         for (Map.Entry<String, T> entry : map.entrySet()) object.put(entry.getKey(), item.encode(entry.getValue()));
         return object;
+    }
+`
+
+const javaUnsignedHelpers = `
+    private static long asUint32(Object value) throws JSONException {
+        long number = asLong(value);
+        if (number < 0 || number > 0xffffffffL) throw new JSONException("unsigned integer out of range");
+        return number;
+    }
+
+    private static long asUint64(Object value) throws JSONException {
+        long number = asLong(value);
+        if (number < 0) throw new JSONException("unsigned integer out of range");
+        return number;
+    }
+`
+
+const javaBytesHelpers = `
+    private static final char[] BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    /** Encodes bytes as standard base64 with padding, as Go's encoding/json does. */
+    private static String encodeBytes(byte[] bytes) {
+        StringBuilder out = new StringBuilder((bytes.length + 2) / 3 * 4);
+        for (int index = 0; index < bytes.length; index += 3) {
+            int chunk = (bytes[index] & 0xff) << 16;
+            if (index + 1 < bytes.length) chunk |= (bytes[index + 1] & 0xff) << 8;
+            if (index + 2 < bytes.length) chunk |= bytes[index + 2] & 0xff;
+            out.append(BASE64[chunk >> 18 & 63]).append(BASE64[chunk >> 12 & 63]);
+            out.append(index + 1 < bytes.length ? BASE64[chunk >> 6 & 63] : '=');
+            out.append(index + 2 < bytes.length ? BASE64[chunk & 63] : '=');
+        }
+        return out.toString();
+    }
+
+    /** Decodes standard base64 with padding; a missing or null value is empty. */
+    private static byte[] decodeBytes(Object value) throws JSONException {
+        if (value == null || value == JSONObject.NULL) return new byte[0];
+        String text = asString(value);
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        if (text.length() % 4 != 0) throw new JSONException("invalid base64");
+        byte[] bytes = new byte[text.length() / 4 * 3 - padding];
+        int length = 0;
+        for (int index = 0; index < text.length(); index += 4) {
+            int chunk = 0;
+            for (int offset = 0; offset < 4; offset++) {
+                boolean pad = index + 4 == text.length() && offset >= 4 - padding;
+                chunk = chunk << 6 | (pad ? 0 : base64Digit(text.charAt(index + offset)));
+            }
+            for (int shift = 16; shift >= 0 && length < bytes.length; shift -= 8) bytes[length++] = (byte) (chunk >> shift);
+        }
+        return bytes;
+    }
+
+    private static int base64Digit(char c) throws JSONException {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        throw new JSONException("invalid base64");
+    }
+`
+
+const javaRawHelpers = `
+    /** Returns a present value as is, including JSONObject.NULL. */
+    private static Object requiredRaw(JSONObject json, String key) throws JSONException {
+        Object value = json.opt(key);
+        if (value == null) throw new JSONException("missing " + key);
+        return value;
     }
 `

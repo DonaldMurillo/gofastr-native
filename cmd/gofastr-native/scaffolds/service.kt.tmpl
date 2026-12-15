@@ -1,0 +1,20 @@
+package {{.JavaPackage}}
+
+import dev.gofastr.nativeui.ExtensionHost
+import dev.gofastr.nativeui.Extensions
+import org.json.JSONObject
+import java.util.Locale
+import java.util.TimeZone
+import java.util.function.Consumer
+
+/** Native Android adapter for {{.Name}}. Uses only the ExtensionHost API (adapter API {{.API}}). */
+class {{.Factory}} : Extensions.ServiceFactory {
+    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf({{.Name}} to "available")
+
+    override fun perform(host: ExtensionHost, request: JSONObject, result: Consumer<JSONObject>) {
+        val reading = JSONObject()
+            .put("timeZone", TimeZone.getDefault().id)
+            .put("locale", Locale.getDefault().toLanguageTag())
+        result.accept(Extensions.ServiceResults.completed(reading))
+    }
+}

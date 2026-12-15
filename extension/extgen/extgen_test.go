@@ -37,8 +37,12 @@ func fileNamed(t *testing.T, files []File, name string) File {
 
 func TestGenerateGolden(t *testing.T) {
 	files := generateFixture(t)
+	kotlin, err := Generate(Config{Dir: "testdata/wire", Languages: []Language{Kotlin}, Skeleton: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	var names []string
-	for _, file := range files {
+	for _, file := range append(slices.Clone(files), kotlin...) {
 		names = append(names, file.Name)
 		golden := filepath.Join("testdata", "golden", file.Name+".golden")
 		if *update {
@@ -58,7 +62,7 @@ func TestGenerateGolden(t *testing.T) {
 			t.Errorf("%s differs from %s; run go test -run TestGenerateGolden -update and review the diff", file.Name, golden)
 		}
 	}
-	if want := []string{"WireFactory.java", "WireFactory.swift", "WireWire.java", "WireWire.swift"}; !slices.Equal(names, want) {
+	if want := []string{"WireFactory.java", "WireFactory.swift", "WireWire.java", "WireWire.swift", "WireFactory.kt", "WireWire.kt"}; !slices.Equal(names, want) {
 		t.Fatalf("files = %q, want %q", names, want)
 	}
 	for _, file := range files {
@@ -199,9 +203,8 @@ func TestGenerateRejectsUnsupportedTypes(t *testing.T) {
 		{"function", "Hook func()", "extgen: Root.Hook: functions are not supported"},
 		{"any", "Value any", "extgen: Root.Value: any is not supported; use a named struct"},
 		{"interface", "Value interface{}", "extgen: Root.Value: interface types are not supported; use a named struct"},
-		{"bytes", "Data []byte", "extgen: Root.Data: []byte is not supported; use a base64 string field"},
 		{"array", "Values [4]int", "extgen: Root.Values: fixed-size arrays are not supported; use a slice"},
-		{"unsigned", "Count uint", "extgen: Root.Count: type uint is not supported"},
+		{"uint16", "Count uint16", "extgen: Root.Count: type uint16 is not supported"},
 		{"other package", "At time.Time", "extgen: Root.At: type time.Time from another package is not supported; declare the wire shape in this package"},
 		{"integer keys", "Values map[int]string", "extgen: Root.Values: map keys must be strings"},
 		{"embedded", "Inner", "extgen: Root: embedded field Inner is not supported; give it a field name"},
@@ -235,7 +238,7 @@ func TestGenerateRejectsUnsupportedTypes(t *testing.T) {
 		{Config{Namespace: "lower"}, "extgen: namespace \"lower\" must be an UpperCamelCase identifier"},
 		{Config{Namespace: "Root"}, "extgen: namespace \"Root\" has the same name as a generated type"},
 		{Config{JavaPackage: "Com.Example"}, "extgen: invalid Java package \"Com.Example\""},
-		{Config{Languages: []Language{"kotlin"}}, "extgen: unknown language \"kotlin\""},
+		{Config{Languages: []Language{"rust"}}, "extgen: unknown language \"rust\""},
 		{Config{Skeleton: true}, "extgen: adapter skeletons need gofastr-native.extension.json"},
 	} {
 		test.cfg.Dir = writePackage(t, "package lib\n\ntype Name string\n\ntype Root struct{ Name Name }\n")
@@ -281,7 +284,17 @@ type goRequest struct {
 	TokenJSON     string             `json:"tokenJSON"`
 	HTTPStatus    int                `json:"status"`
 	NoTag         string
-	TimeoutMillis int `json:"timeoutMillis,omitzero"`
+	TimeoutMillis int             `json:"timeoutMillis,omitzero"`
+	Mode          string          `json:"mode"`
+	Fallback      *string         `json:"fallback,omitempty"`
+	Priority      int             `json:"priority"`
+	Blob          []byte          `json:"blob"`
+	Thumbnail     []byte          `json:"thumbnail,omitempty"`
+	Size          uint64          `json:"size"`
+	Small         uint32          `json:"small"`
+	Plain         uint            `json:"plain"`
+	Extra         json.RawMessage `json:"extra"`
+	Note          json.RawMessage `json:"note,omitempty"`
 }
 
 type goLineItem struct {
@@ -310,6 +323,8 @@ func roundTripInputs(t *testing.T) (string, string) {
 		Matrix:    [][]float64{{1.5, 2}, {}},
 		Maybe:     []*goLineItem{nil, {Label: "Cake", AmountMinor: 800}},
 		Default:   "d", ID: "x1", TokenJSON: "{}", HTTPStatus: 200, NoTag: "n",
+		Mode: "safe", Priority: 1, Blob: []byte("hi\x00\xff"), Size: 1<<53 + 1, Small: 4294967295, Plain: 7,
+		Extra: json.RawMessage(`{"nested":[1,2.5,"x",null,true,{"k":-9007199254740993}]}`),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +343,7 @@ func roundTripInputs(t *testing.T) (string, string) {
 // Each adapter language decodes Go's JSON and encodes it back. Absent
 // optionals stay absent and null slices and maps come back empty.
 const (
-	wantRequest = `{"NoTag":"n","amountMinor":1250,"count":7,"default":"d","enabled":true,"groups":{"odd":[1,3]},"id":"x1","labels":{"a":"1","b":"2"},"lineItems":[{"amountMinor":450,"label":"Tea"}],"matrix":[[1.5,2],[]],"maybe":[null,{"amountMinor":800,"label":"Cake"}],"networks":[],"operation":"pay","retries":3,"scale":0.25,"status":200,"tags":[],"tokenJSON":"{}"}`
+	wantRequest = `{"NoTag":"n","amountMinor":1250,"blob":"aGkA/w==","count":7,"default":"d","enabled":true,"extra":{"nested":[1,2.5,"x",null,true,{"k":-9007199254740993}]},"groups":{"odd":[1,3]},"id":"x1","labels":{"a":"1","b":"2"},"lineItems":[{"amountMinor":450,"label":"Tea"}],"matrix":[[1.5,2],[]],"maybe":[null,{"amountMinor":800,"label":"Cake"}],"mode":"safe","networks":[],"operation":"pay","plain":7,"priority":1,"retries":3,"scale":0.25,"size":9007199254740993,"small":4294967295,"status":200,"tags":[],"tokenJSON":"{}"}`
 	wantResult  = `{"operation":"pay","payment":{"provider":"card"},"ready":true}`
 )
 
@@ -393,6 +408,8 @@ built.ready = false
 print(try WireWire.encode(request))
 print(try WireWire.encode(result))
 print(try WireWire.encode(built))
+let unsigned = try WireWire.JSONValue(json: #"{"ids":[9223372036854775807,9223372036854775808,18446744073709551615]}"#)
+print(try unsigned.json())
 `), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -407,24 +424,18 @@ print(try WireWire.encode(built))
 		t.Fatalf("Swift round trip: %v\n%s", err, output)
 	}
 	lines := strings.Split(strings.TrimSpace(string(output)), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 4 {
 		t.Fatalf("Swift output:\n%s", output)
 	}
 	checkRoundTrip(t, "Swift", lines[0], wantRequest, new(goRequest))
 	checkRoundTrip(t, "Swift", lines[1], wantResult, new(goResult))
 	checkRoundTrip(t, "Swift", lines[2], `{"operation":"built","ready":false}`, new(goResult))
-
-	// The service skeleton type-checks against the renderer protocols when
-	// the iOS simulator SDK is installed.
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
-		t.Log("NOT RUN: skeleton type check (no iOS simulator SDK)")
-		return
+	var raw struct {
+		IDs []uint64 `json:"ids"`
 	}
-	typecheck := exec.Command(swiftc, "-typecheck", "-sdk", strings.TrimSpace(string(sdk)), "-target", "arm64-apple-ios16.0-simulator",
-		filepath.Join("testdata", "swiftstubs", "Protocols.swift"), filepath.Join(dir, "WireWire.swift"), filepath.Join(dir, "WireFactory.swift"))
-	if output, err := typecheck.CombinedOutput(); err != nil {
-		t.Fatalf("skeleton type check: %v\n%s", err, output)
+	wantIDs := []uint64{1<<63 - 1, 1 << 63, 1<<64 - 1}
+	if err := json.Unmarshal([]byte(lines[3]), &raw); err != nil || !slices.Equal(raw.IDs, wantIDs) {
+		t.Errorf("Swift raw unsigned values: got %s (%v), want %v", lines[3], err, wantIDs)
 	}
 }
 
@@ -525,7 +536,7 @@ func TestComponentSkeletonsCompile(t *testing.T) {
 	}
 	swift := string(fileNamed(t, files, "BadgeFactory.swift").Content)
 	java := string(fileNamed(t, files, "BadgeFactory.java").Content)
-	for _, want := range []string{"enum BadgeFactory: MobileComponentExtensionFactory {", "let props = try BadgeWire.decode(BadgeWire.Props.self, from: payload)"} {
+	for _, want := range []string{"enum BadgeFactory: MobileComponentExtensionFactory {", "try MobileSwiftUIComponentView(payload: payload, compact: compact, emit: emit) { (props: BadgeWire.Props, context) in", "struct BadgeFactoryView: View {"} {
 		if !strings.Contains(swift, want) {
 			t.Errorf("Swift skeleton missing %q", want)
 		}
@@ -559,17 +570,55 @@ func TestComponentSkeletonsCompile(t *testing.T) {
 	if output, err := exec.Command(swiftc, append([]string{"-parse"}, swiftPaths...)...).CombinedOutput(); err != nil {
 		t.Fatalf("swiftc -parse: %v\n%s", err, output)
 	}
-	if sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output(); err == nil && !testing.Short() {
-		args := append([]string{"-typecheck", "-sdk", strings.TrimSpace(string(sdk)), "-target", "arm64-apple-ios16.0-simulator", filepath.Join("testdata", "swiftstubs", "Protocols.swift")}, swiftPaths...)
-		if output, err := exec.Command(swiftc, args...).CombinedOutput(); err != nil {
-			t.Fatalf("component skeleton type check: %v\n%s", err, output)
-		}
-	}
-
 	// A file extension has no skeleton.
 	fileManifest := strings.ReplaceAll(manifest, `"kind":"component"`, `"kind":"file"`)
 	fileDir := writePackage(t, "package badge\n\ntype Props struct{ Title string }\n", "gofastr-native.extension.json", fileManifest)
 	if _, err := Generate(Config{Dir: fileDir, Skeleton: true}); err == nil || !strings.Contains(err.Error(), "skeletons support service and component extensions, not file") {
 		t.Fatalf("file skeleton error = %v", err)
+	}
+}
+
+// rendererSwift lists the UIKit renderer's Swift sources, which the
+// skeletons compile against in an app build.
+func rendererSwift(t *testing.T) []string {
+	t.Helper()
+	sources, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
+	if err != nil || len(sources) == 0 {
+		t.Fatalf("renderer sources: %v", err)
+	}
+	return sources
+}
+
+// The service and component skeletons and their wire types type-check
+// against the real UIKit renderer and the iOS simulator SDK, as an app
+// build compiles them.
+func TestSkeletonsTypeCheckAgainstUIKitRenderer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("NOT RUN: skeleton type check against the UIKit renderer (-short)")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("NOT RUN: skeleton type check (xcrun is not on PATH)")
+	}
+	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	if err != nil {
+		t.Skip("NOT RUN: skeleton type check (no iOS simulator SDK)")
+	}
+	dir := t.TempDir()
+	var sources []string
+	for _, path := range writeFiles(t, dir, generateFixture(t)) {
+		if strings.HasSuffix(path, ".swift") {
+			sources = append(sources, path)
+		}
+	}
+	const manifest = `{"name":"example.badge/v1","api":2,"kind":"component","capabilities":["example.badge/v1"],"ios":{"factory":"BadgeFactory","sources":["BadgeFactory.swift"]}}`
+	badge, err := Generate(Config{Dir: writePackage(t, "package badge\n\ntype Props struct {\n\tTitle string `json:\"title\"`\n}\n", "gofastr-native.extension.json", manifest), Languages: []Language{Swift}, Skeleton: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources = append(sources, writeFiles(t, dir, badge)...)
+	args := append([]string{"--sdk", "iphonesimulator", "swiftc", "-typecheck", "-parse-as-library", "-module-name", "GofastrHost",
+		"-sdk", strings.TrimSpace(string(sdk)), "-target", "arm64-apple-ios16.0-simulator"}, rendererSwift(t)...)
+	if output, err := exec.Command("xcrun", append(args, sources...)...).CombinedOutput(); err != nil {
+		t.Fatalf("skeleton type check: %v\n%s", err, output)
 	}
 }
