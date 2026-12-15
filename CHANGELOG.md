@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add `viewport/v1`. Renderers report the window or screen size in points,
+  orientation, width size class, device class and scale in `hello`, `open`
+  and a debounced `viewport` command. Screens read it from `Request.Viewport`,
+  and `AppEvents.SubscribeViewport` delivers changes. A resize refreshes a
+  `view/v1` screen through a view patch in place and leaves editors alone.
+  `NormalizeViewport` checks and fills reported values, and
+  `App.RenderWithViewport` renders for a given viewport. UIKit, Android,
+  WebView and the desktop GPU renderer report it; the WebView server render
+  reads it from a cookie.
 - Add client-side local state to `view/v1`. A node declares typed values in
   `LocalState`; buttons, switches, pickers, sliders, taps, holds and overlay
   dismissal change them with a `LocalMutation` (toggle, set, increment,

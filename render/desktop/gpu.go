@@ -50,7 +50,11 @@ type gpuWindow struct {
 	deviceScale dpiScale
 	layoutSize  image.Point
 	// viewWidth is the width last given to the view's resize.
-	viewWidth       int
+	viewWidth int
+	// viewSize and viewScale are the size and scale last given to the
+	// view's viewport hook.
+	viewSize        image.Point
+	viewScale       dpiScale
 	visibilityKnown bool
 	lastVisible     bool
 	firstFrame      bool
@@ -437,6 +441,7 @@ func (w *gpuWindow) Update() (err error) {
 			w.dirty.Store(true)
 		}
 	}
+	w.reportViewport()
 	w.syncWindowVisibility(w.isWindowVisible())
 	if w.dirty.Swap(false) {
 		w.refresh()

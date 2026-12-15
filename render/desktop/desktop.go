@@ -39,6 +39,9 @@ type View struct {
 	// reports whether the view is drawn differently at the new width, and
 	// the window then builds the view again.
 	resize func(width int, focus string) bool
+	// viewport, when set, hears the GPU window's logical size and display
+	// scale whenever either changes.
+	viewport func(width, height int, scale float64)
 	// visibility, when set, hears whether the GPU window is visible and not
 	// minimized whenever that state changes. It reports whether the view
 	// should be rebuilt.

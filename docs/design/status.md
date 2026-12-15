@@ -8,6 +8,15 @@ schemas. Swift and Kotlin adapters can use typed helpers, and Go apps can
 receive registered extension events through `AppEvents.SubscribeExtension`.
 See the [extension API](../extension-api.md).
 
+UIKit, native Android, WebView and the desktop GPU renderer report window
+size and orientation through `viewport/v1` after negotiation. Go screens
+receive the viewport in `Request.Viewport`. A settled resize refreshes a
+composable view while retaining the screen instance. Verification covers
+Go runtime and desktop tests, WebView DOM tests and an Android JVM fixture.
+The UIKit viewport contract test uses Mac Catalyst. Rotation,
+split-screen and foldable posture on simulators, emulators and devices,
+live desktop window resizing, and screen-reader checks are **NOT RUN**.
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
