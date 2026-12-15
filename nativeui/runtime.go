@@ -80,6 +80,8 @@ type Runtime struct {
 type runtimeConnection struct {
 	contract Contract
 	used     time.Time
+	// viewport is the latest normalized window size the renderer reported.
+	viewport Viewport
 }
 
 func (connection runtimeConnection) idle(now time.Time, timeout time.Duration) bool {
@@ -129,6 +131,23 @@ type runtimeSession struct {
 	retiredActionIDs   map[string]struct{}
 	retiredActionOrder []string
 	nextRetiredAction  int
+}
+
+// updateViewport records a reported viewport on connection and publishes a
+// change to events. The caller holds runtime.mu.
+func updateViewport(connection *runtimeConnection, reported Viewport, events *AppEvents) *ActionError {
+	if !supportsViewport(connection.contract) {
+		return commandFailure("unsupported", "Viewport updates are unavailable in this renderer.")
+	}
+	normalized, err := NormalizeViewport(reported)
+	if err != nil {
+		return commandFailure("invalid_request", "Invalid viewport.")
+	}
+	if normalized != connection.viewport {
+		connection.viewport = normalized
+		events.publishViewport(normalized)
+	}
+	return nil
 }
 
 // presented reports whether a foreground task or an uncertain outcome blocks
@@ -382,6 +401,19 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			contract.Capabilities[CapabilityDrafts] = SupportUnavailable
 			delete(contract.Operations, CapabilityDrafts)
 		}
+		var viewport Viewport
+		if hello.Viewport != nil {
+			if !supportsViewport(contract) {
+				reply.Error = commandFailure("protocol", "A viewport requires the viewport/v1 capability.")
+				return reply
+			}
+			normalized, err := NormalizeViewport(*hello.Viewport)
+			if err != nil {
+				reply.Error = commandFailure("protocol", err.Error())
+				return reply
+			}
+			viewport = normalized
+		}
 		runtime.mu.Lock()
 		defer runtime.mu.Unlock()
 		runtime.expire()
@@ -501,13 +533,20 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		negotiated := contract.clone()
 		reply.Contract = &negotiated
 		reply.RecoverableCloseDiscard = true
-		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now()}
+		runtime.connections[reply.Connection] = runtimeConnection{contract: contract, used: runtime.options.Now(), viewport: viewport}
+		if !viewport.IsZero() {
+			runtime.options.Events.publishViewport(viewport)
+		}
 		return reply
 	}
 	runtime.mu.Lock()
 	connection, exists := runtime.connections[command.Connection]
+	var viewportFailure *ActionError
 	if exists {
 		connection.used = runtime.options.Now()
+		if command.Viewport != nil {
+			viewportFailure = updateViewport(&connection, *command.Viewport, runtime.options.Events)
+		}
 		runtime.connections[command.Connection] = connection
 	}
 	runtime.mu.Unlock()
@@ -516,6 +555,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 		reply.Error = commandFailure("expired", "This renderer connection expired. Reopen the screen; actions were not retried.")
+		return reply
+	}
+	if viewportFailure != nil {
+		reply.Error = viewportFailure
 		return reply
 	}
 	switch command.Kind {
@@ -554,6 +597,17 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		return runtime.options.Events.handleMediaControls(ctx, command, reply)
 	}
 	ctx = withRendererContract(ctx, &connection.contract)
+	ctx = withViewport(ctx, connection.viewport)
+	if command.Kind == "viewport" {
+		if !supportsViewport(connection.contract) {
+			reply.Error = commandFailure("unsupported", "Viewport updates are unavailable in this renderer.")
+			return reply
+		}
+		if command.Instance == "" {
+			// The connection's viewport changed with no screen to render.
+			return reply
+		}
+	}
 	scratch := traceFrom(runtime, ctx)
 	if scratch != nil {
 		scratch.mu.Lock()
@@ -617,7 +671,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 		reply.Error = commandFailure("superseded", "This draft was opened in a newer screen. Reopen this editor before making further changes.")
 		return reply
 	}
-	if command.Kind == "render-media" || command.Kind == "render-screen" || command.Kind == "refresh-view" {
+	if command.Kind == "viewport" && session.screen.Form != nil {
+		// An editor keeps its controls and buffer. Native layouts adapt
+		// its fields; the next render uses the new viewport.
+		reply.ViewRevision = session.viewRevision
+		return reply
+	}
+	if command.Kind == "render-media" || command.Kind == "render-screen" || command.Kind == "refresh-view" || command.Kind == "viewport" {
 		// Read presentation data without replacing the editor instance,
 		// checkpointing its inputs, or taking ownership of its draft.
 		route, query := session.screen.Route, authorizedQuery(session.screen)
@@ -632,7 +692,10 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			reply.Error = commandFailure("unsupported", err.Error())
 		} else if err := checkScreenOperations(connection.contract, screen); err != nil {
 			reply.Error = commandFailure("unsupported", err.Error())
-		} else if command.Kind == "refresh-view" {
+		} else if command.Kind == "refresh-view" || command.Kind == "viewport" {
+			// A viewport change renders the screen again for the new
+			// window size and answers like refresh-view: a view patch
+			// when the renderer can apply one, otherwise the screen.
 			adaptScreenForContract(connection.contract, &screen)
 			switch {
 			case session.privacyRevoked:

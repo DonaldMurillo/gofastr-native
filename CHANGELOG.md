@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add `viewport/v1`. Renderers report the window or screen size in points,
+  orientation, width size class, device class and scale in `hello`, `open`
+  and a debounced `viewport` command. Screens read it from `Request.Viewport`,
+  and `AppEvents.SubscribeViewport` delivers changes. A resize refreshes a
+  `view/v1` screen through a view patch in place and leaves editors alone.
+  `NormalizeViewport` checks and fills reported values, and
+  `App.RenderWithViewport` renders for a given viewport. UIKit, Android,
+  WebView and the desktop GPU renderer report it; the WebView server render
+  reads it from a cookie.
 - Accept Kotlin `.kt` sources in extension `android.sources`, mixed with Java
   and without Gradle. Builds run `kotlinc`, then `javac`, and dex the pinned
   `kotlin-stdlib` 2.1.21. The compiler is `$GOFASTR_KOTLINC`, `kotlinc` on

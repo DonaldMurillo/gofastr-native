@@ -96,53 +96,54 @@ func (c *Controller) refreshView(s *session, done func(ok bool)) {
 	base := s.viewRevision
 	command := nativeui.Command{Kind: "refresh-view", Instance: s.instance, Revision: s.revision, ViewRevision: base}
 	c.command(command, func(reply nativeui.Reply, err error) {
-		if s.closed {
-			done(true)
-			return
-		}
-		if err != nil || reply.Error != nil || s.viewRevision != base {
-			done(false)
-			return
-		}
-		switch {
-		case !reply.Changed:
-			if reply.ViewRevision != 0 && reply.ViewRevision != base {
-				done(false)
-				return
-			}
-		case reply.ViewPatch != nil:
-			if reply.ViewPatch.BaseRevision != base || reply.ViewRevision <= base {
-				done(false)
-				return
-			}
-			next, err := nativeui.ApplyViewPatch(s.viewBase, reply.ViewPatch)
-			if err != nil {
-				done(false)
-				return
-			}
-			// The pane's View pointer changes, which tells the window to
-			// lay the tree out again. The old tree is left as it was.
-			s.viewBase, s.screen.View = next, next
-			if reply.ComponentsUpdated {
-				s.screen.Components = reply.Components
-				s.media = c.renderer.mapMedia(s.screen)
-			}
-			s.viewRevision = reply.ViewRevision
-		case reply.Screen != nil && reply.Screen.Form == nil && reply.Screen.Route == s.screen.Route && reply.ViewRevision != 0:
-			s.screen = *reply.Screen
-			s.media = c.renderer.mapMedia(s.screen)
-			s.values = initialValues(s.screen, nil)
-			s.viewBase, s.viewRevision = s.screen.View, reply.ViewRevision
-			if s.viewBase == nil {
-				s.viewRevision = 0
-			}
-		default:
-			done(false)
-			return
-		}
-		if reply.DataVersion != "" {
-			s.dataVersion = reply.DataVersion
-		}
-		done(true)
+		done(c.applyViewReply(s, base, reply, err))
 	})
+}
+
+// applyViewReply applies a refresh-view or viewport reply for s, sent
+// at view revision base, in place. It reports false when the caller must
+// read the screen again instead.
+func (c *Controller) applyViewReply(s *session, base uint64, reply nativeui.Reply, err error) bool {
+	if s.closed {
+		return true
+	}
+	if err != nil || reply.Error != nil || s.viewRevision != base {
+		return false
+	}
+	switch {
+	case !reply.Changed:
+		if reply.ViewRevision != 0 && reply.ViewRevision != base {
+			return false
+		}
+	case reply.ViewPatch != nil:
+		if reply.ViewPatch.BaseRevision != base || reply.ViewRevision <= base {
+			return false
+		}
+		next, err := nativeui.ApplyViewPatch(s.viewBase, reply.ViewPatch)
+		if err != nil {
+			return false
+		}
+		// The pane's View pointer changes, which tells the window to
+		// lay the tree out again. The old tree is left as it was.
+		s.viewBase, s.screen.View = next, next
+		if reply.ComponentsUpdated {
+			s.screen.Components = reply.Components
+			s.media = c.renderer.mapMedia(s.screen)
+		}
+		s.viewRevision = reply.ViewRevision
+	case reply.Screen != nil && reply.Screen.Form == nil && reply.Screen.Route == s.screen.Route && reply.ViewRevision != 0:
+		s.screen = *reply.Screen
+		s.media = c.renderer.mapMedia(s.screen)
+		s.values = initialValues(s.screen, nil)
+		s.viewBase, s.viewRevision = s.screen.View, reply.ViewRevision
+		if s.viewBase == nil {
+			s.viewRevision = 0
+		}
+	default:
+		return false
+	}
+	if reply.DataVersion != "" {
+		s.dataVersion = reply.DataVersion
+	}
+	return true
 }

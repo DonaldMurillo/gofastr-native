@@ -246,6 +246,10 @@ final class MobileHost {
     }()
     private var connection = ""
     private var connected = false
+    var isConnected: Bool { connected }
+    /// The window's latest viewport and the last one Go was sent.
+    var viewport: MobileViewport?
+    var reportedViewport: MobileViewport?
     private(set) var routeCapabilities: [String: String]?
     private(set) var bookmarksEnabled = false
     private(set) var folderImportEnabled = false
@@ -319,6 +323,7 @@ final class MobileHost {
         var payload = fields
         payload["version"] = 1
         payload["connection"] = connection
+        if MobileViewport.attach(viewport, to: &payload, negotiated: routeCapabilities) { reportedViewport = viewport }
         let outgoing = payload
         let operation = BlockOperation()
         operation.addExecutionBlock { [weak operation] in
@@ -347,6 +352,7 @@ final class MobileHost {
             "presentation/v1": "available", "files/v1": "available", "pdf-preview/v1": "available", "live/v1": "available", "privacy/v1": "available",
             "sectioned-list/v1": "available", "list-reorder/v1": "available",
             "lifecycle/v1": "available", "table/v1": "available", "grid/v1": "available", "rich-text/v1": "available", "view/v1": "available", "view-patch/v1": "available",
+            "viewport/v1": "available",
             "photos/v1": backend.fileStreams != nil ? "available" : "unavailable"
         ].merging(GofastrServiceRunner.nativeCapabilities()) { _, service in service }
             .merging(["passkeys/v1": backend.passkeys.isAvailable ? "available" : "unavailable"]) { _, service in service }
@@ -398,6 +404,7 @@ final class MobileHost {
         operations["audio/v1"] = ["select-route"]
         if GofastrServiceRunner.microphoneRecordingAvailable { operations["audio/v1"]?.insert("record", at: 0) }
         operations["store-review/v1"] = ["request"]
+        if viewport == nil { viewport = MobileViewport.current(in: nil) }
         let negotiation = MobileHelloNegotiation(capabilities: capabilities, operations: operations)
         connect(negotiation, completion: completion)
     }
@@ -899,6 +906,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var loadingFooterRevision: Int?
     private var listNeedsRefresh = false
     private var liveVisible = false
+    private var pendingViewport: DispatchWorkItem?
     private var watchPaused = false
     private var watchGeneration = MobileReadGeneration()
     private var liveReadRecovery = MobileReadRecovery()
@@ -1016,6 +1024,31 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidLayoutSubviews()
         sizeListHeader()
         sizeListFooter()
+        observeViewport()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in self?.observeViewport() }
+    }
+
+    /// Schedules a viewport report when the window's rounded size changed.
+    /// Layout passes at the same size do nothing.
+    private func observeViewport() {
+        guard liveVisible, let next = MobileViewport.current(in: view), host.observeViewport(next) else { return }
+        pendingViewport?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.sendViewport() }
+        pendingViewport = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + MobileViewport.settleDelay, execute: work)
+    }
+
+    /// A view screen reads its patch for the new size in place; any other
+    /// screen tells Go the size for its next render.
+    private func sendViewport() {
+        pendingViewport = nil
+        guard liveVisible else { return }
+        if screen.view != nil, instance != nil, host.supports("view-patch/v1"), refreshViewTree(viewportChange: true) { return }
+        host.reportViewport()
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -1427,9 +1460,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         viewTreeHost = hostView
     }
 
-    private func refreshViewTree() {
+    @discardableResult
+    private func refreshViewTree(viewportChange: Bool = false) -> Bool {
         guard host.active, UIApplication.shared.applicationState == .active, !privacyRevoked, !busy,
-              !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return }
+              !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return false }
+        var kind = "refresh-view"
+        var extra: [String: Any] = [:]
+        if viewportChange {
+            guard instance != nil, host.supports("view-patch/v1"), let viewport = host.takeViewportReport() else { return false }
+            kind = "viewport"
+            extra["viewport"] = viewport.wire
+        }
         cancelWatch()
         readFailed = false
         revision += 1
@@ -1439,7 +1480,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if instance != nil, host.supports("view-patch/v1") {
             let sourceInstance = instance
             let baseRevision = viewRevision
-            send("refresh-view", extra: ["viewRevision": baseRevision]) { [weak self] result in
+            extra["viewRevision"] = baseRevision
+            send(kind, extra: extra) { [weak self] result in
                 guard let self, current == self.revision, self.instance == sourceInstance,
                       self.viewRevision == baseRevision else { return }
                 switch result {
@@ -1488,9 +1530,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 }
                 self.refreshViewTreeFull(current: current, query: query)
             }
-            return
+            return true
         }
         refreshViewTreeFull(current: current, query: query)
+        return true
     }
 
     private func refreshViewTreeFull(current: Int, query: [String: String]) {

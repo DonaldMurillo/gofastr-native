@@ -68,6 +68,11 @@ type Command struct {
 	// path stays with the renderer and the file uses the stream continuation.
 	FileDrop bool `json:"fileDrop,omitempty"`
 
+	// Viewport reports the window's current size. Any command can carry it;
+	// the runtime keeps the latest one per connection and passes it to
+	// screens in Request.Viewport. It requires CapabilityViewport.
+	Viewport *Viewport `json:"viewport,omitempty"`
+
 	// ServiceClosing allows GTK to settle an observed desktop service result
 	// with the admitted values when invalid editor values would block close.
 	ServiceClosing bool `json:"serviceClosing,omitempty"`

@@ -493,6 +493,7 @@ func (h *gpuMultiWindowHost) updatePrimaryBody() error {
 			w.dirty.Store(true)
 		}
 	}
+	w.reportViewport()
 	w.syncWindowVisibility(w.isWindowVisible())
 	if w.dirty.Swap(false) {
 		w.refresh()
@@ -730,6 +731,7 @@ func (s *secondaryGPUWindow) update() error {
 		}
 		s.needsDraw = true
 	}
+	s.win.reportViewport()
 	if s.shown {
 		s.win.syncWindowVisibility(frame.visible)
 	}

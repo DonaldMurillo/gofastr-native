@@ -107,6 +107,12 @@ const (
 // CapabilitySecondaryWindows lets a screen open a declared route in another window.
 const CapabilitySecondaryWindows Capability = "secondary-windows/v1"
 
+// CapabilityViewport identifies renderers that report the logical size and
+// layout class of the window showing their screens. Renderers send a
+// Viewport with hello and open, and a "viewport" command when the window is
+// resized or rotated.
+const CapabilityViewport Capability = "viewport/v1"
+
 // CapabilityStoreReview hands off a review request for the running app to the OS or store.
 const CapabilityStoreReview Capability = "store-review/v1"
 
@@ -137,6 +143,9 @@ type Hello struct {
 	// Components names compiled rendering adapters. A runtime negotiates
 	// only the adapters whose component libraries the app registers.
 	Components []string `json:"components,omitempty"`
+	// Viewport is the window's size when the renderer connects. It
+	// requires CapabilityViewport.
+	Viewport *Viewport `json:"viewport,omitempty"`
 }
 
 // Contract records the negotiated version and renderer services for one connection.
@@ -369,7 +378,7 @@ var builtinCapabilities = map[Capability]bool{
 	CapabilityNotifications: true, CapabilityNotificationActions: true, CapabilityNumberField: true, CapabilitySectionedList: true, CapabilityOAuthWebLogin: true, CapabilityOCR: true, CapabilityOpenURL: true, CapabilityPasskeys: true, CapabilityPhotos: true,
 	CapabilityPDFPreview: true, CapabilityPresentation: true, CapabilityPrint: true, CapabilityPrivacy: true, CapabilityProgress: true, CapabilityPush: true, CapabilityRepeatingNotifications: true, CapabilityRichText: true, CapabilityScanner: true,
 	CapabilityScreenOrientation: true, CapabilitySecondaryWindows: true, CapabilitySecureStorage: true, CapabilitySecureTextField: true, CapabilityShare: true, CapabilitySharing: true, CapabilitySheets: true,
-	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityView: true, CapabilityViewPatch: true, CapabilityWidgets: true, CapabilityWidgetActions: true,
+	CapabilitySignInWithApple: true, CapabilitySlider: true, CapabilitySpeechRecognition: true, CapabilityStatusBar: true, CapabilityStoreReview: true, CapabilitySystemHandoff: true, CapabilityTable: true, CapabilityTextToSpeech: true, CapabilityVideo: true, CapabilityView: true, CapabilityViewPatch: true, CapabilityViewport: true, CapabilityWidgets: true, CapabilityWidgetActions: true,
 	CapabilityWindowBrightness: true,
 }
 
