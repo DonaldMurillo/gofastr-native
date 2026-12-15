@@ -216,8 +216,8 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 		}},
 		{"motion", motion, []string{
 			"view.setFocusable(tap != null || hold != null || offersSnaps);",
-			"view.setOnClickListener(v -> {\n                    if (!v.isEnabled()) return;\n                    JSONObject primary = tap != null ? tap : hold;",
-			"view.setOnLongClickListener(v -> {\n                    if (!v.isEnabled()) return false;",
+			"view.setOnClickListener(v -> {\n                    if (!v.isEnabled()) return;\n                    fireAction(tap != null ? tap : hold);",
+			"view.setOnLongClickListener(v -> v.isEnabled() && fireAction(hold));",
 		}},
 		{"drag", drag, []string{
 			`drag.optString("excludeTargetId", "")`,
