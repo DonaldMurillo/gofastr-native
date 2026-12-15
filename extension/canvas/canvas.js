@@ -339,20 +339,42 @@
         Object.assign(button.style, { left: Math.min(x1, x2) + 'px', top: Math.min(y1, y2) + 'px', width: Math.abs(x2 - x1) + 'px', height: Math.abs(y2 - y1) + 'px' });
       });
     };
+    // One native <button> per hit region, so Tab, Enter and Space work and
+    // screen readers announce a labeled button. Buttons are kept by key across
+    // updates: replacing the one that has focus would drop keyboard focus.
     const buildRegions = () => {
-      buttons.forEach(button => button.remove());
+      // Multiple regions can open the same destination. Reuse their buttons
+      // in occurrence order so each region consumes exactly one button.
+      const previous = new Map();
+      for (const button of buttons) {
+        const key = button.getAttribute('data-gfw-canvas-region');
+        if (!previous.has(key)) previous.set(key, []);
+        previous.get(key).push(button);
+      }
+      const focused = buttons.find(button => button === document.activeElement);
       buttons = (scene.hitRegions || []).map(region => {
-        const button = document.createElement('button');
-        button.type = 'button';
+        let button = previous.get(region.key)?.shift();
+        if (!button) {
+          button = document.createElement('button');
+          button.type = 'button';
+          button.setAttribute('data-gfw-canvas-region', region.key);
+          // Draw the focus ring inside the button: the stage clips its edges.
+          Object.assign(button.style, { position: 'absolute', background: 'transparent', border: '0', padding: '0', margin: '0', cursor: 'pointer', outlineOffset: '-3px' });
+          const key = region.key;
+          button.addEventListener('click', () => {
+            if (!disposed && Object.hasOwn(destinations, key)) open(key);
+          });
+        }
         button.setAttribute('aria-label', region.label);
-        button.setAttribute('data-gfw-canvas-region', region.key);
-        Object.assign(button.style, { position: 'absolute', background: 'transparent', border: '0', padding: '0', margin: '0', cursor: 'pointer' });
-        button.addEventListener('click', () => {
-          if (!disposed && Object.hasOwn(destinations, region.key)) open(region.key);
-        });
-        stage.append(button);
         return button;
       });
+      for (const unused of previous.values()) {
+        for (const button of unused) button.remove();
+      }
+      // Append in declaration order (tab order); appending a connected node moves it.
+      const ordered = buttons.every((button, i) => button.parentNode === stage && stage.children[i + 1] === button);
+      if (!ordered) buttons.forEach(button => stage.append(button));
+      if (focused && buttons.includes(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
       const label = scene.accessibilityLabel || '';
       if (label) { surface.setAttribute('role', 'img'); surface.setAttribute('aria-label', label); surface.removeAttribute('aria-hidden'); }
       else { surface.removeAttribute('role'); surface.removeAttribute('aria-label'); surface.setAttribute('aria-hidden', 'true'); }

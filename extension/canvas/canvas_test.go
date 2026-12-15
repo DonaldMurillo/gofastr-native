@@ -364,7 +364,36 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture, err := json.Marshal(map[string]any{"first": snapshot(first), "second": snapshot(second), "reduced": snapshot(reduced)})
+	thinned := canvas.NewScene(200, 200).AddLayer(canvas.NewLayer("dot", canvas.Circle(100, 100, 10).Filled("#22C55E"))).
+		AddHitRegion("badge", 10, 10, 48, 24, "Live status, updated")
+	third, err := canvas.Block("meter", thinned, map[string]string{"badge": "/status"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	duplicateBase := canvas.NewScene(200, 200).
+		AddLayer(canvas.NewLayer("dot", canvas.Circle(100, 100, 10).Filled("#22C55E")))
+	duplicateScenes := []canvas.Scene{
+		duplicateBase.
+			AddHitRegion("badge", 10, 10, 48, 24, "First shortcut").
+			AddHitRegion("badge", 80, 10, 48, 24, "Second shortcut").
+			AddHitRegion("details", 10, 50, 48, 24, "Details"),
+		duplicateBase.
+			AddHitRegion("details", 10, 50, 48, 24, "Details").
+			AddHitRegion("badge", 10, 10, 48, 24, "First shortcut").
+			AddHitRegion("badge", 100, 10, 48, 24, "Updated second shortcut"),
+	}
+	var duplicateSnapshots []map[string]any
+	for _, scene := range duplicateScenes {
+		component, err := canvas.Block("meter", scene, destinations())
+		if err != nil {
+			t.Fatal(err)
+		}
+		duplicateSnapshots = append(duplicateSnapshots, snapshot(component))
+	}
+	fixture, err := json.Marshal(map[string]any{
+		"first": snapshot(first), "second": snapshot(second), "third": snapshot(third),
+		"reduced": snapshot(reduced), "duplicates": duplicateSnapshots,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,6 +418,31 @@ func TestWebViewAdapterRuns(t *testing.T) {
 		Backing        []int          `json:"backing"`
 		ReducedText    []string       `json:"reducedText"`
 		ReducedFrames  int            `json:"reducedFrames"`
+		Native         bool           `json:"native"`
+		Outline        string         `json:"outline"`
+		KeptOnUpdate   bool           `json:"keptOnUpdate"`
+		SurfaceLabeled struct {
+			Role, Label, Hidden string
+		} `json:"surfaceLabeled"`
+		SurfaceUnlabeled struct {
+			Role   *string
+			Hidden string
+		} `json:"surfaceUnlabeled"`
+		Third struct {
+			Labels   []string
+			SameNode bool
+			Removed  bool
+			Focused  bool
+		} `json:"third"`
+		Duplicates struct {
+			Counts  []int
+			Labels  []string
+			Reused  bool
+			Focused bool
+			Moved   bool
+			Removed bool
+			Opened  []string
+		} `json:"duplicates"`
 	}
 	if err := json.Unmarshal(output, &result); err != nil {
 		t.Fatalf("decode %s: %v", output, err)
@@ -413,6 +467,31 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	}
 	if result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}) {
 		t.Errorf("layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
+	}
+	// Hit regions are native buttons whose focus ring stays inside the clipped stage.
+	if !result.Native || result.Outline != "-3px" {
+		t.Errorf("hit regions native = %v, outline offset = %q", result.Native, result.Outline)
+	}
+	// An update keeps each region's button, so keyboard focus survives a tap's re-render.
+	if !result.KeptOnUpdate {
+		t.Error("update replaced the focused hit region button")
+	}
+	if !reflect.DeepEqual(result.Third.Labels, []string{"Live status, updated"}) || !result.Third.SameNode || !result.Third.Removed || !result.Third.Focused {
+		t.Errorf("relabel and removal = %+v", result.Third)
+	}
+	duplicates := result.Duplicates
+	if !slices.Equal(duplicates.Counts, []int{3, 3, 3, 1}) ||
+		!slices.Equal(duplicates.Labels, []string{"Details", "First shortcut", "Updated second shortcut"}) ||
+		!duplicates.Reused || !duplicates.Focused || !duplicates.Moved || !duplicates.Removed ||
+		!slices.Equal(duplicates.Opened, []string{"badge", "badge"}) {
+		t.Errorf("duplicate hit region updates = %+v", duplicates)
+	}
+	// A labeled scene is an image; an unlabeled one with regions hides the drawing.
+	if result.SurfaceLabeled.Role != "img" || result.SurfaceLabeled.Label != "Speed 72 percent" || result.SurfaceLabeled.Hidden != "" {
+		t.Errorf("labeled surface = %+v", result.SurfaceLabeled)
+	}
+	if result.SurfaceUnlabeled.Role != nil || result.SurfaceUnlabeled.Hidden != "true" {
+		t.Errorf("unlabeled surface role = %v, aria-hidden = %q", result.SurfaceUnlabeled.Role, result.SurfaceUnlabeled.Hidden)
 	}
 	if len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1 {
 		t.Errorf("reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)

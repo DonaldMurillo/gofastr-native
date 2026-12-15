@@ -75,14 +75,40 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
 
-  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Moving items
-  by drag and drop requires touch or a pointer on all three renderers. Renderers acknowledge the mounted
+  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. On Android
+  and WebView, moving items by drag and drop requires touch or a pointer; UIKit also offers the VoiceOver
+  actions described below. Renderers acknowledge the mounted
   view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
   patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
   patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
   against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).
   Interactive simulator, emulator, physical-device 120Hz motion, and VoiceOver/TalkBack runs are **NOT RUN**.
+
+  UIKit VoiceOver behavior for `view/v1`:
+  - A node with a tap, hold, drag source, or pan motion with snap points is one element when it has no
+    nested controls. Its label is the explicit `AccessibilityLabel`, or else the visible text of its
+    children, read when VoiceOver asks, so text updates stay current. A node that also contains buttons,
+    switches, scroll views, or slots stays a container: a proxy element carries the node's own actions
+    and static text, followed by each nested control, so nothing is hidden or read twice.
+  - Tap and hold nodes have the button trait. A `Disabled` node has the not-enabled trait and sends no
+    tap or hold from touch or VoiceOver; a `Checked` node has the selected trait. `view/v1` has no heading
+    role, so no node gets the header trait.
+  - Custom actions: **Hold** when a node has both tap and hold; **Drop on** *target* for each enabled drop
+    target, plus **Remove from** *target* when the source allows two-finger removal (`ExcludeTargetID` and
+    disabled targets are skipped); **Move to** *snap point* for each snap point. These send the same
+    action values as the finger path, with a count of 1 or −1.
+  - The press flash, drop highlight, drop banner, drag puck, drag snapshot, and unlabeled vectors are
+    hidden from VoiceOver. A labeled vector is an image. A styled button or text passes its label to the
+    control itself.
+  - Reduce Motion: snap and press springs settle at once, drag puck bounces are skipped, and `spin`,
+    `flip-y`, and `pulse` stop or resume when the setting changes while mounted. The press flash and the
+    drop highlight remain short opacity fades.
+
+  Verification: `TestUIKitViewAccessibilityContracts` mounts a tree in UIKit on Mac Catalyst and checks
+  elements, labels, traits, custom actions, the values they send, and Reduce Motion changes.
+  `TestUIKitViewAccessibilitySourceContracts` pins the decoration and Reduce Motion rules. VoiceOver runs
+  on a simulator or device are **NOT RUN**.
 - **2D vector canvas (`extension/canvas`, `gofastr.canvas/v1`)**: declarative
   Go scenes with layers, shapes (`rect`, `roundrect`, `circle`, `ellipse`,
   `line`, `arc`, `polygon`, `polyline`, `path`, `text`), gradients, shadows,
@@ -92,6 +118,32 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   animations support delay and easing, with optional peak scale for rotation
   and optional idle rotation after a finite spin. Reduced motion displays the
   final cycle frame.
+
+  Canvas accessibility: a scene with hit regions exposes its optional
+  `AccessibilityLabel` as an image, then one button per hit region placed over
+  the fitted region. UIKit uses `UIButton` elements wired to
+  `.primaryActionTriggered` and `accessibilityActivate()`, reuses them across
+  updates, keeps subviews in declaration z-order for overlapping touches, and
+  orders `accessibilityElements` in visual reading order (top-to-bottom,
+  leading-to-trailing) so VoiceOver and Full Keyboard Access Tab order agree;
+  Android uses focusable, clickable views in declaration order reported as
+  `android.widget.Button` for TalkBack, Switch Access, and keyboards; WebView
+  uses native `<button>` elements in declaration order with `aria-label`, so
+  Tab, Enter, and Space work. WebView keeps each region's button across updates,
+  so keyboard focus survives the re-render a tap causes, and draws the focus
+  ring inside the clipped stage. A scene without hit regions is one labeled
+  image. Reduced motion: UIKit reads Reduce Motion and redraws when it changes;
+  Android reads the system animator scale and, on API 33 and later, redraws
+  when it changes; WebView follows `prefers-reduced-motion`.
+
+  Verification: `TestCanvasUIKitAccessibility` mounts the UIKit adapter on Mac
+  Catalyst and checks elements, traits, frames after resize, activation, and
+  Reduce Motion changes. `TestWebViewAdapterRuns` checks region buttons,
+  labels, focus retention across updates, and image semantics in a Node DOM
+  mock. `TestCanvasAccessibilitySourceContracts` pins the Android node roles
+  and animator-scale listener; the Android adapter compiles against
+  `android-35`. VoiceOver, TalkBack, and browser screen-reader runs are
+  **NOT RUN**.
 - **Reusable platform extensions**:
   - `extension/haptics` (`gofastr.haptics/v1`): typed impact/selection/notification
     haptics on UIKit, Android, and WebView.

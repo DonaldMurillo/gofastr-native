@@ -5,6 +5,16 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+- Make UIKit `view/v1` nodes VoiceOver-ready: drop targets and snap points become
+  custom actions, nodes with nested controls keep those controls reachable, labels
+  follow text changes, `Disabled` nodes stop sending taps, and decorative layers
+  are hidden. Repeating animations stop or resume when Reduce Motion changes.
+- Keep canvas hit-region buttons and keyboard focus across WebView updates, report
+  Android canvas nodes as buttons and images, and redraw UIKit and Android canvases
+  when the motion setting changes.
+
 ## v0.6.0 (2026-12-15)
 
 ### Composable views and runtime
