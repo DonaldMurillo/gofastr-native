@@ -21,21 +21,22 @@ const liveRetries = 3
 // liveLine is the status line while a list's data is watched.
 const liveLine = "Live updates"
 
-// Live updates (live/v1): while a list or progress screen declaring Live is on
-// view and nothing else is going on, the controller sends the runtime a
-// watch for it. The runtime answers when the list's data has a new
+// Live updates (live/v1): while a list, progress or view screen declaring
+// Live is on view and nothing else is going on, the controller sends the
+// runtime a watch for it. The runtime answers when the list's data has a new
 // version, or after nativeui.WatchTimeout with the same one. A new version
 // reads the screen again with the same query, keeping its selection and
-// its place; the same version is watched again after LivePause.
+// its place; a view with view-patch/v1 is patched in place instead. The
+// same version is watched again after LivePause.
 //
 // A watch can block for seconds, so it does not wait in the command
 // order: it runs beside the other commands, and every reply is checked on
 // the window's thread against what is on view by then. Any other command
 // for the list, and any screen opened, makes the runtime end the watch.
 
-// shownLive is the topmost list or progress screen on view declaring Live,
-// when the renderer provides live/v1, or nil. form reports whether a form
-// is on view beside it. There is none while a sheet is open.
+// shownLive is the topmost list, progress or view screen on view declaring
+// Live, when the renderer provides live/v1, or nil. form reports whether a
+// form is on view beside it. There is none while a sheet is open.
 func (c *Controller) shownLive() (screen *session, form bool) {
 	if c.renderer.Capabilities[nativeui.CapabilityLive] != nativeui.SupportAvailable || c.sheetAt >= 0 || len(c.stack) == 0 {
 		return nil, false
@@ -46,7 +47,7 @@ func (c *Controller) shownLive() (screen *session, form bool) {
 		shown = append(shown, c.stack[n-2])
 	}
 	i := slices.IndexFunc(shown, func(s *session) bool {
-		return (s.screen.List != nil || s.screen.Table != nil || s.screen.Progress != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
+		return (s.screen.List != nil || s.screen.Table != nil || s.screen.Progress != nil || s.screen.View != nil) && s.screen.Live != nil && c.renderer.blocked(s.screen) == ""
 	})
 	if i < 0 {
 		return nil, false
@@ -294,6 +295,25 @@ func (c *Controller) refreshLive(s *session, recovered bool) {
 	}
 	status := c.status
 	c.begin(status)
+	// A view on the newest screen refreshes in place with a patch. A screen
+	// opened before the newest one cannot be watched again without a new
+	// instance, so it is read again.
+	if c.viewPatchable(s) && s.opened == c.opened && !recovered {
+		c.refreshView(s, func(ok bool) {
+			if ok {
+				s.liveRetries, s.liveRecovered = 0, false
+				c.finish(status)
+				return
+			}
+			c.reopenLive(s, status, recovered)
+		})
+		return
+	}
+	c.reopenLive(s, status, recovered)
+}
+
+// reopenLive reads screen s again with a new instance for refreshLive.
+func (c *Controller) reopenLive(s *session, status string, recovered bool) {
 	c.open(s.screen.Route, queryValues(s.screen, s.screen.Values), func(fresh *session) {
 		at := slices.Index(c.stack, s)
 		if at < 0 || s.closed {

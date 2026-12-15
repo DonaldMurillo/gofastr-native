@@ -96,6 +96,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 	}
 	w.drawTooltip(p, time.Now())
 	w.previews.releaseHidden()
+	w.viewTex.sweep()
 	w.publishFileDrops()
 	w.drewFrame()
 }
@@ -106,7 +107,7 @@ func (w *gpuWindow) Draw(screen *ebiten.Image) {
 func (w *gpuWindow) drewFrame() {
 	if w.firstFrame {
 		w.firstFrame = false
-		w.setAnimating(w.current.Animate)
+		w.setAnimating(w.current.Animate || w.viewAnimating)
 	}
 }
 
@@ -183,6 +184,8 @@ func (w *gpuWindow) paintNode(p gpuPainter, item placedNode) {
 		w.drawProgress(p, item)
 	case scrollNode:
 		p.fill(scrollAreaThumb(item), border)
+	case viewNode:
+		w.drawView(p, item, focus)
 	}
 }
 

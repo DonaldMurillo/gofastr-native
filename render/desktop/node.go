@@ -36,6 +36,7 @@ const (
 	mediaNode
 	gridNode
 	progressNode
+	viewNode
 )
 
 // Node is a value that describes part of a desktop view. Build a new tree

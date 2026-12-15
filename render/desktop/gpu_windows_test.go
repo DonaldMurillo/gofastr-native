@@ -52,6 +52,13 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Println("DirectX multi-window rendered secondary GPU surface, kept secondary alive after primary close, and exited cleanly on last window close")
 	}
+	if os.Getenv("GOFASTR_DESKTOP_VIEW_TEST") == "1" {
+		if err := testDirectXView(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		fmt.Println("DirectX view rendered a solid box, a gradient, a turned box, a vector and text, and took a button press")
+	}
 	os.Exit(m.Run())
 }
 

@@ -317,8 +317,10 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		"appkit": dictionaryFacts(block(appkit, "let capabilities = [", "]")),
 	}
 	constants := make(map[string]string)
-	for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read("nativeui/protocol.go"), -1) {
-		constants[match[1]] = match[2]
+	for _, path := range []string{"nativeui/protocol.go", "nativeui/view.go", "nativeui/view_patch.go"} {
+		for _, match := range regexp.MustCompile(`\b(Capability\w+)\s+Capability\s*=\s*"([a-z-]+/v1)"`).FindAllStringSubmatch(read(path), -1) {
+			constants[match[1]] = match[2]
+		}
 	}
 	windowsOperations := make(map[string][]string)
 	fileHello := block(read("render/nativeframe/controller.go"), "if _, ok := c.surface.(StreamFileSurface)", "if surface, ok :=")

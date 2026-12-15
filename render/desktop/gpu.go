@@ -73,6 +73,14 @@ type gpuWindow struct {
 	tray       gpuNotificationArea
 	drops      fileDropHost
 	tableClick tableClick
+	// viewText measures and draws view text; viewTex keeps view textures.
+	// viewAnimating reports a view that changes over time, which keeps
+	// frames coming like View.Animate. wheelX is the frame's horizontal
+	// wheel movement, for views.
+	viewText      *gpuViewText
+	viewTex       viewTextureCache
+	viewAnimating bool
+	wheelX        float64
 }
 
 type tableClick struct {
@@ -106,7 +114,9 @@ func newGPUWindow(ctx context.Context, view func() View) (*gpuWindow, error) {
 		accessibilityWake: make(chan struct{}, 1),
 		uncovered:         make(chan struct{}, 1),
 		tooltipWake:       make(chan struct{}, 1),
+		viewText:          newGPUViewText(theme),
 	}
+	w.scene.viewText = w.viewText
 	if err := w.scene.set(workspaceContent(w.current)); err != nil {
 		return nil, err
 	}
@@ -296,7 +306,7 @@ func (w *gpuWindow) refresh() {
 		w.setWindowTitle(next.Title)
 	}
 	if prev.Animate != next.Animate && !w.firstFrame {
-		w.setAnimating(next.Animate)
+		w.setAnimating(next.Animate || w.viewAnimating)
 	}
 	if next.Content.kind != emptyNode || prev.Status != next.Status {
 		w.status = ""
@@ -395,6 +405,7 @@ func (w *gpuWindow) teardownResources() error {
 	w.closeFileDrops()
 	w.accessibilityClose()
 	w.previews.releaseAll()
+	w.viewTex.release()
 	return err
 }
 
@@ -432,6 +443,7 @@ func (w *gpuWindow) Update() (err error) {
 	x, y := ebiten.CursorPositionF()
 	w.pointer(w.deviceScale.logicalPoint(x, y))
 	w.keyboard()
+	w.viewTick(time.Now())
 	if w.err == nil && w.notificationAreaUpdate() {
 		return ebiten.Termination
 	}
@@ -453,7 +465,8 @@ func (w *gpuWindow) isWindowVisible() bool {
 func (w *gpuWindow) pointer(point image.Point) {
 	pressed := ebiten.IsMouseButtonPressed(ebiten.MouseButtonLeft)
 	justPressed := inpututil.IsMouseButtonJustPressed(ebiten.MouseButtonLeft)
-	_, delta := ebiten.Wheel()
+	dx, delta := ebiten.Wheel()
+	w.wheelX = dx
 	w.pointerInput(point, pressed, justPressed, delta)
 }
 
@@ -471,7 +484,7 @@ func (w *gpuWindow) pointerInput(point image.Point, pressed, justPressed bool, w
 	}
 	w.hover(hit, point, pressed, time.Now())
 	w.button(point, pressed, justPressed)
-	if w.openChoice == "" && w.openMenu == "" {
+	if w.openChoice == "" && w.openMenu == "" && !w.viewWheel(hit, point, w.wheelX, wheelDelta) {
 		w.wheel(hit, wheelDelta)
 	}
 }
@@ -558,10 +571,24 @@ func (w *gpuWindow) button(point image.Point, pressed, justPressed bool) {
 		if dragging && drag.node.kind == surfaceNode {
 			w.surfacePointer(drag, PointerUp, point)
 		}
+		acted := false
+		if dragging && drag.node.kind == viewNode && drag.state.view != nil {
+			acted = drag.state.view.pointerUp(viewLocal(drag.box, point), true)
+			w.viewMoved(drag.state.view)
+		}
 		w.drag = ""
 		dragging = false
+		if acted {
+			w.refresh()
+		}
 	}
 	switch {
+	case dragging && drag.node.kind == viewNode:
+		if point != w.dragPoint && drag.state.view != nil {
+			w.dragPoint = point
+			drag.state.view.pointerMove(viewLocal(drag.box, point))
+			w.viewMoved(drag.state.view)
+		}
 	case dragging && drag.node.kind == surfaceNode:
 		if point != w.dragPoint {
 			w.surfacePointer(drag, PointerDrag, point)
@@ -693,6 +720,8 @@ func (w *gpuWindow) click(point image.Point) {
 			w.drag = item.node.key
 			w.surfacePointer(item, PointerDown, point)
 		}
+	case viewNode:
+		w.viewPress(item, point)
 	case sliderNode:
 		if item.focusable() {
 			w.scene.focus = item.node.key
@@ -810,7 +839,18 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 		w.confirmInput()
 		w.openChoice = ""
 		w.openMenu = ""
+		// Tab visits a view's targets before it leaves the view.
+		if item, ok := w.scene.find(w.scene.focus); ok && item.node.kind == viewNode && item.state.view != nil {
+			if item.state.view.focusStep(ev.shift) {
+				w.viewMoved(item.state.view)
+				return
+			}
+		}
 		w.scene.tab(ev.shift)
+		if item, ok := w.scene.find(w.scene.focus); ok && item.node.kind == viewNode && item.state.view != nil {
+			item.state.view.focusEdge(ev.shift)
+			w.viewMoved(item.state.view)
+		}
 		return
 	}
 	activate := ev.enter || ev.space
@@ -886,6 +926,23 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 		}
 	case sliderNode:
 		w.sliderKeys(item, ev)
+	case viewNode:
+		if host := item.state.view; host != nil {
+			switch {
+			case activate:
+				if host.activateFocus() {
+					w.refresh()
+				}
+			case ev.down || ev.right:
+				if host.focusStep(false) || host.focusEdge(true) {
+					w.viewMoved(host)
+				}
+			case ev.up || ev.left:
+				if host.focusStep(true) || host.focusEdge(false) {
+					w.viewMoved(host)
+				}
+			}
+		}
 	}
 }
 
