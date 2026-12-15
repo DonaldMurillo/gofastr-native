@@ -3030,7 +3030,7 @@
   // ancestor does not act on it either.
   const viewActionBlocked = (target, el) => {
     if (!el || isViewDisabled(el)) return true;
-    const disabled = target?.closest?.('[data-gfw-vdisabled]');
+    const disabled = target?.closest?.('[data-gfw-vdisabled], [disabled], [aria-disabled="true"]');
     if (!disabled || !(disabled === el || el.contains?.(disabled))) return false;
     return !!disabled.matches?.('[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-draggable], [data-gfw-motion]');
   };
@@ -3080,7 +3080,7 @@
       const excluded = host.dataset?.gfwExcludeTarget || '';
       const removable = host.dataset?.gfwMultiRemove === 'true';
       Array.from(scope.querySelectorAll('[data-gfw-droptarget]')).forEach((target, index) => {
-        if (target === host || target.hasAttribute?.('data-gfw-vdisabled')) return;
+        if (target === host || isViewDisabled(target)) return;
         const id = target.dataset?.gfwDropId || target.dataset?.gfwVid || '';
         if (excluded && id === excluded) return;
         const targetName = String(target.dataset?.gfwDropBanner || '').trim() ||
@@ -3193,7 +3193,7 @@
       void dispatchViewAction(root, state, host.dataset.gfwHoldAction, parseViewValues(host.dataset.gfwHoldValues), button);
     } else if (spec.kind === 'drop') {
       const target = spec.target;
-      if (!target?.isConnected || target.hasAttribute?.('data-gfw-vdisabled')) return;
+      if (!target?.isConnected || isViewDisabled(target)) return;
       const vals = {
         ...parseViewValues(target.dataset.gfwDropValues),
         dragPayload: host.dataset.gfwDraggable || '',
@@ -3357,7 +3357,7 @@
     const zones = Array.from(document.querySelectorAll('[data-gfw-droptarget]'));
     for (let i = zones.length - 1; i >= 0; i--) {
       const el = zones[i];
-      if (typeof el.getBoundingClientRect !== 'function' || el.hasAttribute?.('data-gfw-vdisabled')) continue;
+      if (typeof el.getBoundingClientRect !== 'function' || isViewDisabled(el)) continue;
       if (excludeId && (el.dataset?.gfwDropId || el.dataset?.gfwVid || '') === excludeId) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width > 0 && rect.height > 0 && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
