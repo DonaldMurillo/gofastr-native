@@ -15,6 +15,45 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func TestUIKitViewActionQueueLifecycleContracts(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	method := func(t *testing.T, signature string) string {
+		t.Helper()
+		_, after, exists := strings.Cut(native, signature)
+		body, _, closed := strings.Cut(after, "\n    }\n")
+		if !exists || !closed {
+			t.Fatalf("missing UIKit method %s", signature)
+		}
+		return body
+	}
+	requireTokens(t, method(t, "private func performViewAction("), "view action admission changed",
+		"busy && screen.view != nil && screen.form == nil", "queuedViewActions.count < Self.maxQueuedViewActions",
+		"queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))")
+	for _, signature := range []string{"func perform(_ action:", "private func complete(_ request:"} {
+		t.Run(signature, func(t *testing.T) {
+			body := method(t, signature)
+			requireTokens(t, body, "UIKit settlement must fence queued view actions",
+				"response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil",
+				"response.share == nil, response.screen == nil", "let next = self.queuedViewActions.removeFirst()",
+				"self.perform(next.action, extraValues: next.extraValues)",
+				"} else {\n                    self.queuedViewActions.removeAll()\n                }")
+			drain := strings.Index(body, "self.perform(next.action, extraValues: next.extraValues)")
+			refresh := strings.Index(body, "self.refreshViewTree()")
+			if drain < 0 || refresh < 0 || drain >= refresh {
+				t.Fatal("successful UIKit settlement must dispatch the next queued action before refreshing")
+			}
+		})
+	}
+	for _, signature := range []string{
+		"override func viewWillDisappear(", "private func closeInstance(", "func retireProtectedScreen(",
+		"func suspendReads(", "private func report(",
+	} {
+		t.Run(signature, func(t *testing.T) {
+			requireTokens(t, method(t, signature), "UIKit lifecycle must discard queued view actions", "queuedViewActions.removeAll()")
+		})
+	}
+}
+
 func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Swift host checks require macOS")

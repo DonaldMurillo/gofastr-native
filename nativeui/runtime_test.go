@@ -84,19 +84,21 @@ func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
 }
 
 func TestRetiredActionIdentitiesStayBounded(t *testing.T) {
+	const retained = 1024
 	session := &runtimeSession{}
-	for i := 0; i < maxRetiredActionIDs+2; i++ {
+	for i := 0; i < retained+2; i++ {
 		session.retireActionID(fmt.Sprintf("receipt-%d", i))
 	}
-	if len(session.retiredActionIDs) != maxRetiredActionIDs || len(session.retiredActionOrder) != maxRetiredActionIDs {
-		t.Fatal("retired identities exceeded their capacity")
+	if len(session.retiredActionIDs) != retained || len(session.retiredActionOrder) != retained {
+		t.Fatalf("expected exactly %d retired identities, got %d map entries and %d ring slots",
+			retained, len(session.retiredActionIDs), len(session.retiredActionOrder))
 	}
 	for _, id := range []string{"receipt-0", "receipt-1"} {
 		if _, ok := session.retiredActionIDs[id]; ok {
 			t.Fatalf("old identity %q was not removed in FIFO order", id)
 		}
 	}
-	for _, id := range []string{"receipt-2", fmt.Sprintf("receipt-%d", maxRetiredActionIDs+1)} {
+	for _, id := range []string{"receipt-2", fmt.Sprintf("receipt-%d", retained+1)} {
 		if _, ok := session.retiredActionIDs[id]; !ok {
 			t.Fatalf("in-window identity %q was lost", id)
 		}
