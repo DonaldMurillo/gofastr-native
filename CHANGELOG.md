@@ -56,14 +56,16 @@ The terminal library API and behavior are unchanged since `tui/v0.5.0`.
 - iOS Simulator (UIKit), Android emulator (Pixel 5 API 34), and Chromium WebView
   preview runs exercised `view/v1` layouts, animations, gestures, `gofastr.canvas/v1`,
   keyed in-place reconciliation, `view-patch/v1` incremental refreshes, `ViewMotion`
-  bindings and snap points, long-lived action receipt reclamation past 64 taps,
-  and queued rapid/simultaneous view actions.
+  bindings and snap points, and long-lived action receipt reclamation past 64 taps.
+  iOS Simulator (UIKit) and Android emulator runs also exercised queued view
+  actions during settlement.
 - Go unit, race, and contract tests, `internal/repocheck`, Swift UIKit compile
   and contract checks, Android Java compilation/JVM checks, and WebView tests
   passed in CI.
 - **NOT RUN** for v0.6.0 — physical Android phone acceptance, full Gallery and
   Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
-  remain at **v0.4.0**), iOS Bonjour discovery across two physical phones,
+  remain at **v0.4.0**), automated simultaneous multi-finger touch/hold checks
+  on iOS Simulator, iOS Bonjour discovery across two physical phones,
   and VoiceOver/TalkBack accessibility audits on `view/v1` and `gofastr.canvas/v1`.
 
 ## v0.5.0 (2026-12-13)
