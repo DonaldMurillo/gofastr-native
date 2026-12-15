@@ -143,6 +143,16 @@ class ViewPrimitiveFixture {
 	if err != nil || !strings.Contains(string(out), "PASS") {
 		t.Fatalf("view primitive fixture failed: %v\n%s", err, out)
 	}
+	src := string(body)
+	if !strings.Contains(src, `node.optDouble("sliderValue", 0)`) {
+		t.Fatal("Android SliderControl.configure must default omitted sliderValue to 0, not min")
+	}
+	if strings.Contains(src, `source.hashCode()`) || !strings.Contains(src, `final String key = source;`) {
+		t.Fatal("Android image cache must key by the complete source string, not hashCode")
+	}
+	if !strings.Contains(src, `syncOverlayVisibility(rootMounted, true, newlyMounted)`) {
+		t.Fatal("Android syncOverlays must propagate ancestor overlay visibility to nested overlays")
+	}
 }
 
 // viewFixtureJSONStubs is a small org.json stand-in for running ViewTree.java's
