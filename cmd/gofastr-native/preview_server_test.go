@@ -168,6 +168,22 @@ func TestPreviewShellRendersChoicesAndEscapesErrors(t *testing.T) {
 	}
 }
 
+func TestPreviewShellUpdatesBuildErrorsAsText(t *testing.T) {
+	script, err := previewAssets.ReadFile("preview/shell.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(script)
+	if !strings.Contains(source, "errorText.textContent = s.error || ''") {
+		t.Error("the build error panel must assign compiler output through textContent")
+	}
+	for _, sink := range []string{"innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"} {
+		if strings.Contains(source, sink) {
+			t.Errorf("the preview shell must render text without using %s", sink)
+		}
+	}
+}
+
 func TestPreviewEventsNotifyOpenPages(t *testing.T) {
 	s, origin := startTestPreview(t)
 	s.setStatus(previewStatus{State: "ready", Build: 1})

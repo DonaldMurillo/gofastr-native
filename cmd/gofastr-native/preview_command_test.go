@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -333,6 +334,11 @@ func TestPreviewChildStopsWhenStdinCloses(t *testing.T) {
 	child, err := startPreviewChild(context.Background(), exe, []string{"-data", filepath.Join(t.TempDir(), "data"), "-origin", "http://127.0.0.1:1"}, dir, io.Discard, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
+	}
+	t.Cleanup(child.stop)
+	host, port, err := net.SplitHostPort(child.addr)
+	if err != nil || host != "127.0.0.1" || port == "" || port == "0" {
+		t.Fatalf("child announced %q, want 127.0.0.1 and an assigned port", child.addr)
 	}
 	// Direct requests to the child port without the per-process token are refused.
 	childBase := "http://" + child.addr
