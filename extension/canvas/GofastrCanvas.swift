@@ -209,6 +209,8 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
     private var regions: [UIButton] = []
     private var aspect: NSLayoutConstraint?
     private let minimum: NSLayoutConstraint
+    /// Reports the system Reduce Motion setting; every canvas animation reads it here.
+    var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }
     var view: UIView { host }
 
     init(payload: String, emit: @escaping (String) -> Void) throws {
@@ -224,7 +226,15 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
             self.render(changed: false)
         }
         host.appearanceChanged = { [weak self] in self?.render(changed: false) }
+        NotificationCenter.default.addObserver(self, selector: #selector(reduceMotionStatusDidChange),
+                                               name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         try update(payload: payload, emit: emit)
+    }
+
+    /// Redraws with the final frame of each animation, or restarts them, when Reduce Motion changes.
+    @objc func reduceMotionStatusDidChange() {
+        guard !disposed else { return }
+        render(changed: false)
     }
 
     func update(payload: String, emit: @escaping (String) -> Void) throws {
@@ -346,7 +356,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         let fit = self.fit
         let scale = sqrt(fit.a * fit.d)
         let screen = host.window?.screen.scale ?? UIScreen.main.scale
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let reduceMotion = reducesMotion()
         let now = CACurrentMediaTime()
         let previous = rests
         var nextRests: [String: Rest] = [:]
@@ -801,7 +811,9 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         regions.forEach { $0.removeFromSuperview() }
         regions = (scene.hitRegions ?? []).map { region in
             let button = UIButton(type: .custom)
+            button.isAccessibilityElement = true
             button.accessibilityLabel = region.label
+            button.accessibilityTraits = .button
             button.accessibilityIdentifier = "native.canvas.region.\(region.key)"
             let key = region.key
             button.addAction(UIAction { [weak self] _ in
@@ -814,12 +826,18 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         let label = scene.accessibilityLabel ?? ""
         host.isUserInteractionEnabled = !regions.isEmpty
         if regions.isEmpty {
-            host.isAccessibilityElement = true
-            host.accessibilityLabel = label
-            host.accessibilityTraits = .image
+            // A static scene is one image; without a label it is decoration.
+            host.isAccessibilityElement = !label.isEmpty
+            host.accessibilityElementsHidden = label.isEmpty
+            host.accessibilityLabel = label.isEmpty ? nil : label
+            host.accessibilityTraits = label.isEmpty ? [] : .image
             host.accessibilityElements = nil
         } else {
+            // The optional summary image comes first, then one button per hit region.
             host.isAccessibilityElement = false
+            host.accessibilityElementsHidden = false
+            host.accessibilityLabel = nil
+            host.accessibilityTraits = []
             var elements: [Any] = []
             if !label.isEmpty {
                 let summary = UIAccessibilityElement(accessibilityContainer: host)
@@ -845,6 +863,7 @@ final class GofastrCanvasView: NSObject, MobileComponentExtensionView {
         precondition(Thread.isMainThread)
         guard !disposed else { return }
         disposed = true
+        NotificationCenter.default.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         cycleWorkItems.forEach { $0.cancel() }
         cycleWorkItems.removeAll()
         emit = nil
