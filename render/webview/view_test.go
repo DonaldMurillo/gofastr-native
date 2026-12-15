@@ -359,3 +359,93 @@ func TestWebViewViewAccessibilityMarkup(t *testing.T) {
 		t.Errorf("unlabeled switch should take its visible text as its name: %s", bare)
 	}
 }
+
+func TestWebViewPrimitiveMarkup(t *testing.T) {
+	render := func(node nativeui.View) string {
+		return string(renderViewNode(node, nil, map[string]bool{}))
+	}
+	const png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+	expect := func(name, html string, want, not []string) {
+		t.Helper()
+		for _, w := range want {
+			if !strings.Contains(html, w) {
+				t.Errorf("%s: missing %s in %s", name, w, html)
+			}
+		}
+		for _, n := range not {
+			if strings.Contains(html, n) {
+				t.Errorf("%s: should not contain %s in %s", name, n, html)
+			}
+		}
+	}
+
+	photo := nativeui.ImageNode(png, "cover", "Team photo")
+	photo.PlaceholderHex = "#223344"
+	expect("labeled image", render(photo),
+		[]string{`role="img"`, `aria-label="Team photo"`, `data-gfw-image-fit="cover"`, `data-gfw-image-state="loading"`, `<img`, `alt=""`, `data-gfw-image=""`, `--gfw-image-placeholder:#223344`},
+		[]string{`loading="lazy"`, `aria-hidden`})
+	expect("remote image", render(nativeui.ImageNode("https://example.com/a.png", "", "")),
+		[]string{`aria-hidden="true"`, `loading="lazy"`, `referrerpolicy="no-referrer"`, `data-gfw-image-fit="contain"`}, nil)
+	expect("asset image", render(nativeui.ImageNode("asset:logo.png", "", "Logo")), []string{`src="assets/logo.png"`}, nil)
+	tinted := nativeui.ImageNode("asset:icon", "", "Icon")
+	tinted.TintHex = "#FF0000"
+	expect("tinted image", render(tinted),
+		[]string{`data-gfw-image-mask="assets/icon"`, `class="gfw-image-mask"`, `--gfw-image-tint:#FF0000`}, []string{`<img`})
+
+	field := nativeui.TextInputNode("Email", "ada@example.com", "you@example.com", "save", map[string]string{"form": "signup"})
+	field.Keyboard = "email"
+	field.MaxLength = 64
+	field.ChangeAction = "draft"
+	field.AccessibilityHint = "Used for receipts"
+	expect("text input", render(field),
+		[]string{`<input`, `type="email"`, `inputmode="email"`, `aria-label="Email"`, `aria-description="Used for receipts"`, `placeholder="you@example.com"`,
+			`maxlength="64"`, `value="ada@example.com"`, `data-gfw-view-input="save"`, `data-gfw-view-change="draft"`, `data-gfw-view-values="{&quot;form&quot;:&quot;signup&quot;}"`},
+		[]string{`role=`})
+	secret := nativeui.TextInputNode("Password", "", "", "login", nil)
+	secret.Secure = true
+	expect("secure input", render(secret), []string{`type="password"`, `autocomplete="current-password"`}, []string{`value=`})
+	notes := nativeui.TextInputNode("Notes", "line one", "", "", nil)
+	notes.Multiline = true
+	expect("multiline input", render(notes), []string{`<textarea`, `rows="3"`, `>line one</textarea>`, `data-gfw-view-input=""`}, nil)
+
+	volume := nativeui.SliderNode("Volume", 0.5, 0, 1, 0.25, "volume", nil)
+	volume.TintHex = "#00AA00"
+	expect("slider", render(volume),
+		[]string{`type="range"`, `min="0"`, `max="1"`, `value="0.5"`, `step="0.25"`, `aria-label="Volume"`, `data-gfw-view-slider="volume"`, `accent-color:#00AA00`}, nil)
+	expect("continuous slider", render(nativeui.SliderNode("Level", 3, 1, 10, 0, "level", nil)), []string{`step="any"`, `value="3"`}, nil)
+
+	options := []nativeui.ViewPickerOption{{Value: "day", Label: "Day"}, {Value: "week", Label: "Week"}}
+	segments := render(nativeui.PickerNode("Range", options, "week", "", "range", nil))
+	expect("segmented picker", segments,
+		[]string{`role="radiogroup"`, `aria-label="Range"`, `data-gfw-view-picker="range"`, `role="radio"`,
+			`aria-checked="true" class="gfw-v-segment" data-gfw-pick-value="week"`, `tabindex="0"`}, nil)
+	if strings.Count(segments, `tabindex="0"`) != 1 {
+		t.Errorf("segmented picker should have one tab stop: %s", segments)
+	}
+	expect("menu picker", render(nativeui.PickerNode("Size", options, "", "menu", "size", nil)),
+		[]string{`<select`, `data-gfw-view-select="size"`, `aria-label="Size"`, `>Choose…</option>`, `<option value="day">Day</option>`}, nil)
+
+	expect("grid", render(nativeui.GridNode(3, 8, nativeui.TextNode("a", nil))),
+		[]string{`display:grid`, `grid-template-columns:repeat(3,minmax(0,1fr))`, `row-gap:8.00px`, `column-gap:8.00px`}, nil)
+	adaptive := nativeui.AdaptiveGridNode(120, 4, nativeui.TextNode("a", nil))
+	adaptive.ColumnSpacing = 12
+	expect("adaptive grid", render(adaptive),
+		[]string{`repeat(auto-fill,minmax(min(120.00px,100%),1fr))`, `row-gap:4.00px`, `column-gap:12.00px`}, nil)
+
+	sheet := nativeui.OverlayNode(true, "center", "close", nativeui.TextNode("Hi", nil))
+	sheet.AccessibilityLabel = "Details"
+	sheet.BackdropHex = "#00000080"
+	sheet.Style = &nativeui.ViewStyle{Background: nativeui.Solid("#FFFFFF")}
+	html := render(sheet)
+	expect("open overlay", html,
+		[]string{`data-gfw-overlay="center"`, `data-gfw-open=""`, `data-gfw-overlay-dismiss="close"`, `data-gfw-overlay-scrim=""`,
+			`role="dialog"`, `aria-modal="true"`, `aria-label="Details"`, `data-gfw-vstyle="--gfw-overlay-backdrop:#00000080"`}, []string{`inert`})
+	if root := html[:strings.Index(html, ">")+1]; strings.Contains(root, "aria-label") || strings.Contains(root, "background") {
+		t.Errorf("overlay root should leave its name and style to the panel: %s", root)
+	}
+	expect("closed overlay", render(nativeui.OverlayNode(false, "", "", nativeui.TextNode("Hi", nil))),
+		[]string{`data-gfw-overlay="sheet"`, `inert=""`, `aria-hidden="true"`}, []string{`data-gfw-open`})
+
+	shaped := nativeui.Box(nativeui.TextNode("A", nil)).WithStyle(nativeui.ViewStyle{AspectRatio: 1.5, WidthFraction: 0.5, ClipShape: "circle"})
+	expect("style", render(shaped), []string{`aspect-ratio:1.5000`, `width:50.000%`, `border-radius:50%`, `overflow:hidden`}, nil)
+}

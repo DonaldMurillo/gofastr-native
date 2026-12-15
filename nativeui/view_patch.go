@@ -25,7 +25,9 @@ type ViewPatch struct {
 type ViewPatchOp struct {
 	// Op selects "set-text", "set-label", "set-checked", "set-disabled",
 	// "set-style", "set-typography", "set-vector", "set-gestures",
-	// "set-animation", "set-accessibility", "replace", "insert", "remove", or "reorder".
+	// "set-animation", "set-accessibility", "set-image", "set-value",
+	// "set-slider", "set-picker", "set-open", "replace", "insert", "remove",
+	// or "reorder".
 	Op    string `json:"op"`
 	Path  []int  `json:"path,omitempty"`
 	Index *int   `json:"index,omitempty"`
@@ -53,6 +55,30 @@ type ViewPatchOp struct {
 	AccessibilityLabel string            `json:"accessibilityLabel,omitempty"`
 	AccessibilityHint  string            `json:"accessibilityHint,omitempty"`
 	AccessibilityID    string            `json:"accessibilityId,omitempty"`
+
+	// set-image
+	ImageSource    string `json:"imageSource,omitempty"`
+	ContentMode    string `json:"contentMode,omitempty"`
+	PlaceholderHex string `json:"placeholderHex,omitempty"`
+	// set-value
+	Value        string `json:"value,omitempty"`
+	Placeholder  string `json:"placeholder,omitempty"`
+	Secure       bool   `json:"secure,omitempty"`
+	Keyboard     string `json:"keyboard,omitempty"`
+	MaxLength    int    `json:"maxLength,omitempty"`
+	ChangeAction string `json:"changeAction,omitempty"`
+	// set-slider
+	SliderValue float64 `json:"sliderValue,omitempty"`
+	Min         float64 `json:"min,omitempty"`
+	Max         float64 `json:"max,omitempty"`
+	Step        float64 `json:"step,omitempty"`
+	// set-picker
+	Options  []ViewPickerOption `json:"options,omitempty"`
+	Selected string             `json:"selected,omitempty"`
+	// set-open
+	Open          *bool  `json:"open,omitempty"`
+	BackdropHex   string `json:"backdropHex,omitempty"`
+	DismissAction string `json:"dismissAction,omitempty"`
 }
 
 // DiffView computes an incremental ViewPatch transforming prev into next.
@@ -119,6 +145,13 @@ func canPatchInPlace(a, b View) bool {
 	if a.Axis != b.Axis || a.Spacing != b.Spacing || a.Align != b.Align ||
 		a.Justify != b.Justify || a.MaxLines != b.MaxLines ||
 		a.Icon != b.Icon || a.ComponentID != b.ComponentID {
+		return false
+	}
+	// Control shapes a renderer builds differently: a multiline field, a
+	// segmented row or menu, a grid's tracks and an overlay's presentation.
+	if a.Multiline != b.Multiline || a.PickerStyle != b.PickerStyle ||
+		a.Columns != b.Columns || a.MinItemWidth != b.MinItemWidth || a.ColumnSpacing != b.ColumnSpacing ||
+		a.OverlayStyle != b.OverlayStyle {
 		return false
 	}
 	aSafe := a.Style != nil && a.Style.SafeArea
@@ -226,6 +259,57 @@ func diffViewNode(prev, next View, path []int, ops *[]ViewPatchOp, tooLarge *boo
 			AccessibilityLabel: next.AccessibilityLabel,
 			AccessibilityHint:  next.AccessibilityHint,
 			AccessibilityID:    next.AccessibilityID,
+		})
+	}
+
+	if prev.ImageSource != next.ImageSource || prev.ContentMode != next.ContentMode || prev.PlaceholderHex != next.PlaceholderHex {
+		*ops = append(*ops, ViewPatchOp{
+			Op:             "set-image",
+			Path:           clonePath(path),
+			ImageSource:    next.ImageSource,
+			ContentMode:    next.ContentMode,
+			PlaceholderHex: next.PlaceholderHex,
+		})
+	}
+	if prev.Value != next.Value || prev.Placeholder != next.Placeholder || prev.Secure != next.Secure ||
+		prev.Keyboard != next.Keyboard || prev.MaxLength != next.MaxLength || prev.ChangeAction != next.ChangeAction {
+		*ops = append(*ops, ViewPatchOp{
+			Op:           "set-value",
+			Path:         clonePath(path),
+			Value:        next.Value,
+			Placeholder:  next.Placeholder,
+			Secure:       next.Secure,
+			Keyboard:     next.Keyboard,
+			MaxLength:    next.MaxLength,
+			ChangeAction: next.ChangeAction,
+		})
+	}
+	if prev.SliderValue != next.SliderValue || prev.Min != next.Min || prev.Max != next.Max || prev.Step != next.Step {
+		*ops = append(*ops, ViewPatchOp{
+			Op:          "set-slider",
+			Path:        clonePath(path),
+			SliderValue: next.SliderValue,
+			Min:         next.Min,
+			Max:         next.Max,
+			Step:        next.Step,
+		})
+	}
+	if !slices.Equal(prev.Options, next.Options) || prev.Selected != next.Selected {
+		*ops = append(*ops, ViewPatchOp{
+			Op:       "set-picker",
+			Path:     clonePath(path),
+			Options:  slices.Clone(next.Options),
+			Selected: next.Selected,
+		})
+	}
+	if prev.Open != next.Open || prev.BackdropHex != next.BackdropHex || prev.DismissAction != next.DismissAction {
+		open := next.Open
+		*ops = append(*ops, ViewPatchOp{
+			Op:            "set-open",
+			Path:          clonePath(path),
+			Open:          &open,
+			BackdropHex:   next.BackdropHex,
+			DismissAction: next.DismissAction,
 		})
 	}
 
@@ -414,6 +498,32 @@ func ApplyViewPatch(base *View, patch *ViewPatch) (*View, error) {
 			target.AccessibilityLabel = op.AccessibilityLabel
 			target.AccessibilityHint = op.AccessibilityHint
 			target.AccessibilityID = op.AccessibilityID
+		case "set-image":
+			target.ImageSource = op.ImageSource
+			target.ContentMode = op.ContentMode
+			target.PlaceholderHex = op.PlaceholderHex
+		case "set-value":
+			target.Value = op.Value
+			target.Placeholder = op.Placeholder
+			target.Secure = op.Secure
+			target.Keyboard = op.Keyboard
+			target.MaxLength = op.MaxLength
+			target.ChangeAction = op.ChangeAction
+		case "set-slider":
+			target.SliderValue = op.SliderValue
+			target.Min = op.Min
+			target.Max = op.Max
+			target.Step = op.Step
+		case "set-picker":
+			target.Options = slices.Clone(op.Options)
+			target.Selected = op.Selected
+		case "set-open":
+			if op.Open == nil {
+				return nil, fmt.Errorf("nativeui: patch op %d set-open missing value", i)
+			}
+			target.Open = *op.Open
+			target.BackdropHex = op.BackdropHex
+			target.DismissAction = op.DismissAction
 		case "replace":
 			if op.Node == nil {
 				return nil, fmt.Errorf("nativeui: patch op %d replace missing node", i)
@@ -465,6 +575,7 @@ func resolveViewPath(root *View, path []int) (*View, error) {
 func cloneView(v View) View {
 	out := v
 	out.Values = maps.Clone(v.Values)
+	out.Options = slices.Clone(v.Options)
 	if v.Style != nil {
 		cp := cloneViewStyle(*v.Style)
 		out.Style = &cp
