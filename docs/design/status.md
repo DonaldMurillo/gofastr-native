@@ -328,8 +328,10 @@ Locking a protected editor during service authorization expires the reply and
 clears the retained editor, even when authorization fails. Android dismisses
 the locked frame's presentation without sending a choice. UIKit cancels a
 streamed picker if the scene suspended after dispatch but resumed before the
-initial reply. The [runtime receipt limit](../mobile-runtime.md) leaves room
-to settle the final file or presentation task without evicting prior requests.
+initial reply. The runtime preserves unsettled and foreground-task receipts
+and reserves a slot for the final file or presentation result. It can reclaim
+older settled plain receipts at admission and still refuses recently reclaimed
+request IDs. See the [runtime receipt limits](../mobile-runtime.md).
 
 Go command tests, an Android JVM dialog fixture and a Mac Catalyst command
 test cover these cases. Interactive device and accessibility checks for these

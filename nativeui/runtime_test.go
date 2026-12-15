@@ -4,12 +4,170 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
+
+func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
+	session := &runtimeSession{
+		actions: make(map[string]*runtimeAction),
+		effects: make(map[string]EffectReceipt),
+	}
+	record := func(id string, change func(*runtimeAction)) {
+		entry := &runtimeAction{
+			finished: true, settled: true,
+			effectIDs: map[string]string{"haptic": id},
+		}
+		if change != nil {
+			change(entry)
+		}
+		session.recordAction(id, entry)
+		session.effects[id] = EffectReceipt{ID: id}
+	}
+	record("oldest", nil)
+	for _, protected := range []struct {
+		id     string
+		change func(*runtimeAction)
+	}{
+		{"unsettled", func(r *runtimeAction) { r.settled = false }},
+		{"unknown", func(r *runtimeAction) { r.unknown = true }},
+		{"editor-commit", func(r *runtimeAction) { r.submitted = &behavior.Submission{} }},
+		{"presentation", func(r *runtimeAction) { r.presentationID = "presented" }},
+		{"file", func(r *runtimeAction) { r.fileID = "picked" }},
+		{"service", func(r *runtimeAction) { r.serviceID = "admitted" }},
+		{"continuation", func(r *runtimeAction) { r.resolves = "resolved" }},
+		{"service-response", func(r *runtimeAction) { r.response.Service = &ServiceRequest{} }},
+		{"append", nil},
+		{"current-admission", nil},
+		{"newest", nil},
+	} {
+		record(protected.id, protected.change)
+	}
+	session.appendRequest = "append"
+	target := len(session.actions) - 1
+	session.active = true
+	session.reclaimSettledActions(target, "current-admission")
+	session.active = false
+	session.uncertain = true
+	session.reclaimSettledActions(target, "current-admission")
+	session.uncertain = false
+	if len(session.actions) != target+1 {
+		t.Fatal("reclamation ran during an active or uncertain action")
+	}
+	session.reclaimSettledActions(target, "current-admission")
+	if _, ok := session.retiredActionIDs["oldest"]; !ok || session.actions["oldest"] != nil {
+		t.Fatal("oldest settled plain receipt was not retired")
+	}
+	if _, ok := session.effects["oldest"]; ok {
+		t.Fatal("effect for reclaimed receipt was not removed")
+	}
+	session.reclaimSettledActions(0, "current-admission")
+	if _, ok := session.retiredActionIDs["newest"]; !ok || len(session.actions) != target-1 {
+		t.Fatal("expected only the two plain, unprotected receipts to be retired")
+	}
+	for id := range session.actions {
+		if _, ok := session.effects[id]; !ok {
+			t.Fatalf("lost effect for retained receipt %q", id)
+		}
+	}
+	(&Runtime{}).scrubProtected(session)
+	if len(session.actions) != 0 || len(session.actionOrder) != 0 || len(session.effects) != 0 ||
+		len(session.retiredActionIDs) != 0 || len(session.retiredActionOrder) != 0 {
+		t.Fatal("protected-screen scrub retained action or effect state")
+	}
+}
+
+func TestRetiredActionIdentitiesStayBounded(t *testing.T) {
+	session := &runtimeSession{}
+	for i := 0; i < maxRetiredActionIDs+2; i++ {
+		session.retireActionID(fmt.Sprintf("receipt-%d", i))
+	}
+	if len(session.retiredActionIDs) != maxRetiredActionIDs || len(session.retiredActionOrder) != maxRetiredActionIDs {
+		t.Fatal("retired identities exceeded their capacity")
+	}
+	for _, id := range []string{"receipt-0", "receipt-1"} {
+		if _, ok := session.retiredActionIDs[id]; ok {
+			t.Fatalf("old identity %q was not removed in FIFO order", id)
+		}
+	}
+	for _, id := range []string{"receipt-2", fmt.Sprintf("receipt-%d", maxRetiredActionIDs+1)} {
+		if _, ok := session.retiredActionIDs[id]; !ok {
+			t.Fatalf("in-window identity %q was lost", id)
+		}
+	}
+}
+
+func TestForegroundAdmissionReclaimsSettledReceiptsAtCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cap  int
+		show Result
+		id   func(Reply) string
+	}{
+		{"presentation", maxForegroundReceipts,
+			Result{Presentation: &Presentation{ID: "show", Kind: PresentationAlert, Title: "Choose", Choices: []PresentationChoice{{ID: "ok", Label: "OK"}}}},
+			func(reply Reply) string { return reply.PresentationID }},
+		{"files", maxForegroundReceipts,
+			Result{Files: &FileRequest{ID: "show", Pick: &files.Pick{Title: "Choose", MaxBytes: 16}}},
+			func(reply Reply) string { return reply.FileID }},
+		{"service", maxActionReceipts,
+			Result{Service: &ServiceRequest{ID: "show", Network: &network.Request{Operation: network.Status}}},
+			func(reply Reply) string { return reply.ServiceID }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/limit", Route{
+				Path: "/limit",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Limit", Text: "Choose", Actions: []Action{{ID: "show", Label: "Show"}}}, nil
+				},
+				Actions: map[string]Handle{"show": func(context.Context, Request) (Result, error) { return tc.show, nil }},
+				Presentations: map[string]Respond{"show": func(context.Context, Request, PresentationResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Files: map[string]FileRespond{"show": func(context.Context, Request, FileResult) (Result, error) {
+					return Result{}, nil
+				}},
+				Services: map[string]ServiceRespond{"show": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{}, nil
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			connection := serviceConnection(t, runtime)
+			opened := presentationCommand(t, runtime, Command{Kind: "open", Connection: connection, Route: "/limit"})
+			if opened.Error != nil {
+				t.Fatal(opened.Error)
+			}
+			cmd := Command{Kind: "action", Connection: connection, Instance: opened.Instance, RequestID: "show", Action: "show"}
+			if reply := presentationCommand(t, runtime, cmd); reply.Error != nil {
+				t.Fatal(reply.Error)
+			}
+			session := runtime.sessions[opened.Instance]
+			for i := 1; i < tc.cap; i++ {
+				session.recordAction(fmt.Sprintf("settled-%d", i), &runtimeAction{finished: true, settled: true})
+			}
+			cmd.Kind = "complete"
+			completed := presentationCommand(t, runtime, cmd)
+			if completed.Error != nil || tc.id(completed) == "" {
+				t.Fatalf("foreground task was refused at a reclaimable limit: %+v", completed)
+			}
+			if len(session.actions) != maxActionReceipts/2 || session.actions["show"] == nil {
+				t.Fatalf("admission did not retain the foreground receipt and recent window (%d receipts)", len(session.actions))
+			}
+		})
+	}
+}
 
 func TestReplyAlwaysEncodesZeroRevisionAndEditorFlags(t *testing.T) {
 	encoded, err := json.Marshal(Reply{Version: 1, Editor: &EditorState{}})

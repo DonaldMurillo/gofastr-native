@@ -32,6 +32,7 @@ import (
 const (
 	maxActionReceipts     = 64
 	maxForegroundReceipts = maxActionReceipts + 1
+	maxRetiredActionIDs   = 1024
 )
 
 // RuntimeOptions supplies installation-owned storage and deterministic time.
@@ -124,6 +125,10 @@ type runtimeSession struct {
 	uncertain       bool
 	privacyRevoked  bool
 	restoreBaseline behavior.Values
+
+	retiredActionIDs   map[string]struct{}
+	retiredActionOrder []string
+	nextRetiredAction  int
 }
 
 // presented reports whether a foreground task or an uncertain outcome blocks
@@ -150,6 +155,20 @@ func (session *runtimeSession) recordAction(requestID string, record *runtimeAct
 		session.actionOrder = append(session.actionOrder, requestID)
 	}
 	session.actions[requestID] = record
+}
+
+func (session *runtimeSession) retireActionID(requestID string) {
+	if session.retiredActionIDs == nil {
+		session.retiredActionIDs = make(map[string]struct{})
+	}
+	if len(session.retiredActionOrder) < maxRetiredActionIDs {
+		session.retiredActionOrder = append(session.retiredActionOrder, requestID)
+	} else {
+		delete(session.retiredActionIDs, session.retiredActionOrder[session.nextRetiredAction])
+		session.retiredActionOrder[session.nextRetiredAction] = requestID
+		session.nextRetiredAction = (session.nextRetiredAction + 1) % maxRetiredActionIDs
+	}
+	session.retiredActionIDs[requestID] = struct{}{}
 }
 
 func (session *runtimeSession) canReclaimAction(requestID string, record *runtimeAction) bool {
@@ -182,6 +201,7 @@ func (session *runtimeSession) reclaimSettledActions(target int, preserveRequest
 		}
 		if len(session.actions) > target && requestID != preserveRequestID && session.canReclaimAction(requestID, record) {
 			delete(session.actions, requestID)
+			session.retireActionID(requestID)
 			for _, effectID := range record.effectIDs {
 				delete(session.effects, effectID)
 			}
@@ -690,6 +710,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	if command.Kind == "watch" {
 		return runtime.watch(ctx, session, command, reply)
+	}
+	switch command.Kind {
+	case "action", "complete", "respond", "file-result", "service-result":
+		if _, retired := session.retiredActionIDs[command.RequestID]; retired {
+			reply.Error = commandFailure("conflict", "This request has already settled and its receipt was reclaimed.")
+			return reply
+		}
 	}
 	replay := false
 	reconcileAppend := false

@@ -2409,6 +2409,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func suspendReads(preservePermissionPrompts: Bool = false) {
+        queuedViewActions.removeAll()
         guard isViewLoaded else { return }
         remaskSecureFields()
         cancelWatch()
@@ -3218,12 +3219,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.apply(response)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
+                    if response.share == nil, response.screen == nil,
+                       !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
                        !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
                         let next = self.queuedViewActions.removeFirst()
                         self.perform(next.action, extraValues: next.extraValues)
                         return
                     }
+                    self.queuedViewActions.removeAll()
                     if self.screen.view != nil { self.refreshViewTree() }
                     else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
@@ -3522,12 +3525,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                            admittedAction: admittedAction, actionGeneration: actionGeneration)
                 if response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil {
                     self.host.mutationRevision += 1
-                    if !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
+                    if response.share == nil, response.screen == nil,
+                       !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
                        !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
                         let next = self.queuedViewActions.removeFirst()
                         self.perform(next.action, extraValues: next.extraValues)
                         return
                     }
+                    self.queuedViewActions.removeAll()
                     if self.screen.view != nil { self.refreshViewTree() }
                     else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }

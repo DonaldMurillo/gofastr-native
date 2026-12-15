@@ -104,20 +104,29 @@ and canonical draft-key migration stores the new key first. See
 
 The default runtime retains at most 128 connections/screens and expires idle
 sessions after 30 minutes. Each screen bounds its action receipt ledger to 64
-records (plus one reserved slot for the last file or presentation result,
-including cancellation). Already-settled plain actions without editor commits or
-foreground tasks are reclaimed in FIFO order to keep the recent window bounded,
-so long-lived interactive screens (including `view-patch/v1` screens) can
-dispatch arbitrarily many actions without reopening. Unsettled, editor-commit,
-and foreground-task receipts are not evicted; once those fill the cap, the
-screen must be reopened before another task can start. Services require room for
-their result within the 64 records before admission. JSON commands are capped at
-8 MiB.
-Request deduplication is in-memory and bounded: it is **not exactly-once writes
-across crashes**. A recovered pending save remains uncertain. Inspect saved
-data rather than automatically resubmitting it. There is no built-in conflict
+records, with one reserved slot for the last file or presentation result,
+including cancellation. Reclamation removes the oldest settled plain actions
+until 32 receipts remain or every remaining receipt must be kept. Unsettled,
+unknown, editor-commit, and foreground-task receipts stay in the ledger. If they
+fill it, the screen must reopen before another task can start. Services require
+room for their result within the 64 records before admission. JSON commands are
+capped at 8 MiB.
+
+The runtime retains the last 1,024 reclaimed request IDs per screen instance.
+An action or completion using one of those IDs receives `conflict`. A retained
+receipt still supports replay of the cached reply. Both windows are in memory
+and end when the session closes. A recovered pending save remains uncertain.
+Inspect saved data before resubmitting it. There is no built-in conflict
 resolver or mutation ledger yet. Storage ownership is process/runtime-local,
 not cross-process coordination for a shared draft directory.
+
+While a non-editor `view/v1` screen is busy, UIKit and Android buffer up to
+128 further view inputs. Each buffered input is a separate action with its
+own request ID. Both hosts dispatch the inputs in order after successful
+settlement. A failed action, navigation, screen replacement, or a foreground
+task discards the queued inputs. UIKit clears the queue on suspend. Android
+discards input from an earlier foreground generation. WebView dispatches
+view actions only when the screen is ready.
 
 ## Honest adapter limits
 
