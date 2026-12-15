@@ -185,6 +185,12 @@ zxinggo under [Apache-2.0](extension/barcode/LICENSE-zxinggo), and xerrors under
 a [BSD license](extension/barcode/LICENSE-xerrors).
 The Android WebView build downloads AndroidX WebKit and its supporting
 libraries under [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0).
+Builds with Kotlin extensions can download the Kotlin 2.1.21 compiler from
+Maven Central. Its build-time dependencies include trove4j under LGPL-2.1.
+The CLI dexes the Apache-2.0 `kotlin-stdlib` 2.1.21 into those apps and
+includes its license and copyright in `assets/kotlin/` in the APK or AAB.
+[License](cmd/gofastr-native/templates/android/kotlin/LICENSE.txt) ·
+[JetBrains and Kotlin contributors' copyright](cmd/gofastr-native/templates/android/kotlin/COPYRIGHT.txt)
 The desktop renderer uses Ebitengine under Apache-2.0 and embeds Go Regular,
 Go Bold, and Go Mono from `golang.org/x/image/font/gofont` under the
 [Go fonts BSD license](render/desktop/LICENSE-go-fonts).

@@ -2,12 +2,11 @@
 // sources without Gradle.
 //
 // It prefers a kotlinc named by GOFASTR_KOTLINC or found on PATH. Otherwise
-// it runs the pinned Apache-2.0 kotlin-compiler-embeddable jar and its
-// runtime dependencies from Maven Central with the JDK's java. Every pinned
-// file is checked against its SHA-256 before use, so a cache directory can
-// be shared and a damaged or substituted file is downloaded again or
-// rejected. kotlin-stdlib is always the pinned jar: the build compiles
-// against it and dexes it into the app.
+// it runs the pinned kotlin-compiler-embeddable jar (Apache-2.0) and its
+// runtime dependencies, including trove4j (LGPL-2.1), with the JDK's java.
+// The build verifies the SHA-256 of each pinned Maven Central jar. The
+// compiler and its dependencies stay on the build machine. The app contains
+// only the pinned kotlin-stdlib (Apache-2.0) from this toolchain.
 package kotlintoolchain
 
 import (
@@ -51,15 +50,19 @@ func (artifact Artifact) File() string {
 
 // URL is the artifact's Maven Central address.
 func (artifact Artifact) URL() string {
-	return mavenCentral + strings.ReplaceAll(artifact.Group, ".", "/") + "/" + artifact.Name + "/" + artifact.Version + "/" + artifact.Name + "-" + artifact.Version + ".jar"
+	return artifact.url(mavenCentral)
+}
+
+func (artifact Artifact) url(base string) string {
+	return base + strings.ReplaceAll(artifact.Group, ".", "/") + "/" + artifact.Name + "/" + artifact.Version + "/" + artifact.Name + "-" + artifact.Version + ".jar"
 }
 
 // Stdlib is the Kotlin standard library every Kotlin extension needs at
 // compile time and in the app's dex.
 var Stdlib = Artifact{"org.jetbrains.kotlin", "kotlin-stdlib", Version, "263bdc679e1f62012db7b091796279b6d71cf36f4797a98ff1ace05835f201c8"}
 
-// Compiler is org.jetbrains.kotlin:kotlin-compiler-embeddable with its
-// runtime dependencies, all Apache-2.0, at the versions its POM names.
+// Compiler is org.jetbrains.kotlin:kotlin-compiler-embeddable with the
+// runtime dependencies named by its POM, including LGPL-2.1 trove4j.
 var Compiler = []Artifact{
 	{"org.jetbrains.kotlin", "kotlin-compiler-embeddable", Version, "67a2e3673765f097725608cc7c843b0d8fdd94bd9af41327211361614aa57d49"},
 	Stdlib,
@@ -109,13 +112,18 @@ func Missing(dir string, artifacts []Artifact) []Artifact {
 // Fetch downloads every artifact dir does not already hold, checks its
 // SHA-256 and writes it. It prints one "download" line per file to log.
 func Fetch(ctx context.Context, dir string, artifacts []Artifact, log io.Writer) error {
+	return fetch(ctx, dir, artifacts, log, mavenCentral)
+}
+
+func fetch(ctx context.Context, dir string, artifacts []Artifact, log io.Writer, baseURL string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
 	client := &http.Client{Timeout: 5 * time.Minute}
 	for _, artifact := range Missing(dir, artifacts) {
-		fmt.Fprintln(log, "download", artifact.URL())
-		request, err := http.NewRequestWithContext(ctx, http.MethodGet, artifact.URL(), nil)
+		address := artifact.url(baseURL)
+		fmt.Fprintln(log, "download", address)
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 		if err != nil {
 			return err
 		}
@@ -129,10 +137,10 @@ func Fetch(ctx context.Context, dir string, artifacts []Artifact, log io.Writer)
 			return err
 		}
 		if response.StatusCode != http.StatusOK {
-			return fmt.Errorf("download %s: %s", artifact.URL(), response.Status)
+			return fmt.Errorf("download %s: %s", address, response.Status)
 		}
 		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != artifact.SHA256 {
-			return fmt.Errorf("download %s: SHA-256 does not match the pinned value", artifact.URL())
+			return fmt.Errorf("download %s: SHA-256 does not match the pinned value", address)
 		}
 		temporary, err := os.CreateTemp(dir, ".download-*")
 		if err != nil {

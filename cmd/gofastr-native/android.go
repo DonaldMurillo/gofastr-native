@@ -357,6 +357,15 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		if err != nil {
 			return "", err
 		}
+		if libraries.assets == "" {
+			libraries.assets = filepath.Join(androidWork, "libraries", "assets")
+			resourceArgs = append(resourceArgs, "-A", libraries.assets)
+		}
+		if err := r.do("include Kotlin standard library license and copyright", func() error {
+			return writeKotlinStdlibNotices(libraries.assets)
+		}); err != nil {
+			return "", err
+		}
 		libraryJars = withKotlinStdlib(libraryJars, toolchain.Stdlib)
 		classpath = append([]string{sdk.androidJar, classesJar}, libraryJars...)
 		if err := compileKotlin(r, toolchain, classes, sources, classpath[:len(classpath)-1], true); err != nil {
