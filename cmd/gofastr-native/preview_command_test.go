@@ -334,6 +334,24 @@ func TestPreviewChildStopsWhenStdinCloses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Direct requests to the child port without the per-process token are refused.
+	childBase := "http://" + child.addr
+	for _, tc := range []struct {
+		name, method, path string
+		header             map[string]string
+		want               int
+	}{
+		{"unauthenticated GET", "GET", "/", nil, http.StatusForbidden},
+		{"unauthenticated bridge POST", "POST", previewBridgePath, map[string]string{"Content-Type": "text/plain"}, http.StatusForbidden},
+		{"wrong token", "GET", "/", map[string]string{previewTokenHeader: "wrong-token"}, http.StatusForbidden},
+		{"authenticated GET", "GET", "/", map[string]string{previewTokenHeader: child.token}, http.StatusOK},
+		{"authenticated bridge POST", "POST", previewBridgePath, map[string]string{previewTokenHeader: child.token, "Content-Type": "application/json"}, http.StatusOK},
+	} {
+		resp, body := previewRequest(t, tc.method, childBase+tc.path, tc.header, `{"id":"1"}`)
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s: got %d (%q), want %d", tc.name, resp.StatusCode, body, tc.want)
+		}
+	}
 	// What happens when the preview dies without stopping its app: the
 	// pipe closes and the app exits on its own.
 	_ = child.stdin.Close()

@@ -58,6 +58,20 @@
   // ---- bridge relay --------------------------------------------------------
   // The page's bridge.js waits for a MessagePort, as in the Android shell.
   // Each document gets a new channel; replies keep the request's id.
+  // Navigating replies from native POST forms are staged on the preview
+  // server and loaded into the iframe so the new document replaces the page
+  // and reconnects the bridge on load.
+  const navigateApp = (path) => {
+    const next = new URL(path, location.origin);
+    if (next.origin !== location.origin || next.pathname === '/__gofastr' || next.pathname.startsWith('/__gofastr/')) return;
+    try {
+      if (frame.contentWindow && frame.contentWindow.location.href === next.href) {
+        frame.contentWindow.location.reload();
+        return;
+      }
+    } catch (_) {}
+    frame.src = next.pathname + next.search + next.hash;
+  };
   const connectBridge = () => {
     const target = frame.contentWindow;
     if (!target) return;
@@ -70,7 +84,15 @@
           method: 'POST', body: event.data, headers: { 'Content-Type': 'application/json' },
         });
         if (!response.ok) throw new Error('preview bridge answered ' + response.status);
-        channel.port1.postMessage(await response.text());
+        const text = await response.text();
+        let reply = null;
+        try { reply = JSON.parse(text); } catch (_) {}
+        if (reply && reply.navigate && !reply.error && typeof reply.url === 'string' && reply.url.startsWith('/')) {
+          channel.port1.postMessage(JSON.stringify({ id: reply.id || id, navigate: true }));
+          navigateApp(reply.url);
+          return;
+        }
+        channel.port1.postMessage(text);
       } catch (err) {
         channel.port1.postMessage(JSON.stringify({ id, error: String(err && err.message || err) }));
       }
