@@ -36,9 +36,12 @@ func (h *viewHost) accElements(hostKey string, origin image.Point, focused bool)
 			continue
 		}
 		v := it.view
-		box := vis.m.bounds(it.frame.W, it.frame.H)
+		box := vis.m.bounds(it.frame.W, it.frame.H).intersect(vis.clip)
+		if box.empty() {
+			continue
+		}
 		element := accElement{Enabled: !v.Disabled, Parent: -1, Help: v.AccessibilityHint,
-			Box: viewPixels(origin, box.intersect(vis.clip))}
+			Box: viewPixels(origin, box)}
 		name := strings.TrimSpace(v.AccessibilityLabel)
 		switch {
 		case h.targetable(it):

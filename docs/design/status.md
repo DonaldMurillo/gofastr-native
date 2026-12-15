@@ -123,8 +123,11 @@ or [share a single build on the local network](../running-on-devices.md#share-bu
   | Input | Mouse taps with `GuardInset`/`GuardInsets` and the `FlashHex` wash, holds with delay, repeat and `DragCancelPt`, drag and drop with hover highlight, preview, `ExcludeTargetID`, swirl counts and Alt for `MultiTouchRemove`, wheel scrolling, Tab, arrow keys, Enter and Space over the view's targets, and accessibility elements with invoke, toggle and focus actions |
   | `ViewMotion` | `x`, `y`, `both` and `press` drivers on the window thread, bounds, rubber-banding, velocity-projected spring snapping with `OnSnap`, and cross-node bindings to opacity, scale, rotation and offsets |
   | Animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` with duration, delay, repeat count and auto-reverse; the window draws every frame only while one runs |
-  | `view-patch/v1` | After an action and on a live update of a view screen, `refresh-view` patches the tree in the same screen instance. Scroll offsets, motion positions and started animations stay with nodes that keep their ID, or their position under the same parent, so one-shot animations do not replay. A stale revision takes the runtime's full snapshot in place; a refused refresh opens the screen again. |
-  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID` |
+  | `view-patch/v1` | After an action and on a live update of a view screen, `refresh-view` patches the tree in the same screen instance. Nodes of the same kind retain scroll offsets, motion positions and started animations when they keep their ID or, for unkeyed nodes, their position under the same parent. A kind change starts with fresh state. A stale revision takes the runtime's full snapshot in place; a refused refresh opens the screen again. |
+  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID`, system Reduce Motion for view animations and `ViewMotion` springs |
+
+  Drag and drop and `ViewMotion` gestures require a pointer. Controls with a
+  tap or hold action also support keyboard and accessibility activation.
 
   Verification: Go tests for layout, patches, motion, input, rasterized fills,
   gradients, shadows and vectors, accessibility and the controller's
