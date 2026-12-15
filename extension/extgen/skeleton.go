@@ -36,6 +36,12 @@ func (g *generator) skeletons(manifest extension.Manifest, languages []Language)
 			}
 			class := manifest.Android.Factory[strings.LastIndexByte(manifest.Android.Factory, '.')+1:]
 			files = append(files, File{Name: class + ".java", Language: Java, Skeleton: true, Content: []byte(g.javaSkeleton(manifest, kind, class, input, typed))})
+		case Kotlin:
+			if manifest.Android == nil {
+				return nil, fmt.Errorf("extgen: %s has no Android factory for a Kotlin skeleton", extension.ManifestName)
+			}
+			class := manifest.Android.Factory[strings.LastIndexByte(manifest.Android.Factory, '.')+1:]
+			files = append(files, File{Name: class + ".kt", Language: Kotlin, Skeleton: true, Content: []byte(g.kotlinSkeleton(manifest, kind, class, input, typed))})
 		}
 	}
 	return files, nil
@@ -46,45 +52,58 @@ func (g *generator) swiftSkeleton(manifest extension.Manifest, kind extension.Ki
 	qualified := g.namespace + "." + input
 	var b strings.Builder
 	b.WriteString(skeletonHeader)
-	b.WriteString("\n#if canImport(UIKit)\nimport UIKit\n\n")
 	if kind == extension.ServiceKind {
-		fmt.Fprintf(&b, "enum %s: MobileServiceExtensionFactory {\n", factory)
+		b.WriteString("\n#if canImport(UIKit)\nimport UIKit\n\n")
+		fmt.Fprintf(&b, "enum %s: MobileAsyncServiceExtensionFactory {\n", factory)
 		fmt.Fprintf(&b, "    static let name = %s\n\n", strconv.Quote(manifest.Name))
 		b.WriteString("    static func capabilities() -> [String: String] {\n        [name: \"available\"]\n    }\n\n")
-		b.WriteString("    static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {\n")
+		b.WriteString("    /// Runs on the main actor. Throwing MobileServiceExtensionError settles with its\n")
+		b.WriteString("    /// outcome; cancellation settles as cancelled; any other error fails the request.\n")
+		b.WriteString("    static func performAsync(payload: String, presenter: UIViewController?,\n")
+		b.WriteString("                             context: MobileServiceExtensionContext) async throws -> MobileServiceExtensionResult {\n")
 		if typed {
-			fmt.Fprintf(&b, "        let request: %s\n", qualified)
-			fmt.Fprintf(&b, "        do {\n            request = try %s.decode(%s.self, from: payload)\n", g.namespace, qualified)
-			b.WriteString("        } catch {\n            respond(.failed(\"The request is not valid.\"))\n            return\n        }\n")
+			fmt.Fprintf(&b, "        let request = try %s.decode(%s.self, from: payload)\n", g.namespace, qualified)
 			b.WriteString("        _ = request\n")
 		}
-		b.WriteString("        // Do the device work, then respond once with the result, for example:\n")
+		b.WriteString("        // Do the device work, then return one outcome, for example:\n")
 		if g.pkg.has("Result") {
-			fmt.Fprintf(&b, "        // respond(.completed(try %s.encode(%s.Result(...))))\n", g.namespace, g.namespace)
+			fmt.Fprintf(&b, "        // return try .completed(encodable: %s.Result(...))\n", g.namespace)
 		} else {
-			b.WriteString("        // respond(.completed(\"{}\"))\n")
+			b.WriteString("        // return .completed(\"{}\")\n")
 		}
-		b.WriteString("        respond(.unsupported(nil))\n    }\n}\n")
-	} else {
+		b.WriteString("        return .unsupported(\"Not implemented yet.\")\n    }\n}\n#endif\n")
+		return b.String()
+	}
+	if typed {
 		view := factory + "View"
+		b.WriteString("\n#if canImport(UIKit)\nimport SwiftUI\nimport UIKit\n\n")
 		fmt.Fprintf(&b, "enum %s: MobileComponentExtensionFactory {\n", factory)
 		fmt.Fprintf(&b, "    static let name = %s\n\n", strconv.Quote(manifest.Name))
 		b.WriteString("    static func capabilities() -> [String: String] {\n        [name: \"available\"]\n    }\n\n")
 		b.WriteString("    static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {\n")
-		fmt.Fprintf(&b, "        let component = %s()\n", view)
-		b.WriteString("        try component.update(payload: payload, emit: emit)\n        return component\n    }\n}\n\n")
-		fmt.Fprintf(&b, "final class %s: MobileComponentExtensionView {\n", view)
-		b.WriteString("    let view = UIView()\n\n")
-		b.WriteString("    func update(payload: String, emit: @escaping (String) -> Void) throws {\n")
-		if typed {
-			fmt.Fprintf(&b, "        let props = try %s.decode(%s.self, from: payload)\n", g.namespace, qualified)
-			b.WriteString("        // Apply props to view.\n        _ = props\n")
-		} else {
-			b.WriteString("        // Decode payload and apply it to view.\n")
-		}
-		b.WriteString("    }\n\n    func dispose() {}\n}\n")
+		fmt.Fprintf(&b, "        try MobileSwiftUIComponentView(payload: payload, compact: compact, emit: emit) { (props: %s, context) in\n", qualified)
+		fmt.Fprintf(&b, "            %s(props: props, context: context)\n        }\n    }\n}\n\n", view)
+		fmt.Fprintf(&b, "struct %s: View {\n", view)
+		fmt.Fprintf(&b, "    let props: %s\n", qualified)
+		b.WriteString("    let context: MobileSwiftUIComponentContext\n\n")
+		b.WriteString("    var body: some View {\n")
+		b.WriteString("        // Lay out props; call context.emit(\"key\") for an event key the manifest declares.\n")
+		b.WriteString("        Text(String(describing: props))\n    }\n}\n#endif\n")
+		return b.String()
 	}
-	b.WriteString("#endif\n")
+	view := factory + "View"
+	b.WriteString("\n#if canImport(UIKit)\nimport UIKit\n\n")
+	fmt.Fprintf(&b, "enum %s: MobileComponentExtensionFactory {\n", factory)
+	fmt.Fprintf(&b, "    static let name = %s\n\n", strconv.Quote(manifest.Name))
+	b.WriteString("    static func capabilities() -> [String: String] {\n        [name: \"available\"]\n    }\n\n")
+	b.WriteString("    static func make(payload: String, compact: Bool, emit: @escaping (String) -> Void) throws -> MobileComponentExtensionView {\n")
+	fmt.Fprintf(&b, "        let component = %s()\n", view)
+	b.WriteString("        try component.update(payload: payload, emit: emit)\n        return component\n    }\n}\n\n")
+	fmt.Fprintf(&b, "final class %s: MobileComponentExtensionView {\n", view)
+	b.WriteString("    let view = UIView()\n\n")
+	b.WriteString("    func update(payload: String, emit: @escaping (String) -> Void) throws {\n")
+	b.WriteString("        // Decode payload and apply it to view.\n")
+	b.WriteString("    }\n\n    func dispose() {}\n}\n#endif\n")
 	return b.String()
 }
 
@@ -111,13 +130,13 @@ func (g *generator) javaSkeleton(manifest extension.Manifest, kind extension.Kin
 		if typed {
 			fmt.Fprintf(&b, "        %s.%s typed = %s.%s.fromJSON(request);\n", g.namespace, input, g.namespace, input)
 		}
-		b.WriteString("        // Do the device work, then deliver one result, for example:\n")
+		b.WriteString("        // Do the device work, then deliver one result on the main thread, for example:\n")
 		if g.pkg.has("Result") {
-			fmt.Fprintf(&b, "        // result.accept(new JSONObject().put(\"status\", \"completed\").put(\"result\", value.toJSON()));\n")
+			fmt.Fprintf(&b, "        // result.accept(Extensions.ServiceResults.completed(value.toJSON()));\n")
 		} else {
-			b.WriteString("        // result.accept(new JSONObject().put(\"status\", \"completed\").put(\"result\", new JSONObject()));\n")
+			b.WriteString("        // result.accept(Extensions.ServiceResults.completed(new JSONObject()));\n")
 		}
-		b.WriteString("        result.accept(new JSONObject().put(\"status\", \"unsupported\"));\n    }\n}\n")
+		b.WriteString("        result.accept(Extensions.ServiceResults.unsupported(\"Not implemented yet.\"));\n    }\n}\n")
 		return b.String()
 	}
 	b.WriteString("    @Override\n    public Extensions.Component mount(ExtensionHost host, JSONObject payload, Consumer<String> emit) throws Exception {\n")
@@ -135,5 +154,56 @@ func (g *generator) javaSkeleton(manifest extension.Manifest, kind extension.Kin
 	b.WriteString("            @Override\n            public void suspend() {}\n\n")
 	b.WriteString("            @Override\n            public void dispose() {}\n        };\n")
 	b.WriteString("        component.update(payload, emit);\n        return component;\n    }\n}\n")
+	return b.String()
+}
+
+func (g *generator) kotlinSkeleton(manifest extension.Manifest, kind extension.Kind, class, input string, typed bool) string {
+	var b strings.Builder
+	b.WriteString(skeletonHeader)
+	fmt.Fprintf(&b, "\npackage %s\n\n", g.javaPackage)
+	imports := []string{"dev.gofastr.nativeui.ExtensionHost", "dev.gofastr.nativeui.Extensions", "java.util.function.Consumer", "org.json.JSONObject"}
+	if kind == extension.ComponentKind {
+		imports = append([]string{"android.view.View", "android.widget.FrameLayout"}, imports...)
+	}
+	for _, imported := range imports {
+		fmt.Fprintf(&b, "import %s\n", imported)
+	}
+	qualified := g.namespace + "." + input
+	if kind == extension.ServiceKind {
+		fmt.Fprintf(&b, "\nclass %s : Extensions.ServiceFactory {\n", class)
+		b.WriteString("    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf(NAME to \"available\")\n\n")
+		b.WriteString("    override fun perform(host: ExtensionHost, request: JSONObject, result: Consumer<JSONObject>) {\n")
+		if typed {
+			fmt.Fprintf(&b, "        @Suppress(\"UNUSED_VARIABLE\")\n        val typed = %s.fromJSON(request)\n", qualified)
+		}
+		b.WriteString("        // Do the device work, then deliver one result on the main thread, for example:\n")
+		if g.pkg.has("Result") {
+			fmt.Fprintf(&b, "        // result.accept(Extensions.ServiceResults.completed(%s.Result(...).toJSON()))\n", g.namespace)
+		} else {
+			b.WriteString("        // result.accept(Extensions.ServiceResults.completed(JSONObject()))\n")
+		}
+		b.WriteString("        result.accept(Extensions.ServiceResults.unsupported(\"Not implemented yet.\"))\n    }\n\n")
+	} else {
+		component := strings.TrimSuffix(class, "Factory") + "Component"
+		if component == class {
+			component = class + "Component"
+		}
+		fmt.Fprintf(&b, "\nclass %s : Extensions.ComponentFactory {\n", class)
+		b.WriteString("    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf(NAME to \"available\")\n\n")
+		b.WriteString("    override fun mount(host: ExtensionHost, payload: JSONObject, emit: Consumer<String>): Extensions.Component {\n")
+		fmt.Fprintf(&b, "        val component = %s(FrameLayout(host.activity()))\n", component)
+		b.WriteString("        component.update(payload, emit)\n        return component\n    }\n\n")
+		fmt.Fprintf(&b, "    private class %s(private val root: FrameLayout) : Extensions.Component {\n", component)
+		b.WriteString("        override fun view(): View = root\n\n")
+		b.WriteString("        override fun update(payload: JSONObject, emit: Consumer<String>) {\n")
+		if typed {
+			fmt.Fprintf(&b, "            @Suppress(\"UNUSED_VARIABLE\")\n            val props = %s.fromJSON(payload)\n", qualified)
+			b.WriteString("            // Apply props to root; call emit.accept(\"key\") for an event key the manifest declares.\n")
+		} else {
+			b.WriteString("            // Decode payload and apply it to root.\n")
+		}
+		b.WriteString("        }\n\n        override fun suspend() {}\n\n        override fun dispose() {}\n    }\n\n")
+	}
+	fmt.Fprintf(&b, "    companion object {\n        const val NAME = %s\n    }\n}\n", javaString(manifest.Name))
 	return b.String()
 }

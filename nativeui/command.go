@@ -45,6 +45,7 @@ type Command struct {
 	GeofenceEvent           *location.GeofenceEvent     `json:"geofenceEvent,omitempty"`
 	BackgroundLocationFix   *location.Fix               `json:"backgroundLocationFix,omitempty"`
 	NotificationReply       *notifications.Reply        `json:"notificationReply,omitempty"`
+	ExtensionEvent          *extensionEventWire         `json:"extensionEvent,omitempty"`
 	MediaControl            *mediacontrols.ControlEvent `json:"mediaControl,omitempty"`
 	MediaUpdateID           string                      `json:"mediaUpdateId,omitempty"`
 

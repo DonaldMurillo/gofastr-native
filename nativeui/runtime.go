@@ -534,6 +534,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 			return reply
 		}
 		return runtime.options.Events.handle(ctx, command, reply)
+	case "extension-event":
+		event := command.ExtensionEvent
+		if event == nil || !runtime.app.extensions.Registered(event.Name) || !validExtensionEventPayload(event.Payload) {
+			reply.Error = commandFailure("invalid_request", "Invalid extension event.")
+			return reply
+		}
+		return runtime.options.Events.handle(ctx, command, reply)
 	case "lifecycle", "network-interest", "network-change", "battery-interest", "battery-change",
 		"thermal-interest", "thermal-change", "locale-interest", "locale-change",
 		"audio-visibility", "audio-route-interest", "audio-route-change",

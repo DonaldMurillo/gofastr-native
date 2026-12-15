@@ -52,6 +52,7 @@ public final class Services {
     private Extensions.ServiceFactory activeExtension;
     private Consumer<Uri> picked;
     private Consumer<Intent> arActivity;
+    private java.util.function.BiConsumer<Integer,Intent> extensionResult;
     private Runnable permissionGranted;
     private Runnable speechAfterPermission;
     private int activityCode;
@@ -66,7 +67,7 @@ public final class Services {
     final WindowBrightness brightness = new WindowBrightness();
     private boolean fileTask;
     private static final int PICK=401, EXPORT=402, CAMERA=403, SHARE=404, MICROPHONE=405, NOTIFICATION=406, CALENDAR=407;
-    private static final int AR_ACTIVITY=408;
+    private static final int AR_ACTIVITY=408, EXTENSION_RESULT=417;
     // Keep late picker results separate from a replacement task and from scan codes (0x800+).
     private static final int FIRST_BATCH = 0x400, LAST_BATCH = 0x7ff;
     private static final String NEXT_BATCH = "gofastr.files.nextBatch";
@@ -264,6 +265,12 @@ public final class Services {
         if(result==null || picked!=null)throw new IllegalStateException("choose needs a running file or service task with no other picker open");
         picked=callback;activityCode=PICK;
         try{host.startActivityForResult(intent,PICK);}catch(Exception e){failed(e);}
+    }
+    /** ExtensionHost.launchForResult: one activity per running file or service task; the callback settles it. */
+    public void launchForResult(Intent intent,java.util.function.BiConsumer<Integer,Intent> callback) {
+        if(result==null || activityCode!=0 || picked!=null || callback==null)throw new IllegalStateException("launchForResult needs a running file or service task with no other activity open");
+        extensionResult=callback;activityCode=EXTENSION_RESULT;
+        try{host.startActivityForResult(intent,EXTENSION_RESULT);}catch(Exception e){extensionResult=null;activityCode=0;failed(e);}
     }
     void launchARActivity(Intent intent,Consumer<Intent> callback) {
         if(result==null || activityCode!=0)throw new IllegalStateException("No AR activity slot");
@@ -610,7 +617,7 @@ public final class Services {
         Extensions.ServiceFactory ext=activeExtension;if(ext!=null)ext.ownerLost(owner);
     }
     void save(Bundle state){state.putInt(NEXT_BATCH,nextBatch);browser.save(state);documentScan.save(state);}
-    void dispose(){disposed=true;foregroundScreenLost();clipboard.dispose();if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();pdfPrint.dispose();streamShare.dispose();bluetoothLE.dispose();bookmarks.dispose();nfc.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();passkeys.dispose();browser.dispose();mediaControls.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();multiImport.dispose();mediaPicker.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();backgroundLocation.dispose();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;permissionGranted=null;}
+    void dispose(){disposed=true;foregroundScreenLost();clipboard.dispose();if(geofenceRelay!=null){geofenceRelay.stop();geofenceRelay=null;}brightness.invalidate();documentScan.dispose();pdfPrint.dispose();streamShare.dispose();bluetoothLE.dispose();bookmarks.dispose();nfc.dispose();calendar.dispose();contacts.dispose();photoLibrary.dispose();oauth.dispose();passkeys.dispose();browser.dispose();mediaControls.dispose();Extensions.ServiceFactory ext=activeExtension;activeExtension=null;if(ext!=null)ext.dispose();if(iap!=null)iap.close();multiImport.dispose();mediaPicker.dispose();if(stream!=null)stream.cancel(host.workers);if(streamDialog!=null)streamDialog.dismiss();if(streamId!=null)fileBridge.release(streamId);speechAfterPermission=null;speech.cancel();secureStorage.cancel();location.cancel();backgroundLocation.dispose();releaseRecorder();if(recordingDialog!=null)recordingDialog.dismiss();if(recordingLimit!=null)host.main.removeCallbacks(recordingLimit);releaseCapture();result=null;picked=null;arActivity=null;extensionResult=null;permissionGranted=null;}
     void activityResult(int code,int status,Intent data) {
         if(documentScan.activityResult(code,status))return;
         if(streamShare.activityResult(code,status))return;
@@ -629,6 +636,12 @@ public final class Services {
         if(code!=activityCode || result==null)return;
         if(code==CALENDAR){finish(CalendarEvents.editorClosed());return;}
         if(code==SHARE){finish(outcome(status==Activity.RESULT_OK?"completed":"cancelled","Share sheet closed. Android does not confirm delivery."));return;}
+        if(code==EXTENSION_RESULT){
+            java.util.function.BiConsumer<Integer,Intent> callback=extensionResult;extensionResult=null;activityCode=0;
+            if(callback==null)return;
+            try{callback.accept(status,data);}catch(Exception e){failed(e);}
+            return;
+        }
         if(code==AR_ACTIVITY){
             Consumer<Intent> callback=arActivity;arActivity=null;activityCode=0;
             try{callback.accept(status==Activity.RESULT_OK?data:null);}catch(Exception e){failed(e);}
