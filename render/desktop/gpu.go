@@ -827,7 +827,7 @@ type keyEvents struct {
 func (w *gpuWindow) keyboard() {
 	kb := w.kb()
 	letter, shift := shortcutChordWith(kb, shortcutKey)
-	if w.inputKeys(letter) || w.handleScreenShortcuts(letter, shift) {
+	if w.viewTextKeys(letter) || w.inputKeys(letter) || w.handleScreenShortcuts(letter, shift) {
 		return
 	}
 	just := kb.justPressed
@@ -936,22 +936,7 @@ func (w *gpuWindow) handleKeys(ev keyEvents) {
 	case sliderNode:
 		w.sliderKeys(item, ev)
 	case viewNode:
-		if host := item.state.view; host != nil {
-			switch {
-			case activate:
-				if host.activateFocus() {
-					w.refresh()
-				}
-			case ev.down || ev.right:
-				if host.focusStep(false) || host.focusEdge(true) {
-					w.viewMoved(host)
-				}
-			case ev.up || ev.left:
-				if host.focusStep(true) || host.focusEdge(false) {
-					w.viewMoved(host)
-				}
-			}
-		}
+		w.viewKeys(item, ev)
 	}
 }
 

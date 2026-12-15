@@ -295,11 +295,15 @@ func (h *viewHost) visualsAt(now time.Time) []viewVisual {
 	for _, it := range h.order {
 		var parentM viewAffine
 		parentAlpha, clip := 1.0, hostClip
-		if p := it.parent; p != nil {
+		if p := it.parent; p != nil && !it.layer {
 			pv := h.visuals[p.index]
 			parentM, parentAlpha, clip = pv.m, pv.alpha, pv.clip
 			if p.view.Kind == nativeui.ViewScroll || p.view.Style != nil && p.view.Style.ClipToBounds {
 				clip = clip.intersect(pv.m.bounds(p.frame.W, p.frame.H))
+			}
+			if p.layer {
+				// An overlay's children stay inside its panel.
+				clip = clip.intersect(viewTranslate(p.panel.X, p.panel.Y).then(pv.m).bounds(p.panel.W, p.panel.H))
 			}
 			if p.view.Kind == nativeui.ViewScroll {
 				state := h.nodeState(p.key)
@@ -309,6 +313,10 @@ func (h *viewHost) visualsAt(now time.Time) []viewVisual {
 			parentM = viewIdentity()
 		}
 		st := viewStyleOf(it.view)
+		if it.layer {
+			// An overlay's style dresses its panel; the layer stays put.
+			st = nativeui.ViewStyle{Opacity: st.Opacity}
+		}
 		offX, offY, rotation := st.OffsetX, st.OffsetY, st.RotationDeg
 		scale, opacity := 1.0, 1.0
 		if st.Scale > 0 {
@@ -316,6 +324,9 @@ func (h *viewHost) visualsAt(now time.Time) []viewVisual {
 		}
 		if st.Opacity != nil {
 			opacity = *st.Opacity
+		}
+		if it.view.Kind == nativeui.ViewOverlay && !it.view.Open {
+			opacity = 0
 		}
 		if o := overrides[it.key]; o != nil {
 			if o.hasOpacity {
