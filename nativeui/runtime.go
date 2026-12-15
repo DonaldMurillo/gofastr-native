@@ -32,6 +32,7 @@ import (
 const (
 	maxActionReceipts     = 64
 	maxForegroundReceipts = maxActionReceipts + 1
+	maxRetiredActionIDs   = 1024
 )
 
 // RuntimeOptions supplies installation-owned storage and deterministic time.
@@ -111,6 +112,7 @@ type runtimeSession struct {
 	active          bool
 	closed          bool
 	actions         map[string]*runtimeAction
+	actionOrder     []string
 	effects         map[string]EffectReceipt
 	presentation    *runtimePresentation
 	files           *runtimeFiles
@@ -123,6 +125,10 @@ type runtimeSession struct {
 	uncertain       bool
 	privacyRevoked  bool
 	restoreBaseline behavior.Values
+
+	retiredActionIDs   map[string]struct{}
+	retiredActionOrder []string
+	nextRetiredAction  int
 }
 
 // presented reports whether a foreground task or an uncertain outcome blocks
@@ -142,6 +148,71 @@ func (session *runtimeSession) foreground() string {
 		return "service"
 	}
 	return ""
+}
+
+func (session *runtimeSession) recordAction(requestID string, record *runtimeAction) {
+	if _, exists := session.actions[requestID]; !exists {
+		session.actionOrder = append(session.actionOrder, requestID)
+	}
+	session.actions[requestID] = record
+}
+
+func (session *runtimeSession) retireActionID(requestID string) {
+	if session.retiredActionIDs == nil {
+		session.retiredActionIDs = make(map[string]struct{})
+	}
+	if len(session.retiredActionOrder) < maxRetiredActionIDs {
+		session.retiredActionOrder = append(session.retiredActionOrder, requestID)
+	} else {
+		delete(session.retiredActionIDs, session.retiredActionOrder[session.nextRetiredAction])
+		session.retiredActionOrder[session.nextRetiredAction] = requestID
+		session.nextRetiredAction = (session.nextRetiredAction + 1) % maxRetiredActionIDs
+	}
+	session.retiredActionIDs[requestID] = struct{}{}
+}
+
+func (session *runtimeSession) canReclaimAction(requestID string, record *runtimeAction) bool {
+	if record == nil || !record.finished || !record.settled || record.unknown || record.admittingService {
+		return false
+	}
+	if record.submitted != nil || record.presentationID != "" || record.fileID != "" ||
+		record.serviceID != "" || record.resolves != "" || requestID == session.appendRequest {
+		return false
+	}
+	if record.response.Presentation != nil || record.response.Files != nil || record.response.Service != nil {
+		return false
+	}
+	return true
+}
+
+// reclaimSettledActions evicts the oldest settled non-foreground action
+// receipts (and their effect receipts) in FIFO order until len(session.actions)
+// is at most target. Recent receipts stay available for async acks and replays
+// while long-lived interactive screens can run past maxActionReceipts.
+func (session *runtimeSession) reclaimSettledActions(target int, preserveRequestID string) {
+	if session.active || session.presented() || len(session.actions) <= target {
+		return
+	}
+	kept := session.actionOrder[:0]
+	for _, requestID := range session.actionOrder {
+		record, exists := session.actions[requestID]
+		if !exists {
+			continue
+		}
+		if len(session.actions) > target && requestID != preserveRequestID && session.canReclaimAction(requestID, record) {
+			delete(session.actions, requestID)
+			session.retireActionID(requestID)
+			for _, effectID := range record.effectIDs {
+				delete(session.effects, effectID)
+			}
+			continue
+		}
+		kept = append(kept, requestID)
+	}
+	for i := len(kept); i < len(session.actionOrder); i++ {
+		session.actionOrder[i] = ""
+	}
+	session.actionOrder = kept
 }
 
 func (session *runtimeSession) recordHandles(handles ...*files.Handle) {
@@ -604,6 +675,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 					session.viewRevision++
 					reply.ViewRevision = session.viewRevision
 				}
+				session.reclaimSettledActions(maxActionReceipts/2, "")
 			}
 		} else if command.Kind == "render-screen" {
 			adaptScreenForContract(connection.contract, &screen)
@@ -638,6 +710,13 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	}
 	if command.Kind == "watch" {
 		return runtime.watch(ctx, session, command, reply)
+	}
+	switch command.Kind {
+	case "action", "complete", "respond", "file-result", "service-result":
+		if _, retired := session.retiredActionIDs[command.RequestID]; retired {
+			reply.Error = commandFailure("conflict", "This request has already settled and its receipt was reclaimed.")
+			return reply
+		}
 	}
 	replay := false
 	reconcileAppend := false
@@ -936,6 +1015,9 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		reply.Error = commandFailure("unsupported", "List reordering is unavailable in this renderer.")
 		return reply
 	}
+	if !session.active && len(session.actions) >= maxActionReceipts {
+		session.reclaimSettledActions(maxActionReceipts/2, "")
+	}
 	if session.active || len(session.actions) >= maxActionReceipts {
 		reply.Error = commandFailure("pending", "An action is pending, or this screen must be reopened before another action.")
 		return reply
@@ -994,7 +1076,8 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		reply.Error, reply.Editor = failure, runtime.editorState(session)
 		return reply
 	}
-	session.actions[command.RequestID], session.active = record, true
+	session.recordAction(command.RequestID, record)
+	session.active = true
 	screen := runtime.actionScreen(session)
 	session.mu.Unlock()
 	if definition.Commit {

@@ -281,19 +281,72 @@ func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	callbacks := androidJavaSection(t, string(body), "                viewTree.bind(screen,", "            } else if(viewTree!=null)")
+	source := string(body)
+	callbacks := androidJavaSection(t, source, "                viewTree.bind(screen,", "            } else if(viewTree!=null)")
+	canAct := androidJavaSection(t, source, "    private boolean canAct(Frame f)", "    private void action(")
+	queue := androidJavaSection(t, source, "    private static final int MAX_QUEUED_VIEW_ACTIONS", "    private boolean tryRefreshView(")
+	settlement := androidJavaSection(t, source, "        if(orientationReceipt ||", "    private void applyMutation(")
+	handleError := androidJavaSection(t, source, "    private boolean error(JSONObject reply,Frame f)", "    private static final int MAX_QUEUED_VIEW_ACTIONS")
 	runAndroidJavaFixture(t, "ViewTreeFrames", `import java.util.*;
 import java.util.function.*;
 
 class ViewTreeFrames {
+    static class JSONObject extends HashMap<String, Object> {
+        boolean has(String name) { return containsKey(name); }
+        JSONObject optJSONObject(String name) { return get(name) instanceof JSONObject ? (JSONObject) get(name) : null; }
+        String optString(String name) { return optString(name, ""); }
+        String optString(String name, String fallback) { return get(name) instanceof String ? (String) get(name) : fallback; }
+        long optLong(String name) { return get(name) instanceof Number ? ((Number) get(name)).longValue() : 0; }
+    }
+    static class android {
+        static class view {
+            interface ViewParent { ViewParent getParent(); }
+        }
+    }
+    static class View implements android.view.ViewParent {
+        static final int VISIBLE = 0;
+        public android.view.ViewParent getParent() { return null; }
+        void setVisibility(int visibility) {}
+    }
+    static class EditText extends View {
+        void setError(String message) {}
+    }
+    static class FormControls {
+        interface FieldControl { void setError(String message); }
+    }
+    static class Log {
+        static void w(String tag, String message) {}
+    }
+    static class Services {
+        boolean busy() { return false; }
+    }
     static class Component {
         Object view() { return this; }
     }
     static class ComponentSlot { final Component component = new Component(); }
     Frame current;
+    Object presentation;
+    final Services services = new Services();
+    boolean foreground = true, destroyed, navigationPending;
+    long foregroundGeneration;
+    int refreshes;
     final List<String> events = new ArrayList<>();
-    void action(Frame frame, String name, Map<String,String> values) { events.add(name); }
+    final List<Map<String, String>> sentValues = new ArrayList<>();
+    void action(Frame frame, String name, Map<String,String> values, Runnable rejected) {
+        if (!canAct(frame)) return;
+        events.add(name);
+        sentValues.add(values);
+    }
     void navigate(String destination) { events.add(destination); }
+    void refresh(Frame frame) { refreshes++; }
+    void failure(String message, Exception cause) { throw new AssertionError(message, cause); }
+`+canAct+queue+handleError+`
+
+    void settle(Frame f, JSONObject response) {
+        f.busy = false;
+        boolean orientationReceipt = false;
+        JSONObject nav = response.optJSONObject("navigation");
+`+settlement+`
 
     static class Tree {
         BiConsumer<String, Map<String,String>> action;
@@ -304,9 +357,19 @@ class ViewTreeFrames {
         }
     }
     class Frame {
-        final Object screen = new Object();
+        final JSONObject screen = new JSONObject();
         final Tree viewTree = new Tree();
         final Map<String,ComponentSlot> components = new HashMap<>();
+        final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
+        final Map<String, View> controls = new HashMap<>();
+        final Map<String, FormControls.FieldControl> fieldControls = new HashMap<>();
+        View detailsPanel;
+        JSONObject lastError;
+        long revision;
+        String instance = "instance";
+        boolean busy, uncertain, retired;
+        Frame() { screen.put("view", true); }
+        void status(String message) {}
         void bind() {
 `+callbacks+`
         }
@@ -325,6 +388,71 @@ class ViewTreeFrames {
         if (!host.events.equals(List.of("active", "/active"))) {
             throw new AssertionError("view event escaped its current frame: " + host.events);
         }
+
+        visible.busy = true;
+        Map<String, String> values = new HashMap<>(Map.of("slot", "first"));
+        visible.viewTree.action.accept("first", values);
+        values.put("slot", "updated");
+        visible.viewTree.action.accept("second", values);
+        for (int i = 2; i <= MAX_QUEUED_VIEW_ACTIONS; i++) {
+            visible.viewTree.action.accept("tap-" + i, Map.of());
+        }
+        check(visible.queuedViewActions.size() == MAX_QUEUED_VIEW_ACTIONS, "queue did not enforce its cap");
+        check(host.events.size() == 2, "busy input dispatched before settlement");
+        host.settle(visible, new JSONObject());
+        check(visible.queuedViewActions.size() == MAX_QUEUED_VIEW_ACTIONS - 1, "settlement did not drain one input");
+        host.settle(visible, new JSONObject());
+        check(host.refreshes == 0, "settlement refreshed between queued actions");
+        check(host.events.subList(2, 4).equals(List.of("first", "second")), "queue changed input order");
+        check("first".equals(host.sentValues.get(1).get("slot")), "queue did not take a copy of action values");
+
+        host.foregroundGeneration++;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "old foreground generation replayed taps");
+        visible.busy = true;
+        visible.viewTree.action.accept("old-screen", Map.of());
+        host.current = hidden;
+        visible.busy = false;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "navigation replayed old taps");
+
+        host.current = visible;
+        visible.busy = true;
+        visible.viewTree.action.accept("old-instance", Map.of());
+        visible.instance = "replacement";
+        visible.busy = false;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "replacement instance replayed old taps");
+
+        host.foreground = false;
+        visible.busy = true;
+        visible.viewTree.action.accept("background", Map.of());
+        check(visible.queuedViewActions.isEmpty(), "background input was queued");
+
+        host.foreground = true;
+        visible.screen.put("form", new JSONObject());
+        visible.viewTree.action.accept("form", Map.of());
+        check(visible.queuedViewActions.isEmpty(), "busy editor input was queued");
+        visible.screen.remove("form");
+
+        visible.viewTree.action.accept("before-error", Map.of());
+        check(visible.queuedViewActions.size() == 1, "expected to queue input before an error");
+        JSONObject rejected = new JSONObject();
+        rejected.put("error", new JSONObject());
+        check(host.error(rejected, visible) && visible.queuedViewActions.isEmpty(), "error did not discard queued input");
+        int sent = host.events.size();
+        host.settle(visible, new JSONObject());
+        check(host.events.size() == sent && host.refreshes == 1, "settlement after an error replayed old queued input");
+
+        for (String kind : List.of("share", "navigation")) {
+            visible.busy = true;
+            visible.viewTree.action.accept("before-" + kind, Map.of());
+            check(visible.queuedViewActions.size() == 1, "expected queued input before " + kind);
+            JSONObject response = new JSONObject();
+            response.put(kind, new JSONObject());
+            host.settle(visible, response);
+            check(visible.queuedViewActions.isEmpty() && host.events.size() == sent, kind + " did not discard queued input");
+        }
+    }
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
     }
 }
 `)

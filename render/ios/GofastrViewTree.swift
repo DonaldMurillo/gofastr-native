@@ -1019,6 +1019,7 @@ final class MobileViewTreeHost: UIView {
         let style = node.style
         let nodeKey = node.id ?? ObjectIdentifier(wrapper).debugDescription
         wrapper.isMultipleTouchEnabled = style?.multiTouch == true
+        wrapper.contentHolder.isMultipleTouchEnabled = style?.multiTouch == true
         wrapper.shouldIgnoreTap = { [weak self] in self?.isNodeCoolingDown(nodeKey) == true }
         wrapper.translatesAutoresizingMaskIntoConstraints = false
 
@@ -1053,6 +1054,7 @@ final class MobileViewTreeHost: UIView {
         let nodeKey = next.id ?? ObjectIdentifier(wrapper).debugDescription
         if prev.style != next.style {
             wrapper.isMultipleTouchEnabled = next.style?.multiTouch == true
+            wrapper.contentHolder.isMultipleTouchEnabled = next.style?.multiTouch == true
             if prev.style?.padding != next.style?.padding, m.paddingConstraints.count == 4 {
                 let pad = next.style?.padding
                 m.paddingConstraints[0].constant = CGFloat(pad?.top ?? 0)

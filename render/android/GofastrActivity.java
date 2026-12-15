@@ -1734,6 +1734,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
+        if(orientationReceipt || nav!=null || f.screen.has("form") || response.has("screen") || response.has("presentation") || response.has("files") || response.has("service") || response.has("share")) {
+            f.queuedViewActions.clear();
+        } else if (drainQueuedViewAction(f)) {
+            return;
+        }
         if(!orientationReceipt && nav==null && !f.screen.has("form") && !response.has("screen") && !response.has("presentation") && !response.has("files") && !response.has("service"))refresh(f);
     }
     private void applyMutation(Frame frame, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration, long generation,
@@ -1844,9 +1849,50 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean error(JSONObject reply,Frame f) {
         JSONObject err=reply.optJSONObject("error"); if(err==null)return false;
-        if(f!=null){ f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
+        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
             if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) for(String key:f.controls.keySet()){View control=f.controls.get(key);String message=fields.optString(key);FormControls.FieldControl fieldControl=f.fieldControls.get(key);if(fieldControl!=null)fieldControl.setError(message);else if(control instanceof EditText)((EditText)control).setError(message.isEmpty()?null:message);if(!message.isEmpty() && f.detailsPanel!=null){for(android.view.ViewParent parent=control.getParent();parent!=null;parent=parent.getParent())if(parent==f.detailsPanel)f.detailsPanel.setVisibility(View.VISIBLE);}}
         }else failure(err.optString("message"),null);
+        return true;
+    }
+    private static final int MAX_QUEUED_VIEW_ACTIONS = 128;
+    private static final class QueuedViewAction {
+        final String action;
+        final Map<String, String> extra;
+        final long generation;
+        final String instance;
+        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance) {
+            this.action = action;
+            this.extra = extra == null ? null : new LinkedHashMap<>(extra);
+            this.generation = generation;
+            this.instance = instance == null ? "" : instance;
+        }
+    }
+    private void viewAction(Frame f, String action, Map<String, String> extra) {
+        if (!foreground || destroyed || f != current || f.retired) return;
+        if (f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
+                && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
+            if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
+                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance));
+            } else {
+                Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
+            }
+            return;
+        }
+        action(f, action, extra, null);
+    }
+    private boolean drainQueuedViewAction(Frame f) {
+        if (f.queuedViewActions.isEmpty()) return false;
+        if (!foreground || destroyed || f.retired || !f.screen.has("view") || f.screen.has("form") || !canAct(f)) {
+            f.queuedViewActions.clear();
+            return false;
+        }
+        QueuedViewAction next = f.queuedViewActions.peekFirst();
+        if (next == null || next.generation != foregroundGeneration || !next.instance.equals(f.instance)) {
+            f.queuedViewActions.clear();
+            return false;
+        }
+        f.queuedViewActions.removeFirst();
+        action(f, next.action, next.extra, null);
         return true;
     }
     private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
@@ -1923,6 +1969,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
         final RichText richText=new RichText();
         ViewTree viewTree;
+        final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
@@ -2391,7 +2438,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     content.addView(viewTree.view(),at>=0?at:content.getChildCount(),new LinearLayout.LayoutParams(-1,-2));
                 }
                 viewTree.bind(screen,
-                    (act, extra) -> { if(this==current) action(this, act, extra); },
+                    (act, extra) -> { if(this==current) viewAction(this, act, extra); },
                     dest -> { if(this==current) navigate(dest); },
                     compId -> {
                         ComponentSlot slot=components.get(compId);
@@ -2461,7 +2508,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

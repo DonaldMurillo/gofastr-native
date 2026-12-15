@@ -32,6 +32,9 @@ func (runtime *Runtime) present(session *runtimeSession, record *runtimeAction, 
 		return
 	}
 	if len(session.actions) >= maxForegroundReceipts {
+		session.reclaimSettledActions(maxActionReceipts/2, "")
+	}
+	if len(session.actions) >= maxForegroundReceipts {
 		reply.Response.Presentation = nil
 		reply.Error = commandFailure("pending", "Reopen this screen before starting another presentation.")
 		return
@@ -125,7 +128,8 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 	response := PresentationResult{Choice: outcome.Choice, Selected: outcome.Selected, Cancelled: outcome.Cancelled}
 	record := &runtimeAction{action: fingerprint, values: maps.Clone(command.Values), draftNumbers: maps.Clone(command.DraftNumbers),
 		sourceAction: pending.action, inputValues: maps.Clone(values), selected: slices.Clone(command.Selected), effectIDs: make(map[string]string), resolves: pending.id}
-	session.actions[command.RequestID], session.active, pending.resolved = record, true, true
+	session.recordAction(command.RequestID, record)
+	session.active, pending.resolved = true, true
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)
 	session.mu.Unlock()

@@ -454,3 +454,272 @@ func TestDiffViewSerializesZeroIndexAndMetadataFallback(t *testing.T) {
 		t.Fatalf("full Screen fallback carried stale metadata: actions=%+v prompt=%q", refreshed.Screen.Actions, refreshed.Screen.Prompt)
 	}
 }
+
+func TestLongLivedViewPatchSessionReclaimsSettledActionReceipts(t *testing.T) {
+	life := 40
+	app, err := New("/counter", Route{
+		Path: "/counter",
+		Screen: func(context.Context, Request) (Screen, error) {
+			v := VStack(8,
+				TextNode(fmt.Sprintf("%d", life), nil).WithID("life"),
+				ButtonNode("+1", "inc", nil).WithID("inc"),
+				ButtonNode("Reset", "confirm", nil).WithID("confirm"),
+			).WithID("root")
+			return Screen{Title: "Counter", View: &v}, nil
+		},
+		Actions: map[string]Handle{
+			"inc": func(context.Context, Request) (Result, error) {
+				life++
+				return Result{Haptic: "selection"}, nil
+			},
+			"confirm": func(context.Context, Request) (Result, error) {
+				return Result{Presentation: &Presentation{
+					ID:      "confirm",
+					Kind:    PresentationAlert,
+					Title:   "Reset?",
+					Choices: []PresentationChoice{{ID: "reset", Label: "Reset"}},
+				}}, nil
+			},
+		},
+		Presentations: map[string]Respond{
+			"confirm": func(context.Context, Request, PresentationResult) (Result, error) {
+				life = 40
+				return Result{}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	hello := rt.Handle(ctx, Command{
+		Version: ProtocolVersion,
+		Kind:    "hello",
+		Hello: &Hello{
+			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Capabilities: map[Capability]Support{
+				CapabilityNavigation:   SupportAvailable,
+				CapabilityEditor:       SupportAvailable,
+				CapabilityDrafts:       SupportAvailable,
+				CapabilityHaptics:      SupportAvailable,
+				CapabilityPresentation: SupportAvailable,
+				CapabilityView:         SupportAvailable,
+				CapabilityViewPatch:    SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatalf("hello failed: %v", hello.Error)
+	}
+	opened := rt.Handle(ctx, Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/counter"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %v", opened.Error)
+	}
+	viewRev := opened.ViewRevision
+
+	// 1. Run 200 settled action -> complete -> ack -> refresh-view cycles (>3x maxActionReceipts).
+	for i := 1; i <= 200; i++ {
+		reqID := fmt.Sprintf("tap-%d", i)
+		act := rt.Handle(ctx, Command{
+			Version:    ProtocolVersion,
+			Kind:       "action",
+			Connection: hello.Connection,
+			Instance:   opened.Instance,
+			RequestID:  reqID,
+			Action:     "inc",
+		})
+		if act.Error != nil {
+			t.Fatalf("tap %d action failed: %+v", i, act.Error)
+		}
+		done := rt.Handle(ctx, Command{
+			Version:    ProtocolVersion,
+			Kind:       "complete",
+			Connection: hello.Connection,
+			Instance:   opened.Instance,
+			RequestID:  reqID,
+		})
+		if done.Error != nil {
+			t.Fatalf("tap %d complete failed: %+v", i, done.Error)
+		}
+		if hapticID := done.EffectIDs["haptic"]; hapticID != "" {
+			ack := rt.Handle(ctx, Command{
+				Version:    ProtocolVersion,
+				Kind:       "ack",
+				Connection: hello.Connection,
+				Instance:   opened.Instance,
+				RequestID:  reqID,
+				Receipt:    &EffectReceipt{ID: hapticID, Capability: CapabilityHaptics, Status: EffectCompleted},
+			})
+			if ack.Error != nil {
+				t.Fatalf("tap %d ack failed: %+v", i, ack.Error)
+			}
+		}
+		ref := rt.Handle(ctx, Command{
+			Version:      ProtocolVersion,
+			Kind:         "refresh-view",
+			Connection:   hello.Connection,
+			Instance:     opened.Instance,
+			ViewRevision: viewRev,
+		})
+		if ref.Error != nil {
+			t.Fatalf("tap %d refresh-view failed: %+v", i, ref.Error)
+		}
+		if !ref.Changed || ref.ViewPatch == nil || ref.Screen != nil {
+			t.Fatalf("tap %d expected incremental viewPatch, got changed=%v patch=%v screen=%v", i, ref.Changed, ref.ViewPatch != nil, ref.Screen != nil)
+		}
+		viewRev = ref.ViewRevision
+	}
+	if life != 240 {
+		t.Fatalf("expected life=240 after 200 taps, got %d", life)
+	}
+	session := rt.sessions[opened.Instance]
+	session.mu.Lock()
+	actionCount := len(session.actions)
+	effectCount := len(session.effects)
+	session.mu.Unlock()
+	if actionCount != maxActionReceipts/2 {
+		t.Fatalf("expected settled replay window of %d, got %d", maxActionReceipts/2, actionCount)
+	}
+	if effectCount > maxActionReceipts/2 {
+		t.Fatalf("expected bounded effect ledger <= %d, got %d", maxActionReceipts/2, effectCount)
+	}
+	for _, kind := range []string{"action", "complete"} {
+		replay := rt.Handle(ctx, Command{
+			Version: ProtocolVersion, Kind: kind, Connection: hello.Connection,
+			Instance: opened.Instance, RequestID: "tap-1", Action: "inc",
+		})
+		if replay.Error == nil || replay.Error.Code != "conflict" || replay.Response != nil || life != 240 {
+			t.Fatalf("reclaimed %s replay changed the outcome: life=%d reply=%+v", kind, life, replay)
+		}
+	}
+	recent := rt.Handle(ctx, Command{
+		Version: ProtocolVersion, Kind: "action", Connection: hello.Connection,
+		Instance: opened.Instance, RequestID: "tap-169", Action: "inc",
+	})
+	if recent.Error != nil || recent.Response == nil || life != 240 {
+		t.Fatalf("oldest retained receipt did not replay: life=%d reply=%+v", life, recent)
+	}
+
+	// 2. Rapid-fire 100 settled actions WITHOUT intermediate refresh-view calls.
+	for i := 1; i <= 100; i++ {
+		reqID := fmt.Sprintf("burst-%d", i)
+		act := rt.Handle(ctx, Command{
+			Version:    ProtocolVersion,
+			Kind:       "action",
+			Connection: hello.Connection,
+			Instance:   opened.Instance,
+			RequestID:  reqID,
+			Action:     "inc",
+		})
+		if act.Error != nil {
+			t.Fatalf("burst %d action failed: %+v", i, act.Error)
+		}
+		if i == maxActionReceipts/2+1 && len(session.actions) != maxActionReceipts/2+1 {
+			t.Fatalf("action admission did not keep the settled replay window: got %d receipts", len(session.actions))
+		}
+		done := rt.Handle(ctx, Command{
+			Version:    ProtocolVersion,
+			Kind:       "complete",
+			Connection: hello.Connection,
+			Instance:   opened.Instance,
+			RequestID:  reqID,
+		})
+		if done.Error != nil {
+			t.Fatalf("burst %d complete failed: %+v", i, done.Error)
+		}
+	}
+	if life != 340 {
+		t.Fatalf("expected life=340 after burst, got %d", life)
+	}
+	// Duplicate replay of the most recent burst request still deduplicates cleanly.
+	replay := rt.Handle(ctx, Command{
+		Version:    ProtocolVersion,
+		Kind:       "action",
+		Connection: hello.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "burst-100",
+		Action:     "inc",
+	})
+	if replay.Error != nil || life != 340 {
+		t.Fatalf("recent request did not deduplicate: err=%+v life=%d", replay.Error, life)
+	}
+
+	// 3. After 300 plain taps, starting and settling a foreground presentation still succeeds.
+	openPres := rt.Handle(ctx, Command{
+		Version:    ProtocolVersion,
+		Kind:       "action",
+		Connection: hello.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "pres-start",
+		Action:     "confirm",
+	})
+	if openPres.Error != nil {
+		t.Fatalf("presentation action failed after 300 taps: %+v", openPres.Error)
+	}
+	admitted := rt.Handle(ctx, Command{
+		Version:    ProtocolVersion,
+		Kind:       "complete",
+		Connection: hello.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "pres-start",
+	})
+	if admitted.Error != nil || admitted.PresentationID == "" {
+		t.Fatalf("presentation admission failed after 300 taps: %+v", admitted)
+	}
+	resp := rt.Handle(ctx, Command{
+		Version:        ProtocolVersion,
+		Kind:           "respond",
+		Connection:     hello.Connection,
+		Instance:       opened.Instance,
+		RequestID:      "pres-finish",
+		PresentationID: admitted.PresentationID,
+		Choice:         "reset",
+	})
+	if resp.Error != nil {
+		t.Fatalf("presentation respond failed: %+v", resp.Error)
+	}
+	settled := rt.Handle(ctx, Command{
+		Version:    ProtocolVersion,
+		Kind:       "complete",
+		Connection: hello.Connection,
+		Instance:   opened.Instance,
+		RequestID:  "pres-finish",
+	})
+	if settled.Error != nil || life != 40 {
+		t.Fatalf("presentation settle failed: err=%+v life=%d", settled.Error, life)
+	}
+
+	// 4. Unsettled actions (never completed) still enforce maxActionReceipts.
+	openedUnsettled := rt.Handle(ctx, Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/counter"})
+	if openedUnsettled.Error != nil {
+		t.Fatalf("open unsettled failed: %v", openedUnsettled.Error)
+	}
+	for i := 1; i <= maxActionReceipts; i++ {
+		r := rt.Handle(ctx, Command{
+			Version:    ProtocolVersion,
+			Kind:       "action",
+			Connection: hello.Connection,
+			Instance:   openedUnsettled.Instance,
+			RequestID:  fmt.Sprintf("unsettled-%d", i),
+			Action:     "inc",
+		})
+		if r.Error != nil {
+			t.Fatalf("unsettled action %d failed unexpectedly: %+v", i, r.Error)
+		}
+	}
+	overflow := rt.Handle(ctx, Command{
+		Version:    ProtocolVersion,
+		Kind:       "action",
+		Connection: hello.Connection,
+		Instance:   openedUnsettled.Instance,
+		RequestID:  "unsettled-overflow",
+		Action:     "inc",
+	})
+	if overflow.Error == nil || overflow.Error.Code != "pending" {
+		t.Fatalf("expected unsettled action cap to return pending, got %+v", overflow)
+	}
+}
