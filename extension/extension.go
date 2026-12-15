@@ -116,7 +116,27 @@ type IOS struct {
 	// microphone, which require app-supplied text. At most len(IOSUsageKeys)
 	// entries of at most MaxIOSUsageBytes.
 	UsageDescriptions map[string]string `json:"usageDescriptions,omitempty"`
+	// Frameworks lists Apple system frameworks, such as CoreNFC or HealthKit,
+	// that the adapter's Swift imports. iOS builds link each with -framework.
+	// At most MaxIOSFrameworks.
+	Frameworks []string `json:"frameworks,omitempty"`
+	// WeakFrameworks lists Apple system frameworks that may be missing at run
+	// time, such as one newer than the app's minimum iOS version. iOS builds
+	// link each with -weak_framework; the adapter must check availability
+	// before using it. At most MaxIOSFrameworks.
+	WeakFrameworks []string `json:"weakFrameworks,omitempty"`
 }
+
+// MaxIOSFrameworks bounds IOS.Frameworks and IOS.WeakFrameworks.
+const MaxIOSFrameworks = 16
+
+// frameworkPattern matches an Apple framework name: an identifier that starts
+// with a capital letter, such as CoreNFC or AuthenticationServices.
+var frameworkPattern = regexp.MustCompile(`^[A-Z][A-Za-z0-9_]{0,63}$`)
+
+// ValidIOSFramework reports whether name can be an Apple system framework
+// identifier passed to -framework: no paths, flags or spaces.
+func ValidIOSFramework(name string) bool { return frameworkPattern.MatchString(name) }
 
 // MaxIOSBonjourServices bounds IOS.BonjourServices.
 const MaxIOSBonjourServices = 8
@@ -127,11 +147,39 @@ const MaxIOSUsageBytes = 256
 // IOSUsageKeys are the Info.plist purpose keys an extension may declare in
 // IOS.UsageDescriptions.
 var IOSUsageKeys = []string{
+	"NFCReaderUsageDescription",
+	"NSAppleMusicUsageDescription",
 	"NSBluetoothAlwaysUsageDescription",
+	"NSBluetoothPeripheralUsageDescription",
+	"NSCalendarsFullAccessUsageDescription",
+	"NSCalendarsUsageDescription",
+	"NSCalendarsWriteOnlyAccessUsageDescription",
 	"NSCameraUsageDescription",
+	"NSContactsUsageDescription",
+	"NSFaceIDUsageDescription",
+	"NSFallDetectionUsageDescription",
+	"NSFinancialDataUsageDescription",
+	"NSFocusStatusUsageDescription",
+	"NSGKFriendListUsageDescription",
+	"NSHealthClinicalHealthRecordsShareUsageDescription",
+	"NSHealthShareUsageDescription",
+	"NSHealthUpdateUsageDescription",
+	"NSHomeKitUsageDescription",
+	"NSIdentityUsageDescription",
 	"NSLocalNetworkUsageDescription",
+	"NSLocationAlwaysAndWhenInUseUsageDescription",
+	"NSLocationWhenInUseUsageDescription",
 	"NSMicrophoneUsageDescription",
 	"NSMotionUsageDescription",
+	"NSNearbyInteractionUsageDescription",
+	"NSPhotoLibraryAddUsageDescription",
+	"NSPhotoLibraryUsageDescription",
+	"NSRemindersFullAccessUsageDescription",
+	"NSRemindersUsageDescription",
+	"NSSiriUsageDescription",
+	"NSSpeechRecognitionUsageDescription",
+	"NSUserTrackingUsageDescription",
+	"NSVideoSubscriberAccountUsageDescription",
 }
 
 // bonjourPattern matches an RFC 6335 service name (1 to 15 letters, digits
@@ -180,31 +228,93 @@ func (adapter IOS) validatePlist() error {
 	}
 	for key, text := range adapter.UsageDescriptions {
 		if !slices.Contains(IOSUsageKeys, key) {
-			return fmt.Errorf("extension: unsupported iOS usage description key %q; use one of %s", key, strings.Join(IOSUsageKeys, ", "))
+			return fmt.Errorf("extension: unsupported iOS usage description key %q; use an iOS purpose key listed in extension.IOSUsageKeys, such as NSContactsUsageDescription", key)
 		}
 		if !ValidIOSUsageDescription(text) {
 			return fmt.Errorf("extension: iOS usage description %s must be 1 to %d bytes of text without control characters", key, MaxIOSUsageBytes)
 		}
 	}
+	if len(adapter.Frameworks) > MaxIOSFrameworks || len(adapter.WeakFrameworks) > MaxIOSFrameworks {
+		return fmt.Errorf("extension: at most %d iOS frameworks and %d weak frameworks", MaxIOSFrameworks, MaxIOSFrameworks)
+	}
+	frameworks := map[string]bool{}
+	for _, name := range slices.Concat(adapter.Frameworks, adapter.WeakFrameworks) {
+		if !ValidIOSFramework(name) || frameworks[name] {
+			return fmt.Errorf("extension: invalid or duplicate iOS framework %q; use a system framework name such as CoreNFC, listed once in frameworks or weakFrameworks", name)
+		}
+		frameworks[name] = true
+	}
 	return nil
 }
 
-// Android names ordinary Java sources compiled with the host, without Gradle.
+// Android names ordinary Java (.java) and Kotlin (.kt) sources compiled with
+// the host, without Gradle. One library may mix both languages: Kotlin sees
+// the library's Java and the renderer, and Java sees the compiled Kotlin.
 //
 // Factory is either a simple class name in package dev.gofastr.nativeui or a
-// fully qualified class name in the library's own Java package, such as
+// fully qualified class name in the library's own package, such as
 // com.example.badge.BadgeFactory. It must have a public no-argument
 // constructor.
 //
 // Bind lists package-relative Go packages that gomobile binds beside the app
 // package, so library Java can call library Go without app-written glue.
-// Permissions and Services are merged into the generated AndroidManifest.xml.
+// Permissions, Services, Queries and Features are merged into the generated
+// AndroidManifest.xml.
 type Android struct {
 	Factory     string           `json:"factory"`
 	Sources     []string         `json:"sources"`
 	Bind        []string         `json:"bind,omitempty"`
 	Permissions []string         `json:"permissions,omitempty"`
 	Services    []AndroidService `json:"services,omitempty"`
+	// Queries lists the other apps the adapter looks up on Android 11 and
+	// later. An entry whose last segment is upper case, such as
+	// android.intent.action.SEND, is an intent action and becomes
+	// <intent><action/></intent>; any other entry, such as
+	// com.example.wallet, is a package name and becomes <package/>. At most
+	// MaxAndroidQueries.
+	Queries []string `json:"queries,omitempty"`
+	// Features lists hardware or software features for <uses-feature>, such
+	// as android.hardware.nfc. At most MaxAndroidFeatures.
+	Features []AndroidFeature `json:"features,omitempty"`
+}
+
+// AndroidFeature is one <uses-feature> entry. Required true hides the app
+// from devices without the feature in app stores; false declares that the
+// adapter uses it when present.
+type AndroidFeature struct {
+	Name     string `json:"name"`
+	Required bool   `json:"required,omitempty"`
+}
+
+// MaxAndroidQueries bounds Android.Queries.
+const MaxAndroidQueries = 16
+
+// MaxAndroidFeatures bounds Android.Features.
+const MaxAndroidFeatures = 16
+
+var (
+	androidPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_]{0,39}){1,7}$`)
+	androidActionPattern  = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}(\.[a-z][a-z0-9_]{0,39}){1,7}\.[A-Z][A-Z0-9_]{0,63}$`)
+	androidFeaturePattern = regexp.MustCompile(`^android\.(hardware|software)(\.[a-z][a-z0-9_]{0,39}){1,6}$`)
+)
+
+// AndroidQueryIsAction reports whether a valid Android.Queries entry is an
+// intent action rather than a package name.
+func AndroidQueryIsAction(query string) bool { return androidActionPattern.MatchString(query) }
+
+// ValidAndroidQuery reports whether query is a package name or an intent
+// action that Android.Queries accepts.
+func ValidAndroidQuery(query string) bool {
+	return androidPackagePattern.MatchString(query) || androidActionPattern.MatchString(query)
+}
+
+// ValidAndroidFeature reports whether name is a <uses-feature> name such as
+// android.hardware.nfc or android.software.leanback.
+func ValidAndroidFeature(name string) bool { return androidFeaturePattern.MatchString(name) }
+
+// HasKotlin reports whether the adapter has Kotlin sources.
+func (adapter Android) HasKotlin() bool {
+	return slices.ContainsFunc(adapter.Sources, func(source string) bool { return strings.HasSuffix(source, ".kt") })
 }
 
 // AndroidService declares a library-owned android.app.Service. Class is a
@@ -401,7 +511,8 @@ func (manifest Manifest) OffersService() bool {
 // factory and sources fails Validate.
 func (manifest Manifest) HasIOS() bool {
 	return manifest.IOS.Factory != "" || len(manifest.IOS.Sources) > 0 || len(manifest.IOS.Bind) > 0 ||
-		len(manifest.IOS.BonjourServices) > 0 || len(manifest.IOS.UsageDescriptions) > 0
+		len(manifest.IOS.BonjourServices) > 0 || len(manifest.IOS.UsageDescriptions) > 0 ||
+		len(manifest.IOS.Frameworks) > 0 || len(manifest.IOS.WeakFrameworks) > 0
 }
 
 // HasWebView reports whether the library ships a WebView adapter.
@@ -451,8 +562,8 @@ func (adapter *Android) validate() error {
 	}
 	seen := map[string]bool{}
 	for _, source := range adapter.Sources {
-		if !fs.ValidPath(source) || strings.Contains(source, "\\") || !strings.HasSuffix(source, ".java") || seen[source] {
-			return errors.New("extension: invalid Android source")
+		if !fs.ValidPath(source) || strings.Contains(source, "\\") || !(strings.HasSuffix(source, ".java") || strings.HasSuffix(source, ".kt")) || seen[source] {
+			return errors.New("extension: invalid Android source; use package-relative .java or .kt files, each listed once")
 		}
 		seen[source] = true
 	}
@@ -478,6 +589,21 @@ func (adapter *Android) validate() error {
 				return fmt.Errorf("extension: unsupported foreground service type %q", kind)
 			}
 		}
+	}
+	if len(adapter.Queries) > MaxAndroidQueries || len(adapter.Features) > MaxAndroidFeatures {
+		return fmt.Errorf("extension: at most %d Android queries and %d features", MaxAndroidQueries, MaxAndroidFeatures)
+	}
+	for _, query := range adapter.Queries {
+		if !ValidAndroidQuery(query) || seen["query:"+query] {
+			return fmt.Errorf("extension: invalid or duplicate Android query %q; use a package name such as com.example.app or an intent action such as android.intent.action.SEND", query)
+		}
+		seen["query:"+query] = true
+	}
+	for _, feature := range adapter.Features {
+		if !ValidAndroidFeature(feature.Name) || seen["feature:"+feature.Name] {
+			return fmt.Errorf("extension: invalid or duplicate Android feature %q; use a name such as android.hardware.nfc", feature.Name)
+		}
+		seen["feature:"+feature.Name] = true
 	}
 	return nil
 }
@@ -574,6 +700,8 @@ func New(definitions ...Definition) (*Registry, error) {
 		definition.Manifest.IOS.Bind = slices.Clone(manifest.IOS.Bind)
 		definition.Manifest.IOS.BonjourServices = slices.Clone(manifest.IOS.BonjourServices)
 		definition.Manifest.IOS.UsageDescriptions = maps.Clone(manifest.IOS.UsageDescriptions)
+		definition.Manifest.IOS.Frameworks = slices.Clone(manifest.IOS.Frameworks)
+		definition.Manifest.IOS.WeakFrameworks = slices.Clone(manifest.IOS.WeakFrameworks)
 		definition.Manifest.WebView.Permissions = append([]string(nil), manifest.WebView.Permissions...)
 		if manifest.Android != nil {
 			adapter := *manifest.Android
@@ -581,6 +709,8 @@ func New(definitions ...Definition) (*Registry, error) {
 			adapter.Bind = append([]string(nil), adapter.Bind...)
 			adapter.Permissions = append([]string(nil), adapter.Permissions...)
 			adapter.Services = append([]AndroidService(nil), adapter.Services...)
+			adapter.Queries = slices.Clone(adapter.Queries)
+			adapter.Features = slices.Clone(adapter.Features)
 			definition.Manifest.Android = &adapter
 		}
 		definition.Assets = assets
@@ -642,14 +772,28 @@ func (registry *Registry) Definitions() []Definition {
 			copied.Bind = append([]string(nil), android.Bind...)
 			copied.Permissions = append([]string(nil), android.Permissions...)
 			copied.Services = append([]AndroidService(nil), android.Services...)
+			copied.Queries = slices.Clone(android.Queries)
+			copied.Features = slices.Clone(android.Features)
 			result[index].Manifest.Android = &copied
 		}
 		result[index].Manifest.IOS.Sources = append([]string(nil), result[index].Manifest.IOS.Sources...)
 		result[index].Manifest.IOS.Bind = slices.Clone(result[index].Manifest.IOS.Bind)
 		result[index].Manifest.IOS.BonjourServices = slices.Clone(result[index].Manifest.IOS.BonjourServices)
 		result[index].Manifest.IOS.UsageDescriptions = maps.Clone(result[index].Manifest.IOS.UsageDescriptions)
+		result[index].Manifest.IOS.Frameworks = slices.Clone(result[index].Manifest.IOS.Frameworks)
+		result[index].Manifest.IOS.WeakFrameworks = slices.Clone(result[index].Manifest.IOS.WeakFrameworks)
 	}
 	return result
+}
+
+// Registered reports whether a definition named name is registered. A nil
+// registry has none.
+func (registry *Registry) Registered(name string) bool {
+	if registry == nil {
+		return false
+	}
+	_, exists := registry.definitions[name]
+	return exists
 }
 
 // Allows reports whether a registered definition declares capability.

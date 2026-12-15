@@ -1,0 +1,38 @@
+package {{.JavaPackage}}
+
+import android.content.Intent
+import android.provider.OpenableColumns
+import dev.gofastr.nativeui.ExtensionHost
+import dev.gofastr.nativeui.Extensions
+import org.json.JSONObject
+import java.util.function.Consumer
+
+/** Native Android adapter for {{.Name}}. Uses only the ExtensionHost API (adapter API {{.API}}). */
+class {{.Factory}} : Extensions.FileFactory {
+    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf({{.Name}} to "available")
+
+    override fun acquire(host: ExtensionHost, request: JSONObject, result: Consumer<JSONObject>) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+        val maxBytes = minOf(1 shl 20, request.optInt("maxBytes"))
+        // choose settles cancellation and failure itself; the callback only runs with a picked Uri.
+        host.choose(intent) { uri ->
+            host.execute {
+                val outcome = try {
+                    val resolver = host.activity().contentResolver
+                    var name = "document"
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) name = cursor.getString(0)
+                    }
+                    val type = resolver.getType(uri) ?: "application/octet-stream"
+                    val bytes = host.readBounded(resolver.openInputStream(uri), maxBytes)
+                    JSONObject().put("status", "completed").put("file", host.document(name, type, bytes))
+                } catch (e: SecurityException) {
+                    JSONObject().put("status", "denied")
+                } catch (e: Exception) {
+                    JSONObject().put("status", "failed")
+                }
+                host.post { result.accept(outcome) }
+            }
+        }
+    }
+}

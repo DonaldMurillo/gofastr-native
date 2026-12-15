@@ -40,9 +40,11 @@ Usage:
                        [--appearance system|light|dark] [--safe-top <px>] [--safe-bottom <px>]
                        (browser preview on 127.0.0.1 that reloads after each change;
                        also dev --platform preview; see preview --help)
-  gofastr-native extension check --pkg <Go package> [--java] [--dry-run]
+  gofastr-native extension check --pkg <Go package> [--android] [--swift] [--dry-run]
   gofastr-native extension init --name <namespace/v1> --out <new-directory> [--kind file|component|service]
-                                [--package <go-package>] [--dry-run]
+                                [--package <go-package>] [--android-lang java|kotlin] [--dry-run]
+  gofastr-native kotlin-toolchain [--dir <cache>] [--check]
+                       (fetch the pinned Kotlin compiler for .kt extension sources)
   gofastr-native plugin init --name <name> --out <new-directory> [--package <go-package>] [--dry-run]
   gofastr-native inspect --pkg <bind package> [--profile <name>]
                         [--route /path] [--depth 4] [--max-screens 200] [--json] [--dry-run]
@@ -215,6 +217,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return initCommand(ctx, rest, stdout, stderr)
 	case "push-libraries":
 		return pushLibrariesCommand(ctx, rest, stdout, stderr)
+	case "kotlin-toolchain":
+		return kotlinToolchainCommand(ctx, rest, stdout, stderr)
 	case "play-billing-libraries":
 		return playBillingLibrariesCommand(ctx, rest, stdout, stderr)
 	case "dev":

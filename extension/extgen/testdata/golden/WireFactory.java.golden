@@ -21,8 +21,8 @@ public final class WireFactory implements Extensions.ServiceFactory {
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
         WireWire.Request typed = WireWire.Request.fromJSON(request);
-        // Do the device work, then deliver one result, for example:
-        // result.accept(new JSONObject().put("status", "completed").put("result", value.toJSON()));
-        result.accept(new JSONObject().put("status", "unsupported"));
+        // Do the device work, then deliver one result on the main thread, for example:
+        // result.accept(Extensions.ServiceResults.completed(value.toJSON()));
+        result.accept(Extensions.ServiceResults.unsupported("Not implemented yet."));
     }
 }

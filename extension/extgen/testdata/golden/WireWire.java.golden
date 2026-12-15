@@ -18,6 +18,38 @@ import org.json.JSONObject;
 public final class WireWire {
     private WireWire() {}
 
+    public enum Mode {
+        FAST("fast"),
+        SAFE("safe");
+
+        public final String wireValue;
+
+        Mode(String wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        public static Mode fromWire(String value) throws JSONException {
+            for (Mode entry : values()) if (entry.wireValue.equals(value)) return entry;
+            throw new JSONException("unknown Mode " + value);
+        }
+    }
+
+    public enum Priority {
+        LOW(0L),
+        HIGH(1L);
+
+        public final long wireValue;
+
+        Priority(long wireValue) {
+            this.wireValue = wireValue;
+        }
+
+        public static Priority fromWire(long value) throws JSONException {
+            for (Priority entry : values()) if (entry.wireValue == value) return entry;
+            throw new JSONException("unknown Priority " + value);
+        }
+    }
+
     public static final class LineItem {
         public String label;
         public long amountMinor;
@@ -80,6 +112,16 @@ public final class WireWire {
         public long httpStatus;
         public String noTag;
         public Long timeoutMillis;
+        public Mode mode;
+        public Mode fallback;
+        public Priority priority;
+        public byte[] blob;
+        public byte[] thumbnail;
+        public long size;
+        public long small;
+        public long plain;
+        public Object extra;
+        public Object note;
 
         public static Request fromJSON(JSONObject json) throws JSONException {
             Request result = new Request();
@@ -106,6 +148,16 @@ public final class WireWire {
             result.httpStatus = asLong(required(json, "status"));
             result.noTag = asString(required(json, "NoTag"));
             result.timeoutMillis = optional(json, "timeoutMillis", v0 -> asLong(v0));
+            result.mode = Mode.fromWire(asString(required(json, "mode")));
+            result.fallback = optional(json, "fallback", v0 -> Mode.fromWire(asString(v0)));
+            result.priority = Priority.fromWire(asLong(required(json, "priority")));
+            result.blob = decodeBytes(json.opt("blob"));
+            result.thumbnail = optional(json, "thumbnail", v0 -> decodeBytes(v0));
+            result.size = asUint64(required(json, "size"));
+            result.small = asUint32(required(json, "small"));
+            result.plain = asUint64(required(json, "plain"));
+            result.extra = requiredRaw(json, "extra");
+            result.note = optional(json, "note", v0 -> v0);
             return result;
         }
 
@@ -134,6 +186,16 @@ public final class WireWire {
             json.put("status", this.httpStatus);
             if (this.noTag != null) json.put("NoTag", this.noTag);
             if (this.timeoutMillis != null) json.put("timeoutMillis", this.timeoutMillis);
+            if (this.mode != null) json.put("mode", this.mode.wireValue);
+            if (this.fallback != null) json.put("fallback", this.fallback.wireValue);
+            if (this.priority != null) json.put("priority", this.priority.wireValue);
+            if (this.blob != null) json.put("blob", encodeBytes(this.blob));
+            if (this.thumbnail != null) json.put("thumbnail", encodeBytes(this.thumbnail));
+            json.put("size", this.size);
+            json.put("small", this.small);
+            json.put("plain", this.plain);
+            json.put("extra", this.extra == null ? JSONObject.NULL : this.extra);
+            if (this.note != null) json.put("note", this.note);
             return json;
         }
     }
@@ -200,6 +262,9 @@ public final class WireWire {
         if ((number instanceof Double || number instanceof Float) && (real != Math.rint(real) || Double.isInfinite(real))) {
             throw new JSONException("expected an integer");
         }
+        if (!(number instanceof Long || number instanceof Integer) && (real >= 0x1p63 || real < -0x1p63)) {
+            throw new JSONException("integer out of range");
+        }
         return number.longValue();
     }
 
@@ -254,5 +319,68 @@ public final class WireWire {
         JSONObject object = new JSONObject();
         for (Map.Entry<String, T> entry : map.entrySet()) object.put(entry.getKey(), item.encode(entry.getValue()));
         return object;
+    }
+
+    private static long asUint32(Object value) throws JSONException {
+        long number = asLong(value);
+        if (number < 0 || number > 0xffffffffL) throw new JSONException("unsigned integer out of range");
+        return number;
+    }
+
+    private static long asUint64(Object value) throws JSONException {
+        long number = asLong(value);
+        if (number < 0) throw new JSONException("unsigned integer out of range");
+        return number;
+    }
+
+    private static final char[] BASE64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".toCharArray();
+
+    /** Encodes bytes as standard base64 with padding, as Go's encoding/json does. */
+    private static String encodeBytes(byte[] bytes) {
+        StringBuilder out = new StringBuilder((bytes.length + 2) / 3 * 4);
+        for (int index = 0; index < bytes.length; index += 3) {
+            int chunk = (bytes[index] & 0xff) << 16;
+            if (index + 1 < bytes.length) chunk |= (bytes[index + 1] & 0xff) << 8;
+            if (index + 2 < bytes.length) chunk |= bytes[index + 2] & 0xff;
+            out.append(BASE64[chunk >> 18 & 63]).append(BASE64[chunk >> 12 & 63]);
+            out.append(index + 1 < bytes.length ? BASE64[chunk >> 6 & 63] : '=');
+            out.append(index + 2 < bytes.length ? BASE64[chunk & 63] : '=');
+        }
+        return out.toString();
+    }
+
+    /** Decodes standard base64 with padding; a missing or null value is empty. */
+    private static byte[] decodeBytes(Object value) throws JSONException {
+        if (value == null || value == JSONObject.NULL) return new byte[0];
+        String text = asString(value);
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        if (text.length() % 4 != 0) throw new JSONException("invalid base64");
+        byte[] bytes = new byte[text.length() / 4 * 3 - padding];
+        int length = 0;
+        for (int index = 0; index < text.length(); index += 4) {
+            int chunk = 0;
+            for (int offset = 0; offset < 4; offset++) {
+                boolean pad = index + 4 == text.length() && offset >= 4 - padding;
+                chunk = chunk << 6 | (pad ? 0 : base64Digit(text.charAt(index + offset)));
+            }
+            for (int shift = 16; shift >= 0 && length < bytes.length; shift -= 8) bytes[length++] = (byte) (chunk >> shift);
+        }
+        return bytes;
+    }
+
+    private static int base64Digit(char c) throws JSONException {
+        if (c >= 'A' && c <= 'Z') return c - 'A';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+        if (c >= '0' && c <= '9') return c - '0' + 52;
+        if (c == '+') return 62;
+        if (c == '/') return 63;
+        throw new JSONException("invalid base64");
+    }
+
+    /** Returns a present value as is, including JSONObject.NULL. */
+    private static Object requiredRaw(JSONObject json, String key) throws JSONException {
+        Object value = json.opt(key);
+        if (value == null) throw new JSONException("missing " + key);
+        return value;
     }
 }

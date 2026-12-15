@@ -164,6 +164,45 @@ public final class Extensions {
             onLost = null;
         }
     }
+    /**
+     * Builds the result objects a file or service adapter delivers, so
+     * libraries do not spell status strings by hand. Messages are one plain
+     * line of at most 512 bytes; the renderer drops anything else.
+     */
+    public static final class ServiceResults {
+        private ServiceResults() {}
+
+        /** {"status":"completed","result":result}; result is the library's JSON object. */
+        public static JSONObject completed(JSONObject result) {
+            if (result == null) throw new IllegalArgumentException("A completed result needs a JSON object");
+            return outcome("completed", null, result);
+        }
+
+        /** The user or the system cancelled the request. */
+        public static JSONObject cancelled() { return outcome("cancelled", null, null); }
+
+        /** The user or a policy refused a permission the request needs. */
+        public static JSONObject denied(String message) { return outcome("denied", message, null); }
+
+        /** The request failed; message says why, without private data. */
+        public static JSONObject failed(String message) { return outcome("failed", message, null); }
+
+        /** This device or build cannot serve the request. */
+        public static JSONObject unsupported(String message) { return outcome("unsupported", message, null); }
+
+        private static JSONObject outcome(String status, String message, JSONObject result) {
+            JSONObject outcome = new JSONObject();
+            try {
+                outcome.put("status", status);
+                if (message != null && !message.isEmpty()) outcome.put("message", message);
+                if (result != null) outcome.put("result", result);
+            } catch (Exception impossible) {
+                throw new IllegalStateException(impossible);
+            }
+            return outcome;
+        }
+    }
+
     /** Capability states and operation names reported together during startup. */
     public static final class Discovery {
         public final Map<String,String> capabilities;
