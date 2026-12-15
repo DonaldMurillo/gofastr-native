@@ -1200,6 +1200,7 @@ struct MobileViewAction: Decodable, Equatable {
     let guardInset: Double?
     let guardInsets: MobileViewEdgeInsets?
     let flashHex: String?
+    var localMutation: MobileLocalMutation? = nil
 }
 
 struct MobileViewHoldAction: Decodable, Equatable {
@@ -1209,6 +1210,7 @@ struct MobileViewHoldAction: Decodable, Equatable {
     let repeatMs: Int?
     let dragCancelPt: Double?
     let haptic: String?
+    var localMutation: MobileLocalMutation? = nil
 }
 
 struct MobileViewDragSource: Decodable, Equatable {
@@ -1278,6 +1280,73 @@ struct MobileViewAnimation: Decodable, Equatable {
     let damping: Double?
     let repeatCount: Int?
     let autoReverse: Bool?
+    var sequence: [MobileViewAnimationStep]? = nil
+    var onComplete: MobileLocalMutation? = nil
+    var onCompleteAction: String? = nil
+    var onCompleteValues: [String: String]? = nil
+    var triggerKey: String? = nil
+    // Set by MobileLocalStore.resolve: the node's scope key, which keys
+    // the sequence's run, and the TriggerKey's current value.
+    var runKey: String? = nil
+    var triggerValue: String? = nil
+}
+
+/// One step of a view/v1 animation sequence.
+struct MobileViewAnimationStep: Decodable, Equatable {
+    let kind: String
+    var durationMs: Int? = nil
+    var delayMs: Int? = nil
+    var damping: Double? = nil
+    var scale: Double? = nil
+    var rotationDeg: Double? = nil
+    var offsetX: Double? = nil
+    var offsetY: Double? = nil
+    var opacity: Double? = nil
+    var onComplete: MobileLocalMutation? = nil
+}
+
+/// A client-side local-state declaration of a view/v1 node.
+struct MobileLocalStateVar: Decodable, Equatable {
+    let type: String
+    var bool: Bool? = nil
+    var number: Double? = nil
+    var string: String? = nil
+    var reconcile: String? = nil
+    var min: Double? = nil
+    var max: Double? = nil
+}
+
+/// A change to one local-state key. scope is set by MobileLocalStore.resolve
+/// to the scope that declares key.
+struct MobileLocalMutation: Decodable, Equatable {
+    let key: String
+    let op: String
+    var bool: Bool? = nil
+    var number: Double? = nil
+    var string: String? = nil
+    var cycle: [String]? = nil
+    var scope: String? = nil
+}
+
+/// A test of one local-state key.
+struct MobileLocalCondition: Decodable, Equatable {
+    let key: String
+    let op: String
+    var bool: Bool? = nil
+    var number: Double? = nil
+    var string: String? = nil
+}
+
+/// What a view/v1 node shows from local state.
+struct MobileViewBindings: Decodable, Equatable {
+    var visible: MobileLocalCondition? = nil
+    var textTemplate: String? = nil
+    var checkedKey: String? = nil
+    var selectedKey: String? = nil
+    var openKey: String? = nil
+    var activeWhen: MobileLocalCondition? = nil
+    var activeStyle: MobileViewStyle? = nil
+    var activeTypography: MobileViewTextStyle? = nil
 }
 
 struct MobileViewNode: Decodable, Equatable {
@@ -1338,6 +1407,11 @@ struct MobileViewNode: Decodable, Equatable {
     var overlayStyle: String?
     var backdropHex: String?
     var dismissAction: String?
+    var dismissLocalMutation: MobileLocalMutation?
+    // local state
+    var localState: [String: MobileLocalStateVar]?
+    var localMutation: MobileLocalMutation?
+    var bindings: MobileViewBindings?
 
     func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
         var root = self
@@ -1385,6 +1459,7 @@ struct MobileViewNode: Decodable, Equatable {
             action = op.action
             values = op.values
             destination = op.destination
+            localMutation = op.localMutation
             gestures = (op.clearGestures == true) ? nil : op.gestures
         case "set-animation":
             animation = (op.clearAnimation == true) ? nil : op.animation
@@ -1419,6 +1494,11 @@ struct MobileViewNode: Decodable, Equatable {
             open = v ? true : nil
             backdropHex = op.backdropHex
             dismissAction = op.dismissAction
+            dismissLocalMutation = op.dismissLocalMutation
+        case "set-local-state":
+            localState = (op.localState?.isEmpty ?? true) ? nil : op.localState
+        case "set-bindings":
+            bindings = op.bindings
         case "replace":
             guard let node = op.node else { return false }
             self = node
@@ -1500,6 +1580,10 @@ struct MobileViewPatchOp: Decodable, Equatable {
     var open: Bool? = nil
     var backdropHex: String? = nil
     var dismissAction: String? = nil
+    var dismissLocalMutation: MobileLocalMutation? = nil
+    var localMutation: MobileLocalMutation? = nil
+    var localState: [String: MobileLocalStateVar]? = nil
+    var bindings: MobileViewBindings? = nil
 }
 
 struct MobileSwirlTracker {
