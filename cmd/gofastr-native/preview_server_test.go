@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net"
@@ -231,7 +232,12 @@ func TestPreviewEventsNotifyOpenPages(t *testing.T) {
 
 func TestPreviewProxiesTheAppAndRelaysTheBridge(t *testing.T) {
 	s, origin := startTestPreview(t)
+	const secret = "test-session-secret"
 	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(previewTokenHeader) != secret {
+			http.Error(w, "missing token", http.StatusForbidden)
+			return
+		}
 		if r.URL.Path == previewBridgePath {
 			body, _ := io.ReadAll(r.Body)
 			io.WriteString(w, `{"id":"r1","echo":`+string(body)+`}`)
@@ -243,7 +249,7 @@ func TestPreviewProxiesTheAppAndRelaysTheBridge(t *testing.T) {
 		io.WriteString(w, "page "+r.URL.RequestURI()+" host "+r.Host)
 	}))
 	defer app.Close()
-	s.setTarget(strings.TrimPrefix(app.URL, "http://"))
+	s.setTarget(strings.TrimPrefix(app.URL, "http://"), secret)
 
 	response, body := previewRequest(t, "GET", origin+"/notes?q=1", nil, "")
 	if body != "page /notes?q=1 host "+s.host {
@@ -259,9 +265,80 @@ func TestPreviewProxiesTheAppAndRelaysTheBridge(t *testing.T) {
 	if response.StatusCode != http.StatusOK || body != `{"id":"r1","echo":{"id":"r1"}}` {
 		t.Fatalf("bridge: %d %q", response.StatusCode, body)
 	}
-	s.setTarget("")
+	s.setTarget("", "")
 	if response, _ := previewRequest(t, "POST", origin+previewBridgePath, map[string]string{"Origin": origin}, `{}`); response.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("bridge without an app: %d", response.StatusCode)
+	}
+}
+
+func TestPreviewBridgeNavigationReplyServesReturnedDocument(t *testing.T) {
+	s, origin := startTestPreview(t)
+	appHits := 0
+	html := "<!doctype html><p>Title is required</p>"
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == previewBridgePath {
+			var req struct {
+				ID  string `json:"id"`
+				URL string `json:"url"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			replyURL := origin + "/notes/new?e=1"
+			if req.URL == "off-origin" {
+				replyURL = "https://evil.example/phish"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id":       req.ID,
+				"status":   http.StatusUnprocessableEntity,
+				"url":      replyURL,
+				"headers":  [][2]string{{"Content-Type", "text/html; charset=utf-8"}, {"Content-Security-Policy", "frame-ancestors 'none'"}, {"X-Frame-Options", "DENY"}},
+				"body":     base64.StdEncoding.EncodeToString([]byte(html)),
+				"navigate": true,
+			})
+			return
+		}
+		appHits++
+		io.WriteString(w, "live-get "+r.URL.RequestURI())
+	}))
+	defer app.Close()
+	s.setTarget(strings.TrimPrefix(app.URL, "http://"), "tok")
+
+	headers := map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"}
+	resp, body := previewRequest(t, "POST", origin+previewBridgePath, headers, `{"id":"r9","navigate":true}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bridge status = %d %s", resp.StatusCode, body)
+	}
+	var nav struct {
+		ID       string `json:"id"`
+		Navigate bool   `json:"navigate"`
+		URL      string `json:"url"`
+		Error    string `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(body), &nav); err != nil || nav.ID != "r9" || !nav.Navigate || nav.URL != "/notes/new?e=1" || nav.Error != "" {
+		t.Fatalf("unexpected navigation bridge reply: %s", body)
+	}
+
+	// The iframe's follow-up GET receives the staged POST response without re-running GET against the app.
+	resp, page := previewRequest(t, "GET", origin+nav.URL, nil, "")
+	if resp.StatusCode != http.StatusUnprocessableEntity || page != html {
+		t.Fatalf("staged page = %d %q, want 422 %q", resp.StatusCode, page, html)
+	}
+	if resp.Header.Get("Content-Security-Policy") != "frame-ancestors 'self'" || resp.Header.Get("X-Frame-Options") != "SAMEORIGIN" {
+		t.Fatalf("staged framing headers not rewritten: %v", resp.Header)
+	}
+	if appHits != 0 {
+		t.Fatalf("staged GET hit the app %d times, want 0", appHits)
+	}
+
+	// A second GET consumes no staged copy and proxies to the live app.
+	resp, live := previewRequest(t, "GET", origin+nav.URL, nil, "")
+	if resp.StatusCode != http.StatusOK || live != "live-get /notes/new?e=1" || appHits != 1 {
+		t.Fatalf("second GET = %d %q hits=%d", resp.StatusCode, live, appHits)
+	}
+
+	// Off-origin navigation replies are refused.
+	resp, body = previewRequest(t, "POST", origin+previewBridgePath, headers, `{"id":"r10","url":"off-origin","navigate":true}`)
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "off-origin navigation reply refused") {
+		t.Fatalf("off-origin navigation reply was not rejected: %d %s", resp.StatusCode, body)
 	}
 }
 

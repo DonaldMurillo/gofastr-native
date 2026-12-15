@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -81,6 +82,15 @@ type previewShellOptions struct {
 	Start           string // first app path
 }
 
+// previewShownDoc is one document returned by a navigating native POST
+// form through the bridge, held until the framed iframe fetches its URL.
+type previewShownDoc struct {
+	status  int
+	headers [][2]string
+	body    []byte
+	at      time.Time
+}
+
 // previewServer serves the shell and its control endpoints itself and
 // proxies everything else to the running app process. It answers only
 // requests addressed to its own loopback origin.
@@ -92,12 +102,14 @@ type previewServer struct {
 	client *http.Client
 	proxy  *httputil.ReverseProxy
 
-	mu      sync.Mutex
-	status  previewStatus
-	target  *url.URL // the app process; nil when none runs
-	clients map[chan previewStatus]struct{}
-	done    chan struct{}
-	closed  bool
+	mu          sync.Mutex
+	status      previewStatus
+	target      *url.URL // the app process; nil when none runs
+	targetToken string   // per-process secret sent in previewTokenHeader
+	shown       map[string]previewShownDoc
+	clients     map[chan previewStatus]struct{}
+	done        chan struct{}
+	closed      bool
 }
 
 // listenPreview binds the preview to 127.0.0.1 only. Port 0 picks a free
@@ -120,6 +132,7 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 		port:    port,
 		shell:   shell,
 		status:  previewStatus{State: "starting"},
+		shown:   map[string]previewShownDoc{},
 		clients: map[chan previewStatus]struct{}{},
 		done:    make(chan struct{}),
 		client:  &http.Client{Timeout: 2 * time.Minute},
@@ -127,8 +140,13 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 	s.origin = "http://" + s.host
 	s.proxy = &httputil.ReverseProxy{
 		Rewrite: func(request *httputil.ProxyRequest) {
-			if target := s.currentTarget(); target != nil {
+			if target, token := s.currentTarget(); target != nil {
 				request.SetURL(target)
+				if token != "" {
+					request.Out.Header.Set(previewTokenHeader, token)
+				} else {
+					request.Out.Header.Del(previewTokenHeader)
+				}
 			}
 			request.Out.Host = request.In.Host
 		},
@@ -144,22 +162,51 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 // URL is the address to open in a browser.
 func (s *previewServer) URL() string { return s.origin + previewShellPath }
 
-func (s *previewServer) currentTarget() *url.URL {
+func (s *previewServer) currentTarget() (*url.URL, string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.target
+	return s.target, s.targetToken
 }
 
-// setTarget points the proxy at the app process listening on addr, or at
-// nothing when addr is "".
-func (s *previewServer) setTarget(addr string) {
+// setTarget points the proxy at the app process listening on addr with
+// per-process authentication token, or at nothing when addr is "".
+func (s *previewServer) setTarget(addr, token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	clear(s.shown)
 	if addr == "" {
 		s.target = nil
+		s.targetToken = ""
 		return
 	}
 	s.target = &url.URL{Scheme: "http", Host: addr}
+	s.targetToken = token
+}
+
+func (s *previewServer) putShown(uri string, doc previewShownDoc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	for k, existing := range s.shown {
+		if now.Sub(existing.at) > 30*time.Second {
+			delete(s.shown, k)
+		}
+	}
+	if len(s.shown) >= 16 {
+		clear(s.shown)
+	}
+	doc.at = now
+	s.shown[uri] = doc
+}
+
+func (s *previewServer) takeShown(uri string) (previewShownDoc, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, ok := s.shown[uri]
+	if ok {
+		delete(s.shown, uri)
+	}
+	return doc, ok
 }
 
 // setStatus records the build state and sends it to every open shell.
@@ -225,7 +272,13 @@ func (s *previewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
 	}
-	if s.currentTarget() == nil {
+	if r.Method == http.MethodGet {
+		if doc, ok := s.takeShown(r.URL.RequestURI()); ok {
+			s.serveShown(w, doc)
+			return
+		}
+	}
+	if target, _ := s.currentTarget(); target == nil {
 		status := s.currentStatus()
 		if status.State == "failed" {
 			s.unavailable(w, http.StatusServiceUnavailable, "Build failed", "Save a fix to rebuild. This page reloads when the build succeeds.", status.Error)
@@ -414,9 +467,10 @@ func (s *previewServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 // relayBridge hands one bridge message to the app process and returns its
-// reply.
+// reply. Navigating replies from native POST forms are staged for the
+// iframe to load at the reply URL, matching browsersim.Session.relay.
 func (s *previewServer) relayBridge(w http.ResponseWriter, r *http.Request) {
-	target := s.currentTarget()
+	target, token := s.currentTarget()
 	if target == nil {
 		http.Error(w, "no app is running", http.StatusServiceUnavailable)
 		return
@@ -432,15 +486,95 @@ func (s *previewServer) relayBridge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	forward.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		forward.Header.Set(previewTokenHeader, token)
+	}
 	resp, err := s.client.Do(forward)
 	if err != nil {
 		http.Error(w, "the app did not answer", http.StatusBadGateway)
 		return
 	}
 	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
+	if err != nil {
+		http.Error(w, "could not read bridge reply", http.StatusBadGateway)
+		return
+	}
+	if resp.StatusCode == http.StatusOK {
+		if navReply, handled := s.stageNavigationReply(raw); handled {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(navReply)
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = w.Write(raw)
+}
+
+func (s *previewServer) stageNavigationReply(raw []byte) ([]byte, bool) {
+	var reply struct {
+		ID       string      `json:"id"`
+		Status   int         `json:"status"`
+		URL      string      `json:"url"`
+		Headers  [][2]string `json:"headers"`
+		Body     string      `json:"body"`
+		Error    string      `json:"error"`
+		Navigate bool        `json:"navigate"`
+	}
+	if json.Unmarshal(raw, &reply) != nil || !reply.Navigate || reply.Error != "" {
+		return nil, false
+	}
+	target, err := url.Parse(reply.URL)
+	if err != nil || target.Path == "" {
+		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation reply URL"})
+		return out, true
+	}
+	if target.Scheme != "" || target.Host != "" {
+		if target.Scheme+"://"+target.Host != s.origin {
+			out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "off-origin navigation reply refused"})
+			return out, true
+		}
+	}
+	uri := target.RequestURI()
+	if !strings.HasPrefix(uri, "/") || uri == "/__gofastr" || strings.HasPrefix(uri, "/__gofastr/") {
+		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation path"})
+		return out, true
+	}
+	body, err := base64.StdEncoding.DecodeString(reply.Body)
+	if err != nil {
+		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation body encoding"})
+		return out, true
+	}
+	status := reply.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	s.putShown(uri, previewShownDoc{status: status, headers: reply.Headers, body: body})
+	navURL := uri
+	if target.Fragment != "" {
+		navURL += "#" + target.Fragment
+	}
+	out, _ := json.Marshal(map[string]any{"id": reply.ID, "navigate": true, "url": navURL})
+	return out, true
+}
+
+func (s *previewServer) serveShown(w http.ResponseWriter, doc previewShownDoc) {
+	header := http.Header{}
+	for _, pair := range doc.headers {
+		if pair[0] != "" {
+			header.Add(pair[0], pair[1])
+		}
+	}
+	_ = allowSameOriginFraming(&http.Response{Header: header})
+	for name, values := range header {
+		for _, value := range values {
+			w.Header().Add(name, value)
+		}
+	}
+	w.WriteHeader(doc.status)
+	_, _ = w.Write(doc.body)
 }
 
 func (s *previewServer) unavailable(w http.ResponseWriter, code int, title, message, detail string) {

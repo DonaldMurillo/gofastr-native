@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -450,7 +452,7 @@ func (s *previewSession) iterate(ctx context.Context) error {
 	s.build++
 	number := s.build
 	s.mu.Unlock()
-	s.server.setTarget(child.addr)
+	s.server.setTarget(child.addr, child.token)
 	s.server.setStatus(previewStatus{State: "ready", Build: number})
 	go s.watchChild(child)
 	fmt.Fprintf(s.out, "\nready in %s: %s\n", time.Since(started).Round(10*time.Millisecond), s.server.URL())
@@ -469,7 +471,7 @@ func (s *previewSession) watchChild(child *previewChild) {
 	if !current || child.stopping() {
 		return
 	}
-	s.server.setTarget("")
+	s.server.setTarget("", "")
 	message := "the app process exited: " + child.exitErr()
 	if tail := strings.TrimSpace(child.output.String()); tail != "" {
 		message += "\n\n" + tail
@@ -484,7 +486,7 @@ func (s *previewSession) stopChild() {
 	s.child = nil
 	s.mu.Unlock()
 	if child != nil {
-		s.server.setTarget("")
+		s.server.setTarget("", "")
 		child.stop()
 	}
 }
@@ -514,6 +516,7 @@ type previewChild struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
 	addr   string
+	token  string
 	exited chan struct{}
 	output *tailBuffer
 
@@ -522,11 +525,24 @@ type previewChild struct {
 	stopped bool
 }
 
-// startPreviewChild starts exe and waits until it prints the address it
-// listens on. Its other output goes to out, prefixed with "app | ". stdin
-// stays open: the child exits when it closes, so it never outlives the
-// preview even if the preview is killed.
+func newPreviewToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// startPreviewChild starts exe, passes a per-process secret token over
+// stdin, and waits until it prints the address it listens on. Its other
+// output goes to out, prefixed with "app | ". stdin stays open: the child
+// exits when it closes, so it never outlives the preview even if the
+// preview is killed.
 func startPreviewChild(ctx context.Context, exe string, args []string, dir string, out io.Writer, timeout time.Duration) (*previewChild, error) {
+	token, err := newPreviewToken()
+	if err != nil {
+		return nil, err
+	}
 	cmd := exec.Command(exe, args...)
 	cmd.Dir = dir
 	stdin, err := cmd.StdinPipe()
@@ -537,7 +553,7 @@ func startPreviewChild(ctx context.Context, exe string, args []string, dir strin
 	if err != nil {
 		return nil, err
 	}
-	child := &previewChild{cmd: cmd, stdin: stdin, exited: make(chan struct{}), output: &tailBuffer{limit: 16 << 10}}
+	child := &previewChild{cmd: cmd, stdin: stdin, token: token, exited: make(chan struct{}), output: &tailBuffer{limit: 16 << 10}}
 	logs := &prefixWriter{out: out, prefix: "app | "}
 	cmd.Stderr = io.MultiWriter(logs, child.output)
 	if err := cmd.Start(); err != nil {
@@ -568,6 +584,10 @@ func startPreviewChild(ctx context.Context, exe string, args []string, dir strin
 		child.mu.Unlock()
 		close(child.exited)
 	}()
+	if _, err := io.WriteString(stdin, token+"\n"); err != nil {
+		child.stop()
+		return nil, fmt.Errorf("send preview token: %w", err)
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
