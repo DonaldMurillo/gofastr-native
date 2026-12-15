@@ -109,11 +109,11 @@ func viewTappable(v *nativeui.View) bool {
 	}
 	switch v.Kind {
 	case nativeui.ViewButton:
-		if v.Action != "" || v.Destination != "" {
+		if v.Action != "" || v.Destination != "" || v.LocalMutation != nil {
 			return true
 		}
 	case nativeui.ViewSwitch:
-		if v.Action != "" {
+		if v.Action != "" || v.LocalMutation != nil {
 			return true
 		}
 	}
@@ -522,21 +522,38 @@ func (h *viewHost) activate(it *viewItem) bool {
 		}
 		h.content.navigate(v.Destination)
 		return true
-	case v.Kind == nativeui.ViewButton && v.Action != "":
-		return h.dispatch(v.Action, v.Values)
-	case v.Kind == nativeui.ViewSwitch && v.Action != "":
+	case v.Kind == nativeui.ViewButton && (v.Action != "" || v.LocalMutation != nil):
+		// The local change shows first; the action follows with the
+		// node's values.
+		local := h.local(it, v.LocalMutation, nil)
+		return h.dispatch(v.Action, v.Values) || local
+	case v.Kind == nativeui.ViewSwitch && (v.Action != "" || v.LocalMutation != nil):
+		checked := !v.Checked
+		local := h.local(it, v.LocalMutation, &nativeui.LocalStateVar{Type: "bool", Bool: checked})
 		values := maps.Clone(v.Values)
 		if values == nil {
 			values = map[string]string{}
 		}
-		values["checked"] = strconv.FormatBool(!v.Checked)
-		return h.dispatch(v.Action, values)
+		values["checked"] = strconv.FormatBool(checked)
+		return h.dispatch(v.Action, values) || local
 	case v.Gestures != nil && v.Gestures.OnTap != nil:
-		return h.dispatch(v.Gestures.OnTap.Action, v.Gestures.OnTap.Values)
+		return h.runViewAction(it, *v.Gestures.OnTap)
 	case v.Gestures != nil && v.Gestures.OnHold != nil:
-		return h.dispatch(v.Gestures.OnHold.Action, v.Gestures.OnHold.Values)
+		return h.runHold(it, v.Gestures.OnHold)
 	}
 	return false
+}
+
+// runViewAction runs a tap's LocalMutation, then its action.
+func (h *viewHost) runViewAction(it *viewItem, a nativeui.ViewAction) bool {
+	local := h.local(it, a.LocalMutation, nil)
+	return h.dispatch(a.Action, a.Values) || local
+}
+
+// runHold runs a hold's LocalMutation, then its action.
+func (h *viewHost) runHold(it *viewItem, hold *nativeui.HoldAction) bool {
+	local := h.local(it, hold.LocalMutation, nil)
+	return h.dispatch(hold.Action, hold.Values) || local
 }
 
 // tick runs what is due at now: a hold's first firing and repeats, the
@@ -546,9 +563,8 @@ func (h *viewHost) activate(it *viewItem) bool {
 func (h *viewHost) tick(now time.Time) (acted, animating bool) {
 	if press := h.press; press != nil && press.hold != "" && !now.Before(press.holdAt) {
 		if it := h.items[press.hold]; it != nil && !it.view.Disabled && it.view.Gestures != nil && it.view.Gestures.OnHold != nil {
-			hold := it.view.Gestures.OnHold
-			acted = h.dispatch(hold.Action, hold.Values) || acted
 			press.holdFired, press.tap = true, ""
+			acted = h.runHold(it, it.view.Gestures.OnHold) || acted
 			if press.holdRepeat > 0 {
 				press.holdAt = now.Add(press.holdRepeat)
 			} else {
@@ -590,13 +606,15 @@ func (h *viewHost) tick(now time.Time) (acted, animating bool) {
 	h.flashes = kept
 	changed, waiting := h.tickControls(now)
 	acted = acted || changed
+	completed, sequencing := h.tickSequences(now)
+	acted = acted || completed
 	wasAnimating := h.animating
 	h.visualsAt(now)
 	if h.hasSlots() && (wasAnimating || h.animating) {
 		h.moved = true
 	}
 	press := h.press
-	animating = settling || len(h.flashes) > 0 || h.animating || waiting ||
+	animating = settling || len(h.flashes) > 0 || h.animating || waiting || sequencing ||
 		press != nil && (press.hold != "" || press.dragging || press.panning || press.slider != "")
 	return acted, animating
 }

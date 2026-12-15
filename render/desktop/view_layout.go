@@ -125,8 +125,17 @@ func viewItemKey(v *nativeui.View, parent string, index int) string {
 //
 // Overlays come after the rest of the tree, as children of the root, so
 // they draw over it and take presses first. They keep the keys of where
-// they are written.
-func buildViewItems(root *nativeui.View) (*viewItem, []*viewItem) {
+// they are written. keyOf, when not nil, gives the keys of the nodes it
+// knows, so nodes keep their keys when local state hides a sibling.
+func buildViewItems(root *nativeui.View, keyOf func(*nativeui.View) (string, bool)) (*viewItem, []*viewItem) {
+	itemKey := func(v *nativeui.View, parent string, index int) string {
+		if keyOf != nil {
+			if key, ok := keyOf(v); ok {
+				return key
+			}
+		}
+		return viewItemKey(v, parent, index)
+	}
 	var order []*viewItem
 	type pendingLayer struct {
 		view *nativeui.View
@@ -144,15 +153,15 @@ func buildViewItems(root *nativeui.View) (*viewItem, []*viewItem) {
 		for i := range v.Children {
 			child := &v.Children[i]
 			if child.Kind == nativeui.ViewOverlay {
-				layers = append(layers, pendingLayer{child, viewItemKey(child, key, i)})
+				layers = append(layers, pendingLayer{child, itemKey(child, key, i)})
 				continue
 			}
-			it.children = append(it.children, walk(child, viewItemKey(child, key, i), it))
+			it.children = append(it.children, walk(child, itemKey(child, key, i), it))
 		}
 		it.end = len(order)
 		return it
 	}
-	top := walk(root, viewItemKey(root, "", 0), nil)
+	top := walk(root, itemKey(root, "", 0), nil)
 	top.layer = root.Kind == nativeui.ViewOverlay
 	for len(layers) > 0 {
 		next := layers[0]

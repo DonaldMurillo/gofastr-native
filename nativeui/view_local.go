@@ -578,6 +578,9 @@ type LocalStore struct {
 	// chains maps each node of the last resolved tree to the scope keys
 	// enclosing it, outermost first.
 	chains map[*View][]string
+	// keys maps each node of the last resolved tree to its scope key in
+	// the tree Resolve was given.
+	keys map[*View]string
 }
 
 type localEntry struct {
@@ -587,7 +590,7 @@ type localEntry struct {
 
 // NewLocalStore returns an empty store.
 func NewLocalStore() *LocalStore {
-	return &LocalStore{scopes: map[string]map[string]*localEntry{}, chains: map[*View][]string{}}
+	return &LocalStore{scopes: map[string]map[string]*localEntry{}, chains: map[*View][]string{}, keys: map[*View]string{}}
 }
 
 // LocalScopeKey is a node's local-state scope identity: "#" and its ID when
@@ -750,13 +753,14 @@ func (s *LocalStore) holds(chain []string, c *LocalCondition) (holds, known bool
 // parts with root; treat both as read-only. Apply and TriggerValue take
 // nodes of the tree Resolve last returned.
 func (s *LocalStore) Resolve(root *View) *View {
-	s.chains = map[*View][]string{}
+	s.chains, s.keys = map[*View][]string{}, map[*View]string{}
 	if root == nil {
 		return nil
 	}
-	out, chain, _ := s.resolveNode(*root, LocalScopeKey(root, "", 0), nil)
+	key := LocalScopeKey(root, "", 0)
+	out, chain, _ := s.resolveNode(*root, key, nil)
 	resolved := &out
-	s.chains[resolved] = chain
+	s.chains[resolved], s.keys[resolved] = chain, key
 	return resolved
 }
 
@@ -808,15 +812,18 @@ func (s *LocalStore) resolveNode(v View, key string, chain []string) (View, []st
 	if len(v.Children) > 0 {
 		kids := make([]View, 0, len(v.Children))
 		chains := make([][]string, 0, len(v.Children))
+		keys := make([]string, 0, len(v.Children))
 		for i := range v.Children {
-			child, childChain, visible := s.resolveNode(v.Children[i], LocalScopeKey(&v.Children[i], key, i), chain)
+			childKey := LocalScopeKey(&v.Children[i], key, i)
+			child, childChain, visible := s.resolveNode(v.Children[i], childKey, chain)
 			if visible {
 				kids = append(kids, child)
 				chains = append(chains, childChain)
+				keys = append(keys, childKey)
 			}
 		}
 		for i := range kids {
-			s.chains[&kids[i]] = chains[i]
+			s.chains[&kids[i]], s.keys[&kids[i]] = chains[i], keys[i]
 		}
 		if len(kids) == 0 {
 			kids = nil
@@ -834,6 +841,14 @@ func (s *LocalStore) boundEntry(chain []string, key, typ string) *localEntry {
 		return e
 	}
 	return nil
+}
+
+// Key returns node's scope key, a node of the tree Resolve last returned.
+// The key counts the node's position among its siblings in the tree
+// Resolve was given, so it does not move when a binding hides a sibling.
+func (s *LocalStore) Key(node *View) (string, bool) {
+	key, ok := s.keys[node]
+	return key, ok
 }
 
 // Value returns the value key resolves to at node, a node of the tree
