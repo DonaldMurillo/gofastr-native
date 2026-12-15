@@ -184,9 +184,19 @@ class ViewTree {
     int parseHexColor(String hex, int fallback) { return hex.equals("#FFFFFF40") ? 0x40FFFFFF : fallback; }
     Map<String,String> decodeValues(JSONObject value) { return Map.of(); }
     void applyTypography(View view, JSONObject typography) {}
-    void beginHold(float x, float y, float cancelPx, long delay, long repeat, String action, Map<String,String> values) {
-        activeHold = new ActiveHold(x, y, cancelPx, action, values, repeat);
+    void beginHold(float x, float y, float cancelPx, long delay, long repeat, String action, Map<String,String> values, JSONObject localMutation) {
+        activeHold = new ActiveHold(x, y, cancelPx, action, values, localMutation, repeat);
     }
+    boolean fireAction(JSONObject spec) {
+        if (spec == null) return false;
+        String action = spec.optString("action", "");
+        if (!action.isEmpty() && onAction != null) {
+            onAction.accept(action, decodeValues(spec.optJSONObject("values")));
+            return true;
+        }
+        return spec.optJSONObject("localMutation") != null;
+    }
+    void runLocal(JSONObject mutation, Object scope) {}
     boolean cancelActiveHold(boolean released) {
         boolean fired = activeHold != null && activeHold.fired;
         activeHold = null;
@@ -616,6 +626,8 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
             map.putAll(((JSONObject) parsed).map);
         }
         boolean has(String k) { return map.containsKey(k); }
+        Object opt(String k) { return map.get(k); }
+        Iterator<String> keys() { return map.keySet().iterator(); }
         JSONObject put(String k, Object v) { map.put(k, v); return this; }
         void remove(String k) { map.remove(k); }
         String optString(String k, String fb) { Object v = map.get(k); return v instanceof String ? (String) v : fb; }
@@ -643,6 +655,7 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
         JSONArray put(Object v) { items.add(v); return this; }
         JSONArray put(int i, Object v) { items.set(i, v); return this; }
         int optInt(int i, int fb) { Object v = (i >= 0 && i < items.size()) ? items.get(i) : null; return v instanceof Number ? ((Number) v).intValue() : fb; }
+        String optString(int i, String fb) { Object v = (i >= 0 && i < items.size()) ? items.get(i) : null; return v instanceof String ? (String) v : fb; }
         JSONObject optJSONObject(int i) { Object v = (i >= 0 && i < items.size()) ? items.get(i) : null; return v instanceof JSONObject ? (JSONObject) v : null; }
         @Override public String toString() {
             StringBuilder sb = new StringBuilder("[");

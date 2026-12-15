@@ -169,6 +169,8 @@ const viewFixtureJSONStubs = `    static class JSONException extends RuntimeExce
             map.putAll(((JSONObject) parsed).map);
         }
         boolean has(String k) { return map.containsKey(k); }
+        Object opt(String k) { return map.get(k); }
+        Iterator<String> keys() { return new ArrayList<>(map.keySet()).iterator(); }
         JSONObject put(String k, Object v) { map.put(k, v); return this; }
         Object remove(String k) { return map.remove(k); }
         String optString(String k, String fb) { Object v = map.get(k); return v instanceof String ? (String) v : fb; }
@@ -195,6 +197,7 @@ const viewFixtureJSONStubs = `    static class JSONException extends RuntimeExce
         JSONArray put(Object v) { items.add(v); return this; }
         JSONArray put(int i, Object v) { items.set(i, v); return this; }
         int optInt(int i, int fb) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof Number ? ((Number) v).intValue() : fb; }
+        String optString(int i, String fb) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof String ? (String) v : fb; }
         JSONObject optJSONObject(int i) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof JSONObject ? (JSONObject) v : null; }
         @Override public String toString() {
             StringBuilder sb = new StringBuilder("[");

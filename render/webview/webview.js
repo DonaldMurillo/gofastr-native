@@ -372,6 +372,9 @@
     state.hasEditor = !!reply.screen?.form;
     state.viewModel = reply.screen?.view || null;
     state.viewRevision = reply.viewRevision || 0;
+    // Go's first paint shows declared local values; from here the store
+    // owns them, and sequences start.
+    if (viewUsesLocal(state.viewModel)) renderLocalView(root, state);
     state.dataVersion = reply.screen?.live?.version || reply.dataVersion || state.config.live?.version || '';
     if (!reply.screen?.list && state.config.live) state.dataVersion = state.config.live.version || '';
     if (live && reply.screen?.list && !state.hasEditor) {
@@ -2376,7 +2379,15 @@
           if (op.action) target.action = op.action; else delete target.action;
           if (op.values && Object.keys(op.values).length) target.values = cloneJSON(op.values); else delete target.values;
           if (op.destination) target.destination = op.destination; else delete target.destination;
+          if (op.localMutation) target.localMutation = cloneJSON(op.localMutation); else delete target.localMutation;
           if (op.clearGestures || !op.gestures) delete target.gestures; else target.gestures = cloneJSON(op.gestures);
+          break;
+        case 'set-local-state':
+          if (op.localState && typeof op.localState === 'object' && Object.keys(op.localState).length) target.localState = cloneJSON(op.localState);
+          else delete target.localState;
+          break;
+        case 'set-bindings':
+          if (op.bindings && typeof op.bindings === 'object') target.bindings = cloneJSON(op.bindings); else delete target.bindings;
           break;
         case 'set-animation':
           if (op.clearAnimation || !op.animation) delete target.animation; else target.animation = cloneJSON(op.animation);
@@ -2421,6 +2432,7 @@
           setOrDelete(target, 'open', op.open);
           setOrDelete(target, 'backdropHex', op.backdropHex);
           setOrDelete(target, 'dismissAction', op.dismissAction);
+          if (op.dismissLocalMutation) target.dismissLocalMutation = cloneJSON(op.dismissLocalMutation); else delete target.dismissLocalMutation;
           break;
         case 'remove':
           if (!Array.isArray(target.children) || !Number.isInteger(op.index) || op.index < 0 || op.index >= target.children.length) return null;
@@ -2454,6 +2466,450 @@
       }
     }
     return next;
+  };
+
+  // --- view/v1 client-side local state (mirrors nativeui/view_local.go) ---
+  // A store keeps each LocalState scope's values by scope key across new
+  // screens and patches. resolveLocalView turns Go's tree into the tree the
+  // DOM shows: hidden nodes leave it, bindings fill text, checked, selected,
+  // open and active styles, and every LocalMutation learns the scope that
+  // declares its key.
+
+  const localScopeKey = (node, parent, index) => {
+    if (node?.id) return '#' + node.id;
+    if (parent === '') return '/';
+    return parent === '/' ? '/' + index : parent + '/' + index;
+  };
+  const localInitial = (decl) => ({ type: decl?.type, bool: !!decl?.bool, number: Number(decl?.number || 0), string: String(decl?.string ?? '') });
+  const localSame = (a, b) => a.type === b.type && !!a.bool === !!b.bool && Number(a.number || 0) === Number(b.number || 0) &&
+    String(a.string ?? '') === String(b.string ?? '');
+  const localClamp = (value, decl) => {
+    if (value.type !== 'number') return value;
+    let n = Math.max(-1e9, Math.min(1e9, Number(value.number) || 0));
+    if (typeof decl?.min === 'number') n = Math.max(decl.min, n);
+    if (typeof decl?.max === 'number') n = Math.min(decl.max, n);
+    return { ...value, number: n };
+  };
+  const hasLocalState = (node) => !!node?.localState && typeof node.localState === 'object' && Object.keys(node.localState).length > 0;
+
+  const syncLocalStore = (store, root) => {
+    const seen = new Set();
+    const walk = (node, key) => {
+      if (!node || typeof node !== 'object') return;
+      if (hasLocalState(node)) {
+        seen.add(key);
+        let vars = store.scopes.get(key);
+        if (!vars) store.scopes.set(key, vars = new Map());
+        for (const name of [...vars.keys()]) if (!(name in node.localState)) vars.delete(name);
+        for (const [name, decl] of Object.entries(node.localState)) {
+          const entry = vars.get(name);
+          if (!entry || entry.decl.type !== decl.type) {
+            vars.set(name, { decl, value: localInitial(decl) });
+            continue;
+          }
+          if (decl.reconcile === 'server' && !localSame(localInitial(entry.decl), localInitial(decl))) entry.value = localInitial(decl);
+          entry.decl = decl;
+          entry.value = localClamp(entry.value, decl);
+        }
+      }
+      (Array.isArray(node.children) ? node.children : []).forEach((child, i) => walk(child, localScopeKey(child, key, i)));
+    };
+    if (root) walk(root, localScopeKey(root, '', 0));
+    for (const key of [...store.scopes.keys()]) if (!seen.has(key)) store.scopes.delete(key);
+  };
+
+  const localScopeOf = (store, chain, key) => {
+    for (let i = chain.length - 1; i >= 0; i--) if (store.scopes.get(chain[i])?.has(key)) return chain[i];
+    return '';
+  };
+  const localEntryOf = (store, chain, key) => store.scopes.get(localScopeOf(store, chain, key))?.get(key) || null;
+
+  const localTruthy = (v) => v.type === 'bool' ? !!v.bool : v.type === 'number' ? Number(v.number) !== 0 : v.type === 'string' ? String(v.string ?? '') !== '' : false;
+  const localHolds = (c, v) => {
+    switch (c?.op) {
+      case 'truthy': return localTruthy(v);
+      case 'falsy': return !localTruthy(v);
+      case 'eq': case 'neq': {
+        const same = v.type === 'bool' ? !!v.bool === !!c.bool : v.type === 'number' ? Number(v.number) === Number(c.number || 0) :
+          v.type === 'string' ? String(v.string ?? '') === String(c.string ?? '') : false;
+        return same === (c.op === 'eq');
+      }
+      case 'gt': return v.type === 'number' && Number(v.number) > Number(c.number || 0);
+      case 'gte': return v.type === 'number' && Number(v.number) >= Number(c.number || 0);
+      case 'lt': return v.type === 'number' && Number(v.number) < Number(c.number || 0);
+      case 'lte': return v.type === 'number' && Number(v.number) <= Number(c.number || 0);
+    }
+    return false;
+  };
+
+  // Writes a number as Go's strconv.FormatFloat(x, 'f', -1, 64) does.
+  const localNumberText = (n) => {
+    const text = String(Number(n));
+    if (!/e/i.test(text)) return text;
+    const [mantissa, exponent] = text.split(/e/i);
+    const negative = mantissa.startsWith('-');
+    const bare = mantissa.replace('-', '');
+    const dot = bare.indexOf('.');
+    const digits = bare.replace('.', '');
+    const point = (dot < 0 ? bare.length : dot) + Number(exponent);
+    let out;
+    if (point <= 0) out = '0.' + '0'.repeat(-point) + digits;
+    else if (point >= digits.length) out = digits + '0'.repeat(point - digits.length);
+    else out = digits.slice(0, point) + '.' + digits.slice(point);
+    return (negative ? '-' : '') + out;
+  };
+  const localFormat = (v) => v.type === 'bool' ? String(!!v.bool) : v.type === 'number' ? localNumberText(v.number) : String(v.string ?? '');
+  const localTemplateToken = /\{\{([A-Za-z0-9_.:-]+)\}\}/g;
+
+  const resolveLocalView = (store, root) => {
+    const scoped = (m, chain) => m && typeof m === 'object' ? { ...m, scope: localScopeOf(store, chain, m.key) } : m;
+    const resolve = (node, key, chain) => {
+      if (!node || typeof node !== 'object') return node;
+      if (hasLocalState(node)) chain = [...chain, key];
+      const out = { ...node };
+      const b = node.bindings;
+      if (b && typeof b === 'object') {
+        if (b.visible) {
+          const e = localEntryOf(store, chain, b.visible.key);
+          if (e && !localHolds(b.visible, e.value)) return null;
+        }
+        if (b.textTemplate) {
+          const text = String(b.textTemplate).replace(localTemplateToken, (token, name) => {
+            const e = localEntryOf(store, chain, name);
+            return e ? localFormat(e.value) : token;
+          });
+          if (node.kind === 'text') setOrDelete(out, 'text', text);
+          else setOrDelete(out, 'label', text);
+        }
+        const bound = (name, type) => {
+          if (!name) return null;
+          const e = localEntryOf(store, chain, name);
+          return e && e.value.type === type ? e.value : null;
+        };
+        const checked = bound(b.checkedKey, 'bool');
+        if (checked) setOrDelete(out, 'checked', !!checked.bool);
+        const selected = bound(b.selectedKey, 'string');
+        if (selected) setOrDelete(out, 'selected', selected.string);
+        const open = bound(b.openKey, 'bool');
+        if (open) setOrDelete(out, 'open', !!open.bool);
+        if (b.activeWhen) {
+          const e = localEntryOf(store, chain, b.activeWhen.key);
+          if (e && localHolds(b.activeWhen, e.value)) {
+            if (b.activeStyle) out.style = { ...(node.style || {}), ...b.activeStyle };
+            if (b.activeTypography) out.typography = { ...(node.typography || {}), ...b.activeTypography };
+          }
+        }
+      }
+      if (node.localMutation) out.localMutation = scoped(node.localMutation, chain);
+      if (node.dismissLocalMutation) out.dismissLocalMutation = scoped(node.dismissLocalMutation, chain);
+      const g = node.gestures;
+      if (g && (g.onTap?.localMutation || g.onHold?.localMutation)) {
+        out.gestures = { ...g };
+        if (g.onTap?.localMutation) out.gestures.onTap = { ...g.onTap, localMutation: scoped(g.onTap.localMutation, chain) };
+        if (g.onHold?.localMutation) out.gestures.onHold = { ...g.onHold, localMutation: scoped(g.onHold.localMutation, chain) };
+      }
+      const a = node.animation;
+      if (a && Array.isArray(a.sequence) && a.sequence.length) {
+        out.animation = { ...a, sequence: a.sequence.map((step) => step?.onComplete ? { ...step, onComplete: scoped(step.onComplete, chain) } : step) };
+        if (a.onComplete) out.animation.onComplete = scoped(a.onComplete, chain);
+        if (a.triggerKey) {
+          const e = localEntryOf(store, chain, a.triggerKey);
+          out.animation.triggerValue = e ? e.value.type + ':' + localFormat(e.value) : '';
+        }
+      }
+      if (Array.isArray(node.children)) {
+        const kids = [];
+        node.children.forEach((child, i) => {
+          const resolved = resolve(child, localScopeKey(child, key, i), chain);
+          if (resolved) kids.push(resolved);
+        });
+        if (kids.length) out.children = kids; else delete out.children;
+      }
+      return out;
+    };
+    return root ? resolve(root, localScopeKey(root, '', 0), []) : root;
+  };
+
+  const nextLocalValue = (current, m, control) => {
+    const next = { ...current };
+    switch (m?.op) {
+      case 'toggle':
+        if (current.type !== 'bool') return null;
+        next.bool = !current.bool;
+        return next;
+      case 'set': {
+        const src = control || { type: current.type, bool: !!m.bool, number: Number(m.number || 0), string: String(m.string ?? '') };
+        if (src.type !== current.type) return null;
+        return { type: current.type, bool: !!src.bool, number: Number(src.number || 0), string: String(src.string ?? '') };
+      }
+      case 'increment': case 'decrement': {
+        if (current.type !== 'number') return null;
+        const step = Number(m.number || 0) || 1;
+        next.number = Number(current.number) + (m.op === 'decrement' ? -step : step);
+        return next;
+      }
+      case 'cycle': {
+        const cycle = Array.isArray(m.cycle) ? m.cycle : [];
+        if (current.type !== 'string' || !cycle.length) return null;
+        next.string = String(cycle[(cycle.indexOf(current.string) + 1) % cycle.length]);
+        return next;
+      }
+    }
+    return null;
+  };
+
+  const applyLocalMutation = (store, m, control) => {
+    const entry = m && store?.scopes.get(m.scope)?.get(m.key);
+    if (!entry) return false;
+    let next = nextLocalValue(entry.value, m, control);
+    if (!next) return false;
+    next = localClamp(next, entry.decl);
+    if (localSame(next, entry.value)) return false;
+    entry.value = next;
+    return true;
+  };
+
+  const viewUsesLocal = (node) => !!node && typeof node === 'object' && (hasLocalState(node) || !!node.bindings ||
+    (Array.isArray(node.animation?.sequence) && node.animation.sequence.length > 0) ||
+    (Array.isArray(node.children) && node.children.some(viewUsesLocal)));
+
+  // Builds the element for model as local state shows it.
+  const buildLocalViewElement = (state, model, compsById) => {
+    state.localStore ||= { scopes: new Map() };
+    syncLocalStore(state.localStore, model);
+    return buildViewElement(document, resolveLocalView(state.localStore, model), compsById);
+  };
+
+  const hydrateLocalView = (root, state, viewRoot) => {
+    hydrateViewStyles(viewRoot);
+    hydrateViewMotion(viewRoot);
+    hydrateViewAccessibility(viewRoot);
+    hydrateViewControls(viewRoot);
+    syncViewSequences(root, state, viewRoot);
+  };
+
+  // Shows the current model with the store's values in place.
+  const renderLocalView = (root, state) => {
+    const viewRoot = root?.querySelector?.('[data-gfw-view]');
+    if (!viewRoot || !state?.viewModel) return false;
+    const comps = state.config.components || [];
+    const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const curChild = viewRoot.children?.[0];
+    if (curChild) reconcileViewElement(curChild, nextEl);
+    else viewRoot.replaceChildren(nextEl);
+    hydrateLocalView(root, state, viewRoot);
+    return true;
+  };
+
+  // Runs a LocalMutation carried by el in raw, with a control's new value,
+  // and shows the result at once. It reports whether a value changed.
+  const runViewLocal = (el, raw, control) => {
+    if (!raw) return false;
+    const root = el?.closest?.('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state?.localStore) return false;
+    let m;
+    try { m = JSON.parse(raw); } catch (_) { return false; }
+    if (!applyLocalMutation(state.localStore, m, control)) return false;
+    renderLocalView(root, state);
+    return true;
+  };
+
+  // --- view/v1 animation sequences ---
+  // Each step moves the node's pose from where the last step left it; the
+  // pose is drawn with the CSS translate, rotate and scale properties and an
+  // opacity filter, so it composes with the node's own style transform.
+
+  const seqRest = () => ({ scale: 1, rot: 0, rotY: 0, x: 0, y: 0, opacity: 1 });
+  const seqStepMs = (step) => (Number(step?.durationMs) > 0 ? Number(step.durationMs) : 300);
+  const seqEaseOut = (t) => 1 - Math.pow(1 - t, 3);
+  const seqEaseInOut = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const seqSpring = (t, damping) => {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    const zeta = Math.max(0.1, Math.min(1, Number(damping) || 0.72));
+    const omega = Math.max(12, 6 / zeta);
+    if (zeta >= 0.999) return 1 - Math.exp(-omega * t) * (1 + omega * t);
+    const wd = omega * Math.sqrt(1 - zeta * zeta);
+    return 1 - Math.exp(-zeta * omega * t) * (Math.cos(wd * t) + (zeta * omega / wd) * Math.sin(wd * t));
+  };
+  const seqTarget = (from, step) => {
+    switch (step?.kind) {
+      case 'fade-out': return { ...from, opacity: typeof step.opacity === 'number' ? step.opacity : 0 };
+      case 'pulse': return { ...from };
+      case 'spin': return { ...from, rot: from.rot + (Number(step.rotationDeg) || 360) };
+      case 'flip-y': return { ...from, rotY: from.rotY + (Number(step.rotationDeg) || 360) };
+    }
+    return { scale: Number(step?.scale) || 1, rot: Number(step?.rotationDeg) || 0, rotY: from.rotY,
+      x: Number(step?.offsetX) || 0, y: Number(step?.offsetY) || 0, opacity: typeof step?.opacity === 'number' ? step.opacity : 1 };
+  };
+  const seqLerp = (a, b, e) => a + (b - a) * e;
+  const seqSample = (from, to, step, t) => {
+    const out = { ...to };
+    if (step.kind === 'pulse') {
+      out.scale = from.scale * (1 + ((Number(step.scale) || 1.15) - 1) * Math.sin(Math.PI * t));
+      return out;
+    }
+    let e = t;
+    if (step.kind === 'spring') e = seqSpring(t, step.damping);
+    else if (step.kind === 'ease-out' || step.kind === 'fade-out') e = seqEaseOut(t);
+    else if (step.kind === 'ease-in-out' || step.kind === 'flip-y') e = seqEaseInOut(t);
+    for (const k of ['scale', 'rot', 'rotY', 'x', 'y', 'opacity']) out[k] = seqLerp(from[k], to[k], e);
+    out.scale = Math.max(0, out.scale);
+    out.opacity = Math.max(0, Math.min(1, out.opacity));
+    return out;
+  };
+  // seqPoseAt is the pose of a sequence at elapsed ms and how many steps
+  // have ended by then.
+  const seqPoseAt = (steps, elapsed) => {
+    let pose = seqRest();
+    let at = 0;
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i];
+      const start = at + Math.max(0, Number(step.delayMs) || 0);
+      const end = start + seqStepMs(step);
+      const to = seqTarget(pose, step);
+      if (elapsed < end) return { pose: elapsed <= start ? pose : seqSample(pose, to, step, (elapsed - start) / (end - start)), done: i };
+      pose = to;
+      at = end;
+    }
+    return { pose, done: steps.length };
+  };
+  const seqFinalPose = (steps) => seqPoseAt(steps, Infinity).pose;
+
+  const seqApplyPose = (el, pose) => {
+    const style = el.style || (el.style = {});
+    const set = (name, value) => {
+      if (typeof style.setProperty === 'function') {
+        if (value) style.setProperty(name, value); else style.removeProperty(name);
+      } else if (value) style[name] = value;
+      else delete style[name];
+    };
+    const flip = Math.cos(pose.rotY * Math.PI / 180);
+    const moved = pose.x || pose.y;
+    set('translate', moved ? `${pose.x.toFixed(2)}px ${pose.y.toFixed(2)}px` : '');
+    set('rotate', pose.rot ? `${(pose.rot % 360).toFixed(2)}deg` : '');
+    set('scale', pose.scale !== 1 || Math.abs(flip - 1) > 1e-6 ? `${(pose.scale * flip).toFixed(4)} ${pose.scale.toFixed(4)}` : '');
+    set('filter', pose.opacity < 1 ? `opacity(${pose.opacity.toFixed(3)})` : '');
+  };
+
+  const seqNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+  const seqFrame = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
+  const seqStates = new WeakMap();
+  const seqReduced = () => typeof window.matchMedia === 'function' && !!window.matchMedia('(prefers-reduced-motion: reduce)')?.matches;
+
+  // Sends a sequence's completion action, after any action in flight.
+  const sendSeqAction = (root, state, run) => {
+    const { anim, el } = run;
+    const send = () => {
+      if (seqStates.get(el) !== run || !current(state) || !root.isConnected) return;
+      if (state.busy) {
+        setTimeout(send, 50);
+        return;
+      }
+      void dispatchViewAction(root, state, anim.onCompleteAction, { ...(anim.onCompleteValues || {}) }, el);
+    };
+    send();
+  };
+
+  // Fires the completions of steps [from, to) and, when the last step is
+  // among them, the animation's own.
+  const seqComplete = (root, state, run, from, to) => {
+    const steps = run.anim.sequence;
+    for (let i = from; i < to; i++) {
+      if (steps[i]?.onComplete) runViewLocalIn(root, state, steps[i].onComplete);
+    }
+    if (to >= steps.length && from < to) {
+      if (run.anim.onComplete) runViewLocalIn(root, state, run.anim.onComplete);
+      if (run.anim.onCompleteAction) sendSeqAction(root, state, run);
+    }
+  };
+
+  const runViewLocalIn = (root, state, m) => {
+    if (!current(state) || !state.localStore) return;
+    if (applyLocalMutation(state.localStore, m, null)) renderLocalView(root, state);
+  };
+
+  const startSequence = (root, state, el, run) => {
+    run.token = {};
+    run.ran = true;
+    const token = run.token;
+    const steps = run.anim.sequence;
+    if (seqReduced()) {
+      const final = seqFinalPose(steps);
+      seqApplyPose(el, { ...seqRest(), opacity: final.opacity });
+      run.token = null;
+      run.pending = token;
+      setTimeout(() => {
+        if (run.pending !== token || !current(state)) return;
+        run.pending = null;
+        seqComplete(root, state, run, 0, steps.length);
+      }, 0);
+      return;
+    }
+    run.pending = null;
+    const started = seqNow();
+    let fired = 0;
+    const frame = () => {
+      if (run.token !== token) return;
+      if (!el.isConnected || !current(state)) {
+        run.token = null;
+        return;
+      }
+      const { pose, done } = seqPoseAt(steps, seqNow() - started);
+      seqApplyPose(el, pose);
+      if (done > fired) {
+        const from = fired;
+        fired = done;
+        seqComplete(root, state, run, from, done);
+      }
+      if (fired < steps.length) {
+        if (run.token === token) seqFrame(frame);
+      } else if (run.token === token) {
+        run.token = null;
+      }
+    };
+    seqApplyPose(el, seqRest());
+    seqFrame(frame);
+  };
+
+  // Starts each sequence that appeared, changed or whose trigger moved,
+  // and keeps the others where they are.
+  const syncViewSequences = (root, state, viewRoot) => {
+    if (typeof viewRoot?.querySelectorAll !== 'function') return;
+    for (const el of viewRoot.querySelectorAll('[data-gfw-seq]')) {
+      let anim;
+      try { anim = JSON.parse(el.getAttribute('data-gfw-seq')); } catch (_) { continue; }
+      if (!Array.isArray(anim?.sequence) || !anim.sequence.length) continue;
+      const { triggerValue = '', ...rest } = anim;
+      const spec = JSON.stringify(rest);
+      const prev = seqStates.get(el);
+      if (!prev) {
+        const run = { anim, spec, trigger: triggerValue, el, token: null };
+        seqStates.set(el, run);
+        if (!anim.triggerKey) startSequence(root, state, el, run);
+        continue;
+      }
+      prev.anim = anim;
+      if (prev.spec !== spec) {
+        prev.spec = spec;
+        prev.trigger = triggerValue;
+        prev.token = prev.pending = null;
+        prev.ran = false;
+        if (anim.triggerKey) seqApplyPose(el, seqRest());
+        else startSequence(root, state, el, prev);
+      } else if (anim.triggerKey && prev.trigger !== triggerValue) {
+        prev.trigger = triggerValue;
+        prev.pending = null;
+        startSequence(root, state, el, prev);
+      } else if (!prev.token) {
+        // A finished sequence keeps its final pose across updates; one
+        // waiting for its trigger stays at rest.
+        const final = seqFinalPose(anim.sequence);
+        if (!prev.ran) seqApplyPose(el, seqRest());
+        else seqApplyPose(el, seqReduced() ? { ...seqRest(), opacity: final.opacity } : final);
+      }
+    }
   };
 
   const cssFillFromModel = (f) => {
@@ -2525,10 +2981,13 @@
     if (node.id) attrs['data-gfw-vid'] = node.id;
     if (node.accessibilityLabel) attrs['aria-label'] = node.accessibilityLabel;
     if (node.accessibilityId) attrs['data-testid'] = node.accessibilityId;
-    if (node.animation?.kind) classes.push(`gfw-anim-${node.animation.kind}`);
+    const sequence = Array.isArray(node.animation?.sequence) && node.animation.sequence.length > 0;
+    if (sequence) attrs['data-gfw-seq'] = JSON.stringify(node.animation);
+    else if (node.animation?.kind) classes.push(`gfw-anim-${node.animation.kind}`);
+    if (node.localMutation) attrs['data-gfw-local'] = JSON.stringify(node.localMutation);
 
     const styles = [];
-    if (node.animation) {
+    if (node.animation && !sequence) {
       if (node.animation.durationMs > 0) styles.push(`animation-duration:${node.animation.durationMs}ms`);
       if (node.animation.delayMs > 0) styles.push(`animation-delay:${node.animation.delayMs}ms`);
     }
@@ -2630,7 +3089,8 @@
     if (node.gestures) {
       const g = node.gestures;
       if (g.onTap) {
-        attrs['data-gfw-view-action'] = g.onTap.action;
+        attrs['data-gfw-view-action'] = g.onTap.action || '';
+        if (g.onTap.localMutation) attrs['data-gfw-tap-local'] = JSON.stringify(g.onTap.localMutation);
         if (g.onTap.values && Object.keys(g.onTap.values).length) attrs['data-gfw-view-values'] = JSON.stringify(g.onTap.values);
         if (g.onTap.guardInset > 0) attrs['data-gfw-guard-inset'] = Number(g.onTap.guardInset).toFixed(2);
         if (g.onTap.guardInsets) {
@@ -2644,7 +3104,8 @@
         styles.push('cursor:pointer');
       }
       if (g.onHold) {
-        attrs['data-gfw-hold-action'] = g.onHold.action;
+        attrs['data-gfw-hold-action'] = g.onHold.action || '';
+        if (g.onHold.localMutation) attrs['data-gfw-hold-local'] = JSON.stringify(g.onHold.localMutation);
         if (g.onHold.values && Object.keys(g.onHold.values).length) attrs['data-gfw-hold-values'] = JSON.stringify(g.onHold.values);
         attrs['data-gfw-hold-delay'] = String(g.onHold.delayMs > 0 ? g.onHold.delayMs : 380);
         if (g.onHold.repeatMs > 0) attrs['data-gfw-hold-repeat'] = String(g.onHold.repeatMs);
@@ -2709,8 +3170,8 @@
         return a;
       }
       attrs.type = 'button';
-      if (node.action) {
-        attrs['data-gfw-view-action'] = node.action;
+      if (node.action || node.localMutation) {
+        attrs['data-gfw-view-action'] = node.action || '';
         if (node.values && Object.keys(node.values).length) attrs['data-gfw-view-values'] = JSON.stringify(node.values);
       }
       if (node.disabled) attrs.disabled = '';
@@ -2736,9 +3197,14 @@
         input.checked = true;
       }
       if (node.disabled) input.setAttribute('disabled', '');
-      if (node.action) {
-        input.setAttribute('data-gfw-view-switch', node.action);
+      if (node.action || node.localMutation) {
+        input.setAttribute('data-gfw-view-switch', node.action || '');
         if (node.values && Object.keys(node.values).length) input.setAttribute('data-gfw-view-values', JSON.stringify(node.values));
+      }
+      if (node.localMutation) {
+        delete attrs['data-gfw-local'];
+        lbl.removeAttribute('data-gfw-local');
+        input.setAttribute('data-gfw-local', JSON.stringify(node.localMutation));
       }
       lbl.append(span, input);
       return lbl;
@@ -2921,10 +3387,11 @@
         attrs.inert = '';
         attrs['aria-hidden'] = 'true';
       }
-      if (node.dismissAction) {
-        attrs['data-gfw-overlay-dismiss'] = node.dismissAction;
+      if (node.dismissAction || node.dismissLocalMutation) {
+        attrs['data-gfw-overlay-dismiss'] = node.dismissAction || '';
         viewValuesAttr(attrs, 'data-gfw-overlay-values', node.values);
       }
+      if (node.dismissLocalMutation) attrs['data-gfw-dismiss-local'] = JSON.stringify(node.dismissLocalMutation);
       const el = applyAttrs(doc.createElement('div'), attrs);
       el.append(applyAttrs(doc.createElement('div'), { class: 'gfw-overlay-scrim', 'data-gfw-overlay-scrim': '', 'aria-hidden': 'true' }));
       const panelEl = applyAttrs(doc.createElement('div'), panel);
@@ -2985,11 +3452,13 @@
 
   const dismissViewOverlay = (overlay) => {
     const action = overlay?.dataset?.gfwOverlayDismiss;
-    if (!action || !overlay.hasAttribute?.('data-gfw-open')) return false;
+    const localRaw = overlay?.getAttribute?.('data-gfw-dismiss-local');
+    if ((!action && !localRaw) || !overlay.hasAttribute?.('data-gfw-open')) return false;
     const root = overlay.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return false;
-    void dispatchViewAction(root, state, action, parseViewValues(overlay.dataset.gfwOverlayValues), overlay);
+    runViewLocal(overlay, localRaw, null);
+    if (action) void dispatchViewAction(root, state, action, parseViewValues(overlay.dataset.gfwOverlayValues), overlay);
     return true;
   };
 
@@ -3034,12 +3503,14 @@
     }
   };
 
-  const dispatchViewValue = (el, action, value) => {
-    if (!action) return;
+  const dispatchViewValue = (el, action, value, control) => {
     const root = el.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
-    void dispatchViewAction(root, state, action, { ...parseViewValues(el.dataset.gfwViewValues), value }, el);
+    const values = { ...parseViewValues(el.dataset.gfwViewValues), value };
+    // Rendering the local change can detach the control before dispatch.
+    if (control) runViewLocal(el, el.getAttribute('data-gfw-local'), control);
+    void dispatchViewAction(root, state, action, values, el);
   };
 
   const flushViewChange = (input) => {
@@ -3078,7 +3549,8 @@
     if (focus) segment.focus?.();
     if (group.dataset.gfwViewSelected === segment.dataset.gfwPickValue) return;
     group.dataset.gfwViewSelected = segment.dataset.gfwPickValue;
-    dispatchViewValue(group, group.dataset.gfwViewPicker, segment.dataset.gfwPickValue);
+    const value = segment.dataset.gfwPickValue;
+    dispatchViewValue(group, group.dataset.gfwViewPicker, value, { type: 'string', string: value });
   };
 
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
@@ -3105,6 +3577,12 @@
   };
 
   const syncElementAttributes = (cur, next) => {
+    const sequence = seqStates.get(cur);
+    if (sequence && !next.hasAttribute?.('data-gfw-seq')) {
+      sequence.token = sequence.pending = null;
+      seqStates.delete(cur);
+      seqApplyPose(cur, seqRest());
+    }
     const prevVstyle = cur.getAttribute?.('data-gfw-vstyle') || '';
     const nextVstyle = next.getAttribute?.('data-gfw-vstyle') || '';
     const curNames = cur.getAttributeNames ? cur.getAttributeNames() : [];
@@ -3271,7 +3749,7 @@
     if (!nextModel) return false;
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
-    const nextEl = buildViewElement(document, nextModel, compsById);
+    const nextEl = buildLocalViewElement(state, nextModel, compsById);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
@@ -3281,10 +3759,7 @@
       state.config.components = comps;
       showComponents(root, state, comps);
     }
-    hydrateViewStyles(viewRoot);
-    hydrateViewMotion(viewRoot);
-    hydrateViewAccessibility(viewRoot);
-    hydrateViewControls(viewRoot);
+    hydrateLocalView(root, state, viewRoot);
     state.viewRevision = reply.viewRevision;
     return true;
   };
@@ -3483,8 +3958,8 @@
   const viewHostActionSpecs = (host) => {
     const specs = [];
     const name = String(host.getAttribute?.('aria-label') || '').trim() || viewVisibleText(host);
-    const tap = host.dataset?.gfwViewAction || '';
-    const hold = host.dataset?.gfwHoldAction || '';
+    const tap = !!host.hasAttribute?.('data-gfw-view-action');
+    const hold = !!host.hasAttribute?.('data-gfw-hold-action');
     if (tap || hold) specs.push({ key: 'primary', kind: 'primary', label: name || 'Activate' });
     if (isViewDisabled(host)) return specs;
     if (tap && hold) specs.push({ key: 'hold', kind: 'hold', label: 'Hold' });
@@ -3548,8 +4023,16 @@
       setOrRemoveAttr(button, 'data-gfw-a11y-for', vid);
       if (spec.kind === 'primary') {
         const tap = host.dataset?.gfwViewAction || '';
-        setOrRemoveAttr(button, 'data-gfw-view-action', tap || host.dataset?.gfwHoldAction || '');
-        setOrRemoveAttr(button, 'data-gfw-view-values', tap ? host.dataset?.gfwViewValues : host.dataset?.gfwHoldValues);
+        const tapLocal = host.getAttribute?.('data-gfw-tap-local') || '';
+        const useTap = !!(tap || tapLocal);
+        const local = useTap ? tapLocal : (host.getAttribute?.('data-gfw-hold-local') || '');
+        // A local-only primary action keeps an empty action, so a click still runs it.
+        const action = useTap ? tap : (host.dataset?.gfwHoldAction || '');
+        if (action || local) {
+          if (button.getAttribute?.('data-gfw-view-action') !== action) button.setAttribute('data-gfw-view-action', action);
+        } else setOrRemoveAttr(button, 'data-gfw-view-action', '');
+        setOrRemoveAttr(button, 'data-gfw-tap-local', local);
+        setOrRemoveAttr(button, 'data-gfw-view-values', useTap ? host.dataset?.gfwViewValues : host.dataset?.gfwHoldValues);
         setOrRemoveAttr(button, 'aria-pressed', host.hasAttribute?.('data-gfw-vchecked') ? 'true' : '');
         setOrRemoveAttr(button, 'aria-disabled', disabled ? 'true' : '');
         setOrRemoveAttr(button, 'aria-description', host.dataset?.gfwVhint || '');
@@ -3603,6 +4086,7 @@
     const state = root && initialized.get(root);
     if (!host || !spec || !state || !current(state) || isViewDisabled(host)) return;
     if (spec.kind === 'hold') {
+      runViewLocal(host, host.getAttribute?.('data-gfw-hold-local'), null);
       void dispatchViewAction(root, state, host.dataset.gfwHoldAction, parseViewValues(host.dataset.gfwHoldValues), button);
     } else if (spec.kind === 'drop') {
       const target = spec.target;
@@ -3897,6 +4381,8 @@
       cancelPt,
       action: holdEl.dataset.gfwHoldAction || '',
       values: parseViewValues(holdEl.dataset.gfwHoldValues),
+      local: holdEl.getAttribute('data-gfw-hold-local') || '',
+      el: holdEl,
       repeatMs,
       fired: false,
       timer: null,
@@ -3907,6 +4393,7 @@
       const currentRoot = document.querySelector('[data-gfw-screen]');
       const currentState = currentRoot && initialized.get(currentRoot);
       if (currentRoot && currentState) {
+        runViewLocal(holdState.el, holdState.local, null);
         void dispatchViewAction(currentRoot, currentState, holdState.action, holdState.values, null);
       }
       if (holdState.repeatMs > 0 && activeHold === holdState) {
@@ -4086,6 +4573,7 @@
     if (target.closest('[data-gfw-view-switch]')) return;
     const actionEl = target.closest('[data-gfw-view-action]');
     if (!actionEl) return;
+    const localRaw = actionEl.getAttribute('data-gfw-local') || actionEl.getAttribute('data-gfw-tap-local');
     if (viewActionBlocked(target, actionEl)) {
       event.preventDefault();
       return;
@@ -4104,6 +4592,7 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
+    runViewLocal(actionEl, localRaw, null);
     void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
   });
 
@@ -4122,8 +4611,11 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
-    const action = actionEl.dataset.gfwViewAction || actionEl.dataset.gfwHoldAction;
-    const rawVals = actionEl.dataset.gfwViewAction ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
+    const tap = actionEl.hasAttribute('data-gfw-view-action');
+    runViewLocal(actionEl, tap ? (actionEl.getAttribute('data-gfw-local') || actionEl.getAttribute('data-gfw-tap-local')) :
+      actionEl.getAttribute('data-gfw-hold-local'), null);
+    const action = tap ? actionEl.dataset.gfwViewAction : actionEl.dataset.gfwHoldAction;
+    const rawVals = tap ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
     void dispatchViewAction(root, state, action, parseViewValues(rawVals), actionEl);
   });
 
@@ -4132,11 +4624,13 @@
     if (target && typeof target.hasAttribute === 'function' && !target.disabled) {
       if (target.hasAttribute('data-gfw-view-slider')) {
         delete target.dataset.gfwSliding;
-        dispatchViewValue(target, target.dataset.gfwViewSlider, String(target.value ?? ''));
+        const value = String(target.value ?? '');
+        dispatchViewValue(target, target.dataset.gfwViewSlider, value, { type: 'number', number: Number(value) || 0 });
         return;
       }
       if (target.hasAttribute('data-gfw-view-select')) {
-        dispatchViewValue(target, target.dataset.gfwViewSelect, String(target.value ?? ''));
+        const value = String(target.value ?? '');
+        dispatchViewValue(target, target.dataset.gfwViewSelect, value, { type: 'string', string: value });
         return;
       }
     }
@@ -4145,6 +4639,7 @@
     const state = root && initialized.get(root);
     if (!state) return;
     const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
+    runViewLocal(target, target.getAttribute('data-gfw-local'), { type: 'bool', bool: !!target.checked });
     void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
   });
 

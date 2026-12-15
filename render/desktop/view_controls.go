@@ -98,12 +98,15 @@ func (h *viewHost) closedAbove(it *viewItem) bool {
 	return false
 }
 
-// dismiss runs an open overlay's DismissAction.
+// dismiss runs an open overlay's DismissLocalMutation, then its
+// DismissAction.
 func (h *viewHost) dismiss(it *viewItem) bool {
-	if it == nil || !it.view.Open || it.view.DismissAction == "" {
+	if it == nil || !it.view.Open || it.view.DismissAction == "" && it.view.DismissLocalMutation == nil {
 		return false
 	}
-	return h.dispatch(it.view.DismissAction, it.view.Values)
+	v := it.view
+	local := h.local(it, v.DismissLocalMutation, nil)
+	return h.dispatch(v.DismissAction, v.Values) || local
 }
 
 // syncControls carries the controls' state into a new tree: a text
@@ -520,12 +523,16 @@ func (h *viewHost) sliderAt(it *viewItem, x float64) float64 {
 
 // commitSlider sends a slider's value with its Action.
 func (h *viewHost) commitSlider(it *viewItem, value float64) bool {
-	state := h.nodeState(it.key)
+	v, key := it.view, it.key
+	// A local change lays the tree out again, which ends waits; the wait
+	// for this value starts after it.
+	local := h.local(it, v.LocalMutation, &nativeui.LocalStateVar{Type: "number", Number: value})
+	state := h.nodeState(key)
 	state.slide, state.slidePending = value, true
-	if it.view.Action == "" {
-		return false
+	if v.Action == "" {
+		return local
 	}
-	return h.dispatch(it.view.Action, viewWithValue(it.view.Values, viewFormatNumber(value)))
+	return h.dispatch(v.Action, viewWithValue(v.Values, viewFormatNumber(value))) || local
 }
 
 // sliderStep is how far an arrow key moves a slider: its step, or a
@@ -567,12 +574,14 @@ func (h *viewHost) pick(it *viewItem, index int) bool {
 	if value == h.pickerSelected(it) {
 		return false
 	}
-	state := h.nodeState(it.key)
+	key := it.key
+	local := h.local(it, v.LocalMutation, &nativeui.LocalStateVar{Type: "string", String: value})
+	state := h.nodeState(key)
 	state.pick, state.pickPending = value, true
 	if v.Action == "" {
-		return false
+		return local
 	}
-	return h.dispatch(v.Action, viewWithValue(v.Values, value))
+	return h.dispatch(v.Action, viewWithValue(v.Values, value)) || local
 }
 
 // segmentAt is the segment of a segmented picker under x, in its own
