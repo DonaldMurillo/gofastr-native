@@ -938,6 +938,52 @@ test('the JS view builder emits the same roles and ARIA state as the Go markup',
 test('reconciling a group host keeps its actions bar and updates its own text', async () => {
   const fixture = await connected(async (cmd) => {
     if (cmd.kind === 'refresh-view') {
+      return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [{ op: 'set-text', path: [0], text: 'Eight' }] } };
+    }
+    if (cmd.kind === 'action' || cmd.kind === 'complete') {
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
+    }
+    return {};
+  }, {
+    config: { route: '/count', routes: [{ path: '/count', actions: ['tap', 'hold'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [
+      { kind: 'text', id: 'count', text: 'Seven', gestures: { onTap: { action: 'tap' }, onHold: { action: 'hold' } } },
+    ] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  const count = el(doc, 'div', {
+    'data-gfw-vkind': 'text', 'data-gfw-vid': 'count', class: 'gfw-v gfw-v-text', role: 'group', 'data-gfw-a11y-host': '',
+    'data-gfw-view-action': 'tap', 'data-gfw-hold-action': 'hold', 'data-gfw-hold-delay': '380', 'data-gfw-hold-cancel': '20.00',
+    'data-gfw-vstyle': 'cursor:pointer;cursor:pointer',
+  });
+  count.append('Seven');
+  stack.append(count);
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+  assert.deepEqual(barLabels(count), ['Seven', 'Hold']);
+  const bar = count.children[0];
+  const primary = bar.children[0];
+  primary.focus();
+  primary.click();
+  await flush();
+  await flush();
+  assert.strictEqual(stack.children[0], count, 'keyed host should be reused');
+  assert.ok(count.children[0] === bar, 'the actions bar should stay in place');
+  assert.strictEqual(bar.children[0], primary, 'the focused primary button should be reused');
+  assert.deepEqual(barLabels(count), ['Eight', 'Hold']);
+  assert.equal(count.childNodes.filter((node) => node.nodeType === 3).map((node) => node.textContent).join(''), 'Eight');
+  assert.strictEqual(fixture.document.activeElement, primary);
+  fixture.depart();
+});
+
+test('reconciling a group host keeps its actions bar ahead of keyed children', async () => {
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'refresh-view') {
       return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [
         { op: 'set-text', path: [0, 0], text: 'Eight' },
       ] } };
