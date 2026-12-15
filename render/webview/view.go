@@ -44,7 +44,11 @@ func viewMarkup(screen nativeui.Screen) (render.HTML, map[string]bool) {
 	if len(rootStyles) > 0 {
 		attrs["data-gfw-vstyle"] = strings.Join(rootStyles, ";")
 	}
-	return render.Tag("div", attrs, renderViewNode(*screen.View, comps, slotted)), slotted
+	// The first paint shows each local-state value as Go declares it; the
+	// runtime takes the values over once the screen opens.
+	local := nativeui.NewLocalStore()
+	local.Sync(screen.View)
+	return render.Tag("div", attrs, renderViewNode(*local.Resolve(screen.View), comps, slotted)), slotted
 }
 
 func renderViewNode(node nativeui.View, comps map[string]extension.Component, slotted map[string]bool) render.HTML {
@@ -61,12 +65,13 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 	if node.AccessibilityID != "" {
 		attrs["data-testid"] = node.AccessibilityID
 	}
-	if node.Animation != nil {
+	sequence := node.Animation != nil && len(node.Animation.Sequence) > 0
+	if node.Animation != nil && !sequence {
 		classes = append(classes, "gfw-anim-"+node.Animation.Kind)
 	}
 
 	var styles []string
-	if node.Animation != nil {
+	if node.Animation != nil && !sequence {
 		if node.Animation.DurationMs > 0 {
 			styles = append(styles, fmt.Sprintf("animation-duration:%dms", node.Animation.DurationMs))
 		}
