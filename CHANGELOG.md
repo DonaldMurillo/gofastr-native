@@ -21,7 +21,7 @@ This repository holds two Go modules, tagged separately:
   property bindings across UIKit, native Android, and WebView.
 - Keep long-lived view screens responsive past 64 actions by reclaiming settled
   receipts. Refuse recent duplicate request IDs even after their replies are reclaimed.
-- Queue distinct view actions during settlement on UIKit and Android, and allow
+- Queue view inputs made during settlement on UIKit and Android, and allow
   simultaneous touches on UIKit view content when `MultiTouch` is enabled.
 - Add `gofastr.canvas/v1` for layered vector scenes, animation, and hit regions.
 - Add canvas stroke dashes, text and opacity cycles, and animation timing controls

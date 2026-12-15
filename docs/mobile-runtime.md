@@ -114,16 +114,22 @@ capped at 8 MiB.
 
 The runtime retains the last 1,024 reclaimed request IDs per screen instance.
 An action or completion using one of those IDs receives `conflict`. A retained
-receipt still supports replay of the cached reply. Both windows are in memory
-and end when the session closes. A recovered pending save remains uncertain.
-Inspect saved data before resubmitting it. There is no built-in conflict
+receipt still supports replay of the cached reply. Once an ID ages out of both
+windows, resubmitting it can execute the action again. The windows live in
+memory and end when the session closes. A write can also run twice across a
+process crash. A recovered pending save remains uncertain. Inspect saved data
+before resubmitting it. There is no built-in conflict
 resolver or mutation ledger yet. Storage ownership is process/runtime-local,
 not cross-process coordination for a shared draft directory.
 
 While a non-editor `view/v1` screen is busy, UIKit and Android buffer up to
 128 further view inputs. Each buffered input is a separate action with its
 own request ID. Both hosts dispatch the inputs in order after successful
-settlement. A failed action, navigation, screen replacement, or a foreground
+settlement and refresh the view after the queue drains. A double tap can run
+the same action twice if the button stays available. If the preceding action
+removed it, the runtime refuses the queued tap with "This action is no longer
+available." Actions that must run only once need an application-level guard.
+A failed action, navigation, screen replacement, or a foreground
 task discards the queued inputs. UIKit clears the queue on suspend. Android
 discards input from an earlier foreground generation. WebView dispatches
 view actions only when the screen is ready.
