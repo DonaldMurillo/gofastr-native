@@ -282,19 +282,39 @@ func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 	callbacks := androidJavaSection(t, string(body), "                viewTree.bind(screen,", "            } else if(viewTree!=null)")
+	canAct := androidJavaSection(t, string(body), "    private boolean canAct(Frame f)", "    private void action(")
+	queue := androidJavaSection(t, string(body), "    private static final int MAX_QUEUED_VIEW_ACTIONS", "    private boolean tryRefreshView(")
 	runAndroidJavaFixture(t, "ViewTreeFrames", `import java.util.*;
 import java.util.function.*;
 
 class ViewTreeFrames {
+    static class JSONObject extends HashMap<String, Object> {
+        boolean has(String name) { return containsKey(name); }
+    }
+    static class Log {
+        static void w(String tag, String message) {}
+    }
+    static class Services {
+        boolean busy() { return false; }
+    }
     static class Component {
         Object view() { return this; }
     }
     static class ComponentSlot { final Component component = new Component(); }
     Frame current;
+    Object presentation;
+    final Services services = new Services();
+    boolean foreground = true, destroyed, navigationPending;
+    long foregroundGeneration;
     final List<String> events = new ArrayList<>();
-    void action(Frame frame, String name, Map<String,String> values) { events.add(name); }
-    void viewAction(Frame frame, String name, Map<String,String> values) { action(frame, name, values); }
+    final List<Map<String, String>> sentValues = new ArrayList<>();
+    void action(Frame frame, String name, Map<String,String> values, Runnable rejected) {
+        if (!canAct(frame)) return;
+        events.add(name);
+        sentValues.add(values);
+    }
     void navigate(String destination) { events.add(destination); }
+`+canAct+queue+`
 
     static class Tree {
         BiConsumer<String, Map<String,String>> action;
@@ -305,9 +325,13 @@ class ViewTreeFrames {
         }
     }
     class Frame {
-        final Object screen = new Object();
+        final JSONObject screen = new JSONObject();
         final Tree viewTree = new Tree();
         final Map<String,ComponentSlot> components = new HashMap<>();
+        final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
+        String instance = "instance";
+        boolean busy, uncertain, retired;
+        Frame() { screen.put("view", true); }
         void bind() {
 `+callbacks+`
         }
@@ -326,6 +350,44 @@ class ViewTreeFrames {
         if (!host.events.equals(List.of("active", "/active"))) {
             throw new AssertionError("view event escaped its current frame: " + host.events);
         }
+
+        visible.busy = true;
+        Map<String, String> values = new HashMap<>(Map.of("slot", "first"));
+        visible.viewTree.action.accept("first", values);
+        values.put("slot", "updated");
+        visible.viewTree.action.accept("second", values);
+        for (int i = 2; i <= MAX_QUEUED_VIEW_ACTIONS; i++) {
+            visible.viewTree.action.accept("tap-" + i, Map.of());
+        }
+        check(visible.queuedViewActions.size() == MAX_QUEUED_VIEW_ACTIONS, "queue did not enforce its cap");
+        check(host.events.size() == 2, "busy input dispatched before settlement");
+        visible.busy = false;
+        check(host.drainQueuedViewAction(visible) && host.drainQueuedViewAction(visible), "queued input was not drained");
+        check(host.events.subList(2, 4).equals(List.of("first", "second")), "queue changed input order");
+        check("first".equals(host.sentValues.get(1).get("slot")), "queue did not take a copy of action values");
+
+        host.foregroundGeneration++;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "old foreground generation replayed taps");
+        visible.busy = true;
+        visible.viewTree.action.accept("old-screen", Map.of());
+        host.current = hidden;
+        visible.busy = false;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "navigation replayed old taps");
+
+        host.current = visible;
+        visible.busy = true;
+        visible.viewTree.action.accept("old-instance", Map.of());
+        visible.instance = "replacement";
+        visible.busy = false;
+        check(!host.drainQueuedViewAction(visible) && visible.queuedViewActions.isEmpty(), "replacement instance replayed old taps");
+
+        host.foreground = false;
+        visible.busy = true;
+        visible.viewTree.action.accept("background", Map.of());
+        check(visible.queuedViewActions.isEmpty(), "background input was queued");
+    }
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
     }
 }
 `)

@@ -151,6 +151,9 @@ func (runtime *Runtime) scrubProtected(session *runtimeSession) {
 	session.restoreBaseline = nil
 	session.actions = make(map[string]*runtimeAction)
 	session.actionOrder = nil
+	session.retiredActionIDs = nil
+	session.retiredActionOrder = nil
+	session.nextRetiredAction = 0
 	session.effects = make(map[string]EffectReceipt)
 }
 

@@ -581,11 +581,27 @@ func TestLongLivedViewPatchSessionReclaimsSettledActionReceipts(t *testing.T) {
 	actionCount := len(session.actions)
 	effectCount := len(session.effects)
 	session.mu.Unlock()
-	if actionCount > maxActionReceipts/2 {
-		t.Fatalf("expected bounded settled action ledger <= %d, got %d", maxActionReceipts/2, actionCount)
+	if actionCount != maxActionReceipts/2 {
+		t.Fatalf("expected settled replay window of %d, got %d", maxActionReceipts/2, actionCount)
 	}
 	if effectCount > maxActionReceipts/2 {
 		t.Fatalf("expected bounded effect ledger <= %d, got %d", maxActionReceipts/2, effectCount)
+	}
+	for _, kind := range []string{"action", "complete"} {
+		replay := rt.Handle(ctx, Command{
+			Version: ProtocolVersion, Kind: kind, Connection: hello.Connection,
+			Instance: opened.Instance, RequestID: "tap-1", Action: "inc",
+		})
+		if replay.Error == nil || replay.Error.Code != "conflict" || replay.Response != nil || life != 240 {
+			t.Fatalf("reclaimed %s replay changed the outcome: life=%d reply=%+v", kind, life, replay)
+		}
+	}
+	recent := rt.Handle(ctx, Command{
+		Version: ProtocolVersion, Kind: "action", Connection: hello.Connection,
+		Instance: opened.Instance, RequestID: "tap-169", Action: "inc",
+	})
+	if recent.Error != nil || recent.Response == nil || life != 240 {
+		t.Fatalf("oldest retained receipt did not replay: life=%d reply=%+v", life, recent)
 	}
 
 	// 2. Rapid-fire 100 settled actions WITHOUT intermediate refresh-view calls.
@@ -601,6 +617,9 @@ func TestLongLivedViewPatchSessionReclaimsSettledActionReceipts(t *testing.T) {
 		})
 		if act.Error != nil {
 			t.Fatalf("burst %d action failed: %+v", i, act.Error)
+		}
+		if i == maxActionReceipts/2+1 && len(session.actions) != maxActionReceipts/2+1 {
+			t.Fatalf("action admission did not keep the settled replay window: got %d receipts", len(session.actions))
 		}
 		done := rt.Handle(ctx, Command{
 			Version:    ProtocolVersion,

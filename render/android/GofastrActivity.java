@@ -1734,7 +1734,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     settleService(f,reply.optString("serviceId"),result,lease));
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
-        if(orientationReceipt || nav!=null || f.screen.has("form") || response.has("screen") || response.has("presentation") || response.has("files") || response.has("service")) {
+        if(orientationReceipt || nav!=null || f.screen.has("form") || response.has("screen") || response.has("presentation") || response.has("files") || response.has("service") || response.has("share")) {
             f.queuedViewActions.clear();
         } else if (drainQueuedViewAction(f)) {
             return;
@@ -1868,8 +1868,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
     }
     private void viewAction(Frame f, String action, Map<String, String> extra) {
-        if (f == current && f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
-                && !f.retired && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
+        if (!foreground || destroyed || f != current || f.retired) return;
+        if (f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
+                && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
             if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
                 f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance));
             } else {
@@ -1881,7 +1882,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean drainQueuedViewAction(Frame f) {
         if (f.queuedViewActions.isEmpty()) return false;
-        if (!f.screen.has("view") || f.screen.has("form") || !canAct(f)) {
+        if (!foreground || destroyed || f.retired || !f.screen.has("view") || f.screen.has("form") || !canAct(f)) {
             f.queuedViewActions.clear();
             return false;
         }
