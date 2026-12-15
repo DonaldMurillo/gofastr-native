@@ -1,11 +1,11 @@
 // Package extensionlint checks a compiled extension library without building
 // an app: its manifest, adapter API version, core capability use, the Swift
-// and Java factory declarations and, when Node is installed, the WebView
-// registration. The gofastr-native CLI's extension check and the
-// extensiontest helper both use it.
+// and Android (Java or Kotlin) factory declarations and, when Node is
+// installed, the WebView registration. The gofastr-native CLI's extension
+// check and the extensiontest helper both use it.
 //
-// It reads source text; it does not compile Swift or Java. A clean result is
-// not evidence that an adapter works on a device.
+// It reads source text; it does not compile Swift, Java or Kotlin. A clean
+// result is not evidence that an adapter works on a device.
 //
 // Registration runs the library's JavaScript in Node with your privileges. A
 // minimal window is not a sandbox: check only libraries you would build into
@@ -107,36 +107,67 @@ func Static(manifest extension.Manifest, assets fs.ReadFileFS) []Problem {
 		}
 	}
 	if manifest.Android != nil {
-		qualified := extension.JavaClass(manifest.Android.Factory)
-		pkg, class := qualified[:strings.LastIndex(qualified, ".")], qualified[strings.LastIndex(qualified, ".")+1:]
-		iface := javaInterfaces[kind]
-		ifacePattern := iface
-		if kind == extension.ServiceKind {
-			ifacePattern = `(?:Scoped|Action)?` + iface
+		problems = append(problems, androidFactory(manifest, kind, assets)...)
+	}
+	return problems
+}
+
+// androidFactory finds the Android factory class among the Java and Kotlin
+// sources and checks its package and constructor.
+func androidFactory(manifest extension.Manifest, kind extension.Kind, assets fs.ReadFileFS) []Problem {
+	var problems []Problem
+	qualified := extension.JavaClass(manifest.Android.Factory)
+	pkg, class := qualified[:strings.LastIndex(qualified, ".")], qualified[strings.LastIndex(qualified, ".")+1:]
+	iface := javaInterfaces[kind]
+	ifacePattern := iface
+	if kind == extension.ServiceKind {
+		ifacePattern = `(?:Scoped|Action)?` + iface
+	}
+	quotedClass, quotedPackage := regexp.QuoteMeta(class), regexp.QuoteMeta(pkg)
+	javaPackage := regexp.MustCompile(`(?m)^\s*package\s+` + quotedPackage + `\s*;`)
+	javaDeclaration := regexp.MustCompile(`\bpublic\s+(final\s+)?class\s+` + quotedClass + `\b[^{]*\bimplements\b[^{]*\b(Extensions\.)?` + ifacePattern + `\b`)
+	kotlinPackage := regexp.MustCompile(`(?m)^\s*package\s+` + quotedPackage + `\s*;?\s*$`)
+	// A Kotlin class is public and final by default. The catalog constructs
+	// it from Java with no arguments, so it must not be private or
+	// protected, and its primary constructor, if written, takes nothing.
+	kotlinDeclaration := regexp.MustCompile(`(?m)^[ \t]*(?:@[\w.]+(?:\([^)]*\))?\s+)*(?:(?:public|final|open|internal)\s+)*class\s+` + quotedClass + `(?:\s+public)?(?:\s+constructor)?\s*(?:\(\s*\))?\s*:[^{]*\b(?:Extensions\.)?` + ifacePattern + `\b`)
+	kotlinClass := regexp.MustCompile(`\b(?:class|object)\s+` + quotedClass + `\b[^{]*\b(?:Extensions\.)?` + ifacePattern + `\b`)
+	found := false
+	for _, source := range manifest.Android.Sources {
+		content, err := assets.ReadFile(source)
+		if err != nil {
+			problems = append(problems, Problem{Asset: source, Message: "missing: " + err.Error()})
+			continue
 		}
-		packageLine := regexp.MustCompile(`(?m)^\s*package\s+` + regexp.QuoteMeta(pkg) + `\s*;`)
-		declaration := regexp.MustCompile(`\bpublic\s+(final\s+)?class\s+` + regexp.QuoteMeta(class) + `\b[^{]*\bimplements\b[^{]*\b(Extensions\.)?` + ifacePattern + `\b`)
-		found := false
-		for _, source := range manifest.Android.Sources {
-			content, err := assets.ReadFile(source)
-			if err != nil {
-				problems = append(problems, Problem{Asset: source, Message: "missing: " + err.Error()})
-				continue
-			}
-			content = stripComments(content)
-			if declaration.Match(content) {
+		content = stripComments(content)
+		if strings.HasSuffix(source, ".kt") {
+			switch {
+			case kotlinDeclaration.Match(content):
 				found = true
-				if !packageLine.Match(content) {
+				if !kotlinPackage.Match(content) {
 					problems = append(problems, Problem{Asset: source, Message: fmt.Sprintf("declares %s outside package %s; the manifest's android.factory is %s", class, pkg, manifest.Android.Factory)})
 				}
-				if bytes.Contains(content, []byte("GofastrActivity host")) {
+				if bytes.Contains(content, []byte(": GofastrActivity")) {
 					problems = append(problems, Problem{Asset: source, Message: "a factory method takes GofastrActivity; adapter API 2 passes ExtensionHost (see docs/extension-api.md, \"Migrating\")"})
 				}
+			case kotlinClass.Match(content):
+				found = true
+				problems = append(problems, Problem{Asset: source, Message: fmt.Sprintf("Kotlin %s cannot be the factory: the catalog calls new %s() from Java, so declare a public class (not an object) whose constructor takes no arguments", class, qualified)})
+			}
+			continue
+		}
+		if javaDeclaration.Match(content) {
+			found = true
+			if !javaPackage.Match(content) {
+				problems = append(problems, Problem{Asset: source, Message: fmt.Sprintf("declares %s outside package %s; the manifest's android.factory is %s", class, pkg, manifest.Android.Factory)})
+			}
+			if bytes.Contains(content, []byte("GofastrActivity host")) {
+				problems = append(problems, Problem{Asset: source, Message: "a factory method takes GofastrActivity; adapter API 2 passes ExtensionHost (see docs/extension-api.md, \"Migrating\")"})
 			}
 		}
-		if !found {
-			problems = append(problems, Problem{Asset: strings.Join(manifest.Android.Sources, ", "), Message: fmt.Sprintf("no public class %s implementing Extensions.%s; the manifest's android.factory must name it", class, iface)})
-		}
+	}
+	if !found {
+		problems = append(problems, Problem{Asset: strings.Join(manifest.Android.Sources, ", "), Message: fmt.Sprintf("no public class %s implementing Extensions.%s; the manifest's android.factory must name it", class, iface)})
 	}
 	return problems
 }
@@ -189,7 +220,7 @@ func Registration(ctx context.Context, manifest extension.Manifest, assets fs.Re
 	return []Problem{{Asset: manifest.WebView.Script, Message: "could not load the script in Node's minimal window, so its registration is NOT CHECKED: " + firstLine(message), Warning: true}}, nil
 }
 
-// comments matches // line and /* block */ comments in Swift and Java. It
+// comments matches // line and /* block */ comments in Swift, Java and Kotlin. It
 // ignores comment markers inside string literals, which is close enough for
 // finding declarations.
 var comments = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`)

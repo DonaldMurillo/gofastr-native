@@ -141,7 +141,8 @@ func TestExtGenRejectsBadArguments(t *testing.T) {
 	}{
 		{nil, 2, "extension gen requires --pkg <directory>"},
 		{[]string{"--pkg", filepath.Join(dir, "missing")}, 2, "is not a directory"},
-		{[]string{"--pkg", dir, "--lang", "kotlin"}, 2, `--lang must be swift, java or all, not "kotlin"`},
+		{[]string{"--pkg", dir, "--lang", "rust"}, 2, `--lang must be swift, kotlin, java, all or a comma list of them, not "rust"`},
+		{[]string{"--pkg", dir, "--lang", "swift,go"}, 2, `not "swift,go"`},
 		{[]string{"--pkg", dir, "--types", "Missing"}, 1, "extgen: package badge has no type Missing"},
 		{[]string{"--pkg", dir, "--java-package", "Bad.Package"}, 1, `extgen: invalid Java package "Bad.Package"`},
 		{[]string{"--pkg", dir, "extra"}, 2, "unexpected extension arguments"},

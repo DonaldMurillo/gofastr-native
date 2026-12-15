@@ -1,0 +1,24 @@
+package {{.JavaPackage}}
+
+import android.view.View
+import dev.gofastr.nativeui.ExtensionHost
+import dev.gofastr.nativeui.Extensions
+import org.json.JSONObject
+import java.util.function.Consumer
+
+/** Native Android adapter for {{.Name}}. Uses only the ExtensionHost API (adapter API {{.API}}). */
+class {{.Factory}} : Extensions.ComponentFactory {
+    override fun capabilities(host: ExtensionHost): Map<String, String> = mapOf({{.Name}} to "available")
+
+    override fun mount(host: ExtensionHost, payload: JSONObject, emit: Consumer<String>): Extensions.Component {
+        val text = host.text(payload.getString("text"), 17)
+        text.setTextIsSelectable(true)
+        host.identifyView(text, "extension." + {{.Name}})
+        return object : Extensions.Component {
+            override fun view(): View = text
+            override fun update(payload: JSONObject, emit: Consumer<String>) { text.text = payload.getString("text") }
+            override fun suspend() {}
+            override fun dispose() { text.text = "" }
+        }
+    }
+}

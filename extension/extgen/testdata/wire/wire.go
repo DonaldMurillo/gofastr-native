@@ -1,10 +1,30 @@
 // Package wire is a fixture for the extgen tests: it is parsed, never built.
 package wire
 
-import "time"
+import (
+	"encoding/json"
+	"time"
+)
 
-// Operation names one service request.
+// Operation names one service request. It has no constants, so it stays a
+// plain string.
 type Operation string
+
+// Mode is a string enum.
+type Mode string
+
+const (
+	ModeFast Mode = "fast"
+	ModeSafe Mode = "safe"
+)
+
+// Priority is an integer enum.
+type Priority int
+
+const (
+	PriorityLow Priority = iota
+	PriorityHigh
+)
 
 // Tags is a named slice.
 type Tags []string
@@ -37,9 +57,19 @@ type Request struct {
 	NoTag         string
 	Ignored       string `json:"-"`
 	unexported    string
-	At            time.Time `json:"-"`
-	Callback      func()    `json:"-"`
-	TimeoutMillis int       `json:"timeoutMillis,omitzero"`
+	At            time.Time       `json:"-"`
+	Callback      func()          `json:"-"`
+	TimeoutMillis int             `json:"timeoutMillis,omitzero"`
+	Mode          Mode            `json:"mode"`
+	Fallback      *Mode           `json:"fallback,omitempty"`
+	Priority      Priority        `json:"priority"`
+	Blob          []byte          `json:"blob"`
+	Thumbnail     []byte          `json:"thumbnail,omitempty"`
+	Size          uint64          `json:"size"`
+	Small         uint32          `json:"small"`
+	Plain         uint            `json:"plain"`
+	Extra         json.RawMessage `json:"extra"`
+	Note          json.RawMessage `json:"note,omitempty"`
 }
 
 // LineItem is reached from Request.

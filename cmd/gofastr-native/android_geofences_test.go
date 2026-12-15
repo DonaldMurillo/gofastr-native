@@ -514,7 +514,7 @@ class GeofencesEligibilityAndLifecycleChecks {
         final NoOpComponent fileBridge = new NoOpComponent();
         NoOpComponent iap, stream, streamDialog, recordingDialog;
         String streamId;
-        Object recorder, result, picked, arActivity, permissionGranted;
+        Object recorder, result, picked, arActivity, extensionResult, permissionGranted;
         Runnable speechAfterPermission, recordingLimit;
         boolean foreground, disposed;
         AppEventRelay.GeofenceRelay geofenceRelay;

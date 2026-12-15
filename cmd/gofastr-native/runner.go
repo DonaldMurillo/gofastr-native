@@ -96,6 +96,64 @@ func (r *runner) run(desc, name string, args ...string) error {
 	return nil
 }
 
+// runFiltered is run, but leaves out the output lines drop matches and then
+// reports how many it left out, labelled with note.
+func (r *runner) runFiltered(desc string, drop func(line string) bool, note string, name string, args ...string) error {
+	r.header(desc)
+	fmt.Fprintf(r.out, "    $ %s\n", shellJoin(name, args))
+	if r.dryRun {
+		return nil
+	}
+	filter := &lineFilter{out: r.out, drop: drop}
+	cmd := r.command(name, args...)
+	cmd.Stdout = filter
+	cmd.Stderr = filter
+	err := cmd.Run()
+	filter.flush()
+	if filter.dropped > 0 {
+		fmt.Fprintf(r.out, "    (%s: %d)\n", note, filter.dropped)
+	}
+	if err != nil {
+		return fmt.Errorf("step %d (%s): %w", r.step, desc, err)
+	}
+	return nil
+}
+
+// lineFilter passes whole lines to out unless drop matches them.
+type lineFilter struct {
+	out     io.Writer
+	drop    func(string) bool
+	pending []byte
+	dropped int
+}
+
+func (filter *lineFilter) Write(p []byte) (int, error) {
+	filter.pending = append(filter.pending, p...)
+	for {
+		end := bytes.IndexByte(filter.pending, '\n')
+		if end < 0 {
+			return len(p), nil
+		}
+		filter.emit(filter.pending[:end+1])
+		filter.pending = filter.pending[end+1:]
+	}
+}
+
+func (filter *lineFilter) emit(line []byte) {
+	if filter.drop(strings.TrimRight(string(line), "\r\n")) {
+		filter.dropped++
+		return
+	}
+	_, _ = filter.out.Write(line)
+}
+
+func (filter *lineFilter) flush() {
+	if len(filter.pending) > 0 {
+		filter.emit(filter.pending)
+		filter.pending = nil
+	}
+}
+
 // tolerate runs a step whose failure is expected and harmless (booting a
 // simulator that is already booted).
 func (r *runner) tolerate(desc, name string, args ...string) {

@@ -2554,6 +2554,26 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override public byte[] readBounded(java.io.InputStream input,int maxBytes) throws java.io.IOException{return Services.read(input,maxBytes);}
     @Override public JSONObject document(String name,String mediaType,byte[] bytes){return Services.document(name,mediaType,bytes);}
     @Override public void identifyView(View view,String id){identify(view,id);}
+    @Override public boolean isPermissionGranted(String permission){return checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED;}
+    @Override public void launchForResult(Intent intent,java.util.function.BiConsumer<Integer,Intent> callback){services.launchForResult(intent,callback);}
+    /** Largest extension event payload, matching extension.MaxServiceResult in Go. */
+    static final int MAX_EXTENSION_EVENT_BYTES=64*1024;
+    /** Sends a compiled extension's event to Go over the app event connection. Any thread; best effort. */
+    @Override public void emitExtensionEvent(String extensionName,JSONObject payload){
+        if(extensionName==null || extensionName.isEmpty() || extensionName.length()>85 || payload==null)return;
+        String text=payload.toString();
+        if(text.getBytes(java.nio.charset.StandardCharsets.UTF_8).length>MAX_EXTENSION_EVENT_BYTES)return;
+        main.post(()->{
+            if(!started || destroyed || !eventSource)return;
+            String eventConnection=connection;
+            eventControl.execute(()->{
+                try{command(JSON.object("kind","extension-event","connection",eventConnection,"extensionEvent",JSON.object("name",extensionName,"payload",text)));}
+                catch(Exception ignored){
+                    // Delivery is best effort; never retry or log payloads.
+                }
+            });
+        });
+    }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){super.onActivityResult(requestCode,resultCode,data);services.activityResult(requestCode,resultCode,data);}
     /** Static, because Android gives the answer to the activity that replaced the one that asked. Main thread only. */
     private static final Map<Integer,Consumer<Map<String,Boolean>>> extensionPermissions=new HashMap<>();

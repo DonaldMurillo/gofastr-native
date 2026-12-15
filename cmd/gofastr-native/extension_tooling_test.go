@@ -222,7 +222,7 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example.file/v1", "file", filepath.Join(module, "unrequired"), ""); err == nil || !strings.Contains(err.Error(), "go get "+nativeModulePath) {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example.file/v1", "file", filepath.Join(module, "unrequired"), "", "java"); err == nil || !strings.Contains(err.Error(), "go get "+nativeModulePath) {
 		t.Fatalf("module without gofastr-native accepted: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n"), 0600); err != nil {
@@ -291,14 +291,14 @@ func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
 	if _, err := scaffoldFiles("example/v1", "remote", "adapter"); err == nil {
 		t.Fatal("invalid kind accepted")
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", filepath.Join(t.TempDir(), "no-module"), ""); err == nil {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", filepath.Join(t.TempDir(), "no-module"), "", "java"); err == nil {
 		t.Fatal("scaffold outside module accepted")
 	}
 	symlink := filepath.Join(module, "link")
 	if err := os.Symlink(t.TempDir(), symlink); err != nil {
 		t.Fatal(err)
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", symlink, ""); err == nil {
+	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", symlink, "", "java"); err == nil {
 		t.Fatal("existing symlink accepted")
 	}
 }
@@ -458,11 +458,11 @@ func TestScaffoldAcceptsReplaceOnlyModulesAndRejectsSkippedDirectories(t *testin
 		t.Fatal(err)
 	}
 	runner := &runner{ctx: context.Background(), out: io.Discard, dryRun: true}
-	if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, "ok"), ""); err != nil {
+	if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, "ok"), "", "java"); err != nil {
 		t.Errorf("replace-only module: %v", err)
 	}
 	for _, out := range []string{"_hidden", ".dot", "testdata"} {
-		if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, out), ""); err == nil {
+		if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, out), "", "java"); err == nil {
 			t.Errorf("--out %s accepted", out)
 		}
 	}
