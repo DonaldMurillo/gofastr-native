@@ -22,16 +22,10 @@
 {{if .Contacts}}    <uses-permission android:name="android.permission.READ_CONTACTS" />{{end}}
 {{if .MicrophoneUsage}}    <uses-permission android:name="android.permission.RECORD_AUDIO" />{{end}}
 {{if .BluetoothLE}}    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />{{end}}
-{{if .AndroidNFC}}    <uses-permission android:name="android.permission.NFC" />
-    <uses-feature android:name="android.hardware.nfc" android:required="false" />{{end}}
-{{if .AndroidSteps}}    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
-    <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />{{end}}
-{{if .ARCoreAAR}}    <uses-permission android:name="android.permission.CAMERA" />
-    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />{{end}}
-{{if .AndroidDeclaresCamera}}    <uses-feature android:name="android.hardware.camera" android:required="false" />
-    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />{{end}}
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />{{end}}
+{{if .AndroidNFC}}    <uses-permission android:name="android.permission.NFC" />{{end}}
+{{if .AndroidSteps}}    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />{{end}}
+{{if .ARCoreAAR}}    <uses-permission android:name="android.permission.CAMERA" />{{end}}
 {{if or .Location .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
 {{if .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />{{end}}
@@ -42,7 +36,7 @@
 {{with .AndroidUSBReceiverPermission}}    <permission android:name="{{xml .}}" android:protectionLevel="signature" />
     <uses-permission android:name="{{xml .}}" />
 {{end}}{{range .AndroidExtensionPermissions}}    <uses-permission android:name="{{xml .}}" />
-{{end}}{{range .AndroidExtensionFeatures}}    <uses-feature android:name="{{xml .Name}}" android:required="{{.Required}}" />
+{{end}}{{range .AndroidManifestFeatures}}    <uses-feature android:name="{{xml .Name}}" android:required="{{.Required}}" />
 {{end}}{{.LibraryPermissions}}{{end}}
 
     <queries>

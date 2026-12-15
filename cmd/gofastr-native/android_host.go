@@ -287,27 +287,30 @@ func (a app) AndroidExtensionQueries() []androidQuery {
 	return queries
 }
 
-// AndroidExtensionFeatures lists the <uses-feature> entries compiled
-// extensions declare that the manifest template does not already write. A
-// feature any extension requires is required.
-func (a app) AndroidExtensionFeatures() []extension.AndroidFeature {
-	declared := map[string]bool{
+// AndroidManifestFeatures lists each host or extension feature once.
+// Host features are optional unless an extension requires them.
+func (a app) AndroidManifestFeatures() []extension.AndroidFeature {
+	camera := a.AndroidDeclaresCamera()
+	host := map[string]bool{
 		"android.hardware.bluetooth_le":       a.BluetoothLE,
 		"android.hardware.nfc":                a.AndroidNFC,
 		"android.hardware.sensor.stepcounter": a.AndroidSteps,
 		"android.hardware.camera.ar":          a.ARCoreAAR != "",
-		"android.hardware.camera":             a.AndroidDeclaresCamera(),
-		"android.hardware.camera.autofocus":   a.AndroidDeclaresCamera(),
+		"android.hardware.camera":             camera,
+		"android.hardware.camera.autofocus":   camera,
 	}
 	required := map[string]bool{}
+	for name, enabled := range host {
+		if enabled {
+			required[name] = false
+		}
+	}
 	for _, definition := range a.Extensions {
 		if definition.manifest.Android == nil {
 			continue
 		}
 		for _, feature := range definition.manifest.Android.Features {
-			if !declared[feature.Name] {
-				required[feature.Name] = required[feature.Name] || feature.Required
-			}
+			required[feature.Name] = required[feature.Name] || feature.Required
 		}
 	}
 	features := make([]extension.AndroidFeature, 0, len(required))
