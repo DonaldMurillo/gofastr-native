@@ -64,6 +64,14 @@ type viewPress struct {
 	swirlHasLast         bool
 	swirlHasPrev         bool
 	swirlAngle           float64
+
+	// slider is the key of the slider being dragged; control is the key of
+	// a picker a release chooses on, with segment the segment pressed;
+	// menuPick is the key of a menu picker whose open list was pressed,
+	// with segment the option; scrim is the key of the overlay whose
+	// backdrop was pressed.
+	slider, control, menuPick, scrim string
+	segment                          int
 }
 
 // viewFlash is a FlashHex wash fading out over a node.
@@ -79,6 +87,13 @@ type viewFlash struct {
 func viewInteractive(v *nativeui.View) bool {
 	if v.Disabled {
 		return false
+	}
+	if viewIsControl(v) {
+		return true
+	}
+	if v.Kind == nativeui.ViewOverlay {
+		// An open overlay is modal: it takes every press over the host.
+		return v.Open
 	}
 	if viewTappable(v) {
 		return true
@@ -107,8 +122,11 @@ func viewTappable(v *nativeui.View) bool {
 
 // targetable reports whether keyboard focus can rest on a node.
 func (h *viewHost) targetable(it *viewItem) bool {
-	if it == nil || it.view.Disabled {
+	if it == nil || it.view.Disabled || h.concealed(it) {
 		return false
+	}
+	if viewIsControl(it.view) {
+		return true
 	}
 	return viewTappable(it.view) || it.view.Gestures != nil && it.view.Gestures.OnHold != nil
 }
@@ -158,9 +176,15 @@ func (h *viewHost) pointerDown(p viewPoint, alt bool) bool {
 	}
 	now := h.now()
 	visuals := h.visualsAt(now)
+	if h.menu != "" {
+		return h.menuPress(visuals, p)
+	}
 	hit := h.itemAt(visuals, p, func(it *viewItem) bool { return viewInteractive(it.view) })
 	if hit == nil {
 		return false
+	}
+	if h.controlDown(hit, visuals, p, now) {
+		return true
 	}
 	press := &viewPress{start: p, last: p, pointer: p, lastTime: now, count: 1}
 	for it := hit; it != nil; it = it.parent {
@@ -237,6 +261,9 @@ func (h *viewHost) pointerDown(p viewPoint, alt bool) bool {
 func (h *viewHost) pointerMove(p viewPoint) {
 	press := h.press
 	if press == nil {
+		return
+	}
+	if h.controlMove(press, p) {
 		return
 	}
 	now := h.now()
@@ -356,6 +383,9 @@ func (h *viewHost) pointerUp(p viewPoint, commit bool) bool {
 	if press == nil {
 		return false
 	}
+	if handled, acted := h.controlUp(press, p, commit); handled {
+		return acted
+	}
 	now := h.now()
 	acted := false
 	if it := h.items[press.motion]; it != nil && it.view.Gestures != nil && it.view.Gestures.Motion != nil {
@@ -472,6 +502,19 @@ func (h *viewHost) activate(it *viewItem) bool {
 	if v.Disabled {
 		return false
 	}
+	switch v.Kind {
+	case nativeui.ViewTextInput, nativeui.ViewSlider:
+		return false
+	case nativeui.ViewPicker:
+		if v.PickerStyle == "menu" {
+			h.openMenu(it)
+			return false
+		}
+		if n := len(v.Options); n > 0 {
+			return h.pick(it, (viewPickerIndex(v, h.pickerSelected(it))+1)%n)
+		}
+		return false
+	}
 	switch {
 	case v.Kind == nativeui.ViewButton && v.Destination != "":
 		if h.content.navigate == nil {
@@ -545,14 +588,16 @@ func (h *viewHost) tick(now time.Time) (acted, animating bool) {
 		}
 	}
 	h.flashes = kept
+	changed, waiting := h.tickControls(now)
+	acted = acted || changed
 	wasAnimating := h.animating
 	h.visualsAt(now)
 	if h.hasSlots() && (wasAnimating || h.animating) {
 		h.moved = true
 	}
 	press := h.press
-	animating = settling || len(h.flashes) > 0 || h.animating ||
-		press != nil && (press.hold != "" || press.dragging || press.panning)
+	animating = settling || len(h.flashes) > 0 || h.animating || waiting ||
+		press != nil && (press.hold != "" || press.dragging || press.panning || press.slider != "")
 	return acted, animating
 }
 

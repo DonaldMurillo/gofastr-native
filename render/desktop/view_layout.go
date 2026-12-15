@@ -21,7 +21,9 @@ import (
 // child fills it with that child and stacks several vertically. A scroll
 // area lays its children out as a stack along its axis with no limit, and
 // without a Height it takes the room its parent gives it, or, with a
-// MaxHeight, its content's height up to MaxHeight.
+// MaxHeight, its content's height up to MaxHeight. A grid places its
+// children in rows of equal columns. An overlay takes no room where it is
+// written: it is a layer over the whole host, laid out after the tree.
 
 type viewPoint struct{ X, Y float64 }
 type viewSize struct{ W, H float64 }
@@ -95,6 +97,12 @@ type viewItem struct {
 	// vertical marks a divider between the children of a horizontal
 	// stack, which draws a vertical line.
 	vertical bool
+	// layer marks an overlay, which covers the host above the tree; panel
+	// is the box its children sit in, in its own pixels. The root keeps
+	// the tree's layers in layers, in paint order.
+	layer  bool
+	panel  viewRect
+	layers []*viewItem
 }
 
 // viewItemKey is a node's state identity: its ID when it has one,
@@ -114,8 +122,17 @@ func viewItemKey(v *nativeui.View, parent string, index int) string {
 
 // buildViewItems makes the item tree for root and returns it with its
 // items in tree order.
+//
+// Overlays come after the rest of the tree, as children of the root, so
+// they draw over it and take presses first. They keep the keys of where
+// they are written.
 func buildViewItems(root *nativeui.View) (*viewItem, []*viewItem) {
 	var order []*viewItem
+	type pendingLayer struct {
+		view *nativeui.View
+		key  string
+	}
+	var layers []pendingLayer
 	var walk func(v *nativeui.View, key string, parent *viewItem) *viewItem
 	walk = func(v *nativeui.View, key string, parent *viewItem) *viewItem {
 		it := &viewItem{view: v, key: key, parent: parent, index: len(order)}
@@ -126,12 +143,26 @@ func buildViewItems(root *nativeui.View) (*viewItem, []*viewItem) {
 		order = append(order, it)
 		for i := range v.Children {
 			child := &v.Children[i]
+			if child.Kind == nativeui.ViewOverlay {
+				layers = append(layers, pendingLayer{child, viewItemKey(child, key, i)})
+				continue
+			}
 			it.children = append(it.children, walk(child, viewItemKey(child, key, i), it))
 		}
 		it.end = len(order)
 		return it
 	}
-	return walk(root, viewItemKey(root, "", 0), nil), order
+	top := walk(root, viewItemKey(root, "", 0), nil)
+	top.layer = root.Kind == nativeui.ViewOverlay
+	for len(layers) > 0 {
+		next := layers[0]
+		layers = layers[1:]
+		layer := walk(next.view, next.key, top)
+		layer.layer = true
+		top.layers = append(top.layers, layer)
+	}
+	top.end = len(order)
+	return top, order
 }
 
 func viewStyleOf(v *nativeui.View) nativeui.ViewStyle {
@@ -181,6 +212,15 @@ const (
 	viewSwitchTrack = 40
 	viewSwitchKnob  = 22
 	viewIconSize    = 16
+	viewInputPadX   = 10
+	viewInputPadY   = 7
+	viewInputMinW   = 160
+	viewSliderMinW  = 160
+	viewSliderH     = 28
+	viewSliderThumb = 18
+	viewSegmentPadX = 12
+	viewChevronW    = 18
+	viewPanelPad    = 16
 )
 
 // wrapViewText breaks text into lines no wider than maxWidth, at spaces
@@ -254,10 +294,14 @@ func newViewLayouter(text viewTextMeasurer, slots map[string]float64) *viewLayou
 	return &viewLayouter{text: text, slots: slots, memo: map[viewMeasureKey]viewSize{}}
 }
 
-// layout places root in a box of size w by h.
+// layout places root in a box of size w by h, and its overlays over it.
 func (l *viewLayouter) layout(root *viewItem, w, h float64) {
 	l.place(root, w, h)
 	root.frame.X, root.frame.Y = 0, 0
+	for _, layer := range root.layers {
+		l.place(layer, w, h)
+		layer.frame.X, layer.frame.Y = 0, 0
+	}
 }
 
 func clampViewSize(st nativeui.ViewStyle, w, h float64) viewSize {
@@ -284,11 +328,26 @@ func (l *viewLayouter) measure(it *viewItem, aw, ah float64) viewSize {
 		return size
 	}
 	st := viewStyleOf(it.view)
-	if st.Width > 0 {
-		aw = st.Width
+	fixedW, fixedH := st.Width, st.Height
+	if fixedW == 0 && st.WidthFraction > 0 && !math.IsInf(aw, 1) {
+		fixedW = aw * st.WidthFraction
 	}
-	if st.Height > 0 {
-		ah = st.Height
+	if fixedH == 0 && st.HeightFraction > 0 && !math.IsInf(ah, 1) {
+		fixedH = ah * st.HeightFraction
+	}
+	if st.AspectRatio > 0 {
+		switch {
+		case fixedW > 0 && fixedH == 0:
+			fixedH = fixedW / st.AspectRatio
+		case fixedH > 0 && fixedW == 0:
+			fixedW = fixedH * st.AspectRatio
+		}
+	}
+	if fixedW > 0 {
+		aw = fixedW
+	}
+	if fixedH > 0 {
+		ah = fixedH
 	}
 	if st.MaxWidth > 0 {
 		aw = min(aw, st.MaxWidth)
@@ -296,11 +355,19 @@ func (l *viewLayouter) measure(it *viewItem, aw, ah float64) viewSize {
 	top, leading, bottom, trailing := viewPaddingOf(it.view)
 	content := l.content(it, max(0, aw-leading-trailing), max(0, ah-top-bottom))
 	w, h := content.W+leading+trailing, content.H+top+bottom
-	if st.Width > 0 {
-		w = st.Width
+	if fixedW > 0 {
+		w = fixedW
 	}
-	if st.Height > 0 {
-		h = st.Height
+	if fixedH > 0 {
+		h = fixedH
+	}
+	if st.AspectRatio > 0 && fixedW == 0 && fixedH == 0 {
+		// With no size of its own, a node with an aspect ratio takes the
+		// width it is offered, as a CSS block does.
+		if !math.IsInf(aw, 1) {
+			w = aw
+		}
+		h = w / st.AspectRatio
 	}
 	size := clampViewSize(st, w, h)
 	l.memo[key] = size
@@ -350,6 +417,41 @@ func (l *viewLayouter) content(it *viewItem, iw, ih float64) viewSize {
 		return viewSize{0, t}
 	case nativeui.ViewVector:
 		return viewSize{24, 24}
+	case nativeui.ViewImage:
+		if w, h, ok := viewImageBounds(v.ImageSource); ok {
+			return viewSize{float64(w), float64(h)}
+		}
+		return viewSize{}
+	case nativeui.ViewTextInput:
+		shown := v.Value
+		if len([]rune(v.Placeholder)) > len([]rune(shown)) {
+			shown = v.Placeholder
+		}
+		w := max(viewInputMinW, l.text.advance(shown, font)+2*viewInputPadX)
+		if v.Multiline {
+			lines := max(3, strings.Count(v.Value, "\n")+1)
+			return viewSize{w, float64(lines)*font.lineHeight() + 2*viewInputPadY}
+		}
+		return viewSize{w, max(viewButtonMinH, font.lineHeight()+2*viewInputPadY)}
+	case nativeui.ViewSlider:
+		return viewSize{viewSliderMinW, viewSliderH}
+	case nativeui.ViewPicker:
+		if v.PickerStyle == "menu" {
+			w := 0.0
+			for _, option := range v.Options {
+				w = max(w, l.text.advance(option.Label, font))
+			}
+			return viewSize{w + 2*viewInputPadX + viewChevronW, max(viewButtonMinH, font.lineHeight()+2*viewInputPadY)}
+		}
+		w := 0.0
+		for _, option := range v.Options {
+			w += l.text.advance(option.Label, font) + 2*viewSegmentPadX
+		}
+		return viewSize{w + 4, max(viewButtonMinH, font.lineHeight()+2*viewInputPadY)}
+	case nativeui.ViewGrid:
+		return l.gridContent(it, iw)
+	case nativeui.ViewOverlay:
+		return viewSize{}
 	case nativeui.ViewSlot:
 		return viewSize{0, l.slots[v.ComponentID]}
 	case nativeui.ViewVStack:
@@ -451,6 +553,10 @@ func (l *viewLayouter) stackMains(it *viewItem, horizontal bool, iw, ih, spacing
 				flex[i], mains[i] = f, viewMinMain(child, false)
 				continue
 			}
+			if frac := viewStyleOf(child.view).HeightFraction; frac > 0 && !math.IsInf(ih, 1) {
+				mains[i] = l.measure(child, iw, ih).H
+				continue
+			}
 			mains[i] = l.measure(child, iw, math.Inf(1)).H
 		}
 		return mains, flex
@@ -461,7 +567,11 @@ func (l *viewLayouter) stackMains(it *viewItem, horizontal bool, iw, ih, spacing
 			flex[i], mains[i] = f, viewMinMain(child, true)
 			continue
 		}
-		mains[i] = l.measure(child, math.Inf(1), ih).W
+		if frac := viewStyleOf(child.view).WidthFraction; frac > 0 && !math.IsInf(iw, 1) {
+			mains[i] = l.measure(child, iw, ih).W
+		} else {
+			mains[i] = l.measure(child, math.Inf(1), ih).W
+		}
 		natural += mains[i]
 	}
 	room := iw - spacing*float64(max(0, n-1))
@@ -534,7 +644,138 @@ func (l *viewLayouter) place(it *viewItem, w, h float64) {
 		}
 	case nativeui.ViewScroll:
 		l.placeScroll(it, inner)
+	case nativeui.ViewGrid:
+		l.placeGrid(it, inner)
+	case nativeui.ViewOverlay:
+		l.placePanel(it, w, h)
 	}
+}
+
+// gridShape is a grid's column count, column width and the gap between
+// columns, for an inner width iw. A grid with Columns has that many; an
+// adaptive grid fits as many columns of at least MinItemWidth as iw holds.
+func (l *viewLayouter) gridShape(it *viewItem, iw float64) (cols int, colW, gap float64) {
+	v := it.view
+	gap = v.ColumnSpacing
+	if gap <= 0 {
+		gap = v.Spacing
+	}
+	cols = v.Columns
+	if cols <= 0 {
+		if math.IsInf(iw, 1) || v.MinItemWidth <= 0 {
+			cols = max(1, len(it.children))
+		} else {
+			cols = max(1, int((iw+gap)/(v.MinItemWidth+gap)))
+		}
+	}
+	if math.IsInf(iw, 1) {
+		for _, child := range it.children {
+			colW = max(colW, l.measure(child, math.Inf(1), math.Inf(1)).W)
+		}
+		if cols > 0 && v.MinItemWidth > 0 {
+			colW = max(colW, v.MinItemWidth)
+		}
+		return cols, colW, gap
+	}
+	return cols, max(0, (iw-gap*float64(cols-1))/float64(cols)), gap
+}
+
+// gridRows is the height of each row of a grid's children.
+func (l *viewLayouter) gridRows(it *viewItem, cols int, colW float64) []float64 {
+	rows := make([]float64, (len(it.children)+cols-1)/cols)
+	for i, child := range it.children {
+		rows[i/cols] = max(rows[i/cols], l.measure(child, colW, math.Inf(1)).H)
+	}
+	return rows
+}
+
+func (l *viewLayouter) gridContent(it *viewItem, iw float64) viewSize {
+	if len(it.children) == 0 {
+		return viewSize{}
+	}
+	cols, colW, gap := l.gridShape(it, iw)
+	rows := l.gridRows(it, cols, colW)
+	h := it.view.Spacing * float64(len(rows)-1)
+	for _, row := range rows {
+		h += row
+	}
+	return viewSize{colW*float64(cols) + gap*float64(cols-1), h}
+}
+
+func (l *viewLayouter) placeGrid(it *viewItem, inner viewRect) {
+	if len(it.children) == 0 {
+		return
+	}
+	cols, colW, gap := l.gridShape(it, inner.W)
+	rows := l.gridRows(it, cols, colW)
+	y := inner.Y
+	for r, row := range rows {
+		for c := 0; c < cols; c++ {
+			i := r*cols + c
+			if i >= len(it.children) {
+				break
+			}
+			child := it.children[i]
+			l.place(child, colW, row)
+			child.frame.X, child.frame.Y = inner.X+float64(c)*(colW+gap), y
+		}
+		y += row + it.view.Spacing
+	}
+}
+
+// placePanel lays an overlay out over a w by h host: its children stack in
+// a panel, at the bottom for a sheet, in the middle for center, at the top
+// trailing corner for a popover, or over everything for fullscreen.
+func (l *viewLayouter) placePanel(it *viewItem, w, h float64) {
+	v := it.view
+	st := viewStyleOf(v)
+	top, leading, bottom, trailing := float64(viewPanelPad), float64(viewPanelPad), float64(viewPanelPad), float64(viewPanelPad)
+	if st.Padding != nil {
+		top, leading, bottom, trailing = st.Padding.Top, st.Padding.Leading, st.Padding.Bottom, st.Padding.Trailing
+	}
+	var pw, maxH float64
+	switch v.OverlayStyle {
+	case "fullscreen":
+		pw, maxH = w, h
+	case "center":
+		pw, maxH = min(420, w-32), h-32
+	case "popover":
+		pw, maxH = min(320, w-24), h-24
+	default:
+		pw, maxH = min(720, w), h*0.9
+	}
+	if st.Width > 0 {
+		pw = min(st.Width, w)
+	}
+	if st.MaxWidth > 0 {
+		pw = min(pw, st.MaxWidth)
+	}
+	pw = max(0, pw)
+	spacing := v.Spacing
+	if spacing <= 0 {
+		spacing = 8
+	}
+	innerW := max(0, pw-leading-trailing)
+	ph := h
+	if v.OverlayStyle != "fullscreen" {
+		ph = l.stackContent(it, false, innerW, math.Inf(1), spacing).H + top + bottom
+		if st.Height > 0 {
+			ph = st.Height
+		}
+		ph = min(max(ph, st.MinHeight), max(0, maxH))
+	}
+	var px, py float64
+	switch v.OverlayStyle {
+	case "fullscreen":
+	case "center":
+		px, py = (w-pw)/2, (h-ph)/2
+	case "popover":
+		px, py = w-pw-12, 12
+	default:
+		px, py = (w-pw)/2, h-ph
+	}
+	it.panel = viewRect{px, py, pw, ph}
+	l.placeStack(it, viewRect{px + leading, py + top, innerW, max(0, ph-top-bottom)}, false, spacing, v.Align, "")
 }
 
 func (l *viewLayouter) placeStack(it *viewItem, inner viewRect, horizontal bool, spacing float64, align, justify string) {
@@ -595,6 +836,11 @@ func (l *viewLayouter) placeStack(it *viewItem, inner viewRect, horizontal bool,
 		}
 		switch place {
 		case "fill":
+			if horizontal && st.HeightFraction > 0 {
+				cross = crossRoom * st.HeightFraction
+			} else if !horizontal && st.WidthFraction > 0 {
+				cross = crossRoom * st.WidthFraction
+			}
 			if fixedCross > 0 {
 				cross = fixedCross
 			}

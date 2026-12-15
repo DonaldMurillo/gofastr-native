@@ -169,6 +169,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 		},
 		SetText: func(key, value string) {
+			if w.viewAccSetText(key, value) {
+				return
+			}
 			item, ok := w.accessibleControl(key)
 			if !ok {
 				return
@@ -230,6 +233,9 @@ func (w *gpuWindow) accDefaultActions() accActions {
 			}
 		},
 		SetRange: func(key string, value float64) {
+			if w.viewAccSetRange(key, value) {
+				return
+			}
 			if item, ok := w.accessibleControl(key); ok && item.node.kind == sliderNode {
 				w.confirmInput()
 				w.setSlider(item, value)
