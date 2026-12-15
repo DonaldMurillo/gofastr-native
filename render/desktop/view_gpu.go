@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/hajimehoshi/ebiten/v2"
+	"github.com/hajimehoshi/ebiten/v2/inpututil"
 	"github.com/hajimehoshi/ebiten/v2/text/v2"
 )
 
@@ -135,11 +137,14 @@ func (w *gpuWindow) drawView(p gpuPainter, item placedNode, focused bool) {
 		target := p.screen.SubImage(dst).(*ebiten.Image)
 		geo := viewGeoM(op.m, origin, scale)
 		switch op.kind {
-		case viewOpBox, viewOpVector:
+		case viewOpBox, viewOpVector, viewOpImage:
 			var tex *viewTexture
 			if op.kind == viewOpBox {
 				spec := op.box
 				tex = w.viewTex.get(spec.key(scale), func() (*image.RGBA, float64) { return rasterViewBox(spec, scale) })
+			} else if op.kind == viewOpImage {
+				spec := op.image
+				tex = w.viewTex.get(spec.key(scale), func() (*image.RGBA, float64) { return rasterViewImage(spec, scale), 0 })
 			} else {
 				spec := op.vector
 				tex = w.viewTex.get(spec.key(scale), func() (*image.RGBA, float64) { return rasterViewVector(spec, scale), 0 })
@@ -280,6 +285,7 @@ func (w *gpuWindow) viewTick(now time.Time) {
 		a, moving := item.state.view.tick(now)
 		acted, animating = acted || a, animating || moving
 		w.viewMoved(item.state.view)
+		w.viewClaimFocus(item)
 	}
 	if acted {
 		w.refresh()
@@ -322,6 +328,177 @@ func (w *gpuWindow) viewAccAct(key string) bool {
 	}
 	if host.activate(it) {
 		w.refresh()
+	}
+	return true
+}
+
+// viewClaimFocus gives a view host the window's focus when an overlay in
+// it opened or closed and moved its focus.
+func (w *gpuWindow) viewClaimFocus(item placedNode) {
+	host := item.state.view
+	if host == nil || !host.claimFocus {
+		return
+	}
+	host.claimFocus = false
+	if host.topOverlay() != nil || host.focus != "" {
+		w.confirmInput()
+		w.openChoice, w.openMenu = "", ""
+		w.scene.request(item.node.key)
+	}
+}
+
+// viewKeys runs a key for a focused view host: Escape closes an open menu
+// or dismisses the top overlay, arrows change a focused slider or
+// segmented picker or move the focus, and Enter or Space activates.
+func (w *gpuWindow) viewKeys(item placedNode, ev keyEvents) {
+	host := item.state.view
+	if host == nil {
+		return
+	}
+	key, ok := viewKey(0), true
+	switch {
+	case ev.escape:
+		key = viewKeyEscape
+	case ev.enter || ev.space:
+		key = viewKeyActivate
+	case ev.up:
+		key = viewKeyUp
+	case ev.down:
+		key = viewKeyDown
+	case ev.left:
+		key = viewKeyLeft
+	case ev.right:
+		key = viewKeyRight
+	case ev.home:
+		key = viewKeyHome
+	case ev.end:
+		key = viewKeyEnd
+	case ev.pageUp:
+		key = viewKeyPageUp
+	case ev.pageDown:
+		key = viewKeyPageDown
+	default:
+		ok = false
+	}
+	if !ok {
+		return
+	}
+	if handled, acted := host.controlKey(key); handled {
+		if acted {
+			w.refresh()
+		}
+		return
+	}
+	switch key {
+	case viewKeyActivate:
+		if host.activateFocus() {
+			w.refresh()
+		}
+	case viewKeyDown, viewKeyRight:
+		if host.focusStep(false) || host.focusEdge(true) {
+			w.viewMoved(host)
+		}
+	case viewKeyUp, viewKeyLeft:
+		if host.focusStep(true) || host.focusEdge(false) {
+			w.viewMoved(host)
+		}
+	}
+}
+
+// viewTextKeys types into a focused view text input. It runs before the
+// window's own editing and shortcuts, and reports whether it took the
+// frame's keys; Tab and Escape go on to move the focus or dismiss.
+func (w *gpuWindow) viewTextKeys(letter byte) bool {
+	item, ok := w.scene.find(w.scene.focus)
+	if !ok || item.node.kind != viewNode || item.state == nil || item.state.view == nil || !item.state.view.editing() {
+		return false
+	}
+	kb := w.kb()
+	if !kb.focused() {
+		return false
+	}
+	w.confirmInput()
+	host := item.state.view
+	handled, acted := false, false
+	switch letter {
+	case 'V':
+		if text, ok := kb.readClipboard(); ok {
+			host.typeText(text)
+		}
+		return true
+	case 0:
+		if chars := kb.chars(nil); len(chars) > 0 {
+			host.typeText(string(chars))
+			handled = true
+		}
+	default:
+		return false
+	}
+	repeat := func(key ebiten.Key) bool {
+		if kb.justPressed(key) {
+			return true
+		}
+		d := inpututil.KeyPressDuration(key)
+		return d >= 30 && d%3 == 0
+	}
+	modifier := kb.pressed(shortcutKey)
+	for _, k := range []struct {
+		key  ebiten.Key
+		edit viewEditKey
+	}{
+		{ebiten.KeyBackspace, viewEditBackspace}, {ebiten.KeyDelete, viewEditDelete},
+		{ebiten.KeyArrowLeft, viewEditLeft}, {ebiten.KeyArrowRight, viewEditRight},
+		{ebiten.KeyArrowUp, viewEditUp}, {ebiten.KeyArrowDown, viewEditDown},
+		{ebiten.KeyHome, viewEditHome}, {ebiten.KeyEnd, viewEditEnd},
+		{ebiten.KeyEnter, viewEditEnter}, {ebiten.KeyNumpadEnter, viewEditEnter},
+	} {
+		pressed := repeat(k.key)
+		if k.edit == viewEditEnter {
+			pressed = kb.justPressed(k.key)
+		}
+		if !pressed {
+			continue
+		}
+		edit := k.edit
+		if edit == viewEditEnter && modifier {
+			edit = viewEditSubmit
+		}
+		h, a := host.editKey(edit)
+		handled, acted = handled || h, acted || a
+	}
+	if acted {
+		w.refresh()
+	}
+	return handled
+}
+
+// viewAccSetText sets a view text input's text for assistive technology.
+func (w *gpuWindow) viewAccSetText(key, value string) bool {
+	item, it, ok := w.viewAccessible(key)
+	if !ok {
+		return false
+	}
+	host := item.state.view
+	if host.setText(it, value) {
+		host.focus = it.key
+		w.scene.request(item.node.key)
+	}
+	return true
+}
+
+// viewAccSetRange moves a view slider for assistive technology.
+func (w *gpuWindow) viewAccSetRange(key string, value float64) bool {
+	item, it, ok := w.viewAccessible(key)
+	if !ok {
+		return false
+	}
+	host := item.state.view
+	if it.view.Kind == nativeui.ViewSlider && host.targetable(it) {
+		w.confirmInput()
+		next := viewSnapSlider(it.view, value)
+		if next != host.sliderValue(it) && host.commitSlider(it, next) {
+			w.refresh()
+		}
 	}
 	return true
 }

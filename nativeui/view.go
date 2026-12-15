@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
@@ -57,7 +59,36 @@ const (
 	ViewDivider ViewKind = "divider"
 	ViewVector  ViewKind = "vector"
 	ViewSlot    ViewKind = "slot"
+	// ViewImage shows a bounded data URI, a bundled asset or an HTTPS image.
+	ViewImage ViewKind = "image"
+	// ViewTextInput is a single-line or multiline editable text field.
+	ViewTextInput ViewKind = "text-input"
+	// ViewSlider picks a number between Min and Max.
+	ViewSlider ViewKind = "slider"
+	// ViewPicker picks one of a few Options, as a segmented row or a menu.
+	ViewPicker ViewKind = "picker"
+	// ViewGrid lays its children out in fixed or adaptive columns.
+	ViewGrid ViewKind = "grid"
+	// ViewOverlay presents its children as a modal sheet, dialog, popover or
+	// full-screen layer above the rest of the view while Open is set.
+	ViewOverlay ViewKind = "overlay"
 )
+
+const (
+	maxImageDataBytes  = 512 * 1024
+	maxImageURLBytes   = 2048
+	maxTextInputBytes  = 8192
+	maxPickerOptions   = 64
+	maxGridColumns     = 12
+	maxSliderMagnitude = 1e9
+)
+
+// ViewPickerOption is one choice of a ViewPicker: the Value its action sends
+// and the Label it shows.
+type ViewPickerOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
 
 // View is a Go-authored composable UI node rendered natively by renderers that
 // advertise CapabilityView ("view/v1").
@@ -93,6 +124,58 @@ type View struct {
 
 	// ComponentID binds a ViewSlot node to an entry in Screen.Components by ID.
 	ComponentID string `json:"componentId,omitempty"`
+
+	// ImageSource is a ViewImage's picture: a "data:image/png|jpeg|webp|gif;base64,"
+	// URI of at most 512 KiB, "asset:<name>" for a bundled app asset, or an
+	// "https://" URL of at most 2048 bytes. TintHex tints it as a template.
+	ImageSource string `json:"imageSource,omitempty"`
+	// ContentMode selects "" (same as "contain"), "contain", "cover", "fill" or "center".
+	ContentMode string `json:"contentMode,omitempty"`
+	// PlaceholderHex fills an image's box while it loads or when it fails.
+	PlaceholderHex string `json:"placeholderHex,omitempty"`
+
+	// Value is a ViewTextInput's text. Action runs on submit and ChangeAction,
+	// when set, runs as the text changes; both merge "value" into Values.
+	Value       string `json:"value,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	Secure      bool   `json:"secure,omitempty"`
+	Multiline   bool   `json:"multiline,omitempty"`
+	// Keyboard selects "", "email", "number", "decimal", "phone", "url" or "search".
+	Keyboard  string `json:"keyboard,omitempty"`
+	MaxLength int    `json:"maxLength,omitempty"`
+	// ChangeAction is a ViewTextInput's debounced live change action.
+	ChangeAction string `json:"changeAction,omitempty"`
+
+	// SliderValue, Min, Max and Step configure a ViewSlider. Step 0 is
+	// continuous. Action merges the committed "value" into Values.
+	SliderValue float64 `json:"sliderValue,omitempty"`
+	Min         float64 `json:"min,omitempty"`
+	Max         float64 `json:"max,omitempty"`
+	Step        float64 `json:"step,omitempty"`
+
+	// Options, Selected and PickerStyle configure a ViewPicker. PickerStyle
+	// selects "" (same as "segmented"), "segmented" or "menu". Action merges
+	// the chosen "value" into Values.
+	Options     []ViewPickerOption `json:"options,omitempty"`
+	Selected    string             `json:"selected,omitempty"`
+	PickerStyle string             `json:"pickerStyle,omitempty"`
+
+	// Columns fixes a ViewGrid's column count (1..12); MinItemWidth instead
+	// fits as many columns of at least that width as the grid's width allows.
+	// Spacing is the row gap and ColumnSpacing the column gap, which defaults
+	// to Spacing.
+	Columns       int     `json:"columns,omitempty"`
+	MinItemWidth  float64 `json:"minItemWidth,omitempty"`
+	ColumnSpacing float64 `json:"columnSpacing,omitempty"`
+
+	// Open shows a ViewOverlay. OverlayStyle selects "" (same as "sheet"),
+	// "sheet", "center", "popover" or "fullscreen". BackdropHex colors the
+	// scrim. DismissAction runs, with Values, when the scrim is tapped or
+	// Escape or Back is pressed.
+	Open          bool   `json:"open,omitempty"`
+	OverlayStyle  string `json:"overlayStyle,omitempty"`
+	BackdropHex   string `json:"backdropHex,omitempty"`
+	DismissAction string `json:"dismissAction,omitempty"`
 
 	Style      *ViewStyle     `json:"style,omitempty"`
 	Typography *TextStyle     `json:"typography,omitempty"`
@@ -175,6 +258,15 @@ type ViewStyle struct {
 	ShowsIndicator bool         `json:"showsIndicator,omitempty"` // UIKit and Android scroll indicator.
 	ClipToBounds   bool         `json:"clipToBounds,omitempty"`
 	MultiTouch     bool         `json:"multiTouch,omitempty"`
+	// AspectRatio keeps width/height at this positive ratio.
+	AspectRatio float64 `json:"aspectRatio,omitempty"`
+	// WidthFraction and HeightFraction size a node to a share (0 < f <= 1)
+	// of its parent's width or height.
+	WidthFraction  float64 `json:"widthFraction,omitempty"`
+	HeightFraction float64 `json:"heightFraction,omitempty"`
+	// ClipShape selects "", "circle", "capsule" or "rounded-rect" (which uses
+	// Border.Radius) and clips the node's content to it.
+	ClipShape string `json:"clipShape,omitempty"`
 }
 
 // TextStyle controls typography for ViewText, ViewButton, and ViewBadge nodes.
@@ -341,6 +433,50 @@ func SlotNode(componentID string) View {
 	return View{Kind: ViewSlot, ComponentID: componentID}
 }
 
+// ImageNode constructs an image leaf from a data URI, "asset:<name>" or an
+// HTTPS URL. A non-empty accessibilityLabel makes it an accessible image;
+// an empty one marks it decorative.
+func ImageNode(source, contentMode, accessibilityLabel string) View {
+	return View{Kind: ViewImage, ImageSource: source, ContentMode: contentMode, AccessibilityLabel: accessibilityLabel}
+}
+
+// TextInputNode constructs a single-line text field. label names it for
+// assistive technology; submitAction runs on Return with "value" merged
+// into values.
+func TextInputNode(label, value, placeholder, submitAction string, values map[string]string) View {
+	return View{Kind: ViewTextInput, Label: label, Value: value, Placeholder: placeholder, Action: submitAction, Values: values}
+}
+
+// SliderNode constructs a slider over [min, max] snapping to step (0 is
+// continuous). action runs on commit with "value" merged into values.
+func SliderNode(label string, value, min, max, step float64, action string, values map[string]string) View {
+	return View{Kind: ViewSlider, Label: label, SliderValue: value, Min: min, Max: max, Step: step, Action: action, Values: values}
+}
+
+// PickerNode constructs a single-choice picker. style is "", "segmented" or
+// "menu"; action runs on change with "value" merged into values.
+func PickerNode(label string, options []ViewPickerOption, selected, style, action string, values map[string]string) View {
+	return View{Kind: ViewPicker, Label: label, Options: options, Selected: selected, PickerStyle: style, Action: action, Values: values}
+}
+
+// GridNode constructs a grid with a fixed number of columns.
+func GridNode(columns int, spacing float64, children ...View) View {
+	return View{Kind: ViewGrid, Columns: columns, Spacing: spacing, Children: children}
+}
+
+// AdaptiveGridNode constructs a grid that fits as many columns of at least
+// minItemWidth as its width allows.
+func AdaptiveGridNode(minItemWidth, spacing float64, children ...View) View {
+	return View{Kind: ViewGrid, MinItemWidth: minItemWidth, Spacing: spacing, Children: children}
+}
+
+// OverlayNode constructs a modal overlay. style is "", "sheet", "center",
+// "popover" or "fullscreen"; dismissAction runs when the scrim is tapped or
+// Escape or Back is pressed.
+func OverlayNode(open bool, style, dismissAction string, children ...View) View {
+	return View{Kind: ViewOverlay, Open: open, OverlayStyle: style, DismissAction: dismissAction, Children: children}
+}
+
 // Solid creates a solid hex Fill.
 func Solid(hex string) *Fill { return &Fill{SolidHex: hex} }
 
@@ -497,8 +633,67 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 			if !behavior.SafeToken(node.ComponentID) || !componentIDs[node.ComponentID] {
 				return fmt.Errorf("nativeui: slot references unknown componentId %q", node.ComponentID)
 			}
+		case ViewImage:
+			if len(node.Children) != 0 {
+				return errors.New("nativeui: image node cannot have children")
+			}
+			if err := validateImageNode(node); err != nil {
+				return err
+			}
+		case ViewTextInput:
+			if len(node.Children) != 0 {
+				return errors.New("nativeui: text-input node cannot have children")
+			}
+			if err := validateTextInputNode(node, actions); err != nil {
+				return err
+			}
+		case ViewSlider:
+			if len(node.Children) != 0 {
+				return errors.New("nativeui: slider node cannot have children")
+			}
+			if err := validateSliderNode(node, actions); err != nil {
+				return err
+			}
+		case ViewPicker:
+			if len(node.Children) != 0 {
+				return errors.New("nativeui: picker node cannot have children")
+			}
+			if err := validatePickerNode(node, actions); err != nil {
+				return err
+			}
+		case ViewGrid:
+			if node.Columns < 0 || node.Columns > maxGridColumns {
+				return fmt.Errorf("nativeui: grid columns must be 0..%d", maxGridColumns)
+			}
+			if !validNonNeg(node.MinItemWidth, 4096) {
+				return errors.New("nativeui: invalid grid minItemWidth")
+			}
+			if node.Columns == 0 && node.MinItemWidth == 0 {
+				return errors.New("nativeui: grid requires columns or minItemWidth")
+			}
+			if !validNonNeg(node.ColumnSpacing, 256) {
+				return errors.New("nativeui: invalid grid columnSpacing")
+			}
+		case ViewOverlay:
+			switch node.OverlayStyle {
+			case "", "sheet", "center", "popover", "fullscreen":
+			default:
+				return fmt.Errorf("nativeui: unsupported overlayStyle %q", node.OverlayStyle)
+			}
+			if node.BackdropHex != "" && !validHexColor(node.BackdropHex) {
+				return fmt.Errorf("nativeui: invalid overlay backdropHex %q", node.BackdropHex)
+			}
+			if node.DismissAction != "" && (!behavior.SafeToken(node.DismissAction) || actions[node.DismissAction] == nil) {
+				return fmt.Errorf("nativeui: undeclared overlay dismissAction %q", node.DismissAction)
+			}
+			if err := validateActionValues(node.Values); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("nativeui: unsupported view kind %q", node.Kind)
+		}
+		if node.Kind != ViewGrid && (node.Columns != 0 || node.MinItemWidth != 0 || node.ColumnSpacing != 0) {
+			return errors.New("nativeui: columns, minItemWidth and columnSpacing are grid-only")
 		}
 
 		switch node.Align {
@@ -561,13 +756,181 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 	return walk(root, 1)
 }
 
+var imageAssetName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
+var imageDataPrefixes = []string{
+	"data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,",
+}
+
+// validImageSource reports whether source is an image source view/v1
+// accepts: a bounded base64 PNG, JPEG, WebP or GIF data URI, "asset:" and a
+// bundled asset name, or a bounded HTTPS URL with a host and no credentials.
+func validImageSource(source string) bool {
+	switch {
+	case strings.HasPrefix(source, "data:"):
+		if len(source) > maxImageDataBytes {
+			return false
+		}
+		for _, prefix := range imageDataPrefixes {
+			if payload, ok := strings.CutPrefix(source, prefix); ok {
+				return payload != "" && len(payload)%4 == 0 && validBase64(payload)
+			}
+		}
+		return false
+	case strings.HasPrefix(source, "asset:"):
+		name := strings.TrimPrefix(source, "asset:")
+		return imageAssetName.MatchString(name) && !strings.Contains(name, "..")
+	case strings.HasPrefix(source, "https://"):
+		if len(source) > maxImageURLBytes || strings.ContainsFunc(source, func(r rune) bool { return r <= ' ' || r == 0x7f || strings.ContainsRune("\\\"'<>`", r) }) {
+			return false
+		}
+		u, err := url.Parse(source)
+		return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && u.Hostname() != ""
+	}
+	return false
+}
+
+func validBase64(s string) bool {
+	padding := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '=':
+			padding++
+			if i < len(s)-2 {
+				return false
+			}
+		case padding > 0:
+			return false
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '+', c == '/':
+		default:
+			return false
+		}
+	}
+	return padding <= 2
+}
+
+func validateImageNode(node View) error {
+	if node.ImageSource != "" && !validImageSource(node.ImageSource) {
+		return errors.New("nativeui: image source must be a bounded data:image URI, asset:<name> or https:// URL")
+	}
+	switch node.ContentMode {
+	case "", "contain", "cover", "fill", "center":
+	default:
+		return fmt.Errorf("nativeui: unsupported image contentMode %q", node.ContentMode)
+	}
+	if node.PlaceholderHex != "" && !validHexColor(node.PlaceholderHex) {
+		return fmt.Errorf("nativeui: invalid image placeholderHex %q", node.PlaceholderHex)
+	}
+	return nil
+}
+
+func validateViewControlAction(kind, field, action string, actions map[string]Handle) error {
+	if action != "" && (!behavior.SafeToken(action) || actions[action] == nil) {
+		return fmt.Errorf("nativeui: undeclared view %s %s %q", kind, field, action)
+	}
+	return nil
+}
+
+func validateTextInputNode(node View, actions map[string]Handle) error {
+	if node.MaxLength < 0 || node.MaxLength > maxTextInputBytes {
+		return fmt.Errorf("nativeui: text-input maxLength must be 0..%d", maxTextInputBytes)
+	}
+	valid := uitext.Plain
+	if node.Multiline {
+		valid = uitext.Multiline
+	}
+	if !valid(node.Value, maxTextInputBytes) {
+		return errors.New("nativeui: invalid text-input value")
+	}
+	if node.MaxLength > 0 && utf8.RuneCountInString(node.Value) > node.MaxLength {
+		return errors.New("nativeui: text-input value exceeds maxLength")
+	}
+	if node.Placeholder != "" && !uitext.Plain(node.Placeholder, 256) {
+		return errors.New("nativeui: invalid text-input placeholder")
+	}
+	if node.Label != "" && !uitext.Plain(node.Label, 256) {
+		return errors.New("nativeui: invalid text-input label")
+	}
+	if node.Secure && node.Multiline {
+		return errors.New("nativeui: a secure text-input cannot be multiline")
+	}
+	switch node.Keyboard {
+	case "", "email", "number", "decimal", "phone", "url", "search":
+	default:
+		return fmt.Errorf("nativeui: unsupported text-input keyboard %q", node.Keyboard)
+	}
+	if err := validateViewControlAction("text-input", "action", node.Action, actions); err != nil {
+		return err
+	}
+	if err := validateViewControlAction("text-input", "changeAction", node.ChangeAction, actions); err != nil {
+		return err
+	}
+	return validateActionValues(node.Values)
+}
+
+func validateSliderNode(node View, actions map[string]Handle) error {
+	for _, v := range []float64{node.Min, node.Max, node.Step, node.SliderValue} {
+		if !validRange(v, -maxSliderMagnitude, maxSliderMagnitude) {
+			return errors.New("nativeui: slider numbers must be finite and within ±1e9")
+		}
+	}
+	if node.Max <= node.Min {
+		return errors.New("nativeui: slider max must exceed min")
+	}
+	if node.Step < 0 || node.Step > node.Max-node.Min {
+		return errors.New("nativeui: slider step must be 0..max-min")
+	}
+	if node.SliderValue < node.Min || node.SliderValue > node.Max {
+		return errors.New("nativeui: slider value must be within min..max")
+	}
+	if node.Label != "" && !uitext.Plain(node.Label, 256) {
+		return errors.New("nativeui: invalid slider label")
+	}
+	if err := validateViewControlAction("slider", "action", node.Action, actions); err != nil {
+		return err
+	}
+	return validateActionValues(node.Values)
+}
+
+func validatePickerNode(node View, actions map[string]Handle) error {
+	if len(node.Options) == 0 || len(node.Options) > maxPickerOptions {
+		return fmt.Errorf("nativeui: picker requires 1..%d options", maxPickerOptions)
+	}
+	seen := make(map[string]bool, len(node.Options))
+	for _, option := range node.Options {
+		if option.Value == "" || !uitext.Plain(option.Value, 256) || seen[option.Value] {
+			return fmt.Errorf("nativeui: invalid or duplicate picker option value %q", option.Value)
+		}
+		if strings.TrimSpace(option.Label) == "" || !uitext.Plain(option.Label, 128) {
+			return errors.New("nativeui: picker options need a plain label")
+		}
+		seen[option.Value] = true
+	}
+	if node.Selected != "" && !seen[node.Selected] {
+		return fmt.Errorf("nativeui: picker selected %q is not an option", node.Selected)
+	}
+	switch node.PickerStyle {
+	case "", "segmented", "menu":
+	default:
+		return fmt.Errorf("nativeui: unsupported pickerStyle %q", node.PickerStyle)
+	}
+	if node.Label != "" && !uitext.Plain(node.Label, 256) {
+		return errors.New("nativeui: invalid picker label")
+	}
+	if err := validateViewControlAction("picker", "action", node.Action, actions); err != nil {
+		return err
+	}
+	return validateActionValues(node.Values)
+}
+
 func viewVectorAndText(node View) (vector, text bool) {
 	switch node.Kind {
 	case ViewVector:
 		vector = true
 	case ViewText:
 		text = strings.TrimSpace(node.Text) != ""
-	case ViewBadge, ViewButton, ViewSwitch:
+	case ViewBadge, ViewButton, ViewSwitch, ViewTextInput, ViewSlider, ViewPicker:
 		text = strings.TrimSpace(node.Label) != ""
 	}
 	for _, child := range node.Children {
@@ -633,6 +996,17 @@ func validateViewStyle(s ViewStyle) error {
 	}
 	if !validRange(s.OffsetX, -2048, 2048) || !validRange(s.OffsetY, -2048, 2048) {
 		return errors.New("nativeui: invalid view offset")
+	}
+	if s.AspectRatio != 0 && !validRange(s.AspectRatio, 0.01, 100) {
+		return errors.New("nativeui: aspectRatio must be between 0.01 and 100")
+	}
+	if !validUnit(s.WidthFraction) || !validUnit(s.HeightFraction) {
+		return errors.New("nativeui: widthFraction and heightFraction must be in (0, 1]")
+	}
+	switch s.ClipShape {
+	case "", "circle", "capsule", "rounded-rect":
+	default:
+		return fmt.Errorf("nativeui: unsupported clipShape %q", s.ClipShape)
 	}
 	return nil
 }
@@ -911,9 +1285,24 @@ func validRange(v, minVal, maxVal float64) bool {
 }
 
 func viewHasAction(node View, action string) bool {
+	if node.Kind == ViewOverlay && !node.Open {
+		// A closed overlay shows nothing, so neither it nor its content acts.
+		return false
+	}
 	if !node.Disabled {
-		if (node.Kind == ViewButton || node.Kind == ViewSwitch) && node.Action == action {
-			return true
+		switch node.Kind {
+		case ViewButton, ViewSwitch, ViewSlider, ViewPicker:
+			if node.Action == action {
+				return true
+			}
+		case ViewTextInput:
+			if node.Action == action || node.ChangeAction == action {
+				return true
+			}
+		case ViewOverlay:
+			if node.DismissAction == action {
+				return true
+			}
 		}
 		if g := node.Gestures; g != nil {
 			if g.OnTap != nil && g.OnTap.Action == action {

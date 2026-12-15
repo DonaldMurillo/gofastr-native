@@ -45,6 +45,19 @@ type viewNodeState struct {
 	animStart time.Time
 	animSpec  nativeui.ViewAnimation
 	hasAnim   bool
+	// edit is a text input's text as the person edits it.
+	edit *viewEdit
+	// slide is a slider's value while it is dragged (sliding) or sent and
+	// not yet back from the app (slidePending); pick is a picker's choice
+	// in the same wait.
+	slide                 float64
+	sliding, slidePending bool
+	pick                  string
+	pickPending           bool
+	// wasOpen is whether an overlay was open in the last tree; opener is
+	// the key that had the focus when it opened.
+	wasOpen bool
+	opener  string
 }
 
 // viewMotionState is a ViewMotion driver's translation and its settling.
@@ -81,9 +94,16 @@ type viewHost struct {
 
 	states map[string]*viewNodeState
 
-	focus   string // key of the focused target, or ""
-	press   *viewPress
-	flashes []viewFlash
+	focus string // key of the focused target, or ""
+	// menu is the key of the menu picker whose list is open, with the
+	// option the keyboard highlights.
+	menu      string
+	menuIndex int
+	// claimFocus asks the window to give the host its focus, because an
+	// overlay opened or closed and moved the view's focus.
+	claimFocus bool
+	press      *viewPress
+	flashes    []viewFlash
 	// moved reports a scroll or a gesture that moves mounted slots, so
 	// the scene places them again.
 	moved bool
@@ -130,7 +150,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 	h.content = content
 	if content.root == nil {
 		h.root, h.order, h.items, h.laidRoot = nil, nil, nil, nil
-		h.press, h.focus = nil, ""
+		h.press, h.focus, h.menu = nil, "", ""
 		h.flashes, h.visuals, h.animating = nil, nil, false
 		clear(h.states)
 		return
@@ -179,6 +199,7 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 		return current
 	}
 	h.flashes = slices.DeleteFunc(h.flashes, func(flash viewFlash) bool { return retained(flash.key) == nil })
+	before := h.focus
 	if h.focus != "" && !h.targetable(retained(h.focus)) {
 		h.focus = ""
 	}
@@ -213,7 +234,20 @@ func (h *viewHost) update(content viewContent, size viewSize, slotSizes map[stri
 				p.swirlHasLast, p.swirlHasPrev = false, false
 			}
 		}
+		if it := retained(p.slider); it == nil || it.view.Disabled {
+			p.slider = ""
+		}
+		if it := retained(p.control); it == nil || !h.targetable(it) {
+			p.control = ""
+		}
+		if it := retained(p.menuPick); it == nil || !h.targetable(it) {
+			p.menuPick = ""
+		}
+		if it := retained(p.scrim); it == nil || !it.view.Open {
+			p.scrim = ""
+		}
 	}
+	h.syncControls(before)
 }
 
 // viewSlotFrame is a visible mounted slot's box, clip and inherited
