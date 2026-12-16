@@ -391,6 +391,33 @@ func omitSecureValues(screen Screen, values map[string]string) {
 	}
 }
 
+// omitSecureViewValue removes the "value" a secure view text input sends,
+// so action receipts, continuations and drafts never keep it. For an action
+// it applies only when action is a secure input's Action or ChangeAction;
+// with an empty action, as for respond, checkpoint and other commands that
+// can repeat an earlier action's values, it applies when the view has any
+// secure text input.
+func omitSecureViewValue(screen Screen, action string, values map[string]string) {
+	if screen.View != nil && viewHasSecureInput(*screen.View, action) {
+		delete(values, "value")
+	}
+}
+
+// viewHasSecureInput reports whether the tree holds a secure text input
+// whose Action or ChangeAction is action, or any secure text input when
+// action is empty. Closed overlays count: their content can still send.
+func viewHasSecureInput(node View, action string) bool {
+	if node.Kind == ViewTextInput && node.Secure && (action == "" || node.Action == action || node.ChangeAction == action) {
+		return true
+	}
+	for _, child := range node.Children {
+		if viewHasSecureInput(child, action) {
+			return true
+		}
+	}
+	return false
+}
+
 func submittedComponents(screen Screen, action string, submitted map[string]string, submitSecure bool) (map[string]string, Action, error) {
 	values := maps.Clone(screen.Values)
 	if values == nil {

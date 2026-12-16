@@ -3207,21 +3207,22 @@ final class ViewTree {
 
     // Text inputs
 
-    /** Limits text to max Unicode code points, as Go counts runes. */
-    static final class CodePointLengthFilter implements InputFilter {
-        final int max;
+    /**
+     * Fits typed and pasted text as Go's text-input validation accepts it:
+     * see filterViewText. Go counts maxLength in runes, which are code points here.
+     */
+    static final class ViewTextFilter implements InputFilter {
+        final boolean multiline;
+        final int maxLength;
 
-        CodePointLengthFilter(int max) {
-            this.max = max;
+        ViewTextFilter(boolean multiline, int maxLength) {
+            this.multiline = multiline;
+            this.maxLength = maxLength;
         }
 
         @Override
         public CharSequence filter(CharSequence source, int start, int end, Spanned dest, int dstart, int dend) {
-            int kept = Character.codePointCount(dest, 0, dest.length()) - Character.codePointCount(dest, dstart, dend);
-            int room = max - kept;
-            if (room <= 0) return "";
-            if (Character.codePointCount(source, start, end) <= room) return null;
-            return source.subSequence(start, Character.offsetByCodePoints(source, start, room));
+            return filterViewText(source, start, end, dest, dstart, dend, multiline, maxLength);
         }
     }
 
@@ -3310,12 +3311,15 @@ final class ViewTree {
                 int len = edit.length();
                 if (start >= 0 && end >= 0) edit.setSelection(Math.min(start, len), Math.min(end, len));
             }
-            edit.setImeOptions("search".equals(keyboard) ? EditorInfo.IME_ACTION_SEARCH
-                    : multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE);
+            int ime = "search".equals(keyboard) ? EditorInfo.IME_ACTION_SEARCH
+                    : multiline ? EditorInfo.IME_ACTION_NONE : EditorInfo.IME_ACTION_DONE;
+            // Keep a secure value out of the keyboard's learned words.
+            if (secure) ime |= EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING;
+            edit.setImeOptions(ime);
             String placeholder = node.optString("placeholder", "");
             edit.setHint(placeholder.isEmpty() ? null : placeholder);
             int max = node.optInt("maxLength", 0);
-            edit.setFilters(max > 0 ? new InputFilter[] { new CodePointLengthFilter(max) } : new InputFilter[0]);
+            edit.setFilters(new InputFilter[] { new ViewTextFilter(multiline, Math.max(0, max)) });
             edit.setEnabled(!node.optBoolean("disabled", false));
             applyTypography(edit, node.optJSONObject("typography"));
             if (node.optString("changeAction", "").isEmpty() && changePending) {
@@ -4081,6 +4085,68 @@ final class ViewTree {
     }
 
     // MARK: - Pure Static Motion Math & JSON View Patch Helpers
+
+    /** Go's cap on a text input's value in UTF-8 bytes (nativeui.MaxTextInputBytes). */
+    static final int VIEW_TEXT_MAX_BYTES = 8192;
+
+    static int viewTextBytes(int codePoint) {
+        return codePoint < 0x80 ? 1 : codePoint < 0x800 ? 2 : codePoint < 0x10000 ? 3 : 4;
+    }
+
+    static int viewTextBytes(CharSequence text, int start, int end) {
+        int bytes = 0;
+        for (int i = start; i < end; ) {
+            int cp = Character.codePointAt(text, i);
+            i += Character.charCount(cp);
+            bytes += viewTextBytes(cp);
+        }
+        return bytes;
+    }
+
+    /**
+     * Returns text as a text input holds it, by Go's uitext.FitInput rules: a line
+     * break becomes "\n" in a multiline field and a space otherwise, a tab stays only
+     * in a multiline field, other control characters and lone surrogates go, and the
+     * text stops before maxCodePoints (when >= 0) or maxBytes UTF-8 bytes.
+     */
+    static String fitViewText(CharSequence text, boolean multiline, int maxCodePoints, int maxBytes) {
+        StringBuilder out = new StringBuilder();
+        int count = 0;
+        int bytes = 0;
+        int n = text.length();
+        for (int i = 0; i < n; ) {
+            int cp = Character.codePointAt(text, i);
+            i += Character.charCount(cp);
+            if (cp == '\r' && i < n && text.charAt(i) == '\n') continue;
+            if (cp == '\r' || cp == '\n') {
+                cp = multiline ? '\n' : ' ';
+            } else if (cp == '\t') {
+                if (!multiline) cp = ' ';
+            } else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) {
+                continue;
+            }
+            int size = viewTextBytes(cp);
+            if ((maxCodePoints >= 0 && count >= maxCodePoints) || bytes + size > maxBytes) break;
+            out.appendCodePoint(cp);
+            count++;
+            bytes += size;
+        }
+        return out.toString();
+    }
+
+    /**
+     * The InputFilter rule for a text input: fits the inserted source[start, end) into
+     * what dest keeps around it. Returns null when the insertion already fits.
+     */
+    static CharSequence filterViewText(CharSequence source, int start, int end, CharSequence dest, int dstart, int dend,
+            boolean multiline, int maxLength) {
+        int keptCount = Character.codePointCount(dest, 0, dest.length()) - Character.codePointCount(dest, dstart, dend);
+        int keptBytes = viewTextBytes(dest, 0, dest.length()) - viewTextBytes(dest, dstart, dend);
+        CharSequence inserted = source.subSequence(start, end);
+        String fitted = fitViewText(inserted, multiline, maxLength > 0 ? Math.max(0, maxLength - keptCount) : -1,
+                Math.max(0, VIEW_TEXT_MAX_BYTES - keptBytes));
+        return fitted.contentEquals(inserted) ? null : fitted;
+    }
 
     static double applyRubberBand(double value, double min, double max, boolean rubberBand) {
         if (value < min) {

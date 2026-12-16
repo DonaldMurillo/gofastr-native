@@ -1,6 +1,7 @@
 import Foundation
 
 #if canImport(UIKit)
+import ImageIO
 import UIKit
 
 // MARK: - view/v1 images, text inputs, sliders, pickers and grids (UIKit)
@@ -42,30 +43,123 @@ func mobileViewSnapSlider(_ value: Double, min lower: Double, max upper: Double,
 
 // MARK: Images
 
+/// Go's cap on a data: image source in bytes (maxImageDataBytes in nativeui).
+let mobileViewImageMaxDataSourceBytes = 512 * 1024
+
 /// Loads view/v1 image sources: data images decode at once, assets come
 /// from the app bundle, and HTTPS images load in the background through a
-/// shared cache.
-final class MobileViewImageLoader {
+/// shared cache. Untrusted bytes are bounded before decoding: a data source
+/// by Go's 512 KiB, a download by maxDownloadBytes as it streams in, and
+/// the picture by its header's size, then decoded to at most maxSide pixels
+/// a side, as the Android and desktop renderers do.
+final class MobileViewImageLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     static let shared = MobileViewImageLoader()
-    private let cache = NSCache<NSString, UIImage>()
-    private let session: URLSession
+    /// The most an HTTPS image may download, as on Android.
+    static let maxDownloadBytes = 8 * 1024 * 1024
+    /// The longest side of a decoded image, as on Android and the desktop.
+    static let maxSide = 4096
+    /// Images whose header claims more are refused before any pixel decodes.
+    static let maxSourceSide = 16_384
+    static let maxSourcePixels = 64_000_000
 
-    init() {
+    private let cache = NSCache<NSString, UIImage>()
+    private(set) var session: URLSession!
+    private let lock = NSLock()
+    private var downloads: [Int: Download] = [:]
+
+    /// One HTTPS image's bytes, refused once they pass maxDownloadBytes.
+    final class Download {
+        let source: String
+        let done: (UIImage?) -> Void
+        private(set) var data = Data()
+        private(set) var refused = false
+
+        init(source: String, done: @escaping (UIImage?) -> Void) {
+            self.source = source
+            self.done = done
+        }
+
+        /// Takes a 2xx response that declares no more than the cap.
+        func accept(_ response: URLResponse) -> Bool {
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  response.expectedContentLength <= Int64(MobileViewImageLoader.maxDownloadBytes) else {
+                refused = true
+                return false
+            }
+            return true
+        }
+
+        /// Adds a chunk, or refuses the download once it would pass the cap.
+        func append(_ chunk: Data) -> Bool {
+            guard !refused, data.count + chunk.count <= MobileViewImageLoader.maxDownloadBytes else {
+                refused = true
+                data = Data()
+                return false
+            }
+            data.append(chunk)
+            return true
+        }
+    }
+
+    override init() {
+        super.init()
         cache.countLimit = 64
-        let config = URLSessionConfiguration.default
-        config.requestCachePolicy = .returnCacheDataElseLoad
+        cache.totalCostLimit = 128 * 1024 * 1024
+        // No cookies, stored credentials or disk cache: an image host learns
+        // nothing from the app's other requests.
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieAcceptPolicy = .never
+        config.httpShouldSetCookies = false
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         config.timeoutIntervalForRequest = 20
-        session = URLSession(configuration: config)
+        config.timeoutIntervalForResource = 60
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 1
+        session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
+    }
+
+    /// Whether an image of this header size may be decoded at all.
+    static func acceptsSourceSize(width: Int, height: Int) -> Bool {
+        width > 0 && height > 0 && width <= maxSourceSide && height <= maxSourceSide && width * height <= maxSourcePixels
+    }
+
+    /// Decodes image data to at most maxSide pixels a side, after checking
+    /// the byte count and the header's size.
+    static func decode(_ data: Data) -> UIImage? {
+        guard !data.isEmpty, data.count <= maxDownloadBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              acceptsSourceSize(width: width, height: height),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                  kCGImageSourceCreateThumbnailFromImageAlways: true,
+                  kCGImageSourceCreateThumbnailWithTransform: true,
+                  kCGImageSourceThumbnailMaxPixelSize: maxSide,
+                  kCGImageSourceShouldCacheImmediately: true,
+              ] as CFDictionary),
+              image.width <= maxSide, image.height <= maxSide else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    private func store(_ image: UIImage, for source: String) {
+        let pixels = Int(image.size.width * image.scale) * Int(image.size.height * image.scale)
+        cache.setObject(image, forKey: source as NSString, cost: pixels * 4)
     }
 
     /// The image for a data or asset source, or nil for one that loads later.
     func immediate(_ source: String) -> UIImage? {
         if let cached = cache.object(forKey: source as NSString) { return cached }
         if source.hasPrefix("data:image/") {
-            guard let comma = source.range(of: ";base64,"),
+            guard source.utf8.count <= mobileViewImageMaxDataSourceBytes,
+                  let comma = source.range(of: ";base64,"),
                   let data = Data(base64Encoded: String(source[comma.upperBound...])),
-                  let image = UIImage(data: data) else { return nil }
-            cache.setObject(image, forKey: source as NSString)
+                  let image = Self.decode(data) else { return nil }
+            store(image, for: source)
             return image
         }
         if source.hasPrefix("asset:") {
@@ -85,15 +179,45 @@ final class MobileViewImageLoader {
             done(nil)
             return
         }
-        session.dataTask(with: url) { [weak self] data, response, _ in
-            var image: UIImage?
-            if let data, let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-               data.count <= 8 * 1024 * 1024 {
-                image = UIImage(data: data)
-            }
-            if let image { self?.cache.setObject(image, forKey: source as NSString) }
-            DispatchQueue.main.async { done(image) }
-        }.resume()
+        let task = session.dataTask(with: url)
+        lock.lock()
+        downloads[task.taskIdentifier] = Download(source: source, done: done)
+        lock.unlock()
+        task.resume()
+    }
+
+    private func download(_ task: URLSessionTask) -> Download? {
+        lock.lock()
+        defer { lock.unlock() }
+        return downloads[task.taskIdentifier]
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        completionHandler(download(dataTask)?.accept(response) == true ? .allow : .cancel)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if download(dataTask)?.append(data) != true { dataTask.cancel() }
+    }
+
+    /// Follows a redirect only to another HTTPS URL.
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(request.url?.scheme?.lowercased() == "https" ? request : nil)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        lock.lock()
+        let finished = downloads.removeValue(forKey: task.taskIdentifier)
+        lock.unlock()
+        guard let finished else { return }
+        var image: UIImage?
+        if error == nil, !finished.refused {
+            image = Self.decode(finished.data)
+        }
+        if let image { store(image, for: finished.source) }
+        DispatchQueue.main.async { finished.done(image) }
     }
 }
 
@@ -150,6 +274,40 @@ final class MobileViewImageView: UIImageView {
 }
 
 // MARK: Text inputs
+
+/// Go's cap on a text input's value in UTF-8 bytes (nativeui.MaxTextInputBytes).
+let mobileViewTextMaxBytes = 8192
+
+/// Returns text as a text input holds it, by Go's uitext.FitInput rules: a
+/// line break becomes "\n" in a multiline field and a space otherwise, a tab
+/// stays only in a multiline field, other control characters go, and the
+/// text stops before maxScalars scalars (when >= 0) or maxBytes UTF-8 bytes.
+func mobileViewFitText(_ text: String, multiline: Bool, maxScalars: Int, maxBytes: Int) -> String {
+    let scalars = Array(text.unicodeScalars)
+    var out = String.UnicodeScalarView()
+    var count = 0
+    var bytes = 0
+    var i = 0
+    while i < scalars.count {
+        var scalar = scalars[i]
+        i += 1
+        let value = scalar.value
+        if value == 0x0D, i < scalars.count, scalars[i].value == 0x0A { continue }
+        if value == 0x0D || value == 0x0A {
+            scalar = multiline ? "\n" : " "
+        } else if value == 0x09 {
+            if !multiline { scalar = " " }
+        } else if value < 0x20 || (0x7F...0x9F).contains(value) {
+            continue
+        }
+        let size = scalar.value < 0x80 ? 1 : scalar.value < 0x800 ? 2 : scalar.value < 0x10000 ? 3 : 4
+        if (maxScalars >= 0 && count >= maxScalars) || bytes + size > maxBytes { break }
+        out.append(scalar)
+        count += 1
+        bytes += size
+    }
+    return String(out)
+}
 
 /// A single-line UITextField or, for a multiline node, a UITextView with a
 /// placeholder. Return submits a single line; Command-Return submits either.
@@ -335,16 +493,41 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
         changeTimer = nil
     }
 
-    private func allows(_ current: String, replacing range: NSRange, with string: String) -> Bool {
-        guard maxLength > 0, let swiftRange = Range(range, in: current) else { return true }
-        // Go counts maxLength in runes, which are Unicode scalars here.
-        let next = current.replacingCharacters(in: swiftRange, with: string)
-        let count = next.unicodeScalars.count
-        return count <= maxLength || count < current.unicodeScalars.count
+    /// The replacement for range that fits what the rest of current keeps,
+    /// by mobileViewFitText, or nil when string already fits. Go counts
+    /// maxLength in runes, which are Unicode scalars here.
+    func fitted(_ current: String, replacing range: NSRange, with string: String) -> String? {
+        let text = current as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= text.length else { return nil }
+        let kept = text.replacingCharacters(in: range, with: "")
+        let room = maxLength > 0 ? Swift.max(0, maxLength - kept.unicodeScalars.count) : -1
+        let fit = mobileViewFitText(string, multiline: isMultiline, maxScalars: room,
+                                    maxBytes: Swift.max(0, mobileViewTextMaxBytes - kept.utf8.count))
+        return fit == string ? nil : fit
+    }
+
+    /// Lets an edit through when it fits; otherwise puts in what fits.
+    private func change(_ range: NSRange, with string: String) -> Bool {
+        guard let fit = fitted(text, replacing: range, with: string) else { return true }
+        if fit.isEmpty && range.length == 0 { return false }
+        let next = (text as NSString).replacingCharacters(in: range, with: fit)
+        let caret = range.location + (fit as NSString).length
+        if let field {
+            field.text = next
+            if let position = field.position(from: field.beginningOfDocument, offset: caret) {
+                field.selectedTextRange = field.textRange(from: position, to: position)
+            }
+        }
+        if let area {
+            area.text = next
+            area.selectedRange = NSRange(location: caret, length: 0)
+        }
+        textChanged()
+        return false
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        allows(textField.text ?? "", replacing: range, with: string)
+        change(range, with: string)
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -356,7 +539,7 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     func textFieldDidEndEditing(_ textField: UITextField) { sendChange() }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-        allows(textView.text, replacing: range, with: text)
+        change(range, with: text)
     }
 
     func textViewDidChange(_ textView: UITextView) { textChanged() }

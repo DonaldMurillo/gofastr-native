@@ -1129,7 +1129,7 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
   const input = byId('name');
   assert.equal(input.tagName, 'INPUT');
-  for (const [name, value] of [['type', 'text'], ['aria-label', 'Name'], ['placeholder', 'Your name'], ['maxlength', '40'],
+  for (const [name, value] of [['type', 'text'], ['aria-label', 'Name'], ['placeholder', 'Your name'], ['data-gfw-max-length', '40'],
     ['data-gfw-view-input', 'save'], ['data-gfw-view-change', 'draft'], ['value', 'Ada'], ['autocomplete', 'off']]) {
     assert.equal(input.getAttribute(name), value, `text input ${name}`);
   }
@@ -1740,5 +1740,73 @@ test('view/v1 OnScrub pointer gauge, clamping, disconnect cleanup, deadzone TapH
   await flush();
   assert.equal(actions.length, 0, 'disconnected scrub must not commit');
 
+  fixture.depart();
+});
+
+test('view/v1 text inputs fit typed and pasted text to the shared Go limits', async () => {
+  const fixtureData = JSON.parse(require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', '..', 'nativeui', 'testdata', 'text_input_fit.json'), 'utf8'));
+  assert.equal(fixtureData.maxBytes, 8192);
+  const expand = (pieces) => pieces.map(([text, count]) => text.repeat(count)).join('');
+  const actions = [];
+  const fixture = await connected(actionResponder(actions), {
+    config: { route: '/fit', routes: [{ path: '/fit', actions: ['save'] }] },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  fixture.root.append(viewRoot);
+  const field = (multiline, maxLength) => {
+    const attrs = { 'data-gfw-view-input': 'save' };
+    if (maxLength > 0) attrs['data-gfw-max-length'] = String(maxLength);
+    const input = el(doc, multiline ? 'textarea' : 'input', attrs);
+    viewRoot.append(input);
+    return input;
+  };
+  const type = (input, value, composing = false) => {
+    input.value = value;
+    doc.dispatchEvent({ type: 'input', target: input, isComposing: composing });
+  };
+  for (const c of fixtureData.cases) {
+    const existing = expand(c.existing);
+    const want = expand(c.want);
+    const input = field(c.multiline, c.maxLength);
+    type(input, existing);
+    assert.equal(input.value, existing, `${c.name}: existing text stays`);
+    type(input, existing + expand(c.insert));
+    assert.equal(input.value, want, `${c.name}`);
+    // Pasting everything into an empty field fits the same way.
+    const pasted = field(c.multiline, c.maxLength);
+    type(pasted, existing + expand(c.insert));
+    assert.equal(pasted.value, want, `${c.name} (one paste)`);
+  }
+
+  // An insertion in the middle is what gets cut, not the text after it.
+  const middle = field(false, 5);
+  type(middle, 'abcd');
+  type(middle, 'axyzbcd');
+  assert.equal(middle.value, 'axbcd');
+  // Replacing half of a surrogate pair replaces the whole character.
+  const emoji = field(false, 0);
+  type(emoji, 'x\ud83d\ude00');
+  type(emoji, 'x\ud83d\ude01');
+  assert.equal(emoji.value, 'x\ud83d\ude01');
+  type(emoji, 'a\ud83d\ude00x');
+  type(emoji, 'a\ud83e\ude00x');
+  assert.equal(emoji.value, 'a\ud83e\ude00x');
+  // Lone surrogates never reach Go, which would turn them into U+FFFD.
+  const lone = field(false, 0);
+  type(lone, 'a\ud800b\udc00c\ud83d\ude00');
+  assert.equal(lone.value, 'abc\ud83d\ude00');
+  // The text is left alone during composition and fitted when it ends.
+  const ime = field(false, 2);
+  type(ime, 'abc', true);
+  assert.equal(ime.value, 'abc');
+  doc.dispatchEvent({ type: 'compositionend', target: ime });
+  assert.equal(ime.value, 'ab');
+  // What the field submits is the fitted text.
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: lone });
+  await flush();
+  await flush();
+  assert.deepEqual(actions.at(-1), { action: 'save', values: { value: 'abc\ud83d\ude00' } });
   fixture.depart();
 });

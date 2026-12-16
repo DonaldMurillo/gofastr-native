@@ -1,0 +1,32 @@
+{
+  "maxBytes": 8192,
+  "about": "Shared text-input fitting cases. Each text is a list of [piece, repeat] pairs. The field holds existing; insert is typed or pasted at its end; want is the field's text afterwards. Go (uitext.FitInput, desktop), WebView, Android and UIKit tests all run these cases.",
+  "cases": [
+    {"name": "single-line drops control characters", "existing": [], "insert": [["a\tb\u0000c\u007fd\u0085e\u200bf", 1]], "multiline": false, "maxLength": 0,
+     "want": [["a bcde\u200bf", 1]]},
+    {"name": "multiline keeps tabs", "existing": [], "insert": [["a\tb\u0000c\u007fd\u0085e\u200bf", 1]], "multiline": true, "maxLength": 0,
+     "want": [["a\tbcde\u200bf", 1]]},
+    {"name": "single-line turns line breaks into spaces", "existing": [], "insert": [["x\r\ny\rz\n", 1]], "multiline": false, "maxLength": 0,
+     "want": [["x y z ", 1]]},
+    {"name": "multiline turns line breaks into newlines", "existing": [], "insert": [["x\r\ny\rz\n", 1]], "multiline": true, "maxLength": 0,
+     "want": [["x\ny\nz\n", 1]]},
+    {"name": "no maxLength still caps bytes", "existing": [], "insert": [["\u00e9", 5000]], "multiline": false, "maxLength": 0,
+     "want": [["\u00e9", 4096]]},
+    {"name": "maxLength counts runes but bytes still cap", "existing": [], "insert": [["\u00e9", 5000]], "multiline": false, "maxLength": 8192,
+     "want": [["\u00e9", 4096]]},
+    {"name": "maxLength counts astral characters once", "existing": [], "insert": [["\ud83d\ude00", 10]], "multiline": false, "maxLength": 3,
+     "want": [["\ud83d\ude00", 3]]},
+    {"name": "the byte cap never splits a character", "existing": [], "insert": [["a", 1], ["\ud83d\ude00", 2048]], "multiline": false, "maxLength": 0,
+     "want": [["a", 1], ["\ud83d\ude00", 2047]]},
+    {"name": "insertion fits the bytes left", "existing": [["\u00e9", 4095]], "insert": [["abc", 1]], "multiline": false, "maxLength": 0,
+     "want": [["\u00e9", 4095], ["ab", 1]]},
+    {"name": "insertion fits the runes left", "existing": [["abcd", 1]], "insert": [["xyz", 1]], "multiline": false, "maxLength": 5,
+     "want": [["abcdx", 1]]},
+    {"name": "a full field takes nothing", "existing": [["abcde", 1]], "insert": [["z", 1]], "multiline": true, "maxLength": 5,
+     "want": [["abcde", 1]]},
+    {"name": "multiline newlines count toward the byte cap", "existing": [], "insert": [["\n", 9000]], "multiline": true, "maxLength": 0,
+     "want": [["\n", 8192]]},
+    {"name": "C1 controls and DEL go, other text stays", "existing": [], "insert": [["\u0080\u009f\u00a0caf\u00e9\u007f", 1]], "multiline": true, "maxLength": 0,
+     "want": [["\u00a0caf\u00e9", 1]]}
+  ]
+}

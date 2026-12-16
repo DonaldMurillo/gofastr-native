@@ -3295,7 +3295,9 @@
       const name = viewControlName(node);
       if (name) attrs['aria-label'] = name;
       if (node.placeholder) attrs.placeholder = node.placeholder;
-      if (node.maxLength > 0) attrs.maxlength = String(node.maxLength);
+      // Go counts maxLength in code points; the maxlength attribute counts
+      // UTF-16 units, so fitViewInput enforces it instead.
+      if (node.maxLength > 0) attrs['data-gfw-max-length'] = String(node.maxLength);
       if (node.disabled) attrs.disabled = '';
       attrs['data-gfw-view-input'] = node.action || '';
       if (node.changeAction) attrs['data-gfw-view-change'] = node.changeAction;
@@ -3414,6 +3416,73 @@
   const viewOverlayOpeners = new WeakMap();
   const viewOverlayState = new WeakMap();
   const viewChangeDelayMs = 200;
+
+  // Text inputs hold what Go's validation accepts (uitext.FitInput in Go):
+  // a line break becomes "\n" in a textarea and a space otherwise, a tab
+  // stays only in a textarea, other control characters and lone surrogates
+  // go, and the text stops at maxLength code points and viewTextMaxBytes
+  // UTF-8 bytes. nativeui's TestTextInputFitContract checks the constant.
+  const viewTextMaxBytes = 8192;
+  const viewTextBytes = (cp) => (cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4);
+  const viewTextUsage = (text) => {
+    let count = 0, bytes = 0;
+    for (let i = 0; i < text.length;) {
+      const cp = text.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+      count++;
+      bytes += viewTextBytes(cp);
+    }
+    return { count, bytes };
+  };
+  const viewFitText = (text, multiline, maxCodePoints, maxBytes) => {
+    let out = '', count = 0, bytes = 0;
+    for (let i = 0; i < text.length;) {
+      let cp = text.codePointAt(i);
+      i += cp > 0xffff ? 2 : 1;
+      if (cp === 0x0d && text.charCodeAt(i) === 0x0a) continue;
+      if (cp === 0x0d || cp === 0x0a) cp = multiline ? 0x0a : 0x20;
+      else if (cp === 0x09) { if (!multiline) cp = 0x20; }
+      else if (cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || (cp >= 0xd800 && cp <= 0xdfff)) continue;
+      const size = viewTextBytes(cp);
+      if ((maxCodePoints >= 0 && count >= maxCodePoints) || bytes + size > maxBytes) break;
+      out += String.fromCodePoint(cp);
+      count++;
+      bytes += size;
+    }
+    return out;
+  };
+  // The last text each input held, to find what an edit inserted.
+  const viewInputAccepted = new WeakMap();
+  const fitViewInput = (input) => {
+    const value = String(input.value ?? '');
+    const prev = viewInputAccepted.get(input) ?? '';
+    let start = 0;
+    while (start < prev.length && start < value.length && prev[start] === value[start]) start++;
+    let tail = 0;
+    while (tail < prev.length - start && tail < value.length - start &&
+      prev[prev.length - 1 - tail] === value[value.length - 1 - tail]) tail++;
+    // Never split a surrogate pair between kept and inserted text.
+    if (start > 0 && (value.charCodeAt(start - 1) & 0xfc00) === 0xd800) start--;
+    if (tail > 0 && (value.charCodeAt(value.length - tail) & 0xfc00) === 0xdc00) tail--;
+    const multiline = input.tagName === 'TEXTAREA';
+    const maxLength = Number(input.getAttribute?.('data-gfw-max-length')) || 0;
+    // The kept text was in prev, which this function or Go already accepted.
+    const head = value.slice(0, start);
+    const rest = value.slice(value.length - tail);
+    const inserted = value.slice(start, value.length - tail);
+    const kept = viewTextUsage(head + rest);
+    const fitted = viewFitText(inserted, multiline, maxLength > 0 ? Math.max(0, maxLength - kept.count) : -1,
+      Math.max(0, viewTextMaxBytes - kept.bytes));
+    const next = head + fitted + rest;
+    if (next !== value) {
+      input.value = next;
+      const caret = head.length + fitted.length;
+      if (typeof input.setSelectionRange === 'function') {
+        try { input.setSelectionRange(caret, caret); } catch (_) {}
+      }
+    }
+    viewInputAccepted.set(input, next);
+  };
 
   const syncViewInputValue = (cur, value) => {
     if (cur.value === value) {
@@ -4876,13 +4945,17 @@
       return;
     }
     if (!target.hasAttribute('data-gfw-view-input')) return;
+    // Rewriting the value mid-composition would break the IME's text.
+    if (!event.isComposing) fitViewInput(target);
     viewInputDirty.add(target);
     if (target.dataset.gfwViewChange && !event.isComposing) scheduleViewChange(target);
   });
 
   document.addEventListener('compositionend', (event) => {
     const target = event.target;
-    if (target?.dataset?.gfwViewChange && target.hasAttribute?.('data-gfw-view-input')) scheduleViewChange(target);
+    if (!target?.hasAttribute?.('data-gfw-view-input') || target.disabled) return;
+    fitViewInput(target);
+    if (target.dataset?.gfwViewChange) scheduleViewChange(target);
   });
 
   const viewLoadState = (event, state) => {

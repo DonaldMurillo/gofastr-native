@@ -74,10 +74,16 @@ const (
 	ViewOverlay ViewKind = "overlay"
 )
 
+// MaxTextInputBytes caps a ViewTextInput's Value in UTF-8 bytes, whatever
+// its MaxLength, which counts runes. Every renderer fits typed and pasted
+// text to both limits and drops the characters Value may not hold, so a
+// value echoed back into the tree stays valid.
+const MaxTextInputBytes = 8192
+
 const (
 	maxImageDataBytes  = 512 * 1024
 	maxImageURLBytes   = 2048
-	maxTextInputBytes  = 8192
+	maxTextInputBytes  = MaxTextInputBytes
 	maxPickerOptions   = 64
 	maxGridColumns     = 12
 	maxSliderMagnitude = 1e9

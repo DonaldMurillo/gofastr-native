@@ -7,21 +7,38 @@ Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
 `MinItemWidth`), `ViewOverlay` (`sheet`, `center`, `popover`, `fullscreen`),
 `AspectRatio`, `WidthFraction`, `HeightFraction`, `ClipShape`, and patch ops
 `set-image`, `set-value`, `set-slider`, `set-picker`, and `set-open` across
-UIKit, native Android, WebView, and the desktop GPU renderer. Known open
-limitations:
-- `omitSecureValues` (`nativeui/components.go`) currently strips only `Form`
-  `FieldSecureText` values; a `ViewTextInput` with `Secure: true` still keeps
-  its `value` in runtime action receipts.
-- UIKit's `MobileViewImageLoader` (`render/ios/GofastrViewTreeControls.swift`)
-  decodes with `UIImage(data:)` without pixel bounds or downsampling, checks
-  the 8 MiB HTTPS cap after buffering the body, and uses
-  `URLSessionConfiguration.default`.
-- WebView and Android cap text-input length only when `MaxLength > 0`, while
-  Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
-  inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` is not in the macOS CI `-run` list, so
-  UIKit primitive control runtime behavior is **NOT RUN** in CI. Hardware
-  device acceptance and screen-reader walkthroughs are **NOT RUN**.
+UIKit, native Android, WebView, and the desktop GPU renderer.
+- The runtime drops the `value` a `Secure` `ViewTextInput` sends from action
+  receipts and continuation receipts. A retry of the same request identity is
+  matched against a hash of the whole submission, as for `FieldSecureText`.
+  Respond, file-result and service-result handlers do not receive the
+  earlier action's secure `value`. While the view has a secure text input,
+  the runtime also drops `value` from those continuation commands and from
+  checkpoints, so a `Form` field keyed `value` on the same screen is not
+  kept in drafts. A secure `Value` that the app echoes back into the tree
+  stays in the retained screen, as every other node field does.
+- Every renderer fits typed and pasted text-input text by the same rules
+  (`uitext.FitInput`). A line break becomes `\n` in a multiline field and a
+  space in a single-line field. A tab stays only in a multiline field. Other
+  control characters and lone surrogates are dropped. The text stops at
+  `MaxLength` runes and at `nativeui.MaxTextInputBytes` (8192) UTF-8 bytes.
+  WebView enforces `MaxLength` in script from `data-gfw-max-length`, not the
+  `maxlength` attribute, which counts UTF-16 units.
+  `nativeui/testdata/text_input_fit.json` holds the shared cases.
+  `TestTextInputFitContract` checks them against Go and checks each
+  renderer's byte cap. The desktop, WebView and Android tests run the same
+  cases.
+- UIKit `view/v1` images refuse a `data:` source over 512 KiB. A download
+  stops once it passes 8 MiB, by its `Content-Length` or as it streams in.
+  An image whose header reports a side over 16,384 px or more than 64
+  million pixels is refused before decoding. Other images decode through
+  ImageIO to at most 4096 px a side. Image requests use an ephemeral session
+  with no cookies, stored credentials or URL cache, follow only HTTPS
+  redirects, and the decoded-image cache has a 128 MiB cost limit. For formats
+  other than JPEG, ImageIO may decode the full source before scaling it.
+- `TestUIKitViewPrimitivePatchRoundTrip` and `TestUIKitViewPrimitiveControls`
+  run in the macOS CI job. Hardware device acceptance, IME composition and
+  screen-reader walkthroughs are **NOT RUN**.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
 contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
