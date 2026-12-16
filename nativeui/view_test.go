@@ -511,3 +511,52 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	actions := map[string]Handle{"life": noop, "open_gauge": noop}
+	minV, maxV := -999, 9999
+
+	valid := Box().OnScrub(ScrubAction{
+		Action:         "life",
+		Values:         map[string]string{"seat": "p1"},
+		TapHoldAction:  "open_gauge",
+		TapHoldValues:  map[string]string{"seat": "p1"},
+		InitialValue:   40,
+		MinValue:       &minV,
+		MaxValue:       &maxV,
+		DelayMs:        240,
+		Step:           1,
+		FastStep:       5,
+		CenterFraction: 0.44,
+		AccentHex:      "#F59E0B",
+		Label:          "life total",
+		Haptic:         "medium",
+	})
+	if err := validateViewTree(valid, actions, nil); err != nil {
+		t.Fatalf("valid onScrub rejected: %v", err)
+	}
+	if !viewHasAction(valid, "life") || !viewHasAction(valid, "open_gauge") {
+		t.Fatalf("expected viewHasAction true for both action and tapHoldAction")
+	}
+
+	badMin, badMax := 50, 10
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"undeclared action", Box().OnScrub(ScrubAction{Action: "missing"}), "undeclared onScrub action"},
+		{"undeclared tapHold", Box().OnScrub(ScrubAction{Action: "life", TapHoldAction: "missing"}), "undeclared onScrub tapHoldAction"},
+		{"inverted range", Box().OnScrub(ScrubAction{Action: "life", MinValue: &badMin, MaxValue: &badMax}), "minValue/maxValue"},
+		{"bad delay", Box().OnScrub(ScrubAction{Action: "life", DelayMs: 6000}), "invalid onScrub delayMs"},
+		{"bad fraction", Box().OnScrub(ScrubAction{Action: "life", CenterFraction: 1.5}), "invalid onScrub centerFraction"},
+		{"bad accent", Box().OnScrub(ScrubAction{Action: "life", AccentHex: "gold"}), "invalid onScrub accentHex"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

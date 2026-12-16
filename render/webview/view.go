@@ -216,6 +216,12 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			attrs["data-gfw-hold-cancel"] = fmt.Sprintf("%.2f", cancelPt)
 			styles = append(styles, "cursor:pointer")
 		}
+		if node.Gestures.OnScrub != nil {
+			if raw, err := json.Marshal(node.Gestures.OnScrub); err == nil {
+				attrs["data-gfw-scrub"] = string(raw)
+				styles = append(styles, "position:relative", "touch-action:none")
+			}
+		}
 		if node.Gestures.Draggable != nil {
 			attrs["data-gfw-draggable"] = node.Gestures.Draggable.Payload
 			if node.Gestures.Draggable.SwirlMultiply {

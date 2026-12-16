@@ -3113,6 +3113,10 @@
         attrs['data-gfw-hold-cancel'] = Number(g.onHold.dragCancelPt > 0 ? g.onHold.dragCancelPt : 20).toFixed(2);
         styles.push('cursor:pointer');
       }
+      if (g.onScrub) {
+        attrs['data-gfw-scrub'] = JSON.stringify(g.onScrub);
+        styles.push('position:relative', 'touch-action:none');
+      }
       if (g.draggable) {
         attrs['data-gfw-draggable'] = g.draggable.payload || '';
         if (g.draggable.swirlMultiply) {
@@ -4241,6 +4245,61 @@
   let lastHoldEndMs = 0;
   let activeDrag = null;
   let lastDragEndMs = 0;
+  let activeScrub = null;
+  let lastScrubEndMs = 0;
+
+  const cancelScrub = () => {
+    if (!activeScrub) return;
+    clearTimeout(activeScrub.delayTimer);
+    clearInterval(activeScrub.tickTimer);
+    if (activeScrub.overlay && activeScrub.overlay.parentNode) {
+      activeScrub.overlay.parentNode.removeChild(activeScrub.overlay);
+    }
+    if (activeScrub.active) lastScrubEndMs = Date.now();
+    activeScrub = null;
+  };
+
+  const renderScrubOverlay = (sc) => {
+    if (!sc.overlay) {
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:absolute;inset:0;pointer-events:none;z-index:40;display:flex;align-items:center;justify-content:flex-end;padding:6px;gap:8px;';
+      const pill = document.createElement('div');
+      pill.style.cssText = 'background:rgba(12,16,26,0.95);border:1.2px solid rgba(245,158,11,0.75);border-radius:14px;padding:6px 12px;text-align:center;min-width:86px;box-shadow:0 4px 14px rgba(0,0,0,0.7);';
+      const val = document.createElement('div');
+      val.style.cssText = 'font-size:24px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums;line-height:1.1;';
+      const del = document.createElement('div');
+      del.style.cssText = 'font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;';
+      pill.appendChild(val);
+      pill.appendChild(del);
+      const track = document.createElement('div');
+      track.style.cssText = 'position:relative;width:32px;height:86%;min-height:84px;background:rgba(10,13,22,0.92);border:1.2px solid rgba(255,255,255,0.24);border-radius:16px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:4px 0;';
+      const up = document.createElement('span');
+      up.textContent = '+';
+      up.style.cssText = 'font-size:13px;font-weight:800;color:#86efac;';
+      const dn = document.createElement('span');
+      dn.textContent = '−';
+      dn.style.cssText = 'font-size:13px;font-weight:800;color:#fca5a5;';
+      const thumb = document.createElement('div');
+      thumb.style.cssText = 'position:absolute;left:50%;width:20px;height:20px;border-radius:10px;background:#f59e0b;border:2px solid #fff;transform:translate(-50%,-50%);top:50%;';
+      track.appendChild(up);
+      track.appendChild(dn);
+      track.appendChild(thumb);
+      ov.appendChild(pill);
+      ov.appendChild(track);
+      sc.el.appendChild(ov);
+      sc.overlay = ov;
+      sc.valEl = val;
+      sc.delEl = del;
+      sc.thumbEl = thumb;
+    }
+    const delta = sc.currentValue - sc.initialValue;
+    sc.valEl.textContent = String(sc.currentValue);
+    sc.delEl.textContent = delta > 0 ? '+' + delta : (delta < 0 ? String(delta) : '±0');
+    sc.delEl.style.color = delta > 0 ? '#86efac' : (delta < 0 ? '#fca5a5' : '#94a3b8');
+    const pct = 50 - sc.norm * 38;
+    sc.thumbEl.style.top = pct.toFixed(1) + '%';
+    sc.thumbEl.style.background = sc.norm > 0.14 ? '#22c55e' : (sc.norm < -0.14 ? '#ef4444' : (sc.cfg.accentHex || '#f59e0b'));
+  };
 
   const cancelHold = () => {
     if (!activeHold) return;
@@ -4368,6 +4427,70 @@
       }
     }
 
+    const scrubEl = target.closest('[data-gfw-scrub]');
+    if (scrubEl && !viewActionBlocked(target, scrubEl)) {
+      try {
+        const cfg = JSON.parse(scrubEl.getAttribute('data-gfw-scrub') || '{}');
+        const rect = scrubEl.getBoundingClientRect ? scrubEl.getBoundingClientRect() : null;
+        const frac = Number(cfg.centerFraction || 0);
+        let inBand = true;
+        if (frac > 0 && frac < 1 && rect && rect.width > 0 && Number.isFinite(event.clientX)) {
+          const half = rect.width * frac * 0.5;
+          inBand = Math.abs(event.clientX - (rect.left + rect.width * 0.5)) <= half;
+        }
+        if (inBand && cfg.action) {
+          cancelScrub();
+          const delayMs = Math.max(120, parseInt(cfg.delayMs || '240', 10) || 240);
+          const sc = {
+            pointerId: event.pointerId,
+            el: scrubEl,
+            cfg,
+            startX: Number.isFinite(event.clientX) ? event.clientX : 0,
+            startY: Number.isFinite(event.clientY) ? event.clientY : 0,
+            halfSpan: Math.max(56, Math.min(((rect && rect.height) || 160) * 0.44, 150)),
+            initialValue: Number(cfg.initialValue || 0),
+            currentValue: Number(cfg.initialValue || 0),
+            norm: 0,
+            active: false,
+            lastTickMs: 0,
+            delayTimer: null,
+            tickTimer: null,
+            overlay: null,
+          };
+          const stepValue = (dir, mag) => {
+            let next = sc.currentValue + dir * mag;
+            if (cfg.minValue !== undefined && cfg.minValue !== null) next = Math.max(Number(cfg.minValue), next);
+            if (cfg.maxValue !== undefined && cfg.maxValue !== null) next = Math.min(Number(cfg.maxValue), next);
+            sc.currentValue = next;
+          };
+          sc.delayTimer = setTimeout(() => {
+            if (activeScrub !== sc) return;
+            cancelHold();
+            sc.active = true;
+            sc.lastTickMs = Date.now();
+            renderScrubOverlay(sc);
+            sc.tickTimer = setInterval(() => {
+              if (activeScrub !== sc || !sc.active) return;
+              const mag = Math.abs(sc.norm);
+              if (mag < 0.14) return;
+              const dir = sc.norm > 0 ? 1 : -1;
+              const step = Math.max(1, Number(cfg.step || 1));
+              const fast = Math.max(step, Number(cfg.fastStep || 5));
+              const interval = mag >= 0.80 ? 95 : (mag >= 0.48 ? 70 : 190);
+              const amount = mag >= 0.80 ? fast : step;
+              const now = Date.now();
+              if (now - sc.lastTickMs >= interval) {
+                sc.lastTickMs = now;
+                stepValue(dir, amount);
+                renderScrubOverlay(sc);
+              }
+            }, 30);
+          }, delayMs);
+          activeScrub = sc;
+        }
+      } catch (_) {}
+    }
+
     const holdEl = target.closest('[data-gfw-hold-action]');
     if (!holdEl || viewActionBlocked(target, holdEl)) return;
     if (inGuardMargin(holdEl, event.clientX, event.clientY, Number.isFinite(event.clientX) && Number.isFinite(event.clientY))) return;
@@ -4406,6 +4529,31 @@
   });
 
   document.addEventListener('pointermove', (event) => {
+    if (activeScrub && (activeScrub.pointerId === undefined || activeScrub.pointerId === event.pointerId)) {
+      const sc = activeScrub;
+      const cx = Number.isFinite(event.clientX) ? event.clientX : sc.startX;
+      const cy = Number.isFinite(event.clientY) ? event.clientY : sc.startY;
+      if (!sc.active) {
+        if (Math.hypot(cx - sc.startX, cy - sc.startY) > 18) cancelScrub();
+      } else {
+        event.preventDefault?.();
+        const dy = -(cy - sc.startY);
+        const norm = Math.max(-1, Math.min(1, dy / sc.halfSpan));
+        const prevZ = sc.norm >= 0.14 ? 1 : (sc.norm <= -0.14 ? -1 : 0);
+        const nextZ = norm >= 0.14 ? 1 : (norm <= -0.14 ? -1 : 0);
+        sc.norm = norm;
+        if (prevZ === 0 && nextZ !== 0) {
+          const step = Math.max(1, Number(sc.cfg.step || 1));
+          let next = sc.currentValue + (nextZ > 0 ? step : -step);
+          if (sc.cfg.minValue !== undefined && sc.cfg.minValue !== null) next = Math.max(Number(sc.cfg.minValue), next);
+          if (sc.cfg.maxValue !== undefined && sc.cfg.maxValue !== null) next = Math.min(Number(sc.cfg.maxValue), next);
+          sc.currentValue = next;
+          sc.lastTickMs = Date.now();
+        }
+        renderScrubOverlay(sc);
+        return;
+      }
+    }
     if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
       const dx = (event.clientX ?? activeHold.startX) - activeHold.startX;
       const dy = (event.clientY ?? activeHold.startY) - activeHold.startY;
@@ -4494,6 +4642,28 @@
   });
 
   const finishPointer = (event, commit) => {
+    if (activeScrub && (activeScrub.pointerId === undefined || activeScrub.pointerId === event.pointerId)) {
+      const sc = activeScrub;
+      const wasActive = sc.active;
+      const delta = sc.currentValue - sc.initialValue;
+      const finalVal = sc.currentValue;
+      const cfg = sc.cfg;
+      const el = sc.el;
+      cancelScrub();
+      if (wasActive && commit) {
+        const root = el.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
+        const state = root && initialized.get(root);
+        if (root && state) {
+          if (delta !== 0) {
+            const vals = { ...(cfg.values || {}), value: String(finalVal), delta: String(delta) };
+            void dispatchViewAction(root, state, cfg.action, vals, el);
+          } else if (cfg.tapHoldAction) {
+            void dispatchViewAction(root, state, cfg.tapHoldAction, { ...(cfg.tapHoldValues || {}) }, el);
+          }
+        }
+        return;
+      }
+    }
     if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
       cancelHold();
     }
@@ -4579,7 +4749,7 @@
       event.preventDefault();
       return;
     }
-    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240) {
+    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240 || Date.now() - lastScrubEndMs < 240) {
       event.preventDefault();
       return;
     }
