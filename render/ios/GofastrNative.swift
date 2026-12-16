@@ -809,6 +809,7 @@ public final class GofastrNativeRenderer {
         let outcome = startOutcome
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("app", isDirectory: true).path
+        setenv("TZ", TimeZone.current.identifier, 0)
         host.queue.async {
             do { try backend.start(directory) } catch { outcome.error = error }
         }
