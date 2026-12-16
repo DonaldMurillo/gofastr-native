@@ -701,6 +701,20 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 		cp.LocalMutation = cloneLocalMutation(g.OnHold.LocalMutation)
 		out.OnHold = &cp
 	}
+	if g.OnScrub != nil {
+		cp := *g.OnScrub
+		cp.Values = maps.Clone(g.OnScrub.Values)
+		cp.TapHoldValues = maps.Clone(g.OnScrub.TapHoldValues)
+		if g.OnScrub.MinValue != nil {
+			mv := *g.OnScrub.MinValue
+			cp.MinValue = &mv
+		}
+		if g.OnScrub.MaxValue != nil {
+			mv := *g.OnScrub.MaxValue
+			cp.MaxValue = &mv
+		}
+		out.OnScrub = &cp
+	}
 	if g.Draggable != nil {
 		cp := *g.Draggable
 		out.Draggable = &cp

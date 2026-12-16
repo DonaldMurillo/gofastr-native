@@ -297,11 +297,12 @@ type TextStyle struct {
 
 // ViewGestures attaches direct-manipulation gestures directly to a Go View node.
 type ViewGestures struct {
-	OnTap      *ViewAction `json:"onTap,omitempty"`
-	OnHold     *HoldAction `json:"onHold,omitempty"`
-	Draggable  *DragSource `json:"draggable,omitempty"`
-	DropTarget *DropZone   `json:"dropTarget,omitempty"`
-	Motion     *ViewMotion `json:"motion,omitempty"`
+	OnTap      *ViewAction  `json:"onTap,omitempty"`
+	OnHold     *HoldAction  `json:"onHold,omitempty"`
+	OnScrub    *ScrubAction `json:"onScrub,omitempty"`
+	Draggable  *DragSource  `json:"draggable,omitempty"`
+	DropTarget *DropZone    `json:"dropTarget,omitempty"`
+	Motion     *ViewMotion  `json:"motion,omitempty"`
 }
 
 // ViewAction dispatches a registered route action with static values.
@@ -334,6 +335,43 @@ type HoldAction struct {
 	// LocalMutation changes client-side local state each time the hold
 	// fires, before Action reaches Go. With a LocalMutation, Action may be empty.
 	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
+}
+
+// ScrubAction attaches a press-and-hold vertical scrub gauge to a View node.
+// Holding for DelayMs reveals a live numeric gauge along the trailing (right)
+// edge of the node (UIKit and WebView; Android provides haptic ticks without a
+// visual gauge; desktop and nativeframe currently ignore OnScrub):
+//   - Moving up continuously increments the value while held; moving down
+//     continuously decrements it, with faster steps further from center.
+//   - Releasing after a change commits once by dispatching Action with Values
+//     merged with "value" (final integer) and "delta" (signed integer delta).
+//     "value" and "delta" overwrite any keys of the same name in Values.
+//     Both values are computed on the client from the last InitialValue it
+//     received and are not re-clamped by Go; handlers must validate/clamp
+//     "value" and choose between "value" and "delta" when concurrent updates
+//     may have arrived during the gesture.
+//   - If TapHoldAction is set and the user releases inside the center deadzone
+//     with delta == 0, TapHoldAction is dispatched with TapHoldValues (for
+//     example, to open an arbitrary-number picker).
+//   - InitialValue, MinValue, and MaxValue must stay within ±1e9, and
+//     MinValue <= InitialValue <= MaxValue when bounds are supplied.
+//   - CenterFraction (0..1, 0 = full node) optionally restricts activation to
+//     the centered horizontal band of the node so outer tap/hold zones stay free.
+type ScrubAction struct {
+	Action         string            `json:"action"`
+	Values         map[string]string `json:"values,omitempty"`
+	TapHoldAction  string            `json:"tapHoldAction,omitempty"`
+	TapHoldValues  map[string]string `json:"tapHoldValues,omitempty"`
+	InitialValue   int               `json:"initialValue"`
+	MinValue       *int              `json:"minValue,omitempty"`
+	MaxValue       *int              `json:"maxValue,omitempty"`
+	DelayMs        int               `json:"delayMs,omitempty"`
+	Step           int               `json:"step,omitempty"`
+	FastStep       int               `json:"fastStep,omitempty"`
+	CenterFraction float64           `json:"centerFraction,omitempty"`
+	AccentHex      string            `json:"accentHex,omitempty"`
+	Label          string            `json:"label,omitempty"`
+	Haptic         string            `json:"haptic,omitempty"`
 }
 
 // DragSource marks a node as draggable onto any View node with a DropTarget.
@@ -798,7 +836,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
-		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil) &&
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil) &&
 			strings.TrimSpace(node.AccessibilityLabel) == "" {
 			if vector, text := viewVectorAndText(node); vector && !text {
 				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
@@ -1197,6 +1235,60 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 			return errors.New("nativeui: invalid onHold dragCancelPt")
 		}
 	}
+	if g.OnScrub != nil {
+		const maxScrubValue = 1_000_000_000
+		sc := g.OnScrub
+		if !behavior.SafeToken(sc.Action) || actions[sc.Action] == nil {
+			return fmt.Errorf("nativeui: undeclared onScrub action %q", sc.Action)
+		}
+		if err := validateActionValues(sc.Values); err != nil {
+			return err
+		}
+		if sc.TapHoldAction != "" {
+			if !behavior.SafeToken(sc.TapHoldAction) || actions[sc.TapHoldAction] == nil {
+				return fmt.Errorf("nativeui: undeclared onScrub tapHoldAction %q", sc.TapHoldAction)
+			}
+		}
+		if err := validateActionValues(sc.TapHoldValues); err != nil {
+			return err
+		}
+		if sc.InitialValue < -maxScrubValue || sc.InitialValue > maxScrubValue {
+			return errors.New("nativeui: onScrub initialValue out of ±1e9 range")
+		}
+		if sc.MinValue != nil && (*sc.MinValue < -maxScrubValue || *sc.MinValue > maxScrubValue) {
+			return errors.New("nativeui: onScrub minValue out of ±1e9 range")
+		}
+		if sc.MaxValue != nil && (*sc.MaxValue < -maxScrubValue || *sc.MaxValue > maxScrubValue) {
+			return errors.New("nativeui: onScrub maxValue out of ±1e9 range")
+		}
+		if sc.MinValue != nil && sc.MaxValue != nil && *sc.MinValue > *sc.MaxValue {
+			return errors.New("nativeui: invalid onScrub minValue/maxValue range")
+		}
+		if sc.MinValue != nil && sc.InitialValue < *sc.MinValue {
+			return errors.New("nativeui: onScrub initialValue below minValue")
+		}
+		if sc.MaxValue != nil && sc.InitialValue > *sc.MaxValue {
+			return errors.New("nativeui: onScrub initialValue above maxValue")
+		}
+		if sc.DelayMs < 0 || sc.DelayMs > 5000 {
+			return errors.New("nativeui: invalid onScrub delayMs")
+		}
+		if sc.Step < 0 || sc.Step > 10000 || sc.FastStep < 0 || sc.FastStep > 100000 {
+			return errors.New("nativeui: invalid onScrub step")
+		}
+		if !validUnit(sc.CenterFraction) {
+			return errors.New("nativeui: invalid onScrub centerFraction")
+		}
+		if sc.AccentHex != "" && !validHexColor(sc.AccentHex) {
+			return fmt.Errorf("nativeui: invalid onScrub accentHex %q", sc.AccentHex)
+		}
+		if sc.Label != "" && !uitext.Plain(sc.Label, 64) {
+			return errors.New("nativeui: invalid onScrub label")
+		}
+		if err := validateHapticToken(sc.Haptic); err != nil {
+			return err
+		}
+	}
 	if g.Draggable != nil {
 		if strings.TrimSpace(g.Draggable.Payload) == "" || len(g.Draggable.Payload) > 256 {
 			return errors.New("nativeui: draggable requires a bounded non-empty payload")
@@ -1372,6 +1464,9 @@ func viewHasAction(node View, action string) bool {
 				return true
 			}
 			if g.OnHold != nil && g.OnHold.Action == action {
+				return true
+			}
+			if g.OnScrub != nil && (g.OnScrub.Action == action || (g.OnScrub.TapHoldAction != "" && g.OnScrub.TapHoldAction == action)) {
 				return true
 			}
 			if g.DropTarget != nil && g.DropTarget.Action == action {

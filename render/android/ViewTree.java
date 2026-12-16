@@ -66,6 +66,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -110,6 +111,7 @@ final class ViewTree {
     private long lastDragEndMs = 0L;
     private ActiveHold activeHold = null;
     private long lastHoldEndMs = 0L;
+    private final List<Runnable> activeScrubCancels = new ArrayList<>();
     private boolean rebuilding = false;
     private Object animatorScaleListener = null;
     private boolean lastReducedMotion = false;
@@ -139,6 +141,7 @@ final class ViewTree {
         float motionTY = 0f;
         float motionBaseTX = 0f;
         float motionBaseTY = 0f;
+        Runnable scrubCancel;
         boolean motionInitialized = false;
         boolean motionPressActive = false;
         ValueAnimator motionAnimator = null;
@@ -337,7 +340,7 @@ final class ViewTree {
                 MountedNode nextRoot = reconcileNode(oldRoot, shown);
                 if (oldRoot == null || nextRoot.view != oldRoot.view) {
                     if (oldRoot != null) {
-                        cancelSubtreeMotionAnimators(oldRoot);
+                        cancelSubtreeMotionAndScrubs(oldRoot);
                         root.removeView(oldRoot.view);
                     }
                     if (nextRoot.view.getParent() instanceof ViewGroup) {
@@ -498,18 +501,19 @@ final class ViewTree {
         }
         animators.clear();
         if (rootMounted != null) {
-            cancelSubtreeMotionAnimators(rootMounted);
+            cancelSubtreeMotionAndScrubs(rootMounted);
         }
     }
 
-    private void cancelSubtreeMotionAnimators(MountedNode node) {
+    private void cancelSubtreeMotionAndScrubs(MountedNode node) {
         if (node == null) return;
+        cancelScrub(node);
         if (node.motionAnimator != null) {
             node.motionAnimator.cancel();
             node.motionAnimator = null;
         }
         for (MountedNode child : node.children) {
-            cancelSubtreeMotionAnimators(child);
+            cancelSubtreeMotionAndScrubs(child);
         }
     }
 
@@ -517,6 +521,7 @@ final class ViewTree {
         rebuilding = true;
         try {
             cancelAllAnimators();
+            cancelAllScrubs();
             dropZones.clear();
             scrollViewsById.clear();
             mountedById.clear();
@@ -540,8 +545,25 @@ final class ViewTree {
         }
     }
 
+    private void cancelScrub(MountedNode m) {
+        if (m == null || m.scrubCancel == null) return;
+        Runnable c = m.scrubCancel;
+        m.scrubCancel = null;
+        activeScrubCancels.remove(c);
+        c.run();
+    }
+
+    private void cancelAllScrubs() {
+        List<Runnable> copy = new ArrayList<>(activeScrubCancels);
+        activeScrubCancels.clear();
+        for (Runnable c : copy) {
+            c.run();
+        }
+    }
+
     void clear() {
         cancelActiveHold(false);
+        cancelAllScrubs();
         unwatchAnimatorScale();
         mountedOneShotAnims.clear();
         seenOneShotAnimIds.clear();
@@ -684,7 +706,7 @@ final class ViewTree {
             return existing;
         }
         if (existing != null) {
-            cancelSubtreeMotionAnimators(existing);
+            cancelSubtreeMotionAndScrubs(existing);
         }
         return buildMountedNode(nextNode, nextSer);
     }
@@ -900,7 +922,7 @@ final class ViewTree {
         List<MountedNode> out = new ArrayList<>();
         if (nextChildrenJson == null || nextChildrenJson.length() == 0) {
             for (MountedNode old : existingChildren) {
-                cancelSubtreeMotionAnimators(old);
+                cancelSubtreeMotionAndScrubs(old);
             }
             return out;
         }
@@ -933,7 +955,7 @@ final class ViewTree {
         }
         for (MountedNode old : existingChildren) {
             if (!reused.contains(old)) {
-                cancelSubtreeMotionAnimators(old);
+                cancelSubtreeMotionAndScrubs(old);
             }
         }
         return out;
@@ -1456,11 +1478,12 @@ final class ViewTree {
         JSONObject gestures = node.optJSONObject("gestures");
         JSONObject tap = gestures == null ? null : gestures.optJSONObject("onTap");
         JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
+        JSONObject scrub = gestures == null ? null : gestures.optJSONObject("onScrub");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
         JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
-                && (tap != null || hold != null || drag != null || motion != null);
+                && (tap != null || hold != null || scrub != null || drag != null || motion != null);
         boolean wantsFocus = false;
         if (gestures != null) {
             if (drag != null) {
@@ -1472,12 +1495,15 @@ final class ViewTree {
                 wantsFocus = tap != null || hold != null || offersSnaps;
             } else if (tap != null || hold != null) {
                 wantsFocus = true;
+            } else if (scrub != null) {
+                wantsFocus = true;
             }
         }
         if (nativeControl) {
             // Text fields, sliders and pickers keep their own touch, focus and key handling.
             return;
         }
+        cancelScrub(mounted);
         if (!(view instanceof Button)) {
             view.setOnTouchListener(null);
             view.setOnClickListener(null);
@@ -1501,6 +1527,8 @@ final class ViewTree {
                 // Keyboard and TalkBack reach the "Drop on" actions from here.
                 view.setFocusable(true);
             }
+        } else if (scrub != null) {
+            attachScrubGesture(mounted, view, scrub, tap, hold);
         } else if (motion != null) {
             attachMotionGesture(mounted, motion, tap, hold);
         } else if (tap != null || hold != null) {
@@ -1514,7 +1542,211 @@ final class ViewTree {
         }
     }
 
+    private void attachScrubGesture(MountedNode mounted, View view, JSONObject scrub, JSONObject tap, JSONObject hold) {
+        cancelScrub(mounted);
+        final long delayMs = Math.max(120L, scrub.optLong("delayMs", 240L));
+        final int initialValue = scrub.optInt("initialValue", 0);
+        final boolean hasMin = scrub.has("minValue") && !scrub.isNull("minValue");
+        final boolean hasMax = scrub.has("maxValue") && !scrub.isNull("maxValue");
+        final int minVal = hasMin ? scrub.optInt("minValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+        final int maxVal = hasMax ? scrub.optInt("maxValue", Integer.MAX_VALUE) : Integer.MAX_VALUE;
+        final int step = Math.max(1, scrub.optInt("step", 1));
+        final int fastStep = Math.max(step, scrub.optInt("fastStep", 5));
+        final double centerFraction = scrub.optDouble("centerFraction", 0.0);
+        final String action = scrub.optString("action", "");
+        final String tapHoldAction = scrub.optString("tapHoldAction", "");
+        final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
+        final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
+        final float cancelPx = dpFloat(18);
+        final Predicate<MotionEvent> inScrubBand = event -> {
+            int width = view.getWidth();
+            return centerFraction <= 0 || centerFraction >= 1 || width <= 0
+                    || Math.abs(event.getX() - width * 0.5f) <= width * centerFraction * 0.5;
+        };
+        // Center taps still reach the delegate. Only the outer band starts an ordinary hold.
+        final View.OnTouchListener delegate = (tap != null || hold != null)
+                ? buildTapHoldTouchListener(view, tap, hold, inScrubBand.negate())
+                : null;
+        if (delegate == null && !(view instanceof Button)) {
+            view.setFocusable(true);
+            view.setClickable(true);
+        }
+
+        final boolean[] alive = new boolean[]{true};
+        final Runnable[] timers = new Runnable[2]; // [0]=startRun, [1]=tickRun
+        final Runnable cancelFn = () -> {
+            alive[0] = false;
+            if (timers[0] != null) {
+                handler.removeCallbacks(timers[0]);
+                timers[0] = null;
+            }
+            if (timers[1] != null) {
+                handler.removeCallbacks(timers[1]);
+                timers[1] = null;
+            }
+        };
+        mounted.scrubCancel = cancelFn;
+        activeScrubCancels.add(cancelFn);
+
+        view.setOnTouchListener(new View.OnTouchListener() {
+            float startX, startY, norm;
+            int currentValue = initialValue;
+            boolean pending = false;
+            boolean scrubbing = false;
+            boolean delegatedDown = false;
+            long downTimeMs = 0L;
+            long lastTickMs = 0L;
+
+            private long nowMs() {
+                return System.nanoTime() / 1_000_000L;
+            }
+
+            private void stopTimers() {
+                if (timers[0] != null) {
+                    handler.removeCallbacks(timers[0]);
+                    timers[0] = null;
+                }
+                if (timers[1] != null) {
+                    handler.removeCallbacks(timers[1]);
+                    timers[1] = null;
+                }
+            }
+
+            private void applyStep(View target, int dir, int mag) {
+                int next = currentValue + dir * mag;
+                if (hasMin && next < minVal) next = minVal;
+                if (hasMax && next > maxVal) next = maxVal;
+                if (next != currentValue) {
+                    currentValue = next;
+                    target.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                }
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (!alive[0] || !v.isEnabled()) {
+                    pending = false;
+                    scrubbing = false;
+                    stopTimers();
+                    return false;
+                }
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        if (!inScrubBand.test(ev)) {
+                            pending = false;
+                            scrubbing = false;
+                            delegatedDown = delegate != null && delegate.onTouch(v, ev);
+                            return delegatedDown;
+                        }
+                        stopTimers();
+                        startX = ev.getX();
+                        startY = ev.getY();
+                        norm = 0f;
+                        currentValue = initialValue;
+                        pending = true;
+                        scrubbing = false;
+                        downTimeMs = ev.getDownTime();
+                        delegatedDown = delegate != null && delegate.onTouch(v, ev);
+                        timers[0] = () -> {
+                            if (!alive[0] || !pending || !v.isEnabled()) return;
+                            scrubbing = true;
+                            cancelActiveHold(false);
+                            if (delegatedDown && delegate != null) {
+                                MotionEvent cancelEv = MotionEvent.obtain(downTimeMs, downTimeMs + delayMs, MotionEvent.ACTION_CANCEL, startX, startY, 0);
+                                delegate.onTouch(v, cancelEv);
+                                cancelEv.recycle();
+                                delegatedDown = false;
+                            }
+                            lastTickMs = nowMs();
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                            timers[1] = new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!alive[0] || !scrubbing || !v.isEnabled()) return;
+                                    float mag = Math.abs(norm);
+                                    if (mag >= 0.14f) {
+                                        int dir = norm > 0f ? 1 : -1;
+                                        long interval = mag >= 0.80f ? 95L : (mag >= 0.48f ? 70L : 190L);
+                                        int amt = mag >= 0.80f ? fastStep : step;
+                                        long now = nowMs();
+                                        if (now - lastTickMs >= interval) {
+                                            lastTickMs = now;
+                                            applyStep(v, dir, amt);
+                                        }
+                                    }
+                                    if (alive[0] && scrubbing) {
+                                        handler.postDelayed(this, 30L);
+                                    }
+                                }
+                            };
+                            handler.postDelayed(timers[1], 30L);
+                        };
+                        handler.postDelayed(timers[0], delayMs);
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!pending && !scrubbing) {
+                            return delegatedDown && delegate != null && delegate.onTouch(v, ev);
+                        }
+                        if (!scrubbing) {
+                            if (Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
+                                pending = false;
+                                stopTimers();
+                            }
+                            return delegatedDown && delegate != null ? delegate.onTouch(v, ev) : true;
+                        }
+                        float halfSpan = Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150)));
+                        float nextNorm = Math.max(-1f, Math.min(1f, -(ev.getY() - startY) / halfSpan));
+                        int prevZ = norm >= 0.14f ? 1 : (norm <= -0.14f ? -1 : 0);
+                        int nextZ = nextNorm >= 0.14f ? 1 : (nextNorm <= -0.14f ? -1 : 0);
+                        norm = nextNorm;
+                        if (prevZ == 0 && nextZ != 0) {
+                            applyStep(v, nextZ > 0 ? 1 : -1, step);
+                            lastTickMs = nowMs();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        boolean wasScrub = scrubbing;
+                        boolean wasPending = pending;
+                        boolean inDeadzone = Math.abs(norm) < 0.14f;
+                        boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
+                        pending = false;
+                        scrubbing = false;
+                        stopTimers();
+                        if (wasScrub) {
+                            delegatedDown = false;
+                            if (commit && onAction != null) {
+                                int delta = currentValue - initialValue;
+                                if (delta != 0 && !action.isEmpty()) {
+                                    Map<String, String> vals = new HashMap<>(baseVals);
+                                    vals.put("value", String.valueOf(currentValue));
+                                    vals.put("delta", String.valueOf(delta));
+                                    onAction.accept(action, vals);
+                                } else if (delta == 0 && inDeadzone && !tapHoldAction.isEmpty()) {
+                                    onAction.accept(tapHoldAction, new HashMap<>(tapHoldVals));
+                                }
+                            }
+                            return true;
+                        }
+                        if (delegatedDown && delegate != null) {
+                            delegatedDown = false;
+                            return delegate.onTouch(v, ev);
+                        }
+                        return wasPending;
+                    default:
+                        return false;
+                }
+            }
+        });
+    }
+
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
+        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold, event -> true));
+    }
+
+    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold,
+                                                           Predicate<MotionEvent> canStartHold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
         JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
         final float guardTop = gi != null ? dpFloat(gi.optDouble("top", 0)) : guardPx;
@@ -1540,7 +1772,7 @@ final class ViewTree {
             }
         }
 
-        view.setOnTouchListener(new View.OnTouchListener() {
+        return new View.OnTouchListener() {
             float startX, startY;
             boolean active = false;
 
@@ -1584,7 +1816,7 @@ final class ViewTree {
                                 animators.add(fade);
                             }
                         }
-                        if (hold != null) {
+                        if (hold != null && canStartHold.test(ev)) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
                             beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals, hold.optJSONObject("localMutation"));
@@ -1615,7 +1847,7 @@ final class ViewTree {
                         return active;
                 }
             }
-        });
+        };
     }
 
     private void attachDragGesture(View view, JSONObject drag) {
@@ -2040,7 +2272,7 @@ final class ViewTree {
     private static boolean hasPrimaryGesture(JSONObject node) {
         JSONObject g = node.optJSONObject("gestures");
         return g != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null
-                || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
+                || g.optJSONObject("onScrub") != null || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
     }
 
     static String spokenName(String value) {
@@ -2167,6 +2399,45 @@ final class ViewTree {
                 final JSONObject snap = snaps.optJSONObject(i);
                 if (snap == null || snap.optString("id", "").isEmpty()) continue;
                 out.add(new NodeAction("Move to " + spokenToken(snap.optString("id", "")), () -> snapMotionTo(m, motion, snap)));
+            }
+        }
+        JSONObject scrub = g.optJSONObject("onScrub");
+        if (scrub != null) {
+            final int initVal = scrub.optInt("initialValue", 0);
+            final boolean hasMin = scrub.has("minValue") && !scrub.isNull("minValue");
+            final boolean hasMax = scrub.has("maxValue") && !scrub.isNull("maxValue");
+            final int minVal = hasMin ? scrub.optInt("minValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+            final int maxVal = hasMax ? scrub.optInt("maxValue", Integer.MAX_VALUE) : Integer.MAX_VALUE;
+            final int step = Math.max(1, scrub.optInt("step", 1));
+            final int fastStep = Math.max(step, scrub.optInt("fastStep", 5));
+            final String action = scrub.optString("action", "");
+            final String tapHoldAction = scrub.optString("tapHoldAction", "");
+            final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
+            final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
+            String label = spokenName(scrub.optString("label", ""));
+            if (label.isEmpty()) label = "value";
+            final java.util.function.IntConsumer dispatchDelta = delta -> {
+                if (onAction == null || action.isEmpty()) return;
+                int next = initVal + delta;
+                if (hasMin && next < minVal) next = minVal;
+                if (hasMax && next > maxVal) next = maxVal;
+                int applied = next - initVal;
+                if (applied == 0) return;
+                Map<String, String> vals = new HashMap<>(baseVals);
+                vals.put("value", String.valueOf(next));
+                vals.put("delta", String.valueOf(applied));
+                onAction.accept(action, vals);
+            };
+            out.add(new NodeAction("Increase " + label + " by " + step, () -> dispatchDelta.accept(step)));
+            out.add(new NodeAction("Decrease " + label + " by " + step, () -> dispatchDelta.accept(-step)));
+            if (fastStep != step) {
+                out.add(new NodeAction("Increase " + label + " by " + fastStep, () -> dispatchDelta.accept(fastStep)));
+                out.add(new NodeAction("Decrease " + label + " by " + fastStep, () -> dispatchDelta.accept(-fastStep)));
+            }
+            if (!tapHoldAction.isEmpty()) {
+                out.add(new NodeAction("Set exact " + label, () -> {
+                    if (onAction != null) onAction.accept(tapHoldAction, new HashMap<>(tapHoldVals));
+                }));
             }
         }
         return out;

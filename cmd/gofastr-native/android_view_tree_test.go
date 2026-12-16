@@ -18,7 +18,10 @@ func TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(body)
-	touch := androidJavaSection(t, source, "    private void attachTapHoldGesture(", "    private void attachDragGesture(")
+	touch := androidJavaSection(t, source, "    private void attachScrubGesture(", "    private void attachDragGesture(")
+	scrubCancel := androidJavaSection(t, source, "    private void cancelScrub(", "    void clear() {")
+	subtreeCancel := androidJavaSection(t, source, "    private void cancelAllAnimators()", "    private void clearLayout()")
+	reconcileChildren := androidJavaSection(t, source, "    private List<MountedNode> reconcileChildList(", "    private void syncContainerChildren(")
 	root := androidJavaSection(t, source, "    ViewTree(Context context) {", "    View view() {")
 	hold := androidJavaSection(t, source, "    private static final class ActiveHold", "    private static final class DropEntry")
 	button := androidJavaSection(t, source, "    private View buildButton(", "    private View buildBadge(")
@@ -34,8 +37,12 @@ class ViewTree {
         JSONObject(Map<String,String> values) { this.values = values; }
         String optString(String key, String fallback) { return values.getOrDefault(key, fallback); }
         boolean optBoolean(String key, boolean fallback) { return fallback; }
-        int optInt(String key, int fallback) { return fallback; }
-        double optDouble(String key, double fallback) { return key.equals("guardInset") ? 12 : fallback; }
+        int optInt(String key, int fallback) { return Integer.parseInt(values.getOrDefault(key, Integer.toString(fallback))); }
+        double optDouble(String key, double fallback) {
+            return Double.parseDouble(values.getOrDefault(key, Double.toString(key.equals("guardInset") ? 12 : fallback)));
+        }
+        boolean has(String key) { return values.containsKey(key); }
+        boolean isNull(String key) { return !values.containsKey(key); }
         long optLong(String key, long fallback) { return Long.parseLong(values.getOrDefault(key, Long.toString(fallback))); }
         JSONObject optJSONObject(String key) { return null; }
     }
@@ -81,6 +88,7 @@ class ViewTree {
         Animator scaleY(float scale) { return this; }
         Animator setDuration(long duration) { return this; }
         void start() {}
+        void cancel() {}
     }
     static class AnimatorListenerAdapter { public void onAnimationEnd(Animator animation) {} }
     static class Color {
@@ -102,15 +110,20 @@ class ViewTree {
     static class MotionEvent {
         static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3;
         final int action;
-        final float x;
-        MotionEvent(int action, float x) { this.action=action; this.x=x; }
+        final float x, y;
+        MotionEvent(int action, float x) { this(action, x, 50); }
+        MotionEvent(int action, float x, float y) { this.action=action; this.x=x; this.y=y; }
+        static MotionEvent obtain(long down, long time, int action, float x, float y, int meta) { return new MotionEvent(action, x, y); }
+        long getDownTime() { return 0; }
+        void recycle() {}
         int getActionMasked() { return action; }
         float getX() { return x; }
-        float getY() { return 50; }
+        float getY() { return y; }
         float getRawX() { return getX(); }
         float getRawY() { return getY(); }
     }
-    static class HapticFeedbackConstants { static final int VIRTUAL_KEY = 1; }
+    static class HapticFeedbackConstants { static final int VIRTUAL_KEY = 1, LONG_PRESS = 2, CLOCK_TICK = 3; }
+    interface ViewParent { void requestDisallowInterceptTouchEvent(boolean disallow); }
     static class View {
         interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
         OnTouchListener touch;
@@ -127,6 +140,7 @@ class ViewTree {
         void setOnTouchListener(OnTouchListener listener) { touch=listener; }
         void setOnClickListener(Consumer<View> listener) { click=listener; }
         void setOnLongClickListener(Predicate<View> listener) { longClick=listener; }
+        ViewParent getParent() { return null; }
         int getHeight() { return 100; }
         int getWidth() { return 100; }
         boolean performHapticFeedback(int feedback) { return true; }
@@ -161,28 +175,53 @@ class ViewTree {
         }
     }
 
+    static class MountedNode {
+        String key;
+        ValueAnimator motionAnimator;
+        Runnable scrubCancel;
+        final List<MountedNode> children = new ArrayList<>();
+    }
+    static class JSONArray {
+        final List<JSONObject> children;
+        JSONArray(JSONObject... children) { this.children = List.of(children); }
+        int length() { return children.size(); }
+        JSONObject optJSONObject(int index) { return children.get(index); }
+    }
+    MountedNode rootMounted;
+
+    MountedNode reconcileNode(MountedNode existing, JSONObject node) {
+        if (existing == null) throw new AssertionError("expected a retained child");
+        return existing;
+    }
     static final String VIEW_ID = "native.view";
     static class Handler {
         final List<Runnable> posted = new ArrayList<>();
         void postDelayed(Runnable r, long ms) { posted.add(r); }
+        void removeCallbacks(Runnable r) { posted.remove(r); }
+        void runNext() { posted.remove(0).run(); }
     }
     final Context context;
     final FrameLayout root;
     final Handler handler = new Handler();
+    final List<Runnable> activeScrubCancels = new ArrayList<>();
     final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
     final Set<String> seenOneShotAnimIds = new HashSet<>();
     ActiveHold activeHold;
     boolean dragActive, rebuilding;
     long lastDragEndMs, lastHoldEndMs;
     final List<String> actions = new ArrayList<>();
+    final List<Map<String,String>> actionValues = new ArrayList<>();
     final List<String> destinations = new ArrayList<>();
     final List<ValueAnimator> animators = new ArrayList<>();
-    final BiConsumer<String, Map<String,String>> onAction = (name, values) -> actions.add(name);
+    final BiConsumer<String, Map<String,String>> onAction = (name, values) -> { actions.add(name); actionValues.add(values); };
     Consumer<String> onDestination = destinations::add;
 
     float dpFloat(double n) { return (float)n; }
     int parseHexColor(String hex, int fallback) { return hex.equals("#FFFFFF40") ? 0x40FFFFFF : fallback; }
-    Map<String,String> decodeValues(JSONObject value) { return Map.of(); }
+    Map<String,String> decodeValues(JSONObject value) {
+        if (value == null) return Map.of();
+        return new HashMap<>(value.values);
+    }
     void applyTypography(View view, JSONObject typography) {}
     void beginHold(float x, float y, float cancelPx, long delay, long repeat, String action, Map<String,String> values, JSONObject localMutation) {
         activeHold = new ActiveHold(x, y, cancelPx, action, values, localMutation, repeat);
@@ -244,6 +283,146 @@ class ViewTree {
         }
 
         tree.actions.clear();
+        tree.actionValues.clear();
+        View scrub = new View();
+        MountedNode scrubMounted = new MountedNode();
+        JSONObject scrubSpec = new JSONObject(Map.of(
+            "action", "scrub",
+            "centerFraction", "0.4",
+            "initialValue", "10",
+            "minValue", "9",
+            "maxValue", "11",
+            "step", "1",
+            "fastStep", "5",
+            "delayMs", "240",
+            "tapHoldAction", "open-keypad"
+        ));
+        tree.attachScrubGesture(scrubMounted, scrub, scrubSpec, new JSONObject("tap"), new JSONObject(Map.of("action", "hold", "delayMs", "50")));
+
+        check(scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50)), "scrub did not own center down");
+        check(tree.activeHold == null, "ordinary hold was scheduled inside the scrub band");
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50));
+        check(tree.actions.equals(List.of("tap")) && tree.handler.posted.isEmpty(), "quick center tap did not dispatch once");
+
+        tree.actions.clear();
+        tree.actionValues.clear();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 20));
+        check(tree.activeHold != null && tree.handler.posted.isEmpty(), "outer band did not keep its ordinary hold");
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_CANCEL, 20));
+        check(tree.activeHold == null, "outer hold survived cancellation");
+
+        // Scrub up, verify step + maxValue clamp + single commit
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+        check(tree.actions.equals(List.of("scrub")) && tree.handler.posted.isEmpty(), "scrub release should commit once and stop ticking");
+        check("11".equals(tree.actionValues.get(0).get("value")) && "1".equals(tree.actionValues.get(0).get("delta")),
+            "scrub up values mismatch: " + tree.actionValues.get(0));
+
+        // Scrub down, verify minValue clamp
+        tree.actions.clear();
+        tree.actionValues.clear();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 80));
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50, 80));
+        check(tree.actions.equals(List.of("scrub")) && "9".equals(tree.actionValues.get(0).get("value")) && "-1".equals(tree.actionValues.get(0).get("delta")),
+            "scrub down values mismatch: " + tree.actionValues);
+
+        // Hold and release in deadzone -> fires tapHoldAction
+        tree.actions.clear();
+        tree.actionValues.clear();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.equals(List.of("open-keypad")) && tree.handler.posted.isEmpty(),
+            "deadzone hold should fire tapHoldAction, got " + tree.actions);
+
+        // At MaxValue, pushing up leaves delta == 0 outside deadzone -> must NOT fire tapHoldAction
+        tree.actions.clear();
+        tree.actionValues.clear();
+        View clampedView = new View();
+        MountedNode clampedMounted = new MountedNode();
+        JSONObject clampedSpec = new JSONObject(Map.of(
+            "action", "scrub",
+            "initialValue", "10",
+            "maxValue", "10",
+            "delayMs", "240",
+            "tapHoldAction", "open-keypad"
+        ));
+        tree.attachScrubGesture(clampedMounted, clampedView, clampedSpec, null, null);
+        clampedView.touch.onTouch(clampedView, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        clampedView.touch.onTouch(clampedView, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 10));
+        clampedView.touch.onTouch(clampedView, new MotionEvent(MotionEvent.ACTION_UP, 50, 10));
+        check(tree.actions.isEmpty() && tree.handler.posted.isEmpty(),
+            "clamped scrub outside deadzone must not fire tapHoldAction: " + tree.actions);
+
+        // Move before delayMs cancels pending scrub
+        tree.actions.clear();
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 80));
+        check(tree.handler.posted.isEmpty(), "moving past cancelPx before delay did not clear pending scrub timer");
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50, 80));
+        check(!tree.actions.contains("scrub") && !tree.actions.contains("open-keypad"),
+            "cancelled pending scrub should not commit scrub or tapHoldAction: " + tree.actions);
+
+        // Disabled view refuses scrub
+        tree.actions.clear();
+        scrub.setEnabled(false);
+        check(!scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50)), "disabled view owned scrub down");
+        check(tree.handler.posted.isEmpty(), "disabled view posted scrub timer");
+        scrub.setEnabled(true);
+
+        // Patch mid-scrub (re-attaching or cancelScrub) must cancel tickRun cleanly and ignore stale events
+        tree.actions.clear();
+        View.OnTouchListener oldListener = scrub.touch;
+        oldListener.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        check(!tree.handler.posted.isEmpty(), "active scrub did not schedule tickRun");
+        tree.attachScrubGesture(scrubMounted, scrub, scrubSpec, null, null);
+        check(tree.handler.posted.isEmpty(), "patching mid-scrub leaked tickRun timer");
+        oldListener.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+        oldListener.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+        check(tree.actions.isEmpty() && tree.handler.posted.isEmpty(), "stale listener dispatched or re-armed after patch");
+
+        // cancelAllScrubs clears active scrub
+        scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+        tree.handler.runNext();
+        check(!tree.handler.posted.isEmpty(), "scrub did not schedule tickRun before cancelAllScrubs");
+        tree.cancelAllScrubs();
+        check(tree.handler.posted.isEmpty(), "cancelAllScrubs leaked scrub timer");
+
+        tree.actions.clear();
+        View scrubOnly = new View();
+        MountedNode scrubOnlyMounted = new MountedNode();
+        tree.attachScrubGesture(scrubOnlyMounted, scrubOnly, scrubSpec, null, null);
+        check(scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_DOWN, 50)), "scrub-only view did not own down");
+        tree.handler.runNext();
+        scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+        scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_CANCEL, 50, 20));
+        check(tree.actions.isEmpty() && tree.handler.posted.isEmpty(), "cancelled scrub sent an action or left a timer");
+
+        // Removing a subtree cancels its scrub even if a sibling remains.
+        MountedNode kept = new MountedNode();
+        kept.key = "kept";
+        for (JSONArray next : new JSONArray[] {null, new JSONArray(new JSONObject(Map.of("id", "kept")))}) {
+            MountedNode removed = new MountedNode();
+            removed.key = "removed";
+            removed.children.add(scrubOnlyMounted);
+            tree.attachScrubGesture(scrubOnlyMounted, scrubOnly, scrubSpec, null, null);
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+            tree.handler.runNext();
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+            check(!tree.handler.posted.isEmpty(), "scrub timer did not start before removal");
+            tree.reconcileChildList(List.of(removed, kept), next);
+            check(tree.handler.posted.isEmpty() && scrubOnlyMounted.scrubCancel == null,
+                "removing the scrub subtree left a timer or cancellation callback");
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+            check(tree.actions.isEmpty(), "removed scrub sent an action");
+        }
+
         View destination = tree.buildButton(new JSONObject(Map.of("destination", "/details")));
         destination.click.accept(destination);
         View action = tree.buildButton(new JSONObject("reset"));
@@ -289,7 +468,7 @@ class ViewTree {
             "C 1.0 2.0 3.0 4.0 5.0 6.0", "Z", "M 0.0 0.0")), "vector operands parsed incorrectly");
         check(parseSvgPath("M1 2 L3").ops.equals(List.of("M 1.0 2.0")), "incomplete path added a line");
     }
-`+strings.Join([]string{hold, root, touch, button, animation, vectorPath}, "\n")+"\n}")
+`+strings.Join([]string{hold, root, scrubCancel, subtreeCancel, reconcileChildren, touch, button, animation, vectorPath}, "\n")+"\n}")
 }
 
 func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
@@ -626,6 +805,7 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
             map.putAll(((JSONObject) parsed).map);
         }
         boolean has(String k) { return map.containsKey(k); }
+        boolean isNull(String k) { return !map.containsKey(k) || map.get(k) == null; }
         Object opt(String k) { return map.get(k); }
         Iterator<String> keys() { return map.keySet().iterator(); }
         JSONObject put(String k, Object v) { map.put(k, v); return this; }

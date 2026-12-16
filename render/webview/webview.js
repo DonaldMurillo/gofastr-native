@@ -2935,7 +2935,7 @@
   const viewHasNestedControl = (node) => (node.children || []).some((child) => {
     if (['button', 'switch', 'slot', 'scroll', 'text-input', 'slider', 'picker', 'overlay'].includes(child.kind)) return true;
     const g = child.gestures;
-    if (g && (g.onTap || g.onHold || g.draggable || g.motion)) return true;
+    if (g && (g.onTap || g.onHold || g.onScrub || g.draggable || g.motion)) return true;
     return viewHasNestedControl(child);
   });
 
@@ -2945,8 +2945,8 @@
     const g = node.gestures || {};
     const control = viewControlKinds.includes(kind);
     const primary = !control && !!(g.onTap || g.onHold);
-    const extra = !control && !!((g.onTap && g.onHold) || g.draggable || viewOffersSnaps(g.motion));
-    const gestured = !!(g.onTap || g.onHold || g.draggable || g.motion || g.dropTarget);
+    const extra = !control && !!((g.onTap && g.onHold) || g.onScrub || g.draggable || viewOffersSnaps(g.motion));
+    const gestured = !!(g.onTap || g.onHold || g.onScrub || g.draggable || g.motion || g.dropTarget);
     const label = String(node.accessibilityLabel || '').trim();
     let role = '';
     if ((primary || extra) && (extra || viewHasNestedControl(node))) {
@@ -3112,6 +3112,10 @@
         if (g.onHold.repeatMs > 0) attrs['data-gfw-hold-repeat'] = String(g.onHold.repeatMs);
         attrs['data-gfw-hold-cancel'] = Number(g.onHold.dragCancelPt > 0 ? g.onHold.dragCancelPt : 20).toFixed(2);
         styles.push('cursor:pointer');
+      }
+      if (g.onScrub) {
+        attrs['data-gfw-scrub'] = JSON.stringify(g.onScrub);
+        styles.push('position:relative', 'touch-action:none');
       }
       if (g.draggable) {
         attrs['data-gfw-draggable'] = g.draggable.payload || '';
@@ -3921,7 +3925,7 @@
     if (!el || isViewDisabled(el)) return true;
     const disabled = target?.closest?.('[data-gfw-vdisabled], [disabled], [aria-disabled="true"]');
     if (!disabled || !(disabled === el || el.contains?.(disabled))) return false;
-    return !!disabled.matches?.('[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-draggable], [data-gfw-motion]');
+    return !!disabled.matches?.('[data-gfw-view-action], [data-gfw-hold-action], [data-gfw-scrub], [data-gfw-draggable], [data-gfw-motion]');
   };
 
   const isInteractiveViewEl = (el) => ['BUTTON', 'A', 'INPUT', 'SELECT', 'TEXTAREA'].includes(el.tagName) ||
@@ -3986,6 +3990,25 @@
         if (!snap?.id) continue;
         specs.push({ key: `snap:${snap.id}`, kind: 'snap', label: `Move to ${spokenViewToken(snap.id)}`, snap });
       }
+    }
+    if (host.hasAttribute?.('data-gfw-scrub')) {
+      try {
+        const cfg = JSON.parse(host.getAttribute('data-gfw-scrub') || '{}');
+        if (cfg && cfg.action) {
+          const step = Math.max(1, Number(cfg.step || 1));
+          const fast = Math.max(step, Number(cfg.fastStep || 5));
+          const lbl = String(cfg.label || '').trim() || 'value';
+          specs.push({ key: `scrub:+${step}`, kind: 'scrub', label: `Increase ${lbl} by ${step}`, scrub: cfg, delta: step });
+          specs.push({ key: `scrub:-${step}`, kind: 'scrub', label: `Decrease ${lbl} by ${step}`, scrub: cfg, delta: -step });
+          if (fast !== step) {
+            specs.push({ key: `scrub:+${fast}`, kind: 'scrub', label: `Increase ${lbl} by ${fast}`, scrub: cfg, delta: fast });
+            specs.push({ key: `scrub:-${fast}`, kind: 'scrub', label: `Decrease ${lbl} by ${fast}`, scrub: cfg, delta: -fast });
+          }
+          if (cfg.tapHoldAction) {
+            specs.push({ key: 'scrub:exact', kind: 'scrub-exact', label: `Set exact ${lbl}`, scrub: cfg });
+          }
+        }
+      } catch (_) {}
     }
     return specs;
   };
@@ -4102,6 +4125,22 @@
       void dispatchViewAction(root, state, target.dataset.gfwDroptarget, vals, button);
     } else if (spec.kind === 'snap') {
       snapViewMotionTo(host, state, spec.snap, button);
+    } else if (spec.kind === 'scrub') {
+      const cfg = spec.scrub || {};
+      const initVal = Number(cfg.initialValue || 0);
+      let next = initVal + Number(spec.delta || 0);
+      if (cfg.minValue !== undefined && cfg.minValue !== null) next = Math.max(Number(cfg.minValue), next);
+      if (cfg.maxValue !== undefined && cfg.maxValue !== null) next = Math.min(Number(cfg.maxValue), next);
+      const applied = next - initVal;
+      if (applied !== 0 && cfg.action) {
+        const vals = { ...(cfg.values || {}), value: String(next), delta: String(applied) };
+        void dispatchViewAction(root, state, cfg.action, vals, button);
+      }
+    } else if (spec.kind === 'scrub-exact') {
+      const cfg = spec.scrub || {};
+      if (cfg.tapHoldAction) {
+        void dispatchViewAction(root, state, cfg.tapHoldAction, { ...(cfg.tapHoldValues || {}) }, button);
+      }
     }
   };
 
@@ -4241,6 +4280,62 @@
   let lastHoldEndMs = 0;
   let activeDrag = null;
   let lastDragEndMs = 0;
+  let activeScrub = null;
+  let lastScrubEndMs = 0;
+
+  const cancelScrub = () => {
+    if (!activeScrub) return;
+    clearTimeout(activeScrub.delayTimer);
+    clearTimeout(activeScrub.tickTimer);
+    if (activeScrub.overlay) {
+      activeScrub.overlay.remove?.();
+    }
+    if (activeScrub.active) lastScrubEndMs = Date.now();
+    activeScrub = null;
+  };
+
+  const renderScrubOverlay = (sc) => {
+    if (!sc.overlay) {
+      const mk = (tag, css) => {
+        const el = document.createElement(tag);
+        if (!el.style) el.style = {};
+        if (css) el.style.cssText = css;
+        return el;
+      };
+      const rect = sc.el.getBoundingClientRect ? sc.el.getBoundingClientRect() : null;
+      const boxCss = rect && rect.width > 0 && rect.height > 0
+        ? `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px;`
+        : 'position:fixed;inset:0;';
+      const ov = mk('div', boxCss + 'pointer-events:none;z-index:9999;display:flex;align-items:center;justify-content:flex-end;padding:6px;gap:8px;box-sizing:border-box;');
+      ov.setAttribute('data-gfw-scrub-overlay', '');
+      ov.setAttribute('aria-hidden', 'true');
+      const pill = mk('div', 'background:rgba(12,16,26,0.95);border:1.2px solid rgba(245,158,11,0.75);border-radius:14px;padding:6px 12px;text-align:center;min-width:86px;box-shadow:0 4px 14px rgba(0,0,0,0.7);');
+      const val = mk('div', 'font-size:24px;font-weight:800;color:#fff;font-variant-numeric:tabular-nums;line-height:1.1;');
+      const del = mk('div', 'font-size:12px;font-weight:800;font-variant-numeric:tabular-nums;');
+      pill.append(val, del);
+      const track = mk('div', 'position:relative;width:32px;height:86%;min-height:84px;background:rgba(10,13,22,0.92);border:1.2px solid rgba(255,255,255,0.24);border-radius:16px;display:flex;flex-direction:column;justify-content:space-between;align-items:center;padding:4px 0;');
+      const up = mk('span', 'font-size:13px;font-weight:800;color:#86efac;');
+      up.textContent = '+';
+      const dn = mk('span', 'font-size:13px;font-weight:800;color:#fca5a5;');
+      dn.textContent = '−';
+      const thumb = mk('div', 'position:absolute;left:50%;width:20px;height:20px;border-radius:10px;background:#f59e0b;border:2px solid #fff;transform:translate(-50%,-50%);top:50%;');
+      track.append(up, dn, thumb);
+      ov.append(pill, track);
+      const mountHost = document.body || sc.el.parentElement || sc.el;
+      mountHost.append(ov);
+      sc.overlay = ov;
+      sc.valEl = val;
+      sc.delEl = del;
+      sc.thumbEl = thumb;
+    }
+    const delta = sc.currentValue - sc.initialValue;
+    sc.valEl.textContent = String(sc.currentValue);
+    sc.delEl.textContent = delta > 0 ? '+' + delta : (delta < 0 ? String(delta) : '±0');
+    sc.delEl.style.color = delta > 0 ? '#86efac' : (delta < 0 ? '#fca5a5' : '#94a3b8');
+    const pct = 50 - sc.norm * 38;
+    sc.thumbEl.style.top = pct.toFixed(1) + '%';
+    sc.thumbEl.style.background = sc.norm > 0.14 ? '#22c55e' : (sc.norm < -0.14 ? '#ef4444' : (sc.cfg.accentHex || '#f59e0b'));
+  };
 
   const cancelHold = () => {
     if (!activeHold) return;
@@ -4368,8 +4463,84 @@
       }
     }
 
+    const scrubEl = target.closest('[data-gfw-scrub]');
+    if (scrubEl && !viewActionBlocked(target, scrubEl)) {
+      try {
+        const cfg = JSON.parse(scrubEl.getAttribute('data-gfw-scrub') || '{}');
+        const rect = scrubEl.getBoundingClientRect ? scrubEl.getBoundingClientRect() : null;
+        const frac = Number(cfg.centerFraction || 0);
+        let inBand = true;
+        if (frac > 0 && frac < 1 && rect && rect.width > 0 && Number.isFinite(event.clientX)) {
+          const half = rect.width * frac * 0.5;
+          inBand = Math.abs(event.clientX - (rect.left + rect.width * 0.5)) <= half;
+        }
+        if (inBand && cfg.action) {
+          cancelScrub();
+          const delayMs = Math.max(120, parseInt(cfg.delayMs || '240', 10) || 240);
+          const sc = {
+            pointerId: event.pointerId,
+            el: scrubEl,
+            cfg,
+            startX: Number.isFinite(event.clientX) ? event.clientX : 0,
+            startY: Number.isFinite(event.clientY) ? event.clientY : 0,
+            halfSpan: Math.max(56, Math.min(((rect && rect.height) || 160) * 0.44, 150)),
+            initialValue: Number(cfg.initialValue || 0),
+            currentValue: Number(cfg.initialValue || 0),
+            norm: 0,
+            active: false,
+            lastTickMs: 0,
+            delayTimer: null,
+            tickTimer: null,
+            overlay: null,
+          };
+          const stepValue = (dir, mag) => {
+            let next = sc.currentValue + dir * mag;
+            if (cfg.minValue !== undefined && cfg.minValue !== null) next = Math.max(Number(cfg.minValue), next);
+            if (cfg.maxValue !== undefined && cfg.maxValue !== null) next = Math.min(Number(cfg.maxValue), next);
+            sc.currentValue = next;
+          };
+          const scheduleTick = () => {
+            sc.tickTimer = setTimeout(() => {
+              if (activeScrub !== sc || !sc.active || !sc.el.isConnected || isViewDisabled(sc.el)) {
+                cancelScrub();
+                return;
+              }
+              const mag = Math.abs(sc.norm);
+              if (mag >= 0.14) {
+                const dir = sc.norm > 0 ? 1 : -1;
+                const step = Math.max(1, Number(cfg.step || 1));
+                const fast = Math.max(step, Number(cfg.fastStep || 5));
+                const interval = mag >= 0.80 ? 95 : (mag >= 0.48 ? 70 : 190);
+                const amount = mag >= 0.80 ? fast : step;
+                const now = Date.now();
+                if (now - sc.lastTickMs >= interval) {
+                  sc.lastTickMs = now;
+                  stepValue(dir, amount);
+                  renderScrubOverlay(sc);
+                }
+              }
+              if (activeScrub === sc && sc.active) scheduleTick();
+            }, 30);
+          };
+          sc.delayTimer = setTimeout(() => {
+            if (activeScrub !== sc || !sc.el.isConnected || isViewDisabled(sc.el)) {
+              cancelScrub();
+              return;
+            }
+            cancelHold();
+            sc.active = true;
+            sc.lastTickMs = Date.now();
+            renderScrubOverlay(sc);
+            scheduleTick();
+          }, delayMs);
+          activeScrub = sc;
+        }
+      } catch (_) {}
+    }
+
     const holdEl = target.closest('[data-gfw-hold-action]');
     if (!holdEl || viewActionBlocked(target, holdEl)) return;
+    if (activeScrub && activeScrub.el === holdEl) return;
     if (inGuardMargin(holdEl, event.clientX, event.clientY, Number.isFinite(event.clientX) && Number.isFinite(event.clientY))) return;
     cancelHold();
     const delayMs = Math.max(50, parseInt(holdEl.dataset.gfwHoldDelay || '380', 10) || 380);
@@ -4406,6 +4577,35 @@
   });
 
   document.addEventListener('pointermove', (event) => {
+    if (activeScrub && (activeScrub.pointerId === undefined || activeScrub.pointerId === event.pointerId)) {
+      const sc = activeScrub;
+      if (!sc.el.isConnected || isViewDisabled(sc.el)) {
+        cancelScrub();
+        return;
+      }
+      const cx = Number.isFinite(event.clientX) ? event.clientX : sc.startX;
+      const cy = Number.isFinite(event.clientY) ? event.clientY : sc.startY;
+      if (!sc.active) {
+        if (Math.hypot(cx - sc.startX, cy - sc.startY) > 18) cancelScrub();
+      } else {
+        event.preventDefault?.();
+        const dy = -(cy - sc.startY);
+        const norm = Math.max(-1, Math.min(1, dy / sc.halfSpan));
+        const prevZ = sc.norm >= 0.14 ? 1 : (sc.norm <= -0.14 ? -1 : 0);
+        const nextZ = norm >= 0.14 ? 1 : (norm <= -0.14 ? -1 : 0);
+        sc.norm = norm;
+        if (prevZ === 0 && nextZ !== 0) {
+          const step = Math.max(1, Number(sc.cfg.step || 1));
+          let next = sc.currentValue + (nextZ > 0 ? step : -step);
+          if (sc.cfg.minValue !== undefined && sc.cfg.minValue !== null) next = Math.max(Number(sc.cfg.minValue), next);
+          if (sc.cfg.maxValue !== undefined && sc.cfg.maxValue !== null) next = Math.min(Number(sc.cfg.maxValue), next);
+          sc.currentValue = next;
+          sc.lastTickMs = Date.now();
+        }
+        renderScrubOverlay(sc);
+        return;
+      }
+    }
     if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
       const dx = (event.clientX ?? activeHold.startX) - activeHold.startX;
       const dy = (event.clientY ?? activeHold.startY) - activeHold.startY;
@@ -4494,6 +4694,30 @@
   });
 
   const finishPointer = (event, commit) => {
+    if (activeScrub && (activeScrub.pointerId === undefined || activeScrub.pointerId === event.pointerId)) {
+      const sc = activeScrub;
+      const wasActive = sc.active;
+      const connected = !!sc.el.isConnected && !isViewDisabled(sc.el);
+      const inDeadzone = Math.abs(sc.norm) < 0.14;
+      const delta = sc.currentValue - sc.initialValue;
+      const finalVal = sc.currentValue;
+      const cfg = sc.cfg;
+      const el = sc.el;
+      cancelScrub();
+      if (wasActive && commit && connected) {
+        const root = el.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
+        const state = root && initialized.get(root);
+        if (root && state) {
+          if (delta !== 0) {
+            const vals = { ...(cfg.values || {}), value: String(finalVal), delta: String(delta) };
+            void dispatchViewAction(root, state, cfg.action, vals, el);
+          } else if (inDeadzone && cfg.tapHoldAction) {
+            void dispatchViewAction(root, state, cfg.tapHoldAction, { ...(cfg.tapHoldValues || {}) }, el);
+          }
+        }
+        return;
+      }
+    }
     if (activeHold && (activeHold.pointerId === undefined || activeHold.pointerId === event.pointerId)) {
       cancelHold();
     }
@@ -4579,7 +4803,7 @@
       event.preventDefault();
       return;
     }
-    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240) {
+    if (Date.now() - lastHoldEndMs < 240 || Date.now() - lastDragEndMs < 240 || Date.now() - lastMotionDragEndMs < 240 || Date.now() - lastScrubEndMs < 240) {
       event.preventDefault();
       return;
     }

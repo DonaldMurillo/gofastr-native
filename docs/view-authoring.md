@@ -122,7 +122,22 @@ The options are `TapHaptic`, `TapFlash`, `TapGuard`, `TapGuardEdges`,
 `DragBanners`, `DragExcludeTarget`, `DragSnapshotSource`; `DropHighlight`,
 `DropBanner`, `DropParam(s)`; and `AnimDelay`, `AnimDamping`, `AnimRepeat`,
 `AnimInfinite`, `AnimAutoReverse`. `WithMotion` still attaches a motion
-driver next to them.
+driver next to them, and `OnScrub(ScrubAction{...})` attaches a press-and-hold
+vertical scrub gauge.
+
+### Press-and-hold scrub (`OnScrub`)
+
+`OnScrub` sends `Action` once on release with `Values` merged with `"value"`
+and `"delta"` (overwriting any keys of those names in `Values`). Both numbers
+are computed on the client from the last `InitialValue` it received and are not
+re-clamped by Go on dispatch, so the Go handler should clamp `"value"` against
+its own bounds and decide whether to apply `"value"` or `"delta"` if another
+update arrived during the gesture. When `TapHoldAction` is set and the user
+releases inside the center deadzone with `delta == 0`, the renderer dispatches
+`TapHoldAction` with `TapHoldValues`. `InitialValue`, `MinValue` and `MaxValue`
+must stay within ±1e9 (`MinValue <= InitialValue <= MaxValue` when set). UIKit
+and WebView show a trailing vertical gauge and readout; Android emits haptic
+ticks without a visual gauge; desktop and `nativeframe` ignore `OnScrub`.
 
 ## Conditions and lists
 

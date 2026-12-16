@@ -1265,9 +1265,27 @@ struct MobileViewMotion: Decodable, Equatable {
     let springDurationMs: Int?
 }
 
+struct MobileViewScrubAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let tapHoldAction: String?
+    let tapHoldValues: [String: String]?
+    let initialValue: Int
+    let minValue: Int?
+    let maxValue: Int?
+    let delayMs: Int?
+    let step: Int?
+    let fastStep: Int?
+    let centerFraction: Double?
+    let accentHex: String?
+    let label: String?
+    let haptic: String?
+}
+
 struct MobileViewGestures: Decodable, Equatable {
     let onTap: MobileViewAction?
     let onHold: MobileViewHoldAction?
+    let onScrub: MobileViewScrubAction?
     let draggable: MobileViewDragSource?
     let dropTarget: MobileViewDropZone?
     let motion: MobileViewMotion?

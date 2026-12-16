@@ -7,6 +7,18 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add `ViewGestures.OnScrub` (`ScrubAction`) for press-and-hold vertical
+  scrub gauges on `view/v1` nodes, with fluent `OnScrub` and `Scrub*` helpers
+  in `nativeui/view_builder.go`. Holding inside an optional horizontal
+  `CenterFraction` band arms continuous UI-thread stepping (`Step` / `FastStep`
+  clamped to optional `MinValue` / `MaxValue`, bounded to ±1,000,000,000) and
+  dispatches a single Go action on release with `"value"` and `"delta"` (or
+  `TapHoldAction` when released inside the center deadzone with `delta == 0`).
+  UIKit and WebView show a floating gauge and live delta readout; native Android
+  runs the UI-thread scrub loop with haptic ticks only (no visual gauge); the
+  desktop GPU and `nativeframe` renderers ignore `OnScrub`. VoiceOver, TalkBack,
+  and the WebView actions bar expose `±Step`, `±FastStep`, and exact-entry
+  custom actions.
 - Fix UIKit `view/v1` style patches, scroll sizing, keyboard dismissal, and
   startup time zone: `MobileInteractiveNodeView.applyStyle` now re-syncs
   gradient, blur, and shadow layer frames on live patches without a bounds
