@@ -1543,6 +1543,27 @@ test('view/v1 a control that hides itself sends its own action, not the next unk
   }
 });
 
+test('view/v1 hiding the focused control leaves a second activation on the view root', async (t) => {
+  const view = { kind: 'vstack', id: 'root', localState: { visible: { type: 'bool', bool: true } }, children: [
+    { kind: 'button', label: 'Hide hint', localMutation: { key: 'visible', op: 'toggle' },
+      bindings: { visible: { key: 'visible', op: 'truthy' } } },
+    { kind: 'button', label: 'Confirm', action: 'confirm' },
+  ] };
+  const fixture = await localFixture(async (cmd) => okAction(cmd), { view, actions: ['confirm'] });
+  t.after(() => fixture.depart());
+  const [hide, confirm] = fixture.root.querySelectorAll('[data-gfw-view-action]');
+  hide.focus();
+  hide.click();
+
+  assert.equal(hide.isConnected, false);
+  assert.equal(fixture.root.querySelector('[data-gfw-view-action]'), confirm);
+  assert.equal(fixture.document.activeElement, fixture.root.querySelector('[data-gfw-view]'));
+  fixture.document.activeElement.click();
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: fixture.document.activeElement, preventDefault() {} });
+  await flush();
+  assert.deepEqual(fixture.actions(), []);
+});
+
 const runFrames = (fixture, until) => {
   for (let i = 0; i < 200 && fixture.clock < until; i++) {
     fixture.clock += 16;

@@ -37,6 +37,10 @@ limitations:
   Go authorizes actions inside a closed `OpenKey` overlay, nodes hidden by a
   `Visible` binding, and `OnCompleteAction` on a `Disabled` node. App code
   must enforce authorization and state checks in Go action handlers.
+- When a local visibility change hides a focused control, WebView and Android
+  keep the remaining controls tied to their original positions in the view
+  tree. Keyboard focus moves to the view container. A second activation sends
+  no action until focus moves to another control.
 - A local-state scope or a `preserve` value on a node without an `ID` is
   keyed by the node's position, so a sibling Go inserts or removes before it
   moves the value to another node. Give such nodes an `ID`.
