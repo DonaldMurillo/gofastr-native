@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fix UIKit `view/v1` style patches, scroll sizing, keyboard dismissal, and
+  startup time zone: `MobileInteractiveNodeView.applyStyle` now re-syncs
+  gradient, blur, and shadow layer frames on live patches without a bounds
+  change; vertical `ScrollView` nodes with `MaxHeight` keep their hug
+  constraint 1pt below `UILabel` compression resistance (`749`) so overflowing
+  labels scroll instead of compressing while short content still shrinks;
+  software keyboards now dismiss on Return/Done, scroll drag, button taps, and
+  outside taps; and `GofastrNative.start()` exports `TZ` from the device's
+  current `TimeZone` before starting the Go backend.
 - Add `view/v1` UI primitives and sizing/clipping tokens across UIKit, Android,
   WebView, and the desktop GPU renderer: `ViewImage`, `ViewTextInput`,
   `ViewSlider`, `ViewPicker`, `ViewGrid` (fixed `Columns` and adaptive

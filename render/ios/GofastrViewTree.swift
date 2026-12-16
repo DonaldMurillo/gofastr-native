@@ -1145,8 +1145,11 @@ final class MobileViewTreeHost: UIView {
                 : stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ]
         if !isHorizontal, let mh = node.style?.maxHeight, mh > 0 {
+            // Stay 1pt below UILabel's vertical compression resistance (.defaultHigh = 750)
+            // so overflowing content scrolls instead of compressing child labels, while
+            // staying well above .defaultLow (250) so short content still shrinks tightly.
             let hug = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
-            hug.priority = .defaultLow
+            hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)
             constraints.append(hug)
         }
         NSLayoutConstraint.activate(constraints)
@@ -2735,7 +2738,9 @@ private final class MobileInteractiveNodeView: UIView {
             layer.shadowOffset = CGSize(width: CGFloat(shadow.dx ?? 0), height: CGFloat(shadow.dy ?? 0))
         }
         syncLayerGeometry()
-        setNeedsLayout()
+        if bounds.isEmpty {
+            setNeedsLayout()
+        }
     }
 
     private func makeGradientLayer(_ grad: MobileViewGradient) -> CAGradientLayer {
@@ -2943,6 +2948,7 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Dismiss the software keyboard when touching outside text inputs (including other form controls).
         if let touchView = touches.first?.view, !(touchView is UITextField || touchView is UITextView) {
             window?.endEditing(true)
         }
