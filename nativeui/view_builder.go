@@ -568,6 +568,22 @@ func (v View) OnHold(action string, opts ...HoldOption) View {
 	return v.editGestures(func(g *ViewGestures) { g.OnHold = &hold })
 }
 
+// OnScrub returns a copy of v with a press-and-hold vertical scrub gauge gesture.
+func (v View) OnScrub(scrub ScrubAction) View {
+	cp := scrub
+	cp.Values = maps.Clone(scrub.Values)
+	cp.TapHoldValues = maps.Clone(scrub.TapHoldValues)
+	if scrub.MinValue != nil {
+		mv := *scrub.MinValue
+		cp.MinValue = &mv
+	}
+	if scrub.MaxValue != nil {
+		mv := *scrub.MaxValue
+		cp.MaxValue = &mv
+	}
+	return v.editGestures(func(g *ViewGestures) { g.OnScrub = &cp })
+}
+
 // DragOption configures a drag source added with View.Draggable.
 type DragOption func(*DragSource)
 

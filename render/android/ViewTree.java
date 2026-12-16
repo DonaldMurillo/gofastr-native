@@ -1456,11 +1456,12 @@ final class ViewTree {
         JSONObject gestures = node.optJSONObject("gestures");
         JSONObject tap = gestures == null ? null : gestures.optJSONObject("onTap");
         JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
+        JSONObject scrub = gestures == null ? null : gestures.optJSONObject("onScrub");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
         JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
-                && (tap != null || hold != null || drag != null || motion != null);
+                && (tap != null || hold != null || scrub != null || drag != null || motion != null);
         boolean wantsFocus = false;
         if (gestures != null) {
             if (drag != null) {
@@ -1501,6 +1502,8 @@ final class ViewTree {
                 // Keyboard and TalkBack reach the "Drop on" actions from here.
                 view.setFocusable(true);
             }
+        } else if (scrub != null) {
+            attachScrubGesture(view, scrub);
         } else if (motion != null) {
             attachMotionGesture(mounted, motion, tap, hold);
         } else if (tap != null || hold != null) {
@@ -1512,6 +1515,138 @@ final class ViewTree {
             view.setEnabled(false);
             view.setClickable(true);
         }
+    }
+
+    private void attachScrubGesture(View view, JSONObject scrub) {
+        final long delayMs = Math.max(120L, scrub.optLong("delayMs", 240L));
+        final int initialValue = scrub.optInt("initialValue", 0);
+        final boolean hasMin = scrub.has("minValue") && !scrub.isNull("minValue");
+        final boolean hasMax = scrub.has("maxValue") && !scrub.isNull("maxValue");
+        final int minVal = hasMin ? scrub.optInt("minValue", Integer.MIN_VALUE) : Integer.MIN_VALUE;
+        final int maxVal = hasMax ? scrub.optInt("maxValue", Integer.MAX_VALUE) : Integer.MAX_VALUE;
+        final int step = Math.max(1, scrub.optInt("step", 1));
+        final int fastStep = Math.max(step, scrub.optInt("fastStep", 5));
+        final double centerFraction = scrub.optDouble("centerFraction", 0.0);
+        final String action = scrub.optString("action", "");
+        final String tapHoldAction = scrub.optString("tapHoldAction", "");
+        final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
+        final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
+        final float cancelPx = dpFloat(18);
+
+        view.setOnTouchListener(new View.OnTouchListener() {
+            float startX, startY, norm;
+            int currentValue = initialValue;
+            boolean pending = false;
+            boolean scrubbing = false;
+            long lastTickMs = 0L;
+            Runnable startRun;
+            Runnable tickRun;
+
+            private void stopTimers() {
+                if (startRun != null) handler.removeCallbacks(startRun);
+                if (tickRun != null) handler.removeCallbacks(tickRun);
+            }
+
+            private void applyStep(int dir, int mag) {
+                int next = currentValue + dir * mag;
+                if (hasMin && next < minVal) next = minVal;
+                if (hasMax && next > maxVal) next = maxVal;
+                if (next != currentValue) {
+                    currentValue = next;
+                    fireHaptic(view, "selection");
+                }
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                if (!v.isEnabled()) return false;
+                switch (ev.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        if (centerFraction > 0 && centerFraction < 1 && v.getWidth() > 0) {
+                            float half = (float) (v.getWidth() * centerFraction * 0.5);
+                            if (Math.abs(ev.getX() - v.getWidth() * 0.5f) > half) {
+                                return false;
+                            }
+                        }
+                        stopTimers();
+                        startX = ev.getX();
+                        startY = ev.getY();
+                        norm = 0f;
+                        currentValue = initialValue;
+                        pending = true;
+                        scrubbing = false;
+                        startRun = () -> {
+                            if (!pending) return;
+                            scrubbing = true;
+                            lastTickMs = SystemClock.uptimeMillis();
+                            fireHaptic(v, scrub.optString("haptic", "medium"));
+                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                            tickRun = new Runnable() {
+                                @Override
+                                public void run() {
+                                    if (!scrubbing) return;
+                                    float mag = Math.abs(norm);
+                                    if (mag >= 0.14f) {
+                                        int dir = norm > 0f ? 1 : -1;
+                                        long interval = mag >= 0.80f ? 95L : (mag >= 0.48f ? 70L : 190L);
+                                        int amt = mag >= 0.80f ? fastStep : step;
+                                        long now = SystemClock.uptimeMillis();
+                                        if (now - lastTickMs >= interval) {
+                                            lastTickMs = now;
+                                            applyStep(dir, amt);
+                                        }
+                                    }
+                                    handler.postDelayed(this, 30L);
+                                }
+                            };
+                            handler.postDelayed(tickRun, 30L);
+                        };
+                        handler.postDelayed(startRun, delayMs);
+                        return false;
+                    case MotionEvent.ACTION_MOVE:
+                        if (!pending && !scrubbing) return false;
+                        if (!scrubbing) {
+                            if (Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
+                                pending = false;
+                                stopTimers();
+                            }
+                            return false;
+                        }
+                        float halfSpan = Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150)));
+                        float nextNorm = Math.max(-1f, Math.min(1f, -(ev.getY() - startY) / halfSpan));
+                        int prevZ = norm >= 0.14f ? 1 : (norm <= -0.14f ? -1 : 0);
+                        int nextZ = nextNorm >= 0.14f ? 1 : (nextNorm <= -0.14f ? -1 : 0);
+                        norm = nextNorm;
+                        if (prevZ == 0 && nextZ != 0) {
+                            applyStep(nextZ > 0 ? 1 : -1, step);
+                            lastTickMs = SystemClock.uptimeMillis();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        boolean wasScrub = scrubbing;
+                        boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
+                        pending = false;
+                        scrubbing = false;
+                        stopTimers();
+                        if (wasScrub && commit && onAction != null) {
+                            int delta = currentValue - initialValue;
+                            if (delta != 0 && !action.isEmpty()) {
+                                Map<String, String> vals = new HashMap<>(baseVals);
+                                vals.put("value", String.valueOf(currentValue));
+                                vals.put("delta", String.valueOf(delta));
+                                onAction.accept(action, vals);
+                            } else if (delta == 0 && !tapHoldAction.isEmpty()) {
+                                onAction.accept(tapHoldAction, new HashMap<>(tapHoldVals));
+                            }
+                            return true;
+                        }
+                        return false;
+                    default:
+                        return false;
+                }
+            }
+        });
     }
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
