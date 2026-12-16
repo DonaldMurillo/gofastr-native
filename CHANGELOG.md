@@ -7,13 +7,14 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
-- Add `view/v1` multi-touch and direct-manipulation gestures across Go and UIKit:
+- Add UIKit-only `view/v1` gesture options for
   `ViewGestures.OnSwipe` (`SwipeAction` with directional and 1–4 finger touch
   counts plus VoiceOver actions), `ScrubAction.InstantDrag` (immediate
   touch-drag scrub that preserves quick `OnTap` and automatically hosts the
   floating gauge on a roomy ancestor for compact controls), and
   `DragSource.TapMultiply` (extra-finger taps while dragging increment the drop
-  count with live puck/banner badges and button tap guards).
+  count with live puck/banner badges). UIKit view-tree buttons suppress
+  activation during a drag or scrub and for 240 ms after a drag, scrub, or swipe.
 - Fix UIKit `view/v1` decoding stack overflows on arm64 iOS devices:
   `MobileViewNode` now stores its fields behind a pointer-sized copy-on-write
   `Storage` class and decodes non-`children` fields before recursing into

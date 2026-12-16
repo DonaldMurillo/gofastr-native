@@ -640,6 +640,13 @@ func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 		t.Fatalf("OnSwipe builder did not deep-copy Values")
 	}
 
+	localOnly := Box().WithLocalState("revealed", LocalBool(false)).OnSwipe(SwipeAction{
+		LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"},
+	})
+	if err := validateViewTree(localOnly, nil, nil); err != nil {
+		t.Fatalf("local-only onSwipe rejected: %v", err)
+	}
+
 	// DiffView / ApplyViewPatch round-trip preserves OnSwipe, InstantDrag, and TapMultiply.
 	minV := 0
 	full := Box().WithID("combo").
@@ -668,12 +675,21 @@ func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 		t.Fatalf("ApplyViewPatch lost Draggable.TapMultiply: %+v", applied.Gestures.Draggable)
 	}
 
+	tooManyValues := make(map[string]string, maxActionValueKeys+1)
+	for i := 0; i <= maxActionValueKeys; i++ {
+		tooManyValues["value"+strconv.Itoa(i)] = "1"
+	}
 	for _, tc := range []struct {
 		name string
 		view View
 		want string
 	}{
 		{"undeclared swipe", Box().OnSwipe(SwipeAction{Action: "missing"}), "undeclared onSwipe action"},
+		{"swipe without action or mutation", Box().OnSwipe(SwipeAction{}), "undeclared onSwipe action"},
+		{"bad swipe values key", Box().OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"oversized swipe value", Box().OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"seat": strings.Repeat("a", 513)}}), "invalid view action value key"},
+		{"too many swipe values", Box().OnSwipe(SwipeAction{Action: "open_card", Values: tooManyValues}), "too many view action values"},
+		{"undeclared swipe local key", Box().OnSwipe(SwipeAction{LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"}}), "undeclared local-state key"},
 		{"bad direction", Box().OnSwipe(SwipeAction{Action: "open_card", Direction: "diagonal"}), "invalid onSwipe direction"},
 		{"negative touches", Box().OnSwipe(SwipeAction{Action: "open_card", Touches: -1}), "invalid onSwipe touches"},
 		{"too many touches", Box().OnSwipe(SwipeAction{Action: "open_card", Touches: 5}), "invalid onSwipe touches"},
