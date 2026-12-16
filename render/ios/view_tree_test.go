@@ -477,3 +477,31 @@ func TestUIKitViewStyleKeyboardAndTZSourceContracts(t *testing.T) {
 		t.Fatalf("GofastrNative.swift must export TZ before backend.start(directory) (tzIdx=%d startIdx=%d)", tzIdx, startCallIdx)
 	}
 }
+
+func TestUIKitViewScrubSourceContracts(t *testing.T) {
+	viewTree := readSource(t, Sources, "GofastrViewTree.swift")
+	components := readSource(t, Sources, "GofastrComponents.swift")
+
+	requireTokens(t, components, "MobileViewScrubAction wire model",
+		"struct MobileViewScrubAction: Decodable, Equatable",
+		"let onScrub: MobileViewScrubAction?",
+	)
+
+	requireTokens(t, viewTree, "UIKit OnScrub hit-testing, disabled guard, deadzone, lifecycle, and VoiceOver contracts",
+		"var hasScrubRecognizer = false",
+		"tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer",
+		"tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || offersMotionActions",
+		"let scrubDisabled = m.node.disabled == true",
+		"wrapper.hasScrubRecognizer = true",
+		"lp.isEnabled = !scrubDisabled",
+		"wrapper.actionsDisabled || gr.mounted?.node.disabled == true",
+		"cancelActiveScrub()",
+		"let inDeadzone = abs(state.norm) < 0.14",
+		"else if inDeadzone, let tapHold = scrub.tapHoldAction",
+		`name: "Increase \(label) by \(step)"`,
+		`name: "Decrease \(label) by \(step)"`,
+		`name: "Increase \(label) by \(fast)"`,
+		`name: "Decrease \(label) by \(fast)"`,
+		`name: "Set exact \(label)"`,
+	)
+}
