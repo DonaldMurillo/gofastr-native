@@ -568,6 +568,14 @@ func (v View) OnHold(action string, opts ...HoldOption) View {
 	return v.editGestures(func(g *ViewGestures) { g.OnHold = &hold })
 }
 
+// OnSwipe returns a copy of v that runs a directional single- or multi-finger swipe action.
+func (v View) OnSwipe(swipe SwipeAction) View {
+	cp := swipe
+	cp.Values = maps.Clone(swipe.Values)
+	cp.LocalMutation = cloneLocalMutation(swipe.LocalMutation)
+	return v.editGestures(func(g *ViewGestures) { g.OnSwipe = &cp })
+}
+
 // OnScrub returns a copy of v with a press-and-hold vertical scrub gauge gesture.
 func (v View) OnScrub(scrub ScrubAction) View {
 	cp := scrub
@@ -598,6 +606,11 @@ func DragMultiTouchRemove() DragOption { return func(d *DragSource) { d.MultiTou
 // DragSwirl multiplies the dragged count by circling, up to maxCount (0..99).
 func DragSwirl(maxCount int) DragOption {
 	return func(d *DragSource) { d.SwirlMultiply, d.SwirlMax = true, maxCount }
+}
+
+// DragTapMultiply increments the dragged count on extra finger taps while dragging, up to maxCount (0..99).
+func DragTapMultiply(maxCount int) DragOption {
+	return func(d *DragSource) { d.TapMultiply, d.SwirlMax = true, maxCount }
 }
 
 // DragBanners sets the feedback text shown on a drop and on a removal.
