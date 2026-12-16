@@ -47,6 +47,7 @@ public final class GofastrOfflineMapsAdapterTest {
         testCapabilitiesAndInvalidRequests(new File(base, "caps"));
         testBoundsKeyValidation(new File(base, "bounds"));
         testExecutorExceptionUsesFixedMessage(new File(base, "executor"));
+        testTileWriteFailureHidesStoragePath(new File(base, "write-failure"));
         testAndroidNetworkPolicyMeteredAndOffline(new File(base, "network"));
         testSingleSettleSink(new File(base, "sink"));
         testLifecyclePauseStopDestroyFiltering(new File(base, "lifecycle"));
@@ -102,6 +103,8 @@ public final class GofastrOfflineMapsAdapterTest {
             req.optJSONObject("bounds").remove(key);
             JSONObject out = performSync(adapter, env.host, req);
             assertEq("failed", out.optString("status", ""), "missing bounds." + key + " rejected");
+            assertEq("Bounds require south, west, north, and east.", out.optString("message", ""),
+                    "missing bounds." + key + " uses the bounds-key message");
         }
 
         // Missing zoom/maxBytes keys
@@ -110,6 +113,8 @@ public final class GofastrOfflineMapsAdapterTest {
             req.remove(key);
             JSONObject out = performSync(adapter, env.host, req);
             assertEq("failed", out.optString("status", ""), "missing " + key + " rejected");
+            assertEq("Download requires minZoom, maxZoom, and maxBytes.", out.optString("message", ""),
+                    "missing " + key + " uses the required-key message");
         }
 
         JSONObject malformedBounds = validDownloadJson();
@@ -137,6 +142,31 @@ public final class GofastrOfflineMapsAdapterTest {
                 "executor exception uses fixed message");
         assertEq("completed", performSync(adapter, env.host, validDownloadJson()).optString("status", ""),
                 "executor exception releases policy slot");
+    }
+
+    private static void testTileWriteFailureHidesStoragePath(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        TestEnv env = new TestEnv(root, true, false);
+        env.resume();
+        File storage = new File(root, "gofastr-offlinemaps");
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> {
+            // Put a directory where the tile file goes, so the tile write
+            // fails with an IOException naming the private storage path.
+            File[] staging = storage.listFiles((dir, name) -> name.endsWith(".tmp"));
+            assertTrue(staging != null && staging.length == 1, "one staging directory exists");
+            assertTrue(new File(staging[0], "tiles/0/0/0.png").mkdirs(), "create directory at tile path");
+            return PNG_TILE;
+        });
+        JSONObject out = performSync(adapter, env.host, validDownloadJson());
+        assertEq("failed", out.optString("status", ""), "tile write failure fails download");
+        String message = out.optString("message", "");
+        assertEq("Offline map download failed.", message, "tile write failure uses fixed message");
+        for (String secret : new String[] {
+                root.getPath(), root.getName(), "gofastr-offlinemaps", "mappack-", ".tmp", "tiles", "0.png" }) {
+            assertTrue(!message.contains(secret), "settled message must not contain " + secret);
+        }
+        String[] left = storage.list();
+        assertEq(0, left == null ? 0 : left.length, "tile write failure leaves no staging or pack");
     }
 
     private static void testAndroidNetworkPolicyMeteredAndOffline(File root) throws Exception {

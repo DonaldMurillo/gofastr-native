@@ -142,7 +142,9 @@ settle requests as `unsupported`.
     traversal `packId` refusal, and `clear` orphan sweeping.
   - `TestAndroidGofastrOfflineMapsAdapterJVM` compiles and runs unmodified
     `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against minimal
-    Android stubs covering capability/operation discovery, bounds-key checks,
+    Android stubs covering capability/operation discovery, bounds-key and
+    required-key messages, a fixed message with no storage path, pack ID or
+    tile coordinate when a tile write fails,
     metered/offline `ConnectivityManager` gating, single-settlement sink
     behavior, operation-scoped pause/stop/destroy callbacks with delayed
     removal, fixed messages for malformed bounds and executor rejection,
@@ -150,8 +152,11 @@ settle requests as `unsupported`.
     recreated factories, and the resumed-activity gate for `download`.
 - `TestAndroidOfflineMapsCompileAgainstSDK` (`javac --release 11`) and
   `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`
-  passed locally against SDK platform `android-36`. The package-level CI log
-  reports the Go package result and omits individual test outcomes.
+  passed locally against SDK platform `android-36`. The compile test skips
+  when it finds no SDK platform `android.jar`, and the `--java` check then
+  reports Java compilation as not checked. CI runs `go test` without `-v`, so
+  its log reports the Go package result and does not show whether this test
+  compiled or skipped.
 - `GOWORK=off go vet ./extension/offlinemaps/...` and
   `GOWORK=off GOOS=linux CGO_ENABLED=0 go vet ./extension/offlinemaps/...`.
 
