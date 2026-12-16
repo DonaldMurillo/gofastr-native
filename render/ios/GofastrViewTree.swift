@@ -1146,7 +1146,7 @@ final class MobileViewTreeHost: UIView {
         ]
         if !isHorizontal, let mh = node.style?.maxHeight, mh > 0 {
             let hug = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
-            hug.priority = .defaultHigh
+            hug.priority = .defaultLow
             constraints.append(hug)
         }
         NSLayoutConstraint.activate(constraints)
