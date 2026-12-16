@@ -37,16 +37,21 @@ limitations:
   Go authorizes actions inside a closed `OpenKey` overlay, nodes hidden by a
   `Visible` binding, and `OnCompleteAction` on a `Disabled` node. App code
   must enforce authorization and state checks in Go action handlers.
-- WebView click, Enter/Space keydown, and switch `change` handlers run
-  `runViewLocal` before reading `data-gfw-view-action` and values from the
-  element (and Android slider `commit` / picker `choose` read `mounted.node`
-  after `runLocal`), so a control that hides itself on tap can dispatch an
-  adjacent unidentified sibling's action.
-- Verification covers Go validation/patch tests, WebView DOM tests, Android
-  source/JVM checks, and desktop GPU tests. `TestUIKitViewLocalStateAndSequences`
-  is not in the macOS CI `-run` list, so UIKit local-state/sequence behavior
-  is **NOT RUN** in CI. Live simulator/emulator animation and Reduce Motion
-  acceptance are **NOT RUN**.
+- A local-state scope or a `preserve` value on a node without an `ID` is
+  keyed by the node's position, so a sibling Go inserts or removes before it
+  moves the value to another node. Give such nodes an `ID`.
+- Verification covers Go validation/store/patch tests, WebView DOM tests,
+  Android JVM fixtures of `LocalStore`, `SeqRunner` and the value controls,
+  and desktop GPU tests. Every renderer reads a control's action and values
+  before its `LocalMutation` re-renders the tree, so a control that hides
+  itself sends its own action, not the next unkeyed sibling's: WebView DOM
+  tests cover the click, Enter/Space, switch, accessibility-hold and
+  overlay-dismiss handlers, and Android JVM fixtures run the slider commit,
+  picker choice and overlay dismiss taken from `ViewTree.java`.
+  `TestUIKitViewLocalStateAndSequences` and
+  `TestUIKitViewPrimitiveControls` are in the macOS CI `-run` list. Live
+  simulator/emulator animation, Reduce Motion on devices, TalkBack and
+  VoiceOver acceptance are **NOT RUN**.
 
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go

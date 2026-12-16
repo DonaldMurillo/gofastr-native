@@ -2980,10 +2980,10 @@ final class ViewTree {
     }
 
     /** Sends a control's action with its value merged into the node's values. */
-    private void sendValue(MountedNode m, String action, String value) {
-        if (m == null || action == null || action.isEmpty() || onAction == null) return;
-        if (m.node.optBoolean("disabled", false)) return;
-        Map<String, String> values = new LinkedHashMap<>(decodeValues(m.node.optJSONObject("values")));
+    private void sendValue(JSONObject node, String action, String value) {
+        if (node == null || action == null || action.isEmpty() || onAction == null) return;
+        if (node.optBoolean("disabled", false)) return;
+        Map<String, String> values = new LinkedHashMap<>(decodeValues(node.optJSONObject("values")));
         values.put("value", value);
         onAction.accept(action, values);
     }
@@ -3359,7 +3359,7 @@ final class ViewTree {
             handler.removeCallbacks(changeTask);
             changePending = false;
             dirty = false;
-            if (mounted != null) sendValue(mounted, mounted.node.optString("changeAction", ""), text());
+            if (mounted != null) sendValue(mounted.node, mounted.node.optString("changeAction", ""), text());
         }
 
         /** Sends a pending change now, as leaving the field does. */
@@ -3371,7 +3371,7 @@ final class ViewTree {
             handler.removeCallbacks(changeTask);
             changePending = false;
             dirty = false;
-            if (mounted != null) sendValue(mounted, mounted.node.optString("action", ""), text());
+            if (mounted != null) sendValue(mounted.node, mounted.node.optString("action", ""), text());
         }
     }
 
@@ -3447,10 +3447,13 @@ final class ViewTree {
             double value = value();
             if (lastSent != null && lastSent == value) return;
             lastSent = value;
-            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
-                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
+            // Keep the node from before the local change: its re-render can hand this
+            // mounted node to the next unkeyed sibling of the same kind.
+            JSONObject node = mounted == null ? null : mounted.node;
+            if (node != null && !node.optBoolean("disabled", false)) {
+                runLocal(node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
             }
-            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), formatViewNumber(value));
+            sendValue(node, node == null ? "" : node.optString("action", ""), formatViewNumber(value));
         }
     }
 
@@ -3576,10 +3579,12 @@ final class ViewTree {
         private void choose(String value) {
             if (value.equals(selected)) return;
             selected = value;
-            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
-                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("string", false, 0, value));
+            // Keep the node from before the local change, as a slider does.
+            JSONObject node = mounted == null ? null : mounted.node;
+            if (node != null && !node.optBoolean("disabled", false)) {
+                runLocal(node.optJSONObject("localMutation"), new LocalValue("string", false, 0, value));
             }
-            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), value);
+            sendValue(node, node == null ? "" : node.optString("action", ""), value);
         }
     }
 
