@@ -6403,9 +6403,12 @@ reboot, scheduler delivery, Doze and TalkBack checks are **NOT RUN** for named
 jobs.
 
 [In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS
-and pass through each verified transaction's `JWSRepresentation` (validated up
-to 16,384 bytes in `device/iap`) across `purchase`, `entitlements`, `updates`,
-and `subscriptionStatus`.
+and pass through each transaction's `JWSRepresentation` (verified on device;
+unverified in Go, which checks only its length) across `purchase`,
+`entitlements`, `updates`, and `subscriptionStatus`. A JWS over 16,384 bytes is
+cleared on its own transaction by the UIKit adapter and the Go runtime instead
+of failing the result. Apps must verify the JWS on their server before
+trusting it.
 The storefront demo includes a local StoreKit catalog and simulator UI tests;
 live simulator and hardware StoreKit JWS checks for `JWSRepresentation` are
 **NOT RUN**.
