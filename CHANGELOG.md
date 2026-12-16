@@ -25,8 +25,8 @@ This repository holds two Go modules, tagged separately:
   no longer fails validation. WebView sends `MaxLength` as
   `data-gfw-max-length` instead of `maxlength`. Android secure text inputs
   set `IME_FLAG_NO_PERSONALIZED_LEARNING`.
-- Fixed: the desktop GPU renderer refuses a `data:` image whose payload is
-  over 512 KiB before decoding it, without relying on `view/v1` validation.
+- Fixed: the desktop GPU renderer refuses a `data:` image whose decoded payload
+  is over 512 KiB before decoding it, without relying on `view/v1` validation.
 - Tests: secure text inputs are checked as password fields on WebView (script
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the

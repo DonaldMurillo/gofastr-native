@@ -45,7 +45,8 @@ UIKit, native Android, WebView, and the desktop GPU renderer.
   other than JPEG, ImageIO may decode the full source before scaling it.
 - Android `view/v1` images stop reading at 8 MiB and decode with
   `inSampleSize` so no side passes 4096 px; the desktop refuses a `data:`
-  source over 512 KiB and a header side over 4096 px before decoding.
+  image whose decoded payload is over 512 KiB (base64 text up to about
+  683 KiB) and a header side over 4096 px before decoding.
   `TestAndroidViewImageDecodeIsBounded` (JVM, with a stand-in for
   `BitmapFactory`) and `TestViewImageDecodeIsBounded` check these bounds.
 - `TestUIKitViewPrimitivePatchRoundTrip` and `TestUIKitViewPrimitiveControls`
