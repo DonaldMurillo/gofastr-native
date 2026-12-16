@@ -1,9 +1,40 @@
 import Foundation
 
+// Records every request the URL loading system hands to TransferProtocol, so
+// checks can see exactly which headers reached each URL.
+private final class SeenRequests: @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests: [String: [URLRequest]] = [:]
+
+    func add(_ request: URLRequest) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let path = request.url?.path ?? ""
+        requests[path, default: []].append(request)
+        return requests[path]!.count
+    }
+
+    func last(_ path: String) -> URLRequest? {
+        lock.lock()
+        defer { lock.unlock() }
+        return requests[path]?.last
+    }
+}
+
+// Redirect targets for the header-stripping checks, keyed by the redirecting path.
+private let redirectTargets = [
+    "/redirect-same": "https://example.org:443/target-same",
+    "/redirect-host": "https://cdn.example.net/target-host",
+    "/redirect-port": "https://example.org:8443/target-port",
+    "/redirect-http": "http://example.org/target-http",
+    "/redirect-user": "https://user@example.org/target-user",
+]
+
 // Intercept every request. A short first response leaves a checkpoint for a
 // second manager to resume without using a live server.
 private final class TransferProtocol: URLProtocol {
     static let finishDownload = DispatchSemaphore(value: 0)
+    static let seen = SeenRequests()
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -11,9 +42,16 @@ private final class TransferProtocol: URLProtocol {
 
     override func startLoading() {
         let url = request.url!
+        let attempt = Self.seen.add(request)
         var code = 200
         var headers = ["ETag": "\"one\""]
         var body = "abc"
+        if let target = redirectTargets[url.path] {
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: "HTTP/1.1",
+                                           headerFields: ["Location": target])!
+            client!.urlProtocol(self, wasRedirectedTo: URLRequest(url: URL(string: target)!), redirectResponse: response)
+            return
+        }
         switch url.path {
         case "/checkpoint":
             headers["Content-Type"] = "application/octet-stream"
@@ -26,6 +64,28 @@ private final class TransferProtocol: URLProtocol {
                 body = "def"
             } else {
                 headers["Content-Length"] = "6"
+            }
+        case "/changed-200", "/changed-206":
+            // The first response stops after 3 of 6 bytes. The resource then changes to "uvwxyz".
+            if request.value(forHTTPHeaderField: "Range") != nil {
+                precondition(request.value(forHTTPHeaderField: "If-Range") == "\"one\"")
+                headers["ETag"] = "\"two\""
+                if url.path == "/changed-206" {
+                    // A server that ignores If-Range and answers with bytes of the new version.
+                    code = 206
+                    headers["Content-Range"] = "bytes 3-5/6"
+                    headers["Content-Length"] = "3"
+                    body = "xyz"
+                } else {
+                    headers["Content-Length"] = "6"
+                    body = "uvwxyz"
+                }
+            } else {
+                headers["Content-Length"] = "6"
+                if attempt > 1 {
+                    headers["ETag"] = "\"two\""
+                    body = "uvwxyz"
+                }
             }
         case "/retry":
             precondition(request.httpMethod == "PUT" && request.value(forHTTPHeaderField: "Range") == nil)
@@ -104,6 +164,57 @@ private final class Checks {
     func request(_ path: String, _ name: String) -> Object {
         ["operation": "enqueue", "url": "https://example.org/" + path + "?secret=query",
          "direction": "download", "localPath": name, "maxBytes": 6]
+    }
+
+    // Caller headers reach a same-origin redirect target only. A redirect to another host or
+    // port gets none of them, and a redirect to plain HTTP or to a URL with userinfo is not followed.
+    func checkRedirects() throws {
+        func follow(_ path: String) throws -> String {
+            var job = request(path, path)
+            job["headers"] = ["Authorization": "Bearer hidden", "X-Api-Key": "key"]
+            return try call(job)["id"] as! String
+        }
+        let same = try follow("redirect-same")
+        _ = try wait(same, "completed")
+        let kept = TransferProtocol.seen.last("/target-same")!
+        precondition(kept.value(forHTTPHeaderField: "Authorization") == "Bearer hidden")
+        precondition(kept.value(forHTTPHeaderField: "X-Api-Key") == "key")
+        for path in ["redirect-host", "redirect-port"] {
+            let id = try follow(path)
+            _ = try wait(id, "completed")
+            let stripped = TransferProtocol.seen.last(path.replacingOccurrences(of: "redirect-", with: "/target-"))!
+            precondition(stripped.value(forHTTPHeaderField: "Authorization") == nil)
+            precondition(stripped.value(forHTTPHeaderField: "X-Api-Key") == nil)
+        }
+        for path in ["redirect-http", "redirect-user"] {
+            let id = try follow(path)
+            var tries = 0
+            while TransferProtocol.seen.last("/" + path) == nil {
+                tries += 1
+                precondition(tries < 500, "redirecting request did not start")
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            // Give a wrongly followed redirect time to reach the target before checking.
+            Thread.sleep(forTimeInterval: 0.3)
+            precondition(TransferProtocol.seen.last(path.replacingOccurrences(of: "redirect-", with: "/target-")) == nil)
+            _ = try call(["operation": "cancel", "transferId": id])
+        }
+        _ = try call(["operation": "cleanup"])
+    }
+
+    // A resumed download whose resource changed is downloaded again from byte 0, whether the
+    // server answers 200 or wrongly sends a 206 with the new ETag. The old prefix is never kept.
+    func checkChangedResource(_ files: URL) throws {
+        for path in ["changed-200", "changed-206"] {
+            let id = try call(request(path, path))["id"] as! String
+            let paused = try wait(id, "paused")
+            precondition(paused["bytesTransferred"] as? Int == 3)
+            _ = try call(["operation": "resume", "transferId": id])
+            _ = try wait(id, "completed")
+            let saved = try Data(contentsOf: files.appendingPathComponent(path))
+            precondition(saved == Data("uvwxyz".utf8))
+        }
+        _ = try call(["operation": "cleanup"])
     }
 
     func checkPromotion(_ root: URL) throws {
@@ -206,6 +317,8 @@ private final class Checks {
         for flag: Any in [true, "false", 0, NSNull()] {
             reject(["operation": "status", "allowMetered": flag])
         }
+        try checkRedirects()
+        try checkChangedResource(files)
         try checkPromotion(root)
         _ = try call(["operation": "cleanup", "allowMetered": false])
         let valid = request("resume", "reports/item")

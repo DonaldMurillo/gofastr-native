@@ -97,8 +97,10 @@ return nativeui.Result{
   (up to 3 hops), strictly re-validated as `https://` without userinfo, and
   strip **all** caller-supplied headers (`Authorization`, `Proxy-Authorization`,
   `X-Api-Key`, custom token headers, and any other caller header) whenever the
-  origin (scheme, host, or effective port) changes. Same-origin redirects
-  preserve validated headers.
+  origin (scheme, host, or effective port) changes, and stay stripped if a later
+  hop returns to the first origin. A redirect to `http://` or to a URL with
+  userinfo is not followed, so no request, with or without credentials, leaves
+  HTTPS. Same-origin redirects preserve validated headers.
 - **Forbidden-header denylist**: Custom headers are capped at `8` entries
   (`MaxHeaders`) and filtered through a forbidden-header denylist rejecting
   framing, routing, cookie, and range headers (`Host`, `Content-Length`,
@@ -162,7 +164,7 @@ return nativeui.Result{
 | Target | Status |
 |---|---|
 | Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK 36 compilation passed locally. The per-test SDK compilation result in CI is unverified. |
-| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests. |
+| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests, including cross-origin (host and port) redirect header stripping, refused `http://` and userinfo redirect targets, and a resumed download whose resource changed (`200 OK` and a mismatched-ETag `206`). |
 | WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
@@ -192,10 +194,10 @@ return nativeui.Result{
   stripping, and replacement during finishing teardown while an old worker is
   still active. The JVM checks also reject references to API 26 filesystem
   classes in the transfer policy and adapter.
-- **Local Android SDK 36 compilation** (`TestAndroidTransfersCompileAgainstSDK`
-  and `gofastr-native extension check --pkg ./extension/transfers --java`) passed
-  against `android.jar` and the native renderer. The per-test SDK compilation
-  result in CI is unverified.
+- **Android SDK compilation** (`TestAndroidTransfersCompileAgainstSDK` and
+  `gofastr-native extension check --pkg ./extension/transfers --java`): **NOT RUN**.
+  CI installs no Android SDK, so the test skips and `extension check` reports
+  `NOT CHECKED: Java compilation`; no committed evidence records a pass.
 
 ### Checks NOT RUN
 
