@@ -59,8 +59,10 @@ final class MobileViewImageLoader: NSObject, URLSessionDataDelegate, @unchecked 
     /// The longest side of a decoded image, as on Android and the desktop.
     static let maxSide = 4096
     /// Images whose header claims more are refused before any pixel decodes.
+    /// The pixel limit matches the desktop's 4096 by 4096 bound, so a format
+    /// that ImageIO decodes in full before scaling holds at most 64 MiB.
     static let maxSourceSide = 16_384
-    static let maxSourcePixels = 64_000_000
+    static let maxSourcePixels = 4096 * 4096
 
     private let cache = NSCache<NSString, UIImage>()
     private(set) var session: URLSession!

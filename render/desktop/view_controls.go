@@ -869,6 +869,11 @@ func (h *viewHost) tickControls(now time.Time) (acted, waiting bool) {
 // viewMaxImageSide caps a decoded image's side in pixels.
 const viewMaxImageSide = 4096
 
+// viewMaxImageBytes caps a data image's decoded bytes. view/v1 validation
+// already refuses a source over 512 KiB; this keeps the decoder bounded
+// without relying on that.
+const viewMaxImageBytes = 512 << 10
+
 type viewDecodedImage struct {
 	img  image.Image
 	w, h int
@@ -899,7 +904,7 @@ func viewDecode(source string) *viewDecodedImage {
 	d := &viewDecodedImage{}
 	viewImages.entries[source] = d
 	_, payload, found := strings.Cut(source, ";base64,")
-	if !found {
+	if !found || base64.StdEncoding.DecodedLen(len(payload)) > viewMaxImageBytes+2 {
 		return d
 	}
 	raw, err := base64.StdEncoding.DecodeString(payload)

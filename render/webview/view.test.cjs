@@ -1265,6 +1265,57 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   fixture.depart();
 });
 
+test('view/v1 secure text inputs build and patch as password fields', async () => {
+  const go = { kind: 'button', id: 'go', label: 'Go', action: 'go' };
+  const pin = (secure, keyboard) => ({ kind: 'text-input', id: 'pin', label: 'PIN', action: 'save', keyboard, ...(secure ? { secure: true } : {}) });
+  const patches = [{ op: 'replace', path: [], node: { kind: 'vstack', id: 'root', children: [go, pin(true, 'number')] } }];
+  let revision = 1;
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind === 'refresh-view') {
+      const op = patches.shift();
+      if (!op) return { changed: false, viewRevision: revision };
+      revision++;
+      return { changed: true, viewRevision: revision, viewPatch: { baseRevision: revision - 1, ops: [op] } };
+    }
+    return actionResponder([])(cmd, fx);
+  }, {
+    config: { route: '/pin', routes: [{ path: '/pin', actions: ['go', 'save'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [go] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  stack.append(el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'go' }, 'Go'));
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
+  const step = async () => {
+    byId('go').click();
+    for (let i = 0; i < 4; i++) await flush();
+  };
+
+  // The builder makes a secure field a password field, whatever its keyboard.
+  await step();
+  const input = byId('pin');
+  assert.equal(input.tagName, 'INPUT');
+  assert.equal(input.getAttribute('type'), 'password', 'a secure field built in the page is a password field');
+  assert.equal(input.getAttribute('autocomplete'), 'current-password');
+
+  // set-value can turn a field plain and back to secure in place.
+  patches.push({ op: 'set-value', path: [1], keyboard: 'number' });
+  await step();
+  assert.strictEqual(byId('pin'), input, 'set-value patches the field in place');
+  assert.equal(input.getAttribute('type'), 'text', 'a field that turns plain shows its text');
+  assert.equal(input.getAttribute('inputmode'), 'numeric');
+  patches.push({ op: 'set-value', path: [1], keyboard: 'number', secure: true });
+  await step();
+  assert.strictEqual(byId('pin'), input, 'set-value patches the field in place');
+  assert.equal(input.getAttribute('type'), 'password', 'a field that turns secure must stop showing its text');
+  assert.equal(input.getAttribute('autocomplete'), 'current-password');
+  fixture.depart();
+});
+
 // --- view/v1 client-side local state and animation sequences ---
 
 const localView = () => ({

@@ -2,13 +2,19 @@ package nativeui
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
 
 const viewSecureSample = "hunter2-view-secret"
+
+// viewOrdinaryAsk is a value of the ordinary "rename" input that makes its
+// action ask for confirmation.
+const viewOrdinaryAsk = "Ada Lovelace"
 
 // viewSecureFixture opens a screen whose view holds a secure text input
 // (submit "login", change "typing") beside an ordinary slider ("vol") and
@@ -41,8 +47,13 @@ func viewSecureFixture(t *testing.T, observer Observer, respond func(Request)) (
 				}
 				return Result{}, nil
 			},
-			"vol":    func(context.Context, Request) (Result, error) { return Result{}, nil },
-			"rename": func(context.Context, Request) (Result, error) { return Result{}, nil },
+			"vol": func(context.Context, Request) (Result, error) { return Result{}, nil },
+			"rename": func(_ context.Context, request Request) (Result, error) {
+				if request.Values["value"] == viewOrdinaryAsk {
+					return Result{Presentation: presentation}, nil
+				}
+				return Result{}, nil
+			},
 		},
 		Presentations: map[string]Respond{"confirm": func(_ context.Context, request Request, _ PresentationResult) (Result, error) {
 			respond(request)
@@ -263,6 +274,77 @@ func TestSecureViewTextInputIsNotKeptInReceipts(t *testing.T) {
 	}
 	if len(events) == 0 {
 		t.Fatal("the trace observer did not run")
+	}
+}
+
+// TestSecureRetryHashIsKeyedPerRuntime checks that the hash a receipt keeps
+// for a submission with secure input is keyed: it is not the plain SHA-256
+// of the submission, which could be checked against guessed passwords, and
+// two runtimes hash the same submission differently.
+func TestSecureRetryHashIsKeyedPerRuntime(t *testing.T) {
+	values := map[string]string{"form": "sign-in", "value": viewSecureSample}
+	encoded, err := json.Marshal(struct{ Values, DraftNumbers map[string]string }{values, nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := sha256.Sum256(encoded)
+	var hashes [][sha256.Size]byte
+	for range 2 {
+		rt, send, base := viewSecureFixture(t, nil, func(Request) {})
+		login := base
+		login.Kind, login.RequestID, login.Action, login.Values = "action", "login", "login", values
+		if reply := send(login); reply.Error != nil {
+			t.Fatalf("login: %+v", reply.Error)
+		}
+		record := rt.sessions[base.Instance].actions["login"]
+		if record == nil || record.actionValues == ([sha256.Size]byte{}) {
+			t.Fatal("the receipt has no retry hash for a submission with secure input")
+		}
+		if record.actionValues == plain {
+			t.Fatal("the retry hash is the unkeyed SHA-256 of the submission")
+		}
+		hashes = append(hashes, record.actionValues)
+	}
+	if hashes[0] == hashes[1] {
+		t.Fatal("two runtimes share a retry hash key")
+	}
+}
+
+// TestRespondAfterOrdinaryViewActionKeepsValue checks that a secure input on
+// the screen drops "value" only from a secure input's actions: a presentation
+// response after an ordinary text input's action still gets its value.
+func TestRespondAfterOrdinaryViewActionKeepsValue(t *testing.T) {
+	var got []map[string]string
+	rt, send, base := viewSecureFixture(t, nil, func(request Request) { got = append(got, request.Values) })
+	for i, repeat := range []map[string]string{nil, {"value": viewOrdinaryAsk}} {
+		id := strconv.Itoa(i)
+		rename := base
+		rename.Kind, rename.RequestID, rename.Action = "action", "rename-"+id, "rename"
+		rename.Values = map[string]string{"value": viewOrdinaryAsk}
+		if reply := send(rename); reply.Error != nil {
+			t.Fatalf("rename: %+v", reply.Error)
+		}
+		if record := rt.sessions[base.Instance].actions[rename.RequestID]; record == nil || record.inputValues["value"] != viewOrdinaryAsk {
+			t.Fatal("an ordinary text input's value was dropped from its receipt")
+		}
+		rename.Kind = "complete"
+		presented := send(rename)
+		if presented.Error != nil || presented.PresentationID == "" {
+			t.Fatalf("presentation was not admitted: %+v", presented)
+		}
+		respond := base
+		respond.Kind, respond.RequestID, respond.PresentationID, respond.Choice = "respond", "respond-"+id, presented.PresentationID, "yes"
+		respond.Values = repeat
+		if reply := send(respond); reply.Error != nil {
+			t.Fatalf("respond: %+v", reply.Error)
+		}
+		if len(got) != i+1 || got[i]["value"] != viewOrdinaryAsk {
+			t.Fatalf("respond %d after an ordinary action got values %v, want value %q", i, got, viewOrdinaryAsk)
+		}
+		respond.Kind = "complete"
+		if reply := send(respond); reply.Error != nil {
+			t.Fatalf("complete respond: %+v", reply.Error)
+		}
 	}
 }
 

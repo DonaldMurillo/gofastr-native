@@ -386,9 +386,11 @@ enum ViewPrimitiveChecks {
         guard let shrunk = MobileViewImageLoader.decode(wide)?.cgImage else { fatalError("a 5000 px wide image must decode") }
         precondition(shrunk.width == 4096 && shrunk.height <= 50, "a wide image decodes to 4096 px, got \(shrunk.width)x\(shrunk.height)")
         precondition(MobileViewImageLoader.decode(huge) == nil, "a 20000 px side is refused before decoding")
-        precondition(MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1) && MobileViewImageLoader.acceptsSourceSize(width: 8000, height: 8000) &&
+        precondition(MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1) && MobileViewImageLoader.acceptsSourceSize(width: 4096, height: 4096) &&
+                     MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1024) &&
                      !MobileViewImageLoader.acceptsSourceSize(width: 16385, height: 1) && !MobileViewImageLoader.acceptsSourceSize(width: 1, height: 16385) &&
-                     !MobileViewImageLoader.acceptsSourceSize(width: 9000, height: 9000) && !MobileViewImageLoader.acceptsSourceSize(width: 0, height: 1),
+                     !MobileViewImageLoader.acceptsSourceSize(width: 4097, height: 4096) && !MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1025) &&
+                     !MobileViewImageLoader.acceptsSourceSize(width: 0, height: 1),
                      "source size bounds")
         precondition(MobileViewImageLoader.shared.immediate(under) != nil, "a data image within Go's limit decodes")
         precondition(MobileViewImageLoader.shared.immediate(over) == nil, "a data image over Go's 512 KiB limit is refused")
