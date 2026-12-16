@@ -23,10 +23,9 @@ This repository holds two Go modules, tagged separately:
   Enter/Space, switch `change` and accessibility-hold handlers, the overlay
   dismiss values, and the Android slider commit and picker choice also read
   their action, values and node before the local change runs.
-- Run the UIKit Swift checks in their own macOS CI job (`macOS UIKit Swift`)
-  with a 35-minute step limit, so they no longer share the desktop job's
-  40-minute limit. The list now includes `TestUIKitViewLocalStateAndSequences`
-  and `TestUIKitViewPrimitiveControls`.
+- The macOS CI job's UIKit Swift step now runs
+  `TestUIKitViewLocalStateAndSequences` and `TestUIKitViewPrimitiveControls`,
+  has its own 35-minute limit, and the job's limit is 55 minutes.
 - Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
   `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
   omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and
