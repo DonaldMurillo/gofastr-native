@@ -809,6 +809,8 @@ public final class GofastrNativeRenderer {
         let outcome = startOutcome
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("app", isDirectory: true).path
+        // Export the device zone before backend.start so Go code that reads TZ or
+        // initializes time.Local during startup sees the device's local time zone.
         setenv("TZ", TimeZone.current.identifier, 0)
         host.queue.async {
             do { try backend.start(directory) } catch { outcome.error = error }
