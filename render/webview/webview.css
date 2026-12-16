@@ -243,6 +243,8 @@
 
 /* Composable Go view/v1 layout, overlays, and animations. */
 [data-gfw-screen] .gfw-view-root { box-sizing: border-box; width: 100%; }
+/* Focus lands on the view root only when a focused control hides itself. */
+[data-gfw-screen] .gfw-view-root:focus { outline: none; }
 [data-gfw-screen] .gfw-v { box-sizing: border-box; min-width: 0; }
 [data-gfw-screen] .gfw-v-vstack { display: flex; flex-direction: column; }
 [data-gfw-screen] .gfw-v-hstack { display: flex; flex-direction: row; }
