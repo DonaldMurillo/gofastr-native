@@ -26,6 +26,11 @@ This repository holds two Go modules, tagged separately:
 - The macOS CI job's UIKit Swift step now runs
   `TestUIKitViewLocalStateAndSequences` and `TestUIKitViewPrimitiveControls`,
   has its own 35-minute limit, and the job's limit is 55 minutes.
+- Fix UIKit `view/v1` decoding stack overflows on arm64 iOS devices:
+  `MobileViewNode` now stores its fields behind a pointer-sized copy-on-write
+  `Storage` class and decodes non-`children` fields before recursing into
+  `children`, keeping worker-thread stack frames well within iOS's 512 KB
+  limit.
 - Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
   `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
   omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and

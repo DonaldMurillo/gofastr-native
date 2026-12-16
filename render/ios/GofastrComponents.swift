@@ -1368,71 +1368,359 @@ struct MobileViewBindings: Decodable, Equatable {
 }
 
 struct MobileViewNode: Decodable, Equatable {
-    var id: String?
-    var kind: String
-    var spacing: Double?
-    var align: String?
-    var justify: String?
-    var axis: String?
-    var text: String?
-    var label: String?
-    var icon: String?
-    var maxLines: Int?
-    var checked: Bool?
-    var disabled: Bool?
-    var action: String?
-    var values: [String: String]?
-    var destination: String?
-    var tintHex: String?
-    var thickness: Double?
-    var pathData: String?
-    var componentId: String?
-    var style: MobileViewStyle?
-    var typography: MobileViewTextStyle?
-    var gestures: MobileViewGestures?
-    var animation: MobileViewAnimation?
-    var accessibilityLabel: String?
-    var accessibilityHint: String?
-    var accessibilityId: String?
-    var children: [MobileViewNode]?
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, spacing, align, justify, axis, text, label, icon, maxLines
+        case checked, disabled, action, values, destination, tintHex, thickness, pathData, componentId
+        case style, typography, gestures, animation
+        case accessibilityLabel, accessibilityHint, accessibilityId
+        case children
+        case imageSource, contentMode, placeholderHex
+        case value, placeholder, secure, multiline, keyboard, maxLength, changeAction
+        case sliderValue, min, max, step
+        case options, selected, pickerStyle
+        case columns, minItemWidth, columnSpacing
+        case open, overlayStyle, backdropHex, dismissAction, dismissLocalMutation
+        case localState, localMutation, bindings
+        case localSourceKey
+    }
+
+    // Heap-backed copy-on-write storage keeps MobileViewNode pointer-sized (8 bytes)
+    // so recursive JSONDecoder / reconciliation walks never exhaust iOS's 512 KB
+    // background worker thread stack on real devices.
+    private final class Storage: Equatable {
+        var id: String?
+        var kind: String
+        var spacing: Double?
+        var align: String?
+        var justify: String?
+        var axis: String?
+        var text: String?
+        var label: String?
+        var icon: String?
+        var maxLines: Int?
+        var checked: Bool?
+        var disabled: Bool?
+        var action: String?
+        var values: [String: String]?
+        var destination: String?
+        var tintHex: String?
+        var thickness: Double?
+        var pathData: String?
+        var componentId: String?
+        var style: MobileViewStyle?
+        var typography: MobileViewTextStyle?
+        var gestures: MobileViewGestures?
+        var animation: MobileViewAnimation?
+        var accessibilityLabel: String?
+        var accessibilityHint: String?
+        var accessibilityId: String?
+        var children: [MobileViewNode]?
+        // image
+        var imageSource: String?
+        var contentMode: String?
+        var placeholderHex: String?
+        // text-input
+        var value: String?
+        var placeholder: String?
+        var secure: Bool?
+        var multiline: Bool?
+        var keyboard: String?
+        var maxLength: Int?
+        var changeAction: String?
+        // slider
+        var sliderValue: Double?
+        var min: Double?
+        var max: Double?
+        var step: Double?
+        // picker
+        var options: [MobileViewPickerOption]?
+        var selected: String?
+        var pickerStyle: String?
+        // grid
+        var columns: Int?
+        var minItemWidth: Double?
+        var columnSpacing: Double?
+        // overlay
+        var open: Bool?
+        var overlayStyle: String?
+        var backdropHex: String?
+        var dismissAction: String?
+        var dismissLocalMutation: MobileLocalMutation?
+        // local state
+        var localState: [String: MobileLocalStateVar]?
+        var localMutation: MobileLocalMutation?
+        var bindings: MobileViewBindings?
+        // Set by MobileLocalStore.resolve. Go does not send it.
+        var localSourceKey: String?
+
+        init(kind: String) {
+            self.kind = kind
+        }
+
+        // Keep temporary decoded optionals (MobileViewStyle?, MobileViewGestures?,
+        // MobileViewBindings?, etc.) in a separate non-inlined frame so their stack
+        // slots are reclaimed before MobileViewNode.init(from:) recurses into children.
+        @inline(never)
+        static func decodeNonChildren(from container: KeyedDecodingContainer<CodingKeys>) throws -> Storage {
+            let box = Storage(kind: try container.decode(String.self, forKey: .kind))
+            box.id = try container.decodeIfPresent(String.self, forKey: .id)
+            box.spacing = try container.decodeIfPresent(Double.self, forKey: .spacing)
+            box.align = try container.decodeIfPresent(String.self, forKey: .align)
+            box.justify = try container.decodeIfPresent(String.self, forKey: .justify)
+            box.axis = try container.decodeIfPresent(String.self, forKey: .axis)
+            box.text = try container.decodeIfPresent(String.self, forKey: .text)
+            box.label = try container.decodeIfPresent(String.self, forKey: .label)
+            box.icon = try container.decodeIfPresent(String.self, forKey: .icon)
+            box.maxLines = try container.decodeIfPresent(Int.self, forKey: .maxLines)
+            box.checked = try container.decodeIfPresent(Bool.self, forKey: .checked)
+            box.disabled = try container.decodeIfPresent(Bool.self, forKey: .disabled)
+            box.action = try container.decodeIfPresent(String.self, forKey: .action)
+            box.values = try container.decodeIfPresent([String: String].self, forKey: .values)
+            box.destination = try container.decodeIfPresent(String.self, forKey: .destination)
+            box.tintHex = try container.decodeIfPresent(String.self, forKey: .tintHex)
+            box.thickness = try container.decodeIfPresent(Double.self, forKey: .thickness)
+            box.pathData = try container.decodeIfPresent(String.self, forKey: .pathData)
+            box.componentId = try container.decodeIfPresent(String.self, forKey: .componentId)
+            box.style = try container.decodeIfPresent(MobileViewStyle.self, forKey: .style)
+            box.typography = try container.decodeIfPresent(MobileViewTextStyle.self, forKey: .typography)
+            box.gestures = try container.decodeIfPresent(MobileViewGestures.self, forKey: .gestures)
+            box.animation = try container.decodeIfPresent(MobileViewAnimation.self, forKey: .animation)
+            box.accessibilityLabel = try container.decodeIfPresent(String.self, forKey: .accessibilityLabel)
+            box.accessibilityHint = try container.decodeIfPresent(String.self, forKey: .accessibilityHint)
+            box.accessibilityId = try container.decodeIfPresent(String.self, forKey: .accessibilityId)
+            box.imageSource = try container.decodeIfPresent(String.self, forKey: .imageSource)
+            box.contentMode = try container.decodeIfPresent(String.self, forKey: .contentMode)
+            box.placeholderHex = try container.decodeIfPresent(String.self, forKey: .placeholderHex)
+            box.value = try container.decodeIfPresent(String.self, forKey: .value)
+            box.placeholder = try container.decodeIfPresent(String.self, forKey: .placeholder)
+            box.secure = try container.decodeIfPresent(Bool.self, forKey: .secure)
+            box.multiline = try container.decodeIfPresent(Bool.self, forKey: .multiline)
+            box.keyboard = try container.decodeIfPresent(String.self, forKey: .keyboard)
+            box.maxLength = try container.decodeIfPresent(Int.self, forKey: .maxLength)
+            box.changeAction = try container.decodeIfPresent(String.self, forKey: .changeAction)
+            box.sliderValue = try container.decodeIfPresent(Double.self, forKey: .sliderValue)
+            box.min = try container.decodeIfPresent(Double.self, forKey: .min)
+            box.max = try container.decodeIfPresent(Double.self, forKey: .max)
+            box.step = try container.decodeIfPresent(Double.self, forKey: .step)
+            box.options = try container.decodeIfPresent([MobileViewPickerOption].self, forKey: .options)
+            box.selected = try container.decodeIfPresent(String.self, forKey: .selected)
+            box.pickerStyle = try container.decodeIfPresent(String.self, forKey: .pickerStyle)
+            box.columns = try container.decodeIfPresent(Int.self, forKey: .columns)
+            box.minItemWidth = try container.decodeIfPresent(Double.self, forKey: .minItemWidth)
+            box.columnSpacing = try container.decodeIfPresent(Double.self, forKey: .columnSpacing)
+            box.open = try container.decodeIfPresent(Bool.self, forKey: .open)
+            box.overlayStyle = try container.decodeIfPresent(String.self, forKey: .overlayStyle)
+            box.backdropHex = try container.decodeIfPresent(String.self, forKey: .backdropHex)
+            box.dismissAction = try container.decodeIfPresent(String.self, forKey: .dismissAction)
+            box.dismissLocalMutation = try container.decodeIfPresent(MobileLocalMutation.self, forKey: .dismissLocalMutation)
+            box.localState = try container.decodeIfPresent([String: MobileLocalStateVar].self, forKey: .localState)
+            box.localMutation = try container.decodeIfPresent(MobileLocalMutation.self, forKey: .localMutation)
+            box.bindings = try container.decodeIfPresent(MobileViewBindings.self, forKey: .bindings)
+            box.localSourceKey = try container.decodeIfPresent(String.self, forKey: .localSourceKey)
+            return box
+        }
+
+        func copy() -> Storage {
+            let clone = Storage(kind: kind)
+            clone.id = id
+            clone.spacing = spacing
+            clone.align = align
+            clone.justify = justify
+            clone.axis = axis
+            clone.text = text
+            clone.label = label
+            clone.icon = icon
+            clone.maxLines = maxLines
+            clone.checked = checked
+            clone.disabled = disabled
+            clone.action = action
+            clone.values = values
+            clone.destination = destination
+            clone.tintHex = tintHex
+            clone.thickness = thickness
+            clone.pathData = pathData
+            clone.componentId = componentId
+            clone.style = style
+            clone.typography = typography
+            clone.gestures = gestures
+            clone.animation = animation
+            clone.accessibilityLabel = accessibilityLabel
+            clone.accessibilityHint = accessibilityHint
+            clone.accessibilityId = accessibilityId
+            clone.children = children
+            clone.imageSource = imageSource
+            clone.contentMode = contentMode
+            clone.placeholderHex = placeholderHex
+            clone.value = value
+            clone.placeholder = placeholder
+            clone.secure = secure
+            clone.multiline = multiline
+            clone.keyboard = keyboard
+            clone.maxLength = maxLength
+            clone.changeAction = changeAction
+            clone.sliderValue = sliderValue
+            clone.min = min
+            clone.max = max
+            clone.step = step
+            clone.options = options
+            clone.selected = selected
+            clone.pickerStyle = pickerStyle
+            clone.columns = columns
+            clone.minItemWidth = minItemWidth
+            clone.columnSpacing = columnSpacing
+            clone.open = open
+            clone.overlayStyle = overlayStyle
+            clone.backdropHex = backdropHex
+            clone.dismissAction = dismissAction
+            clone.dismissLocalMutation = dismissLocalMutation
+            clone.localState = localState
+            clone.localMutation = localMutation
+            clone.bindings = bindings
+            clone.localSourceKey = localSourceKey
+            return clone
+        }
+
+        static func == (lhs: Storage, rhs: Storage) -> Bool {
+            if lhs === rhs { return true }
+            return lhs.id == rhs.id &&
+                lhs.kind == rhs.kind &&
+                lhs.spacing == rhs.spacing &&
+                lhs.align == rhs.align &&
+                lhs.justify == rhs.justify &&
+                lhs.axis == rhs.axis &&
+                lhs.text == rhs.text &&
+                lhs.label == rhs.label &&
+                lhs.icon == rhs.icon &&
+                lhs.maxLines == rhs.maxLines &&
+                lhs.checked == rhs.checked &&
+                lhs.disabled == rhs.disabled &&
+                lhs.action == rhs.action &&
+                lhs.values == rhs.values &&
+                lhs.destination == rhs.destination &&
+                lhs.tintHex == rhs.tintHex &&
+                lhs.thickness == rhs.thickness &&
+                lhs.pathData == rhs.pathData &&
+                lhs.componentId == rhs.componentId &&
+                lhs.style == rhs.style &&
+                lhs.typography == rhs.typography &&
+                lhs.gestures == rhs.gestures &&
+                lhs.animation == rhs.animation &&
+                lhs.accessibilityLabel == rhs.accessibilityLabel &&
+                lhs.accessibilityHint == rhs.accessibilityHint &&
+                lhs.accessibilityId == rhs.accessibilityId &&
+                lhs.children == rhs.children &&
+                lhs.imageSource == rhs.imageSource &&
+                lhs.contentMode == rhs.contentMode &&
+                lhs.placeholderHex == rhs.placeholderHex &&
+                lhs.value == rhs.value &&
+                lhs.placeholder == rhs.placeholder &&
+                lhs.secure == rhs.secure &&
+                lhs.multiline == rhs.multiline &&
+                lhs.keyboard == rhs.keyboard &&
+                lhs.maxLength == rhs.maxLength &&
+                lhs.changeAction == rhs.changeAction &&
+                lhs.sliderValue == rhs.sliderValue &&
+                lhs.min == rhs.min &&
+                lhs.max == rhs.max &&
+                lhs.step == rhs.step &&
+                lhs.options == rhs.options &&
+                lhs.selected == rhs.selected &&
+                lhs.pickerStyle == rhs.pickerStyle &&
+                lhs.columns == rhs.columns &&
+                lhs.minItemWidth == rhs.minItemWidth &&
+                lhs.columnSpacing == rhs.columnSpacing &&
+                lhs.open == rhs.open &&
+                lhs.overlayStyle == rhs.overlayStyle &&
+                lhs.backdropHex == rhs.backdropHex &&
+                lhs.dismissAction == rhs.dismissAction &&
+                lhs.dismissLocalMutation == rhs.dismissLocalMutation &&
+                lhs.localState == rhs.localState &&
+                lhs.localMutation == rhs.localMutation &&
+                lhs.bindings == rhs.bindings &&
+                lhs.localSourceKey == rhs.localSourceKey
+        }
+    }
+
+    private var storage: Storage
+
+    private mutating func ensureUnique() {
+        if !isKnownUniquelyReferenced(&storage) {
+            storage = storage.copy()
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let box = try Storage.decodeNonChildren(from: container)
+        box.children = try container.decodeIfPresent([MobileViewNode].self, forKey: .children)
+        self.storage = box
+    }
+
+    var id: String? { get { storage.id } set { ensureUnique(); storage.id = newValue } }
+    var kind: String { get { storage.kind } set { ensureUnique(); storage.kind = newValue } }
+    var spacing: Double? { get { storage.spacing } set { ensureUnique(); storage.spacing = newValue } }
+    var align: String? { get { storage.align } set { ensureUnique(); storage.align = newValue } }
+    var justify: String? { get { storage.justify } set { ensureUnique(); storage.justify = newValue } }
+    var axis: String? { get { storage.axis } set { ensureUnique(); storage.axis = newValue } }
+    var text: String? { get { storage.text } set { ensureUnique(); storage.text = newValue } }
+    var label: String? { get { storage.label } set { ensureUnique(); storage.label = newValue } }
+    var icon: String? { get { storage.icon } set { ensureUnique(); storage.icon = newValue } }
+    var maxLines: Int? { get { storage.maxLines } set { ensureUnique(); storage.maxLines = newValue } }
+    var checked: Bool? { get { storage.checked } set { ensureUnique(); storage.checked = newValue } }
+    var disabled: Bool? { get { storage.disabled } set { ensureUnique(); storage.disabled = newValue } }
+    var action: String? { get { storage.action } set { ensureUnique(); storage.action = newValue } }
+    var values: [String: String]? { get { storage.values } set { ensureUnique(); storage.values = newValue } }
+    var destination: String? { get { storage.destination } set { ensureUnique(); storage.destination = newValue } }
+    var tintHex: String? { get { storage.tintHex } set { ensureUnique(); storage.tintHex = newValue } }
+    var thickness: Double? { get { storage.thickness } set { ensureUnique(); storage.thickness = newValue } }
+    var pathData: String? { get { storage.pathData } set { ensureUnique(); storage.pathData = newValue } }
+    var componentId: String? { get { storage.componentId } set { ensureUnique(); storage.componentId = newValue } }
+    var style: MobileViewStyle? { get { storage.style } set { ensureUnique(); storage.style = newValue } }
+    var typography: MobileViewTextStyle? { get { storage.typography } set { ensureUnique(); storage.typography = newValue } }
+    var gestures: MobileViewGestures? { get { storage.gestures } set { ensureUnique(); storage.gestures = newValue } }
+    var animation: MobileViewAnimation? { get { storage.animation } set { ensureUnique(); storage.animation = newValue } }
+    var accessibilityLabel: String? { get { storage.accessibilityLabel } set { ensureUnique(); storage.accessibilityLabel = newValue } }
+    var accessibilityHint: String? { get { storage.accessibilityHint } set { ensureUnique(); storage.accessibilityHint = newValue } }
+    var accessibilityId: String? { get { storage.accessibilityId } set { ensureUnique(); storage.accessibilityId = newValue } }
+    var children: [MobileViewNode]? { get { storage.children } set { ensureUnique(); storage.children = newValue } }
     // image
-    var imageSource: String?
-    var contentMode: String?
-    var placeholderHex: String?
+    var imageSource: String? { get { storage.imageSource } set { ensureUnique(); storage.imageSource = newValue } }
+    var contentMode: String? { get { storage.contentMode } set { ensureUnique(); storage.contentMode = newValue } }
+    var placeholderHex: String? { get { storage.placeholderHex } set { ensureUnique(); storage.placeholderHex = newValue } }
     // text-input
-    var value: String?
-    var placeholder: String?
-    var secure: Bool?
-    var multiline: Bool?
-    var keyboard: String?
-    var maxLength: Int?
-    var changeAction: String?
+    var value: String? { get { storage.value } set { ensureUnique(); storage.value = newValue } }
+    var placeholder: String? { get { storage.placeholder } set { ensureUnique(); storage.placeholder = newValue } }
+    var secure: Bool? { get { storage.secure } set { ensureUnique(); storage.secure = newValue } }
+    var multiline: Bool? { get { storage.multiline } set { ensureUnique(); storage.multiline = newValue } }
+    var keyboard: String? { get { storage.keyboard } set { ensureUnique(); storage.keyboard = newValue } }
+    var maxLength: Int? { get { storage.maxLength } set { ensureUnique(); storage.maxLength = newValue } }
+    var changeAction: String? { get { storage.changeAction } set { ensureUnique(); storage.changeAction = newValue } }
     // slider
-    var sliderValue: Double?
-    var min: Double?
-    var max: Double?
-    var step: Double?
+    var sliderValue: Double? { get { storage.sliderValue } set { ensureUnique(); storage.sliderValue = newValue } }
+    var min: Double? { get { storage.min } set { ensureUnique(); storage.min = newValue } }
+    var max: Double? { get { storage.max } set { ensureUnique(); storage.max = newValue } }
+    var step: Double? { get { storage.step } set { ensureUnique(); storage.step = newValue } }
     // picker
-    var options: [MobileViewPickerOption]?
-    var selected: String?
-    var pickerStyle: String?
+    var options: [MobileViewPickerOption]? { get { storage.options } set { ensureUnique(); storage.options = newValue } }
+    var selected: String? { get { storage.selected } set { ensureUnique(); storage.selected = newValue } }
+    var pickerStyle: String? { get { storage.pickerStyle } set { ensureUnique(); storage.pickerStyle = newValue } }
     // grid
-    var columns: Int?
-    var minItemWidth: Double?
-    var columnSpacing: Double?
+    var columns: Int? { get { storage.columns } set { ensureUnique(); storage.columns = newValue } }
+    var minItemWidth: Double? { get { storage.minItemWidth } set { ensureUnique(); storage.minItemWidth = newValue } }
+    var columnSpacing: Double? { get { storage.columnSpacing } set { ensureUnique(); storage.columnSpacing = newValue } }
     // overlay
-    var open: Bool?
-    var overlayStyle: String?
-    var backdropHex: String?
-    var dismissAction: String?
-    var dismissLocalMutation: MobileLocalMutation?
+    var open: Bool? { get { storage.open } set { ensureUnique(); storage.open = newValue } }
+    var overlayStyle: String? { get { storage.overlayStyle } set { ensureUnique(); storage.overlayStyle = newValue } }
+    var backdropHex: String? { get { storage.backdropHex } set { ensureUnique(); storage.backdropHex = newValue } }
+    var dismissAction: String? { get { storage.dismissAction } set { ensureUnique(); storage.dismissAction = newValue } }
+    var dismissLocalMutation: MobileLocalMutation? { get { storage.dismissLocalMutation } set { ensureUnique(); storage.dismissLocalMutation = newValue } }
     // local state
-    var localState: [String: MobileLocalStateVar]?
-    var localMutation: MobileLocalMutation?
-    var bindings: MobileViewBindings?
+    var localState: [String: MobileLocalStateVar]? { get { storage.localState } set { ensureUnique(); storage.localState = newValue } }
+    var localMutation: MobileLocalMutation? { get { storage.localMutation } set { ensureUnique(); storage.localMutation = newValue } }
+    var bindings: MobileViewBindings? { get { storage.bindings } set { ensureUnique(); storage.bindings = newValue } }
     /// Set by MobileLocalStore.resolve, never sent by Go: the node's place
     /// in Go's tree with hidden siblings counted. Unkeyed views match by it.
-    var localSourceKey: String?
+    var localSourceKey: String? { get { storage.localSourceKey } set { ensureUnique(); storage.localSourceKey = newValue } }
 
     func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
         var root = self
