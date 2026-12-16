@@ -19,9 +19,8 @@ limitations:
 - WebView and Android cap text-input length only when `MaxLength > 0`, while
   Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
   inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` is not in the macOS CI `-run` list, so
-  UIKit primitive control runtime behavior is **NOT RUN** in CI. Hardware
-  device acceptance and screen-reader walkthroughs are **NOT RUN**.
+- `TestUIKitViewPrimitiveControls` runs in the `macOS UIKit Swift` CI job.
+  Hardware device acceptance and screen-reader walkthroughs are **NOT RUN**.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
 contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
@@ -39,19 +38,31 @@ limitations:
   must enforce authorization and state checks in Go action handlers.
 - A local-state scope or a `preserve` value on a node without an `ID` is
   keyed by the node's position, so a sibling Go inserts or removes before it
-  moves the value to another node. Give such nodes an `ID`.
+  moves the value to another node. Give such nodes an `ID`. A sibling that a
+  `Visible` binding hides keeps its position and moves nothing.
+- Every renderer matches an unkeyed node to its element or view by its
+  position in Go's tree, hidden siblings counted. A control that hides
+  itself loses its element; the next unkeyed sibling keeps its own, so it
+  never inherits the hidden control's focus or rebinds its handlers. If the
+  hidden control had keyboard focus, the WebView moves focus to the view
+  container (`[data-gfw-view]`, given `tabindex="-1"`) and native Android to
+  the open overlay that held it or to the view's root, which becomes
+  focusable until focus leaves it. Neither has an action, so a second Enter
+  or a held Enter's key repeat sends nothing. UIKit and the desktop renderer
+  remove the control and leave focus to the platform (desktop clears its
+  focus key); screen-reader focus on every renderer is left to the platform.
 - Verification covers Go validation/store/patch tests, WebView DOM tests,
-  Android JVM fixtures of `LocalStore`, `SeqRunner` and the value controls,
-  and desktop GPU tests. Every renderer reads a control's action and values
-  before its `LocalMutation` re-renders the tree, so a control that hides
-  itself sends its own action, not the next unkeyed sibling's: WebView DOM
-  tests cover the click, Enter/Space, switch, accessibility-hold and
-  overlay-dismiss handlers, and Android JVM fixtures run the slider commit,
-  picker choice and overlay dismiss taken from `ViewTree.java`.
-  `TestUIKitViewLocalStateAndSequences` and
-  `TestUIKitViewPrimitiveControls` are in the macOS CI `-run` list. Live
-  simulator/emulator animation, Reduce Motion on devices, TalkBack and
-  VoiceOver acceptance are **NOT RUN**.
+  Android JVM fixtures of `LocalStore`, `SeqRunner`, the value controls,
+  `reconcileChildList` and the focus hand-off, and desktop GPU tests.
+  WebView DOM tests and a desktop test press a focused control that hides
+  itself twice and check that nothing reaches Go for the sibling. Every
+  renderer also reads a control's action and values before its
+  `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
+  (including an unkeyed button that hides itself) and
+  `TestUIKitViewPrimitiveControls` run in the `macOS UIKit Swift` CI job.
+  The WebView focus tests use the repository's fake DOM, not a browser.
+  Live simulator/emulator animation, real key repeat, Reduce Motion on
+  devices, TalkBack and VoiceOver acceptance are **NOT RUN**.
 
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go

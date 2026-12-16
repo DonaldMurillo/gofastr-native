@@ -263,11 +263,10 @@ class ViewLocalFixture {
 
 // TestAndroidViewValueControlsSendTheirOwnAction runs ViewTree.java's
 // slider commit and picker choose on a JVM. Their LocalMutation re-renders
-// the tree, and reconcileChildList can then hand the control's mounted node
-// to the next unkeyed sibling of the same kind. The fixture's runLocal does
-// exactly that, so a control that reads its node after the local change
-// sends the sibling's action and values. It also runs an overlay's dismiss
-// and the Reduce Motion read.
+// the tree, which replaces the control's mounted node. The fixture's
+// runLocal puts a sibling's node there, so a control that reads its node
+// after the local change sends the sibling's action and values. It also
+// runs an overlay's dismiss and the Reduce Motion read.
 func TestAndroidViewValueControlsSendTheirOwnAction(t *testing.T) {
 	java, err := exec.LookPath("java")
 	if err != nil {
@@ -412,14 +411,17 @@ class ViewValueControlFixture {
         picker.choose("c");
         check(f.locals.isEmpty() && f.sent.isEmpty(), "disabled controls acted: " + f.locals + " " + f.sent);
 
-        // A closed overlay does not dismiss; an open one runs its mutation and action.
-        f.shared = null;
+        // A closed overlay does not dismiss; an open one runs its mutation and
+        // action, its own even when the re-render replaces its mounted node.
         JSONObject sheet = new JSONObject(` + overlay + `);
         ViewValueControlFixture.OverlayLayer layer = f.new OverlayLayer();
         layer.mounted = new MountedNode(sheet);
+        f.shared = layer.mounted;
+        f.sibling = new JSONObject(` + strconv.Quote(`{"kind":"overlay","dismissAction":"delete","values":{"id":"acct"}}`) + `);
         check(!layer.dismiss() && f.locals.isEmpty() && f.sent.isEmpty(), "a closed overlay dismissed: " + f.sent);
         layer.open = true;
         check(layer.dismiss() && f.locals.size() == 1 && f.sent.equals(List.of("closed")), "an open overlay did not dismiss: " + f.sent);
+        check("sheet".equals(f.sentValues.get(f.sentValues.size() - 1).get("id")), "overlay values: " + f.sentValues);
 
         // An animator duration scale of 0 is Reduce Motion; any other is not.
         Settings.Global.scale = 0f;
@@ -578,5 +580,190 @@ class ViewLocalGuardFixture {
 	out, err := exec.Command(java, path).CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "PASS") {
 		t.Fatalf("local guard fixture failed: %v\n%s", err, out)
+	}
+}
+
+// TestAndroidViewHiddenControlKeepsItsSlot runs ViewTree.java's LocalStore,
+// reconcileChildList, MountedNode constructor and focus hand-off on a JVM.
+// A focused unkeyed control that hides itself must not give its mounted
+// view to the next unkeyed sibling, and focus must not stay on, or fall to,
+// a control that sends that sibling's action.
+func TestAndroidViewHiddenControlKeepsItsSlot(t *testing.T) {
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("Java runtime unavailable")
+	}
+	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	pure := javaSectionBetween(t, source, "    static double applyRubberBand(", "\n}")
+	reconcile := javaSectionBetween(t, source, "    private List<MountedNode> reconcileChildList(", "\n    }\n") + "\n    }\n"
+	mountedCtor := javaSectionBetween(t, source, "        MountedNode(JSONObject node, String serialized, View view) {", "\n        }\n") + "\n        }\n"
+	ancestors := javaSectionBetween(t, source, "    private static List<View> ancestorsOf(View view) {", "\n    }\n") + "\n    }\n"
+	refocus := javaSectionBetween(t, source, "    private void refocusAfterLocal(View focused, List<View> ancestors) {", "\n    }\n") + "\n    }\n"
+	showLocal := javaSectionBetween(t, source, "    private void showLocal() {", "\n    }\n") + "\n    }\n"
+	tree := func(children ...map[string]any) string {
+		out, err := json.Marshal(map[string]any{"kind": "vstack", "id": "root",
+			"localState": map[string]any{"tip": map[string]any{"type": "bool", "bool": true}}, "children": children})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strconv.Quote(string(out))
+	}
+	hideTip := map[string]any{"kind": "button", "label": "Hide tip", "localMutation": map[string]any{"key": "tip", "op": "toggle"},
+		"bindings": map[string]any{"visible": map[string]any{"key": "tip", "op": "truthy"}}}
+	deleteAcct := map[string]any{"kind": "button", "label": "Delete account", "action": "delete"}
+	hiddenDelete := map[string]any{"kind": "button", "label": "Delete account", "action": "delete",
+		"bindings": map[string]any{"visible": map[string]any{"key": "tip", "op": "falsy"}}}
+	showMore := map[string]any{"kind": "button", "label": "More", "localMutation": map[string]any{"key": "tip", "op": "toggle"}}
+
+	fixture := `import java.util.*;
+
+class ViewSlotFixture {
+` + viewFixtureJSONStubs + `
+    static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    static View focusedView;
+    static class View {
+        View parent;
+        boolean attached = true, focusable;
+        Object getParent() { return parent; }
+        View getRootView() { return this; }
+        View findFocus() { return focusedView; }
+        boolean isAttachedToWindow() { return attached; }
+        void setFocusable(boolean f) { focusable = f; }
+        boolean requestFocus() {
+            if (!focusable) return false;
+            focusedView = this;
+            return true;
+        }
+    }
+    final class OverlayLayer extends View {
+        boolean open = true;
+        OverlayLayer() { focusable = true; }
+    }
+    final View root = new View();
+
+    static final class MountedNode {
+        JSONObject node;
+        String serialized;
+        final String key;
+        final String slot;
+        final String kind;
+        final View view;
+` + mountedCtor + `    }
+
+    MountedNode reconcileNode(MountedNode existing, JSONObject next) {
+        if (existing != null && existing.kind.equals(next.optString("kind", "box"))
+                && Objects.equals(existing.key, next.optString("id", "").isEmpty() ? null : next.optString("id", ""))) {
+            existing.node = next;
+            existing.serialized = next.toString();
+            return existing;
+        }
+        return new MountedNode(next, next.toString(), new View());
+    }
+
+    void cancelSubtreeMotionAndScrubs(MountedNode m) {}
+
+    JSONObject currentTree = new JSONObject(), currentTheme;
+    LocalStore localStore = new LocalStore();
+    String lastThemeSerialized = "", lastSerialized = "";
+    /** Stands in for the re-render: it removes the focused control, and the platform focuses the next one. */
+    View removes, platformFocus;
+    void reconcileTree(JSONObject viewNode, JSONObject theme, String themeSer, String serialized) {
+        if (removes != null) removes.attached = false;
+        focusedView = platformFocus;
+    }
+
+` + reconcile + showLocal + ancestors + refocus + `
+    static List<MountedNode> mount(ViewSlotFixture f, List<MountedNode> existing, LocalStore store, JSONObject tree) {
+        JSONObject shown = store.resolve(tree);
+        return f.reconcileChildList(existing, shown.optJSONArray("children"));
+    }
+
+    public static void main(String[] args) {
+        ViewSlotFixture f = new ViewSlotFixture();
+
+        // An unkeyed control hides itself; the unkeyed Delete account button after it
+        // keeps its own mounted node and is never rebound to the hidden one's view.
+        JSONObject hide = new JSONObject(` + tree(hideTip, deleteAcct) + `);
+        LocalStore store = new LocalStore();
+        store.sync(hide);
+        List<MountedNode> first = mount(f, new ArrayList<>(), store, hide);
+        check(first.size() == 2 && "Hide tip".equals(first.get(0).node.optString("label", "")), "first mount: " + first.size());
+        check(store.apply(store.resolve(hide).optJSONArray("children").optJSONObject(0).optJSONObject("localMutation"), null), "the tip toggles");
+        List<MountedNode> second = mount(f, first, store, hide);
+        check(second.size() == 1, "the tip hid: " + second.size());
+        check(second.get(0) == first.get(1), "Delete account took over the hidden control's view");
+        check(!"delete".equals(first.get(0).node.optString("action", "")), "the hidden control's view now sends delete");
+
+        // A control that shows an earlier unkeyed sibling keeps its own view.
+        JSONObject more = new JSONObject(` + tree(hiddenDelete, showMore) + `);
+        LocalStore moreStore = new LocalStore();
+        moreStore.sync(more);
+        List<MountedNode> before = mount(f, new ArrayList<>(), moreStore, more);
+        check(before.size() == 1 && "More".equals(before.get(0).node.optString("label", "")), "More alone: " + before.size());
+        check(moreStore.apply(moreStore.resolve(more).optJSONArray("children").optJSONObject(0).optJSONObject("localMutation"), null), "More toggles");
+        List<MountedNode> after = mount(f, before, moreStore, more);
+        check(after.size() == 2 && after.get(1) == before.get(0), "More lost its view to Delete account");
+        check("More".equals(before.get(0).node.optString("label", "")), "More's view now reads " + before.get(0).node.optString("label", ""));
+
+        // Focus on the removed control moves to the root, even if the platform
+        // had already moved it to the next focusable control.
+        View stack = new View();
+        stack.parent = f.root;
+        View tipView = new View();
+        tipView.parent = stack;
+        tipView.focusable = true;
+        View deleteView = new View();
+        deleteView.parent = stack;
+        deleteView.focusable = true;
+        List<View> up = ancestorsOf(tipView);
+        check(up.size() == 2 && up.get(0) == stack && up.get(1) == f.root, "ancestors: " + up.size());
+        focusedView = tipView;
+        f.removes = tipView;
+        f.platformFocus = deleteView;
+        f.showLocal();
+        check(!tipView.attached, "the local render removed the control");
+        check(focusedView == f.root && f.root.focusable, "focus stayed on the sibling after its control hid");
+
+        // Inside an open overlay, focus moves to the overlay.
+        OverlayLayer layer = f.new OverlayLayer();
+        View panel = new View();
+        panel.parent = layer;
+        View inner = new View();
+        inner.parent = panel;
+        List<View> inOverlay = ancestorsOf(inner);
+        inner.attached = false;
+        focusedView = deleteView;
+        f.refocusAfterLocal(inner, inOverlay);
+        check(focusedView == layer, "focus did not move to the open overlay");
+
+        // A focused control still in the window keeps focus, and focus outside the tree is left alone.
+        focusedView = deleteView;
+        f.refocusAfterLocal(deleteView, ancestorsOf(deleteView));
+        check(focusedView == deleteView, "a control still shown lost focus");
+        View elsewhere = new View();
+        elsewhere.parent = new View();
+        List<View> outside = ancestorsOf(elsewhere);
+        elsewhere.attached = false;
+        f.root.focusable = false;
+        f.refocusAfterLocal(elsewhere, outside);
+        check(focusedView == deleteView && !f.root.focusable, "focus outside the tree moved");
+        System.out.println("PASS");
+    }
+` + pure + "\n}\n"
+	dir := t.TempDir()
+	path := filepath.Join(dir, "ViewSlotFixture.java")
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(java, path).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "PASS") {
+		t.Fatalf("slot fixture failed: %v\n%s", err, out)
 	}
 }

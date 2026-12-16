@@ -46,6 +46,8 @@ final class MobileViewTreeHost: UIView {
     fileprivate final class MountedNode {
         var node: MobileViewNode
         let key: String?
+        /// An unkeyed node's place in Go's tree, hidden siblings counted.
+        let slot: String?
         let rootView: UIView
         let innerView: UIView
         var stackHost: UIStackView?
@@ -73,6 +75,7 @@ final class MobileViewTreeHost: UIView {
         init(node: MobileViewNode, rootView: UIView, innerView: UIView) {
             self.node = node
             self.key = node.id
+            self.slot = (node.id ?? "").isEmpty ? node.localSlot : nil
             self.rootView = rootView
             self.innerView = innerView
         }
@@ -944,9 +947,18 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {
+        // Keyed nodes match by ID. Unkeyed nodes of a tree with local state
+        // match by their slot, so a node a local binding hides leaves its slot
+        // empty and the next sibling keeps its own view (and focus) instead of
+        // taking over the hidden one's. Other unkeyed nodes match by index.
         var keyedPool: [String: MountedNode] = [:]
+        var slotPool: [String: MountedNode] = [:]
         for item in existing {
-            if let k = item.key, !k.isEmpty { keyedPool[k] = item }
+            if let k = item.key, !k.isEmpty {
+                keyedPool[k] = item
+            } else if let s = item.slot, !s.isEmpty {
+                slotPool[s] = item
+            }
         }
         var used = Set<ObjectIdentifier>()
         var result: [MountedNode] = []
@@ -955,6 +967,10 @@ final class MobileViewTreeHost: UIView {
             var candidate: MountedNode?
             if let k = childNode.id, !k.isEmpty, let matched = keyedPool[k], !used.contains(ObjectIdentifier(matched)) {
                 candidate = matched
+            } else if (childNode.id ?? "").isEmpty, let s = childNode.localSlot, !s.isEmpty {
+                if let matched = slotPool[s], !used.contains(ObjectIdentifier(matched)) {
+                    candidate = matched
+                }
             } else if idx < existing.count {
                 let pos = existing[idx]
                 if (pos.key == nil || pos.key?.isEmpty == true) && !used.contains(ObjectIdentifier(pos)) {

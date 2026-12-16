@@ -36,8 +36,9 @@ func localSample() View {
 		WithLocalMutation(LocalMutation{Key: "tab", Op: "set"}).
 		WithBindings(ViewBindings{SelectedKey: "tab"})
 	chip := BadgeNode("B", nil, nil).WithID("chip").WithBindings(ViewBindings{
-		ActiveWhen:  &LocalCondition{Key: "tab", Op: "eq", String: "b"},
-		ActiveStyle: &ViewStyle{Background: Solid("#336699"), Opacity: floatPtr(0.5)},
+		ActiveWhen:       &LocalCondition{Key: "tab", Op: "eq", String: "b"},
+		ActiveStyle:      &ViewStyle{Background: Solid("#336699"), Opacity: floatPtr(0.5)},
+		ActiveTypography: &TextStyle{Weight: "bold"},
 	})
 	die := Box(TextNode("?", nil).WithID("face").WithBindings(ViewBindings{
 		Visible: &LocalCondition{Key: "revealed", Op: "falsy"},
@@ -311,6 +312,9 @@ func TestLocalStoreResolvesAndMutates(t *testing.T) {
 	chip := findView(view, "chip")
 	if findView(view, "tabs").Selected != "b" || chip.Style == nil || chip.Style.Background.SolidHex != "#336699" || *chip.Style.Opacity != 0.5 {
 		t.Fatalf("selected tab and active style, got %+v", chip.Style)
+	}
+	if chip.Typography == nil || chip.Typography.Weight != "bold" {
+		t.Fatalf("active typography, got %+v", chip.Typography)
 	}
 	trigger, _ := store.TriggerValue(findView(view, "die"))
 	apply("roll", *findView(view, "roll").LocalMutation, nil)

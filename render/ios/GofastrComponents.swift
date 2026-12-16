@@ -1430,6 +1430,9 @@ struct MobileViewNode: Decodable, Equatable {
     var localState: [String: MobileLocalStateVar]?
     var localMutation: MobileLocalMutation?
     var bindings: MobileViewBindings?
+    /// Set by MobileLocalStore.resolve, never sent by Go: the node's place
+    /// in Go's tree with hidden siblings counted. Unkeyed views match by it.
+    var localSlot: String?
 
     func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
         var root = self

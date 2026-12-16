@@ -364,3 +364,35 @@ func TestViewLocalStoreResetsWhenLocalStateLeaves(t *testing.T) {
 		})
 	}
 }
+
+// TestViewLocalFocusedControlThatHidesItselfLeavesNoSiblingFocused focuses
+// an unkeyed button that hides itself and activates it twice, as Enter
+// pressed twice or held past the key-repeat delay would. The first press
+// sends its own action; focus must not pass to the next unkeyed button, so
+// the second press sends nothing.
+func TestViewLocalFocusedControlThatHidesItselfLeavesNoSiblingFocused(t *testing.T) {
+	tip := nativeui.ButtonNode("Hide tip", "like", map[string]string{"id": "tip"}).
+		WithLocalMutation(nativeui.LocalMutation{Key: "tip", Op: "toggle"}).
+		WithBindings(nativeui.ViewBindings{Visible: &nativeui.LocalCondition{Key: "tip", Op: "truthy"}})
+	acct := nativeui.ButtonNode("Delete account", "delete", map[string]string{"id": "acct"})
+	vh := newViewHarness(t, nativeui.VStack(0, tip, acct).WithID("root").
+		WithLocalState("tip", nativeui.LocalBool(true)), 300, 400)
+	targets := vh.host.targets()
+	if len(targets) != 2 || targets[0].view.Label != "Hide tip" {
+		t.Fatalf("targets = %d", len(targets))
+	}
+	vh.host.focus = targets[0].key
+	if !vh.host.activateFocus() {
+		t.Fatal("the focused button did not activate")
+	}
+	if len(vh.host.targets()) != 1 {
+		t.Fatal("the button did not hide itself")
+	}
+	if it := vh.host.items[vh.host.focus]; it != nil && it.view.Action == "delete" {
+		t.Fatal("focus passed to Delete account")
+	}
+	vh.host.activateFocus()
+	if len(vh.calls) != 1 || vh.calls[0].action != "like" || vh.calls[0].values["id"] != "tip" {
+		t.Fatalf("calls = %+v", vh.calls)
+	}
+}

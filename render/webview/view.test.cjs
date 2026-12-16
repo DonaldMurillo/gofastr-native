@@ -760,7 +760,11 @@ test('disabled view/v1 nodes send no tap, hold, drag or snap from pointer, keybo
   outer.append(inner, dropOnly, dragOnly);
   const seat = el(doc, 'div', { 'data-gfw-droptarget': 'seat', 'data-gfw-drop-id': 'open-seat' });
   seat.getBoundingClientRect = () => ({ left: 0, top: 400, right: 100, bottom: 460, width: 100, height: 60 });
-  viewRoot.append(host, outer, seat);
+  // Enabled when its actions bar is built, disabled before its Hold button is pressed.
+  const later = el(doc, 'div', { 'data-gfw-vid': 'later', 'data-gfw-vkind': 'box', role: 'group', 'data-gfw-a11y-host': '', 'data-gfw-view-action': 'tap', 'data-gfw-hold-action': 'hold' });
+  later.append(el(doc, 'div', { 'data-gfw-vkind': 'text' }, 'Later'));
+  later.style = {};
+  viewRoot.append(host, outer, seat, later);
   fixture.root.append(viewRoot);
   fixture.mutate();
   await flush();
@@ -780,6 +784,11 @@ test('disabled view/v1 nodes send no tap, hold, drag or snap from pointer, keybo
   await flush();
   await flush();
   assert.equal(host.style.transform, 'translate3d(0.00px, 0.00px, 0)', 'a disabled motion node must not move');
+  const laterHold = barButton(later, 'Hold');
+  assert.ok(laterHold, 'an enabled host offers Hold');
+  later.setAttribute('data-gfw-vdisabled', '');
+  laterHold.click();
+  await flush();
   assert.deepEqual(actions, []);
 
   // A disabled drop target inside a tappable card does not block the card's tap.
@@ -1543,6 +1552,84 @@ test('view/v1 a control that hides itself sends its own action, not the next unk
   }
 });
 
+// Pressing a control again, or holding Enter past the key-repeat delay,
+// activates whatever element has focus. A control that hides itself must not
+// leave focus on an element that now stands for its sibling.
+test('view/v1 a focused control that hides itself leaves no sibling under focus', async (t) => {
+  const hides = { key: 'tip', op: 'toggle' };
+  const shown = { visible: { key: 'tip', op: 'truthy' } };
+  const cases = [
+    { name: 'local-only button', tip: { kind: 'button', label: 'Hide tip', localMutation: hides, bindings: shown }, want: [] },
+    { name: 'button with an action', tip: { kind: 'button', label: 'Hide tip', action: 'like', localMutation: hides, bindings: shown }, want: ['like'] },
+    { name: 'tap gesture', tip: { kind: 'box', bindings: shown, gestures: { onTap: { localMutation: hides } },
+      children: [{ kind: 'text', text: 'Hide tip' }] }, want: [] },
+  ];
+  for (const { name, tip, want } of cases) {
+    await t.test(name, async (subtest) => {
+      const view = { kind: 'vstack', id: 'root', localState: { tip: { type: 'bool', bool: true } }, children: [
+        tip,
+        { kind: tip.kind, label: tip.kind === 'button' ? 'Delete account' : undefined, action: tip.kind === 'button' ? 'delete' : undefined,
+          gestures: tip.kind === 'box' ? { onTap: { action: 'delete' } } : undefined,
+          children: tip.kind === 'box' ? [{ kind: 'text', text: 'Delete account' }] : undefined },
+      ] };
+      const fixture = await localFixture(async (cmd) => {
+        if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+        if (cmd.kind === 'refresh-view') return { changed: false, viewRevision: cmd.viewRevision };
+        return {};
+      }, { view, actions: ['like', 'delete'] });
+      subtest.after(() => fixture.depart());
+      const { document } = fixture;
+      const controls = () => fixture.root.querySelectorAll('[data-gfw-vkind]').filter((el) => el.parentElement?.getAttribute('data-gfw-vid') === 'root');
+      const [tipEl, deleteEl] = controls();
+      assert.equal(tipEl.textContent, 'Hide tip');
+      const enter = () => {
+        const target = document.activeElement;
+        if (target.tagName === 'BUTTON') target.click();
+        else document.dispatchEvent({ type: 'keydown', key: 'Enter', target, preventDefault() {} });
+      };
+      tipEl.focus();
+      enter();
+      assert.equal(controls().length, 1, 'the control hid itself');
+      assert.equal(controls()[0], deleteEl, 'the sibling keeps its own element');
+      assert.equal(tipEl.isConnected, false, 'the hidden control\'s element is gone');
+      const focused = document.activeElement;
+      assert.notEqual(focused, deleteEl, 'focus is not on the sibling');
+      assert.ok(focused.hasAttribute('data-gfw-view'), 'focus moves to the view container');
+      await flush();
+      // The repeated Enter lands on the focused element, which sends nothing.
+      enter();
+      enter();
+      await flush();
+      assert.deepEqual(fixture.actions(), want, 'a repeated Enter sends no sibling action');
+      assert.equal(document.activeElement, focused, 'focus stays on the view container after the reply');
+    });
+  }
+});
+
+// A control that shows an earlier unkeyed sibling keeps its element and focus.
+test('view/v1 a control that shows an earlier sibling keeps its element and focus', async () => {
+  const view = { kind: 'vstack', id: 'root', localState: { more: { type: 'bool' } }, children: [
+    { kind: 'button', label: 'Delete account', action: 'delete', bindings: { visible: { key: 'more', op: 'truthy' } } },
+    { kind: 'button', label: 'More', localMutation: { key: 'more', op: 'toggle' } },
+  ] };
+  const fixture = await localFixture(async (cmd) => (cmd.kind === 'action' || cmd.kind === 'complete') ? okAction(cmd) : {},
+    { view, actions: ['delete'] });
+  const { document } = fixture;
+  const buttons = () => fixture.root.querySelectorAll('button[data-gfw-vkind]');
+  const [more] = buttons();
+  assert.equal(more.textContent, 'More');
+  more.focus();
+  more.click();
+  assert.deepEqual(buttons().map((b) => b.textContent), ['Delete account', 'More']);
+  assert.equal(buttons()[1], more, 'the pressed control keeps its element');
+  assert.equal(document.activeElement, more, 'and keeps focus');
+  document.activeElement.click();
+  await flush();
+  assert.deepEqual(fixture.actions(), [], 'a second press toggles again and sends nothing');
+  assert.deepEqual(buttons().map((b) => b.textContent), ['More']);
+  fixture.depart();
+});
+
 const runFrames = (fixture, until) => {
   for (let i = 0; i < 200 && fixture.clock < until; i++) {
     fixture.clock += 16;
@@ -1565,6 +1652,7 @@ test('view/v1 local store clamps, reconciles, forgets and type-checks values', a
       { kind: 'button', id: 'big-down', label: 'Big down', localMutation: { key: 'big', op: 'decrement', number: 7e8 } },
       { kind: 'button', id: 'n-up', label: 'N up', localMutation: { key: 'n', op: 'increment', number: 10 } },
       { kind: 'button', id: 'n-down', label: 'N down', localMutation: { key: 'n', op: 'decrement', number: 10 } },
+      { kind: 'button', id: 'n-toggle', label: 'N toggle', localMutation: { key: 'n', op: 'toggle' } },
       { kind: 'button', id: 'flag', label: 'Flag', localMutation: { key: 'flag', op: 'toggle' } },
       // Go rejects these two; the runtime must not act on them either.
       { kind: 'switch', id: 'bad', label: 'Bad', localMutation: { key: 'tab', op: 'set' } },
@@ -1610,6 +1698,8 @@ test('view/v1 local store clamps, reconciles, forgets and type-checks values', a
   assert.equal(show(), '-1000000000|1|false|a', 'min clamps a decrement');
   fixture.byID('n-up').click();
   assert.equal(show(), '-1000000000|5|false|a', 'max clamps an increment');
+  fixture.byID('n-toggle').click();
+  assert.equal(show(), '-1000000000|5|false|a', 'a toggle on a number key is refused');
   fixture.byID('flag').click();
   assert.equal(show(), '-1000000000|5|true|a');
 

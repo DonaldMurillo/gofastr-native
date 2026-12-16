@@ -8,17 +8,25 @@ This repository holds two Go modules, tagged separately:
 ## Unreleased
 
 - Fix `view/v1` controls that sent another control's action after a
-  `LocalMutation` re-render. A control whose local change hid it handed its
-  element (WebView) or mounted node (native Android) to the next unkeyed
-  sibling of the same kind, and the WebView click, Enter/Space, switch
-  `change`, accessibility-hold and overlay-dismiss handlers, and the Android
-  slider commit and picker choice, then read that sibling's action and
-  values. They now read the action, values and node before the local
-  change runs. UIKit and the desktop renderer already did. The macOS CI job
-  now runs `TestUIKitViewLocalStateAndSequences` and
-  `TestUIKitViewPrimitiveControls`, and new Go, WebView, Android JVM and
-  desktop tests pin the local-state clamps, key and scope forgetting, type
-  checks, sequence cancellation and validation bounds.
+  `LocalMutation` re-render. When a control's local change hid it, the
+  WebView, native Android and UIKit renderers matched unkeyed children by
+  their index among the visible children, so the next unkeyed sibling of
+  the same kind took over the hidden control's element or view, with its
+  focus. A second Enter, a held Enter's key repeat or a second TalkBack or
+  VoiceOver activation then sent the sibling's action, such as a delete.
+  These renderers now match unkeyed children by their place in Go's tree,
+  hidden siblings counted, as the desktop renderer already did: a hidden
+  control's element is removed and the sibling keeps its own. When the
+  removed control had keyboard focus, the WebView moves focus to the view
+  container and native Android to the open overlay that held it or to the
+  view's root, neither of which has an action. The WebView click,
+  Enter/Space, switch `change` and accessibility-hold handlers, the overlay
+  dismiss values, and the Android slider commit and picker choice also read
+  their action, values and node before the local change runs.
+- Run the UIKit Swift checks in their own macOS CI job (`macOS UIKit Swift`)
+  with a 35-minute step limit, so they no longer share the desktop job's
+  40-minute limit. The list now includes `TestUIKitViewLocalStateAndSequences`
+  and `TestUIKitViewPrimitiveControls`.
 - Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
   `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
   omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and
