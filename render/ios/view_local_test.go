@@ -7,7 +7,8 @@ import "testing"
 // optimistic counter Go reconciles, a sheet opened by a local key, and a
 // die whose sequence runs on a trigger, with and without Reduce Motion. An
 // unkeyed button that hides itself must not hand its UIButton to the next
-// unkeyed button.
+// unkeyed button, and a keyed sibling Go adds or removes before an unkeyed
+// text input must leave the input its view and typed text.
 func TestUIKitViewLocalStateAndSequences(t *testing.T) {
 	runUIKitCatalystChecks(t, `
 import UIKit
@@ -188,6 +189,33 @@ enum ViewLocalChecks {
                      "the hidden button was rebound: \(String(describing: hideTip.title(for: .normal)))")
         precondition(hidingSent.isEmpty, "a local-only button sent \(hidingSent)")
         hiding.dispose()
+
+        // A keyed sibling Go removes, then inserts, before an unkeyed text
+        // input leaves the input its view and typed text. The tree starts
+        // plain, so the first tree with local state adopts the views by index.
+        func form(_ banner: String?, local: Bool = true) -> MobileViewNode {
+            let state = local ? #""localState":{"n":{"type":"number"}},"# : ""
+            let first = banner.map { #"{"kind":"text","id":"\#($0)","text":"\#($0)"},"# } ?? ""
+            return node(#"{"kind":"vstack","id":"root",\#(state)"children":[\#(first){"kind":"text-input","label":"Name","value":"Ada","action":"save"},{"kind":"button","label":"Save","action":"save"}]}"#)
+        }
+        let formHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 400))
+        formHost.reconcile(form("banner", local: false), components: [])
+        formHost.layoutIfNeeded()
+        func nameInput() -> MobileViewTextInput? { all(formHost).compactMap { $0 as? MobileViewTextInput }.first }
+        func saveButton() -> UIButton? { all(formHost).compactMap { $0 as? UIButton }.first { $0.title(for: .normal) == "Save" } }
+        guard let input = nameInput(), let inputField = input.field, let saveView = saveButton() else { fatalError("no form views") }
+        inputField.text = "Ada Lovelace"
+        input.textChanged()
+        formHost.reconcile(form("banner"), components: [])
+        precondition(nameInput() === input && inputField.text == "Ada Lovelace", "the first local tree did not adopt the input")
+        for (step, formTree) in [("removed", form(nil)), ("inserted", form("error"))] {
+            formHost.reconcile(formTree, components: [])
+            formHost.layoutIfNeeded()
+            precondition(nameInput() === input, "the input lost its view when a keyed sibling was \(step)")
+            precondition(inputField.text == "Ada Lovelace", "the input lost typed text when a keyed sibling was \(step): \(String(describing: inputField.text))")
+            precondition(saveButton() === saveView, "Save lost its view when a keyed sibling was \(step)")
+        }
+        formHost.dispose()
 
         // Pose math and number text match Go.
         precondition(mobileLocalNumberText(0.1 + 0.2) == "0.30000000000000004" && mobileLocalNumberText(1e21) == "1000000000000000000000" &&
