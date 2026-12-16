@@ -19,9 +19,9 @@ limitations:
 - WebView and Android cap text-input length only when `MaxLength > 0`, while
   Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
   inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` is not in the macOS CI `-run` list, so
-  UIKit primitive control runtime behavior is **NOT RUN** in CI. Hardware
-  device acceptance and screen-reader walkthroughs are **NOT RUN**.
+- `TestUIKitViewPrimitiveControls` runs in the macOS CI job's UIKit Swift
+  step.
+  Hardware device acceptance and screen-reader walkthroughs are **NOT RUN**.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
 contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
@@ -37,16 +37,54 @@ limitations:
   Go authorizes actions inside a closed `OpenKey` overlay, nodes hidden by a
   `Visible` binding, and `OnCompleteAction` on a `Disabled` node. App code
   must enforce authorization and state checks in Go action handlers.
-- WebView click, Enter/Space keydown, and switch `change` handlers run
-  `runViewLocal` before reading `data-gfw-view-action` and values from the
-  element (and Android slider `commit` / picker `choose` read `mounted.node`
-  after `runLocal`), so a control that hides itself on tap can dispatch an
-  adjacent unidentified sibling's action.
-- Verification covers Go validation/patch tests, WebView DOM tests, Android
-  source/JVM checks, and desktop GPU tests. `TestUIKitViewLocalStateAndSequences`
-  is not in the macOS CI `-run` list, so UIKit local-state/sequence behavior
-  is **NOT RUN** in CI. Live simulator/emulator animation and Reduce Motion
-  acceptance are **NOT RUN**.
+- A local-state scope or a `preserve` value on a node without an `ID` is
+  keyed by the node's position, so a sibling Go inserts or removes before it
+  moves the value to another node. Give such nodes an `ID`. A sibling that a
+  `Visible` binding hides keeps its position and moves nothing.
+- The WebView, in every `view/v1` tree, and native Android and UIKit, in
+  trees with local state or a sequence, match an unkeyed node to its element
+  or view by its index among its unkeyed siblings in Go's tree, hidden ones
+  counted. Keyed siblings are not counted, so a keyed sibling Go inserts or
+  removes, such as an error message above a text input, leaves the input
+  its element, focus and unsent text. A control that hides itself loses its
+  element; the next unkeyed sibling keeps its own, so it never inherits the
+  hidden control's focus or rebinds its handlers. Elements or views built
+  before these keys existed (a server-rendered WebView DOM, or an Android
+  or UIKit plain tree before its first local one) are adopted by index. In Android and
+  UIKit plain trees, unkeyed views still match by index: Android among
+  unkeyed children, UIKit among all children, so on UIKit a keyed sibling
+  Go inserts or removes before an unkeyed text input rebuilds it. The
+  desktop renderer keys unkeyed items by their index among all siblings,
+  so there a keyed sibling Go inserts or removes shifts the keys, and the
+  focus, of the unkeyed items after it. Give a text input an `ID` to keep
+  it in these cases.
+- If a control that hides itself had keyboard focus, the WebView moves
+  focus to the view
+  container (`[data-gfw-view]`, given `tabindex="-1"`) and native Android to
+  the open overlay that held it or else to the view's root, which is then
+  focusable in touch mode. Neither has an action, so a second Enter or a
+  held Enter's key repeat sends nothing until focus moves to another
+  control. UIKit and the desktop renderer
+  remove the control and leave focus to the platform (desktop clears its
+  focus key); screen-reader focus on every renderer is left to the platform.
+- Verification covers Go validation/store/patch tests, WebView DOM tests,
+  Android JVM fixtures of `LocalStore`, `SeqRunner`, the value controls,
+  `reconcileChildList` and the focus hand-off, and desktop GPU tests.
+  WebView DOM tests and a desktop test press a focused control that hides
+  itself twice and check that nothing reaches Go for the sibling. WebView
+  DOM tests, an Android JVM fixture and the UIKit Catalyst check remove and
+  insert a keyed sibling before an unkeyed text input with typed text and
+  check that it keeps its element or view and text (and, in the WebView and
+  the Android fixture, focus); a WebView test checks that the first patch on
+  a server-rendered DOM keeps a focused input. Every
+  renderer also reads a control's action and values before its
+  `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
+  (including an unkeyed button that hides itself) and
+  `TestUIKitViewPrimitiveControls` run in the macOS CI job's UIKit Swift
+  step.
+  The WebView focus tests use the repository's fake DOM, not a browser.
+  Live simulator/emulator animation, real key repeat, Reduce Motion on
+  devices, TalkBack and VoiceOver acceptance are **NOT RUN**.
 
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go
@@ -1875,10 +1913,14 @@ including short `206` bodies, changed redirect targets, byte-0 upload restart,
 cross-origin header stripping, symlink confinement, and real-executor
 stale-generation fence tests), and unmodified `GofastrTransfers.java` against
 minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
-replacement waiting for workers during finishing teardown). Compilation
-against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
-and `gofastr-native extension check --pkg ./extension/transfers --java`). The
-per-test SDK compilation result in CI is unverified. Android
+replacement waiting for workers during finishing teardown). The UIKit
+Foundation checks cover cross-origin redirect header stripping, refused
+`http://` and userinfo redirect targets, and resumed downloads of a changed
+resource, including a `206` with no validator and a different total and a
+`206` with a different `Last-Modified` and the same total. Android SDK
+compilation (`TestAndroidTransfersCompileAgainstSDK` and
+`gofastr-native extension check --pkg ./extension/transfers --java`) is
+**NOT RUN**: CI installs no Android SDK. Android
 emulator runtime execution, physical-device transfers, real HTTPS servers,
 hardware network transitions, activity recreation on a device, and TalkBack
 checks are **NOT RUN**.

@@ -154,6 +154,15 @@ func mobileLocalScopeKey(_ node: MobileViewNode, parent: String, index: Int) -> 
     return parent == "/" ? "/\(index)" : "\(parent)/\(index)"
 }
 
+/// A node's reconcile identity in Go's tree: its parent's path, then "#" and
+/// its ID, or "~" and its index among its unkeyed siblings, hidden ones
+/// counted. Keyed siblings are not counted, so Go adding or removing one
+/// leaves an unkeyed control's path, and its view, as they were.
+func mobileLocalSourcePath(parent: String, segment: String) -> String {
+    if parent.isEmpty { return "/" }
+    return (parent == "/" ? "/" : parent + "/") + segment
+}
+
 /// Keeps the local-state values of one mounted view tree.
 final class MobileLocalStore {
     private struct Entry {
@@ -229,13 +238,15 @@ final class MobileLocalStore {
     /// declares their key; sequences carry their node's key and trigger value.
     func resolve(_ root: MobileViewNode?) -> MobileViewNode? {
         guard let root else { return nil }
-        return resolveNode(root, key: mobileLocalScopeKey(root, parent: "", index: 0), chain: [])
+        return resolveNode(root, key: mobileLocalScopeKey(root, parent: "", index: 0), chain: [],
+                           source: mobileLocalSourcePath(parent: "", segment: ""))
     }
 
-    private func resolveNode(_ node: MobileViewNode, key: String, chain parent: [String]) -> MobileViewNode? {
+    private func resolveNode(_ node: MobileViewNode, key: String, chain parent: [String], source: String) -> MobileViewNode? {
         var chain = parent
         if !(node.localState?.isEmpty ?? true) { chain.append(key) }
         var out = node
+        out.localSourceKey = source
         func scoped(_ m: MobileLocalMutation?) -> MobileLocalMutation? {
             guard var m else { return nil }
             m.scope = scope(of: m.key, in: chain)
@@ -280,8 +291,17 @@ final class MobileLocalStore {
         }
         if let children = node.children {
             var kids: [MobileViewNode] = []
+            var unkeyed = 0
             for (i, child) in children.enumerated() {
-                if let r = resolveNode(child, key: mobileLocalScopeKey(child, parent: key, index: i), chain: chain) {
+                let segment: String
+                if let id = child.id, !id.isEmpty {
+                    segment = "#" + id
+                } else {
+                    segment = "~\(unkeyed)"
+                    unkeyed += 1
+                }
+                if let r = resolveNode(child, key: mobileLocalScopeKey(child, parent: key, index: i), chain: chain,
+                                       source: mobileLocalSourcePath(parent: source, segment: segment)) {
                     kids.append(r)
                 }
             }
