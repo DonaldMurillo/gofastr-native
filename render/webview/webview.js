@@ -2481,6 +2481,12 @@
     if (parent === '') return '/';
     return parent === '/' ? '/' + index : parent + '/' + index;
   };
+  // localSourcePath is a node's reconcile identity in Go's tree: its parent's
+  // path, then "#" and its ID, or "~" and its index among its unkeyed
+  // siblings, hidden ones counted. Keyed siblings are not counted, so Go
+  // adding or removing one leaves an unkeyed control's path, and its element,
+  // as they were.
+  const localSourcePath = (parent, seg) => parent === '' ? '/' : (parent === '/' ? '/' : parent + '/') + seg;
   const localInitial = (decl) => ({ type: decl?.type, bool: !!decl?.bool, number: Number(decl?.number || 0), string: String(decl?.string ?? '') });
   const localSame = (a, b) => a.type === b.type && !!a.bool === !!b.bool && Number(a.number || 0) === Number(b.number || 0) &&
     String(a.string ?? '') === String(b.string ?? '');
@@ -2564,10 +2570,10 @@
 
   const resolveLocalView = (store, root) => {
     const scoped = (m, chain) => m && typeof m === 'object' ? { ...m, scope: localScopeOf(store, chain, m.key) } : m;
-    const resolve = (node, key, chain) => {
+    const resolve = (node, key, chain, source) => {
       if (!node || typeof node !== 'object') return node;
       if (hasLocalState(node)) chain = [...chain, key];
-      const out = { ...node };
+      const out = { ...node, localSourceKey: source };
       const b = node.bindings;
       if (b && typeof b === 'object') {
         if (b.visible) {
@@ -2620,15 +2626,17 @@
       }
       if (Array.isArray(node.children)) {
         const kids = [];
+        let unkeyed = 0;
         node.children.forEach((child, i) => {
-          const resolved = resolve(child, localScopeKey(child, key, i), chain);
+          const seg = child?.id ? '#' + child.id : '~' + unkeyed++;
+          const resolved = resolve(child, localScopeKey(child, key, i), chain, localSourcePath(source, seg));
           if (resolved) kids.push(resolved);
         });
         if (kids.length) out.children = kids; else delete out.children;
       }
       return out;
     };
-    return root ? resolve(root, localScopeKey(root, '', 0), []) : root;
+    return root ? resolve(root, localScopeKey(root, '', 0), [], localSourcePath('', '')) : root;
   };
 
   const nextLocalValue = (current, m, control) => {
@@ -2695,10 +2703,17 @@
     if (!viewRoot || !state?.viewModel) return false;
     const comps = state.config.components || [];
     const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const focused = document.activeElement;
+    const hadFocus = focused && viewRoot.contains(focused);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     hydrateLocalView(root, state, viewRoot);
+    if (hadFocus && !focused.isConnected &&
+        (!document.activeElement || document.activeElement === document.body || document.activeElement === focused)) {
+      viewRoot.setAttribute('tabindex', '-1');
+      viewRoot.focus({ preventScroll: true });
+    }
     return true;
   };
 
@@ -2980,6 +2995,7 @@
     const classes = ['gfw-v', `gfw-v-${kind}`];
     const attrs = { 'data-gfw-vkind': kind };
     if (node.id) attrs['data-gfw-vid'] = node.id;
+    else if (node.localSourceKey) attrs['data-gfw-local-source'] = node.localSourceKey;
     if (node.accessibilityLabel) attrs['aria-label'] = node.accessibilityLabel;
     if (node.accessibilityId) attrs['data-testid'] = node.accessibilityId;
     const sequence = Array.isArray(node.animation?.sequence) && node.animation.sequence.length > 0;
@@ -3534,8 +3550,9 @@
     const root = overlay.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return false;
+    const values = parseViewValues(overlay.dataset.gfwOverlayValues);
     runViewLocal(overlay, localRaw, null);
-    if (action) void dispatchViewAction(root, state, action, parseViewValues(overlay.dataset.gfwOverlayValues), overlay);
+    if (action) void dispatchViewAction(root, state, action, values, overlay);
     return true;
   };
 
@@ -3631,6 +3648,11 @@
   };
 
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
+  const viewLocalSource = (el) => el?.getAttribute?.('data-gfw-local-source') || '';
+  const viewReconcileKey = (el) => {
+    const id = viewNodeKey(el);
+    return id ? '#' + id : viewLocalSource(el);
+  };
   const isViewA11yBar = (el) => !!el?.hasAttribute?.('data-gfw-a11y');
 
   const canReconcileViewEl = (cur, next) => {
@@ -3740,7 +3762,7 @@
     const keyed = new Map();
     const unkeyed = [];
     for (const child of curElems) {
-      const k = viewNodeKey(child);
+      const k = viewReconcileKey(child);
       if (k) keyed.set(k, child);
       else unkeyed.push(child);
     }
@@ -3748,12 +3770,13 @@
     const matched = [];
     const retained = new Set();
     for (const nextChild of nextElems) {
-      const k = viewNodeKey(nextChild);
+      const k = viewReconcileKey(nextChild);
       let existing = null;
       if (k && keyed.has(k)) {
         existing = keyed.get(k);
         keyed.delete(k);
-      } else if (!k && unkeyedIdx < unkeyed.length) {
+      } else if (!viewNodeKey(nextChild) && unkeyedIdx < unkeyed.length) {
+        // First paint has no client source keys. Adopt them as the DOM is hydrated.
         existing = unkeyed[unkeyedIdx++];
       }
       if (existing && canReconcileViewEl(existing, nextChild)) {
@@ -4182,8 +4205,11 @@
     const state = root && initialized.get(root);
     if (!host || !spec || !state || !current(state) || isViewDisabled(host)) return;
     if (spec.kind === 'hold') {
+      // Read the action first: the local render can remove this host.
+      const action = host.dataset.gfwHoldAction;
+      const values = parseViewValues(host.dataset.gfwHoldValues);
       runViewLocal(host, host.getAttribute?.('data-gfw-hold-local'), null);
-      void dispatchViewAction(root, state, host.dataset.gfwHoldAction, parseViewValues(host.dataset.gfwHoldValues), button);
+      void dispatchViewAction(root, state, action, values, button);
     } else if (spec.kind === 'drop') {
       const target = spec.target;
       if (!target?.isConnected || isViewDisabled(target)) return;
@@ -4889,8 +4915,12 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
+    // Read the action and values before the local render, which can remove
+    // or rebuild actionEl.
+    const action = actionEl.dataset.gfwViewAction;
+    const values = parseViewValues(actionEl.dataset.gfwViewValues);
     runViewLocal(actionEl, localRaw, null);
-    void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
+    void dispatchViewAction(root, state, action, values, actionEl);
   });
 
   document.addEventListener('keydown', (event) => {
@@ -4909,11 +4939,12 @@
     if (!state) return;
     event.preventDefault();
     const tap = actionEl.hasAttribute('data-gfw-view-action');
+    // Read the action and values before the local render, as a click does.
+    const action = tap ? actionEl.dataset.gfwViewAction : actionEl.dataset.gfwHoldAction;
+    const values = parseViewValues(tap ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues);
     runViewLocal(actionEl, tap ? (actionEl.getAttribute('data-gfw-local') || actionEl.getAttribute('data-gfw-tap-local')) :
       actionEl.getAttribute('data-gfw-hold-local'), null);
-    const action = tap ? actionEl.dataset.gfwViewAction : actionEl.dataset.gfwHoldAction;
-    const rawVals = tap ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
-    void dispatchViewAction(root, state, action, parseViewValues(rawVals), actionEl);
+    void dispatchViewAction(root, state, action, values, actionEl);
   });
 
   document.addEventListener('change', (event) => {
@@ -4935,9 +4966,11 @@
     const root = target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
+    // Read the action and values before the local render, as a click does.
+    const action = target.dataset.gfwViewSwitch;
     const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
     runViewLocal(target, target.getAttribute('data-gfw-local'), { type: 'bool', bool: !!target.checked });
-    void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
+    void dispatchViewAction(root, state, action, extra, target);
   });
 
   document.addEventListener('input', (event) => {

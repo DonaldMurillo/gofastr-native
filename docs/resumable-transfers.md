@@ -97,8 +97,10 @@ return nativeui.Result{
   (up to 3 hops), strictly re-validated as `https://` without userinfo, and
   strip **all** caller-supplied headers (`Authorization`, `Proxy-Authorization`,
   `X-Api-Key`, custom token headers, and any other caller header) whenever the
-  origin (scheme, host, or effective port) changes. Same-origin redirects
-  preserve validated headers.
+  origin (scheme, host, or effective port) changes, and stay stripped if a later
+  hop returns to the first origin. A redirect to `http://` or to a URL with
+  userinfo is not followed, so no request, with or without credentials, leaves
+  HTTPS. Same-origin redirects preserve validated headers.
 - **Forbidden-header denylist**: Custom headers are capped at `8` entries
   (`MaxHeaders`) and filtered through a forbidden-header denylist rejecting
   framing, routing, cookie, and range headers (`Host`, `Content-Length`,
@@ -161,8 +163,8 @@ return nativeui.Result{
 
 | Target | Status |
 |---|---|
-| Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK 36 compilation passed locally. The per-test SDK compilation result in CI is unverified. |
-| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests. |
+| Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK compilation: **NOT RUN** (see below). |
+| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests, including cross-origin (host and port) redirect header stripping, refused `http://` and userinfo redirect targets (checked at the adapter's redirect decision), headers staying stripped when a chain returns to the first origin, and a resumed download whose resource changed (`200 OK`, a mismatched-ETag `206`, a `206` with no validator and a different total, and a `206` with a different `Last-Modified` and the same total when the stored validator is a date). |
 | WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
@@ -175,8 +177,10 @@ return nativeui.Result{
   SDK required): runs unmodified `TransferPolicy.java` across controlled
   scenarios including download + SHA-256 promotion, `If-Range` strong `ETag` and
   `Last-Modified` resume, version-A/version-B splice prevention (`200 OK`,
-  mismatched `206`, and missing/weak validator restart), `Content-Range`
-  start and body-length checks, short `206` bodies with an unknown total,
+  mismatched `206`, a `206` with no validator and a different total, a `206`
+  with a different `Last-Modified` and the same total, and missing/weak
+  validator restart), restart from byte `0` when the whole known total is
+  already staged, `Content-Range` start and body-length checks, short `206` bodies with an unknown total,
   changes in redirect target with a reused ETag, HTTP 4xx/429 handling, restart
   reconciliation branches, malformed checkpoint reload filtering, upload
   503-after-full-body byte-0 restart, symlink confinement, pure-Java
@@ -192,10 +196,10 @@ return nativeui.Result{
   stripping, and replacement during finishing teardown while an old worker is
   still active. The JVM checks also reject references to API 26 filesystem
   classes in the transfer policy and adapter.
-- **Local Android SDK 36 compilation** (`TestAndroidTransfersCompileAgainstSDK`
-  and `gofastr-native extension check --pkg ./extension/transfers --java`) passed
-  against `android.jar` and the native renderer. The per-test SDK compilation
-  result in CI is unverified.
+- **Android SDK compilation** (`TestAndroidTransfersCompileAgainstSDK` and
+  `gofastr-native extension check --pkg ./extension/transfers --java`): **NOT RUN**.
+  CI installs no Android SDK, so the test skips and `extension check` reports
+  `NOT CHECKED: Java compilation`; no committed evidence records a pass.
 
 ### Checks NOT RUN
 

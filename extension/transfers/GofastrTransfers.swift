@@ -496,6 +496,8 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
     private var runs: [String: TransferRun] = [:]
     #if !canImport(UIKit)
     var afterPromoteForTest: (() -> Void)?
+    // Called on the delegate queue with the redirecting path and whether the redirect is followed.
+    var redirectDecisionForTest: ((String, Bool) -> Void)?
     #endif
 
     static func serialQueue() -> OperationQueue {
@@ -697,11 +699,13 @@ final class TransferManager: NSObject, URLSessionDataDelegate, @unchecked Sendab
 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let run = current(task), let record = records[run.id], let next = request.url,
-              let redirect = try? run.redirect(response, to: next, record: record) else {
-            completionHandler(nil)
-            return
+        var redirect: URLRequest?
+        if let run = current(task), let record = records[run.id], let next = request.url {
+            redirect = try? run.redirect(response, to: next, record: record)
         }
+        #if !canImport(UIKit)
+        redirectDecisionForTest?(response.url?.path ?? "", redirect != nil)
+        #endif
         completionHandler(redirect)
     }
 

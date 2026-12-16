@@ -31,6 +31,31 @@ This repository holds two Go modules, tagged separately:
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the
   desktop (header side and byte cap) are checked with oversized inputs.
+- Fix `view/v1` controls that sent another control's action after a
+  `LocalMutation` re-render. When a control's local change hid it, the
+  WebView, native Android and UIKit renderers matched unkeyed children by
+  their index among the visible children, so the next unkeyed sibling of
+  the same kind took over the hidden control's element or view, with its
+  focus. A second Enter, a held Enter's key repeat or a second TalkBack or
+  VoiceOver activation then sent the sibling's action, such as a delete.
+  These renderers now match an unkeyed child by its index among its unkeyed
+  siblings in Go's tree, hidden ones counted: a hidden control's element is
+  removed and the sibling keeps its own. Keyed siblings are not counted, so
+  Go adding or removing a keyed sibling, such as an error message above a
+  text input, still leaves the input its element, focus and unsent text.
+  The WebView matches this way in every `view/v1` tree and adopts
+  server-rendered elements by index on the first patch; Android and UIKit
+  match this way in trees with local state or a sequence, and UIKit's first
+  such tree adopts views from a plain tree by index. When the
+  removed control had keyboard focus, the WebView moves focus to the view
+  container and native Android to the open overlay that held it or to the
+  view's root, neither of which has an action. The WebView click,
+  Enter/Space, switch `change` and accessibility-hold handlers, the overlay
+  dismiss values, and the Android slider commit and picker choice also read
+  their action, values and node before the local change runs.
+- The macOS CI job's UIKit Swift step now runs
+  `TestUIKitViewLocalStateAndSequences` and `TestUIKitViewPrimitiveControls`,
+  has its own 35-minute limit, and the job's limit is 55 minutes.
 - Fix UIKit `view/v1` decoding stack overflows on arm64 iOS devices:
   `MobileViewNode` now stores its fields behind a pointer-sized copy-on-write
   `Storage` class and decodes non-`children` fields before recursing into
@@ -167,6 +192,29 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- Transfers: add checks for the resume and redirect guards that tests did not
+  yet hold. A resumed Android download whose `206 Content-Range` starts before
+  the staged offset, with no `Content-Length` or earlier total, now has a test
+  that it fails instead of being promoted. Android redirect tests now check
+  that a redirect to `http://` or to a URL with userinfo opens no second
+  connection, and that headers stripped on a cross-origin hop stay stripped
+  when the chain returns to the first origin. A new Android test swaps an
+  upload source for a symlink out of private storage after enqueue and checks
+  that the worker refuses it. A resumed download that gets a `206` with no
+  `ETag` or `Last-Modified` and a `Content-Range` total different from the
+  checkpoint now has a test on both Android and UIKit that it restarts from
+  byte 0 instead of splicing the old prefix onto the new version. So does a
+  resumed download whose stored validator is a `Last-Modified` date and that
+  gets a `206` with no `ETag`, a different `Last-Modified` and the same total.
+  A new Android test checks that a download paused with its whole known total
+  staged restarts from byte 0 without `If-Range` instead of requesting a range
+  at the end of the file. The UIKit
+  Foundation checks now cover cross-origin (host and port) header stripping,
+  headers staying stripped when a chain returns to the first origin, refused
+  `http://` and userinfo redirect targets (asserted at the adapter's redirect
+  decision instead of after a fixed wait), and a resumed download whose
+  resource changed. The docs record Android SDK compilation as NOT RUN instead
+  of passed.
 - Document `device/iap.Transaction.JWSRepresentation` as opaque and unverified
   in Go: send it to the app's server and verify it there before trusting it,
   and do not log or persist it on the device. `docs/iap.md` no longer says the
