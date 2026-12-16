@@ -1,8 +1,13 @@
 package desktop
 
 import (
+	"encoding/json"
 	"image"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -324,5 +329,55 @@ func TestViewImageDecodesDataAndDrawsPlaceholders(t *testing.T) {
 	}
 	if bitmap.Bounds() != image.Rect(0, 0, 2, 1) {
 		t.Errorf("bounds %v", bitmap.Bounds())
+	}
+}
+
+// TestViewTextInputFitsTheSharedCases runs nativeui's shared text-input
+// cases through typing and assistive-technology SetText.
+func TestViewTextInputFitsTheSharedCases(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "nativeui", "testdata", "text_input_fit.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		MaxBytes int `json:"maxBytes"`
+		Cases    []struct {
+			Name      string  `json:"name"`
+			Existing  [][]any `json:"existing"`
+			Insert    [][]any `json:"insert"`
+			Multiline bool    `json:"multiline"`
+			MaxLength int     `json:"maxLength"`
+			Want      [][]any `json:"want"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.MaxBytes != nativeui.MaxTextInputBytes {
+		t.Fatalf("fixture caps at %d bytes, nativeui at %d", fixture.MaxBytes, nativeui.MaxTextInputBytes)
+	}
+	expand := func(pieces [][]any) string {
+		var out strings.Builder
+		for _, piece := range pieces {
+			out.WriteString(strings.Repeat(piece[0].(string), int(piece[1].(float64))))
+		}
+		return out.String()
+	}
+	for _, c := range fixture.Cases {
+		existing, insert, want := expand(c.Existing), expand(c.Insert), expand(c.Want)
+		field := nativeui.TextInputNode("Field", existing, "", "save", nil).WithID("field")
+		field.Multiline, field.MaxLength = c.Multiline, c.MaxLength
+		vh := newViewHarness(t, nativeui.VStack(0, field), 300, 200)
+		vh.host.focus = "#field"
+		_, e := vh.host.focusedEdit()
+		e.caret = utf8.RuneCountInString(existing)
+		vh.host.typeText(insert)
+		if e.value != want {
+			t.Errorf("%s: typed %q (%d bytes), want %q (%d bytes)", c.Name, e.value, len(e.value), want, len(want))
+		}
+		vh.host.setText(vh.item("#field"), existing+insert)
+		if e.value != want {
+			t.Errorf("%s: SetText %q (%d bytes), want %q (%d bytes)", c.Name, e.value, len(e.value), want, len(want))
+		}
 	}
 }

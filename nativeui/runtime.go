@@ -825,6 +825,7 @@ func (runtime *Runtime) handle(ctx context.Context, command Command) Reply {
 	if command.Kind != "action" {
 		command.Values = maps.Clone(command.Values)
 		omitSecureValues(session.screen, command.Values)
+		omitSecureViewValue(session.screen, "", command.Values)
 	}
 	if _, _, err := runtime.app.resolve(session.screen.Route, command.Values); err != nil {
 		reply.Error = commandFailure("invalid_request", "Invalid field values.")
@@ -1037,6 +1038,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	var inputHash [sha256.Size]byte
 	actionValues := maps.Clone(command.Values)
 	omitSecureValues(session.screen, actionValues)
+	omitSecureViewValue(session.screen, command.Action, actionValues)
 	if len(actionValues) != len(command.Values) || len(command.DraftNumbers) != 0 {
 		// Compare the full submission on retries without caching secure input.
 		encoded, _ := json.Marshal(struct {
@@ -1119,6 +1121,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 	}
 	record := &runtimeAction{action: command.Action, actionValues: inputHash, values: actionValues, sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
 	omitSecureValues(session.screen, record.inputValues)
+	omitSecureViewValue(session.screen, command.Action, record.inputValues)
 	if command.FileDrop {
 		revision := command.Revision
 		record.dropRevision = &revision

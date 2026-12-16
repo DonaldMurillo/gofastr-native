@@ -7,6 +7,24 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the runtime no longer keeps the `value` of a `Secure`
+  `ViewTextInput` in action receipts or continuation receipts, and does not
+  pass it to presentation, file or service continuations. Retries are
+  matched against a hash of the whole submission, as for secure form fields.
+- Fixed: UIKit `view/v1` images are bounded before decoding: `data:` sources
+  at 512 KiB, HTTPS downloads at 8 MiB as they stream in, and pixel size by
+  the image header (at most 16,384 px a side and 64 million pixels). Images
+  decode to at most 4096 px a side. Image requests use an ephemeral session
+  with no cookies or URL cache and follow only HTTPS redirects.
+- Fixed: text inputs on UIKit, Android, WebView and the desktop GPU renderer
+  now accept only what Go's validation does. They drop control characters,
+  turn line breaks into spaces in single-line fields, and stop at
+  `MaxLength` runes and the new `nativeui.MaxTextInputBytes` (8192 bytes),
+  with or without `MaxLength`. An app that echoes `value` back into `Value`
+  no longer fails validation. WebView sends `MaxLength` as
+  `data-gfw-max-length` instead of `maxlength`. Android secure text inputs
+  set `IME_FLAG_NO_PERSONALIZED_LEARNING`.
+
 - Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
   `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
   omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and
