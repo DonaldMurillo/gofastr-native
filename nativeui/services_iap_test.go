@@ -213,3 +213,68 @@ func TestIAPPurchaseRequiresExplicitAction(t *testing.T) {
 		t.Fatalf("direct explicit iap.Purchase action was not admitted: %+v", buyAdmitted)
 	}
 }
+
+func TestIAPOversizeJWSIsDroppedNotFatal(t *testing.T) {
+	ctx := context.Background()
+	oversize := strings.Repeat("x", iap.MaxJWSRepresentationBytes+1)
+	var got iap.Result
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Store", Text: "Plans", Actions: []Action{{ID: "buy", Label: "Buy"}}}, nil
+		},
+		Actions: map[string]Handle{
+			"buy": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "buy", IAP: &iap.Request{Operation: iap.Purchase, ProductID: "demo.unlock"}}}, nil
+			},
+		},
+		Services: map[string]ServiceRespond{
+			"buy": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
+				got = *outcome.IAP
+				return Result{Announcement: "Purchased."}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := serviceCommand(t, ctx, runtime, Command{
+		Kind: "hello",
+		Hello: &Hello{
+			Minimum: ProtocolVersion, Maximum: ProtocolVersion, Renderer: "uikit",
+			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityIAP: SupportAvailable},
+			Operations:   map[Capability][]string{CapabilityIAP: {string(iap.Purchase)}},
+		},
+	})
+	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %+v", opened)
+	}
+	buy := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "b1", Action: "buy", Revision: 1}
+	serviceCommand(t, ctx, runtime, buy)
+	buy.Kind = "complete"
+	admitted := serviceCommand(t, ctx, runtime, buy)
+	if admitted.Error != nil || admitted.ServiceID == "" {
+		t.Fatalf("purchase not admitted: %+v", admitted)
+	}
+	transaction := iap.Transaction{ID: "7", OriginalID: "7", ProductID: "demo.unlock", Type: iap.NonConsumable, PurchasedAt: 1, JWSRepresentation: oversize}
+	settle := Command{
+		Kind: "service-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "r1", ServiceID: admitted.ServiceID, Revision: 1,
+		ServiceResult: &ServiceResult{Status: EffectCompleted, IAP: &iap.Result{PurchaseState: iap.Purchased, Transaction: &transaction}},
+	}
+	if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil {
+		t.Fatalf("purchase with oversize JWS was rejected: %+v", reply.Error)
+	}
+	settle.Kind = "complete"
+	if reply := serviceCommand(t, ctx, runtime, settle); reply.Error != nil {
+		t.Fatalf("purchase with oversize JWS did not settle: %+v", reply.Error)
+	}
+	if got.Transaction == nil || got.Transaction.ID != "7" || got.Transaction.JWSRepresentation != "" {
+		t.Fatalf("continuation did not receive the purchase with its JWS cleared: %+v", got.Transaction)
+	}
+}

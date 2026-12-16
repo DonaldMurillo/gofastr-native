@@ -26,6 +26,10 @@ or later.
 | `iap.SubscriptionStatus` | `ProductID` of an auto-renewable subscription | `Subscriptions` for the product's group, including renewal state, auto-renewal flag and verified transaction; the transaction may identify another tier |
 | `iap.Sync` | None | Empty result; asks the App Store to sync purchases, after which the app should re-read entitlements |
 
+Each StoreKit transaction in `Purchase`, `Entitlements`, `Updates` and
+`SubscriptionStatus` may carry `JWSRepresentation`, the StoreKit 2 signed
+transaction JWS. See [Transaction JWS](#transaction-jws) before using it.
+
 Show StoreKit's `DisplayPrice` rather than formatting or hardcoding prices.
 Initiate purchases and restore only from user actions; restore can prompt for
 App Store authentication. Never grant access for a pending purchase. Refresh
@@ -41,8 +45,32 @@ subscription status is not an entitlement, including while Ask to Buy awaits
 approval in StoreKit testing.
 Deduplicate fulfillment by transaction ID, account for revocations/upgrades,
 and call `Finish` only **after** durably delivering the purchase. StoreKit
-verifies results on device; the API does not send signed receipts or replace
-app-specific server-side validation and App Store Server Notifications.
+verifies transactions on the device before the adapter reports them. Go does
+not verify them again. The adapter does not send app receipts, and nothing here
+replaces app-specific server-side validation and App Store Server
+Notifications.
+
+### Transaction JWS
+
+`Transaction.JWSRepresentation` is the StoreKit 2 transaction JWS string. It
+is opaque and **unverified** in Go. `device/iap` checks only its length. It
+does not check the signature or the `x5c` certificate chain, and it does not
+check that the payload's `transactionId`, `productId` or `bundleId` match the
+other `Transaction` fields. A JWS that reaches Go is not proof of purchase.
+
+- Do not decode the payload on the device and grant access from its claims.
+- Send the JWS to the app's server and verify it there before trusting it:
+  the App Store signature and certificate chain, the bundle ID, the
+  environment and the transaction ID.
+- Do not log the JWS, and do not persist it on the device beyond delivering
+  it to the server.
+
+The field is empty when StoreKit gives no JWS. It is also empty when the JWS
+is longer than `iap.MaxJWSRepresentationBytes` (16,384 bytes): the UIKit
+adapter and the Go runtime clear that one field and keep the transaction and
+the rest of the result, so a completed purchase still settles. The server can
+look up the transaction by ID with the App Store Server API instead. Play
+transactions never carry a JWS.
 
 ### Demo and simulator acceptance
 
