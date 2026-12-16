@@ -617,6 +617,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	var outcome ServiceResult
 	encoded, _ = json.Marshal(command.ServiceResult)
 	_ = json.Unmarshal(encoded, &outcome)
+	// Clear an oversize StoreKit JWS on its own transaction so it cannot fail
+	// a completed purchase or a whole entitlement or update list.
+	outcome.IAP.DropOversizeJWS()
 	if err := pending.definition.accept(outcome); err != nil {
 		reply.Error = commandFailure("validation", err.Error())
 		return reply
