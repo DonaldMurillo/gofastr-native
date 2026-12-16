@@ -19,7 +19,8 @@ limitations:
 - WebView and Android cap text-input length only when `MaxLength > 0`, while
   Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
   inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` runs in the `macOS UIKit Swift` CI job.
+- `TestUIKitViewPrimitiveControls` runs in the macOS CI job's UIKit Swift
+  step.
   Hardware device acceptance and screen-reader walkthroughs are **NOT RUN**.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
@@ -46,9 +47,10 @@ limitations:
   never inherits the hidden control's focus or rebinds its handlers. If the
   hidden control had keyboard focus, the WebView moves focus to the view
   container (`[data-gfw-view]`, given `tabindex="-1"`) and native Android to
-  the open overlay that held it or to the view's root, which becomes
-  focusable until focus leaves it. Neither has an action, so a second Enter
-  or a held Enter's key repeat sends nothing. UIKit and the desktop renderer
+  the open overlay that held it or else to the view's root, which is then
+  focusable in touch mode. Neither has an action, so a second Enter or a
+  held Enter's key repeat sends nothing until focus moves to another
+  control. UIKit and the desktop renderer
   remove the control and leave focus to the platform (desktop clears its
   focus key); screen-reader focus on every renderer is left to the platform.
 - Verification covers Go validation/store/patch tests, WebView DOM tests,
@@ -59,7 +61,8 @@ limitations:
   renderer also reads a control's action and values before its
   `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
   (including an unkeyed button that hides itself) and
-  `TestUIKitViewPrimitiveControls` run in the `macOS UIKit Swift` CI job.
+  `TestUIKitViewPrimitiveControls` run in the macOS CI job's UIKit Swift
+  step.
   The WebView focus tests use the repository's fake DOM, not a browser.
   Live simulator/emulator animation, real key repeat, Reduce Motion on
   devices, TalkBack and VoiceOver acceptance are **NOT RUN**.

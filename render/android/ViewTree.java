@@ -129,8 +129,6 @@ final class ViewTree {
         JSONObject node;
         String serialized;
         final String key;
-        /** An unkeyed node's place in Go's tree, hidden siblings counted; "" when keyed. */
-        final String slot;
         final String kind;
         final View view;
         ViewGroup container;
@@ -166,7 +164,6 @@ final class ViewTree {
             this.serialized = serialized;
             String id = node.optString("id", "");
             this.key = id.isEmpty() ? null : id;
-            this.slot = localSlotOf(node);
             this.kind = node.optString("kind", "box");
             this.view = view;
         }
@@ -249,11 +246,6 @@ final class ViewTree {
             }
         };
         GofastrActivity.identify(this.root, VIEW_ID);
-        // The root takes focus only after a focused control hides itself; it gives up
-        // being focusable once focus moves on.
-        this.root.setOnFocusChangeListener((v, hasFocus) -> {
-            if (!hasFocus) v.setFocusable(false);
-        });
     }
 
     View view() {
@@ -402,35 +394,7 @@ final class ViewTree {
     /** Mounts the current tree again with the store's values. */
     private void showLocal() {
         if (currentTree == null || localStore == null) return;
-        View focused = root.getRootView().findFocus();
-        List<View> ancestors = ancestorsOf(focused);
         reconcileTree(currentTree, currentTheme, lastThemeSerialized, lastSerialized);
-        refocusAfterLocal(focused, ancestors);
-    }
-
-    private static List<View> ancestorsOf(View view) {
-        List<View> out = new ArrayList<>();
-        if (view == null) return out;
-        for (Object p = view.getParent(); p instanceof View; p = ((View) p).getParent()) out.add((View) p);
-        return out;
-    }
-
-    /**
-     * A focused control that hid itself has left the window. Focus moves to the open overlay
-     * that held it, or else to the tree's root, neither of which has an action, so a repeated
-     * Enter sends nothing and no sibling is focused in its place.
-     */
-    private void refocusAfterLocal(View focused, List<View> ancestors) {
-        if (focused == null || focused.isAttachedToWindow()) return;
-        for (View a : ancestors) {
-            if (a instanceof OverlayLayer && ((OverlayLayer) a).open && a.isAttachedToWindow()) {
-                a.requestFocus();
-                return;
-            }
-        }
-        if (!ancestors.contains(root)) return;
-        root.setFocusable(true);
-        root.requestFocus();
     }
 
     /** Runs a tap or hold's LocalMutation, then its action; reports whether either ran. */
@@ -742,7 +706,7 @@ final class ViewTree {
             return existing;
         }
         if (existing != null) {
-            cancelSubtreeMotionAndScrubs(existing);
+            discardMountedSubtree(existing);
         }
         return buildMountedNode(nextNode, nextSer);
     }
@@ -954,26 +918,56 @@ final class ViewTree {
         }
     }
 
+    private void discardMountedSubtree(MountedNode mounted) {
+        if (mounted.node.has("_localSourceKey") && mounted.view.hasFocus()) {
+            // Focus moves to a view with no action: the open overlay that holds the
+            // control, so Escape and Back still reach it, or else the view's root.
+            OverlayLayer layer = enclosingOpenOverlay(mounted.view);
+            if (layer != null) {
+                layer.requestFocus();
+            } else {
+                root.setFocusableInTouchMode(true);
+                root.requestFocus();
+            }
+        }
+        cancelSubtreeMotionAndScrubs(mounted);
+    }
+
+    private static OverlayLayer enclosingOpenOverlay(View view) {
+        for (Object p = view.getParent(); p instanceof View; p = ((View) p).getParent()) {
+            if (p instanceof OverlayLayer && ((OverlayLayer) p).open) return (OverlayLayer) p;
+        }
+        return null;
+    }
+
+    private static String viewReconcileKey(JSONObject node, boolean useSourceKey) {
+        String id = node.optString("id", "");
+        if (!id.isEmpty()) return "#" + id;
+        return useSourceKey ? node.optString("_localSourceKey", "") : "";
+    }
+
     private List<MountedNode> reconcileChildList(List<MountedNode> existingChildren, JSONArray nextChildrenJson) {
         List<MountedNode> out = new ArrayList<>();
         if (nextChildrenJson == null || nextChildrenJson.length() == 0) {
             for (MountedNode old : existingChildren) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
             return out;
         }
-        // Keyed nodes match by ID. Unkeyed nodes match by their slot, their place in Go's
-        // tree with hidden siblings counted, so a node a local binding hides leaves its slot
-        // empty and the next sibling keeps its own view (and focus) instead of taking over
-        // the hidden one's. A tree without local state has no slots and matches by index.
         Map<String, MountedNode> keyed = new HashMap<>();
-        Map<String, MountedNode> slotted = new HashMap<>();
         List<MountedNode> unkeyed = new ArrayList<>();
+        boolean hasSourceKeys = false;
+        for (int i = 0; i < nextChildrenJson.length(); i++) {
+            JSONObject child = nextChildrenJson.optJSONObject(i);
+            if (child != null && child.has("_localSourceKey")) {
+                hasSourceKeys = true;
+                break;
+            }
+        }
         for (MountedNode old : existingChildren) {
-            if (old.key != null && !old.key.isEmpty()) {
-                keyed.put(old.key, old);
-            } else if (!old.slot.isEmpty()) {
-                slotted.put(old.slot, old);
+            String key = viewReconcileKey(old.node, hasSourceKeys);
+            if (!key.isEmpty()) {
+                keyed.put(key, old);
             } else {
                 unkeyed.add(old);
             }
@@ -983,14 +977,9 @@ final class ViewTree {
         for (int i = 0; i < nextChildrenJson.length(); i++) {
             JSONObject childJson = nextChildrenJson.optJSONObject(i);
             if (childJson == null) continue;
-            String cid = childJson.optString("id", "");
-            String slot = localSlotOf(childJson);
-            MountedNode match = null;
-            if (!cid.isEmpty()) {
-                match = keyed.remove(cid);
-            } else if (!slot.isEmpty()) {
-                match = slotted.remove(slot);
-            } else if (unkeyedIdx < unkeyed.size()) {
+            String key = viewReconcileKey(childJson, hasSourceKeys);
+            MountedNode match = keyed.remove(key);
+            if (match == null && childJson.optString("id", "").isEmpty() && unkeyedIdx < unkeyed.size()) {
                 match = unkeyed.get(unkeyedIdx++);
             }
             MountedNode nextChild = reconcileNode(match, childJson);
@@ -1001,7 +990,7 @@ final class ViewTree {
         }
         for (MountedNode old : existingChildren) {
             if (!reused.contains(old)) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
         }
         return out;
@@ -4292,14 +4281,6 @@ final class ViewTree {
         }
     }
 
-    /** The field a resolved node carries its slot in: its local scope key, hidden siblings counted. */
-    static final String LOCAL_SLOT = "gfwSlot";
-
-    /** An unkeyed resolved node's slot, or "" for a keyed node or a tree without local state. */
-    static String localSlotOf(JSONObject node) {
-        return node.optString("id", "").isEmpty() ? node.optString(LOCAL_SLOT, "") : "";
-    }
-
     static String localScopeKey(JSONObject node, String parent, int index) {
         String id = node.optString("id", "");
         if (!id.isEmpty()) return "#" + id;
@@ -4451,7 +4432,7 @@ final class ViewTree {
             }
             JSONObject out = copy(node);
             try {
-                out.put(LOCAL_SLOT, key);
+                out.put("_localSourceKey", key);
                 JSONObject b = node.optJSONObject("bindings");
                 if (b != null) {
                     JSONObject visible = b.optJSONObject("visible");

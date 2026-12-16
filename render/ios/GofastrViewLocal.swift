@@ -236,7 +236,7 @@ final class MobileLocalStore {
         var chain = parent
         if !(node.localState?.isEmpty ?? true) { chain.append(key) }
         var out = node
-        out.localSlot = key
+        out.localSourceKey = key
         func scoped(_ m: MobileLocalMutation?) -> MobileLocalMutation? {
             guard var m else { return nil }
             m.scope = scope(of: m.key, in: chain)
