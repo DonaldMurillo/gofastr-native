@@ -3455,7 +3455,9 @@
   const viewInputAccepted = new WeakMap();
   const fitViewInput = (input) => {
     const value = String(input.value ?? '');
-    const prev = viewInputAccepted.get(input) ?? '';
+    // Until the field is edited or synced, its markup value came from Go.
+    const prev = viewInputAccepted.has(input) ? viewInputAccepted.get(input)
+      : String(input.defaultValue ?? input.getAttribute?.('value') ?? input.textContent ?? '');
     let start = 0;
     while (start < prev.length && start < value.length && prev[start] === value[start]) start++;
     let tail = 0;
@@ -3491,6 +3493,7 @@
     }
     const focused = document.activeElement === cur;
     if (focused && viewInputDirty.has(cur)) return;
+    viewInputAccepted.set(cur, value);
     let start = null;
     let end = null;
     if (focused) {
