@@ -172,6 +172,42 @@ func TestViewLocalStateValidates(t *testing.T) {
 		{"step onComplete", scope(seq(ViewAnimationStep{Kind: "spin", OnComplete: &LocalMutation{Key: "b", Op: "increment"}})), "needs a number key"},
 		{"overlay dismiss", scope(OverlayNode(false, "", "", TextNode("x", nil)).WithLocalState("o", LocalBool(true)).WithBindings(ViewBindings{OpenKey: "o"}).
 			WithLocalMutation(LocalMutation{Key: "o", Op: "toggle"})), "localMutation is for buttons"},
+		// Bounds.
+		{"long string", VStack(0).WithLocalState("k", LocalString(strings.Repeat("a", maxLocalStringBytes+1))), "plain text of at most 256 bytes"},
+		{"long cycle", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "s", Op: "cycle",
+			Cycle: strings.Split(strings.Repeat("a,", maxLocalCycle)+"z", ",")})), "2..16"},
+		{"cycle entry text", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "s", Op: "cycle", Cycle: []string{"a", "b\nc"}})), "cycle entries must be plain text"},
+		{"huge step", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "n", Op: "decrement", Number: 2e9})), "step must be 0..1e9"},
+		{"negative duration", seq(ViewAnimationStep{Kind: "linear", DurationMs: -1}), "0..10000"},
+		{"long delay", seq(ViewAnimationStep{Kind: "linear", DelayMs: 10001}), "0..10000"},
+		{"negative delay", seq(ViewAnimationStep{Kind: "linear", DelayMs: -1}), "0..10000"},
+		{"step big scale", seq(ViewAnimationStep{Kind: "linear", Scale: 11}), "scale must be"},
+		{"step small scale", seq(ViewAnimationStep{Kind: "linear", Scale: 0.01}), "scale must be"},
+		{"step offset x", seq(ViewAnimationStep{Kind: "linear", OffsetX: 2049}), "offsets must be"},
+		{"step offset y", seq(ViewAnimationStep{Kind: "linear", OffsetY: -2049}), "offsets must be"},
+		{"spring damping low", seq(ViewAnimationStep{Kind: "spring", Damping: 0.05}), "damping is for springs"},
+		{"spring damping high", seq(ViewAnimationStep{Kind: "spring", Damping: 1.5}), "damping is for springs"},
+		{"sequence duration", Box().WithAnimation(ViewAnimation{DurationMs: 100, Sequence: []ViewAnimationStep{{Kind: "spin"}}}), "does not repeat"},
+		{"sequence delay", Box().WithAnimation(ViewAnimation{DelayMs: 100, Sequence: []ViewAnimationStep{{Kind: "spin"}}}), "does not repeat"},
+		{"sequence damping", Box().WithAnimation(ViewAnimation{Damping: 0.5, Sequence: []ViewAnimationStep{{Kind: "spin"}}}), "does not repeat"},
+		{"sequence auto-reverse", Box().WithAnimation(ViewAnimation{AutoReverse: true, Sequence: []ViewAnimationStep{{Kind: "spin"}}}), "does not repeat"},
+		{"template NUL", scope(text(ViewBindings{TextTemplate: "a\x00{{n}}"})), "valid text"},
+		{"template UTF-8", scope(text(ViewBindings{TextTemplate: "a\xff{{n}}"})), "valid text"},
+		{"min out of range", VStack(0).WithLocalState("k", LocalStateVar{Type: "number", Min: floatPtr(-2e9)}), "invalid min or max"},
+		{"max out of range", VStack(0).WithLocalState("k", LocalStateVar{Type: "number", Max: floatPtr(2e9)}), "invalid min or max"},
+		// References.
+		{"hold bad mutation", scope(Box().WithGestures(ViewGestures{OnHold: &HoldAction{LocalMutation: &LocalMutation{Key: "z", Op: "toggle"}}})), "undeclared local-state key"},
+		{"animation onComplete", scope(Box().WithAnimation(ViewAnimation{Sequence: []ViewAnimationStep{{Kind: "spin"}},
+			OnComplete: &LocalMutation{Key: "z", Op: "toggle"}})), "undeclared local-state key"},
+		{"overlay dismiss mutation", scope(OverlayNode(false, "", "", TextNode("x", nil)).WithDismissLocalMutation(LocalMutation{Key: "z", Op: "toggle"})), "undeclared local-state key"},
+		{"onCompleteValues key", Box().WithAnimation(ViewAnimation{Sequence: []ViewAnimationStep{{Kind: "spin"}}, OnCompleteAction: "rolled",
+			OnCompleteValues: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"activeWhen key", scope(text(ViewBindings{ActiveWhen: &LocalCondition{Key: "z", Op: "truthy"}, ActiveStyle: &ViewStyle{}})), "undeclared local-state key"},
+		{"active typography", scope(text(ViewBindings{ActiveWhen: &LocalCondition{Key: "b", Op: "truthy"}, ActiveTypography: &TextStyle{Weight: "huge"}})), "unsupported text weight"},
+		{"toggle with value", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "b", Op: "toggle", Bool: true})), "toggle needs a bool key and no value"},
+		{"cycle with value", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "s", Op: "cycle", String: "x", Cycle: []string{"a", "b"}})), "only cycle entries"},
+		{"set string with bool", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "s", Op: "set", Bool: true})), "string takes only string"},
+		{"set string with number", scope(ButtonNode("x", "", nil).WithLocalMutation(LocalMutation{Key: "s", Op: "set", Number: 1})), "string takes only string"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -422,5 +458,92 @@ func TestViewLocalActionAuthorization(t *testing.T) {
 	sample.Children[5].Bindings = nil
 	if viewHasAction(sample, "close") {
 		t.Fatal("a closed overlay without openKey stays unauthorized")
+	}
+}
+
+// TestLocalStoreClampsAndGuards pins the store's clamps and the checks that
+// keep an unknown or mistyped key from changing what a node shows.
+func TestLocalStoreClampsAndGuards(t *testing.T) {
+	tree := VStack(0,
+		ButtonNode("up", "", nil).WithID("up"),
+		ButtonNode("down", "", nil).WithID("down"),
+		TextNode("shown", nil).WithID("unknown").WithBindings(ViewBindings{Visible: &LocalCondition{Key: "missing", Op: "truthy"}}),
+		SwitchNode("on", true, "", nil).WithID("sw").WithBindings(ViewBindings{CheckedKey: "n"}),
+		PickerNode("p", []ViewPickerOption{{"a", "A"}}, "a", "", "", nil).WithID("pick").WithBindings(ViewBindings{SelectedKey: "n"}),
+		OverlayNode(true, "", "", TextNode("x", nil)).WithID("sheet").WithBindings(ViewBindings{OpenKey: "n"}),
+	).WithID("root").
+		WithLocalState("big", LocalNumber(9e8)).
+		WithLocalState("n", LocalStateVar{Type: "number", Number: 2, Min: floatPtr(1), Max: floatPtr(50)})
+	store := NewLocalStore()
+	store.Sync(&tree)
+	view := store.Resolve(&tree)
+	value := func(key string) float64 {
+		t.Helper()
+		v, ok := store.Value(view, key)
+		if !ok {
+			t.Fatalf("no value for %s", key)
+		}
+		return v.Number
+	}
+
+	// A step past ±1e9 stops at the bound, and a declared Min stops a decrement.
+	if !store.Apply(findView(view, "up"), LocalMutation{Key: "big", Op: "increment", Number: 5e8}, nil) || value("big") != maxLocalNumber {
+		t.Fatalf("increment past 1e9 = %v", value("big"))
+	}
+	if !store.Apply(findView(view, "up"), LocalMutation{Key: "big", Op: "decrement", Number: 7e8}, nil) ||
+		!store.Apply(findView(view, "up"), LocalMutation{Key: "big", Op: "decrement", Number: 7e8}, nil) ||
+		!store.Apply(findView(view, "up"), LocalMutation{Key: "big", Op: "decrement", Number: 7e8}, nil) || value("big") != -maxLocalNumber {
+		t.Fatalf("decrement past -1e9 = %v", value("big"))
+	}
+	if !store.Apply(findView(view, "down"), LocalMutation{Key: "n", Op: "decrement", Number: 5}, nil) || value("n") != 1 {
+		t.Fatalf("decrement below min = %v", value("n"))
+	}
+	store.Apply(findView(view, "up"), LocalMutation{Key: "n", Op: "set"}, &LocalStateVar{Type: "number", Number: 40})
+
+	// A kept value takes a narrower Min or Max that Go sends later.
+	narrowed := cloneView(tree)
+	narrowed.LocalState["n"] = LocalStateVar{Type: "number", Number: 2, Min: floatPtr(1), Max: floatPtr(10)}
+	store.Sync(&narrowed)
+	view = store.Resolve(&narrowed)
+	if value("n") != 10 {
+		t.Fatalf("Sync must clamp a kept value to the new max, got %v", value("n"))
+	}
+
+	// A Visible key the store does not know leaves the node shown, and a
+	// bound key of the wrong type leaves the server's value.
+	if findView(view, "unknown") == nil {
+		t.Fatal("an unknown visible key must not hide the node")
+	}
+	if !findView(view, "sw").Checked || findView(view, "pick").Selected != "a" || !findView(view, "sheet").Open {
+		t.Fatalf("a mistyped bound key changed a control: %+v %+v %+v", findView(view, "sw"), findView(view, "pick"), findView(view, "sheet"))
+	}
+}
+
+// TestViewLocalPatchOverlayAndClear pins two DiffView/ApplyViewPatch paths
+// the desktop window uses: a change to only an overlay's
+// DismissLocalMutation, and a set-local-state op that drops every
+// declaration.
+func TestViewLocalPatchOverlayAndClear(t *testing.T) {
+	before := localSample()
+	after := localSample()
+	after.Children[5].DismissLocalMutation = &LocalMutation{Key: "open", Op: "toggle"}
+	patch, ok := DiffView(&before, &after)
+	if !ok || patch == nil || len(patch.Ops) != 1 || patch.Ops[0].Op != "set-open" {
+		t.Fatalf("a DismissLocalMutation change must patch set-open, got %+v", patch)
+	}
+	got, err := ApplyViewPatch(&before, patch)
+	if err != nil || !reflect.DeepEqual(*got, after) {
+		t.Fatalf("patched overlay differs: %v", err)
+	}
+
+	cleared := localSample()
+	cleared.LocalState = nil
+	patch, ok = DiffView(&before, &cleared)
+	if !ok || patch == nil {
+		t.Fatal("expected a patch")
+	}
+	got, err = ApplyViewPatch(&before, patch)
+	if err != nil || got.LocalState != nil {
+		t.Fatalf("set-local-state must clear removed declarations, got %v %+v", err, got.LocalState)
 	}
 }

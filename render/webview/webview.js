@@ -3462,8 +3462,9 @@
     const root = overlay.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return false;
+    const values = parseViewValues(overlay.dataset.gfwOverlayValues);
     runViewLocal(overlay, localRaw, null);
-    if (action) void dispatchViewAction(root, state, action, parseViewValues(overlay.dataset.gfwOverlayValues), overlay);
+    if (action) void dispatchViewAction(root, state, action, values, overlay);
     return true;
   };
 
@@ -4110,8 +4111,11 @@
     const state = root && initialized.get(root);
     if (!host || !spec || !state || !current(state) || isViewDisabled(host)) return;
     if (spec.kind === 'hold') {
+      // Read the action first: the local render can hand this host to a sibling.
+      const action = host.dataset.gfwHoldAction;
+      const values = parseViewValues(host.dataset.gfwHoldValues);
       runViewLocal(host, host.getAttribute?.('data-gfw-hold-local'), null);
-      void dispatchViewAction(root, state, host.dataset.gfwHoldAction, parseViewValues(host.dataset.gfwHoldValues), button);
+      void dispatchViewAction(root, state, action, values, button);
     } else if (spec.kind === 'drop') {
       const target = spec.target;
       if (!target?.isConnected || isViewDisabled(target)) return;
@@ -4817,8 +4821,13 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
+    // Read the action and values before the local render: it reuses unkeyed
+    // elements by position, so a control that hides itself hands its element
+    // to the next sibling of the same kind.
+    const action = actionEl.dataset.gfwViewAction;
+    const values = parseViewValues(actionEl.dataset.gfwViewValues);
     runViewLocal(actionEl, localRaw, null);
-    void dispatchViewAction(root, state, actionEl.dataset.gfwViewAction, parseViewValues(actionEl.dataset.gfwViewValues), actionEl);
+    void dispatchViewAction(root, state, action, values, actionEl);
   });
 
   document.addEventListener('keydown', (event) => {
@@ -4837,11 +4846,12 @@
     if (!state) return;
     event.preventDefault();
     const tap = actionEl.hasAttribute('data-gfw-view-action');
+    // Read the action and values before the local render, as a click does.
+    const action = tap ? actionEl.dataset.gfwViewAction : actionEl.dataset.gfwHoldAction;
+    const values = parseViewValues(tap ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues);
     runViewLocal(actionEl, tap ? (actionEl.getAttribute('data-gfw-local') || actionEl.getAttribute('data-gfw-tap-local')) :
       actionEl.getAttribute('data-gfw-hold-local'), null);
-    const action = tap ? actionEl.dataset.gfwViewAction : actionEl.dataset.gfwHoldAction;
-    const rawVals = tap ? actionEl.dataset.gfwViewValues : actionEl.dataset.gfwHoldValues;
-    void dispatchViewAction(root, state, action, parseViewValues(rawVals), actionEl);
+    void dispatchViewAction(root, state, action, values, actionEl);
   });
 
   document.addEventListener('change', (event) => {
@@ -4863,9 +4873,11 @@
     const root = target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state) return;
+    // Read the action and values before the local render, as a click does.
+    const action = target.dataset.gfwViewSwitch;
     const extra = { ...parseViewValues(target.dataset.gfwViewValues), checked: String(!!target.checked) };
     runViewLocal(target, target.getAttribute('data-gfw-local'), { type: 'bool', bool: !!target.checked });
-    void dispatchViewAction(root, state, target.dataset.gfwViewSwitch, extra, target);
+    void dispatchViewAction(root, state, action, extra, target);
   });
 
   document.addEventListener('input', (event) => {

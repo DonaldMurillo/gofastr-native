@@ -7,6 +7,18 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fix `view/v1` controls that sent another control's action after a
+  `LocalMutation` re-render. A control whose local change hid it handed its
+  element (WebView) or mounted node (native Android) to the next unkeyed
+  sibling of the same kind, and the WebView click, Enter/Space, switch
+  `change`, accessibility-hold and overlay-dismiss handlers, and the Android
+  slider commit and picker choice, then read that sibling's action and
+  values. They now read the action, values and node before the local
+  change runs. UIKit and the desktop renderer already did. The macOS CI job
+  now runs `TestUIKitViewLocalStateAndSequences` and
+  `TestUIKitViewPrimitiveControls`, and new Go, WebView, Android JVM and
+  desktop tests pin the local-state clamps, key and scope forgetting, type
+  checks, sequence cancellation and validation bounds.
 - Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
   `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
   omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and

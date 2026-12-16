@@ -276,3 +276,91 @@ func TestPlatformReduceMotionAnswers(t *testing.T) {
 	// The answer depends on this machine's setting; reading it must not fail.
 	t.Logf("reduce motion: %v", platformReduceMotion())
 }
+
+// TestViewLocalSequenceDropsCompletionsOfAReplacedRun runs a sequence whose
+// first step's OnComplete bumps its own trigger. Under Reduce Motion every
+// completion falls due in one tick, and the first one restarts the run, so
+// the later completions it owed must not run.
+func TestViewLocalSequenceDropsCompletionsOfAReplacedRun(t *testing.T) {
+	tree := dieTree()
+	die := &tree.Children[0]
+	die.Animation.Sequence[0].OnComplete = &nativeui.LocalMutation{Key: "rolls", Op: "increment"}
+	vh := newViewHarness(t, tree, 300, 400)
+	vh.host.reduceMotion = func() bool { return true }
+	vh.tap(vh.center("#roll"))
+	vh.host.tick(vh.clock.now())
+	if got := vh.item("#stage").view.Text; got != "idle" {
+		t.Fatalf("a replaced run completed a later step: stage %q", got)
+	}
+	if len(vh.calls) != 0 {
+		t.Fatalf("a replaced run sent its action: %+v", vh.calls)
+	}
+}
+
+// TestViewLocalSequenceRemovedMidRun removes a running sequence from the
+// tree, ticks, and brings the same sequence back: it must wait at rest for
+// its trigger, not resume or finish the old run.
+func TestViewLocalSequenceRemovedMidRun(t *testing.T) {
+	vh := newViewHarness(t, dieTree(), 300, 400)
+	vh.tap(vh.center("#roll"))
+	vh.clock.advance(100 * time.Millisecond)
+	vh.host.tick(vh.clock.now())
+
+	still := dieTree()
+	still.Children[0].Animation = nil
+	vh.set(still, 300, 400)
+	vh.clock.advance(time.Second)
+	vh.host.tick(vh.clock.now())
+	vh.set(dieTree(), 300, 400)
+	if v := vh.visual("#die"); v.alpha != 1 || !v.m.simple() {
+		t.Fatalf("a sequence that came back did not start at rest: %+v", v)
+	}
+	vh.clock.advance(time.Second)
+	if _, running := vh.host.tick(vh.clock.now()); running || len(vh.calls) != 0 || vh.item("#stage").view.Text != "idle" {
+		t.Fatalf("the removed run went on: running %v, calls %+v, stage %q", running, vh.calls, vh.item("#stage").view.Text)
+	}
+}
+
+// TestViewLocalDismissNeedsAnOpenOverlay checks that a closed overlay with a
+// dismiss action and mutation does nothing when asked to dismiss.
+func TestViewLocalDismissNeedsAnOpenOverlay(t *testing.T) {
+	sheet := nativeui.OverlayNode(false, "sheet", "closed", nativeui.TextNode("Sheet", nil)).WithID("sheet").
+		WithBindings(nativeui.ViewBindings{OpenKey: "open"})
+	sheet.DismissLocalMutation = &nativeui.LocalMutation{Key: "n", Op: "increment"}
+	label := nativeui.View{Kind: nativeui.ViewText, ID: "n", Bindings: &nativeui.ViewBindings{TextTemplate: "{{n}}"}}
+	vh := newViewHarness(t, nativeui.VStack(0, sheet, label).WithID("root").
+		WithLocalState("open", nativeui.LocalBool(false)).WithLocalState("n", nativeui.LocalNumber(0)), 300, 400)
+	if vh.host.dismiss(vh.item("#sheet")) {
+		t.Fatal("a closed overlay reported a dismissal")
+	}
+	if len(vh.calls) != 0 || vh.item("#n").view.Text != "0" {
+		t.Fatalf("a closed overlay dismissed: calls %+v, n %q", vh.calls, vh.item("#n").view.Text)
+	}
+}
+
+// TestViewLocalStoreResetsWhenLocalStateLeaves checks that a tree without
+// local state, or no tree at all, drops the client values, so the next tree
+// that declares them starts from Go's values.
+func TestViewLocalStoreResetsWhenLocalStateLeaves(t *testing.T) {
+	for _, between := range []string{"plain tree", "no root"} {
+		t.Run(between, func(t *testing.T) {
+			vh := newViewHarness(t, localTree(5), 320, 800)
+			vh.tap(vh.center("#wifi"))
+			if !vh.item("#wifi").view.Checked {
+				t.Fatal("switch did not turn on")
+			}
+			if between == "no root" {
+				vh.host.update(viewContent{}, viewSize{320, 800}, nil)
+			} else {
+				vh.set(nativeui.VStack(0, nativeui.TextNode("plain", nil)).WithID("root"), 320, 800)
+			}
+			if vh.host.store != nil {
+				t.Fatal("the store outlived its local state")
+			}
+			vh.set(localTree(5), 320, 800)
+			if vh.item("#wifi").view.Checked {
+				t.Fatal("a client value survived a tree without local state")
+			}
+		})
+	}
+}
