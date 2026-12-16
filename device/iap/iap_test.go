@@ -229,3 +229,63 @@ func TestJWSRepresentationRoundTripAndValidation(t *testing.T) {
 		t.Fatal("accepted subscriptionStatus with oversized jwsRepresentation")
 	}
 }
+
+func TestDropOversizeJWSKeepsTransactions(t *testing.T) {
+	oversize := strings.Repeat("x", MaxJWSRepresentationBytes+1)
+	atLimit := strings.Repeat("y", MaxJWSRepresentationBytes)
+	tx := func(id, jws string) Transaction {
+		return Transaction{ID: id, OriginalID: id, ProductID: "demo.unlock", Type: NonConsumable, PurchasedAt: 1, JWSRepresentation: jws}
+	}
+	sub := func(id, jws string) Subscription {
+		transaction := tx(id, jws)
+		transaction.ProductID, transaction.Type = "demo.monthly", AutoRenewable
+		return Subscription{State: Subscribed, AutoRenews: true, Transaction: transaction}
+	}
+
+	purchase := Request{Operation: Purchase, ProductID: "demo.unlock"}
+	bought := tx("1", oversize)
+	result := Result{PurchaseState: Purchased, Transaction: &bought}
+	if n := result.DropOversizeJWS(); n != 1 || bought.JWSRepresentation != "" || bought.ID != "1" {
+		t.Fatalf("purchase: dropped %d, transaction %+v", n, bought)
+	}
+	if err := purchase.Accept(result); err != nil {
+		t.Fatalf("purchase rejected after dropping oversize JWS: %v", err)
+	}
+
+	for _, op := range []Operation{Entitlements, Updates} {
+		list := Result{Transactions: []Transaction{tx("2", "a.b.c"), tx("3", oversize), tx("4", atLimit)}}
+		if n := list.DropOversizeJWS(); n != 1 {
+			t.Fatalf("%s: dropped %d, want 1", op, n)
+		}
+		if len(list.Transactions) != 3 || list.Transactions[0].JWSRepresentation != "a.b.c" ||
+			list.Transactions[1].JWSRepresentation != "" || list.Transactions[2].JWSRepresentation != atLimit {
+			t.Fatalf("%s: wrong transactions after drop: %d kept", op, len(list.Transactions))
+		}
+		if err := (Request{Operation: op}).Accept(list); err != nil {
+			t.Fatalf("%s rejected after dropping oversize JWS: %v", op, err)
+		}
+	}
+
+	status := Result{Subscriptions: []Subscription{sub("5", oversize), sub("6", "a.b.c")}}
+	if n := status.DropOversizeJWS(); n != 1 || status.Subscriptions[0].Transaction.JWSRepresentation != "" ||
+		status.Subscriptions[1].Transaction.JWSRepresentation != "a.b.c" {
+		t.Fatalf("subscriptionStatus: dropped %d, %+v", n, status.Subscriptions)
+	}
+	if err := (Request{Operation: SubscriptionStatus, ProductID: "demo.monthly"}).Accept(status); err != nil {
+		t.Fatalf("subscriptionStatus rejected after dropping oversize JWS: %v", err)
+	}
+
+	// Play transactions never carry a JWS, so an oversize one is left for Accept to reject.
+	playID := "play_" + strings.Repeat("a", 64)
+	play := Result{Transactions: []Transaction{{ID: playID, OriginalID: playID, ProductID: "demo.unlock", Type: NonConsumable, PurchasedAt: 1, JWSRepresentation: oversize}}}
+	if n := play.DropOversizeJWS(); n != 0 || play.Transactions[0].JWSRepresentation != oversize {
+		t.Fatalf("play transaction JWS changed: dropped %d", n)
+	}
+	if (Request{Operation: Entitlements}).Accept(play) == nil {
+		t.Fatal("accepted a Play transaction carrying a JWS")
+	}
+	var none *Result
+	if none.DropOversizeJWS() != 0 {
+		t.Fatal("nil result dropped a JWS")
+	}
+}

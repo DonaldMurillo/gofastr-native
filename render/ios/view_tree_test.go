@@ -3,6 +3,7 @@ package ios
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
@@ -520,11 +522,34 @@ func TestUIKitIAPJWSOverlayAndDynamicTypeContracts(t *testing.T) {
 		"result.jwsRepresentation",
 		"status.transaction.jwsRepresentation",
 		"jwsRepresentation: jws",
+		"let jws = MobileIAPTransaction.wireJWS(jwsRepresentation)",
+	)
+	requireTokens(t, iapWire, "oversize StoreKit JWS is dropped on its own transaction",
+		fmt.Sprintf("static let maxJWSRepresentationBytes = %d", iap.MaxJWSRepresentationBytes),
+		"jwsRepresentation.isEmpty || jwsRepresentation.utf8.count > maxJWSRepresentationBytes ? nil : jwsRepresentation",
 	)
 	requireTokens(t, viewTree, "UIKit responsive center overlay cap and bounded Dynamic Type scaling",
 		"traits.horizontalSizeClass == .regular ? 620 : 420",
 		"centerMaxWidthConstraint = maxWidth",
-		"override func traitCollectionDidChange(",
+		// The cap is built in init, before the layer has a window or a size
+		// class, so it only reaches 620pt if these call sites run.
+		`    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        updateCenterMaxWidth()
+    }`,
+		`    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updateCenterMaxWidth()
+`,
+		`    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            updateCenterMaxWidth()
+        }
+    }`,
+		`    private func updateCenterMaxWidth() {
+        centerMaxWidthConstraint?.constant = Self.centerMaxWidth(for: traitCollection)
+    }`,
 		"let maxPt: CGFloat = size >= 36 ? size * 1.15 : min(size * 1.45, 40)",
 		"label.font = UIFontMetrics.default.scaledFont(for: baseFont, maximumPointSize: maxPt)",
 		"label.adjustsFontForContentSizeCategory = true",
@@ -576,6 +601,15 @@ struct IAPJWSWireRoundTripCheck {
         let emptyText = String(decoding: emptyData, as: UTF8.self)
         guard !emptyText.contains("jwsRepresentation") else {
             fputs("nil jwsRepresentation should be omitted: \(emptyText)\n", stderr)
+            exit(1)
+        }
+        let atLimit = String(repeating: "x", count: MobileIAPTransaction.maxJWSRepresentationBytes)
+        guard MobileIAPTransaction.wireJWS(atLimit) == atLimit,
+              MobileIAPTransaction.wireJWS(atLimit + "x") == nil,
+              MobileIAPTransaction.wireJWS(String(repeating: "\u{e9}", count: MobileIAPTransaction.maxJWSRepresentationBytes / 2 + 1)) == nil,
+              MobileIAPTransaction.wireJWS("") == nil,
+              MobileIAPTransaction.wireJWS(jws) == jws else {
+            fputs("wireJWS does not drop empty or oversize JWS by UTF-8 length\n", stderr)
             exit(1)
         }
         print("PASS: MobileIAPTransaction jwsRepresentation wire round-trip")
