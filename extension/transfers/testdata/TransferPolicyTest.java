@@ -381,6 +381,57 @@ public final class TransferPolicyTest {
             deleteTree(root2);
         }
 
+        // Case 2b: The 206 carries no ETag or Last-Modified, so the validator comparison has
+        // nothing to reject. Its Content-Range total (900) differs from the checkpointed total
+        // (1000): that alone must restart from byte 0 instead of splicing 400 A + 500 B.
+        File root2b = tempRoot("xfer-splice-206-total-");
+        try {
+            byte[] versionA = new byte[1000];
+            Arrays.fill(versionA, (byte) 'A');
+            byte[] versionB = new byte[900];
+            Arrays.fill(versionB, (byte) 'B');
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    int n = calls.incrementAndGet();
+                    if (n == 1) {
+                        return new TransferPolicy.DownloadResponse(200, versionA.length, null, "\"v1\"", null, null, url, failingPrefixStream(versionA, 400), null);
+                    }
+                    if (n == 2) {
+                        assertEquals(400L, rangeStart, "resume attempts offset 400");
+                        assertEquals("\"v1\"", ifRange, "resume sends If-Range \"v1\"");
+                        byte[] tailB = Arrays.copyOfRange(versionB, 400, 900);
+                        return new TransferPolicy.DownloadResponse(206, tailB.length, "bytes 400-899/900", null, null, null, url, new ByteArrayInputStream(tailB), null);
+                    }
+                    assertEquals(0L, rangeStart, "restarted request must be offset 0");
+                    assertEquals("", ifRange, "restarted request must have empty If-Range");
+                    return new TransferPolicy.DownloadResponse(200, versionB.length, null, null, null, null, url, new ByteArrayInputStream(versionB), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2b, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/total206.bin", "total206.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused after 400A");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 400L, 0L), offsets, "offset sequence 0 -> 400 (206 with a different total) -> 0");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed cleanly after restart");
+            byte[] actual = Files.readAllBytes(policy.resolvePrivateFile("total206.bin").toPath());
+            assertTrue(Arrays.equals(versionB, actual), "final file must be pure Version B, not a splice");
+        } finally {
+            deleteTree(root2b);
+        }
+
         // Case 3: Missing validator (and weak ETag W/"v1" with no Last-Modified) forces restart from byte 0 on resume!
         File root3 = tempRoot("xfer-novalidator-");
         try {

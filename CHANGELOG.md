@@ -146,10 +146,16 @@ This repository holds two Go modules, tagged separately:
   connection, and that headers stripped on a cross-origin hop stay stripped
   when the chain returns to the first origin. A new Android test swaps an
   upload source for a symlink out of private storage after enqueue and checks
-  that the worker refuses it. The UIKit Foundation checks now
-  cover cross-origin (host and port) header stripping, refused `http://` and
-  userinfo redirect targets, and a resumed download whose resource changed.
-  The docs record Android SDK compilation as NOT RUN instead of passed.
+  that the worker refuses it. A resumed download that gets a `206` with no
+  `ETag` or `Last-Modified` and a `Content-Range` total different from the
+  checkpoint now has a test on both Android and UIKit that it restarts from
+  byte 0 instead of splicing the old prefix onto the new version. The UIKit
+  Foundation checks now cover cross-origin (host and port) header stripping,
+  headers staying stripped when a chain returns to the first origin, refused
+  `http://` and userinfo redirect targets (asserted at the adapter's redirect
+  decision instead of after a fixed wait), and a resumed download whose
+  resource changed. The docs record Android SDK compilation as NOT RUN instead
+  of passed.
 - Document `device/iap.Transaction.JWSRepresentation` as opaque and unverified
   in Go: send it to the app's server and verify it there before trusting it,
   and do not log or persist it on the device. `docs/iap.md` no longer says the

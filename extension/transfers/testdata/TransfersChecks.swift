@@ -21,11 +21,32 @@ private final class SeenRequests: @unchecked Sendable {
     }
 }
 
+// Records the adapter's follow-or-refuse decision for each redirecting path.
+private final class RedirectDecisions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var followed: [String: Bool] = [:]
+
+    func record(_ path: String, _ follow: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        followed[path] = follow
+    }
+
+    func decision(_ path: String) -> Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return followed[path]
+    }
+}
+
 // Redirect targets for the header-stripping checks, keyed by the redirecting path.
 private let redirectTargets = [
     "/redirect-same": "https://example.org:443/target-same",
     "/redirect-host": "https://cdn.example.net/target-host",
     "/redirect-port": "https://example.org:8443/target-port",
+    // Leaves the origin, then comes back to it.
+    "/redirect-away": "https://cdn.example.net/redirect-away-back",
+    "/redirect-away-back": "https://example.org/target-away",
     "/redirect-http": "http://example.org/target-http",
     "/redirect-user": "https://user@example.org/target-user",
 ]
@@ -63,6 +84,24 @@ private final class TransferProtocol: URLProtocol {
                 headers["Content-Length"] = "3"
                 body = "def"
             } else {
+                headers["Content-Length"] = "6"
+            }
+        case "/changed-206-total":
+            // The first response stops after 3 of 6 bytes. The resource then changes to the
+            // 5-byte "vwxyz", and no response after the first carries an ETag or Last-Modified,
+            // so only the changed Content-Range total shows that the 206 is a different version.
+            headers.removeValue(forKey: "ETag")
+            if request.value(forHTTPHeaderField: "Range") != nil {
+                precondition(request.value(forHTTPHeaderField: "If-Range") == "\"one\"")
+                code = 206
+                headers["Content-Range"] = "bytes 3-4/5"
+                headers["Content-Length"] = "2"
+                body = "yz"
+            } else if attempt > 1 {
+                headers["Content-Length"] = "5"
+                body = "vwxyz"
+            } else {
+                headers["ETag"] = "\"one\""
                 headers["Content-Length"] = "6"
             }
         case "/changed-200", "/changed-206":
@@ -167,8 +206,12 @@ private final class Checks {
     }
 
     // Caller headers reach a same-origin redirect target only. A redirect to another host or
-    // port gets none of them, and a redirect to plain HTTP or to a URL with userinfo is not followed.
+    // port gets none of them, nor does a later hop back to the first origin. The adapter itself
+    // refuses a redirect to plain HTTP or to a URL with userinfo.
     func checkRedirects() throws {
+        let decisions = RedirectDecisions()
+        manager.redirectDecisionForTest = { path, follow in decisions.record(path, follow) }
+        defer { manager.redirectDecisionForTest = nil }
         func follow(_ path: String) throws -> String {
             var job = request(path, path)
             job["headers"] = ["Authorization": "Bearer hidden", "X-Api-Key": "key"]
@@ -179,7 +222,7 @@ private final class Checks {
         let kept = TransferProtocol.seen.last("/target-same")!
         precondition(kept.value(forHTTPHeaderField: "Authorization") == "Bearer hidden")
         precondition(kept.value(forHTTPHeaderField: "X-Api-Key") == "key")
-        for path in ["redirect-host", "redirect-port"] {
+        for path in ["redirect-host", "redirect-port", "redirect-away"] {
             let id = try follow(path)
             _ = try wait(id, "completed")
             let stripped = TransferProtocol.seen.last(path.replacingOccurrences(of: "redirect-", with: "/target-"))!
@@ -188,14 +231,14 @@ private final class Checks {
         }
         for path in ["redirect-http", "redirect-user"] {
             let id = try follow(path)
+            // Wait for the adapter's redirect delegate to decide, not for a fixed time.
             var tries = 0
-            while TransferProtocol.seen.last("/" + path) == nil {
+            while decisions.decision("/" + path) == nil {
                 tries += 1
-                precondition(tries < 500, "redirecting request did not start")
+                precondition(tries < 500, "redirect for \(path) was not offered to the adapter")
                 Thread.sleep(forTimeInterval: 0.01)
             }
-            // Give a wrongly followed redirect time to reach the target before checking.
-            Thread.sleep(forTimeInterval: 0.3)
+            precondition(decisions.decision("/" + path) == false, "adapter followed \(path)")
             precondition(TransferProtocol.seen.last(path.replacingOccurrences(of: "redirect-", with: "/target-")) == nil)
             _ = try call(["operation": "cancel", "transferId": id])
         }
@@ -203,16 +246,17 @@ private final class Checks {
     }
 
     // A resumed download whose resource changed is downloaded again from byte 0, whether the
-    // server answers 200 or wrongly sends a 206 with the new ETag. The old prefix is never kept.
+    // server answers 200, wrongly sends a 206 with the new ETag, or sends a 206 with no
+    // validator and a different total. The old prefix is never kept.
     func checkChangedResource(_ files: URL) throws {
-        for path in ["changed-200", "changed-206"] {
+        for (path, expected) in [("changed-200", "uvwxyz"), ("changed-206", "uvwxyz"), ("changed-206-total", "vwxyz")] {
             let id = try call(request(path, path))["id"] as! String
             let paused = try wait(id, "paused")
             precondition(paused["bytesTransferred"] as? Int == 3)
             _ = try call(["operation": "resume", "transferId": id])
             _ = try wait(id, "completed")
             let saved = try Data(contentsOf: files.appendingPathComponent(path))
-            precondition(saved == Data("uvwxyz".utf8))
+            precondition(saved == Data(expected.utf8), "\(path) saved a spliced or stale file")
         }
         _ = try call(["operation": "cleanup"])
     }

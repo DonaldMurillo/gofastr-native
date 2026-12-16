@@ -163,8 +163,8 @@ return nativeui.Result{
 
 | Target | Status |
 |---|---|
-| Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK 36 compilation passed locally. The per-test SDK compilation result in CI is unverified. |
-| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests, including cross-origin (host and port) redirect header stripping, refused `http://` and userinfo redirect targets, and a resumed download whose resource changed (`200 OK` and a mismatched-ETag `206`). |
+| Native Android (`GofastrTransfers`, `TransferPolicy`) | Go and JVM tests passed. Android SDK compilation: **NOT RUN** (see below). |
+| UIKit (`GofastrTransfers`) | The macOS job compiles the embedded adapter with the UIKit host and runs Foundation checks using intercepted requests, including cross-origin (host and port) redirect header stripping, refused `http://` and userinfo redirect targets (checked at the adapter's redirect decision), headers staying stripped when a chain returns to the first origin, and a resumed download whose resource changed (`200 OK`, a mismatched-ETag `206`, and a `206` with no validator and a different total). |
 | WebView / Desktop | Not implemented in this package (settles as `unsupported`) |
 
 ### Checks run
@@ -177,7 +177,8 @@ return nativeui.Result{
   SDK required): runs unmodified `TransferPolicy.java` across controlled
   scenarios including download + SHA-256 promotion, `If-Range` strong `ETag` and
   `Last-Modified` resume, version-A/version-B splice prevention (`200 OK`,
-  mismatched `206`, and missing/weak validator restart), `Content-Range`
+  mismatched `206`, a `206` with no validator and a different total, and
+  missing/weak validator restart), `Content-Range`
   start and body-length checks, short `206` bodies with an unknown total,
   changes in redirect target with a reused ETag, HTTP 4xx/429 handling, restart
   reconciliation branches, malformed checkpoint reload filtering, upload
