@@ -2476,6 +2476,7 @@
   // open and active styles, and every LocalMutation learns the scope that
   // declares its key.
 
+  const localSlot = Symbol('gfwSlot');
   const localScopeKey = (node, parent, index) => {
     if (node?.id) return '#' + node.id;
     if (parent === '') return '/';
@@ -2568,6 +2569,10 @@
       if (!node || typeof node !== 'object') return node;
       if (hasLocalState(node)) chain = [...chain, key];
       const out = { ...node };
+      // The node's place in Go's tree, hidden siblings counted. The
+      // reconciler matches unkeyed elements by it, so a node that hides
+      // keeps its slot and no sibling takes over its element.
+      out[localSlot] = key;
       const b = node.bindings;
       if (b && typeof b === 'object') {
         if (b.visible) {
@@ -2695,10 +2700,18 @@
     if (!viewRoot || !state?.viewModel) return false;
     const comps = state.config.components || [];
     const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const active = document.activeElement;
+    const focusedInView = !!active && active !== viewRoot && !!viewRoot.contains?.(active);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     hydrateLocalView(root, state, viewRoot);
+    // A focused control that hid itself is gone. Focus moves to the view
+    // container, which has no action, so a repeated Enter sends nothing.
+    if (focusedInView && !active.isConnected) {
+      if (!viewRoot.hasAttribute?.('tabindex')) viewRoot.setAttribute('tabindex', '-1');
+      viewRoot.focus?.({ preventScroll: true });
+    }
     return true;
   };
 
@@ -2980,6 +2993,7 @@
     const classes = ['gfw-v', `gfw-v-${kind}`];
     const attrs = { 'data-gfw-vkind': kind };
     if (node.id) attrs['data-gfw-vid'] = node.id;
+    else if (node[localSlot]) attrs['data-gfw-vslot'] = node[localSlot];
     if (node.accessibilityLabel) attrs['aria-label'] = node.accessibilityLabel;
     if (node.accessibilityId) attrs['data-testid'] = node.accessibilityId;
     const sequence = Array.isArray(node.animation?.sequence) && node.animation.sequence.length > 0;
@@ -3666,11 +3680,20 @@
       return cur;
     }
 
+    // Keyed elements match by ID. Unkeyed view nodes match by their slot,
+    // their place in Go's tree with hidden siblings counted, so a node a
+    // local binding hides leaves its slot empty and the next sibling keeps
+    // its own element (and focus) instead of taking over the hidden one's.
+    // Other unkeyed elements match by index.
     const keyed = new Map();
+    const slotted = new Map();
     const unkeyed = [];
+    const slotOf = (el) => el?.getAttribute?.('data-gfw-vslot') || '';
     for (const child of curElems) {
       const k = viewNodeKey(child);
+      const slot = slotOf(child);
       if (k) keyed.set(k, child);
+      else if (slot) slotted.set(slot, child);
       else unkeyed.push(child);
     }
     let unkeyedIdx = 0;
@@ -3678,10 +3701,14 @@
     const retained = new Set();
     for (const nextChild of nextElems) {
       const k = viewNodeKey(nextChild);
+      const slot = k ? '' : slotOf(nextChild);
       let existing = null;
       if (k && keyed.has(k)) {
         existing = keyed.get(k);
         keyed.delete(k);
+      } else if (slot) {
+        existing = slotted.get(slot) || null;
+        slotted.delete(slot);
       } else if (!k && unkeyedIdx < unkeyed.length) {
         existing = unkeyed[unkeyedIdx++];
       }
@@ -4111,7 +4138,7 @@
     const state = root && initialized.get(root);
     if (!host || !spec || !state || !current(state) || isViewDisabled(host)) return;
     if (spec.kind === 'hold') {
-      // Read the action first: the local render can hand this host to a sibling.
+      // Read the action first: the local render can remove this host.
       const action = host.dataset.gfwHoldAction;
       const values = parseViewValues(host.dataset.gfwHoldValues);
       runViewLocal(host, host.getAttribute?.('data-gfw-hold-local'), null);
@@ -4821,9 +4848,8 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
-    // Read the action and values before the local render: it reuses unkeyed
-    // elements by position, so a control that hides itself hands its element
-    // to the next sibling of the same kind.
+    // Read the action and values before the local render, which can remove
+    // or rebuild actionEl.
     const action = actionEl.dataset.gfwViewAction;
     const values = parseViewValues(actionEl.dataset.gfwViewValues);
     runViewLocal(actionEl, localRaw, null);

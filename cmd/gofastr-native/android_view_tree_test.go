@@ -126,7 +126,9 @@ class ViewTree {
     interface ViewParent { void requestDisallowInterceptTouchEvent(boolean disallow); }
     static class View {
         interface OnTouchListener { boolean onTouch(View view, MotionEvent event); }
+        interface OnFocusChangeListener { void onFocusChange(View view, boolean hasFocus); }
         OnTouchListener touch;
+        OnFocusChangeListener focusChange;
         Consumer<View> click;
         Predicate<View> longClick;
         final Overlay overlay = new Overlay();
@@ -135,6 +137,7 @@ class ViewTree {
         void setEnabled(boolean value) { enabled = value; }
         boolean isEnabled() { return enabled; }
         void setFocusable(boolean enabled) {}
+        void setOnFocusChangeListener(OnFocusChangeListener listener) { focusChange = listener; }
         void setClickable(boolean enabled) {}
         void setLongClickable(boolean enabled) {}
         void setOnTouchListener(OnTouchListener listener) { touch=listener; }
@@ -177,6 +180,7 @@ class ViewTree {
 
     static class MountedNode {
         String key;
+        String slot = "";
         ValueAnimator motionAnimator;
         Runnable scrubCancel;
         final List<MountedNode> children = new ArrayList<>();
@@ -188,6 +192,8 @@ class ViewTree {
         JSONObject optJSONObject(int index) { return children.get(index); }
     }
     MountedNode rootMounted;
+
+    static String localSlotOf(JSONObject node) { return ""; }
 
     MountedNode reconcileNode(MountedNode existing, JSONObject node) {
         if (existing == null) throw new AssertionError("expected a retained child");

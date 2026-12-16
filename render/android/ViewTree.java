@@ -129,6 +129,8 @@ final class ViewTree {
         JSONObject node;
         String serialized;
         final String key;
+        /** An unkeyed node's place in Go's tree, hidden siblings counted; "" when keyed. */
+        final String slot;
         final String kind;
         final View view;
         ViewGroup container;
@@ -164,6 +166,7 @@ final class ViewTree {
             this.serialized = serialized;
             String id = node.optString("id", "");
             this.key = id.isEmpty() ? null : id;
+            this.slot = localSlotOf(node);
             this.kind = node.optString("kind", "box");
             this.view = view;
         }
@@ -246,6 +249,11 @@ final class ViewTree {
             }
         };
         GofastrActivity.identify(this.root, VIEW_ID);
+        // The root takes focus only after a focused control hides itself; it gives up
+        // being focusable once focus moves on.
+        this.root.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) v.setFocusable(false);
+        });
     }
 
     View view() {
@@ -394,7 +402,35 @@ final class ViewTree {
     /** Mounts the current tree again with the store's values. */
     private void showLocal() {
         if (currentTree == null || localStore == null) return;
+        View focused = root.getRootView().findFocus();
+        List<View> ancestors = ancestorsOf(focused);
         reconcileTree(currentTree, currentTheme, lastThemeSerialized, lastSerialized);
+        refocusAfterLocal(focused, ancestors);
+    }
+
+    private static List<View> ancestorsOf(View view) {
+        List<View> out = new ArrayList<>();
+        if (view == null) return out;
+        for (Object p = view.getParent(); p instanceof View; p = ((View) p).getParent()) out.add((View) p);
+        return out;
+    }
+
+    /**
+     * A focused control that hid itself has left the window. Focus moves to the open overlay
+     * that held it, or else to the tree's root, neither of which has an action, so a repeated
+     * Enter sends nothing and no sibling is focused in its place.
+     */
+    private void refocusAfterLocal(View focused, List<View> ancestors) {
+        if (focused == null || focused.isAttachedToWindow()) return;
+        for (View a : ancestors) {
+            if (a instanceof OverlayLayer && ((OverlayLayer) a).open && a.isAttachedToWindow()) {
+                a.requestFocus();
+                return;
+            }
+        }
+        if (!ancestors.contains(root)) return;
+        root.setFocusable(true);
+        root.requestFocus();
     }
 
     /** Runs a tap or hold's LocalMutation, then its action; reports whether either ran. */
@@ -926,11 +962,18 @@ final class ViewTree {
             }
             return out;
         }
+        // Keyed nodes match by ID. Unkeyed nodes match by their slot, their place in Go's
+        // tree with hidden siblings counted, so a node a local binding hides leaves its slot
+        // empty and the next sibling keeps its own view (and focus) instead of taking over
+        // the hidden one's. A tree without local state has no slots and matches by index.
         Map<String, MountedNode> keyed = new HashMap<>();
+        Map<String, MountedNode> slotted = new HashMap<>();
         List<MountedNode> unkeyed = new ArrayList<>();
         for (MountedNode old : existingChildren) {
             if (old.key != null && !old.key.isEmpty()) {
                 keyed.put(old.key, old);
+            } else if (!old.slot.isEmpty()) {
+                slotted.put(old.slot, old);
             } else {
                 unkeyed.add(old);
             }
@@ -941,9 +984,12 @@ final class ViewTree {
             JSONObject childJson = nextChildrenJson.optJSONObject(i);
             if (childJson == null) continue;
             String cid = childJson.optString("id", "");
+            String slot = localSlotOf(childJson);
             MountedNode match = null;
             if (!cid.isEmpty()) {
                 match = keyed.remove(cid);
+            } else if (!slot.isEmpty()) {
+                match = slotted.remove(slot);
             } else if (unkeyedIdx < unkeyed.size()) {
                 match = unkeyed.get(unkeyedIdx++);
             }
@@ -3447,8 +3493,8 @@ final class ViewTree {
             double value = value();
             if (lastSent != null && lastSent == value) return;
             lastSent = value;
-            // Keep the node from before the local change: its re-render can hand this
-            // mounted node to the next unkeyed sibling of the same kind.
+            // Keep the node from before the local change: the re-render replaces
+            // mounted.node.
             JSONObject node = mounted == null ? null : mounted.node;
             if (node != null && !node.optBoolean("disabled", false)) {
                 runLocal(node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
@@ -4246,6 +4292,14 @@ final class ViewTree {
         }
     }
 
+    /** The field a resolved node carries its slot in: its local scope key, hidden siblings counted. */
+    static final String LOCAL_SLOT = "gfwSlot";
+
+    /** An unkeyed resolved node's slot, or "" for a keyed node or a tree without local state. */
+    static String localSlotOf(JSONObject node) {
+        return node.optString("id", "").isEmpty() ? node.optString(LOCAL_SLOT, "") : "";
+    }
+
     static String localScopeKey(JSONObject node, String parent, int index) {
         String id = node.optString("id", "");
         if (!id.isEmpty()) return "#" + id;
@@ -4397,6 +4451,7 @@ final class ViewTree {
             }
             JSONObject out = copy(node);
             try {
+                out.put(LOCAL_SLOT, key);
                 JSONObject b = node.optJSONObject("bindings");
                 if (b != null) {
                     JSONObject visible = b.optJSONObject("visible");
