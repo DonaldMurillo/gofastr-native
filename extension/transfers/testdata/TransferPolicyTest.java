@@ -432,6 +432,107 @@ public final class TransferPolicyTest {
             deleteTree(root2b);
         }
 
+        // Case 2c: The stored validator is a Last-Modified date (no ETag; Date is 60 s later, so the
+        // date counts as strong). A server that ignores If-Range returns a 206 with no ETag, a
+        // different Last-Modified and the same total. Only the Last-Modified comparison can see the
+        // change: it must restart from byte 0 instead of splicing 400 A + 600 B.
+        File root2c = tempRoot("xfer-splice-206-lastmod-");
+        try {
+            byte[] versionA = new byte[1000];
+            Arrays.fill(versionA, (byte) 'A');
+            byte[] versionB = new byte[1000];
+            Arrays.fill(versionB, (byte) 'B');
+            String newLastModified = "Wed, 21 Oct 2026 09:00:00 GMT";
+            String newDate = "Wed, 21 Oct 2026 09:05:00 GMT";
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+            List<String> ifRanges = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    ifRanges.add(ifRange);
+                    int n = calls.incrementAndGet();
+                    if (n == 1) {
+                        return new TransferPolicy.DownloadResponse(200, versionA.length, null, null, LAST_MODIFIED, RESPONSE_DATE, url, failingPrefixStream(versionA, 400), null);
+                    }
+                    if (n == 2) {
+                        byte[] tailB = Arrays.copyOfRange(versionB, 400, 1000);
+                        return new TransferPolicy.DownloadResponse(206, tailB.length, "bytes 400-999/1000", null, newLastModified, newDate, url, new ByteArrayInputStream(tailB), null);
+                    }
+                    return new TransferPolicy.DownloadResponse(200, versionB.length, null, null, newLastModified, newDate, url, new ByteArrayInputStream(versionB), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2c, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/lastmod206.bin", "lastmod206.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused after 400A");
+            assertEquals(400L, paused.bytesTransferred, "400 bytes staged");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 400L, 0L), offsets, "offset sequence 0 -> 400 (206 with a different Last-Modified) -> 0");
+            assertEquals(Arrays.asList("", LAST_MODIFIED, ""), ifRanges, "If-Range: none, stored Last-Modified, none after restart");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed cleanly after restart");
+            byte[] actual = Files.readAllBytes(policy.resolvePrivateFile("lastmod206.bin").toPath());
+            assertTrue(Arrays.equals(versionB, actual), "final file must be pure Version B, not 400 A + 600 B");
+        } finally {
+            deleteTree(root2c);
+        }
+
+        // Case 2d: The whole known total (1000 bytes, strong ETag) is staged, but the connection
+        // drops before end of stream, so the transfer pauses at 1000/1000. Resume must restart from
+        // byte 0 without If-Range instead of asking for a range that starts at the end of the file.
+        File root2d = tempRoot("xfer-staged-full-");
+        try {
+            byte[] payload = sampleBytes(1000, 11);
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+            List<String> ifRanges = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    ifRanges.add(ifRange);
+                    if (calls.incrementAndGet() == 1) {
+                        return new TransferPolicy.DownloadResponse(200, payload.length, null, "\"full\"", null, null, url, failingPrefixStream(payload, payload.length), null);
+                    }
+                    if (rangeStart > 0) {
+                        // A range that starts at the end of the representation is unsatisfiable.
+                        return new TransferPolicy.DownloadResponse(416, 0, "bytes */1000", "\"full\"", null, null, url, new ByteArrayInputStream(new byte[0]), null);
+                    }
+                    return new TransferPolicy.DownloadResponse(200, payload.length, null, "\"full\"", null, null, url, new ByteArrayInputStream(payload), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2d, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/staged.bin", "staged.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused with the whole body staged");
+            assertEquals(1000L, paused.bytesTransferred, "1000 bytes staged");
+            assertEquals(1000L, paused.totalBytes, "known total checkpointed");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 0L), offsets, "fully staged resume restarts from 0");
+            assertEquals(Arrays.asList("", ""), ifRanges, "restart sends no If-Range");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed after restart");
+            assertTrue(Arrays.equals(payload, Files.readAllBytes(policy.resolvePrivateFile("staged.bin").toPath())), "byte-exact final file");
+        } finally {
+            deleteTree(root2d);
+        }
+
         // Case 3: Missing validator (and weak ETag W/"v1" with no Last-Modified) forces restart from byte 0 on resume!
         File root3 = tempRoot("xfer-novalidator-");
         try {

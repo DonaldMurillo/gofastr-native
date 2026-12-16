@@ -104,6 +104,30 @@ private final class TransferProtocol: URLProtocol {
                 headers["ETag"] = "\"one\""
                 headers["Content-Length"] = "6"
             }
+        case "/changed-206-modified":
+            // No response carries an ETag. The first stops after 3 of 6 bytes and its
+            // Last-Modified is 60 s before its Date, so the date becomes the validator. The
+            // resource then changes to "uvwxyz" with a new Last-Modified and the same 6-byte
+            // total, so only the Last-Modified comparison shows that the 206 is a different version.
+            headers.removeValue(forKey: "ETag")
+            headers["Content-Length"] = "6"
+            if request.value(forHTTPHeaderField: "Range") != nil {
+                precondition(request.value(forHTTPHeaderField: "If-Range") == "Wed, 21 Oct 2026 07:28:00 GMT")
+                // A server that ignores If-Range and answers with bytes of the new version.
+                code = 206
+                headers["Last-Modified"] = "Wed, 21 Oct 2026 09:00:00 GMT"
+                headers["Date"] = "Wed, 21 Oct 2026 09:05:00 GMT"
+                headers["Content-Range"] = "bytes 3-5/6"
+                headers["Content-Length"] = "3"
+                body = "xyz"
+            } else if attempt > 1 {
+                headers["Last-Modified"] = "Wed, 21 Oct 2026 09:00:00 GMT"
+                headers["Date"] = "Wed, 21 Oct 2026 09:05:00 GMT"
+                body = "uvwxyz"
+            } else {
+                headers["Last-Modified"] = "Wed, 21 Oct 2026 07:28:00 GMT"
+                headers["Date"] = "Wed, 21 Oct 2026 07:29:00 GMT"
+            }
         case "/changed-200", "/changed-206":
             // The first response stops after 3 of 6 bytes. The resource then changes to "uvwxyz".
             if request.value(forHTTPHeaderField: "Range") != nil {
@@ -246,10 +270,12 @@ private final class Checks {
     }
 
     // A resumed download whose resource changed is downloaded again from byte 0, whether the
-    // server answers 200, wrongly sends a 206 with the new ETag, or sends a 206 with no
-    // validator and a different total. The old prefix is never kept.
+    // server answers 200, wrongly sends a 206 with the new ETag, sends a 206 with no validator
+    // and a different total, or sends a 206 with a new Last-Modified and the same total when
+    // the stored validator is a date. The old prefix is never kept.
     func checkChangedResource(_ files: URL) throws {
-        for (path, expected) in [("changed-200", "uvwxyz"), ("changed-206", "uvwxyz"), ("changed-206-total", "vwxyz")] {
+        for (path, expected) in [("changed-200", "uvwxyz"), ("changed-206", "uvwxyz"), ("changed-206-total", "vwxyz"),
+                                 ("changed-206-modified", "uvwxyz")] {
             let id = try call(request(path, path))["id"] as! String
             let paused = try wait(id, "paused")
             precondition(paused["bytesTransferred"] as? Int == 3)

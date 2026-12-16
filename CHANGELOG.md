@@ -149,7 +149,12 @@ This repository holds two Go modules, tagged separately:
   that the worker refuses it. A resumed download that gets a `206` with no
   `ETag` or `Last-Modified` and a `Content-Range` total different from the
   checkpoint now has a test on both Android and UIKit that it restarts from
-  byte 0 instead of splicing the old prefix onto the new version. The UIKit
+  byte 0 instead of splicing the old prefix onto the new version. So does a
+  resumed download whose stored validator is a `Last-Modified` date and that
+  gets a `206` with no `ETag`, a different `Last-Modified` and the same total.
+  A new Android test checks that a download paused with its whole known total
+  staged restarts from byte 0 without `If-Range` instead of requesting a range
+  at the end of the file. The UIKit
   Foundation checks now cover cross-origin (host and port) header stripping,
   headers staying stripped when a chain returns to the first origin, refused
   `http://` and userinfo redirect targets (asserted at the adapter's redirect
