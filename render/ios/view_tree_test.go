@@ -584,3 +584,105 @@ struct IAPJWSWireRoundTripCheck {
 `
 	compileRunChecks(t, dir, "IAPJWSWireRoundTripCheck", checks, "swift compile failed", "IAP JWS wire round-trip check failed", sources, nil)
 }
+
+func TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	var sources []string
+	for _, name := range rendererSourceFiles {
+		data, err := Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, p)
+	}
+	checks := `import Foundation
+
+@main
+struct ViewNode512KBStackCheck {
+    static func makeDeepJSON(depth: Int) -> Data {
+        var json = "{\"id\":\"leaf\",\"kind\":\"text\",\"text\":\"40\",\"typography\":{\"size\":48,\"weight\":\"heavy\",\"colorHex\":\"#F8FAFC\"}}"
+        for i in stride(from: depth - 1, through: 0, by: -1) {
+            json = "{\"id\":\"n\(i)\",\"kind\":\"vstack\",\"spacing\":4,\"style\":{\"opacity\":1,\"padding\":{\"top\":2,\"leading\":2,\"bottom\":2,\"trailing\":2}},\"children\":[\(json)]}"
+        }
+        return Data(json.utf8)
+    }
+
+    static func main() throws {
+        // Verify MobileViewNode is heap-backed pointer-sized so recursive calls never copy kilobytes.
+        let strideBytes = MemoryLayout<MobileViewNode>.stride
+        guard strideBytes <= 16 else {
+            fputs("MobileViewNode stride too large for 512 KB iOS worker threads: \(strideBytes) bytes\n", stderr)
+            exit(1)
+        }
+
+        // Decode a 48-level-deep tree on a 512 KB thread (matching real arm64 iOS GCD worker stacks).
+        let payload = makeDeepJSON(depth: 48)
+        let sem = DispatchSemaphore(value: 0)
+        var decodedRoot: MobileViewNode?
+        var decodeError: Error?
+        let worker = Thread {
+            do {
+                decodedRoot = try JSONDecoder().decode(MobileViewNode.self, from: payload)
+            } catch {
+                decodeError = error
+            }
+            sem.signal()
+        }
+        worker.stackSize = 512 * 1024
+        worker.start()
+        sem.wait()
+
+        if let err = decodeError {
+            fputs("deep decode failed: \(err)\n", stderr)
+            exit(1)
+        }
+        guard let root = decodedRoot else {
+            fputs("decoded root was nil\n", stderr)
+            exit(1)
+        }
+
+        // Walk down to leaf and verify copy-on-write value semantics.
+        var cur = root
+        var count = 0
+        while let kids = cur.children, let first = kids.first {
+            cur = first
+            count += 1
+        }
+        guard count == 48, cur.id == "leaf", cur.text == "40" else {
+            fputs("unexpected tree shape: depth=\(count) id=\(String(describing: cur.id)) text=\(String(describing: cur.text))\n", stderr)
+            exit(1)
+        }
+
+        var copy = root
+        copy.id = "mutated-root"
+        guard root.id == "n0", copy.id == "mutated-root", root != copy else {
+            fputs("copy-on-write mutation leaked to original node\n", stderr)
+            exit(1)
+        }
+
+        let patchJSON = Data("{\"ops\":[{\"op\":\"set-text\",\"path\":[\(Array(repeating: "0", count: 48).joined(separator: ","))],\"text\":\"39\"}]}".utf8)
+        let patch = try JSONDecoder().decode(MobileViewPatch.self, from: patchJSON)
+        guard let patched = root.applying(patch) else {
+            fputs("applying deep patch failed\n", stderr)
+            exit(1)
+        }
+        var origLeaf = root
+        while let next = origLeaf.children?.first { origLeaf = next }
+        var patchedLeaf = patched
+        while let next = patchedLeaf.children?.first { patchedLeaf = next }
+        guard origLeaf.text == "40", patchedLeaf.text == "39" else {
+            fputs("deep patch did not preserve value semantics: orig=\(String(describing: origLeaf.text)) patched=\(String(describing: patchedLeaf.text))\n", stderr)
+            exit(1)
+        }
+
+        print("PASS: MobileViewNode stride=\(strideBytes)B, 48-level 512KB decode + CoW + deep patch OK")
+    }
+}
+`
+	compileRunChecks(t, dir, "ViewNode512KBStackCheck", checks, "swift compile failed", "ViewNode 512KB stack check failed", sources, nil)
+}
