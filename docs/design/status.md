@@ -170,7 +170,10 @@ sources whose content changed.
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
   | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | UI-thread scrub loop + haptic ticks + TalkBack `±Step` / `±FastStep` / exact actions (no visual gauge overlay) | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
 
-  UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Each
+  UIKit also implements live watch on view-only screens, `ScreenTheme`, full-bleed screens, responsive
+  `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and
+  bounded `UIFontMetrics` Dynamic Type scaling (`size >= 36 ? size * 1.15 : min(size * 1.45, 40)`) in
+  `applyTypography`. Each
   renderer also offers drag and drop and snap points as accessibility actions (VoiceOver and TalkBack
   custom actions, WebView buttons), described below. Renderers acknowledge the mounted
   view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
@@ -178,7 +181,8 @@ sources whose content changed.
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
   patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
   against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).
-  Interactive simulator, emulator, physical-device 120Hz motion, and VoiceOver/TalkBack runs are **NOT RUN**.
+  Interactive simulator, emulator, physical-device 120Hz motion, iPad/Dynamic Type visual checks, and
+  VoiceOver/TalkBack runs are **NOT RUN**.
 
   UIKit VoiceOver behavior for `view/v1`:
   - A node with a tap, hold, drag source, or pan motion with snap points is one element when it has no
@@ -6393,8 +6397,13 @@ generated Go bindings. Android emulator runs, physical-device process restart,
 reboot, scheduler delivery, Doze and TalkBack checks are **NOT RUN** for named
 jobs.
 
-[In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS.
-The storefront demo includes a local StoreKit catalog and simulator UI tests.
+[In-app purchases and subscriptions](../iap.md) use StoreKit 2 in native iOS
+and pass through each verified transaction's `JWSRepresentation` (validated up
+to 16,384 bytes in `device/iap`) across `purchase`, `entitlements`, `updates`,
+and `subscriptionStatus`.
+The storefront demo includes a local StoreKit catalog and simulator UI tests;
+live simulator and hardware StoreKit JWS checks for `JWSRepresentation` are
+**NOT RUN**.
 Native Android can opt into Play Billing 9.2.1 for non-consumable one-time
 products and auto-renewable subscriptions (`INAPP` and `SUBS`). It supports
 catalog lookup, deterministic base-plan `offerToken` checkout, merged

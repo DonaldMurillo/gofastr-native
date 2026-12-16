@@ -54,6 +54,7 @@ func TestPlayPurchaseTransactionValidation(t *testing.T) {
 		{"short digest", setID(id[:len(id)-1])},
 		{"long digest", setID(id + "a")},
 		{"nonhex digest", setID(id[:len(id)-1] + "x")},
+		{"jws representation set", func(tx *Transaction) { tx.JWSRepresentation = "a.b.c" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			transaction := valid
@@ -143,5 +144,88 @@ func TestTypedResultValidation(t *testing.T) {
 	}
 	if err := (Request{Operation: Updates}).Accept(Result{Transactions: []Transaction{transaction}}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestJWSRepresentationRoundTripAndValidation(t *testing.T) {
+	jws := "eyJhbGciOiJFUzI1NiJ9.eyJ0cmFuc2FjdGlvbklkIjoiMSJ9.c2lnbmF0dXJl"
+	tx := Transaction{
+		ID:                "42",
+		OriginalID:        "42",
+		ProductID:         "demo.unlock",
+		Type:              NonConsumable,
+		PurchasedAt:       1700000000000,
+		JWSRepresentation: jws,
+	}
+	purchase := Request{Operation: Purchase, ProductID: tx.ProductID}
+	raw, err := json.Marshal(Result{PurchaseState: Purchased, Transaction: &tx})
+	if err != nil {
+		t.Fatalf("marshal with jws: %v", err)
+	}
+	if !strings.Contains(string(raw), `"jwsRepresentation":"`+jws+`"`) {
+		t.Fatalf("missing jwsRepresentation in JSON: %s", raw)
+	}
+	var decoded Result
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal with jws: %v", err)
+	}
+	if err := purchase.Accept(decoded); err != nil {
+		t.Fatalf("valid jws rejected: %v", err)
+	}
+	if decoded.Transaction == nil || *decoded.Transaction != tx {
+		t.Fatalf("jws round-trip mismatch: got %+v want %+v", decoded.Transaction, tx)
+	}
+
+	// Empty JWSRepresentation is omitted on wire and accepted.
+	withoutJWS := tx
+	withoutJWS.JWSRepresentation = ""
+	rawEmpty, err := json.Marshal(withoutJWS)
+	if err != nil {
+		t.Fatalf("marshal without jws: %v", err)
+	}
+	if strings.Contains(string(rawEmpty), "jwsRepresentation") {
+		t.Fatalf("empty jwsRepresentation should be omitted: %s", rawEmpty)
+	}
+
+	// Boundary length: exactly MaxJWSRepresentationBytes is accepted across operations.
+	atLimit := tx
+	atLimit.JWSRepresentation = strings.Repeat("x", MaxJWSRepresentationBytes)
+	if err := purchase.Accept(Result{PurchaseState: Purchased, Transaction: &atLimit}); err != nil {
+		t.Fatalf("jws at max length rejected: %v", err)
+	}
+	if err := (Request{Operation: Entitlements}).Accept(Result{Transactions: []Transaction{atLimit}}); err != nil {
+		t.Fatalf("entitlements jws at max length rejected: %v", err)
+	}
+	if err := (Request{Operation: Updates}).Accept(Result{Transactions: []Transaction{atLimit}}); err != nil {
+		t.Fatalf("updates jws at max length rejected: %v", err)
+	}
+	subAtLimit := atLimit
+	subAtLimit.ProductID = "demo.monthly"
+	subAtLimit.Type = AutoRenewable
+	if err := (Request{Operation: SubscriptionStatus, ProductID: subAtLimit.ProductID}).Accept(Result{
+		Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: subAtLimit}},
+	}); err != nil {
+		t.Fatalf("subscriptionStatus jws at max length rejected: %v", err)
+	}
+
+	// Oversized JWSRepresentation (> MaxJWSRepresentationBytes) is rejected.
+	overLimit := tx
+	overLimit.JWSRepresentation = strings.Repeat("x", MaxJWSRepresentationBytes+1)
+	if err := purchase.Accept(Result{PurchaseState: Purchased, Transaction: &overLimit}); err == nil {
+		t.Fatal("accepted purchase with oversized jwsRepresentation")
+	}
+	if err := (Request{Operation: Entitlements}).Accept(Result{Transactions: []Transaction{overLimit}}); err == nil {
+		t.Fatal("accepted entitlement with oversized jwsRepresentation")
+	}
+	if err := (Request{Operation: Updates}).Accept(Result{Transactions: []Transaction{overLimit}}); err == nil {
+		t.Fatal("accepted update with oversized jwsRepresentation")
+	}
+	subOverLimit := overLimit
+	subOverLimit.ProductID = "demo.monthly"
+	subOverLimit.Type = AutoRenewable
+	if err := (Request{Operation: SubscriptionStatus, ProductID: subOverLimit.ProductID}).Accept(Result{
+		Subscriptions: []Subscription{{State: Subscribed, AutoRenews: true, Transaction: subOverLimit}},
+	}); err == nil {
+		t.Fatal("accepted subscriptionStatus with oversized jwsRepresentation")
 	}
 }
