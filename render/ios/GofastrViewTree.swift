@@ -1639,7 +1639,9 @@ final class MobileViewTreeHost: UIView {
             m.dropBanner = nil
         }
 
+        wrapper.hasScrubRecognizer = false
         if let scrub = gestures?.onScrub {
+            wrapper.hasScrubRecognizer = true
             if let existing = m.scrubRecognizer {
                 existing.scrub = scrub
                 existing.mounted = m
@@ -2799,6 +2801,7 @@ private final class MobileInteractiveNodeView: UIView {
     var hasVisualBackground = false
     var hasDragRecognizer = false
     var hasMotionRecognizer = false
+    var hasScrubRecognizer = false
     /// A pan motion with snap points, which VoiceOver reaches through "Move to" actions.
     var offersMotionActions = false
     var onPressChanged: ((Bool) -> Void)?
@@ -2815,7 +2818,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -2826,7 +2829,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer {
+        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
