@@ -20,6 +20,8 @@ func TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath(t *testing.T) {
 	source := string(body)
 	touch := androidJavaSection(t, source, "    private void attachScrubGesture(", "    private void attachDragGesture(")
 	scrubCancel := androidJavaSection(t, source, "    private void cancelScrub(", "    void clear() {")
+	subtreeCancel := androidJavaSection(t, source, "    private void cancelAllAnimators()", "    private void clearLayout()")
+	reconcileChildren := androidJavaSection(t, source, "    private List<MountedNode> reconcileChildList(", "    private void syncContainerChildren(")
 	root := androidJavaSection(t, source, "    ViewTree(Context context) {", "    View view() {")
 	hold := androidJavaSection(t, source, "    private static final class ActiveHold", "    private static final class DropEntry")
 	button := androidJavaSection(t, source, "    private View buildButton(", "    private View buildBadge(")
@@ -86,6 +88,7 @@ class ViewTree {
         Animator scaleY(float scale) { return this; }
         Animator setDuration(long duration) { return this; }
         void start() {}
+        void cancel() {}
     }
     static class AnimatorListenerAdapter { public void onAnimationEnd(Animator animation) {} }
     static class Color {
@@ -173,7 +176,22 @@ class ViewTree {
     }
 
     static class MountedNode {
+        String key;
+        ValueAnimator motionAnimator;
         Runnable scrubCancel;
+        final List<MountedNode> children = new ArrayList<>();
+    }
+    static class JSONArray {
+        final List<JSONObject> children;
+        JSONArray(JSONObject... children) { this.children = List.of(children); }
+        int length() { return children.size(); }
+        JSONObject optJSONObject(int index) { return children.get(index); }
+    }
+    MountedNode rootMounted;
+
+    MountedNode reconcileNode(MountedNode existing, JSONObject node) {
+        if (existing == null) throw new AssertionError("expected a retained child");
+        return existing;
     }
     static final String VIEW_ID = "native.view";
     static class Handler {
@@ -386,6 +404,25 @@ class ViewTree {
         scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_CANCEL, 50, 20));
         check(tree.actions.isEmpty() && tree.handler.posted.isEmpty(), "cancelled scrub sent an action or left a timer");
 
+        // Removing a subtree cancels its scrub even if a sibling remains.
+        MountedNode kept = new MountedNode();
+        kept.key = "kept";
+        for (JSONArray next : new JSONArray[] {null, new JSONArray(new JSONObject(Map.of("id", "kept")))}) {
+            MountedNode removed = new MountedNode();
+            removed.key = "removed";
+            removed.children.add(scrubOnlyMounted);
+            tree.attachScrubGesture(scrubOnlyMounted, scrubOnly, scrubSpec, null, null);
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
+            tree.handler.runNext();
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+            check(!tree.handler.posted.isEmpty(), "scrub timer did not start before removal");
+            tree.reconcileChildList(List.of(removed, kept), next);
+            check(tree.handler.posted.isEmpty() && scrubOnlyMounted.scrubCancel == null,
+                "removing the scrub subtree left a timer or cancellation callback");
+            scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+            check(tree.actions.isEmpty(), "removed scrub sent an action");
+        }
+
         View destination = tree.buildButton(new JSONObject(Map.of("destination", "/details")));
         destination.click.accept(destination);
         View action = tree.buildButton(new JSONObject("reset"));
@@ -431,7 +468,7 @@ class ViewTree {
             "C 1.0 2.0 3.0 4.0 5.0 6.0", "Z", "M 0.0 0.0")), "vector operands parsed incorrectly");
         check(parseSvgPath("M1 2 L3").ops.equals(List.of("M 1.0 2.0")), "incomplete path added a line");
     }
-`+strings.Join([]string{hold, root, scrubCancel, touch, button, animation, vectorPath}, "\n")+"\n}")
+`+strings.Join([]string{hold, root, scrubCancel, subtreeCancel, reconcileChildren, touch, button, animation, vectorPath}, "\n")+"\n}")
 }
 
 func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
