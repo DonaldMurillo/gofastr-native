@@ -143,6 +143,29 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- Transfers: add checks for the resume and redirect guards that tests did not
+  yet hold. A resumed Android download whose `206 Content-Range` starts before
+  the staged offset, with no `Content-Length` or earlier total, now has a test
+  that it fails instead of being promoted. Android redirect tests now check
+  that a redirect to `http://` or to a URL with userinfo opens no second
+  connection, and that headers stripped on a cross-origin hop stay stripped
+  when the chain returns to the first origin. A new Android test swaps an
+  upload source for a symlink out of private storage after enqueue and checks
+  that the worker refuses it. A resumed download that gets a `206` with no
+  `ETag` or `Last-Modified` and a `Content-Range` total different from the
+  checkpoint now has a test on both Android and UIKit that it restarts from
+  byte 0 instead of splicing the old prefix onto the new version. So does a
+  resumed download whose stored validator is a `Last-Modified` date and that
+  gets a `206` with no `ETag`, a different `Last-Modified` and the same total.
+  A new Android test checks that a download paused with its whole known total
+  staged restarts from byte 0 without `If-Range` instead of requesting a range
+  at the end of the file. The UIKit
+  Foundation checks now cover cross-origin (host and port) header stripping,
+  headers staying stripped when a chain returns to the first origin, refused
+  `http://` and userinfo redirect targets (asserted at the adapter's redirect
+  decision instead of after a fixed wait), and a resumed download whose
+  resource changed. The docs record Android SDK compilation as NOT RUN instead
+  of passed.
 - Document `device/iap.Transaction.JWSRepresentation` as opaque and unverified
   in Go: send it to the app's server and verify it there before trusting it,
   and do not log or persist it on the device. `docs/iap.md` no longer says the

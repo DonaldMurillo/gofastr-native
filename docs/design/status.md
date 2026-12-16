@@ -1849,10 +1849,14 @@ including short `206` bodies, changed redirect targets, byte-0 upload restart,
 cross-origin header stripping, symlink confinement, and real-executor
 stale-generation fence tests), and unmodified `GofastrTransfers.java` against
 minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
-replacement waiting for workers during finishing teardown). Compilation
-against Android SDK 36 passed locally (`TestAndroidTransfersCompileAgainstSDK`
-and `gofastr-native extension check --pkg ./extension/transfers --java`). The
-per-test SDK compilation result in CI is unverified. Android
+replacement waiting for workers during finishing teardown). The UIKit
+Foundation checks cover cross-origin redirect header stripping, refused
+`http://` and userinfo redirect targets, and resumed downloads of a changed
+resource, including a `206` with no validator and a different total and a
+`206` with a different `Last-Modified` and the same total. Android SDK
+compilation (`TestAndroidTransfersCompileAgainstSDK` and
+`gofastr-native extension check --pkg ./extension/transfers --java`) is
+**NOT RUN**: CI installs no Android SDK. Android
 emulator runtime execution, physical-device transfers, real HTTPS servers,
 hardware network transitions, activity recreation on a device, and TalkBack
 checks are **NOT RUN**.
