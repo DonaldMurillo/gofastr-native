@@ -148,6 +148,23 @@ This repository holds two Go modules, tagged separately:
   files keep their timestamps, and remove host sources a build no longer uses.
 - Add `webhost.Options.Origin` for serving a `nativeui` app on a custom origin.
 
+### Fixed
+
+- Document `device/iap.Transaction.JWSRepresentation` as opaque and unverified
+  in Go: send it to the app's server and verify it there before trusting it,
+  and do not log or persist it on the device. `docs/iap.md` no longer says the
+  API sends no signed data.
+- A StoreKit JWS longer than 16,384 bytes no longer fails the whole IAP result.
+  The UIKit adapter (`MobileIAPTransaction.wireJWS`) and the Go runtime
+  (`iap.Result.DropOversizeJWS`) clear that one transaction's
+  `JWSRepresentation`, so a completed purchase still settles and other
+  entitlements and updates are kept. `Request.Accept` still rejects an
+  oversize JWS, and Play transactions that carry any JWS are still rejected.
+- Pin the iPad `"center"` overlay max-width updates from `didMoveToSuperview`,
+  `didMoveToWindow` and the size-class branch of `traitCollectionDidChange` in
+  `TestUIKitIAPJWSOverlayAndDynamicTypeContracts`, and run that test in the
+  macOS CI job.
+
 ## v0.6.0 (2026-12-15)
 
 ### Composable views and runtime

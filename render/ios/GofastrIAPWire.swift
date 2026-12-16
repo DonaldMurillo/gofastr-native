@@ -54,6 +54,18 @@ struct MobileIAPTransaction: Codable {
     let revokedAt: Int64?
     let isUpgraded: Bool
     let jwsRepresentation: String?
+
+    /// Matches `iap.MaxJWSRepresentationBytes` in Go.
+    static let maxJWSRepresentationBytes = 16384
+
+    /// Returns the StoreKit JWS to send to Go, or nil when it is empty or longer
+    /// than `maxJWSRepresentationBytes`. Dropping an oversize JWS keeps the
+    /// transaction (and the rest of the result) acceptable to Go; the app's
+    /// server can still fetch the signed transaction from the App Store Server API.
+    /// The JWS is not verified here or in Go.
+    static func wireJWS(_ jwsRepresentation: String) -> String? {
+        jwsRepresentation.isEmpty || jwsRepresentation.utf8.count > maxJWSRepresentationBytes ? nil : jwsRepresentation
+    }
 }
 
 struct MobileIAPSubscription: Codable {
