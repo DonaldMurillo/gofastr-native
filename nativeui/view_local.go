@@ -152,10 +152,16 @@ func (v View) WithLocalState(key string, value LocalStateVar) View {
 
 // WithLocalMutation returns a copy of v that changes local state when a
 // button is pressed or a switch, picker or slider changes.
-func (v View) WithLocalMutation(m LocalMutation) View { v.LocalMutation = &m; return v }
+func (v View) WithLocalMutation(m LocalMutation) View {
+	v.LocalMutation = cloneLocalMutation(&m)
+	return v
+}
 
 // WithBindings returns a copy of v bound to local state.
-func (v View) WithBindings(b ViewBindings) View { v.Bindings = &b; return v }
+func (v View) WithBindings(b ViewBindings) View {
+	v.Bindings = cloneViewBindings(&b)
+	return v
+}
 
 // LocalBool declares a bool local-state value.
 func LocalBool(initial bool) LocalStateVar { return LocalStateVar{Type: "bool", Bool: initial} }
