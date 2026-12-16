@@ -2531,10 +2531,11 @@ final class MobileViewTreeHost: UIView {
                 if let scrub = node.gestures?.onScrub {
                     actions += scrubAccessibilityActions(scrub)
                 }
-                if let swipe = node.gestures?.onSwipe {
+                if node.disabled != true, let swipe = node.gestures?.onSwipe {
                     let actionName = swipe.action.isEmpty ? "Swipe" : "Swipe: \(Self.spokenToken(swipe.action))"
-                    actions.append(UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
-                        guard let self, self.active else { return false }
+                    actions.append(UIAccessibilityCustomAction(name: actionName) { [weak self, weak m] _ in
+                        guard let self, self.active, let m, m.node.disabled != true,
+                              m.node.gestures?.onSwipe == swipe else { return false }
                         if let haptic = swipe.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                         self.runLocal(swipe.localMutation)
                         if !swipe.action.isEmpty { self.onAction?(swipe.action, swipe.values ?? [:]) }
