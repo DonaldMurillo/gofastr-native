@@ -66,6 +66,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -1532,8 +1533,14 @@ final class ViewTree {
         final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
         final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
         final float cancelPx = dpFloat(18);
+        final Predicate<MotionEvent> inScrubBand = event -> {
+            int width = view.getWidth();
+            return centerFraction <= 0 || centerFraction >= 1 || width <= 0
+                    || Math.abs(event.getX() - width * 0.5f) <= width * centerFraction * 0.5;
+        };
+        // Center taps still reach the delegate. Only the outer band starts an ordinary hold.
         final View.OnTouchListener delegate = (tap != null || hold != null)
-                ? buildTapHoldTouchListener(view, tap, hold)
+                ? buildTapHoldTouchListener(view, tap, hold, inScrubBand.negate())
                 : null;
         if (delegate == null && !(view instanceof Button)) {
             view.setFocusable(true);
@@ -1575,14 +1582,11 @@ final class ViewTree {
                 if (!v.isEnabled()) return false;
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        if (centerFraction > 0 && centerFraction < 1 && v.getWidth() > 0) {
-                            float half = (float) (v.getWidth() * centerFraction * 0.5);
-                            if (Math.abs(ev.getX() - v.getWidth() * 0.5f) > half) {
-                                pending = false;
-                                scrubbing = false;
-                                delegatedDown = delegate != null && delegate.onTouch(v, ev);
-                                return delegatedDown;
-                            }
+                        if (!inScrubBand.test(ev)) {
+                            pending = false;
+                            scrubbing = false;
+                            delegatedDown = delegate != null && delegate.onTouch(v, ev);
+                            return delegatedDown;
                         }
                         stopTimers();
                         startX = ev.getX();
@@ -1685,10 +1689,11 @@ final class ViewTree {
     }
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
-        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold));
+        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold, event -> true));
     }
 
-    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold) {
+    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold,
+                                                           Predicate<MotionEvent> canStartHold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
         JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
         final float guardTop = gi != null ? dpFloat(gi.optDouble("top", 0)) : guardPx;
@@ -1758,7 +1763,7 @@ final class ViewTree {
                                 animators.add(fade);
                             }
                         }
-                        if (hold != null) {
+                        if (hold != null && canStartHold.test(ev)) {
                             String hAct = hold.optString("action", "");
                             Map<String, String> hVals = decodeValues(hold.optJSONObject("values"));
                             beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals, hold.optJSONObject("localMutation"));
