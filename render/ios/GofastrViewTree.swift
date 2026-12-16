@@ -1117,6 +1117,7 @@ final class MobileViewTreeHost: UIView {
 
     private func buildScrollMounted(_ node: MobileViewNode) -> (UIScrollView, UIStackView, [MountedNode]) {
         let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .onDrag
         let showInd = node.style?.showsIndicator == true
         scroll.showsVerticalScrollIndicator = showInd && node.axis != "horizontal"
         scroll.showsHorizontalScrollIndicator = showInd && node.axis == "horizontal"
@@ -1144,8 +1145,11 @@ final class MobileViewTreeHost: UIView {
                 : stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ]
         if !isHorizontal, let mh = node.style?.maxHeight, mh > 0 {
+            // Stay 1pt below UILabel's vertical compression resistance (.defaultHigh = 750)
+            // so overflowing content scrolls instead of compressing child labels, while
+            // staying well above .defaultLow (250) so short content still shrinks tightly.
             let hug = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
-            hug.priority = .defaultHigh
+            hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)
             constraints.append(hug)
         }
         NSLayoutConstraint.activate(constraints)
@@ -1208,6 +1212,7 @@ final class MobileViewTreeHost: UIView {
     private func makeButtonAction(_ node: MobileViewNode) -> () -> Void {
         return { [weak self] in
             guard let self else { return }
+            self.endEditing(true)
             if let haptic = node.gestures?.onTap?.haptic {
                 Self.fireHaptic(haptic)
             }
@@ -2732,6 +2737,10 @@ private final class MobileInteractiveNodeView: UIView {
             layer.shadowOpacity = Float(shadow.opacity ?? 0.5)
             layer.shadowOffset = CGSize(width: CGFloat(shadow.dx ?? 0), height: CGFloat(shadow.dy ?? 0))
         }
+        syncLayerGeometry()
+        if bounds.isEmpty {
+            setNeedsLayout()
+        }
     }
 
     private func makeGradientLayer(_ grad: MobileViewGradient) -> CAGradientLayer {
@@ -2752,8 +2761,7 @@ private final class MobileInteractiveNodeView: UIView {
         return gl
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
+    private func syncLayerGeometry() {
         if clipShape == "circle" || clipShape == "capsule" {
             // Half the shorter side: a circle when square, a capsule otherwise.
             borderRadius = min(bounds.width, bounds.height) / 2
@@ -2773,6 +2781,11 @@ private final class MobileInteractiveNodeView: UIView {
         if hasShadow && bounds.width > 0 && bounds.height > 0 {
             layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: borderRadius).cgPath
         }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        syncLayerGeometry()
     }
 
     func clearTouchActions() {
@@ -2935,6 +2948,10 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        // Dismiss the software keyboard when touching outside text inputs (including other form controls).
+        if let touchView = touches.first?.view, !(touchView is UITextField || touchView is UITextView) {
+            window?.endEditing(true)
+        }
         if onPressChanged != nil {
             onPressChanged?(true)
         }

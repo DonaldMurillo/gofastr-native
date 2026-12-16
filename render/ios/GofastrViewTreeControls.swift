@@ -349,6 +349,7 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         submit()
+        textField.resignFirstResponder()
         return false
     }
 

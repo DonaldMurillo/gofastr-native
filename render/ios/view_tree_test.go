@@ -435,3 +435,45 @@ print("PASS: view-patch/v1 and ViewMotion round-trip")
 		t.Fatalf("unexpected output: %s", out)
 	}
 }
+
+func TestUIKitViewStyleKeyboardAndTZSourceContracts(t *testing.T) {
+	viewTree := readSource(t, Sources, "GofastrViewTree.swift")
+	controls := readSource(t, Sources, "GofastrViewTreeControls.swift")
+	nativeHost := readSource(t, Sources, "GofastrNative.swift")
+
+	// 1. Live style patches must immediately sync gradient/blur/shadow layer frames.
+	applyStyleIdx := strings.Index(viewTree, "func applyStyle(_ s: MobileViewStyle)")
+	makeGradIdx := strings.Index(viewTree, "private func makeGradientLayer")
+	if applyStyleIdx < 0 || makeGradIdx <= applyStyleIdx {
+		t.Fatalf("missing applyStyle or makeGradientLayer in GofastrViewTree.swift")
+	}
+	if !strings.Contains(viewTree[applyStyleIdx:makeGradIdx], "syncLayerGeometry()") {
+		t.Fatalf("applyStyle must call syncLayerGeometry() so patched gradient/blur layers resize without a bounds change")
+	}
+
+	// 2. Vertical MaxHeight scroll hug stays 1pt below UILabel compression resistance (749)
+	// and scroll views dismiss the keyboard on drag.
+	requireTokens(t, viewTree, "view tree scroll and keyboard dismissal contracts",
+		"scroll.keyboardDismissMode = .onDrag",
+		"hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)",
+		"self.endEditing(true)",
+		"window?.endEditing(true)",
+	)
+
+	// 3. Single-line text inputs dismiss the keyboard on Return/Done.
+	retIdx := strings.Index(controls, "func textFieldShouldReturn")
+	endIdx := strings.Index(controls, "func textFieldDidEndEditing")
+	if retIdx < 0 || endIdx <= retIdx {
+		t.Fatalf("missing textFieldShouldReturn in GofastrViewTreeControls.swift")
+	}
+	if !strings.Contains(controls[retIdx:endIdx], "textField.resignFirstResponder()") {
+		t.Fatalf("textFieldShouldReturn must resign first responder to dismiss the iOS keyboard")
+	}
+
+	// 4. Device TZ must be exported before backend.start runs.
+	tzIdx := strings.Index(nativeHost, `setenv("TZ", TimeZone.current.identifier, 0)`)
+	startCallIdx := strings.Index(nativeHost, "try backend.start(directory)")
+	if tzIdx < 0 || startCallIdx < 0 || tzIdx > startCallIdx {
+		t.Fatalf("GofastrNative.swift must export TZ before backend.start(directory) (tzIdx=%d startIdx=%d)", tzIdx, startCallIdx)
+	}
+}
