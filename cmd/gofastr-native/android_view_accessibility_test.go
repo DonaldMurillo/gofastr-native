@@ -60,6 +60,23 @@ func TestAndroidViewTreeAccessibilityActions(t *testing.T) {
 	pressNode := node(map[string]any{"id": "press", "kind": "box", "gestures": map[string]any{
 		"motion": map[string]any{"axis": "press", "snapPoints": []map[string]any{{"id": "open", "x": 1}}},
 	}})
+	scrubNode := node(map[string]any{"id": "life", "kind": "box", "gestures": map[string]any{
+		"onScrub": map[string]any{
+			"action": "set-life", "initialValue": 20, "minValue": 18, "maxValue": 22,
+			"step": 1, "fastStep": 5, "label": "Life",
+			"values":        map[string]string{"seat": "1", "value": "stale"},
+			"tapHoldAction": "open-keypad",
+			"tapHoldValues": map[string]string{"seat": "1"},
+		},
+	}})
+	equalStepScrubNode := node(map[string]any{"id": "mana", "kind": "box", "gestures": map[string]any{
+		"onScrub": map[string]any{
+			"action": "set-mana", "initialValue": 5, "step": 5, "fastStep": 5, "label": "Mana",
+		},
+	}})
+	disabledScrubNode := node(map[string]any{"id": "locked", "kind": "box", "disabled": true, "gestures": map[string]any{
+		"onScrub": map[string]any{"action": "set-life", "initialValue": 20, "step": 1, "fastStep": 5},
+	}})
 	seatA := node(zone("seat", map[string]string{"table": "1"}, "Seat A"))
 	seatB := node(zone("seat", nil, ""))
 	seatC := node(zone("seat", nil, ""))
@@ -172,6 +189,29 @@ class ViewAccessibilityFixture {
         drops.get(0).run.run();
         snaps.get(0).run.run();
         check(row.motionTX == -120f, "snap without a host did not still move");
+
+        tree.onAction = (name, values) -> { tree.sent.add(name); tree.sentValues.add(values); };
+        tree.sent.clear();
+        tree.sentValues.clear();
+        List<NodeAction> scrubs = tree.accessibilityActions(new MountedNode(`+scrubNode+`));
+        check(titles(scrubs).equals(List.of(
+            "Increase Life by 1", "Decrease Life by 1", "Increase Life by 5", "Decrease Life by 5", "Set exact Life")),
+            "scrub action titles: " + titles(scrubs));
+        scrubs.get(0).run.run();
+        scrubs.get(2).run.run();
+        scrubs.get(3).run.run();
+        scrubs.get(4).run.run();
+        check(tree.sent.equals(List.of("set-life", "set-life", "set-life", "open-keypad")), "scrub actions sent: " + tree.sent);
+        check(tree.sentValues.get(0).equals(Map.of("seat", "1", "value", "21", "delta", "1")), "step +1 values: " + tree.sentValues.get(0));
+        check(tree.sentValues.get(1).equals(Map.of("seat", "1", "value", "22", "delta", "2")), "clamped +5 values: " + tree.sentValues.get(1));
+        check(tree.sentValues.get(2).equals(Map.of("seat", "1", "value", "18", "delta", "-2")), "clamped -5 values: " + tree.sentValues.get(2));
+        check(tree.sentValues.get(3).equals(Map.of("seat", "1")), "exact values: " + tree.sentValues.get(3));
+
+        List<NodeAction> eqScrubs = tree.accessibilityActions(new MountedNode(`+equalStepScrubNode+`));
+        check(titles(eqScrubs).equals(List.of("Increase Mana by 5", "Decrease Mana by 5")),
+            "equal step/fastStep should not duplicate actions: " + titles(eqScrubs));
+        check(tree.accessibilityActions(new MountedNode(`+disabledScrubNode+`)).isEmpty(),
+            "disabled scrub node offered TalkBack actions");
     }
 `+strings.Join([]string{dispatch, snap, spoken, actions}, "\n")+"\n}")
 }
@@ -205,10 +245,12 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || drag != null || motion != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || scrub != null || drag != null || motion != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
 			"wantsFocus = tap != null || hold != null || offersSnaps;",
 			"else if (tap != null || hold != null) {\n                wantsFocus = true;",
+			"else if (scrub != null) {\n                wantsFocus = true;",
+			"cancelScrub(mounted);",
 			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",
 			"view.setEnabled(!mounted.actionsDisabled);",
 			"view.setEnabled(false);\n            view.setClickable(true);",
@@ -250,7 +292,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"ValueAnimator.registerDurationScaleChangeListener(listener)",
 		}},
 		{"bind", bind, []string{"watchAnimatorScale();"}},
-		{"clear", clear, []string{"unwatchAnimatorScale();"}},
+		{"clear", clear, []string{"unwatchAnimatorScale();", "cancelAllScrubs();"}},
 	} {
 		for _, want := range c.want {
 			if !strings.Contains(c.section, want) {

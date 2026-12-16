@@ -511,3 +511,108 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	actions := map[string]Handle{"life": noop, "open_gauge": noop}
+	minV, maxV := -999, 9999
+
+	srcVals := map[string]string{"seat": "p1"}
+	srcTapVals := map[string]string{"seat": "p1"}
+	valid := Box().WithID("life-box").OnScrub(ScrubAction{
+		Action:         "life",
+		Values:         srcVals,
+		TapHoldAction:  "open_gauge",
+		TapHoldValues:  srcTapVals,
+		InitialValue:   40,
+		MinValue:       &minV,
+		MaxValue:       &maxV,
+		DelayMs:        240,
+		Step:           1,
+		FastStep:       5,
+		CenterFraction: 0.44,
+		AccentHex:      "#F59E0B",
+		Label:          "life total",
+		Haptic:         "medium",
+	})
+	if err := validateViewTree(valid, actions, nil); err != nil {
+		t.Fatalf("valid onScrub rejected: %v", err)
+	}
+	if !viewHasAction(valid, "life") || !viewHasAction(valid, "open_gauge") {
+		t.Fatalf("expected viewHasAction true for both action and tapHoldAction")
+	}
+
+	// Builder deep-copy isolation: mutating caller maps/pointers must not mutate built view.
+	srcVals["seat"] = "mutated"
+	srcTapVals["seat"] = "mutated"
+	minV = -1
+	maxV = 1
+	if valid.Gestures.OnScrub.Values["seat"] != "p1" || valid.Gestures.OnScrub.TapHoldValues["seat"] != "p1" {
+		t.Fatalf("builder did not deep-copy scrub values maps")
+	}
+	if *valid.Gestures.OnScrub.MinValue != -999 || *valid.Gestures.OnScrub.MaxValue != 9999 {
+		t.Fatalf("builder did not deep-copy scrub min/max pointers")
+	}
+
+	// DiffView / ApplyViewPatch round-trip preserves OnScrub and deep-copies its fields.
+	prev := Box().WithID("life-box")
+	patch, ok := DiffView(&prev, &valid)
+	if !ok {
+		t.Fatalf("DiffView failed for OnScrub change")
+	}
+	applied, err := ApplyViewPatch(&prev, patch)
+	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnScrub == nil {
+		t.Fatalf("ApplyViewPatch lost OnScrub gesture: err=%v applied=%+v", err, applied)
+	}
+	applied.Gestures.OnScrub.Values["seat"] = "patched"
+	applied.Gestures.OnScrub.TapHoldValues["seat"] = "patched"
+	*applied.Gestures.OnScrub.MinValue = 0
+	*applied.Gestures.OnScrub.MaxValue = 100
+	if valid.Gestures.OnScrub.Values["seat"] != "p1" || valid.Gestures.OnScrub.TapHoldValues["seat"] != "p1" ||
+		*valid.Gestures.OnScrub.MinValue != -999 || *valid.Gestures.OnScrub.MaxValue != 9999 {
+		t.Fatalf("cloneViewGestures did not deep-copy OnScrub fields")
+	}
+
+	// Vector-only scrub node requires an explicit accessibilityLabel.
+	vecScrub := Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnScrub(ScrubAction{Action: "life"})
+	if err := validateViewTree(vecScrub, actions, nil); err == nil || !strings.Contains(err.Error(), "accessibilityLabel") {
+		t.Fatalf("expected vector-only scrub accessibilityLabel error, got %v", err)
+	}
+
+	badMin, badMax := 50, 10
+	lowMin, highMax := -1_000_000_001, 1_000_000_001
+	boundMin, boundMax := 10, 50
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"undeclared action", Box().OnScrub(ScrubAction{Action: "missing"}), "undeclared onScrub action"},
+		{"undeclared tapHold", Box().OnScrub(ScrubAction{Action: "life", TapHoldAction: "missing"}), "undeclared onScrub tapHoldAction"},
+		{"bad values key", Box().OnScrub(ScrubAction{Action: "life", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"bad tapHoldValues key", Box().OnScrub(ScrubAction{Action: "life", TapHoldValues: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"initialValue out of range", Box().OnScrub(ScrubAction{Action: "life", InitialValue: 1_000_000_001}), "initialValue out of"},
+		{"minValue out of range", Box().OnScrub(ScrubAction{Action: "life", MinValue: &lowMin}), "minValue out of"},
+		{"maxValue out of range", Box().OnScrub(ScrubAction{Action: "life", MaxValue: &highMax}), "maxValue out of"},
+		{"inverted range", Box().OnScrub(ScrubAction{Action: "life", InitialValue: 20, MinValue: &badMin, MaxValue: &badMax}), "minValue/maxValue"},
+		{"initial below min", Box().OnScrub(ScrubAction{Action: "life", InitialValue: 5, MinValue: &boundMin}), "initialValue below minValue"},
+		{"initial above max", Box().OnScrub(ScrubAction{Action: "life", InitialValue: 60, MaxValue: &boundMax}), "initialValue above maxValue"},
+		{"negative delay", Box().OnScrub(ScrubAction{Action: "life", DelayMs: -1}), "invalid onScrub delayMs"},
+		{"oversized delay", Box().OnScrub(ScrubAction{Action: "life", DelayMs: 6000}), "invalid onScrub delayMs"},
+		{"negative step", Box().OnScrub(ScrubAction{Action: "life", Step: -1}), "invalid onScrub step"},
+		{"oversized step", Box().OnScrub(ScrubAction{Action: "life", Step: 10001}), "invalid onScrub step"},
+		{"negative fastStep", Box().OnScrub(ScrubAction{Action: "life", FastStep: -1}), "invalid onScrub step"},
+		{"oversized fastStep", Box().OnScrub(ScrubAction{Action: "life", FastStep: 100001}), "invalid onScrub step"},
+		{"bad fraction", Box().OnScrub(ScrubAction{Action: "life", CenterFraction: 1.5}), "invalid onScrub centerFraction"},
+		{"bad accent", Box().OnScrub(ScrubAction{Action: "life", AccentHex: "gold"}), "invalid onScrub accentHex"},
+		{"bad label control", Box().OnScrub(ScrubAction{Action: "life", Label: "life\n"}), "invalid onScrub label"},
+		{"bad label too long", Box().OnScrub(ScrubAction{Action: "life", Label: strings.Repeat("a", 65)}), "invalid onScrub label"},
+		{"bad haptic", Box().OnScrub(ScrubAction{Action: "life", Haptic: "buzz"}), "unsupported haptic"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

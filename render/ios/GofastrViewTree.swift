@@ -61,6 +61,7 @@ final class MobileViewTreeHost: UIView {
         var dropBanner: UILabel?
         var dragRecognizer: MobileDragSourcePanRecognizer?
         var motionRecognizer: MobileMotionPanRecognizer?
+        var scrubRecognizer: MobileScrubLongPressRecognizer?
         var motionTX: CGFloat = 0
         var motionTY: CGFloat = 0
         var motionBaseTX: CGFloat = 0
@@ -146,10 +147,13 @@ final class MobileViewTreeHost: UIView {
     private var lastDragEndedTime: CFTimeInterval = 0
     private var activeHolds: [ObjectIdentifier: ActiveHold] = [:]
     private var lastHoldEndedByID: [String: CFTimeInterval] = [:]
+    private var activeScrub: ActiveScrub?
+    private var scrubLink: CADisplayLink?
+    private var lastScrubEndedTime: CFTimeInterval = 0
 
     var isDragActiveOrCoolingDown: Bool {
         let now = CACurrentMediaTime()
-        return activeDragSource != nil || (now - lastDragEndedTime) < 0.24
+        return activeDragSource != nil || activeScrub != nil || (now - lastDragEndedTime) < 0.24 || (now - lastScrubEndedTime) < 0.24
     }
 
     private func isNodeCoolingDown(_ nodeID: String) -> Bool {
@@ -349,6 +353,7 @@ final class MobileViewTreeHost: UIView {
     func dispose() {
         active = false
         stopSequences()
+        cancelActiveScrub()
         localStore = nil
         serverTree = nil
         cancelAllHolds(recordCooldownIfFired: false)
@@ -1634,6 +1639,39 @@ final class MobileViewTreeHost: UIView {
             m.dropBanner = nil
         }
 
+        wrapper.hasScrubRecognizer = false
+        let scrubDisabled = m.node.disabled == true
+        if let scrub = gestures?.onScrub {
+            wrapper.hasScrubRecognizer = true
+            if scrubDisabled, let existing = m.scrubRecognizer, activeScrub?.recognizer === existing {
+                cancelActiveScrub()
+            }
+            if let existing = m.scrubRecognizer {
+                existing.scrub = scrub
+                existing.mounted = m
+                existing.isEnabled = !scrubDisabled
+                let delay = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
+                if abs(existing.minimumPressDuration - delay) > 0.01 {
+                    existing.minimumPressDuration = delay
+                }
+            } else {
+                let lp = MobileScrubLongPressRecognizer(mounted: m, scrub: scrub, target: self, action: #selector(handleScrubGesture(_:)))
+                lp.minimumPressDuration = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
+                lp.allowableMovement = 18
+                lp.cancelsTouchesInView = true
+                lp.delaysTouchesBegan = false
+                lp.isEnabled = !scrubDisabled
+                wrapper.addGestureRecognizer(lp)
+                m.scrubRecognizer = lp
+            }
+        } else if let oldScrub = m.scrubRecognizer {
+            if activeScrub?.recognizer === oldScrub {
+                cancelActiveScrub()
+            }
+            wrapper.removeGestureRecognizer(oldScrub)
+            m.scrubRecognizer = nil
+        }
+
         if let oldMotion = m.motionRecognizer {
             wrapper.removeGestureRecognizer(oldMotion)
             m.motionRecognizer = nil
@@ -1825,6 +1863,219 @@ final class MobileViewTreeHost: UIView {
         default:
             break
         }
+    }
+
+    // MARK: - Hold-and-Scrub Right-Side Gauge
+
+    private final class ActiveScrub {
+        weak var recognizer: MobileScrubLongPressRecognizer?
+        weak var hostView: UIView?
+        let scrub: MobileViewScrubAction
+        let overlay: MobileScrubGaugeOverlay
+        let initialValue: Int
+        var currentValue: Int
+        var anchorY: CGFloat
+        var halfSpan: CGFloat
+        var norm: CGFloat = 0 // +1 = top (up), 0 = center deadzone, -1 = bottom (down)
+        var lastTickTime: CFTimeInterval = 0
+        var lastHapticTime: CFTimeInterval = 0
+
+        init(recognizer: MobileScrubLongPressRecognizer, hostView: UIView, scrub: MobileViewScrubAction, overlay: MobileScrubGaugeOverlay, anchorY: CGFloat, halfSpan: CGFloat) {
+            self.recognizer = recognizer
+            self.hostView = hostView
+            self.scrub = scrub
+            self.overlay = overlay
+            self.initialValue = scrub.initialValue
+            self.currentValue = scrub.initialValue
+            self.anchorY = anchorY
+            self.halfSpan = max(48, halfSpan)
+        }
+    }
+
+    @objc private func handleScrubGesture(_ gr: MobileScrubLongPressRecognizer) {
+        guard let hostView = gr.view else { return }
+        if let wrapper = hostView as? MobileInteractiveNodeView, wrapper.actionsDisabled || gr.mounted?.node.disabled == true {
+            if activeScrub?.recognizer === gr { cancelActiveScrub() }
+            return
+        }
+        let pt = gr.location(in: hostView)
+        switch gr.state {
+        case .began:
+            cancelAllHolds(recordCooldownIfFired: false)
+            interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+            cancelActiveScrub()
+
+            let scrub = gr.scrub
+            let accent = Self.color(hex: scrub.accentHex ?? "#F59E0B")
+            let overlay = MobileScrubGaugeOverlay(accent: accent, hasTapHold: !(scrub.tapHoldAction ?? "").isEmpty)
+            overlay.frame = hostView.bounds
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            hostView.addSubview(overlay)
+            hostView.bringSubviewToFront(overlay)
+
+            let halfSpan = max(56, min(hostView.bounds.height * 0.44, 150))
+            let state = ActiveScrub(
+                recognizer: gr,
+                hostView: hostView,
+                scrub: scrub,
+                overlay: overlay,
+                anchorY: pt.y,
+                halfSpan: halfSpan
+            )
+            state.lastTickTime = CACurrentMediaTime()
+            activeScrub = state
+
+            Self.fireHaptic(scrub.haptic?.isEmpty == false ? scrub.haptic! : "medium")
+            overlay.update(value: state.currentValue, delta: 0, norm: 0, speedText: (scrub.tapHoldAction ?? "").isEmpty ? "SLIDE ▲ ▼" : "SLIDE ▲▼ · RELEASE KEYPAD")
+            overlay.animateIn(reducedMotion: reducesMotion())
+            startScrubDisplayLink()
+
+        case .changed:
+            guard let state = activeScrub, state.recognizer === gr else { return }
+            let dy = -(pt.y - state.anchorY)
+            let norm = max(-1.0, min(1.0, dy / state.halfSpan))
+            let prevZone = scrubZone(state.norm)
+            let nextZone = scrubZone(norm)
+            state.norm = norm
+            // Stepping immediately on crossing out of the center deadzone makes single ±1 adjustments effortless.
+            if prevZone == 0 && nextZone != 0 {
+                applyScrubStep(state, dir: nextZone > 0 ? 1 : -1, magnitude: max(1, state.scrub.step ?? 1))
+                state.lastTickTime = CACurrentMediaTime()
+            }
+            state.overlay.update(value: state.currentValue, delta: state.currentValue - state.initialValue, norm: norm, speedText: scrubSpeedCaption(state, norm: norm))
+
+        case .ended:
+            guard let state = activeScrub, state.recognizer === gr else { return }
+            let delta = state.currentValue - state.initialValue
+            let finalVal = state.currentValue
+            let inDeadzone = abs(state.norm) < 0.14
+            let scrub = state.scrub
+            finishActiveScrub(animated: true)
+            lastScrubEndedTime = CACurrentMediaTime()
+
+            if delta != 0 {
+                Self.fireHaptic(scrub.haptic?.isEmpty == false ? scrub.haptic! : "medium")
+                var vals = scrub.values ?? [:]
+                vals["value"] = String(finalVal)
+                vals["delta"] = String(delta)
+                onAction?(scrub.action, vals)
+            } else if inDeadzone, let tapHold = scrub.tapHoldAction, !tapHold.isEmpty {
+                Self.fireHaptic("light")
+                onAction?(tapHold, scrub.tapHoldValues ?? [:])
+            }
+
+        case .cancelled, .failed:
+            guard let state = activeScrub, state.recognizer === gr else { return }
+            finishActiveScrub(animated: true)
+            lastScrubEndedTime = CACurrentMediaTime()
+        default:
+            break
+        }
+    }
+
+    private func scrubZone(_ norm: CGFloat) -> Int {
+        if norm >= 0.14 { return 1 }
+        if norm <= -0.14 { return -1 }
+        return 0
+    }
+
+    private func scrubSpeedCaption(_ state: ActiveScrub, norm: CGFloat) -> String {
+        let mag = abs(norm)
+        let step = max(1, state.scrub.step ?? 1)
+        let fast = max(step, state.scrub.fastStep ?? 5)
+        if mag < 0.14 {
+            let delta = state.currentValue - state.initialValue
+            if delta == 0 && !(state.scrub.tapHoldAction ?? "").isEmpty {
+                return "RELEASE FOR KEYPAD"
+            }
+            return "PAUSED"
+        }
+        let arrow = norm > 0 ? "▲" : "▼"
+        let sign = norm > 0 ? "+" : "−"
+        if mag >= 0.80 {
+            return "\(arrow)\(arrow)\(arrow) \(sign)\(fast) TURBO"
+        }
+        if mag >= 0.48 {
+            return "\(arrow)\(arrow) \(sign)\(step) FAST"
+        }
+        return "\(arrow) \(sign)\(step)"
+    }
+
+    private func applyScrubStep(_ state: ActiveScrub, dir: Int, magnitude: Int) {
+        var next = state.currentValue + dir * magnitude
+        if let minV = state.scrub.minValue { next = max(minV, next) }
+        if let maxV = state.scrub.maxValue { next = min(maxV, next) }
+        if next != state.currentValue {
+            state.currentValue = next
+            let now = CACurrentMediaTime()
+            if now - state.lastHapticTime >= 0.055 {
+                Self.fireHaptic("selection")
+                state.lastHapticTime = now
+            }
+        }
+    }
+
+    fileprivate func stepScrub() {
+        guard let state = activeScrub else {
+            stopScrubDisplayLink()
+            return
+        }
+        let norm = state.norm
+        let mag = abs(norm)
+        if mag < 0.14 { return }
+
+        let dir = norm > 0 ? 1 : -1
+        let step = max(1, state.scrub.step ?? 1)
+        let fast = max(step, state.scrub.fastStep ?? 5)
+
+        let interval: CFTimeInterval
+        let amount: Int
+        if mag >= 0.80 {
+            interval = 0.095
+            amount = fast
+        } else if mag >= 0.48 {
+            let t = Double((mag - 0.48) / 0.32)
+            interval = 0.10 - 0.04 * t
+            amount = step
+        } else {
+            let t = Double((mag - 0.14) / 0.34)
+            interval = 0.26 - 0.15 * t
+            amount = step
+        }
+
+        let now = CACurrentMediaTime()
+        if now - state.lastTickTime >= interval {
+            state.lastTickTime = now
+            applyScrubStep(state, dir: dir, magnitude: amount)
+            state.overlay.update(value: state.currentValue, delta: state.currentValue - state.initialValue, norm: norm, speedText: scrubSpeedCaption(state, norm: norm))
+        }
+    }
+
+    private func startScrubDisplayLink() {
+        stopScrubDisplayLink()
+        let link = CADisplayLink(target: MobileScrubLinkTarget(self), selector: #selector(MobileScrubLinkTarget.frame))
+        link.add(to: .main, forMode: .common)
+        scrubLink = link
+    }
+
+    private func stopScrubDisplayLink() {
+        scrubLink?.invalidate()
+        scrubLink = nil
+    }
+
+    private func finishActiveScrub(animated: Bool) {
+        stopScrubDisplayLink()
+        guard let state = activeScrub else { return }
+        activeScrub = nil
+        if animated && !reducesMotion() {
+            state.overlay.animateOutAndRemove()
+        } else {
+            state.overlay.removeFromSuperview()
+        }
+    }
+
+    private func cancelActiveScrub() {
+        finishActiveScrub(animated: false)
     }
 
     /// Springs a motion node to its resting offset and reports the snap point
@@ -2100,6 +2351,9 @@ final class MobileViewTreeHost: UIView {
                 if let motion = node.gestures?.motion {
                     actions += snapAccessibilityActions(m, motion: motion)
                 }
+                if let scrub = node.gestures?.onScrub {
+                    actions += scrubAccessibilityActions(scrub)
+                }
             }
             wrapper.hostAccessibilityActions = actions
         }
@@ -2144,6 +2398,40 @@ final class MobileViewTreeHost: UIView {
                 return true
             }
         }
+    }
+
+    private func scrubAccessibilityActions(_ scrub: MobileViewScrubAction) -> [UIAccessibilityCustomAction] {
+        var actions: [UIAccessibilityCustomAction] = []
+        let step = max(1, scrub.step ?? 1)
+        let fast = max(step, scrub.fastStep ?? 5)
+        let label = Self.spokenName(scrub.label) ?? "value"
+        let dispatchDelta: (Int) -> Bool = { [weak self] delta in
+            guard let self, self.active else { return false }
+            var next = scrub.initialValue + delta
+            if let minV = scrub.minValue { next = max(minV, next) }
+            if let maxV = scrub.maxValue { next = min(maxV, next) }
+            let applied = next - scrub.initialValue
+            guard applied != 0 else { return false }
+            var vals = scrub.values ?? [:]
+            vals["value"] = String(next)
+            vals["delta"] = String(applied)
+            self.onAction?(scrub.action, vals)
+            return true
+        }
+        actions.append(UIAccessibilityCustomAction(name: "Increase \(label) by \(step)") { _ in dispatchDelta(step) })
+        actions.append(UIAccessibilityCustomAction(name: "Decrease \(label) by \(step)") { _ in dispatchDelta(-step) })
+        if fast != step {
+            actions.append(UIAccessibilityCustomAction(name: "Increase \(label) by \(fast)") { _ in dispatchDelta(fast) })
+            actions.append(UIAccessibilityCustomAction(name: "Decrease \(label) by \(fast)") { _ in dispatchDelta(-fast) })
+        }
+        if let tapHold = scrub.tapHoldAction, !tapHold.isEmpty {
+            actions.append(UIAccessibilityCustomAction(name: "Set exact \(label)") { [weak self] _ in
+                guard let self, self.active else { return false }
+                self.onAction?(tapHold, scrub.tapHoldValues ?? [:])
+                return true
+            })
+        }
+        return actions
     }
 
     private static func spokenName(_ value: String?) -> String? {
@@ -2529,6 +2817,7 @@ private final class MobileInteractiveNodeView: UIView {
     var hasVisualBackground = false
     var hasDragRecognizer = false
     var hasMotionRecognizer = false
+    var hasScrubRecognizer = false
     /// A pan motion with snap points, which VoiceOver reaches through "Move to" actions.
     var offersMotionActions = false
     var onPressChanged: ((Bool) -> Void)?
@@ -2545,7 +2834,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -2556,7 +2845,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer {
+        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
@@ -2806,9 +3095,9 @@ private final class MobileInteractiveNodeView: UIView {
 
     // MARK: Accessibility
 
-    /// Whether VoiceOver can act on this node: tap, hold, drag or snap.
+    /// Whether VoiceOver can act on this node: tap, hold, scrub, drag or snap.
     var providesAccessibilityActions: Bool {
-        tapAction != nil || holdAction != nil || hasDragRecognizer || offersMotionActions
+        tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || offersMotionActions
     }
 
     /// The explicit label, or else the visible text of non-interactive
@@ -3084,6 +3373,241 @@ private final class MobileMotionPanRecognizer: UIPanGestureRecognizer {
         self.mounted = mounted
         self.motion = motion
         super.init(target: target, action: action)
+    }
+}
+
+private final class MobileScrubLongPressRecognizer: UILongPressGestureRecognizer {
+    weak var mounted: MobileViewTreeHost.MountedNode?
+    var scrub: MobileViewScrubAction
+
+    init(mounted: MobileViewTreeHost.MountedNode, scrub: MobileViewScrubAction, target: Any?, action: Selector?) {
+        self.mounted = mounted
+        self.scrub = scrub
+        super.init(target: target, action: action)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let view, let touch = touches.first {
+            let frac = CGFloat(scrub.centerFraction ?? 0)
+            if frac > 0 && frac < 1 && view.bounds.width > 0 {
+                let pt = touch.location(in: view)
+                let half = view.bounds.width * frac * 0.5
+                if abs(pt.x - view.bounds.midX) > half {
+                    state = .failed
+                    return
+                }
+            }
+        }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+/// Sleek frosted-obsidian vertical gauge anchored along the trailing (right)
+/// edge of a scrubbed node, with a live value/delta readout pill.
+private final class MobileScrubGaugeOverlay: UIView {
+    private let track = UIView()
+    private let upFill = UIView()
+    private let downFill = UIView()
+    private let centerTick = UIView()
+    private let upGlyph = UILabel()
+    private let downGlyph = UILabel()
+    private let thumb = UIView()
+    private let readoutPill = UIView()
+    private let valueLabel = UILabel()
+    private let deltaLabel = UILabel()
+    private let speedLabel = UILabel()
+    private let accent: UIColor
+    private var currentNorm: CGFloat = 0
+
+    init(accent: UIColor, hasTapHold: Bool) {
+        self.accent = accent
+        super.init(frame: .zero)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        accessibilityElementsHidden = true
+
+        track.backgroundColor = UIColor(red: 0.05, green: 0.06, blue: 0.10, alpha: 0.92)
+        track.layer.cornerRadius = 18
+        track.layer.cornerCurve = .continuous
+        track.layer.borderWidth = 1.2
+        track.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
+        track.layer.shadowColor = UIColor.black.cgColor
+        track.layer.shadowOpacity = 0.65
+        track.layer.shadowRadius = 12
+        track.layer.shadowOffset = CGSize(width: 0, height: 4)
+        track.clipsToBounds = false
+        addSubview(track)
+
+        upFill.backgroundColor = UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 0.28)
+        upFill.layer.cornerRadius = 14
+        upFill.layer.cornerCurve = .continuous
+        track.addSubview(upFill)
+
+        downFill.backgroundColor = UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 0.28)
+        downFill.layer.cornerRadius = 14
+        downFill.layer.cornerCurve = .continuous
+        track.addSubview(downFill)
+
+        centerTick.backgroundColor = UIColor.white.withAlphaComponent(0.45)
+        centerTick.layer.cornerRadius = 1
+        track.addSubview(centerTick)
+
+        upGlyph.text = "+"
+        upGlyph.font = .systemFont(ofSize: 15, weight: .heavy)
+        upGlyph.textColor = UIColor(red: 0.53, green: 0.94, blue: 0.67, alpha: 1)
+        upGlyph.textAlignment = .center
+        track.addSubview(upGlyph)
+
+        downGlyph.text = "−"
+        downGlyph.font = .systemFont(ofSize: 15, weight: .heavy)
+        downGlyph.textColor = UIColor(red: 0.99, green: 0.65, blue: 0.65, alpha: 1)
+        downGlyph.textAlignment = .center
+        track.addSubview(downGlyph)
+
+        thumb.backgroundColor = accent
+        thumb.layer.cornerRadius = 12
+        thumb.layer.borderWidth = 2
+        thumb.layer.borderColor = UIColor.white.cgColor
+        thumb.layer.shadowColor = accent.cgColor
+        thumb.layer.shadowOpacity = 0.85
+        thumb.layer.shadowRadius = 8
+        thumb.layer.shadowOffset = .zero
+        track.addSubview(thumb)
+
+        readoutPill.backgroundColor = UIColor(red: 0.06, green: 0.08, blue: 0.13, alpha: 0.95)
+        readoutPill.layer.cornerRadius = 16
+        readoutPill.layer.cornerCurve = .continuous
+        readoutPill.layer.borderWidth = 1.2
+        readoutPill.layer.borderColor = accent.withAlphaComponent(0.75).cgColor
+        readoutPill.layer.shadowColor = UIColor.black.cgColor
+        readoutPill.layer.shadowOpacity = 0.72
+        readoutPill.layer.shadowRadius = 14
+        readoutPill.layer.shadowOffset = CGSize(width: 0, height: 4)
+        addSubview(readoutPill)
+
+        valueLabel.font = .monospacedDigitSystemFont(ofSize: 30, weight: .heavy)
+        valueLabel.textColor = .white
+        valueLabel.textAlignment = .center
+        valueLabel.adjustsFontSizeToFitWidth = true
+        valueLabel.minimumScaleFactor = 0.55
+        readoutPill.addSubview(valueLabel)
+
+        deltaLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .heavy)
+        deltaLabel.textAlignment = .center
+        readoutPill.addSubview(deltaLabel)
+
+        speedLabel.font = .systemFont(ofSize: 9.5, weight: .heavy)
+        speedLabel.textColor = UIColor(white: 0.72, alpha: 1)
+        speedLabel.textAlignment = .center
+        speedLabel.adjustsFontSizeToFitWidth = true
+        speedLabel.minimumScaleFactor = 0.7
+        speedLabel.text = hasTapHold ? "SLIDE ▲▼ · RELEASE KEYPAD" : "SLIDE ▲ ▼"
+        readoutPill.addSubview(speedLabel)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let b = bounds
+        let trackW: CGFloat = 36
+        let maxTrackH = max(52, b.height - 8)
+        let trackH = min(maxTrackH, max(72, b.height * 0.88))
+        let trackX = max(4, b.width - trackW - 6)
+        let trackY = (b.height - trackH) * 0.5
+        track.frame = CGRect(x: trackX, y: trackY, width: trackW, height: trackH)
+
+        let midY = trackH * 0.5
+        centerTick.frame = CGRect(x: 7, y: midY - 1, width: trackW - 14, height: 2)
+        upGlyph.frame = CGRect(x: 0, y: 4, width: trackW, height: 20)
+        downGlyph.frame = CGRect(x: 0, y: trackH - 24, width: trackW, height: 20)
+
+        let pillW = min(max(92, b.width - trackW - 24), 146)
+        let pillH = min(76, max(54, b.height - 8))
+        let pillX = max(6, min(trackX - pillW - 10, (b.width - pillW) * 0.5))
+        let pillY = (b.height - pillH) * 0.5
+        readoutPill.frame = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+        let compact = pillH < 66
+        valueLabel.frame = CGRect(x: 8, y: compact ? 3 : 6, width: pillW - 16, height: compact ? 26 : 34)
+        deltaLabel.frame = CGRect(x: 8, y: compact ? 29 : 40, width: pillW - 16, height: compact ? 14 : 17)
+        speedLabel.frame = CGRect(x: 6, y: compact ? 43 : 58, width: pillW - 12, height: compact ? 11 : 14)
+
+        positionThumbAndFills()
+    }
+
+    private func positionThumbAndFills() {
+        let trackW = track.bounds.width
+        let trackH = track.bounds.height
+        let midY = trackH * 0.5
+        let travel = max(12, midY - 22)
+        let thumbY = midY - currentNorm * travel
+        thumb.frame = CGRect(x: (trackW - 24) * 0.5, y: thumbY - 12, width: 24, height: 24)
+
+        if currentNorm > 0.05 {
+            let h = max(0, midY - thumbY)
+            upFill.frame = CGRect(x: 4, y: thumbY, width: trackW - 8, height: h)
+            downFill.frame = .zero
+            let green = UIColor(red: 0.13, green: 0.77, blue: 0.37, alpha: 1)
+            thumb.backgroundColor = green
+            thumb.layer.shadowColor = green.cgColor
+            track.layer.borderColor = green.withAlphaComponent(0.75).cgColor
+        } else if currentNorm < -0.05 {
+            let h = max(0, thumbY - midY)
+            downFill.frame = CGRect(x: 4, y: midY, width: trackW - 8, height: h)
+            upFill.frame = .zero
+            let red = UIColor(red: 0.94, green: 0.27, blue: 0.27, alpha: 1)
+            thumb.backgroundColor = red
+            thumb.layer.shadowColor = red.cgColor
+            track.layer.borderColor = red.withAlphaComponent(0.75).cgColor
+        } else {
+            upFill.frame = .zero
+            downFill.frame = .zero
+            thumb.backgroundColor = accent
+            thumb.layer.shadowColor = accent.cgColor
+            track.layer.borderColor = UIColor.white.withAlphaComponent(0.26).cgColor
+        }
+    }
+
+    func update(value: Int, delta: Int, norm: CGFloat, speedText: String) {
+        currentNorm = norm
+        valueLabel.text = String(value)
+        if delta > 0 {
+            deltaLabel.text = "+\(delta)"
+            deltaLabel.textColor = UIColor(red: 0.53, green: 0.94, blue: 0.67, alpha: 1)
+        } else if delta < 0 {
+            deltaLabel.text = "\(delta)"
+            deltaLabel.textColor = UIColor(red: 0.99, green: 0.65, blue: 0.65, alpha: 1)
+        } else {
+            deltaLabel.text = "±0"
+            deltaLabel.textColor = UIColor(white: 0.65, alpha: 1)
+        }
+        speedLabel.text = speedText
+        positionThumbAndFills()
+    }
+
+    func animateIn(reducedMotion: Bool) {
+        if reducedMotion {
+            alpha = 1
+            return
+        }
+        alpha = 0
+        track.transform = CGAffineTransform(translationX: 16, y: 0).scaledBy(x: 0.85, y: 0.85)
+        readoutPill.transform = CGAffineTransform(scaleX: 0.86, y: 0.86)
+        UIView.animate(withDuration: 0.20, delay: 0, usingSpringWithDamping: 0.78, initialSpringVelocity: 0.5, options: [.beginFromCurrentState]) {
+            self.alpha = 1
+            self.track.transform = .identity
+            self.readoutPill.transform = .identity
+        }
+    }
+
+    func animateOutAndRemove() {
+        UIView.animate(withDuration: 0.15, delay: 0, options: [.beginFromCurrentState, .curveEaseOut], animations: {
+            self.alpha = 0
+            self.track.transform = CGAffineTransform(translationX: 12, y: 0).scaledBy(x: 0.9, y: 0.9)
+            self.readoutPill.transform = CGAffineTransform(scaleX: 0.9, y: 0.9)
+        }, completion: { _ in
+            self.removeFromSuperview()
+        })
     }
 }
 
@@ -3546,5 +4070,18 @@ private final class MobileSeqLinkTarget: NSObject {
 
     @objc func frame() {
         host?.stepSequences()
+    }
+}
+
+/// Forwards scrub display-link ticks to a view host without retaining it.
+private final class MobileScrubLinkTarget: NSObject {
+    private weak var host: MobileViewTreeHost?
+
+    init(_ host: MobileViewTreeHost) {
+        self.host = host
+    }
+
+    @objc func frame() {
+        host?.stepScrub()
     }
 }

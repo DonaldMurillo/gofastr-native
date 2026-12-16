@@ -63,6 +63,28 @@ The UIKit viewport contract test uses Mac Catalyst. Rotation,
 split-screen and foldable posture on simulators, emulators and devices,
 live desktop window resizing, and screen-reader checks are **NOT RUN**.
 
+Composable views (`view/v1`) also add `ViewGestures.OnScrub` (`ScrubAction`)
+for press-and-hold vertical value scrubbing with optional `MinValue`/`MaxValue`
+clamping (bounded to ±1,000,000,000), optional horizontal `CenterFraction`
+band, and deadzone `TapHoldAction` fallback. Renderer coverage:
+- **UIKit (`render/ios/GofastrViewTree.swift`)**: press-and-hold gauge track,
+  live delta readout, haptic ticks, disabled/dispose cancellation, and VoiceOver
+  `±Step`, `±FastStep`, and exact-entry custom actions.
+- **Native Android (`render/android/ViewTree.java`)**: UI-thread press-and-hold
+  stepping, haptic ticks, patch/clear timer cancellation, and TalkBack `±Step`,
+  `±FastStep`, and exact-entry actions. Android does **not** draw a visual
+  gauge overlay.
+- **WebView (`render/webview/view.go`, `render/webview/webview.js`)**: pointer
+  press-and-hold gauge mounted on `document.body`, live readout, disconnect and
+  disabled cleanup, and keyboard-reachable actions-bar buttons.
+- **Desktop GPU (`render/desktop`) and `nativeframe`**: `OnScrub` is ignored.
+- **Verification**: Go validation/patch/builder tests (`nativeui`), UIKit
+  iOS Simulator SDK typecheck and source-contract tests (`render/ios`), Android
+  SDK compile (`javac` against `android-35`) plus JVM touch and TalkBack action
+  fixtures (`cmd/gofastr-native`), and WebView Go + Node DOM tests
+  (`render/webview`). Hardware device, simulator, emulator, VoiceOver, and
+  TalkBack runs for `OnScrub` are **NOT RUN**.
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
@@ -146,6 +168,7 @@ sources whose content changed.
   | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
+  | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | UI-thread scrub loop + haptic ticks + TalkBack `±Step` / `±FastStep` / exact actions (no visual gauge overlay) | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, and full-bleed screens. Each
   renderer also offers drag and drop and snap points as accessibility actions (VoiceOver and TalkBack
