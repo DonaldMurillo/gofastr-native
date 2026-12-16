@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -719,4 +720,96 @@ struct ViewNode512KBStackCheck {
 }
 `
 	compileRunChecks(t, dir, "ViewNode512KBStackCheck", checks, "swift compile failed", "ViewNode 512KB stack check failed", sources, nil)
+}
+
+func TestUIKitViewNodeStorageFieldListCompleteness(t *testing.T) {
+	src := readSource(t, Sources, "GofastrComponents.swift")
+	_, nodeBlock, ok := strings.Cut(src, "struct MobileViewNode: Decodable, Equatable {")
+	if !ok {
+		t.Fatal("missing MobileViewNode definition in GofastrComponents.swift")
+	}
+	nodeBlock, _, ok = strings.Cut(nodeBlock, "\nstruct MobileViewPatch:")
+	if !ok {
+		t.Fatal("missing MobileViewPatch boundary after MobileViewNode")
+	}
+
+	section := func(startMarker, endMarker string) string {
+		t.Helper()
+		_, after, found := strings.Cut(nodeBlock, startMarker)
+		if !found {
+			t.Fatalf("missing section start %q in MobileViewNode", startMarker)
+		}
+		if endMarker == "" {
+			return after
+		}
+		body, _, foundEnd := strings.Cut(after, endMarker)
+		if !foundEnd {
+			t.Fatalf("missing section end %q after %q in MobileViewNode", endMarker, startMarker)
+		}
+		return body
+	}
+
+	codingKeysBody := section("private enum CodingKeys: String, CodingKey {", "\n    }\n")
+	storageHeaderBody := section("private final class Storage: Equatable {", "\n        init(kind: String) {")
+	decodeBody := section("static func decodeNonChildren(from container: KeyedDecodingContainer<CodingKeys>) throws -> Storage {", "\n        func copy() -> Storage {")
+	initFromBody := section("init(from decoder: Decoder) throws {", "\n    }\n")
+	copyBody := section("func copy() -> Storage {", "\n        static func == (lhs: Storage, rhs: Storage) -> Bool {")
+	eqBody := section("static func == (lhs: Storage, rhs: Storage) -> Bool {", "\n    }\n\n    private var storage: Storage")
+	accessorsBody := section("private var storage: Storage", "\n    func applying(_ patch: MobileViewPatch)")
+
+	fieldRe := regexp.MustCompile(`(?m)^\s+var\s+([A-Za-z_][A-Za-z0-9_]*)\s*:`)
+	matches := fieldRe.FindAllStringSubmatch(storageHeaderBody, -1)
+	if len(matches) < 50 {
+		t.Fatalf("expected at least 50 MobileViewNode.Storage fields, parsed %d", len(matches))
+	}
+
+	keyWordRe := regexp.MustCompile(`\b[A-Za-z_][A-Za-z0-9_]*\b`)
+	codingKeys := make(map[string]bool)
+	for _, line := range strings.Split(codingKeysBody, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if !strings.HasPrefix(trimmed, "case ") {
+			continue
+		}
+		for _, tok := range keyWordRe.FindAllString(strings.TrimPrefix(trimmed, "case "), -1) {
+			codingKeys[tok] = true
+		}
+	}
+
+	for _, m := range matches {
+		field := m[1]
+		if !codingKeys[field] {
+			t.Errorf("Storage field %q missing from MobileViewNode.CodingKeys", field)
+		}
+		switch field {
+		case "kind":
+			if !strings.Contains(decodeBody, "forKey: .kind") {
+				t.Errorf("Storage field %q missing from decodeNonChildren", field)
+			}
+			if !strings.Contains(copyBody, "Storage(kind: kind)") {
+				t.Errorf("Storage field %q missing from Storage.copy()", field)
+			}
+		case "children":
+			if !strings.Contains(initFromBody, "box.children = try container.decodeIfPresent([MobileViewNode].self, forKey: .children)") {
+				t.Errorf("Storage field %q missing from MobileViewNode.init(from:)", field)
+			}
+			if !strings.Contains(copyBody, "clone.children = children") {
+				t.Errorf("Storage field %q missing from Storage.copy()", field)
+			}
+		default:
+			if !strings.Contains(decodeBody, fmt.Sprintf("box.%s = try container.decodeIfPresent(", field)) ||
+				!strings.Contains(decodeBody, fmt.Sprintf("forKey: .%s)", field)) {
+				t.Errorf("Storage field %q missing from decodeNonChildren", field)
+			}
+			if !strings.Contains(copyBody, fmt.Sprintf("clone.%s = %s", field, field)) {
+				t.Errorf("Storage field %q missing from Storage.copy()", field)
+			}
+		}
+		if !strings.Contains(eqBody, fmt.Sprintf("lhs.%s == rhs.%s", field, field)) {
+			t.Errorf("Storage field %q missing from Storage.==", field)
+		}
+		wantAccessor := fmt.Sprintf("get { storage.%s } set { ensureUnique(); storage.%s = newValue }", field, field)
+		if !strings.Contains(accessorsBody, wantAccessor) {
+			t.Errorf("Storage field %q missing copy-on-write accessor %q", field, wantAccessor)
+		}
+	}
 }
