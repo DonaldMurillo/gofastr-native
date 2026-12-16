@@ -138,6 +138,18 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- Transfers: add checks for the resume and redirect guards that tests did not
+  yet hold. A resumed Android download whose `206 Content-Range` starts before
+  the staged offset, with no `Content-Length` or earlier total, now has a test
+  that it fails instead of being promoted. Android redirect tests now check
+  that a redirect to `http://` or to a URL with userinfo opens no second
+  connection, and that headers stripped on a cross-origin hop stay stripped
+  when the chain returns to the first origin. A new Android test swaps an
+  upload source for a symlink out of private storage after enqueue and checks
+  that the worker refuses it. The UIKit Foundation checks now
+  cover cross-origin (host and port) header stripping, refused `http://` and
+  userinfo redirect targets, and a resumed download whose resource changed.
+  The docs record Android SDK compilation as NOT RUN instead of passed.
 - Document `device/iap.Transaction.JWSRepresentation` as opaque and unverified
   in Go: send it to the app's server and verify it there before trusting it,
   and do not log or persist it on the device. `docs/iap.md` no longer says the

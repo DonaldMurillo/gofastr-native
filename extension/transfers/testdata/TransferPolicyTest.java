@@ -491,6 +491,30 @@ public final class TransferPolicyTest {
                 assertTrue(!p.stagingFileFor(s.id).exists(), ".part deleted on bad Content-Range start");
             }
 
+            // 1b. Wrong start with no Content-Length and no earlier total: the range end and its
+            // total line up with the staged prefix, so only the start check stops a splice.
+            {
+                AtomicInteger calls = new AtomicInteger(0);
+                TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                    @Override
+                    public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                        if (calls.incrementAndGet() == 1) {
+                            return new TransferPolicy.DownloadResponse(200, -1L, null, "\"v1\"", null, null, url, failingPrefixStream(payload, 400), null);
+                        }
+                        assertEquals(400L, rangeStart, "resume asks for the staged offset");
+                        return new TransferPolicy.DownloadResponse(206, -1L, "bytes 300-899/900", "\"v1\"", null, null, url, new ByteArrayInputStream(payload, 300, 500), null);
+                    }
+                    @Override public TransferPolicy.UploadResponse upload(String u, Map<String, String> h, InputStream b, long o, long t, long m, TransferPolicy.CancellationCheck c) { throw new AssertionError(); }
+                };
+                TransferPolicy p = new TransferPolicy(new File(root, "badstart-unknown"), transport, null, DIRECT, STORAGE);
+                TransferPolicy.TransferSnapshot s = p.enqueue(new TransferPolicy.TransferRequest("download", "https://files.example.com/b.bin", "b.bin", 5000L, "", null, false));
+                assertEquals(TransferPolicy.STATE_PAUSED, s.state, "prefix staged before resume");
+                TransferPolicy.TransferSnapshot res = p.resume(s.id);
+                assertEquals(TransferPolicy.STATE_FAILED, res.state, "206 starting before the staged offset must fail");
+                assertTrue(!p.resolvePrivateFile("b.bin").exists(), "misaligned 206 must not promote");
+                assertTrue(!p.stagingFileFor(s.id).exists(), ".part deleted on misaligned 206");
+            }
+
             // 2. Short body on 200 OK (Content-Length: 1000, clean EOF at 400, no checksum) -> must PAUSE, not promote!
             {
                 TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
@@ -1429,6 +1453,40 @@ public final class TransferPolicyTest {
             TransferPolicy.TransferSnapshot failed = policy.resume(paused.id);
             assertEquals(TransferPolicy.STATE_FAILED, failed.state, "resume must fail when source replaced by escaping symlink");
 
+            // 2b. Swap the source after enqueue has checked it but before the worker reads it.
+            List<Runnable> deferred = new ArrayList<>();
+            AtomicInteger uploads = new AtomicInteger(0);
+            TransferPolicy.ChunkTransport counting = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    throw new AssertionError("no download expected");
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    uploads.incrementAndGet();
+                    return new TransferPolicy.UploadResponse(201, totalBytes);
+                }
+            };
+            File lateRoot = tempRoot("xfer-symlink-late-");
+            try {
+                TransferPolicy late = new TransferPolicy(lateRoot, counting, null, deferred::add, STORAGE);
+                File lateFile = new File(new File(lateRoot, "files"), "late.bin");
+                Files.write(lateFile.toPath(), "legit".getBytes(StandardCharsets.UTF_8));
+                TransferPolicy.TransferSnapshot queued = late.enqueue(new TransferPolicy.TransferRequest(
+                    TransferPolicy.DIRECTION_UPLOAD, "https://files.example.com/up", "late.bin", 1024L, "", null, false
+                ));
+                assertEquals(TransferPolicy.STATE_QUEUED, queued.state, "upload waits for the worker");
+                assertTrue(lateFile.delete(), "delete legit file");
+                Files.createSymbolicLink(lateFile.toPath(), outsideFile.toPath());
+                for (Runnable r : new ArrayList<>(deferred)) {
+                    r.run();
+                }
+                assertEquals(TransferPolicy.STATE_FAILED, late.status(queued.id).state, "worker refuses a source swapped for an escaping symlink");
+                assertEquals(0, uploads.get(), "no bytes from outside private storage are uploaded");
+            } finally {
+                deleteTree(lateRoot);
+            }
+
             // 3. Download promotion refuses symlinked intermediate directory escaping files/.
             File linkSubdir = new File(filesDir, "linkeddir");
             Files.createSymbolicLink(linkSubdir.toPath(), outsideDir.toPath());
@@ -1537,6 +1595,34 @@ public final class TransferPolicyTest {
             assertTrue(!conns.get(1).sentHeaders.containsKey("X-Api-Key"), "different port is cross-origin and strips X-Api-Key");
         }
 
+        // 2b. A redirect chain that leaves the origin and comes back does not get the headers back.
+        {
+            List<FakeConn> conns = new ArrayList<>();
+            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u -> {
+                FakeConn c;
+                if (conns.isEmpty()) {
+                    c = new FakeConn(u, 302, Collections.singletonMap("Location", "https://cdn.other.example/hop"), null);
+                } else if (conns.size() == 1) {
+                    c = new FakeConn(u, 302, Collections.singletonMap("Location", "https://api.example.com/back"), null);
+                } else {
+                    c = new FakeConn(u, 200, null, "ok".getBytes(StandardCharsets.UTF_8));
+                }
+                conns.add(c);
+                return c;
+            });
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Authorization", "Bearer top-secret");
+            headers.put("X-Api-Key", "api-key-123");
+            try (TransferPolicy.DownloadResponse resp = http.openDownload("https://api.example.com/start", headers, 0L, "", "")) {
+                assertEquals(200, resp.statusCode, "round-trip redirect completed");
+            }
+            assertEquals(3, conns.size(), "3 hops");
+            for (int hop = 1; hop < 3; hop++) {
+                assertTrue(!conns.get(hop).sentHeaders.containsKey("Authorization"), "hop " + hop + " has no Authorization");
+                assertTrue(!conns.get(hop).sentHeaders.containsKey("X-Api-Key"), "hop " + hop + " has no X-Api-Key");
+            }
+        }
+
         // 3. Same-origin redirect (including explicit :443 equivalence) preserves caller headers.
         {
             List<FakeConn> conns = new ArrayList<>();
@@ -1558,11 +1644,25 @@ public final class TransferPolicyTest {
         }
 
         // 4. Unsafe redirect targets rejected (http downgrade, credentials, missing Location, too many redirects).
-        for (String badLocation : Arrays.asList("http://api.example.com/plain", "https://user:pass@api.example.com/cred", "")) {
-            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u ->
-                new FakeConn(u, 302, badLocation.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("Location", badLocation), null)
-            );
-            assertThrowsIO(() -> http.openDownload("https://api.example.com/a", Collections.emptyMap(), 0L, "", ""), "bad redirect: " + badLocation);
+        // The fake would answer the target with 200, so a missing check shows up as a second
+        // connection that carries the caller's credentials over plain HTTP.
+        for (String badLocation : Arrays.asList(
+                "http://api.example.com/plain", "http://api.example.com:443/plain", "http://cdn.other.example/plain",
+                "https://user:pass@api.example.com/cred", "")) {
+            List<FakeConn> conns = new ArrayList<>();
+            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u -> {
+                FakeConn c = conns.isEmpty()
+                    ? new FakeConn(u, 302, badLocation.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("Location", badLocation), null)
+                    : new FakeConn(u, 200, null, "plain".getBytes(StandardCharsets.UTF_8));
+                conns.add(c);
+                return c;
+            });
+            Map<String, String> secrets = new LinkedHashMap<>();
+            secrets.put("Authorization", "Bearer top-secret");
+            secrets.put("X-Api-Key", "api-key-123");
+            assertThrowsIO(() -> http.openDownload("https://api.example.com/a", secrets, 0L, "", ""), "bad redirect: " + badLocation);
+            assertEquals(1, conns.size(), "no request follows an unsafe redirect: " + badLocation);
+            assertEquals("https", conns.get(0).getURL().getProtocol(), "only the HTTPS origin was contacted");
         }
         {
             TransferPolicy.HttpChunkTransport tooMany = new TransferPolicy.HttpChunkTransport(u ->
