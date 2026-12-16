@@ -1931,12 +1931,14 @@ dependency error messages, and traversal refusal) and unmodified
 `GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
 including process-wide policy sharing, resumed-activity gating, metered/offline
 checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
-fixed messages for malformed bounds and executor rejection, and cleanup of
+fixed messages for malformed bounds, missing keys, executor rejection and a
+failed tile write (no storage path, pack ID or tile coordinate), and cleanup of
 live and dangling symlinks). Local runs with Android SDK platform
 `android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
 (`javac --release 11`) and `gofastr-native extension check --pkg
-./extension/offlinemaps --java`. The package-level CI log omits individual
-test outcomes. Android emulator runtime, physical-device
+./extension/offlinemaps --java`. The compile test skips without an SDK
+platform `android.jar`, and the package-level CI log does not show whether it
+compiled or skipped. Android emulator runtime, physical-device
 offline map pack downloads over real tile servers, hardware metered/unmetered
 transitions, and TalkBack checks are **NOT RUN**.
 

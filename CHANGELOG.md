@@ -143,6 +143,13 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- `extension/offlinemaps`: test that a failed tile write settles through
+  `GofastrOfflineMaps` with a fixed message and no storage path, pack ID or
+  tile coordinate, and that missing bounds, zoom or `maxBytes` keys get their
+  own messages. The path-leak, fetch, lifecycle and shared-policy fixes from
+  the offline maps review were already on main. The docs now say the
+  Android SDK compile test skips without an SDK platform and that the CI log
+  does not show whether it ran.
 - Transfers: add checks for the resume and redirect guards that tests did not
   yet hold. A resumed Android download whose `206 Content-Range` starts before
   the staged offset, with no `Content-Length` or earlier total, now has a test
