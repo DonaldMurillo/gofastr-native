@@ -1229,6 +1229,13 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   segments[0].click();
   await settle();
   assert.equal(input.value, 'Grace');
+  // A value Go applied is what the next edit is measured against.
+  input.value = 'G' + 'x'.repeat(50) + 'race';
+  doc.dispatchEvent({ type: 'input', target: input });
+  assert.equal(input.value, 'G' + 'x'.repeat(35) + 'race', 'only the inserted text is cut to maxLength');
+  input.value = 'Grace';
+  doc.dispatchEvent({ type: 'input', target: input });
+  for (const timer of [...fixture.timers.keys()]) fixture.timers.delete(timer);
   assert.strictEqual(byId('vol'), slider);
   assert.equal(slider.value, '0.25');
   assert.strictEqual(byId('range'), group);
@@ -1785,6 +1792,11 @@ test('view/v1 text inputs fit typed and pasted text to the shared Go limits', as
   type(middle, 'abcd');
   type(middle, 'axyzbcd');
   assert.equal(middle.value, 'axbcd');
+  // A field's first edit keeps the value its markup came with.
+  const seeded = el(doc, 'input', { 'data-gfw-view-input': 'save', 'data-gfw-max-length': '5', value: 'abcd' });
+  viewRoot.append(seeded);
+  type(seeded, 'axyzbcd');
+  assert.equal(seeded.value, 'axbcd');
   // Replacing half of a surrogate pair replaces the whole character.
   const emoji = field(false, 0);
   type(emoji, 'x\ud83d\ude00');
