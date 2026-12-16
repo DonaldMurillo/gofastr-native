@@ -53,6 +53,7 @@ struct MobileIAPTransaction: Codable {
     let expiresAt: Int64?
     let revokedAt: Int64?
     let isUpgraded: Bool
+    let jwsRepresentation: String?
 }
 
 struct MobileIAPSubscription: Codable {

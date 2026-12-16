@@ -2523,7 +2523,8 @@ final class MobileViewTreeHost: UIView {
     // MARK: - Helpers
 
     private func applyTypography(_ style: MobileViewTextStyle?, to label: UILabel) {
-        let size = CGFloat(style?.size ?? 15)
+        let rawSize = CGFloat(style?.size ?? 15)
+        let size: CGFloat = rawSize > 0 ? rawSize : 15
         let weight: UIFont.Weight
         switch style?.weight {
         case "light": weight = .light
@@ -2533,13 +2534,17 @@ final class MobileViewTreeHost: UIView {
         case "heavy": weight = .heavy
         default: weight = .regular
         }
+        let baseFont: UIFont
         if style?.monospace == true {
-            label.font = .monospacedSystemFont(ofSize: size, weight: weight)
+            baseFont = .monospacedSystemFont(ofSize: size, weight: weight)
         } else if style?.tabular == true {
-            label.font = .monospacedDigitSystemFont(ofSize: size, weight: weight)
+            baseFont = .monospacedDigitSystemFont(ofSize: size, weight: weight)
         } else {
-            label.font = .systemFont(ofSize: size, weight: weight)
+            baseFont = .systemFont(ofSize: size, weight: weight)
         }
+        let maxPt: CGFloat = size >= 36 ? size * 1.15 : min(size * 1.45, 40)
+        label.font = UIFontMetrics.default.scaledFont(for: baseFont, maximumPointSize: maxPt)
+        label.adjustsFontForContentSizeCategory = true
         if let hex = style?.colorHex {
             label.textColor = Self.color(hex: hex)
         }
@@ -3800,6 +3805,7 @@ private final class MobileViewOverlayLayer: UIView {
     private var transition = 0
     private var dismissible = false
     private var stackInsets: [NSLayoutConstraint] = []
+    private var centerMaxWidthConstraint: NSLayoutConstraint?
     var onDismiss: (() -> Bool)?
     var reducesMotion: () -> Bool = { false }
 
@@ -3858,10 +3864,12 @@ private final class MobileViewOverlayLayer: UIView {
         }
         switch self.style {
         case "center":
+            let maxWidth = panel.widthAnchor.constraint(lessThanOrEqualToConstant: Self.centerMaxWidth(for: traitCollection))
+            centerMaxWidthConstraint = maxWidth
             constraints += [
                 panel.centerXAnchor.constraint(equalTo: centerXAnchor),
                 panel.centerYAnchor.constraint(equalTo: safe.centerYAnchor),
-                panel.widthAnchor.constraint(lessThanOrEqualToConstant: 420),
+                maxWidth,
                 preferred(panel.widthAnchor.constraint(equalTo: safe.widthAnchor, constant: -32)),
                 panel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 16),
                 panel.topAnchor.constraint(greaterThanOrEqualTo: safe.topAnchor, constant: 16),
@@ -4025,9 +4033,30 @@ private final class MobileViewOverlayLayer: UIView {
         UIAccessibility.post(notification: .screenChanged, argument: panel)
     }
 
+    private static func centerMaxWidth(for traits: UITraitCollection) -> CGFloat {
+        traits.horizontalSizeClass == .regular ? 620 : 420
+    }
+
+    private func updateCenterMaxWidth() {
+        centerMaxWidthConstraint?.constant = Self.centerMaxWidth(for: traitCollection)
+    }
+
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        updateCenterMaxWidth()
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateCenterMaxWidth()
         claimFocus()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.horizontalSizeClass != traitCollection.horizontalSizeClass {
+            updateCenterMaxWidth()
+        }
     }
 
     func tearDown() {

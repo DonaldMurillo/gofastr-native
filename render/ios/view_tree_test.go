@@ -505,3 +505,82 @@ func TestUIKitViewScrubSourceContracts(t *testing.T) {
 		`name: "Set exact \(label)"`,
 	)
 }
+
+func TestUIKitIAPJWSOverlayAndDynamicTypeContracts(t *testing.T) {
+	iapWire := readSource(t, Sources, "GofastrIAPWire.swift")
+	storeKit := readSource(t, Sources, "GofastrStoreKit.swift")
+	viewTree := readSource(t, Sources, "GofastrViewTree.swift")
+
+	requireTokens(t, iapWire, "MobileIAPTransaction jwsRepresentation wire field",
+		"struct MobileIAPTransaction: Codable",
+		"let jwsRepresentation: String?",
+	)
+	requireTokens(t, storeKit, "StoreKit 2 jwsRepresentation propagation",
+		"update.jwsRepresentation",
+		"result.jwsRepresentation",
+		"status.transaction.jwsRepresentation",
+		"jwsRepresentation: jws",
+	)
+	requireTokens(t, viewTree, "UIKit responsive center overlay cap and bounded Dynamic Type scaling",
+		"traits.horizontalSizeClass == .regular ? 620 : 420",
+		"centerMaxWidthConstraint = maxWidth",
+		"override func traitCollectionDidChange(",
+		"let maxPt: CGFloat = size >= 36 ? size * 1.15 : min(size * 1.45, 40)",
+		"label.font = UIFontMetrics.default.scaledFont(for: baseFont, maximumPointSize: maxPt)",
+		"label.adjustsFontForContentSizeCategory = true",
+	)
+
+	// Verify Swift Foundation JSON round-trip of MobileIAPTransaction with and without jwsRepresentation.
+	requireSwift(t)
+	dir := t.TempDir()
+	var sources []string
+	for _, name := range rendererSourceFiles {
+		data, err := Sources.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, p)
+	}
+	checks := `import Foundation
+
+@main
+struct IAPJWSWireRoundTripCheck {
+    static func main() throws {
+        let jws = "eyJhbGciOiJFUzI1NiJ9.eyJ0cmFuc2FjdGlvbklkIjoiMSJ9.c2lnbmF0dXJl"
+        let withJWS = MobileIAPTransaction(
+            id: "1", originalId: "1", productId: "demo.unlock", type: "nonConsumable",
+            purchasedAt: 1700000000000, expiresAt: nil, revokedAt: nil, isUpgraded: false,
+            jwsRepresentation: jws
+        )
+        let data = try JSONEncoder().encode(withJWS)
+        let text = String(decoding: data, as: UTF8.self)
+        guard text.contains("\"jwsRepresentation\":\"\(jws)\"") else {
+            fputs("missing jwsRepresentation in encoded JSON: \(text)\n", stderr)
+            exit(1)
+        }
+        let decoded = try JSONDecoder().decode(MobileIAPTransaction.self, from: data)
+        guard decoded.jwsRepresentation == jws else {
+            fputs("jwsRepresentation mismatch: \(String(describing: decoded.jwsRepresentation))\n", stderr)
+            exit(1)
+        }
+        let withoutJWS = MobileIAPTransaction(
+            id: "2", originalId: "2", productId: "demo.unlock", type: "nonConsumable",
+            purchasedAt: 1700000000000, expiresAt: nil, revokedAt: nil, isUpgraded: false,
+            jwsRepresentation: nil
+        )
+        let emptyData = try JSONEncoder().encode(withoutJWS)
+        let emptyText = String(decoding: emptyData, as: UTF8.self)
+        guard !emptyText.contains("jwsRepresentation") else {
+            fputs("nil jwsRepresentation should be omitted: \(emptyText)\n", stderr)
+            exit(1)
+        }
+        print("PASS: MobileIAPTransaction jwsRepresentation wire round-trip")
+    }
+}
+`
+	compileRunChecks(t, dir, "IAPJWSWireRoundTripCheck", checks, "swift compile failed", "IAP JWS wire round-trip check failed", sources, nil)
+}

@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Expose StoreKit 2 `JWSRepresentation` (`jwsRepresentation`) on
+  `device/iap.Transaction` (bounded to 16,384 bytes in `Request.Accept` and
+  omitted when absent) across iOS `purchase`, `entitlements`, `updates`, and
+  `subscriptionStatus` responses.
+- Improve UIKit `view/v1` iPad and Dynamic Type ergonomics: `"center"` overlays
+  now widen their max-width cap from 420pt to 620pt in regular horizontal size
+  classes while keeping compact layouts at 420pt, and `applyTypography` scales
+  fonts with bounded `UIFontMetrics` (`size >= 36 ? size * 1.15 : min(size * 1.45, 40)`)
+  and `adjustsFontForContentSizeCategory = true`.
 - Add `ViewGestures.OnScrub` (`ScrubAction`) for press-and-hold vertical
   scrub gauges on `view/v1` nodes, with fluent `OnScrub` and `Scrub*` helpers
   in `nativeui/view_builder.go`. Holding inside an optional horizontal
