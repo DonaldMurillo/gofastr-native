@@ -381,6 +381,158 @@ public final class TransferPolicyTest {
             deleteTree(root2);
         }
 
+        // Case 2b: The 206 carries no ETag or Last-Modified, so the validator comparison has
+        // nothing to reject. Its Content-Range total (900) differs from the checkpointed total
+        // (1000): that alone must restart from byte 0 instead of splicing 400 A + 500 B.
+        File root2b = tempRoot("xfer-splice-206-total-");
+        try {
+            byte[] versionA = new byte[1000];
+            Arrays.fill(versionA, (byte) 'A');
+            byte[] versionB = new byte[900];
+            Arrays.fill(versionB, (byte) 'B');
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    int n = calls.incrementAndGet();
+                    if (n == 1) {
+                        return new TransferPolicy.DownloadResponse(200, versionA.length, null, "\"v1\"", null, null, url, failingPrefixStream(versionA, 400), null);
+                    }
+                    if (n == 2) {
+                        assertEquals(400L, rangeStart, "resume attempts offset 400");
+                        assertEquals("\"v1\"", ifRange, "resume sends If-Range \"v1\"");
+                        byte[] tailB = Arrays.copyOfRange(versionB, 400, 900);
+                        return new TransferPolicy.DownloadResponse(206, tailB.length, "bytes 400-899/900", null, null, null, url, new ByteArrayInputStream(tailB), null);
+                    }
+                    assertEquals(0L, rangeStart, "restarted request must be offset 0");
+                    assertEquals("", ifRange, "restarted request must have empty If-Range");
+                    return new TransferPolicy.DownloadResponse(200, versionB.length, null, null, null, null, url, new ByteArrayInputStream(versionB), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2b, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/total206.bin", "total206.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused after 400A");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 400L, 0L), offsets, "offset sequence 0 -> 400 (206 with a different total) -> 0");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed cleanly after restart");
+            byte[] actual = Files.readAllBytes(policy.resolvePrivateFile("total206.bin").toPath());
+            assertTrue(Arrays.equals(versionB, actual), "final file must be pure Version B, not a splice");
+        } finally {
+            deleteTree(root2b);
+        }
+
+        // Case 2c: The stored validator is a Last-Modified date (no ETag; Date is 60 s later, so the
+        // date counts as strong). A server that ignores If-Range returns a 206 with no ETag, a
+        // different Last-Modified and the same total. Only the Last-Modified comparison can see the
+        // change: it must restart from byte 0 instead of splicing 400 A + 600 B.
+        File root2c = tempRoot("xfer-splice-206-lastmod-");
+        try {
+            byte[] versionA = new byte[1000];
+            Arrays.fill(versionA, (byte) 'A');
+            byte[] versionB = new byte[1000];
+            Arrays.fill(versionB, (byte) 'B');
+            String newLastModified = "Wed, 21 Oct 2026 09:00:00 GMT";
+            String newDate = "Wed, 21 Oct 2026 09:05:00 GMT";
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+            List<String> ifRanges = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    ifRanges.add(ifRange);
+                    int n = calls.incrementAndGet();
+                    if (n == 1) {
+                        return new TransferPolicy.DownloadResponse(200, versionA.length, null, null, LAST_MODIFIED, RESPONSE_DATE, url, failingPrefixStream(versionA, 400), null);
+                    }
+                    if (n == 2) {
+                        byte[] tailB = Arrays.copyOfRange(versionB, 400, 1000);
+                        return new TransferPolicy.DownloadResponse(206, tailB.length, "bytes 400-999/1000", null, newLastModified, newDate, url, new ByteArrayInputStream(tailB), null);
+                    }
+                    return new TransferPolicy.DownloadResponse(200, versionB.length, null, null, newLastModified, newDate, url, new ByteArrayInputStream(versionB), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2c, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/lastmod206.bin", "lastmod206.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused after 400A");
+            assertEquals(400L, paused.bytesTransferred, "400 bytes staged");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 400L, 0L), offsets, "offset sequence 0 -> 400 (206 with a different Last-Modified) -> 0");
+            assertEquals(Arrays.asList("", LAST_MODIFIED, ""), ifRanges, "If-Range: none, stored Last-Modified, none after restart");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed cleanly after restart");
+            byte[] actual = Files.readAllBytes(policy.resolvePrivateFile("lastmod206.bin").toPath());
+            assertTrue(Arrays.equals(versionB, actual), "final file must be pure Version B, not 400 A + 600 B");
+        } finally {
+            deleteTree(root2c);
+        }
+
+        // Case 2d: The whole known total (1000 bytes, strong ETag) is staged, but the connection
+        // drops before end of stream, so the transfer pauses at 1000/1000. Resume must restart from
+        // byte 0 without If-Range instead of asking for a range that starts at the end of the file.
+        File root2d = tempRoot("xfer-staged-full-");
+        try {
+            byte[] payload = sampleBytes(1000, 11);
+            AtomicInteger calls = new AtomicInteger(0);
+            List<Long> offsets = new ArrayList<>();
+            List<String> ifRanges = new ArrayList<>();
+
+            TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    offsets.add(rangeStart);
+                    ifRanges.add(ifRange);
+                    if (calls.incrementAndGet() == 1) {
+                        return new TransferPolicy.DownloadResponse(200, payload.length, null, "\"full\"", null, null, url, failingPrefixStream(payload, payload.length), null);
+                    }
+                    if (rangeStart > 0) {
+                        // A range that starts at the end of the representation is unsatisfiable.
+                        return new TransferPolicy.DownloadResponse(416, 0, "bytes */1000", "\"full\"", null, null, url, new ByteArrayInputStream(new byte[0]), null);
+                    }
+                    return new TransferPolicy.DownloadResponse(200, payload.length, null, "\"full\"", null, null, url, new ByteArrayInputStream(payload), null);
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    throw new AssertionError("unexpected upload");
+                }
+            };
+
+            TransferPolicy policy = new TransferPolicy(root2d, transport, null, DIRECT, STORAGE);
+            TransferPolicy.TransferSnapshot paused = policy.enqueue(new TransferPolicy.TransferRequest(
+                TransferPolicy.DIRECTION_DOWNLOAD, "https://files.example.com/staged.bin", "staged.bin", 5000L, "", null, false
+            ));
+            assertEquals(TransferPolicy.STATE_PAUSED, paused.state, "paused with the whole body staged");
+            assertEquals(1000L, paused.bytesTransferred, "1000 bytes staged");
+            assertEquals(1000L, paused.totalBytes, "known total checkpointed");
+
+            TransferPolicy.TransferSnapshot done = policy.resume(paused.id);
+            assertEquals(Arrays.asList(0L, 0L), offsets, "fully staged resume restarts from 0");
+            assertEquals(Arrays.asList("", ""), ifRanges, "restart sends no If-Range");
+            assertEquals(TransferPolicy.STATE_COMPLETED, done.state, "completed after restart");
+            assertTrue(Arrays.equals(payload, Files.readAllBytes(policy.resolvePrivateFile("staged.bin").toPath())), "byte-exact final file");
+        } finally {
+            deleteTree(root2d);
+        }
+
         // Case 3: Missing validator (and weak ETag W/"v1" with no Last-Modified) forces restart from byte 0 on resume!
         File root3 = tempRoot("xfer-novalidator-");
         try {
@@ -489,6 +641,30 @@ public final class TransferPolicyTest {
                 TransferPolicy.TransferSnapshot res = p.resume(s.id);
                 assertEquals(TransferPolicy.STATE_FAILED, res.state, "mismatched Content-Range start must fail");
                 assertTrue(!p.stagingFileFor(s.id).exists(), ".part deleted on bad Content-Range start");
+            }
+
+            // 1b. Wrong start with no Content-Length and no earlier total: the range end and its
+            // total line up with the staged prefix, so only the start check stops a splice.
+            {
+                AtomicInteger calls = new AtomicInteger(0);
+                TransferPolicy.ChunkTransport transport = new TransferPolicy.ChunkTransport() {
+                    @Override
+                    public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                        if (calls.incrementAndGet() == 1) {
+                            return new TransferPolicy.DownloadResponse(200, -1L, null, "\"v1\"", null, null, url, failingPrefixStream(payload, 400), null);
+                        }
+                        assertEquals(400L, rangeStart, "resume asks for the staged offset");
+                        return new TransferPolicy.DownloadResponse(206, -1L, "bytes 300-899/900", "\"v1\"", null, null, url, new ByteArrayInputStream(payload, 300, 500), null);
+                    }
+                    @Override public TransferPolicy.UploadResponse upload(String u, Map<String, String> h, InputStream b, long o, long t, long m, TransferPolicy.CancellationCheck c) { throw new AssertionError(); }
+                };
+                TransferPolicy p = new TransferPolicy(new File(root, "badstart-unknown"), transport, null, DIRECT, STORAGE);
+                TransferPolicy.TransferSnapshot s = p.enqueue(new TransferPolicy.TransferRequest("download", "https://files.example.com/b.bin", "b.bin", 5000L, "", null, false));
+                assertEquals(TransferPolicy.STATE_PAUSED, s.state, "prefix staged before resume");
+                TransferPolicy.TransferSnapshot res = p.resume(s.id);
+                assertEquals(TransferPolicy.STATE_FAILED, res.state, "206 starting before the staged offset must fail");
+                assertTrue(!p.resolvePrivateFile("b.bin").exists(), "misaligned 206 must not promote");
+                assertTrue(!p.stagingFileFor(s.id).exists(), ".part deleted on misaligned 206");
             }
 
             // 2. Short body on 200 OK (Content-Length: 1000, clean EOF at 400, no checksum) -> must PAUSE, not promote!
@@ -1429,6 +1605,40 @@ public final class TransferPolicyTest {
             TransferPolicy.TransferSnapshot failed = policy.resume(paused.id);
             assertEquals(TransferPolicy.STATE_FAILED, failed.state, "resume must fail when source replaced by escaping symlink");
 
+            // 2b. Swap the source after enqueue has checked it but before the worker reads it.
+            List<Runnable> deferred = new ArrayList<>();
+            AtomicInteger uploads = new AtomicInteger(0);
+            TransferPolicy.ChunkTransport counting = new TransferPolicy.ChunkTransport() {
+                @Override
+                public TransferPolicy.DownloadResponse openDownload(String url, Map<String, String> headers, long rangeStart, String ifRange, String validatorResource) {
+                    throw new AssertionError("no download expected");
+                }
+                @Override
+                public TransferPolicy.UploadResponse upload(String url, Map<String, String> headers, InputStream body, long offset, long totalBytes, long maxBytes, TransferPolicy.CancellationCheck cancelled) {
+                    uploads.incrementAndGet();
+                    return new TransferPolicy.UploadResponse(201, totalBytes);
+                }
+            };
+            File lateRoot = tempRoot("xfer-symlink-late-");
+            try {
+                TransferPolicy late = new TransferPolicy(lateRoot, counting, null, deferred::add, STORAGE);
+                File lateFile = new File(new File(lateRoot, "files"), "late.bin");
+                Files.write(lateFile.toPath(), "legit".getBytes(StandardCharsets.UTF_8));
+                TransferPolicy.TransferSnapshot queued = late.enqueue(new TransferPolicy.TransferRequest(
+                    TransferPolicy.DIRECTION_UPLOAD, "https://files.example.com/up", "late.bin", 1024L, "", null, false
+                ));
+                assertEquals(TransferPolicy.STATE_QUEUED, queued.state, "upload waits for the worker");
+                assertTrue(lateFile.delete(), "delete legit file");
+                Files.createSymbolicLink(lateFile.toPath(), outsideFile.toPath());
+                for (Runnable r : new ArrayList<>(deferred)) {
+                    r.run();
+                }
+                assertEquals(TransferPolicy.STATE_FAILED, late.status(queued.id).state, "worker refuses a source swapped for an escaping symlink");
+                assertEquals(0, uploads.get(), "no bytes from outside private storage are uploaded");
+            } finally {
+                deleteTree(lateRoot);
+            }
+
             // 3. Download promotion refuses symlinked intermediate directory escaping files/.
             File linkSubdir = new File(filesDir, "linkeddir");
             Files.createSymbolicLink(linkSubdir.toPath(), outsideDir.toPath());
@@ -1537,6 +1747,34 @@ public final class TransferPolicyTest {
             assertTrue(!conns.get(1).sentHeaders.containsKey("X-Api-Key"), "different port is cross-origin and strips X-Api-Key");
         }
 
+        // 2b. A redirect chain that leaves the origin and comes back does not get the headers back.
+        {
+            List<FakeConn> conns = new ArrayList<>();
+            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u -> {
+                FakeConn c;
+                if (conns.isEmpty()) {
+                    c = new FakeConn(u, 302, Collections.singletonMap("Location", "https://cdn.other.example/hop"), null);
+                } else if (conns.size() == 1) {
+                    c = new FakeConn(u, 302, Collections.singletonMap("Location", "https://api.example.com/back"), null);
+                } else {
+                    c = new FakeConn(u, 200, null, "ok".getBytes(StandardCharsets.UTF_8));
+                }
+                conns.add(c);
+                return c;
+            });
+            Map<String, String> headers = new LinkedHashMap<>();
+            headers.put("Authorization", "Bearer top-secret");
+            headers.put("X-Api-Key", "api-key-123");
+            try (TransferPolicy.DownloadResponse resp = http.openDownload("https://api.example.com/start", headers, 0L, "", "")) {
+                assertEquals(200, resp.statusCode, "round-trip redirect completed");
+            }
+            assertEquals(3, conns.size(), "3 hops");
+            for (int hop = 1; hop < 3; hop++) {
+                assertTrue(!conns.get(hop).sentHeaders.containsKey("Authorization"), "hop " + hop + " has no Authorization");
+                assertTrue(!conns.get(hop).sentHeaders.containsKey("X-Api-Key"), "hop " + hop + " has no X-Api-Key");
+            }
+        }
+
         // 3. Same-origin redirect (including explicit :443 equivalence) preserves caller headers.
         {
             List<FakeConn> conns = new ArrayList<>();
@@ -1558,11 +1796,25 @@ public final class TransferPolicyTest {
         }
 
         // 4. Unsafe redirect targets rejected (http downgrade, credentials, missing Location, too many redirects).
-        for (String badLocation : Arrays.asList("http://api.example.com/plain", "https://user:pass@api.example.com/cred", "")) {
-            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u ->
-                new FakeConn(u, 302, badLocation.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("Location", badLocation), null)
-            );
-            assertThrowsIO(() -> http.openDownload("https://api.example.com/a", Collections.emptyMap(), 0L, "", ""), "bad redirect: " + badLocation);
+        // The fake would answer the target with 200, so a missing check shows up as a second
+        // connection that carries the caller's credentials over plain HTTP.
+        for (String badLocation : Arrays.asList(
+                "http://api.example.com/plain", "http://api.example.com:443/plain", "http://cdn.other.example/plain",
+                "https://user:pass@api.example.com/cred", "")) {
+            List<FakeConn> conns = new ArrayList<>();
+            TransferPolicy.HttpChunkTransport http = new TransferPolicy.HttpChunkTransport(u -> {
+                FakeConn c = conns.isEmpty()
+                    ? new FakeConn(u, 302, badLocation.isEmpty() ? Collections.emptyMap() : Collections.singletonMap("Location", badLocation), null)
+                    : new FakeConn(u, 200, null, "plain".getBytes(StandardCharsets.UTF_8));
+                conns.add(c);
+                return c;
+            });
+            Map<String, String> secrets = new LinkedHashMap<>();
+            secrets.put("Authorization", "Bearer top-secret");
+            secrets.put("X-Api-Key", "api-key-123");
+            assertThrowsIO(() -> http.openDownload("https://api.example.com/a", secrets, 0L, "", ""), "bad redirect: " + badLocation);
+            assertEquals(1, conns.size(), "no request follows an unsafe redirect: " + badLocation);
+            assertEquals("https", conns.get(0).getURL().getProtocol(), "only the HTTPS origin was contacted");
         }
         {
             TransferPolicy.HttpChunkTransport tooMany = new TransferPolicy.HttpChunkTransport(u ->
