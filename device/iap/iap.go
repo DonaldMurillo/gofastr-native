@@ -21,6 +21,9 @@ const (
 
 const MaxProductIDs = 100
 
+// MaxJWSRepresentationBytes bounds the length of an attached StoreKit 2 JWS string.
+const MaxJWSRepresentationBytes = 16384
+
 type Request struct {
 	Operation     Operation `json:"operation"`
 	ProductIDs    []string  `json:"productIds,omitempty"`
@@ -48,16 +51,18 @@ type Product struct {
 
 // Transaction represents a locally verified purchase. StoreKit IDs are
 // unsigned decimal strings; Play IDs are opaque and scoped to the store.
-// Dates are Unix milliseconds; zero means absent.
+// Dates are Unix milliseconds; zero means absent. JWSRepresentation holds
+// the StoreKit 2 signed JWS string when provided.
 type Transaction struct {
-	ID          string      `json:"id"`
-	OriginalID  string      `json:"originalId"`
-	ProductID   string      `json:"productId"`
-	Type        ProductType `json:"type"`
-	PurchasedAt int64       `json:"purchasedAt"`
-	ExpiresAt   int64       `json:"expiresAt,omitempty"`
-	RevokedAt   int64       `json:"revokedAt,omitempty"`
-	IsUpgraded  bool        `json:"isUpgraded"`
+	ID                string      `json:"id"`
+	OriginalID        string      `json:"originalId"`
+	ProductID         string      `json:"productId"`
+	Type              ProductType `json:"type"`
+	PurchasedAt       int64       `json:"purchasedAt"`
+	ExpiresAt         int64       `json:"expiresAt,omitempty"`
+	RevokedAt         int64       `json:"revokedAt,omitempty"`
+	IsUpgraded        bool        `json:"isUpgraded"`
+	JWSRepresentation string      `json:"jwsRepresentation,omitempty"`
 }
 
 type PurchaseState string
@@ -201,9 +206,12 @@ func validType(kind ProductType) bool {
 }
 
 func validTransaction(t Transaction) bool {
+	if len(t.JWSRepresentation) > MaxJWSRepresentationBytes {
+		return false
+	}
 	if strings.HasPrefix(t.ID, "play_") {
 		return validTransactionID(t.ID) && t.ID == t.OriginalID && validProduct(t.ProductID) &&
-			(t.Type == NonConsumable || t.Type == AutoRenewable) && t.PurchasedAt > 0 && t.ExpiresAt == 0 && t.RevokedAt == 0 && !t.IsUpgraded
+			(t.Type == NonConsumable || t.Type == AutoRenewable) && t.PurchasedAt > 0 && t.ExpiresAt == 0 && t.RevokedAt == 0 && !t.IsUpgraded && t.JWSRepresentation == ""
 	}
 	return validStoreKitID(t.ID) && validStoreKitID(t.OriginalID) && validProduct(t.ProductID) &&
 		validType(t.Type) && t.PurchasedAt > 0 && t.ExpiresAt >= 0 && t.RevokedAt >= 0

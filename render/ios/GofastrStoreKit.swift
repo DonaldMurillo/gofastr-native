@@ -6,8 +6,13 @@ import UIKit
 final class GofastrStoreKit {
     static let shared = GofastrStoreKit()
 
+    private struct VerifiedTransaction {
+        let transaction: Transaction
+        let jwsRepresentation: String
+    }
+
     private var observer: Task<Void, Never>?
-    private var recent: [Transaction] = []
+    private var recent: [VerifiedTransaction] = []
     private var busy = false
 
     func start() {
@@ -15,8 +20,8 @@ final class GofastrStoreKit {
         observer = Task {
             for await update in Transaction.updates {
                 guard case .verified(let transaction) = update else { continue }
-                recent.removeAll { $0.id == transaction.id }
-                recent.append(transaction)
+                recent.removeAll { $0.transaction.id == transaction.id }
+                recent.append(VerifiedTransaction(transaction: transaction, jwsRepresentation: update.jwsRepresentation))
                 if recent.count > 100 { recent.removeFirst() }
             }
         }
@@ -49,7 +54,8 @@ final class GofastrStoreKit {
                 switch outcome {
                 case .success(let result):
                     guard case .verified(let transaction) = result else { return failedVerification }
-                    return completed(MobileIAPResult(purchaseState: "purchased", transaction: Self.wire(transaction)))
+                    return completed(MobileIAPResult(purchaseState: "purchased",
+                                                     transaction: Self.wire(transaction, jwsRepresentation: result.jwsRepresentation)))
                 case .pending:
                     return completed(MobileIAPResult(purchaseState: "pending"))
                 case .userCancelled:
@@ -70,27 +76,29 @@ final class GofastrStoreKit {
                         guard let state = await Self.renewalState(of: transaction),
                               state == .subscribed || state == .inGracePeriod else { continue }
                     }
-                    transactions.append(Self.wire(transaction))
+                    transactions.append(Self.wire(transaction, jwsRepresentation: result.jwsRepresentation))
                 }
                 return completed(MobileIAPResult(transactions: transactions))
             case .updates:
-                var transactions: [UInt64: Transaction] = [:]
+                var transactions: [UInt64: VerifiedTransaction] = [:]
                 for await result in Transaction.unfinished {
-                    if case .verified(let transaction) = result { transactions[transaction.id] = transaction }
+                    if case .verified(let transaction) = result {
+                        transactions[transaction.id] = VerifiedTransaction(transaction: transaction, jwsRepresentation: result.jwsRepresentation)
+                    }
                 }
-                for transaction in recent { transactions[transaction.id] = transaction }
+                for entry in recent { transactions[entry.transaction.id] = entry }
                 var updates: [MobileIAPTransaction] = []
-                for transaction in transactions.values.sorted(by: { $0.id < $1.id }) {
-                    if transaction.productType == .autoRenewable,
-                       let state = await Self.renewalState(of: transaction), Self.state(state) == "unknown" { continue }
-                    updates.append(Self.wire(transaction))
+                for entry in transactions.values.sorted(by: { $0.transaction.id < $1.transaction.id }) {
+                    if entry.transaction.productType == .autoRenewable,
+                       let state = await Self.renewalState(of: entry.transaction), Self.state(state) == "unknown" { continue }
+                    updates.append(Self.wire(entry.transaction, jwsRepresentation: entry.jwsRepresentation))
                 }
                 return completed(MobileIAPResult(transactions: updates))
             case .finish:
                 // Finishing is idempotent: no matching unfinished transaction is a completed no-op.
                 guard let transaction = await Self.unfinished(request.transactionId) else { return completed(MobileIAPResult()) }
                 await transaction.finish()
-                recent.removeAll { $0.id == transaction.id }
+                recent.removeAll { $0.transaction.id == transaction.id }
                 // Report success only once StoreKit stops listing the transaction as unfinished.
                 guard await Self.unfinished(request.transactionId) == nil else {
                     return MobileServiceResult(status: "failed", message: "The App Store did not finish the transaction.")
@@ -103,7 +111,7 @@ final class GofastrStoreKit {
                 let statuses = try await subscription.status.compactMap { status -> MobileIAPSubscription? in
                     guard case .verified(let transaction) = status.transaction, case .verified(let renewal) = status.renewalInfo else { return nil }
                     return MobileIAPSubscription(state: Self.state(status.state), autoRenews: renewal.willAutoRenew,
-                                                 transaction: Self.wire(transaction))
+                                                 transaction: Self.wire(transaction, jwsRepresentation: status.transaction.jwsRepresentation))
                 }
                 return completed(MobileIAPResult(subscriptions: statuses))
             }
@@ -133,11 +141,12 @@ final class GofastrStoreKit {
         return window
     }
 
-    private static func wire(_ transaction: Transaction) -> MobileIAPTransaction {
-        MobileIAPTransaction(id: String(transaction.id), originalId: String(transaction.originalID), productId: transaction.productID,
-                             type: kind(transaction.productType), purchasedAt: timestamp(transaction.purchaseDate),
-                             expiresAt: transaction.expirationDate.map(timestamp), revokedAt: transaction.revocationDate.map(timestamp),
-                             isUpgraded: transaction.isUpgraded)
+    private static func wire(_ transaction: Transaction, jwsRepresentation: String) -> MobileIAPTransaction {
+        let jws = jwsRepresentation.isEmpty ? nil : jwsRepresentation
+        return MobileIAPTransaction(id: String(transaction.id), originalId: String(transaction.originalID), productId: transaction.productID,
+                                    type: kind(transaction.productType), purchasedAt: timestamp(transaction.purchaseDate),
+                                    expiresAt: transaction.expirationDate.map(timestamp), revokedAt: transaction.revocationDate.map(timestamp),
+                                    isUpgraded: transaction.isUpgraded, jwsRepresentation: jws)
     }
 
     private static func timestamp(_ date: Date) -> Int64 {
