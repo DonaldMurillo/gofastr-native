@@ -1,8 +1,11 @@
 package desktop
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
@@ -379,5 +382,41 @@ func TestViewTextInputFitsTheSharedCases(t *testing.T) {
 		if e.value != want {
 			t.Errorf("%s: SetText %q (%d bytes), want %q (%d bytes)", c.Name, e.value, len(e.value), want, len(want))
 		}
+	}
+}
+
+// TestViewImageDecodeIsBounded feeds the desktop decoder images whose header
+// is over the side cap and a source over the byte cap. Each must show the
+// placeholder without a full decode.
+func TestViewImageDecodeIsBounded(t *testing.T) {
+	encode := func(w, h int, trailing int) string {
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, w, h))); err != nil {
+			t.Fatal(err)
+		}
+		buf.Write(make([]byte, trailing))
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	}
+	for _, size := range [][2]int{{viewMaxImageSide, 1}, {1, viewMaxImageSide}} {
+		if w, h, ok := viewImageBounds(encode(size[0], size[1], 0)); !ok || w != size[0] || h != size[1] {
+			t.Fatalf("an image at the side cap: %dx%d %t", w, h, ok)
+		}
+	}
+	for _, size := range [][2]int{{viewMaxImageSide + 1, 1}, {1, viewMaxImageSide + 1}} {
+		if w, h, ok := viewImageBounds(encode(size[0], size[1], 0)); ok {
+			t.Fatalf("%dx%d decoded at %dx%d; the side cap must refuse it before decoding", size[0], size[1], w, h)
+		}
+	}
+	// A valid image padded past the byte cap: the decoders would ignore the padding.
+	small := encode(2, 2, 0)
+	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(small, "data:image/png;base64,"))
+	if !strings.HasPrefix(small, "data:image/png;base64,") || len(raw) > 1024 {
+		t.Fatal("test image")
+	}
+	if _, _, ok := viewImageBounds(encode(2, 2, viewMaxImageBytes-len(raw))); !ok {
+		t.Fatal("a source at the byte cap must decode")
+	}
+	if _, _, ok := viewImageBounds(encode(2, 2, viewMaxImageBytes+64-len(raw))); ok {
+		t.Fatal("a source over the byte cap decoded")
 	}
 }

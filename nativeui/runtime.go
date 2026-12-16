@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -74,7 +75,10 @@ type Runtime struct {
 	revokedExports     map[string]*revokedExport
 	privacyGeneration  uint64
 	traceSalt          [32]byte
-	traceSeq           atomic.Uint64
+	// retryKey keys the in-memory hash that matches an action retry that
+	// carried secure input, so the hash cannot be checked against guesses.
+	retryKey [32]byte
+	traceSeq atomic.Uint64
 }
 
 type runtimeConnection struct {
@@ -317,7 +321,19 @@ func NewRuntime(app *App, options RuntimeOptions) (*Runtime, error) {
 	if _, err := rand.Read(runtime.traceSalt[:]); err != nil {
 		return nil, errors.New("nativeui: secure diagnostics salt unavailable")
 	}
+	if _, err := rand.Read(runtime.retryKey[:]); err != nil {
+		return nil, errors.New("nativeui: secure retry key unavailable")
+	}
 	return runtime, nil
+}
+
+// retryHash is the keyed hash of an action submission that carried secure
+// input. The receipt keeps it instead of the input, to match a retry.
+func (runtime *Runtime) retryHash(encoded []byte) (sum [sha256.Size]byte) {
+	mac := hmac.New(sha256.New, runtime.retryKey[:])
+	mac.Write(encoded)
+	copy(sum[:], mac.Sum(nil))
+	return sum
 }
 
 // CommandJSON is the bounded gomobile boundary for built-in screen services.
@@ -1044,7 +1060,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		encoded, _ := json.Marshal(struct {
 			Values, DraftNumbers map[string]string
 		}{command.Values, command.DraftNumbers})
-		inputHash = sha256.Sum256(encoded)
+		inputHash = runtime.retryHash(encoded)
 	}
 	if previous := session.actions[command.RequestID]; previous != nil {
 		if previous.action != command.Action || previous.actionValues != inputHash || !maps.Equal(previous.values, actionValues) ||
