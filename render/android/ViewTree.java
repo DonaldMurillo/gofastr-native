@@ -706,7 +706,7 @@ final class ViewTree {
             return existing;
         }
         if (existing != null) {
-            cancelSubtreeMotionAndScrubs(existing);
+            discardMountedSubtree(existing);
         }
         return buildMountedNode(nextNode, nextSer);
     }
@@ -918,19 +918,42 @@ final class ViewTree {
         }
     }
 
+    private void discardMountedSubtree(MountedNode mounted) {
+        if (mounted.node.has("_localSourceKey") && mounted.view.hasFocus()) {
+            root.setFocusableInTouchMode(true);
+            root.requestFocus();
+        }
+        cancelSubtreeMotionAndScrubs(mounted);
+    }
+
+    private static String viewReconcileKey(JSONObject node, boolean useSourceKey) {
+        String id = node.optString("id", "");
+        if (!id.isEmpty()) return "#" + id;
+        return useSourceKey ? node.optString("_localSourceKey", "") : "";
+    }
+
     private List<MountedNode> reconcileChildList(List<MountedNode> existingChildren, JSONArray nextChildrenJson) {
         List<MountedNode> out = new ArrayList<>();
         if (nextChildrenJson == null || nextChildrenJson.length() == 0) {
             for (MountedNode old : existingChildren) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
             return out;
         }
         Map<String, MountedNode> keyed = new HashMap<>();
         List<MountedNode> unkeyed = new ArrayList<>();
+        boolean hasSourceKeys = false;
+        for (int i = 0; i < nextChildrenJson.length(); i++) {
+            JSONObject child = nextChildrenJson.optJSONObject(i);
+            if (child != null && child.has("_localSourceKey")) {
+                hasSourceKeys = true;
+                break;
+            }
+        }
         for (MountedNode old : existingChildren) {
-            if (old.key != null && !old.key.isEmpty()) {
-                keyed.put(old.key, old);
+            String key = viewReconcileKey(old.node, hasSourceKeys);
+            if (!key.isEmpty()) {
+                keyed.put(key, old);
             } else {
                 unkeyed.add(old);
             }
@@ -940,11 +963,9 @@ final class ViewTree {
         for (int i = 0; i < nextChildrenJson.length(); i++) {
             JSONObject childJson = nextChildrenJson.optJSONObject(i);
             if (childJson == null) continue;
-            String cid = childJson.optString("id", "");
-            MountedNode match = null;
-            if (!cid.isEmpty()) {
-                match = keyed.remove(cid);
-            } else if (unkeyedIdx < unkeyed.size()) {
+            String key = viewReconcileKey(childJson, hasSourceKeys);
+            MountedNode match = keyed.remove(key);
+            if (match == null && childJson.optString("id", "").isEmpty() && unkeyedIdx < unkeyed.size()) {
                 match = unkeyed.get(unkeyedIdx++);
             }
             MountedNode nextChild = reconcileNode(match, childJson);
@@ -955,7 +976,7 @@ final class ViewTree {
         }
         for (MountedNode old : existingChildren) {
             if (!reused.contains(old)) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
         }
         return out;
@@ -4397,6 +4418,7 @@ final class ViewTree {
             }
             JSONObject out = copy(node);
             try {
+                out.put("_localSourceKey", key);
                 JSONObject b = node.optJSONObject("bindings");
                 if (b != null) {
                     JSONObject visible = b.optJSONObject("visible");

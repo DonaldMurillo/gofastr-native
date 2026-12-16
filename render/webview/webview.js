@@ -2567,7 +2567,7 @@
     const resolve = (node, key, chain) => {
       if (!node || typeof node !== 'object') return node;
       if (hasLocalState(node)) chain = [...chain, key];
-      const out = { ...node };
+      const out = { ...node, localSourceKey: key };
       const b = node.bindings;
       if (b && typeof b === 'object') {
         if (b.visible) {
@@ -2695,10 +2695,17 @@
     if (!viewRoot || !state?.viewModel) return false;
     const comps = state.config.components || [];
     const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const focused = document.activeElement;
+    const hadFocus = focused && viewRoot.contains(focused);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     hydrateLocalView(root, state, viewRoot);
+    if (hadFocus && !focused.isConnected &&
+        (!document.activeElement || document.activeElement === document.body || document.activeElement === focused)) {
+      viewRoot.setAttribute('tabindex', '-1');
+      viewRoot.focus({ preventScroll: true });
+    }
     return true;
   };
 
@@ -2980,6 +2987,7 @@
     const classes = ['gfw-v', `gfw-v-${kind}`];
     const attrs = { 'data-gfw-vkind': kind };
     if (node.id) attrs['data-gfw-vid'] = node.id;
+    else if (node.localSourceKey) attrs['data-gfw-local-source'] = node.localSourceKey;
     if (node.accessibilityLabel) attrs['aria-label'] = node.accessibilityLabel;
     if (node.accessibilityId) attrs['data-testid'] = node.accessibilityId;
     const sequence = Array.isArray(node.animation?.sequence) && node.animation.sequence.length > 0;
@@ -3560,6 +3568,11 @@
   };
 
   const viewNodeKey = (el) => el?.getAttribute?.('data-gfw-vid') || el?.dataset?.gfwVid || '';
+  const viewLocalSource = (el) => el?.getAttribute?.('data-gfw-local-source') || '';
+  const viewReconcileKey = (el) => {
+    const id = viewNodeKey(el);
+    return id ? '#' + id : viewLocalSource(el);
+  };
   const isViewA11yBar = (el) => !!el?.hasAttribute?.('data-gfw-a11y');
 
   const canReconcileViewEl = (cur, next) => {
@@ -3669,7 +3682,7 @@
     const keyed = new Map();
     const unkeyed = [];
     for (const child of curElems) {
-      const k = viewNodeKey(child);
+      const k = viewReconcileKey(child);
       if (k) keyed.set(k, child);
       else unkeyed.push(child);
     }
@@ -3677,12 +3690,13 @@
     const matched = [];
     const retained = new Set();
     for (const nextChild of nextElems) {
-      const k = viewNodeKey(nextChild);
+      const k = viewReconcileKey(nextChild);
       let existing = null;
       if (k && keyed.has(k)) {
         existing = keyed.get(k);
         keyed.delete(k);
-      } else if (!k && unkeyedIdx < unkeyed.length) {
+      } else if (!viewNodeKey(nextChild) && unkeyedIdx < unkeyed.length) {
+        // First paint has no client source keys. Adopt them as the DOM is hydrated.
         existing = unkeyed[unkeyedIdx++];
       }
       if (existing && canReconcileViewEl(existing, nextChild)) {
