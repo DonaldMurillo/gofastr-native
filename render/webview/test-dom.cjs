@@ -115,6 +115,9 @@ class Element extends Target {
       this.parent.children = this.parent.children.filter(child => child !== this);
     }
     this.parent = null;
+    // A browser moves focus to the body when the focused element leaves the document.
+    const active = this.document.activeElement;
+    if (active && active !== this.document.body && !active.isConnected) this.document.activeElement = this.document.body;
   }
   contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
   matches(selector) {
