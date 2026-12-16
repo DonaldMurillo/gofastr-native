@@ -1852,7 +1852,7 @@ minimal Android stubs (`TestAndroidGofastrTransfersAdapterJVM`, including a
 replacement waiting for workers during finishing teardown). The UIKit
 Foundation checks cover cross-origin redirect header stripping, refused
 `http://` and userinfo redirect targets, and resumed downloads of a changed
-resource. Android SDK compilation (`TestAndroidTransfersCompileAgainstSDK` and
+resource, including a `206` with no validator and a different total. Android SDK compilation (`TestAndroidTransfersCompileAgainstSDK` and
 `gofastr-native extension check --pkg ./extension/transfers --java`) is
 **NOT RUN**: CI installs no Android SDK. Android
 emulator runtime execution, physical-device transfers, real HTTPS servers,
