@@ -192,3 +192,17 @@ func screen(ctx context.Context, req nativeui.Request) (nativeui.Screen, error) 
 The builder does not validate anything itself. `App.Render` validates the
 finished tree as before, so an undeclared action, a bad hex color or an
 out-of-range value is still reported there.
+
+## Client-side local state and animation sequences
+
+Nodes can declare UI-thread local state with `WithLocalState`, bind to it with
+`WithBindings`, and mutate it with `WithLocalMutation`,
+`WithDismissLocalMutation`, `TapLocal`, `HoldLocal`, or chained
+`AnimateSequence` steps (`AnimTriggerKey`, `AnimOnComplete`,
+`AnimOnCompleteAction`).
+
+Client-side `LocalState` is strictly for UI presentation. It never gates Go
+action authorization: Go authorizes actions inside a closed `OpenKey` overlay,
+inside nodes hidden by a `Visible` binding, and from `OnCompleteAction` even on
+a `Disabled` node. Always enforce authorization and state preconditions inside
+your Go action handlers.

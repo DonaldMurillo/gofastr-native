@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
+`ViewTextInput`, `ViewSlider`, `ViewPicker`, `ViewGrid` (fixed and adaptive
+`MinItemWidth`), `ViewOverlay` (`sheet`, `center`, `popover`, `fullscreen`),
+`AspectRatio`, `WidthFraction`, `HeightFraction`, `ClipShape`, and patch ops
+`set-image`, `set-value`, `set-slider`, `set-picker`, and `set-open` across
+UIKit, native Android, WebView, and the desktop GPU renderer. Known open
+limitations:
+- `omitSecureValues` (`nativeui/components.go`) currently strips only `Form`
+  `FieldSecureText` values; a `ViewTextInput` with `Secure: true` still keeps
+  its `value` in runtime action receipts.
+- UIKit's `MobileViewImageLoader` (`render/ios/GofastrViewTreeControls.swift`)
+  decodes with `UIImage(data:)` without pixel bounds or downsampling, checks
+  the 8 MiB HTTPS cap after buffering the body, and uses
+  `URLSessionConfiguration.default`.
+- WebView and Android cap text-input length only when `MaxLength > 0`, while
+  Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
+  inputs can fail validation on over-long or control-character input.
+- `TestUIKitViewPrimitiveControls` is not in the macOS CI `-run` list, so
+  UIKit primitive control runtime behavior is **NOT RUN** in CI. Hardware
+  device acceptance and screen-reader walkthroughs are **NOT RUN**.
+
+Go screens can also be authored with copy-on-write fluent modifiers and
+contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
+`nativeui/view_builder.go`; see [view authoring](../view-authoring.md).
+
+UIKit, native Android, WebView, and the desktop GPU renderer support
+client-side `LocalState`, `LocalMutation`, and `ViewBindings` (optimistic
+toggles, counters, template text, visibility, active styles, and overlays on
+the UI thread) plus chained `ViewAnimation.Sequence` steps with `OnComplete`,
+`OnCompleteAction`, `TriggerKey`, and Reduce Motion handling. Known open
+limitations:
+- Client-side `LocalState` is UI-only and never gates Go action authorization:
+  Go authorizes actions inside a closed `OpenKey` overlay, nodes hidden by a
+  `Visible` binding, and `OnCompleteAction` on a `Disabled` node. App code
+  must enforce authorization and state checks in Go action handlers.
+- WebView click, Enter/Space keydown, and switch `change` handlers run
+  `runViewLocal` before reading `data-gfw-view-action` and values from the
+  element (and Android slider `commit` / picker `choose` read `mounted.node`
+  after `runLocal`), so a control that hides itself on tap can dispatch an
+  adjacent unidentified sibling's action.
+- Verification covers Go validation/patch tests, WebView DOM tests, Android
+  source/JVM checks, and desktop GPU tests. `TestUIKitViewLocalStateAndSequences`
+  is not in the macOS CI `-run` list, so UIKit local-state/sequence behavior
+  is **NOT RUN** in CI. Live simulator/emulator animation and Reduce Motion
+  acceptance are **NOT RUN**.
+
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go
 schemas. Swift and Kotlin adapters can use typed helpers, and Go apps can
@@ -201,15 +247,16 @@ sources whose content changed.
 
   | Feature | GPU desktop window |
   | --- | --- |
-  | Layout | `vstack`, `hstack`, `zstack` (edge and corner alignment), `box`, `spacer`, `scroll` (vertical and horizontal, shrink to content up to `MaxHeight`); `Spacing`, `Align`, `Justify` (including `equal` and `space-between`), padding, `Flex`, fixed, minimum and maximum sizes |
-  | Leaves | `text` (size, weight, color, alignment, `MaxLines`, `AdjustsToFit`, shadow), `button` (action, destination, icon), `badge`, `switch` (sends `checked`), `divider`, `vector` (24×24 `M`/`L`/`Q`/`C`/`Z`, fill or round-capped stroke), `slot` |
+  | Layout | `vstack`, `hstack`, `zstack` (edge and corner alignment), `box`, `spacer`, `scroll` (vertical and horizontal, shrink to content up to `MaxHeight`), `grid` (fixed `Columns` and adaptive `MinItemWidth`), `overlay` (`sheet`, `center`, `popover`, `fullscreen`); `Spacing`, `Align`, `Justify` (including `equal` and `space-between`), padding, `Flex`, fixed, minimum and maximum sizes, `AspectRatio`, `WidthFraction`, `HeightFraction`, `ClipShape` |
+  | Leaves | `text` (size, weight, color, alignment, `MaxLines`, `AdjustsToFit`, shadow), `button` (action, destination, icon), `badge`, `switch` (sends `checked`), `divider`, `vector` (24×24 `M`/`L`/`Q`/`C`/`Z`, fill or round-capped stroke), `slot`, `image`, `text-input`, `slider`, `picker` |
   | Slots | A slot naming a shared media component draws that component's cards in place; any other slot draws only its own style |
   | Styles | Solid, linear and radial gradient fills, border width, color, gradient and radius, drop shadow with blur, `Opacity`, `OffsetX`/`OffsetY`, `RotationDeg`, `Scale`, `ClipToBounds`, `ShowsIndicator`, `ScreenTheme` background, accent and appearance. `Blur` draws a translucent tint without blurring what is behind it. Opacity multiplies down the tree per node rather than as a group. |
   | Input | Mouse taps with `GuardInset`/`GuardInsets` and the `FlashHex` wash, holds with delay, repeat and `DragCancelPt`, drag and drop with hover highlight, preview, `ExcludeTargetID`, swirl counts and Alt for `MultiTouchRemove`, wheel scrolling, Tab, arrow keys, Enter and Space over the view's targets, and accessibility elements with invoke, toggle and focus actions |
+  | `LocalState` | Client-side `LocalState`, `LocalMutation`, and `ViewBindings` (visibility, text templates, switch/picker/overlay bindings, active styles) updated on the window thread |
   | `ViewMotion` | `x`, `y`, `both` and `press` drivers on the window thread, bounds, rubber-banding, velocity-projected spring snapping with `OnSnap`, and cross-node bindings to opacity, scale, rotation and offsets |
-  | Animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` with duration, delay, repeat count and auto-reverse; the window draws every frame only while one runs |
+  | Animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` with duration, delay, repeat count and auto-reverse, plus chained `ViewAnimation.Sequence` with `OnComplete`, `OnCompleteAction`, `TriggerKey`, and system Reduce Motion handling (`render/desktop/view_sequence.go`); the window draws every frame only while one runs |
   | `view-patch/v1` | After an action and on a live update of a view screen, `refresh-view` patches the tree in the same screen instance. Nodes of the same kind retain scroll offsets, motion positions and started animations when they keep their ID or, for unkeyed nodes, their position under the same parent. A kind change starts with fresh state. A stale revision takes the runtime's full snapshot in place; a refused refresh opens the screen again. |
-  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID`, system Reduce Motion for view animations and `ViewMotion` springs |
+  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID`, system Reduce Motion for single-shot view animations and `ViewMotion` springs (`ViewAnimation.Sequence` honors Reduce Motion) |
 
   Drag and drop and `ViewMotion` gestures require a pointer. Controls with a
   tap or hold action also support keyboard and accessibility activation.

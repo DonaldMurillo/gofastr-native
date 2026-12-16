@@ -7,6 +7,19 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add `view/v1` UI primitives and sizing/clipping tokens across UIKit, Android,
+  WebView, and the desktop GPU renderer: `ViewImage`, `ViewTextInput`,
+  `ViewSlider`, `ViewPicker`, `ViewGrid` (fixed `Columns` and adaptive
+  `MinItemWidth`), `ViewOverlay` (`sheet`, `center`, `popover`, `fullscreen`),
+  `AspectRatio`, `WidthFraction`, `HeightFraction`, and `ClipShape`, plus
+  `view-patch/v1` ops `set-image`, `set-value`, `set-slider`, `set-picker`,
+  and `set-open`.
+- Add the copy-on-write fluent Go view builder (`nativeui/view_builder.go`),
+  contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`), and
+  `docs/view-authoring.md`, plus fluent local-state and animation-sequence
+  helpers (`TapLocal`, `HoldLocal`, `View.WithDismissLocalMutation`,
+  `AnimOnComplete`, `AnimOnCompleteAction`, `AnimTriggerKey`,
+  `View.AnimateSequence`).
 - Add `viewport/v1`. Renderers report the window or screen size in points,
   orientation, width size class, device class and scale in `hello`, `open`
   and a debounced `viewport` command. Screens read it from `Request.Viewport`,

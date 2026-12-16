@@ -526,3 +526,140 @@ func TestDesignTokensMeetContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestViewBuilderLocalStateAndSequence(t *testing.T) {
+	cycle := []string{"a", "b"}
+	onCompleteVals := map[string]string{"source": "seq"}
+	stepOpacity := 0.85
+	stepMutation := LocalMutation{Key: "mode", Op: "cycle", Cycle: cycle}
+	steps := []ViewAnimationStep{
+		{Kind: "ease-out", DurationMs: 120, Scale: 1.08, Opacity: &stepOpacity, OnComplete: &stepMutation},
+		{Kind: "spring", DurationMs: 160, Scale: 1.0},
+	}
+
+	tapMut := LocalMutation{Key: "open", Op: "toggle"}
+	holdMut := LocalMutation{Key: "count", Op: "decrement", Number: 1}
+	dismissMut := LocalMutation{Key: "open", Op: "set", Bool: false}
+	seqDoneMut := LocalMutation{Key: "mode", Op: "cycle", Cycle: cycle}
+	activeCond := LocalCondition{Key: "open", Op: "eq", Bool: true}
+	activeStyle := ViewStyle{Background: Solid("#2563EB")}
+
+	base := VStack(8,
+		Text("Idle").WithID("counter-label").WithBindings(ViewBindings{
+			TextTemplate: "Count: {{count}}",
+			ActiveWhen:   &activeCond,
+			ActiveStyle:  &activeStyle,
+		}),
+		Button("Increment", "").WithID("inc-btn").WithLocalMutation(LocalMutation{
+			Key:    "count",
+			Op:     "increment",
+			Number: 1,
+		}),
+		Box(Text("Tap")).WithID("tap-box").
+			OnTap("", TapLocal(tapMut)).
+			OnHold("", HoldDelay(300), HoldLocal(holdMut)),
+		CenterModal(false, "", Text("Modal")).WithID("local-modal").
+			WithBindings(ViewBindings{OpenKey: "open"}).
+			WithDismissLocalMutation(dismissMut),
+		Box(Text("Pulse")).WithID("seq-box").AnimateSequence(
+			steps,
+			AnimTriggerKey("count"),
+			AnimOnComplete(seqDoneMut),
+			AnimOnCompleteAction("save", onCompleteVals),
+		),
+	).WithLocalState("count", LocalNumber(0)).
+		WithLocalState("open", LocalBool(false)).
+		WithLocalState("mode", LocalString("a"))
+
+	// Mutate every caller-owned input to verify copy-on-write isolation.
+	cycle[0] = "mutated"
+	onCompleteVals["source"] = "mutated"
+	stepOpacity = 0.1
+	stepMutation.Key = "mutated"
+	steps[0].Scale = 2.5
+	activeCond.Key = "mutated"
+	activeStyle.Background = Solid("#000000")
+
+	if err := validateViewTree(base, builderActions(), nil); err != nil {
+		t.Fatalf("builder local-state + sequence tree invalid: %v", err)
+	}
+
+	// Assert every field set by each helper so no-op mutants fail loudly.
+	label := base.Children[0]
+	if label.Bindings == nil || label.Bindings.ActiveWhen == nil || label.Bindings.ActiveWhen.Key != "open" {
+		t.Fatalf("WithBindings lost or shared ActiveWhen: %+v", label.Bindings)
+	}
+	if label.Bindings.ActiveStyle == nil || label.Bindings.ActiveStyle.Background.SolidHex != "#2563EB" {
+		t.Fatalf("WithBindings lost or shared ActiveStyle: %+v", label.Bindings)
+	}
+
+	tapBox := base.Children[2]
+	if tapBox.Gestures == nil || tapBox.Gestures.OnTap == nil || !reflect.DeepEqual(tapBox.Gestures.OnTap.LocalMutation, &tapMut) {
+		t.Fatalf("TapLocal = %+v, want %+v", tapBox.Gestures, tapMut)
+	}
+	if tapBox.Gestures.OnHold == nil || !reflect.DeepEqual(tapBox.Gestures.OnHold.LocalMutation, &holdMut) {
+		t.Fatalf("HoldLocal = %+v, want %+v", tapBox.Gestures, holdMut)
+	}
+
+	modal := base.Children[3]
+	if !reflect.DeepEqual(modal.DismissLocalMutation, &dismissMut) {
+		t.Fatalf("WithDismissLocalMutation = %+v, want %+v", modal.DismissLocalMutation, dismissMut)
+	}
+
+	seqBox := base.Children[4]
+	anim := seqBox.Animation
+	if anim == nil || anim.Kind != "sequence" {
+		t.Fatalf("AnimateSequence animation = %+v, want Kind=sequence", anim)
+	}
+	if len(anim.Sequence) != 2 || anim.Sequence[0].Scale != 1.08 {
+		t.Fatalf("AnimateSequence steps = %+v, want cloned scale 1.08", anim.Sequence)
+	}
+	if anim.Sequence[0].Opacity == nil || *anim.Sequence[0].Opacity != 0.85 {
+		t.Fatalf("AnimateSequence step opacity shared caller pointer: %+v", anim.Sequence[0].Opacity)
+	}
+	if anim.Sequence[0].OnComplete == nil || anim.Sequence[0].OnComplete.Key != "mode" || anim.Sequence[0].OnComplete.Cycle[0] != "a" {
+		t.Fatalf("AnimateSequence step OnComplete shared caller input: %+v", anim.Sequence[0].OnComplete)
+	}
+	if anim.TriggerKey != "count" {
+		t.Fatalf("AnimTriggerKey = %q, want %q", anim.TriggerKey, "count")
+	}
+	if anim.OnComplete == nil || anim.OnComplete.Key != "mode" || anim.OnComplete.Op != "cycle" || len(anim.OnComplete.Cycle) != 2 || anim.OnComplete.Cycle[0] != "a" {
+		t.Fatalf("AnimOnComplete = %+v, want cloned cycle [a b]", anim.OnComplete)
+	}
+	if anim.OnCompleteAction != "save" || anim.OnCompleteValues["source"] != "seq" {
+		t.Fatalf("AnimOnCompleteAction = %q %v, want save map[source:seq]", anim.OnCompleteAction, anim.OnCompleteValues)
+	}
+}
+
+func TestAnimateSequenceIsolatesCustomOption(t *testing.T) {
+	opacity := 0.85
+	cycle := []string{"a", "b"}
+	steps := []ViewAnimationStep{{
+		Kind: "ease-out", DurationMs: 120, Scale: 1.08, Opacity: &opacity,
+		OnComplete: &LocalMutation{Key: "mode", Op: "cycle", Cycle: cycle},
+	}}
+	values := map[string]string{"source": "option"}
+	var configured *ViewAnimation
+	view := Box(Text("Pulse")).AnimateSequence(steps, func(animation *ViewAnimation) {
+		configured = animation
+		animation.Sequence[0].Scale = 1.25
+		*animation.Sequence[0].Opacity = 0.5
+		animation.Sequence[0].OnComplete.Cycle[0] = "c"
+		animation.OnCompleteValues = values
+	})
+	if steps[0].Scale != 1.08 || opacity != 0.85 || cycle[0] != "a" {
+		t.Fatalf("custom option changed caller steps: scale=%v opacity=%v cycle=%v", steps[0].Scale, opacity, cycle)
+	}
+
+	configured.Sequence[0].Scale = 2
+	*configured.Sequence[0].Opacity = 1
+	configured.Sequence[0].OnComplete.Cycle[0] = "d"
+	values["source"] = "changed"
+	got := view.Animation.Sequence[0]
+	if got.Scale != 1.25 || *got.Opacity != 0.5 || got.OnComplete.Cycle[0] != "c" {
+		t.Fatalf("sequence changed after the option returned: scale=%v opacity=%v cycle=%v", got.Scale, *got.Opacity, got.OnComplete.Cycle)
+	}
+	if got := view.Animation.OnCompleteValues["source"]; got != "option" {
+		t.Fatalf("completion value = %q, want option", got)
+	}
+}
