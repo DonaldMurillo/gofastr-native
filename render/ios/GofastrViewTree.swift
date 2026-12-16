@@ -1640,11 +1640,16 @@ final class MobileViewTreeHost: UIView {
         }
 
         wrapper.hasScrubRecognizer = false
+        let scrubDisabled = m.node.disabled == true
         if let scrub = gestures?.onScrub {
             wrapper.hasScrubRecognizer = true
+            if scrubDisabled, let existing = m.scrubRecognizer, activeScrub?.recognizer === existing {
+                cancelActiveScrub()
+            }
             if let existing = m.scrubRecognizer {
                 existing.scrub = scrub
                 existing.mounted = m
+                existing.isEnabled = !scrubDisabled
                 let delay = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
                 if abs(existing.minimumPressDuration - delay) > 0.01 {
                     existing.minimumPressDuration = delay
@@ -1655,6 +1660,7 @@ final class MobileViewTreeHost: UIView {
                 lp.allowableMovement = 18
                 lp.cancelsTouchesInView = true
                 lp.delaysTouchesBegan = false
+                lp.isEnabled = !scrubDisabled
                 wrapper.addGestureRecognizer(lp)
                 m.scrubRecognizer = lp
             }
@@ -1888,6 +1894,10 @@ final class MobileViewTreeHost: UIView {
 
     @objc private func handleScrubGesture(_ gr: MobileScrubLongPressRecognizer) {
         guard let hostView = gr.view else { return }
+        if let wrapper = hostView as? MobileInteractiveNodeView, wrapper.actionsDisabled || gr.mounted?.node.disabled == true {
+            if activeScrub?.recognizer === gr { cancelActiveScrub() }
+            return
+        }
         let pt = gr.location(in: hostView)
         switch gr.state {
         case .began:
@@ -1938,6 +1948,7 @@ final class MobileViewTreeHost: UIView {
             guard let state = activeScrub, state.recognizer === gr else { return }
             let delta = state.currentValue - state.initialValue
             let finalVal = state.currentValue
+            let inDeadzone = abs(state.norm) < 0.14
             let scrub = state.scrub
             finishActiveScrub(animated: true)
             lastScrubEndedTime = CACurrentMediaTime()
@@ -1948,7 +1959,7 @@ final class MobileViewTreeHost: UIView {
                 vals["value"] = String(finalVal)
                 vals["delta"] = String(delta)
                 onAction?(scrub.action, vals)
-            } else if let tapHold = scrub.tapHoldAction, !tapHold.isEmpty {
+            } else if inDeadzone, let tapHold = scrub.tapHoldAction, !tapHold.isEmpty {
                 Self.fireHaptic("light")
                 onAction?(tapHold, scrub.tapHoldValues ?? [:])
             }
@@ -2391,7 +2402,8 @@ final class MobileViewTreeHost: UIView {
 
     private func scrubAccessibilityActions(_ scrub: MobileViewScrubAction) -> [UIAccessibilityCustomAction] {
         var actions: [UIAccessibilityCustomAction] = []
-        let fast = max(1, scrub.fastStep ?? 5)
+        let step = max(1, scrub.step ?? 1)
+        let fast = max(step, scrub.fastStep ?? 5)
         let label = Self.spokenName(scrub.label) ?? "value"
         let dispatchDelta: (Int) -> Bool = { [weak self] delta in
             guard let self, self.active else { return false }
@@ -2406,8 +2418,12 @@ final class MobileViewTreeHost: UIView {
             self.onAction?(scrub.action, vals)
             return true
         }
-        actions.append(UIAccessibilityCustomAction(name: "Increase \(label) by \(fast)") { _ in dispatchDelta(fast) })
-        actions.append(UIAccessibilityCustomAction(name: "Decrease \(label) by \(fast)") { _ in dispatchDelta(-fast) })
+        actions.append(UIAccessibilityCustomAction(name: "Increase \(label) by \(step)") { _ in dispatchDelta(step) })
+        actions.append(UIAccessibilityCustomAction(name: "Decrease \(label) by \(step)") { _ in dispatchDelta(-step) })
+        if fast != step {
+            actions.append(UIAccessibilityCustomAction(name: "Increase \(label) by \(fast)") { _ in dispatchDelta(fast) })
+            actions.append(UIAccessibilityCustomAction(name: "Decrease \(label) by \(fast)") { _ in dispatchDelta(-fast) })
+        }
         if let tapHold = scrub.tapHoldAction, !tapHold.isEmpty {
             actions.append(UIAccessibilityCustomAction(name: "Set exact \(label)") { [weak self] _ in
                 guard let self, self.active else { return false }
@@ -3079,9 +3095,9 @@ private final class MobileInteractiveNodeView: UIView {
 
     // MARK: Accessibility
 
-    /// Whether VoiceOver can act on this node: tap, hold, drag or snap.
+    /// Whether VoiceOver can act on this node: tap, hold, scrub, drag or snap.
     var providesAccessibilityActions: Bool {
-        tapAction != nil || holdAction != nil || hasDragRecognizer || offersMotionActions
+        tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || offersMotionActions
     }
 
     /// The explicit label, or else the visible text of non-interactive

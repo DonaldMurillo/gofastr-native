@@ -401,8 +401,8 @@ func applyViewAccessibility(node nativeui.View, attrs map[string]string) {
 	}
 	control := viewOwnsControl(node.Kind)
 	primary := !control && (g.OnTap != nil || g.OnHold != nil)
-	extra := !control && ((g.OnTap != nil && g.OnHold != nil) || g.Draggable != nil || viewOffersSnaps(g.Motion))
-	gestured := g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil || g.DropTarget != nil
+	extra := !control && ((g.OnTap != nil && g.OnHold != nil) || g.OnScrub != nil || g.Draggable != nil || viewOffersSnaps(g.Motion))
+	gestured := g.OnTap != nil || g.OnHold != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil || g.DropTarget != nil
 	label := strings.TrimSpace(node.AccessibilityLabel)
 	role := ""
 	switch {
@@ -460,7 +460,7 @@ func viewHasNestedControl(node nativeui.View) bool {
 			nativeui.ViewTextInput, nativeui.ViewSlider, nativeui.ViewPicker, nativeui.ViewOverlay:
 			return true
 		}
-		if g := child.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.Draggable != nil || g.Motion != nil) {
+		if g := child.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil) {
 			return true
 		}
 		if viewHasNestedControl(child) {

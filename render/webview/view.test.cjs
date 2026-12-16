@@ -1578,3 +1578,167 @@ test('view/v1 applies set-local-state, set-bindings and local mutation patch ops
   assert.ok(!fixture.byID('sheet').hasAttribute('data-gfw-dismiss-local'), 'set-open without dismissLocalMutation removes it');
   fixture.depart();
 });
+
+test('view/v1 OnScrub pointer gauge, clamping, disconnect cleanup, deadzone TapHoldAction, and actions-bar accessibility', async () => {
+  const actions = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...(cmd.values || {}) } });
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
+    }
+    if (cmd.kind === 'complete') {
+      return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Updated' } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/scrub',
+      routes: [{ path: '/scrub', actions: ['set-life', 'open-keypad', 'tap'] }],
+    },
+  });
+
+  const viewRoot = fixture.document.createElement('div');
+  viewRoot.style = {};
+  viewRoot.setAttribute('data-gfw-view', '');
+
+  const scrubEl = fixture.document.createElement('div');
+  scrubEl.style = {};
+  scrubEl.setAttribute('data-gfw-vid', 'life');
+  scrubEl.setAttribute('role', 'group');
+  scrubEl.setAttribute('data-gfw-a11y-host', '');
+  scrubEl.setAttribute('data-gfw-view-action', 'tap');
+  scrubEl.setAttribute('data-gfw-scrub', JSON.stringify({
+    action: 'set-life',
+    values: { seat: '1', value: 'stale', delta: 'stale' },
+    initialValue: 20,
+    minValue: 18,
+    maxValue: 22,
+    step: 1,
+    fastStep: 5,
+    delayMs: 240,
+    centerFraction: 0.4,
+    label: 'Life',
+    tapHoldAction: 'open-keypad',
+    tapHoldValues: { seat: '1' },
+  }));
+  scrubEl.getBoundingClientRect = () => ({ left: 0, top: 0, right: 100, bottom: 200, width: 100, height: 200 });
+
+  const disabledScrub = fixture.document.createElement('div');
+  disabledScrub.style = {};
+  disabledScrub.setAttribute('data-gfw-vid', 'locked');
+  disabledScrub.setAttribute('role', 'group');
+  disabledScrub.setAttribute('data-gfw-a11y-host', '');
+  disabledScrub.setAttribute('data-gfw-vdisabled', '');
+  disabledScrub.setAttribute('aria-disabled', 'true');
+  disabledScrub.setAttribute('data-gfw-scrub', JSON.stringify({
+    action: 'set-life', initialValue: 20, step: 1, fastStep: 5, delayMs: 240, label: 'Locked',
+  }));
+  disabledScrub.getBoundingClientRect = () => ({ left: 0, top: 220, right: 100, bottom: 320, width: 100, height: 100 });
+
+  viewRoot.append(scrubEl, disabledScrub);
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+
+  // 1. Actions bar exposes step, fastStep, and exact actions; disabled host exposes none
+  const labels = barLabels(scrubEl);
+  assert.ok(labels.includes('Increase Life by 1'));
+  assert.ok(labels.includes('Decrease Life by 1'));
+  assert.ok(labels.includes('Increase Life by 5'));
+  assert.ok(labels.includes('Decrease Life by 5'));
+  assert.ok(labels.includes('Set exact Life'));
+  assert.deepEqual(barLabels(disabledScrub), [], 'disabled scrub host should not expose actions');
+
+  barButton(scrubEl, 'Increase Life by 5').click();
+  await flush();
+  await flush();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'set-life');
+  assert.equal(actions[0].values.seat, '1');
+  assert.equal(actions[0].values.value, '22');
+  assert.equal(actions[0].values.delta, '2');
+
+  barButton(scrubEl, 'Decrease Life by 5').click();
+  await flush();
+  await flush();
+  assert.equal(actions.length, 2);
+  assert.equal(actions[1].values.seat, '1');
+  assert.equal(actions[1].values.value, '18');
+  assert.equal(actions[1].values.delta, '-2');
+
+  barButton(scrubEl, 'Set exact Life').click();
+  await flush();
+  await flush();
+  assert.equal(actions.length, 3);
+  assert.equal(actions[2].action, 'open-keypad');
+  assert.equal(actions[2].values.seat, '1');
+
+  // 2. Pointer hold + move up mounts overlay on document.body (outside reconciled scrubEl) and commits once on pointerup
+  actions.length = 0;
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: scrubEl, pointerId: 10, button: 0, clientX: 50, clientY: 100, preventDefault() {} });
+  assert.ok(fixture.tick(240), 'scrub delay timer should fire');
+  const overlay = fixture.document.body.children.find((child) => child.hasAttribute?.('data-gfw-scrub-overlay'));
+  assert.ok(overlay, 'scrub overlay should mount on document.body');
+  assert.equal(scrubEl.children.some((child) => child.hasAttribute?.('data-gfw-scrub-overlay')), false, 'overlay must not mount inside reconciled subtree');
+
+  fixture.document.dispatchEvent({ type: 'pointermove', target: scrubEl, pointerId: 10, clientX: 50, clientY: 40, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'pointerup', target: scrubEl, pointerId: 10, clientX: 50, clientY: 40, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'set-life');
+  assert.equal(actions[0].values.seat, '1');
+  assert.equal(actions[0].values.value, '21');
+  assert.equal(actions[0].values.delta, '1');
+  assert.equal(fixture.document.body.children.some((child) => child.hasAttribute?.('data-gfw-scrub-overlay')), false, 'overlay removed after pointerup');
+  assert.equal(fixture.tick(30), false, 'no scrub tick timer left after commit');
+
+  // 3. pointercancel sends nothing and cleans up overlay + timers
+  actions.length = 0;
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: scrubEl, pointerId: 11, button: 0, clientX: 50, clientY: 100, preventDefault() {} });
+  assert.ok(fixture.tick(240));
+  fixture.document.dispatchEvent({ type: 'pointermove', target: scrubEl, pointerId: 11, clientX: 50, clientY: 160, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'pointercancel', target: scrubEl, pointerId: 11, clientX: 50, clientY: 160, preventDefault() {} });
+  await flush();
+  assert.equal(actions.length, 0, 'pointercancel must not commit');
+  assert.equal(fixture.tick(30), false, 'pointercancel must clear tick timer');
+
+  // 4. Deadzone hold + release fires tapHoldAction; pushing out at maxValue does not
+  actions.length = 0;
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: scrubEl, pointerId: 12, button: 0, clientX: 50, clientY: 100, preventDefault() {} });
+  assert.ok(fixture.tick(240));
+  fixture.document.dispatchEvent({ type: 'pointerup', target: scrubEl, pointerId: 12, clientX: 50, clientY: 100, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'open-keypad');
+
+  actions.length = 0;
+  scrubEl.setAttribute('data-gfw-scrub', JSON.stringify({
+    action: 'set-life', initialValue: 22, maxValue: 22, step: 1, fastStep: 5, delayMs: 240, tapHoldAction: 'open-keypad',
+  }));
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: scrubEl, pointerId: 13, button: 0, clientX: 50, clientY: 100, preventDefault() {} });
+  assert.ok(fixture.tick(240));
+  fixture.document.dispatchEvent({ type: 'pointermove', target: scrubEl, pointerId: 13, clientX: 50, clientY: 20, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'pointerup', target: scrubEl, pointerId: 13, clientX: 50, clientY: 20, preventDefault() {} });
+  await flush();
+  assert.equal(actions.length, 0, 'clamped scrub outside deadzone must not fire tapHoldAction');
+
+  // 5. Disabled element refuses pointer scrub
+  actions.length = 0;
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: disabledScrub, pointerId: 14, button: 0, clientX: 50, clientY: 260, preventDefault() {} });
+  assert.equal(fixture.tick(240), false, 'disabled scrub should not arm timer');
+
+  // 6. Disconnecting element mid-scrub stops ticking and commits nothing on pointerup
+  actions.length = 0;
+  fixture.document.dispatchEvent({ type: 'pointerdown', target: scrubEl, pointerId: 15, button: 0, clientX: 50, clientY: 100, preventDefault() {} });
+  assert.ok(fixture.tick(240));
+  scrubEl.remove();
+  assert.ok(fixture.tick(30), 'next tick detects disconnected element and cancels');
+  assert.equal(fixture.tick(30), false, 'no further tick scheduled after disconnect');
+  fixture.document.dispatchEvent({ type: 'pointerup', target: scrubEl, pointerId: 15, clientX: 50, clientY: 40, preventDefault() {} });
+  await flush();
+  assert.equal(actions.length, 0, 'disconnected scrub must not commit');
+
+  fixture.depart();
+});

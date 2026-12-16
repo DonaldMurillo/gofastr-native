@@ -339,14 +339,22 @@ type HoldAction struct {
 
 // ScrubAction attaches a press-and-hold vertical scrub gauge to a View node.
 // Holding for DelayMs reveals a live numeric gauge along the trailing (right)
-// edge of the node:
+// edge of the node (UIKit and WebView; Android provides haptic ticks without a
+// visual gauge; desktop and nativeframe currently ignore OnScrub):
 //   - Moving up continuously increments the value while held; moving down
 //     continuously decrements it, with faster steps further from center.
 //   - Releasing after a change commits once by dispatching Action with Values
 //     merged with "value" (final integer) and "delta" (signed integer delta).
+//     "value" and "delta" overwrite any keys of the same name in Values.
+//     Both values are computed on the client from the last InitialValue it
+//     received and are not re-clamped by Go; handlers must validate/clamp
+//     "value" and choose between "value" and "delta" when concurrent updates
+//     may have arrived during the gesture.
 //   - If TapHoldAction is set and the user releases inside the center deadzone
-//     without changing the value (delta == 0), TapHoldAction is dispatched with
-//     TapHoldValues (for example, to open an arbitrary-number picker).
+//     with delta == 0, TapHoldAction is dispatched with TapHoldValues (for
+//     example, to open an arbitrary-number picker).
+//   - InitialValue, MinValue, and MaxValue must stay within ±1e9, and
+//     MinValue <= InitialValue <= MaxValue when bounds are supplied.
 //   - CenterFraction (0..1, 0 = full node) optionally restricts activation to
 //     the centered horizontal band of the node so outer tap/hold zones stay free.
 type ScrubAction struct {
@@ -1228,6 +1236,7 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 	}
 	if g.OnScrub != nil {
+		const maxScrubValue = 1_000_000_000
 		sc := g.OnScrub
 		if !behavior.SafeToken(sc.Action) || actions[sc.Action] == nil {
 			return fmt.Errorf("nativeui: undeclared onScrub action %q", sc.Action)
@@ -1243,8 +1252,23 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		if err := validateActionValues(sc.TapHoldValues); err != nil {
 			return err
 		}
+		if sc.InitialValue < -maxScrubValue || sc.InitialValue > maxScrubValue {
+			return errors.New("nativeui: onScrub initialValue out of ±1e9 range")
+		}
+		if sc.MinValue != nil && (*sc.MinValue < -maxScrubValue || *sc.MinValue > maxScrubValue) {
+			return errors.New("nativeui: onScrub minValue out of ±1e9 range")
+		}
+		if sc.MaxValue != nil && (*sc.MaxValue < -maxScrubValue || *sc.MaxValue > maxScrubValue) {
+			return errors.New("nativeui: onScrub maxValue out of ±1e9 range")
+		}
 		if sc.MinValue != nil && sc.MaxValue != nil && *sc.MinValue > *sc.MaxValue {
 			return errors.New("nativeui: invalid onScrub minValue/maxValue range")
+		}
+		if sc.MinValue != nil && sc.InitialValue < *sc.MinValue {
+			return errors.New("nativeui: onScrub initialValue below minValue")
+		}
+		if sc.MaxValue != nil && sc.InitialValue > *sc.MaxValue {
+			return errors.New("nativeui: onScrub initialValue above maxValue")
 		}
 		if sc.DelayMs < 0 || sc.DelayMs > 5000 {
 			return errors.New("nativeui: invalid onScrub delayMs")
