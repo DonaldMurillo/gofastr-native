@@ -1503,7 +1503,7 @@ final class ViewTree {
                 view.setFocusable(true);
             }
         } else if (scrub != null) {
-            attachScrubGesture(view, scrub);
+            attachScrubGesture(view, scrub, tap, hold);
         } else if (motion != null) {
             attachMotionGesture(mounted, motion, tap, hold);
         } else if (tap != null || hold != null) {
@@ -1517,7 +1517,7 @@ final class ViewTree {
         }
     }
 
-    private void attachScrubGesture(View view, JSONObject scrub) {
+    private void attachScrubGesture(View view, JSONObject scrub, JSONObject tap, JSONObject hold) {
         final long delayMs = Math.max(120L, scrub.optLong("delayMs", 240L));
         final int initialValue = scrub.optInt("initialValue", 0);
         final boolean hasMin = scrub.has("minValue") && !scrub.isNull("minValue");
@@ -1532,28 +1532,41 @@ final class ViewTree {
         final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
         final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
         final float cancelPx = dpFloat(18);
+        final View.OnTouchListener delegate = (tap != null || hold != null)
+                ? buildTapHoldTouchListener(view, tap, hold)
+                : null;
+        if (delegate == null && !(view instanceof Button)) {
+            view.setFocusable(true);
+            view.setClickable(true);
+        }
 
         view.setOnTouchListener(new View.OnTouchListener() {
             float startX, startY, norm;
             int currentValue = initialValue;
             boolean pending = false;
             boolean scrubbing = false;
+            boolean delegatedDown = false;
+            long downTimeMs = 0L;
             long lastTickMs = 0L;
             Runnable startRun;
             Runnable tickRun;
+
+            private long nowMs() {
+                return System.nanoTime() / 1_000_000L;
+            }
 
             private void stopTimers() {
                 if (startRun != null) handler.removeCallbacks(startRun);
                 if (tickRun != null) handler.removeCallbacks(tickRun);
             }
 
-            private void applyStep(int dir, int mag) {
+            private void applyStep(View target, int dir, int mag) {
                 int next = currentValue + dir * mag;
                 if (hasMin && next < minVal) next = minVal;
                 if (hasMax && next > maxVal) next = maxVal;
                 if (next != currentValue) {
                     currentValue = next;
-                    fireHaptic(view, "selection");
+                    target.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                 }
             }
 
@@ -1565,7 +1578,10 @@ final class ViewTree {
                         if (centerFraction > 0 && centerFraction < 1 && v.getWidth() > 0) {
                             float half = (float) (v.getWidth() * centerFraction * 0.5);
                             if (Math.abs(ev.getX() - v.getWidth() * 0.5f) > half) {
-                                return false;
+                                pending = false;
+                                scrubbing = false;
+                                delegatedDown = delegate != null && delegate.onTouch(v, ev);
+                                return delegatedDown;
                             }
                         }
                         stopTimers();
@@ -1575,11 +1591,20 @@ final class ViewTree {
                         currentValue = initialValue;
                         pending = true;
                         scrubbing = false;
+                        downTimeMs = ev.getDownTime();
+                        delegatedDown = delegate != null && delegate.onTouch(v, ev);
                         startRun = () -> {
                             if (!pending) return;
                             scrubbing = true;
-                            lastTickMs = SystemClock.uptimeMillis();
-                            fireHaptic(v, scrub.optString("haptic", "medium"));
+                            cancelActiveHold(false);
+                            if (delegatedDown && delegate != null) {
+                                MotionEvent cancelEv = MotionEvent.obtain(downTimeMs, downTimeMs + delayMs, MotionEvent.ACTION_CANCEL, startX, startY, 0);
+                                delegate.onTouch(v, cancelEv);
+                                cancelEv.recycle();
+                                delegatedDown = false;
+                            }
+                            lastTickMs = nowMs();
+                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                             if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
                             tickRun = new Runnable() {
                                 @Override
@@ -1590,10 +1615,10 @@ final class ViewTree {
                                         int dir = norm > 0f ? 1 : -1;
                                         long interval = mag >= 0.80f ? 95L : (mag >= 0.48f ? 70L : 190L);
                                         int amt = mag >= 0.80f ? fastStep : step;
-                                        long now = SystemClock.uptimeMillis();
+                                        long now = nowMs();
                                         if (now - lastTickMs >= interval) {
                                             lastTickMs = now;
-                                            applyStep(dir, amt);
+                                            applyStep(v, dir, amt);
                                         }
                                     }
                                     handler.postDelayed(this, 30L);
@@ -1602,15 +1627,17 @@ final class ViewTree {
                             handler.postDelayed(tickRun, 30L);
                         };
                         handler.postDelayed(startRun, delayMs);
-                        return false;
+                        return true;
                     case MotionEvent.ACTION_MOVE:
-                        if (!pending && !scrubbing) return false;
+                        if (!pending && !scrubbing) {
+                            return delegatedDown && delegate != null && delegate.onTouch(v, ev);
+                        }
                         if (!scrubbing) {
                             if (Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
                                 pending = false;
                                 stopTimers();
                             }
-                            return false;
+                            return delegatedDown && delegate != null ? delegate.onTouch(v, ev) : true;
                         }
                         float halfSpan = Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150)));
                         float nextNorm = Math.max(-1f, Math.min(1f, -(ev.getY() - startY) / halfSpan));
@@ -1618,30 +1645,38 @@ final class ViewTree {
                         int nextZ = nextNorm >= 0.14f ? 1 : (nextNorm <= -0.14f ? -1 : 0);
                         norm = nextNorm;
                         if (prevZ == 0 && nextZ != 0) {
-                            applyStep(nextZ > 0 ? 1 : -1, step);
-                            lastTickMs = SystemClock.uptimeMillis();
+                            applyStep(v, nextZ > 0 ? 1 : -1, step);
+                            lastTickMs = nowMs();
                         }
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
                         boolean wasScrub = scrubbing;
+                        boolean wasPending = pending;
                         boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
                         pending = false;
                         scrubbing = false;
                         stopTimers();
-                        if (wasScrub && commit && onAction != null) {
-                            int delta = currentValue - initialValue;
-                            if (delta != 0 && !action.isEmpty()) {
-                                Map<String, String> vals = new HashMap<>(baseVals);
-                                vals.put("value", String.valueOf(currentValue));
-                                vals.put("delta", String.valueOf(delta));
-                                onAction.accept(action, vals);
-                            } else if (delta == 0 && !tapHoldAction.isEmpty()) {
-                                onAction.accept(tapHoldAction, new HashMap<>(tapHoldVals));
+                        if (wasScrub) {
+                            delegatedDown = false;
+                            if (commit && onAction != null) {
+                                int delta = currentValue - initialValue;
+                                if (delta != 0 && !action.isEmpty()) {
+                                    Map<String, String> vals = new HashMap<>(baseVals);
+                                    vals.put("value", String.valueOf(currentValue));
+                                    vals.put("delta", String.valueOf(delta));
+                                    onAction.accept(action, vals);
+                                } else if (delta == 0 && !tapHoldAction.isEmpty()) {
+                                    onAction.accept(tapHoldAction, new HashMap<>(tapHoldVals));
+                                }
                             }
                             return true;
                         }
-                        return false;
+                        if (delegatedDown && delegate != null) {
+                            delegatedDown = false;
+                            return delegate.onTouch(v, ev);
+                        }
+                        return wasPending;
                     default:
                         return false;
                 }
@@ -1650,6 +1685,10 @@ final class ViewTree {
     }
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
+        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold));
+    }
+
+    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
         JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
         final float guardTop = gi != null ? dpFloat(gi.optDouble("top", 0)) : guardPx;
@@ -1675,7 +1714,7 @@ final class ViewTree {
             }
         }
 
-        view.setOnTouchListener(new View.OnTouchListener() {
+        return new View.OnTouchListener() {
             float startX, startY;
             boolean active = false;
 
@@ -1750,7 +1789,7 @@ final class ViewTree {
                         return active;
                 }
             }
-        });
+        };
     }
 
     private void attachDragGesture(View view, JSONObject drag) {
