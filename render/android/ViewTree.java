@@ -340,7 +340,7 @@ final class ViewTree {
                 MountedNode nextRoot = reconcileNode(oldRoot, shown);
                 if (oldRoot == null || nextRoot.view != oldRoot.view) {
                     if (oldRoot != null) {
-                        cancelSubtreeMotionAnimators(oldRoot);
+                        cancelSubtreeMotionAndScrubs(oldRoot);
                         root.removeView(oldRoot.view);
                     }
                     if (nextRoot.view.getParent() instanceof ViewGroup) {
@@ -501,18 +501,19 @@ final class ViewTree {
         }
         animators.clear();
         if (rootMounted != null) {
-            cancelSubtreeMotionAnimators(rootMounted);
+            cancelSubtreeMotionAndScrubs(rootMounted);
         }
     }
 
-    private void cancelSubtreeMotionAnimators(MountedNode node) {
+    private void cancelSubtreeMotionAndScrubs(MountedNode node) {
         if (node == null) return;
+        cancelScrub(node);
         if (node.motionAnimator != null) {
             node.motionAnimator.cancel();
             node.motionAnimator = null;
         }
         for (MountedNode child : node.children) {
-            cancelSubtreeMotionAnimators(child);
+            cancelSubtreeMotionAndScrubs(child);
         }
     }
 
@@ -705,7 +706,7 @@ final class ViewTree {
             return existing;
         }
         if (existing != null) {
-            cancelSubtreeMotionAnimators(existing);
+            cancelSubtreeMotionAndScrubs(existing);
         }
         return buildMountedNode(nextNode, nextSer);
     }
@@ -921,7 +922,7 @@ final class ViewTree {
         List<MountedNode> out = new ArrayList<>();
         if (nextChildrenJson == null || nextChildrenJson.length() == 0) {
             for (MountedNode old : existingChildren) {
-                cancelSubtreeMotionAnimators(old);
+                cancelSubtreeMotionAndScrubs(old);
             }
             return out;
         }
@@ -954,7 +955,7 @@ final class ViewTree {
         }
         for (MountedNode old : existingChildren) {
             if (!reused.contains(old)) {
-                cancelSubtreeMotionAnimators(old);
+                cancelSubtreeMotionAndScrubs(old);
             }
         }
         return out;
