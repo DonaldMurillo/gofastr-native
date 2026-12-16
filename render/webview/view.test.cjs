@@ -2158,3 +2158,135 @@ test('view/v1 OnScrub pointer gauge, clamping, disconnect cleanup, deadzone TapH
 
   fixture.depart();
 });
+
+// An unkeyed control's reconcile key counts only its unkeyed siblings, so Go
+// removing or adding a keyed sibling before a focused text input leaves the
+// input's element, focus and unsent text alone. Runs on a tree with local
+// state, on a plain tree the client built, and on a plain server-rendered
+// DOM.
+test('view/v1 a keyed sibling added or removed before an unkeyed input keeps the input, its focus and its text', async (t) => {
+  const banner = (id, text) => ({ kind: 'text', id, text });
+  const form = (local) => ({ kind: 'vstack', id: 'root', ...(local ? { localState: { n: { type: 'number' } } } : {}), children: [
+    banner('banner', 'Saved'),
+    { kind: 'text-input', label: 'Name', value: 'Ada', action: 'save' },
+    { kind: 'button', label: 'Save', action: 'save' },
+  ] });
+  const saveButton = (doc) => el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-view-action': 'save' }, 'Save');
+  // The server-rendered DOM: the whole form, or only a Save button that a
+  // first patch replaces with a form the client builds.
+  const serverDOM = (doc, whole) => {
+    const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+    const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+    if (whole) {
+      const input = el(doc, 'input', { 'data-gfw-vkind': 'text-input', 'data-gfw-view-input': 'save', 'aria-label': 'Name', type: 'text', value: 'Ada' });
+      input.value = 'Ada';
+      stack.append(el(doc, 'div', { 'data-gfw-vkind': 'text', 'data-gfw-vid': 'banner' }, 'Saved'), input, saveButton(doc));
+    } else {
+      stack.append(saveButton(doc));
+    }
+    viewRoot.append(stack);
+    return viewRoot;
+  };
+  const cases = [
+    { name: 'tree with local state', local: true },
+    { name: 'plain tree built by the client', server: 'button', firstPatch: [{ op: 'replace', path: [], node: form(false) }] },
+    { name: 'plain server-rendered tree', server: 'form', firstPatch: [{ op: 'set-label', path: [2], label: 'Save' }] },
+  ];
+  for (const { name, local, server, firstPatch } of cases) {
+    await t.test(name, async (subtest) => {
+      const patches = [
+        ...(firstPatch ? [firstPatch] : []),
+        [{ op: 'remove', path: [], index: 0 }],
+        [{ op: 'insert', path: [], index: 0, node: banner('error', 'Name is taken') }],
+      ];
+      const handle = async (cmd) => {
+        if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+        if (cmd.kind === 'refresh-view') {
+          const ops = patches.shift();
+          if (!ops) return { changed: false, viewRevision: cmd.viewRevision };
+          return { changed: true, viewRevision: cmd.viewRevision + 1, viewPatch: { baseRevision: cmd.viewRevision, ops } };
+        }
+        return {};
+      };
+      const fixture = server
+        ? await connected(handle, {
+          config: { route: '/local', routes: [{ path: '/local', actions: ['save'] }] },
+          openScreen: { view: server === 'form' ? form(false) : { kind: 'vstack', id: 'root', children: [{ kind: 'button', label: 'Save', action: 'save' }] } },
+          openReply: { viewRevision: 1 },
+        })
+        : await localFixture(handle, { view: form(local), actions: ['save'] });
+      subtest.after(() => fixture.depart());
+      const { document } = fixture;
+      if (server) {
+        fixture.root.append(serverDOM(document, server === 'form'));
+        fixture.mutate();
+        await flush();
+      }
+      const stack = () => fixture.root.querySelector('[data-gfw-vid="root"]');
+      const field = () => stack().querySelector('[data-gfw-vkind="text-input"]');
+      const save = async () => {
+        stack().querySelector('button[data-gfw-vkind="button"]').click();
+        await flush();
+        await flush();
+      };
+      if (server === 'button') await save();
+      const input = field();
+      assert.ok(input, 'the input is shown');
+      input.focus();
+      input.value = 'Ada Lovelace';
+      document.dispatchEvent({ type: 'input', target: input });
+      if (server === 'form') await save();
+      for (const [step, first] of [['removed', null], ['inserted', 'error']]) {
+        await save();
+        assert.equal(stack().children[0]?.getAttribute('data-gfw-vid') || null, first, `the keyed banner was ${step}`);
+        assert.strictEqual(field(), input, `the input keeps its element when a keyed sibling is ${step}`);
+        assert.strictEqual(document.activeElement, input, `the input keeps focus when a keyed sibling is ${step}`);
+        assert.equal(input.value, 'Ada Lovelace', `the input keeps unsent text when a keyed sibling is ${step}`);
+      }
+    });
+  }
+});
+
+// The first patch on a server-rendered DOM, whose elements carry no client
+// source keys, adopts unkeyed elements by position, so a focused input keeps
+// its element and focus.
+test('view/v1 the first patch adopts a focused server-rendered input', async () => {
+  let patched = false;
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return okAction(cmd);
+    if (cmd.kind === 'refresh-view') {
+      if (patched) return { changed: false, viewRevision: cmd.viewRevision };
+      patched = true;
+      return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [{ op: 'set-text', path: [0], text: 'Saving' }] } };
+    }
+    return {};
+  }, {
+    config: { route: '/form', routes: [{ path: '/form', actions: ['save'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [
+      { kind: 'text', text: 'Edit' },
+      { kind: 'text-input', label: 'Name', value: 'Ada', action: 'save' },
+    ] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  const input = el(doc, 'input', { 'data-gfw-vkind': 'text-input', 'data-gfw-view-input': 'save', 'aria-label': 'Name', type: 'text', value: 'Ada' });
+  input.value = 'Ada';
+  stack.append(el(doc, 'div', { 'data-gfw-vkind': 'text' }, 'Edit'), input);
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+  assert.equal(stack.querySelector('[data-gfw-local-source]'), null, 'the server DOM has no client source keys');
+  input.focus();
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: input, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.deepEqual(fixture.commands.filter((c) => c.kind === 'action').map((c) => c.action), ['save']);
+  assert.equal(stack.children[0].textContent, 'Saving', 'the patch applied');
+  assert.strictEqual(stack.children[1], input, 'the server-rendered input is adopted, not replaced');
+  assert.ok(input.hasAttribute('data-gfw-local-source'), 'the adopted input takes its source key');
+  assert.strictEqual(doc.activeElement, input, 'the input keeps focus');
+  fixture.depart();
+});

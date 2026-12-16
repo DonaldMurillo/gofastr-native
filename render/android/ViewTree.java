@@ -4288,6 +4288,16 @@ final class ViewTree {
         return "/".equals(parent) ? "/" + index : parent + "/" + index;
     }
 
+    /**
+     * A node's reconcile identity in Go's tree: its parent's path, then "#" and its ID, or "~" and
+     * its index among its unkeyed siblings, hidden ones counted. Keyed siblings are not counted, so
+     * Go adding or removing one leaves an unkeyed control's path, and its view, as they were.
+     */
+    static String localSourcePath(String parent, String seg) {
+        if (parent.isEmpty()) return "/";
+        return ("/".equals(parent) ? "/" : parent + "/") + seg;
+    }
+
     static boolean hasLocalState(JSONObject node) {
         JSONObject state = node.optJSONObject("localState");
         return state != null && state.keys().hasNext();
@@ -4399,7 +4409,7 @@ final class ViewTree {
          */
         JSONObject resolve(JSONObject root) {
             if (root == null) return null;
-            return resolveNode(root, localScopeKey(root, "", 0), new ArrayList<>());
+            return resolveNode(root, localScopeKey(root, "", 0), new ArrayList<>(), localSourcePath("", ""));
         }
 
         private static JSONObject copy(JSONObject node) {
@@ -4424,7 +4434,7 @@ final class ViewTree {
             return out;
         }
 
-        private JSONObject resolveNode(JSONObject node, String key, List<String> parentChain) {
+        private JSONObject resolveNode(JSONObject node, String key, List<String> parentChain, String source) {
             List<String> chain = parentChain;
             if (hasLocalState(node)) {
                 chain = new ArrayList<>(parentChain);
@@ -4432,7 +4442,7 @@ final class ViewTree {
             }
             JSONObject out = copy(node);
             try {
-                out.put("_localSourceKey", key);
+                out.put("_localSourceKey", source);
                 JSONObject b = node.optJSONObject("bindings");
                 if (b != null) {
                     JSONObject visible = b.optJSONObject("visible");
@@ -4514,10 +4524,13 @@ final class ViewTree {
                 JSONArray kids = node.optJSONArray("children");
                 if (kids != null) {
                     JSONArray next = new JSONArray();
+                    int unkeyed = 0;
                     for (int i = 0; i < kids.length(); i++) {
                         JSONObject child = kids.optJSONObject(i);
                         if (child == null) continue;
-                        JSONObject r = resolveNode(child, localScopeKey(child, key, i), chain);
+                        String id = child.optString("id", "");
+                        String seg = id.isEmpty() ? "~" + unkeyed++ : "#" + id;
+                        JSONObject r = resolveNode(child, localScopeKey(child, key, i), chain, localSourcePath(source, seg));
                         if (r != null) next.put(r);
                     }
                     if (next.length() == 0) out.remove("children"); else out.put("children", next);

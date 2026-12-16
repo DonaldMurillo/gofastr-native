@@ -2481,6 +2481,12 @@
     if (parent === '') return '/';
     return parent === '/' ? '/' + index : parent + '/' + index;
   };
+  // localSourcePath is a node's reconcile identity in Go's tree: its parent's
+  // path, then "#" and its ID, or "~" and its index among its unkeyed
+  // siblings, hidden ones counted. Keyed siblings are not counted, so Go
+  // adding or removing one leaves an unkeyed control's path, and its element,
+  // as they were.
+  const localSourcePath = (parent, seg) => parent === '' ? '/' : (parent === '/' ? '/' : parent + '/') + seg;
   const localInitial = (decl) => ({ type: decl?.type, bool: !!decl?.bool, number: Number(decl?.number || 0), string: String(decl?.string ?? '') });
   const localSame = (a, b) => a.type === b.type && !!a.bool === !!b.bool && Number(a.number || 0) === Number(b.number || 0) &&
     String(a.string ?? '') === String(b.string ?? '');
@@ -2564,10 +2570,10 @@
 
   const resolveLocalView = (store, root) => {
     const scoped = (m, chain) => m && typeof m === 'object' ? { ...m, scope: localScopeOf(store, chain, m.key) } : m;
-    const resolve = (node, key, chain) => {
+    const resolve = (node, key, chain, source) => {
       if (!node || typeof node !== 'object') return node;
       if (hasLocalState(node)) chain = [...chain, key];
-      const out = { ...node, localSourceKey: key };
+      const out = { ...node, localSourceKey: source };
       const b = node.bindings;
       if (b && typeof b === 'object') {
         if (b.visible) {
@@ -2620,15 +2626,17 @@
       }
       if (Array.isArray(node.children)) {
         const kids = [];
+        let unkeyed = 0;
         node.children.forEach((child, i) => {
-          const resolved = resolve(child, localScopeKey(child, key, i), chain);
+          const seg = child?.id ? '#' + child.id : '~' + unkeyed++;
+          const resolved = resolve(child, localScopeKey(child, key, i), chain, localSourcePath(source, seg));
           if (resolved) kids.push(resolved);
         });
         if (kids.length) out.children = kids; else delete out.children;
       }
       return out;
     };
-    return root ? resolve(root, localScopeKey(root, '', 0), []) : root;
+    return root ? resolve(root, localScopeKey(root, '', 0), [], localSourcePath('', '')) : root;
   };
 
   const nextLocalValue = (current, m, control) => {

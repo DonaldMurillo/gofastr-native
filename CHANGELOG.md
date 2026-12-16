@@ -14,9 +14,15 @@ This repository holds two Go modules, tagged separately:
   the same kind took over the hidden control's element or view, with its
   focus. A second Enter, a held Enter's key repeat or a second TalkBack or
   VoiceOver activation then sent the sibling's action, such as a delete.
-  These renderers now match unkeyed children by their place in Go's tree,
-  hidden siblings counted, as the desktop renderer already did: a hidden
-  control's element is removed and the sibling keeps its own. When the
+  These renderers now match an unkeyed child by its index among its unkeyed
+  siblings in Go's tree, hidden ones counted: a hidden control's element is
+  removed and the sibling keeps its own. Keyed siblings are not counted, so
+  Go adding or removing a keyed sibling, such as an error message above a
+  text input, still leaves the input its element, focus and unsent text.
+  The WebView matches this way in every `view/v1` tree and adopts
+  server-rendered elements by index on the first patch; Android and UIKit
+  match this way in trees with local state or a sequence, and UIKit's first
+  such tree adopts views from a plain tree by index. When the
   removed control had keyboard focus, the WebView moves focus to the view
   container and native Android to the open overlay that held it or to the
   view's root, neither of which has an action. The WebView click,

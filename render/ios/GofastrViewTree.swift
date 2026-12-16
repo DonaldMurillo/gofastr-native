@@ -46,8 +46,10 @@ final class MobileViewTreeHost: UIView {
     fileprivate final class MountedNode {
         var node: MobileViewNode
         let key: String?
-        /// An unkeyed node's place in Go's tree, hidden siblings counted.
-        let sourceKey: String?
+        /// An unkeyed node's place in Go's tree among its unkeyed siblings,
+        /// hidden ones counted. Read from the current node, so a view that a
+        /// plain tree patched in place does not keep an older tree's key.
+        var sourceKey: String? { (node.id ?? "").isEmpty ? node.localSourceKey : nil }
         let rootView: UIView
         let innerView: UIView
         var stackHost: UIStackView?
@@ -75,7 +77,6 @@ final class MobileViewTreeHost: UIView {
         init(node: MobileViewNode, rootView: UIView, innerView: UIView) {
             self.node = node
             self.key = node.id
-            self.sourceKey = (node.id ?? "").isEmpty ? node.localSourceKey : nil
             self.rootView = rootView
             self.innerView = innerView
         }
@@ -948,10 +949,13 @@ final class MobileViewTreeHost: UIView {
 
     private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {
         // Keyed nodes match by ID. Unkeyed nodes of a tree with local state
-        // match by their source key, their place in Go's tree, so a node a
-        // local binding hides leaves its place empty and the next sibling
-        // keeps its own view (and focus) instead of taking over the hidden
-        // one's. Other unkeyed nodes match by index.
+        // match by their source key, their place among Go's unkeyed
+        // siblings, so a node a local binding hides leaves its place empty
+        // and the next sibling keeps its own view (and focus) instead of
+        // taking over the hidden one's, and a keyed sibling Go adds or
+        // removes moves no unkeyed view. A view mounted from a plain tree has
+        // no source key: the first tree with local state adopts it by index.
+        // Other unkeyed nodes match by index.
         var keyedPool: [String: MountedNode] = [:]
         var sourcePool: [String: MountedNode] = [:]
         for item in existing {
@@ -971,6 +975,11 @@ final class MobileViewTreeHost: UIView {
             } else if (childNode.id ?? "").isEmpty, let s = childNode.localSourceKey, !s.isEmpty {
                 if let matched = sourcePool[s], !used.contains(ObjectIdentifier(matched)) {
                     candidate = matched
+                } else if idx < existing.count {
+                    let pos = existing[idx]
+                    if (pos.key ?? "").isEmpty && (pos.sourceKey ?? "").isEmpty && !used.contains(ObjectIdentifier(pos)) {
+                        candidate = pos
+                    }
                 }
             } else if idx < existing.count {
                 let pos = existing[idx]

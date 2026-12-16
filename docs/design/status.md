@@ -41,11 +41,25 @@ limitations:
   keyed by the node's position, so a sibling Go inserts or removes before it
   moves the value to another node. Give such nodes an `ID`. A sibling that a
   `Visible` binding hides keeps its position and moves nothing.
-- Every renderer matches an unkeyed node to its element or view by its
-  position in Go's tree, hidden siblings counted. A control that hides
-  itself loses its element; the next unkeyed sibling keeps its own, so it
-  never inherits the hidden control's focus or rebinds its handlers. If the
-  hidden control had keyboard focus, the WebView moves focus to the view
+- The WebView, in every `view/v1` tree, and native Android and UIKit, in
+  trees with local state or a sequence, match an unkeyed node to its element
+  or view by its index among its unkeyed siblings in Go's tree, hidden ones
+  counted. Keyed siblings are not counted, so a keyed sibling Go inserts or
+  removes, such as an error message above a text input, leaves the input
+  its element, focus and unsent text. A control that hides itself loses its
+  element; the next unkeyed sibling keeps its own, so it never inherits the
+  hidden control's focus or rebinds its handlers. Elements or views built
+  before these keys existed (a server-rendered WebView DOM, or an Android
+  or UIKit plain tree before its first local one) are adopted by index. In Android and
+  UIKit plain trees, unkeyed views still match by index: Android among
+  unkeyed children, UIKit among all children, so on UIKit a keyed sibling
+  Go inserts or removes before an unkeyed text input rebuilds it. The
+  desktop renderer keys unkeyed items by their index among all siblings,
+  so there a keyed sibling Go inserts or removes shifts the keys, and the
+  focus, of the unkeyed items after it. Give a text input an `ID` to keep
+  it in these cases.
+- If a control that hides itself had keyboard focus, the WebView moves
+  focus to the view
   container (`[data-gfw-view]`, given `tabindex="-1"`) and native Android to
   the open overlay that held it or else to the view's root, which is then
   focusable in touch mode. Neither has an action, so a second Enter or a
@@ -57,7 +71,12 @@ limitations:
   Android JVM fixtures of `LocalStore`, `SeqRunner`, the value controls,
   `reconcileChildList` and the focus hand-off, and desktop GPU tests.
   WebView DOM tests and a desktop test press a focused control that hides
-  itself twice and check that nothing reaches Go for the sibling. Every
+  itself twice and check that nothing reaches Go for the sibling. WebView
+  DOM tests, an Android JVM fixture and the UIKit Catalyst check remove and
+  insert a keyed sibling before an unkeyed text input with typed text and
+  check that it keeps its element or view and text (and, in the WebView and
+  the Android fixture, focus); a WebView test checks that the first patch on
+  a server-rendered DOM keeps a focused input. Every
   renderer also reads a control's action and values before its
   `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
   (including an unkeyed button that hides itself) and

@@ -588,6 +588,9 @@ class ViewLocalGuardFixture {
 // focused unkeyed control that hides itself must not give its mounted view
 // to the next unkeyed sibling, and focus must move to a view with no
 // action: the open overlay that held the control, or else the view's root.
+// Go adding or removing a keyed sibling before a focused unkeyed text input
+// must leave the input its view, its typed text and focus, on a tree with
+// local state and on a plain one.
 func TestAndroidViewHiddenControlKeepsItsSlot(t *testing.T) {
 	java, err := exec.LookPath("java")
 	if err != nil {
@@ -614,6 +617,17 @@ func TestAndroidViewHiddenControlKeepsItsSlot(t *testing.T) {
 	hiddenDelete := map[string]any{"kind": "button", "label": "Delete account", "action": "delete",
 		"bindings": map[string]any{"visible": map[string]any{"key": "tip", "op": "falsy"}}}
 	showMore := map[string]any{"kind": "button", "label": "More", "localMutation": map[string]any{"key": "tip", "op": "toggle"}}
+	plain := func(children ...map[string]any) string {
+		out, err := json.Marshal(map[string]any{"kind": "vstack", "id": "root", "children": children})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strconv.Quote(string(out))
+	}
+	saved := map[string]any{"kind": "text", "id": "banner", "text": "Saved"}
+	taken := map[string]any{"kind": "text", "id": "error", "text": "Name is taken"}
+	name := map[string]any{"kind": "text-input", "label": "Name", "value": "Ada", "action": "save"}
+	save := map[string]any{"kind": "button", "label": "Save", "action": "save"}
 
 	fixture := `import java.util.*;
 
@@ -627,6 +641,7 @@ class ViewSlotFixture {
     static class View {
         View parent;
         boolean focusable, inTouchMode;
+        String text = "";
         Object getParent() { return parent; }
         boolean hasFocus() { return focused == this; }
         void setFocusableInTouchMode(boolean f) { inTouchMode = f; focusable |= f; }
@@ -667,6 +682,27 @@ class ViewSlotFixture {
         List<MountedNode> out = reconcileChildList(existing, store.resolve(tree).optJSONArray("children"));
         for (MountedNode m : out) m.view.parent = parent;
         return out;
+    }
+
+    /** Go removes, then inserts, a keyed sibling before a focused unkeyed text input. */
+    void keyedSiblingBeforeFocusedInput(String name, LocalStore store, JSONObject withBanner, JSONObject without, JSONObject withError, View parent) {
+        java.util.function.BiFunction<List<MountedNode>, JSONObject, List<MountedNode>> mount = (existing, tree) -> {
+            if (store == null) return reconcileChildList(existing, tree.optJSONArray("children"));
+            store.sync(tree);
+            return mount(existing, store, tree, parent);
+        };
+        List<MountedNode> form = mount.apply(new ArrayList<>(), withBanner);
+        check(form.size() == 3, name + ": form mount " + form.size());
+        MountedNode input = form.get(1);
+        input.view.text = "Ada Lovelace";
+        check(input.view.requestFocus(), name + ": the input takes focus");
+        List<MountedNode> removed = mount.apply(form, without);
+        check(removed.size() == 2 && removed.get(0) == input, name + ": the input lost its view when a keyed sibling was removed");
+        check(removed.get(1) == form.get(2), name + ": Save lost its view when a keyed sibling was removed");
+        check(focused == input.view && "Ada Lovelace".equals(input.view.text), name + ": the input lost focus or text when a keyed sibling was removed");
+        List<MountedNode> inserted = mount.apply(removed, withError);
+        check(inserted.size() == 3 && inserted.get(1) == input, name + ": the input lost its view when a keyed sibling was inserted");
+        check(focused == input.view && "Ada Lovelace".equals(input.view.text), name + ": the input lost focus or text when a keyed sibling was inserted");
     }
 
     public static void main(String[] args) {
@@ -721,6 +757,15 @@ class ViewSlotFixture {
         sheetStore.apply(sheetStore.resolve(hide).optJSONArray("children").optJSONObject(0).optJSONObject("localMutation"), null);
         f.mount(shown, sheetStore, hide, panel);
         check(focused == f.root, "focus went to a closed overlay");
+
+        // A keyed sibling Go adds or removes before a focused unkeyed text input
+        // leaves the input its view, text and focus.
+        f.keyedSiblingBeforeFocusedInput("local state", new LocalStore(),
+            new JSONObject(` + tree(saved, name, save) + `), new JSONObject(` + tree(name, save) + `),
+            new JSONObject(` + tree(taken, name, save) + `), stack);
+        f.keyedSiblingBeforeFocusedInput("plain tree", null,
+            new JSONObject(` + plain(saved, name, save) + `), new JSONObject(` + plain(name, save) + `),
+            new JSONObject(` + plain(taken, name, save) + `), stack);
         System.out.println("PASS");
     }
 ` + pure + "\n}\n"
