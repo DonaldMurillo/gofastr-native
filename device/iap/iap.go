@@ -21,7 +21,10 @@ const (
 
 const MaxProductIDs = 100
 
-// MaxJWSRepresentationBytes bounds the length of an attached StoreKit 2 JWS string.
+// MaxJWSRepresentationBytes bounds the length of an attached StoreKit 2 JWS
+// string. Hosts and [Result.DropOversizeJWS] clear a longer JWS on its own
+// transaction instead of failing the whole result; [Request.Accept] rejects a
+// result that still carries one.
 const MaxJWSRepresentationBytes = 16384
 
 type Request struct {
@@ -49,10 +52,22 @@ type Product struct {
 	DisplayPrice string      `json:"displayPrice"`
 }
 
-// Transaction represents a locally verified purchase. StoreKit IDs are
-// unsigned decimal strings; Play IDs are opaque and scoped to the store.
-// Dates are Unix milliseconds; zero means absent. JWSRepresentation holds
-// the StoreKit 2 signed JWS string when provided.
+// Transaction is a purchase the native store library reported as verified on
+// the device. Go does not re-verify it, so treat it as a client-side
+// reconciliation signal, not proof of payment. StoreKit IDs are unsigned
+// decimal strings; Play IDs are opaque and scoped to the store. Dates are Unix
+// milliseconds; zero means absent.
+//
+// JWSRepresentation is the StoreKit 2 transaction JWS when the host provides
+// one. It is opaque and UNVERIFIED in Go: this package checks only its length.
+// It does not check the signature or certificate chain, and it does not check
+// that the payload's transaction ID, product ID or bundle ID match the other
+// fields. Do not decode it on the device and grant access from its claims.
+// Send it to the app's server and verify it there (App Store signature and
+// x5c chain, bundle ID, environment and transaction ID) before trusting it.
+// Do not log it or persist it on the device beyond that delivery. It is empty
+// for Play transactions and when StoreKit's JWS exceeded
+// MaxJWSRepresentationBytes.
 type Transaction struct {
 	ID                string      `json:"id"`
 	OriginalID        string      `json:"originalId"`
@@ -175,6 +190,36 @@ func (r Request) Accept(result Result) error {
 		}
 	}
 	return nil
+}
+
+// DropOversizeJWS clears JWSRepresentation on each transaction whose JWS is
+// longer than MaxJWSRepresentationBytes and reports how many it cleared. Play
+// transactions are left unchanged. The
+// rest of each transaction, and every other transaction in the result, is
+// kept, so one oversize JWS does not fail a completed purchase or a whole
+// entitlement or update list. It does not verify any JWS.
+func (r *Result) DropOversizeJWS() int {
+	if r == nil {
+		return 0
+	}
+	dropped := 0
+	drop := func(t *Transaction) {
+		// Play transactions never carry a JWS; leave one for Accept to reject.
+		if !strings.HasPrefix(t.ID, "play_") && len(t.JWSRepresentation) > MaxJWSRepresentationBytes {
+			t.JWSRepresentation = ""
+			dropped++
+		}
+	}
+	if r.Transaction != nil {
+		drop(r.Transaction)
+	}
+	for i := range r.Transactions {
+		drop(&r.Transactions[i])
+	}
+	for i := range r.Subscriptions {
+		drop(&r.Subscriptions[i].Transaction)
+	}
+	return dropped
 }
 
 func validProduct(id string) bool {
