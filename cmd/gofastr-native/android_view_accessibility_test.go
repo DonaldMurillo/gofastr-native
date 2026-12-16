@@ -205,7 +205,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || drag != null || motion != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || scrub != null || drag != null || motion != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
 			"wantsFocus = tap != null || hold != null || offersSnaps;",
 			"else if (tap != null || hold != null) {\n                wantsFocus = true;",
