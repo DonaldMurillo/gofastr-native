@@ -142,7 +142,7 @@ final class GofastrStoreKit {
     }
 
     private static func wire(_ transaction: Transaction, jwsRepresentation: String) -> MobileIAPTransaction {
-        let jws = jwsRepresentation.isEmpty ? nil : jwsRepresentation
+        let jws = MobileIAPTransaction.wireJWS(jwsRepresentation)
         return MobileIAPTransaction(id: String(transaction.id), originalId: String(transaction.originalID), productId: transaction.productID,
                                     type: kind(transaction.productType), purchasedAt: timestamp(transaction.purchaseDate),
                                     expiresAt: transaction.expirationDate.map(timestamp), revokedAt: transaction.revocationDate.map(timestamp),
