@@ -1213,10 +1213,20 @@ struct MobileViewHoldAction: Decodable, Equatable {
     var localMutation: MobileLocalMutation? = nil
 }
 
+struct MobileViewSwipeAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let direction: String?
+    let touches: Int?
+    let haptic: String?
+    var localMutation: MobileLocalMutation? = nil
+}
+
 struct MobileViewDragSource: Decodable, Equatable {
     let payload: String
     let multiTouchRemove: Bool?
     let swirlMultiply: Bool?
+    let tapMultiply: Bool?
     let swirlMax: Int?
     let previewLabel: String?
     let previewTintHex: String?
@@ -1277,6 +1287,7 @@ struct MobileViewScrubAction: Decodable, Equatable {
     let step: Int?
     let fastStep: Int?
     let centerFraction: Double?
+    let instantDrag: Bool?
     let accentHex: String?
     let label: String?
     let haptic: String?
@@ -1285,6 +1296,7 @@ struct MobileViewScrubAction: Decodable, Equatable {
 struct MobileViewGestures: Decodable, Equatable {
     let onTap: MobileViewAction?
     let onHold: MobileViewHoldAction?
+    let onSwipe: MobileViewSwipeAction?
     let onScrub: MobileViewScrubAction?
     let draggable: MobileViewDragSource?
     let dropTarget: MobileViewDropZone?
