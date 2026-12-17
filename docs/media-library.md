@@ -19,7 +19,7 @@ bounds):
 | Operation | Purpose | Key bounds |
 | --- | --- | --- |
 | `access-status` | Read current OS media library grant (`none`, `partial`, `full`, `denied`, `unavailable`) without prompting. | `kind`: `photo`, `video`, or `mixed`. |
-| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use; on Android only from a user action. | `maxAlbums`: `1..64`. |
+| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use, only from a user action. | `maxAlbums`: `1..64`. |
 | `browse-album` | Paginate items inside a previously listed opaque `albumId`. | `limit`: `1..32`, `offset`: `0..10000`. |
 | `thumbnail` | Export a bounded JPEG or PNG thumbnail for a previously listed or staged opaque `assetId`. | `maxDimension`: `32..512`, `maxBytes`: `1..36864` (36 KiB raw so base64 + JSON stays within `extension.MaxServiceResult`, 64 KiB). |
 | `pick-media` | Launch the system picker without requiring broad library access. Stage selected files privately and roll back the batch on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
@@ -41,9 +41,14 @@ extension is registered. Scoped `pick-media` needs no purpose string.
 Only `list-albums` requests authorization. If a prompt is needed but no
 purpose string is configured, it returns `unsupported`. PhotoKit calls the
 read grant `.readWrite`. The adapter performs no library writes.
-The UIKit adapter does not read Go's admitted-action flag yet, so on iOS
-`list-albums` can show the authorization prompt and `pick-media` can present
-the picker without an admitted action.
+The UIKit adapter reads the admitted-action context the host passes to
+`perform` (an admitted action whose screen is still current and active).
+Without it, `pick-media` settles as `cancelled` before presenting the picker,
+and `list-albums` settles as `cancelled` instead of showing the authorization
+prompt. `list-albums` still lists albums when access is already granted.
+`access-status`, `browse-album`, `thumbnail` and `release` never prompt and
+do not need an admitted action. The `perform` overload without a context
+counts as not admitted. UIKit's `cancelled` outcome carries no message.
 
 `access-status` never prompts. It maps undetermined to `none`, limited to
 `partial`, authorized to `full`, denied or restricted to `denied`, and unknown
@@ -165,7 +170,13 @@ initialization.
 
 - **Swift checks:** `TestIOSMediaLibraryPolicy` exercises request bounds,
   title and MIME filtering, bounded copying, staging budgets, cancellation,
-  queued selection changes, cleanup and Go acceptance of Swift results.
+  queued selection changes, cleanup, which requests need an admitted action
+  to start, and Go acceptance of Swift results.
+- **Source contract:** `TestIOSMediaLibraryAdmittedActionGate` runs on any
+  OS and checks the Swift source: the overload without a context forwards as
+  not admitted, `pick-media` is refused before the busy check, the picker and
+  the authorization prompt each sit behind `context.canPresent`, and listing
+  with access already granted is not gated.
   On Linux, run as a non-root user to exercise read-only directory retries.
   `TestIOSMediaLibraryCompile` compiles the adapter with the UIKit renderer
   for arm64 when the iOS SDK is available on macOS.

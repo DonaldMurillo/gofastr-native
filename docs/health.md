@@ -62,8 +62,9 @@ rejected) and per-operation required/forbidden field checks:
   for 1 to 8 distinct `(Type, Access)` scopes without prompting the user.
 - `authorize`: Requests access for 1 to 8 distinct
   `(Type, Access)` scopes and returns the resulting per-scope status. Return
-  this request from a direct screen action. Android cancels authorization from
-  other requests or from an action whose screen or foreground session has ended.
+  this request from a direct screen action. Android and UIKit cancel
+  authorization from other requests or from an action whose screen or
+  foreground session has ended.
 - `read`: Queries one `RecordType` over an RFC3339 time window (`EndTime >
   StartTime`, at most 31 days) with `MaxRecords` between 1 and 64. Returns
   bounded records with opaque IDs (no OS paths or exception text), finite
@@ -91,7 +92,9 @@ the Swift source and factory only. The app owns both settings.
 `GofastrHealth.swift` reports `unavailable` when
 `HKHealthStore.isHealthDataAvailable()` is false or the usage description
 is missing or blank. Discovery and `status` never prompt. Call `authorize`
-from a foreground action with the read scopes the app needs. The adapter
+from a foreground action with the read scopes the app needs. Without an
+admitted action, `authorize` settles as `cancelled` before the HealthKit
+prompt; the `perform` overload without a context counts as not admitted. The adapter
 requests no sharing permissions. Write scopes return `unavailable` and
 `write` returns `unsupported`.
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -104,4 +105,51 @@ func TestIOSHealthPolicy(t *testing.T) {
 	}
 	check(samples[0], health.HeartRate, "2026-01-01T00:00:00.100Z", "2026-01-01T00:00:01.100Z", 71.5)
 	check(samples[1], health.Sleep, "2026-01-01T07:45:00.100Z", "2026-01-01T08:00:00.100Z", 15)
+}
+
+// The HealthKit adapter must not drop the admitted-action context: authorize
+// prompts only from an admitted action, and status and read never prompt.
+// Runs on any OS; the UIKit compile needs Xcode.
+func TestIOSHealthAdmittedActionGate(t *testing.T) {
+	data, err := health.Definition().Assets.ReadFile("GofastrHealth.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	body := func(header string) string {
+		t.Helper()
+		re := regexp.MustCompile(`(?s)` + header + `[^{]*\{\n(.*?)\n    \}\n`)
+		matches := re.FindAllStringSubmatch(source, -1)
+		if len(matches) != 1 {
+			t.Fatalf("want one function matching %q, found %d", header, len(matches))
+		}
+		return matches[0][1]
+	}
+	direct := body(`static func perform\(payload: String, presenter: UIViewController\?, respond:`)
+	if strings.TrimSpace(direct) != "perform(payload: payload, presenter: presenter, context: .unadmitted, respond: respond)" {
+		t.Fatalf("perform without a context must forward as not admitted:\n%s", direct)
+	}
+	withContext := body(`static func perform\(payload: String, presenter: UIViewController\?, context: MobileServiceExtensionContext,\s+respond:`)
+	at := -1
+	for _, part := range []string{
+		"case .permissions(let operation, let scopes):",
+		`guard operation == "authorize", !types.isEmpty else { pending.finish(result); return }`,
+		"guard context.canPresent,\n                  presenter?.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {\n                pending.finish(.cancelled)",
+		"store.requestAuthorization(",
+		"case .read(let read):",
+	} {
+		if n := strings.Count(withContext, part); n != 1 {
+			t.Fatalf("authorize gate: want %q once, found %d", part, n)
+		}
+		i := strings.Index(withContext, part)
+		if i < at {
+			t.Fatalf("authorize gate: %q is out of order", part)
+		}
+		at = i
+	}
+	for call, want := range map[string]int{"requestAuthorization(": 1, "context.canPresent": 1, "context.admittedAction": 0} {
+		if n := strings.Count(source, call); n != want {
+			t.Fatalf("want %d %s, found %d", want, call, n)
+		}
+	}
 }
