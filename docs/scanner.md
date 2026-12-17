@@ -146,6 +146,13 @@ accepts no file operations; scans always go through `ServiceRequest.Scan`.
 A scan without a mode opens a dialog titled with `Request.Title`. The choices
 match the advertised operations. An explicit mode opens its scanner directly.
 
+A scan opens UI only for an admitted action: a Go action the renderer runs
+while the activity is in the foreground. Otherwise, for example for a request
+from a continuation or a deferred reply, the scan settles as `cancelled` with
+the message "Barcode scanning requires a user action." before the chooser,
+camera, camera app or picker opens. A request for formats Android cannot read
+still settles as `unsupported`.
+
 - **Scan live** (`live`) opens a camera preview when the build enables the
   camera and Android reports one for preview. It prefers the rear camera.
 - **Take photo** (`photo`) requires a camera-enabled build, camera hardware
@@ -181,8 +188,11 @@ task settles.
 
 Go tests decode fixtures for every supported format through the scanner's
 decoder and check the Aztec and PDF417 result JSON. Java tests cover operation
-discovery, permission denial, cancellation, reopening and duplicate results.
-The adapter compiles against the Android SDK and generated gomobile bindings.
+discovery, permission denial, cancellation, reopening, duplicate results, the
+admitted-action check through every `perform` overload, and the renderer
+passing the flag.
+The adapter compiled against the Android SDK and generated gomobile bindings
+before the admission check was added; the SDK compile with it is **NOT RUN**.
 Android emulator and hardware checks are **NOT RUN**.
 
 ### Dependency and license
