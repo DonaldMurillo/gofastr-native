@@ -330,6 +330,8 @@ final class OfflineMapsPolicy {
     private final Object storageLock = new Object();
     private ActiveTask activeTask;
     private boolean disposed;
+    /** Test seam: runs on the worker after a pack is committed and before the task finishes. */
+    volatile Runnable afterCommitForTests;
 
     OfflineMapsPolicy(File rootDir, TileFetcher fetcher, NetworkPolicy networkPolicy,
             Predicate<File> isDirectoryWithoutFollowingLinks) {
@@ -789,6 +791,10 @@ final class OfflineMapsPolicy {
                     task.committed = true;
                     committed = true;
                 }
+            }
+            Runnable afterCommit = afterCommitForTests;
+            if (afterCommit != null) {
+                afterCommit.run();
             }
             return Outcome.downloadCompleted(metadata);
         } finally {
