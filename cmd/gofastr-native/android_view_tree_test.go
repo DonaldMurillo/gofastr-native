@@ -1513,13 +1513,14 @@ class ViewSwipeDragFixture {
     }
 `+overlayHostSec+"\n}")
 
-	// Behavioral JVM test for GofastrActivity.syncDisplayRoot across main viewport, modal sheets, and live fullBleed toggles
+	// Exercise display-root mounting on initial navigation and action replies.
 	actBody, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
 	}
 	actSrc := string(actBody)
 	syncRootSec := androidJavaSection(t, actSrc, "    private void syncDisplayRoot(Frame frame) {", "    private void show(Frame frame) {")
+	showMountSec := strings.ReplaceAll(androidJavaSection(t, actSrc, "        boolean changingFrame=current!=frame;", "    private void toolbar() {"), "GofastrActivity.this", "DisplayRootSyncFixture.this")
 	frameUpdateSec := androidJavaSection(t, actSrc, "        void update() {", "        private boolean componentsVisible;")
 	updateDisplaySec := androidJavaSection(t, frameUpdateSec, "            syncPictureInPictureLayout();", "            if(editor!=null")
 	actionReplySec := androidJavaSection(t, actSrc, "        JSONObject update=response.optJSONObject(\"screen\");", "        Map<String,String> effects=")
@@ -1553,6 +1554,7 @@ class DisplayRootSyncFixture {
         View getChildAt(int i) { return children.get(i); }
         void removeAllViews() { for (View c : children) c.parent = null; children.clear(); }
         void removeView(View v) { if (children.remove(v)) v.parent = null; }
+        void addView(View v) { addView(v, null); }
         void addView(View v, Object lp) { v.parent = this; children.add(v); }
     }
     static class View {
@@ -1560,25 +1562,68 @@ class DisplayRootSyncFixture {
         int bg;
         ViewGroup getParent() { return parent; }
         void setBackgroundColor(int c) { bg = c; }
+        void scrollTo(int x, int y) {}
+        void post(Runnable task) { task.run(); }
     }
     static class FrameLayout extends ViewGroup {
+        FrameLayout(DisplayRootSyncFixture host) {}
         static class LayoutParams {
             static final int MATCH_PARENT = -1;
             LayoutParams(int w, int h) {}
         }
     }
-    static class LinearLayout extends ViewGroup {}
+    static class LinearLayout extends ViewGroup {
+        static class LayoutParams { LayoutParams(int w, int h, int weight) {} }
+    }
+    static class Window {
+        void setGravity(int gravity) {}
+        void setLayout(int width, int height) {}
+    }
+    static class Gravity { static final int BOTTOM = 80; }
+    static class BackDispatcher {
+        void registerOnBackInvokedCallback(int priority, Runnable callback) {}
+    }
+    static class Dialog {
+        final Window window = new Window();
+        View content;
+        boolean showing;
+        Dialog(DisplayRootSyncFixture host) {}
+        public void onBackPressed() {}
+        public void onWindowFocusChanged(boolean focused) {}
+        void requestWindowFeature(int feature) {}
+        void setCancelable(boolean enabled) {}
+        void setCanceledOnTouchOutside(boolean enabled) {}
+        void setContentView(View content) { this.content = content; }
+        BackDispatcher getOnBackInvokedDispatcher() { return new BackDispatcher(); }
+        Window getWindow() { return window; }
+        void show() { showing = true; }
+        void hide() { showing = false; }
+    }
+    static class android {
+        static class view { static class Window { static final int FEATURE_NO_TITLE = 1; } }
+        static class os { static class Build { static class VERSION { static final int SDK_INT = 35; } } }
+        static class window { static class OnBackInvokedDispatcher { static final int PRIORITY_DEFAULT = 0; } }
+    }
+    static class Resources {
+        static class Metrics { final int heightPixels = 1000; }
+        Metrics getDisplayMetrics() { return new Metrics(); }
+    }
+    static class KeepAwake { void show(Frame frame, Window window) {} }
     class Frame {
-        boolean modal;
+        boolean modal, busy;
         JSONObject screen;
         long viewRevision;
+        int scrollY;
         Map<String, String> values;
         final View scroll = new View();
         View fullBleedHost;
-        LinearLayout modalBody;
+        Dialog routeDialog;
+        LinearLayout modalBody, modalBar;
         FrameLayout modalViewport;
         View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         void syncPictureInPictureLayout() {}
+        void restoreFocus() {}
+        void resumeComponents() {}
         void update() {
             // Stand in for rebuilding the view subtree and keep the actual display-root sync below.
             fullBleedHost = screen.fullBleed ? (fullBleedHost != null ? fullBleedHost : new View()) : null;
@@ -1586,16 +1631,28 @@ class DisplayRootSyncFixture {
         }
     }
 
-    final FrameLayout viewport = new FrameLayout();
+    final FrameLayout viewport = new FrameLayout(this);
+    final KeepAwake keepAwake = new KeepAwake();
+    final Map<String, ArrayList<Frame>> stacks = new HashMap<>();
+    final boolean foreground = true;
+    long clipboardGeneration;
     Frame current;
     int themeApplied = 0;
     int background() { return 0xFFFFFFFF; }
     int themeBackgroundColor(JSONObject theme, int fb) { return theme != null ? theme.bgColor : fb; }
     void applyScreenTheme(Frame f) { themeApplied++; }
+    LinearLayout column() { return new LinearLayout(); }
+    LinearLayout row() { return new LinearLayout(); }
+    Window getWindow() { return new Window(); }
+    Resources getResources() { return new Resources(); }
+    void back() {}
+    void watch(Frame f) {}
     void toolbar() {}
     void applyActionReply(Frame f, JSONObject response) {
 `+actionReplySec+`
     }
+    void show(Frame frame) {
+`+showMountSec+`
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
 
     public static void main(String[] args) {
@@ -1604,8 +1661,7 @@ class DisplayRootSyncFixture {
         Frame main = host.new Frame();
         main.screen = new JSONObject(false, 0xFF111111);
         main.update();
-        host.current = main;
-        host.syncDisplayRoot(main);
+        host.show(main);
         check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.scroll && host.themeApplied == 1,
             "initial non-fullBleed screen did not mount scroll");
 
@@ -1619,12 +1675,11 @@ class DisplayRootSyncFixture {
 
         Frame sheet = host.new Frame();
         sheet.modal = true;
-        sheet.modalBody = new LinearLayout();
-        sheet.modalViewport = new FrameLayout();
         sheet.screen = new JSONObject(true, 0xFF06060B);
         sheet.update();
-        host.current = sheet;
-        host.syncDisplayRoot(sheet);
+        host.show(sheet);
+        check(sheet.routeDialog.showing && sheet.modalViewport.getParent() == sheet.routeDialog.content,
+            "new sheet did not show its viewport in the dialog");
         check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.fullBleedHost,
             "fullBleed sheet did not mount fullBleedHost in modalViewport");
         check(sheet.modalBody.bg == 0xFF06060B, "fullBleed sheet did not apply theme bg to modalBody");
