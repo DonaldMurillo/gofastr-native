@@ -18,6 +18,30 @@ This repository holds two Go modules, tagged separately:
   `ZStack` `WRAP_CONTENT` sizing, bounded `MaxHeight`/`MaxWidth` scroll views,
   `ClipToBounds` rounded clipping, sideways `±90°` container layout, and
   responsive `"center"` overlay width caps.
+- Fixed: the runtime no longer keeps the `value` of a `Secure`
+  `ViewTextInput` in action receipts or continuation receipts, and does not
+  pass it to presentation, file or service continuations. Retries are
+  matched against an HMAC of the whole submission, keyed per `Runtime`; the
+  same hash now covers secure form fields, which used plain SHA-256.
+- Fixed: UIKit `view/v1` images are bounded before decoding: `data:` sources
+  at 512 KiB, HTTPS downloads at 8 MiB as they stream in, and pixel size by
+  the image header (at most 16,384 px a side and 4096 × 4096 pixels, as on
+  the desktop). Images decode to at most 4096 px a side. Image requests use an ephemeral session
+  with no cookies or URL cache and follow only HTTPS redirects.
+- Fixed: text inputs on UIKit, Android, WebView and the desktop GPU renderer
+  now accept only what Go's validation does. They drop control characters,
+  turn line breaks into spaces in single-line fields, and stop at
+  `MaxLength` runes and the new `nativeui.MaxTextInputBytes` (8192 bytes),
+  with or without `MaxLength`. An app that echoes `value` back into `Value`
+  no longer fails validation. WebView sends `MaxLength` as
+  `data-gfw-max-length` instead of `maxlength`. Android secure text inputs
+  set `IME_FLAG_NO_PERSONALIZED_LEARNING`.
+- Fixed: the desktop GPU renderer refuses a `data:` image whose decoded payload
+  is over 512 KiB before decoding it, without relying on `view/v1` validation.
+- Tests: secure text inputs are checked as password fields on WebView (script
+  builder and `set-value` patch) and Android (input type and IME flag), and
+  the image decode bounds on Android (byte cap and `inSampleSize`) and the
+  desktop (header side and byte cap) are checked with oversized inputs.
 - Add UIKit-only `view/v1` gesture options for
   `ViewGestures.OnSwipe` (`SwipeAction` with directional and 1–4 finger touch
   counts plus VoiceOver actions), `ScrubAction.InstantDrag` (immediate
