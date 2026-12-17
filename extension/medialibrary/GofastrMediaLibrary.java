@@ -51,9 +51,15 @@ import org.json.JSONObject;
  * activity foreground state through {@link Application.ActivityLifecycleCallbacks}
  * and cancels active queries on pause, stop, or destroy.
  *
- * <p>Note: this adapter does not read the explicit-action flag that adapter API 2
- * passes to {@link Extensions.ServiceFactory#perform}, and {@link ExtensionHost#choose} delivers
- * one {@link Uri} per system picker launch.
+ * <p>Reads the explicit-action flag that adapter API 2 passes to
+ * {@link Extensions.ServiceFactory#perform}. Without an admitted action,
+ * {@code pick-media} settles as {@code cancelled} before opening the system
+ * picker, and {@code list-albums} settles as {@code cancelled} instead of
+ * showing a permission prompt; it still lists albums when access is already
+ * granted. {@code access-status}, {@code browse-album}, {@code thumbnail} and
+ * {@code release} never show UI or prompts and run without an admitted action.
+ * The overloads without the flag count as not admitted.
+ * {@link ExtensionHost#choose} delivers one {@link Uri} per system picker launch.
  */
 public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
     private static final int MAX_SCANNED_ROWS = 4096;
@@ -107,8 +113,25 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
         return MediaLibraryPolicy.supportedOperations(isContentResolverAvailable(activity));
     }
 
+    /** Direct calls without the admission flag are treated as not admitted. */
     @Override
     public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, false, null, result);
+    }
+
+    @Override
+    public void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Consumer<JSONObject> result) {
+        perform(host, request, admittedAction, null, result);
+    }
+
+    /**
+     * Runs a request. {@code admittedAction} is true only for a current foreground
+     * user action. {@code pick-media} opens the system picker only when it is true,
+     * and {@code list-albums} shows a permission prompt only when it is true.
+     */
+    @Override
+    public void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                        Consumer<JSONObject> result) {
         if (result == null) {
             return;
         }
@@ -123,6 +146,12 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             parsed = parseRequest(request);
         } catch (IllegalArgumentException | JSONException error) {
             host.post(() -> sink.accept(MediaLibraryPolicy.Outcome.failed("Invalid media library request.")));
+            return;
+        }
+
+        if (MediaLibraryPolicy.OP_PICK_MEDIA.equals(parsed.operation) && !admittedAction) {
+            host.post(() -> sink.accept(MediaLibraryPolicy.Outcome.cancelled(
+                    "Media picker requires a user action.")));
             return;
         }
 
@@ -154,7 +183,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                 return;
             }
             case MediaLibraryPolicy.OP_LIST_ALBUMS:
-                performListAlbums(host, policy, handle, activity, parsed);
+                performListAlbums(host, policy, handle, activity, parsed, admittedAction);
                 return;
             case MediaLibraryPolicy.OP_BROWSE_ALBUM:
                 performBrowseAlbum(host, policy, handle, activity, parsed);
@@ -178,10 +207,12 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             MediaLibraryPolicy policy,
             MediaLibraryPolicy.OperationHandle handle,
             Activity activity,
-            ParsedRequest parsed) {
+            ParsedRequest parsed,
+            boolean admittedAction) {
         CancellationSignal signal = new CancellationSignal();
         handle.setCancelAction(signal::cancel);
-        executeOperation(host, policy, handle, () -> listAlbums(host, policy, handle, activity, parsed, signal, true));
+        executeOperation(host, policy, handle,
+                () -> listAlbums(host, policy, handle, activity, parsed, signal, true, admittedAction));
     }
 
     private void listAlbums(
@@ -191,7 +222,8 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             Activity activity,
             ParsedRequest parsed,
             CancellationSignal signal,
-            boolean mayPrompt) {
+            boolean mayPrompt,
+            boolean admittedAction) {
         MediaLibraryPolicy.PermissionSnapshot before = snapshotPermissions(activity, signal);
         String access = policy.classifyAccess(handle, parsed.kind, before);
         if (MediaLibraryPolicy.ACCESS_UNAVAILABLE.equals(access)) {
@@ -202,6 +234,11 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
             String[] missing = policy.permissionsToPrompt(parsed.kind, before);
             if (missing.length == 0) {
                 policy.failOperation(handle, MediaLibraryPolicy.Outcome.denied("Media library read permission is not declared."));
+                return;
+            }
+            if (!admittedAction) {
+                policy.failOperation(handle, MediaLibraryPolicy.Outcome.cancelled(
+                        "Media library access prompt requires a user action."));
                 return;
             }
             host.post(() -> requestListPermissions(host, policy, handle, activity, parsed, signal, missing));
@@ -250,7 +287,7 @@ public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
                     return;
                 }
                 executeOperation(host, policy, handle,
-                        () -> listAlbums(host, policy, handle, activity, parsed, signal, false));
+                        () -> listAlbums(host, policy, handle, activity, parsed, signal, false, true));
             });
         } catch (RuntimeException error) {
             policy.setAwaitingSystemUi(handle, false);
