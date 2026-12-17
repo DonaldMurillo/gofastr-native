@@ -77,6 +77,15 @@ func TestAndroidViewTreeAccessibilityActions(t *testing.T) {
 	disabledScrubNode := node(map[string]any{"id": "locked", "kind": "box", "disabled": true, "gestures": map[string]any{
 		"onScrub": map[string]any{"action": "set-life", "initialValue": 20, "step": 1, "fastStep": 5},
 	}})
+	swipeNode := node(map[string]any{"id": "seat1", "kind": "box", "gestures": map[string]any{
+		"onSwipe": map[string]any{"action": "toggle_drawer", "direction": "any", "touches": 2, "haptic": "light", "values": map[string]string{"seat": "p1"}},
+	}})
+	disabledSwipeNode := node(map[string]any{"id": "seat2", "kind": "box", "disabled": true, "gestures": map[string]any{
+		"onSwipe": map[string]any{"action": "toggle_drawer", "direction": "left", "touches": 2},
+	}})
+	disabledButtonSwipeNode := node(map[string]any{"id": "btn1", "kind": "button", "disabled": true, "gestures": map[string]any{
+		"onSwipe": map[string]any{"action": "toggle_drawer"},
+	}})
 	seatA := node(zone("seat", map[string]string{"table": "1"}, "Seat A"))
 	seatB := node(zone("seat", nil, ""))
 	seatC := node(zone("seat", nil, ""))
@@ -97,6 +106,7 @@ class ViewAccessibilityFixture {
     static class MountedNode {
         JSONObject node;
         final View view = new View();
+        View sidewaysInner = null;
         boolean actionsDisabled, motionPressActive;
         float motionTX, motionTY;
         ValueAnimator motionAnimator;
@@ -128,6 +138,13 @@ class ViewAccessibilityFixture {
     int transforms = 0;
 
     void applyMotionTransformAndBindings(MountedNode m, JSONObject motion) { transforms++; }
+    boolean fireAction(JSONObject a) {
+        if (a == null) return false;
+        String act = a.optString("action", "");
+        if (onAction == null || act.isEmpty()) return false;
+        onAction.accept(act, decodeValues(a.optJSONObject("values")));
+        return true;
+    }
     static Map<String, String> decodeValues(JSONObject obj) {
         Map<String, String> out = new HashMap<>();
         if (obj == null) return out;
@@ -212,6 +229,28 @@ class ViewAccessibilityFixture {
             "equal step/fastStep should not duplicate actions: " + titles(eqScrubs));
         check(tree.accessibilityActions(new MountedNode(`+disabledScrubNode+`)).isEmpty(),
             "disabled scrub node offered TalkBack actions");
+
+        tree.sent.clear();
+        tree.sentValues.clear();
+        MountedNode swipeCard = new MountedNode(`+swipeNode+`);
+        List<NodeAction> swipes = tree.accessibilityActions(swipeCard);
+        check(titles(swipes).equals(List.of("Swipe: toggle drawer")), "swipe action titles: " + titles(swipes));
+        swipes.get(0).run.run();
+        check(tree.sent.equals(List.of("toggle_drawer")), "swipe actions sent: " + tree.sent);
+        check(tree.sentValues.get(0).equals(Map.of("seat", "p1")), "swipe values: " + tree.sentValues.get(0));
+        check(swipeCard.view.haptics == 1, "swipe TalkBack action did not fire haptic");
+        // Disabling node after action creation must still block execution when triggered.
+        tree.sent.clear();
+        swipeCard.actionsDisabled = true;
+        swipes.get(0).run.run();
+        check(tree.sent.isEmpty(), "disabled swipe TalkBack action still ran after disabling");
+        swipeCard.actionsDisabled = false;
+        check(tree.accessibilityActions(new MountedNode(`+disabledSwipeNode+`)).isEmpty(),
+            "disabled swipe node offered TalkBack actions");
+        MountedNode disabledBtnSwipe = new MountedNode(`+disabledButtonSwipeNode+`);
+        disabledBtnSwipe.actionsDisabled = false; // simulates ownsControl where node.disabled is true
+        check(tree.accessibilityActions(disabledBtnSwipe).isEmpty(),
+            "disabled control with onSwipe offered TalkBack actions");
     }
 `+strings.Join([]string{dispatch, snap, spoken, actions}, "\n")+"\n}")
 }
@@ -245,16 +284,16 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || scrub != null || drag != null || motion != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
-			"wantsFocus = tap != null || hold != null || offersSnaps;",
-			"else if (tap != null || hold != null) {\n                wantsFocus = true;",
+			"wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;",
+			"else if (tap != null || hold != null || swipe != null) {\n                wantsFocus = true;",
 			"else if (scrub != null) {\n                wantsFocus = true;",
 			"cancelScrub(mounted);",
 			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",
 			"view.setEnabled(!mounted.actionsDisabled);",
 			"view.setEnabled(false);\n            view.setClickable(true);",
-			"attachDragGesture(view, drag);\n            if (!(view instanceof Button)) {\n                // Keyboard and TalkBack reach the \"Drop on\" actions from here.\n                view.setFocusable(true);",
+			"attachDragGesture(view, drag, tap, hold);\n            if (!(view instanceof Button)) {\n                // Keyboard and TalkBack reach the \"Drop on\" actions from here.\n                view.setFocusable(true);",
 		}},
 		{"motion", motion, []string{
 			"view.setFocusable(tap != null || hold != null || offersSnaps);",
@@ -263,9 +302,10 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 		}},
 		{"drag", drag, []string{
 			`drag.optString("excludeTargetId", "")`,
+			`drag.optBoolean("tapMultiply", false)`,
 			"findDropZone(rawX, rawY, excludeId)",
 			"target.view.getOverlay().add(highlight);",
-			"clearHighlight();\n                        if (target != null) {\n                            dispatchDrop(target, payload, finalCount, wasRemove);",
+			"clearHighlight();\n                        hideDragOverlay();\n                        if (target != null) {\n                            dispatchDrop(target, payload, finalCount, wasRemove);",
 		}},
 		{"accessibility", a11y, []string{
 			"view.setContentDescription(label.isEmpty() ? null : label);",
