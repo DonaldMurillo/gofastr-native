@@ -18,6 +18,11 @@ This repository holds two Go modules, tagged separately:
   requires a user action.") and AR placement settles as `cancelled` ("AR
   placement requires a user action."). The overloads without the flag count
   as not admitted. AR availability checks are unchanged.
+- CI: the render/ios UIKit Swift checks moved out of the `macOS desktop` job
+  into three parallel `macOS UIKit (n/3)` jobs, each running part of the
+  same test list with a 25-minute test timeout and a 35-minute job limit. As
+  one step they could pass Go's 30-minute test timeout on a slow runner. The
+  `macOS desktop` job's limit is now 40 minutes.
 - Bring native Android (`render/android`) to parity with UIKit for `view/v1`
   gestures and layout: add `ViewGestures.OnSwipe` (1–4 finger rotation-aware
   swipes, `LocalMutation` scoping, and TalkBack custom actions on enabled
