@@ -57,6 +57,48 @@ func TestUIKitViewActionQueueLifecycleContracts(t *testing.T) {
 	}
 }
 
+// TestUIKitViewRefreshSurvivesDisappear pins the view-screen read flag.
+// refreshViewTree sets viewLoading and only its reply clears it, but
+// disappearing or suspending bumps revision, which drops that reply. Unless
+// those paths clear viewLoading, startWatch never runs again on that screen.
+// The dropped read is also repeated on the next appearance, because Go may
+// already hold the viewport it carried.
+func TestUIKitViewRefreshSurvivesDisappear(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	method := func(t *testing.T, signature string) string {
+		t.Helper()
+		_, after, exists := strings.Cut(native, signature)
+		body, _, closed := strings.Cut(after, "\n    }\n")
+		if !exists || !closed {
+			t.Fatalf("missing UIKit method %s", signature)
+		}
+		return body
+	}
+	requireTokens(t, method(t, "private func startWatch("), "live watch must wait for an in-flight view read", "!viewLoading")
+	for _, signature := range []string{"override func viewWillDisappear(", "func suspendReads("} {
+		t.Run(signature, func(t *testing.T) {
+			body := method(t, signature)
+			bump := strings.Index(body, "revision += 1")
+			mark := strings.Index(body, "if viewLoading { viewNeedsRefresh = true }\n        viewLoading = false\n")
+			if bump < 0 || mark < 0 || mark < bump {
+				t.Fatal("dropping a view read by bumping revision must clear viewLoading and mark the view for refresh")
+			}
+		})
+	}
+	for _, signature := range []string{"override func viewWillAppear(", "func resumeVisibleReads("} {
+		t.Run(signature, func(t *testing.T) {
+			requireTokens(t, method(t, signature), "returning to a view screen must repeat a dropped view read",
+				"screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }")
+		})
+	}
+	refresh := method(t, "private func refreshViewTree(")
+	reset := strings.Index(refresh, "viewNeedsRefresh = false")
+	start := strings.Index(refresh, "viewLoading = true")
+	if reset < 0 || start < 0 || reset > start {
+		t.Fatal("refreshViewTree must clear viewNeedsRefresh when it starts a read")
+	}
+}
+
 func TestUIKitViewTreeSwiftDecodeAndSwirl(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("Swift host checks require macOS")

@@ -99,13 +99,17 @@ The adapter shares one process-wide `OfflineMapsPolicy` instance per canonical
 storage root directory so recreating an activity cannot run overlapping writes
 or exceed `MaxPacks`.
 
-`download` requires the hosting Android activity to be resumed when `perform`
-runs; if the activity is paused, stopped, finishing, destroyed, or otherwise
-not resumed, `download` settles as `cancelled` without opening a network
-connection. Because adapter API 2 `ServiceFactory.perform` does not receive
-Go's explicit-action flag, a continuation or deferred reply that arrives while
-the activity is resumed can still invoke `download` unless the Go route gates
-it.
+`download` requires an admitted foreground action and a resumed hosting
+activity. The adapter overrides the adapter API 2
+`ServiceFactory.perform(host, request, admittedAction, owner, result)`
+overload. The renderer passes `admittedAction` as true only for a current
+foreground user action, so a continuation or deferred reply settles
+`download` as `cancelled` with a fixed message and opens no network
+connection. A direct call through the overloads that carry no flag counts as
+not admitted. If the activity is paused, stopped, finishing, destroyed, or
+otherwise not resumed, `download` also settles as `cancelled` without opening
+a network connection. `list`, `status`, `delete` and `clear` do not need an
+admitted action.
 
 `OfflineMapsPolicy.java` owns the pure-Java HTTPS tile fetch, Slippy Map tile
 enumeration, per-tile PNG/JPEG/WebP magic-byte verification, byte and
@@ -142,7 +146,9 @@ settle requests as `unsupported`.
     traversal `packId` refusal, and `clear` orphan sweeping.
   - `TestAndroidGofastrOfflineMapsAdapterJVM` compiles and runs unmodified
     `GofastrOfflineMaps.java` and `OfflineMapsPolicy.java` against minimal
-    Android stubs covering capability/operation discovery, bounds-key checks,
+    Android stubs covering capability/operation discovery, bounds-key and
+    required-key messages, a fixed message with no storage path, pack ID or
+    tile coordinate when a tile write fails,
     metered/offline `ConnectivityManager` gating, single-settlement sink
     behavior, operation-scoped pause/stop/destroy callbacks with delayed
     removal, fixed messages for malformed bounds and executor rejection,
@@ -150,8 +156,11 @@ settle requests as `unsupported`.
     recreated factories, and the resumed-activity gate for `download`.
 - `TestAndroidOfflineMapsCompileAgainstSDK` (`javac --release 11`) and
   `GOWORK=off go run ./cmd/gofastr-native extension check --pkg ./extension/offlinemaps --java`
-  passed locally against SDK platform `android-36`. The package-level CI log
-  reports the Go package result and omits individual test outcomes.
+  passed locally against SDK platform `android-36`. The compile test skips
+  when it finds no SDK platform `android.jar`, and the `--java` check then
+  reports Java compilation as not checked. CI runs `go test` without `-v`, so
+  its log reports the Go package result and does not show whether this test
+  compiled or skipped.
 - `GOWORK=off go vet ./extension/offlinemaps/...` and
   `GOWORK=off GOOS=linux CGO_ENABLED=0 go vet ./extension/offlinemaps/...`.
 

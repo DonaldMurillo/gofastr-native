@@ -51,8 +51,8 @@ import org.json.JSONObject;
  * activity foreground state through {@link Application.ActivityLifecycleCallbacks}
  * and cancels active queries on pause, stop, or destroy.
  *
- * <p>Note: adapter API 2 {@link Extensions.ServiceFactory#perform} does not
- * receive Go's explicit-action flag, and {@link ExtensionHost#choose} delivers
+ * <p>Note: this adapter does not read the explicit-action flag that adapter API 2
+ * passes to {@link Extensions.ServiceFactory#perform}, and {@link ExtensionHost#choose} delivers
  * one {@link Uri} per system picker launch.
  */
 public final class GofastrMediaLibrary implements Extensions.ServiceFactory {
