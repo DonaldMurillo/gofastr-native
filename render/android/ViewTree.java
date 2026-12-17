@@ -3253,9 +3253,8 @@ final class ViewTree {
 
     private void applyTypography(TextView tv, JSONObject typo) {
         if (typo == null) {
-            if (tv instanceof EditText && currentTheme != null && "dark".equals(currentTheme.optString("appearance", ""))) {
-                tv.setTextColor(0xFFF8FAFC);
-                tv.setHintTextColor(0x88F8FAFC);
+            if (tv instanceof EditText) {
+                applyDefaultEditTextInk(tv);
             }
             return;
         }
@@ -3263,6 +3262,7 @@ final class ViewTree {
         if (Build.VERSION.SDK_INT >= 26 && !(tv instanceof EditText)) {
             if (typo.optBoolean("adjustsToFit", false) && size >= 24) {
                 tv.setMaxLines(1);
+                tv.setEllipsize(null);
                 int maxSp = Math.max(24, (int) Math.round(size));
                 int minSp = Math.max(12, Math.min(maxSp - 1, (int) Math.round(size * 0.45)));
                 tv.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
@@ -3272,6 +3272,8 @@ final class ViewTree {
                 if (typo.optBoolean("adjustsToFit", false)) {
                     tv.setMaxLines(1);
                     tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                } else {
+                    tv.setEllipsize(null);
                 }
             }
         } else if (size > 0) {
@@ -3291,9 +3293,8 @@ final class ViewTree {
             if (tv instanceof EditText) {
                 tv.setHintTextColor(Color.argb(136, Color.red(c), Color.green(c), Color.blue(c)));
             }
-        } else if (tv instanceof EditText && currentTheme != null && "dark".equals(currentTheme.optString("appearance", ""))) {
-            tv.setTextColor(0xFFF8FAFC);
-            tv.setHintTextColor(0x88F8FAFC);
+        } else if (tv instanceof EditText) {
+            applyDefaultEditTextInk(tv);
         }
         switch (typo.optString("align", "")) {
             case "center": tv.setGravity(Gravity.CENTER); break;
@@ -3311,6 +3312,17 @@ final class ViewTree {
             float dxPx = dpFloat(shadow.optDouble("dx", 0.0));
             float dyPx = dpFloat(shadow.optDouble("dy", 1.0));
             tv.setShadowLayer(radiusPx, dxPx, dyPx, shadowColor);
+        }
+    }
+
+    private void applyDefaultEditTextInk(TextView tv) {
+        String app = currentTheme == null ? "" : currentTheme.optString("appearance", "");
+        if ("dark".equals(app)) {
+            tv.setTextColor(0xFFF8FAFC);
+            tv.setHintTextColor(0x88F8FAFC);
+        } else if ("light".equals(app)) {
+            tv.setTextColor(0xFF111827);
+            tv.setHintTextColor(0x88111827);
         }
     }
 

@@ -16,11 +16,14 @@ This repository holds two Go modules, tagged separately:
   `Draggable` coexistence, rotation-aware `findDropZone` hit-testing (preferring
   the topmost/last matching target), 240 ms monotonic-clock post-gesture button
   tap suppression, `ScreenTheme` / `FullBleed` chrome-free view-only hosting
-  (including sheet dialogs and theme-aware toolbar title ink), positioned
-  `ZStack` `WRAP_CONTENT` sizing, bounded `MaxHeight`/`MaxWidth` scroll views,
+  (including sheet dialogs, live full-bleed refresh toggling, and theme-aware
+  toolbar title and `TextInput` ink), positioned `ZStack` `WRAP_CONTENT` sizing,
+  cross-axis `HStack`/`VStack` alignment and `SpacerView` sizing, bounded
+  `MaxHeight`/`MaxWidth` scroll views, `cover`/`fill` image bounds,
+  `AdjustsToFit` display scaling (24 sp+) and single-line truncation,
   `ClipToBounds` rounded clipping, sideways `±90°` container layout, gradient
-  card borders, and responsive `"center"` overlay caps (`620dp`/`420dp`,
-  `heightShare = 0.9`).
+  card borders, and `"fullscreen"`/`"center"` overlay viewport fill, insets, and
+  width caps (`620dp`/`420dp`, `heightShare = 0.9`).
 - Fixed: UIKit `view/v1` screens kept live watch off after a view refresh
   was still in flight when the screen disappeared or the app was suspended.
   Those paths now clear the in-flight flag, and the screen reads the view
