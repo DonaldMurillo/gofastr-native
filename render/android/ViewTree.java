@@ -3210,19 +3210,18 @@ final class ViewTree {
         if (typo == null) return;
         double size = typo.optDouble("size", 0);
         if (Build.VERSION.SDK_INT >= 26 && !(tv instanceof EditText)) {
-            if (typo.optBoolean("adjustsToFit", false) && size > 0) {
+            if (typo.optBoolean("adjustsToFit", false) && size >= 24) {
                 tv.setMaxLines(1);
-                int maxSp = Math.max(12, (int) Math.round(size));
-                int minSp = Math.max(10, Math.min(maxSp - 1, (int) Math.round(size * 0.45)));
-                if (maxSp > minSp) {
-                    tv.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
-                } else {
-                    tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
-                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
-                }
+                int maxSp = Math.max(24, (int) Math.round(size));
+                int minSp = Math.max(12, Math.min(maxSp - 1, (int) Math.round(size * 0.45)));
+                tv.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
             } else {
                 tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
                 if (size > 0) tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+                if (typo.optBoolean("adjustsToFit", false)) {
+                    tv.setMaxLines(1);
+                    tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                }
             }
         } else if (size > 0) {
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
@@ -4170,13 +4169,14 @@ final class ViewTree {
     }
 
     private void updateImage(NodeImageView iv, JSONObject node) {
-        switch (node.optString("contentMode", "")) {
+        String mode = node.optString("contentMode", "");
+        switch (mode) {
             case "cover": iv.setScaleType(ImageView.ScaleType.CENTER_CROP); break;
             case "fill": iv.setScaleType(ImageView.ScaleType.FIT_XY); break;
             case "center": iv.setScaleType(ImageView.ScaleType.CENTER); break;
             default: iv.setScaleType(ImageView.ScaleType.FIT_CENTER); break;
         }
-        iv.setAdjustViewBounds(true);
+        iv.setAdjustViewBounds(!"cover".equals(mode) && !"fill".equals(mode));
         String tint = node.optString("tintHex", "");
         iv.tint = tint.isEmpty() ? null : parseHexColor(tint, Color.WHITE);
         iv.placeholder = parseHexColor(node.optString("placeholderHex", ""), 0x1F808080);
@@ -4396,7 +4396,17 @@ final class ViewTree {
             int max = node.optInt("maxLength", 0);
             edit.setFilters(max > 0 ? new InputFilter[] { new CodePointLengthFilter(max) } : new InputFilter[0]);
             edit.setEnabled(!node.optBoolean("disabled", false));
-            applyTypography(edit, node.optJSONObject("typography"));
+            JSONObject typo = node.optJSONObject("typography");
+            applyTypography(edit, typo);
+            boolean darkTheme = currentTheme != null && "dark".equals(currentTheme.optString("appearance", ""));
+            String explicitHex = typo == null ? "" : typo.optString("colorHex", "");
+            if (explicitHex.isEmpty() && darkTheme) {
+                edit.setTextColor(0xFFF8FAFC);
+                edit.setHintTextColor(0x88F8FAFC);
+            } else if (!explicitHex.isEmpty()) {
+                int c = parseHexColor(explicitHex, Color.WHITE);
+                edit.setHintTextColor(Color.argb(136, Color.red(c), Color.green(c), Color.blue(c)));
+            }
             if (node.optString("changeAction", "").isEmpty() && changePending) {
                 handler.removeCallbacks(changeTask);
                 changePending = false;
@@ -4924,10 +4934,16 @@ final class ViewTree {
             panel = new PanelFrame(context);
             panel.setClickable(true);
             scroll = new ScrollView(context);
+            boolean isFullscreen = "fullscreen".equals(style);
+            scroll.setFillViewport(isFullscreen);
             content = new LinearLayout(context);
             content.setOrientation(LinearLayout.VERTICAL);
-            scroll.addView(content, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            panel.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            scroll.addView(content, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    isFullscreen ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT));
+            panel.addView(scroll, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    isFullscreen ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT));
             FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             switch (style) {
                 case "center":
@@ -4993,9 +5009,10 @@ final class ViewTree {
             panel.setClipToOutline(true);
             panel.setElevation("fullscreen".equals(style) ? 0f : dpFloat(8));
             JSONObject pad = s == null ? null : s.optJSONObject("padding");
+            int defaultPad = "fullscreen".equals(style) ? 0 : 16;
             padding = new int[] {
-                dp(pad == null ? 16 : pad.optDouble("leading", 0)), dp(pad == null ? 16 : pad.optDouble("top", 0)),
-                dp(pad == null ? 16 : pad.optDouble("trailing", 0)), dp(pad == null ? 16 : pad.optDouble("bottom", 0)),
+                dp(pad == null ? defaultPad : pad.optDouble("leading", 0)), dp(pad == null ? defaultPad : pad.optDouble("top", 0)),
+                dp(pad == null ? defaultPad : pad.optDouble("trailing", 0)), dp(pad == null ? defaultPad : pad.optDouble("bottom", 0)),
             };
             applyPadding();
         }
