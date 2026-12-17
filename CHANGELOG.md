@@ -366,7 +366,8 @@ job records. Read it with these corrections:
 
 Known issues in v0.6.0 fixed on `main` since, to ship in the next release,
 include the following. v0.6.0 itself does not have these fixes. Other fixes
-to v0.6.0 code are in the entries above; open issues are tracked separately.
+to v0.6.0 code are in the entries above. This list does not cover v0.6.0
+issues that are still open.
 
 - WebView's reduced-motion `fade-out` hid the node at once and ignored
   `DelayMs`: the reduced-motion rule set `animation: none` and `opacity: 0`,
