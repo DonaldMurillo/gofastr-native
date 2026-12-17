@@ -78,7 +78,7 @@ jobs:
     # Windows. They need no window.
     name: macOS desktop
     runs-on: macos-latest
-    timeout-minutes: 55
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
 
@@ -120,6 +120,34 @@ jobs:
       - name: Canvas accessibility with UIKit
         run: go test -v -count=1 ./extension/canvas -run '^TestCanvas(UIKitAccessibility|AccessibilitySourceContracts)$'
 
+  macos-uikit:
+    # The render/ios Swift and UIKit checks, split into shards that run in
+    # parallel with the macOS desktop job. Run as one step they took 20 to 30
+    # minutes and could pass Go's test timeout on a slow runner. Each shard
+    # takes about 6 to 13 minutes. A test name added to the UIKit checks goes
+    # in exactly one shard's pattern.
+    name: macOS UIKit (${{ matrix.shard }}/3)
+    runs-on: macos-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: 1
+            run: '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestFileStreamsUIKitSimulatorCompile|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks)$'
+          - shard: 2
+            run: '^(TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership)$'
+          - shard: 3
+            run: '^(TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip)$'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: "**/go.sum"
+
       - name: UIKit Swift checks
-        timeout-minutes: 35
-        run: go test -v -count=1 -timeout=30m ./render/ios -run '^(TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitFormAndProgressRuntime|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestComponentsUIKitOptimizedCompiles|TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestFileStreamsUIKitSimulatorCompile|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip)$'
+        run: go test -v -count=1 -timeout=25m ./render/ios -run "$RUN_PATTERN"
+        env:
+          RUN_PATTERN: ${{ matrix.run }}
