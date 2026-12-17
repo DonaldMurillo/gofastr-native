@@ -44,8 +44,15 @@ or `unsupported`. `ready` describes device support. Placement still needs
 camera purpose text and permission. App launch, capability negotiation and
 `ar.Check` do not open the camera or prompt.
 
-Use `ar.Place` in a separate explicit action. On a supported device, the
-camera opens after permission is granted. Move the device until it detects
+Use `ar.Place` in a separate explicit action. The placement screen opens
+only for an admitted action: the reply to the Go action the user just ran,
+while its screen is still the visible, active foreground screen. A request
+from a continuation, a legacy dispatch or a deferred reply, or one that
+arrives after the screen left the foreground, settles as `cancelled` with the
+message "AR placement requires a user action." before the screen or the
+camera permission prompt can appear. `ar.Check` shows no UI and runs without
+an admitted action. On a supported device, the camera opens after permission
+is granted. Move the device until it detects
 a horizontal or vertical surface, then tap it or aim the reticle and choose
 **Place at center**. **Done** becomes available after ARKit adds the anchor.
 A completed continuation receives exactly three values in `result.AR.Position`
@@ -69,6 +76,11 @@ GOWORK=off go test ./cmd/gofastr-native -run '^TestIOSAR'
 
 The executable Swift contract checks cover camera-free discovery, delayed and
 stale authorization, invalid anchor data, and cleanup before one-shot settlement.
+`TestUIKitScanARAdmissionSourceContract` checks the admission gate on any OS.
+`TestUIKitScanARAdmissionGate` runs the service runner with Mac Catalyst in
+CI and checks that `place` settles as `cancelled` without an admitted
+foreground action while `check` still completes. That check needs macOS with
+Xcode and is **NOT RUN** outside CI.
 The iOS device and simulator SDK builds link the example with generated Go
 bindings. The source-wiring check also runs on hosts without Xcode.
 
