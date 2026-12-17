@@ -2083,9 +2083,12 @@ opaque tokens shared process-wide across activity recreation, exported
 thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
 and I/O errors settle with fixed path-free messages. Operations require a
 resumed hosting activity tracked through
-`Application.ActivityLifecycleCallbacks` (the adapter does not read the
-explicit-action flag that adapter API 2 passes to `perform`, and
-`ExtensionHost.choose` delivers a single `Uri` per picker launch). WebView omits the adapter and settles
+`Application.ActivityLifecycleCallbacks`, and `ExtensionHost.choose` delivers
+a single `Uri` per picker launch. Without an admitted action (the
+explicit-action flag adapter API 2 passes to `perform`), `pick-media` settles
+as `cancelled` before opening the picker and `list-albums` settles as
+`cancelled` instead of prompting; read-only operations that never prompt still
+run. WebView omits the adapter and settles
 as `unsupported`.
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and
@@ -2097,8 +2100,8 @@ prompts after a partial grant, permission narrowing, selected-row removal and
 activity finish at final delivery, visibility check timeouts before and during
 a provider query, off-thread cancellation and shared worker availability,
 sticky pause cancellation, worker-only provider queries, picker failure and
-cancellation, cursor and cumulative staging limits, and process-wide policy
-sharing).
+cancellation, cursor and cumulative staging limits, process-wide policy
+sharing, and the admitted-action gate through every `perform` overload).
 Unmodified Java sources
 compiled against local `android-36` `android.jar` (`--release 11`, **SKIPPED in CI** when no Android
 SDK is installed) and passed `gofastr-native extension check --pkg
