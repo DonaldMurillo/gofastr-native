@@ -341,7 +341,10 @@ job records. Read it with these corrections:
   verified. What ran for UIKit was compilation for the iOS Simulator SDK, with
   no app launched.
 - Android emulator (Pixel 5 API 34) runs of the same features: **NOT RUN** /
-  not verified. What ran was Go tests and JVM fixtures in `render/android`.
+  not verified. What ran was Go tests. The Android `view/v1` JVM fixtures are
+  in `cmd/gofastr-native` (`android_view_tree_test.go`); they skip when no
+  `java` is on the runner, and the CI log is not verbose, so it does not show
+  whether they ran.
 - Chromium WebView preview runs of the same features: **NOT RUN** / not
   verified. What ran was the WebView Node tests (`node --test`) and Go tests
   in `render/webview`.
@@ -349,9 +352,10 @@ job records. Read it with these corrections:
   settlement: **NOT RUN** / not verified.
 - "Go unit, race, and contract tests ... passed in CI" overstates CI. CI ran
   `go test ./...`, `go test -race` on `./device/audio/...` only, and the
-  WebView Node tests. The UIKit `view/v1` round-trip tests did not run in CI
-  at v0.6.0; the macOS job compiled the UIKit sources
-  (`TestComponentsUIKitOptimizedCompiles`). The CI log does not show whether
+  WebView Node tests. The macOS job compiled the UIKit sources
+  (`TestComponentsUIKitOptimizedCompiles`) and passed 13 other UIKit Swift
+  contract checks, all for earlier features; none of the `view/v1` round-trip
+  tests was among them. The CI log does not show whether
   the `render/android` tests that need an Android SDK ran or skipped.
 - `docs/design/status.md` at v0.6.0 said Android SDK 36 compilation of
   `extension/transfers` passed locally. Nothing recorded it; it is **NOT RUN**
@@ -360,9 +364,13 @@ job records. Read it with these corrections:
   of the v0.6.0 `view/v1` and canvas features remain **NOT RUN**, as
   `docs/design/status.md` said at v0.6.0.
 
-Known issues in v0.6.0, fixed on `main` since and to ship in the next
-release (v0.7.0). v0.6.0 itself does not have these fixes:
+Known issues in v0.6.0 fixed on `main` since, to ship in the next release,
+include the following. v0.6.0 itself does not have these fixes. Other fixes
+to v0.6.0 code are in the entries above; open issues are tracked separately.
 
+- WebView's reduced-motion `fade-out` hid the node at once and ignored
+  `DelayMs`: the reduced-motion rule set `animation: none` and `opacity: 0`,
+  and the delay was only an inline `animation-delay` (#371).
 - Android `extension/offlinemaps` could start a download without an admitted
   user action (#388).
 - A UIKit `view/v1` screen could stop live watch for good when it was covered
@@ -383,6 +391,11 @@ release (v0.7.0). v0.6.0 itself does not have these fixes:
 #382, #384 and #385 fix code added after v0.6.0 (StoreKit JWS, `view/v1`
 local state, and `view/v1` text inputs and images), so they are not v0.6.0
 issues.
+
+Not determined whether v0.6.0 is affected: the UIKit `MobileViewNode` decode
+stack overflow on arm64 iOS devices (#383). At v0.6.0 the struct had 27 stored
+fields; just before #383 it had 55. The 512 KB stack decode check from #383
+has not been run against v0.6.0 (**NOT RUN**).
 
 ## v0.6.0 (2026-12-15)
 

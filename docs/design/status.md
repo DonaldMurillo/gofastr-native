@@ -202,8 +202,9 @@ and the [implementation log](agent-notes.md).
 
 The v0.6.0 release notes credit iOS Simulator, Android emulator and Chromium
 preview runs of these features. No such run is recorded: they are **NOT RUN**.
-What ran was Go tests, WebView Node tests, Android JVM fixtures and UIKit
-compilation for the iOS Simulator SDK. The CHANGELOG's "Corrections to v0.6.0
+What ran was Go tests, WebView Node tests, and UIKit compilation for the iOS
+Simulator SDK. The CI log does not show whether the Android `view/v1` JVM
+fixtures ran or skipped. The CHANGELOG's "Corrections to v0.6.0
 notes" lists each claim and the v0.6.0 issues fixed since.
 
 | Renderer | Added in v0.6.0 |
