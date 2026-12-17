@@ -2564,21 +2564,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         fullBleedHost.removeAllViews();
                         fullBleedHost = null;
                     }
-                    boolean viewOnly = isViewOnlyScreen(screen);
-                    if (viewOnly) {
-                        content.setPadding(0, 0, 0, 0);
-                    } else {
-                        content.setPadding(dp(20), dp(12), dp(20), dp(28));
-                    }
                     if (viewTree.view().getParent() != content) {
                         if (viewTree.view().getParent() instanceof ViewGroup) {
                             ((ViewGroup) viewTree.view().getParent()).removeView(viewTree.view());
                         }
                         int at=content.indexOfChild(media);
-                        LinearLayout.LayoutParams vlp = viewOnly
-                                ? new LinearLayout.LayoutParams(-1, 0, 1f)
-                                : new LinearLayout.LayoutParams(-1, -2);
-                        content.addView(viewTree.view(), at>=0?at:content.getChildCount(), vlp);
+                        content.addView(viewTree.view(), at>=0?at:content.getChildCount(), new LinearLayout.LayoutParams(-1,-2));
                     }
                 }
                 viewTree.bind(screen,
