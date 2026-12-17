@@ -802,7 +802,7 @@ final class ViewTree {
                 mounted = buildMountedScroll(node, serialized);
                 break;
             case "spacer":
-                mounted = new MountedNode(node, serialized, new View(context));
+                mounted = new MountedNode(node, serialized, new SpacerView(context));
                 break;
             case "text":
                 mounted = new MountedNode(node, serialized, buildText(node));
@@ -1113,14 +1113,33 @@ final class ViewTree {
         }
     }
 
-    private LinearLayout.LayoutParams stackChildLayoutParams(JSONObject child, int index, int spacing, int orientation, boolean equal) {
+    private static final class SpacerView extends View {
+        SpacerView(Context context) {
+            super(context);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            setMeasuredDimension(
+                    resolveSize(getSuggestedMinimumWidth(), widthSpec),
+                    resolveSize(getSuggestedMinimumHeight(), heightSpec));
+        }
+    }
+
+    private LinearLayout.LayoutParams stackChildLayoutParams(JSONObject child, int index, int spacing, int orientation, boolean equal, String align) {
         JSONObject style = child.optJSONObject("style");
+        String kind = child.optString("kind", "box");
         float flex = style != null ? (float) style.optDouble("flex", 0) : 0f;
         if (equal && flex <= 0f) flex = 1f;
         int w = orientation == LinearLayout.HORIZONTAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
         int h = orientation == LinearLayout.VERTICAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
         if (orientation == LinearLayout.VERTICAL && (style == null || style.optDouble("width", 0) <= 0)) {
             w = ViewGroup.LayoutParams.MATCH_PARENT;
+        }
+        if (orientation == LinearLayout.HORIZONTAL && !"spacer".equals(kind)
+                && (align == null || align.isEmpty() || "fill".equals(align))
+                && (style == null || style.optDouble("height", 0) <= 0)) {
+            h = ViewGroup.LayoutParams.MATCH_PARENT;
         }
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h, flex);
         applyExplicitSize(lp, style);
@@ -1142,13 +1161,14 @@ final class ViewTree {
 
     private void patchStackLayout(MountedNode mounted, LinearLayout layout, JSONObject node, int orientation) {
         layout.setOrientation(orientation);
-        layout.setGravity(gravityFor(node.optString("align"), node.optString("justify"), orientation));
+        final String align = node.optString("align", "");
+        layout.setGravity(gravityFor(align, node.optString("justify"), orientation));
         final int spacing = dp(node.optDouble("spacing", 0));
         final boolean equal = "equal".equals(node.optString("justify"));
         List<MountedNode> nextChildren = reconcileChildList(mounted.children, node.optJSONArray("children"));
         mounted.children.clear();
         mounted.children.addAll(nextChildren);
-        syncContainerChildren(layout, nextChildren, i -> stackChildLayoutParams(nextChildren.get(i).node, i, spacing, orientation, equal));
+        syncContainerChildren(layout, nextChildren, i -> stackChildLayoutParams(nextChildren.get(i).node, i, spacing, orientation, equal, align));
     }
 
     private int zStackGravity(String align) {
@@ -3097,17 +3117,116 @@ final class ViewTree {
         if (border != null) {
             int widthPx = dp(border.optDouble("width", 0));
             String colorHex = border.optString("colorHex", "");
+            JSONObject borderGrad = border.optJSONObject("gradient");
             if (widthPx > 0 && !colorHex.isEmpty()) {
                 gd.setStroke(widthPx, parseHexColor(colorHex, Color.WHITE));
+            } else if (widthPx > 0 && borderGrad != null) {
+                JSONArray stops = borderGrad.optJSONArray("stops");
+                if (stops != null && stops.length() >= 2) {
+                    int[] colors = new int[stops.length()];
+                    float[] positions = new float[stops.length()];
+                    for (int i = 0; i < stops.length(); i++) {
+                        JSONObject st = stops.optJSONObject(i);
+                        colors[i] = parseHexColor(st == null ? "" : st.optString("colorHex"), Color.WHITE);
+                        positions[i] = st != null && st.has("location")
+                                ? (float) Math.max(0.0, Math.min(1.0, st.optDouble("location", (double) i / (stops.length() - 1))))
+                                : (float) i / (stops.length() - 1);
+                    }
+                    view.setBackground(new GradientBorderDrawable(gd, radiusPx, widthPx, colors, positions, borderGrad.optDouble("angleDeg", 135)));
+                    return;
+                }
             }
         }
         view.setBackground(gd);
     }
 
+    private static final class GradientBorderDrawable extends Drawable {
+        private final Drawable fill;
+        private final float radiusPx;
+        private final float strokeWidthPx;
+        private final int[] colors;
+        private final float[] positions;
+        private final double angleDeg;
+        private final android.graphics.Paint paint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF rect = new android.graphics.RectF();
+
+        GradientBorderDrawable(Drawable fill, float radiusPx, float strokeWidthPx, int[] colors, float[] positions, double angleDeg) {
+            this.fill = fill;
+            this.radiusPx = radiusPx;
+            this.strokeWidthPx = strokeWidthPx;
+            this.colors = colors;
+            this.positions = positions;
+            this.angleDeg = angleDeg;
+            this.paint.setStyle(android.graphics.Paint.Style.STROKE);
+            this.paint.setStrokeWidth(strokeWidthPx);
+        }
+
+        @Override
+        protected void onBoundsChange(android.graphics.Rect bounds) {
+            super.onBoundsChange(bounds);
+            if (fill != null) fill.setBounds(bounds);
+            float inset = strokeWidthPx * 0.5f;
+            rect.set(bounds.left + inset, bounds.top + inset, bounds.right - inset, bounds.bottom - inset);
+            double rad = Math.toRadians(angleDeg);
+            float cx = bounds.exactCenterX();
+            float cy = bounds.exactCenterY();
+            float halfW = bounds.width() * 0.5f;
+            float halfH = bounds.height() * 0.5f;
+            float dx = (float) Math.sin(rad) * halfW;
+            float dy = (float) -Math.cos(rad) * halfH;
+            paint.setShader(new android.graphics.LinearGradient(
+                    cx - dx, cy - dy, cx + dx, cy + dy,
+                    colors, positions, android.graphics.Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas) {
+            if (fill != null) fill.draw(canvas);
+            if (rect.width() > 0 && rect.height() > 0) {
+                canvas.drawRoundRect(rect, radiusPx, radiusPx, paint);
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            if (fill != null) fill.setAlpha(alpha);
+            paint.setAlpha(alpha);
+        }
+
+        @Override
+        public void setColorFilter(android.graphics.ColorFilter colorFilter) {
+            if (fill != null) fill.setColorFilter(colorFilter);
+            paint.setColorFilter(colorFilter);
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+
     private void applyTypography(TextView tv, JSONObject typo) {
         if (typo == null) return;
         double size = typo.optDouble("size", 0);
-        if (size > 0) tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+        if (Build.VERSION.SDK_INT >= 26 && !(tv instanceof EditText)) {
+            if (typo.optBoolean("adjustsToFit", false) && size > 0) {
+                tv.setMaxLines(1);
+                int maxSp = Math.max(12, (int) Math.round(size));
+                int minSp = Math.max(10, Math.min(maxSp - 1, (int) Math.round(size * 0.45)));
+                if (maxSp > minSp) {
+                    tv.setAutoSizeTextTypeUniformWithConfiguration(minSp, maxSp, 1, TypedValue.COMPLEX_UNIT_SP);
+                } else {
+                    tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+                    tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+                }
+            } else {
+                tv.setAutoSizeTextTypeWithDefaults(TextView.AUTO_SIZE_TEXT_TYPE_NONE);
+                if (size > 0) tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+            }
+        } else if (size > 0) {
+            tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, (float) size);
+        }
         String weight = typo.optString("weight", "");
         boolean bold = "bold".equals(weight) || "heavy".equals(weight) || "semibold".equals(weight);
         Typeface base = typo.optBoolean("monospace", false) ? Typeface.MONOSPACE : Typeface.DEFAULT;
