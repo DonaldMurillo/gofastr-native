@@ -1686,7 +1686,8 @@ UIKit provides read-only HealthKit access for the same four types. Apps
 must supply the HealthKit entitlement and `NSHealthShareUsageDescription`.
 HealthKit hides read decisions, so `status` and `authorize` report
 `unavailable` for read scopes even when records are visible. Write scopes
-are unavailable and writes return `unsupported`. See the
+are unavailable and writes return `unsupported`. Without an admitted action,
+`authorize` settles as `cancelled` before the HealthKit prompt. See the
 [HealthKit setup and read semantics](../health.md#uikit-healthkit-adapter).
 
 Go tests verify extension contract registration (`extensiontest.Check` and
@@ -1698,6 +1699,8 @@ heart-rate read dispatch across provider pages and its 16-page limit, and
 builder inputs for weight and heart rate. Android SDK checks compile the adapter
 and the app-owned activity and link the generated manifest.
 Swift policy tests exercise request bounds, sample projection and cancellation.
+A Go source contract check, which runs on any OS, covers the UIKit
+admitted-action gate on `authorize`.
 Go decodes the Swift results for a heart-rate point at the window start
 and a sleep stage ending at the cutoff, both with fractional seconds.
 The macOS job includes a HealthKit compilation check against the iOS SDK
@@ -2072,8 +2075,15 @@ items through a synthetic album. The `--photo-library-usage` flag sets
 `NSPhotoLibraryUsageDescription` for the first album prompt. Scoped multi-select
 uses the system picker without a library grant. Private snapshots are bounded across
 batches, and thumbnails are redrawn as JPEGs up to 512 pixels and 36 KiB.
+Without an admitted action (the context the host passes to `perform`),
+`pick-media` settles as `cancelled` before presenting the picker and
+`list-albums` settles as `cancelled` instead of prompting; it still lists when
+access is already granted. The `perform` overload without a context counts as
+not admitted.
 Swift policy checks cover request bounds, private copying, selection changes
-while delivery is queued and retries after failed snapshot deletion. The macOS
+while delivery is queued and retries after failed snapshot deletion. A Go
+source contract check, which runs on any OS, covers the admitted-action gate.
+The macOS
 job compiles the adapter with the UIKit host when the iOS SDK is available.
 Physical iPhone PhotoKit and limited-access testing, picker interaction and
 VoiceOver are **NOT RUN**.

@@ -33,16 +33,30 @@ enum GofastrMediaLibrary: MobileServiceExtensionFactory {
 
     static func capabilities() -> [String: String] { [name: "available"] }
 
+    /// Direct calls without a context count as not admitted.
     static func perform(payload: String, presenter: UIViewController?,
                         respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        perform(payload: payload, presenter: presenter, context: .unadmitted, respond: respond)
+    }
+
+    /// Like Android, pick-media presents the picker and list-albums prompts
+    /// for access only from an admitted action. list-albums still lists when
+    /// access is already granted, and the other operations never prompt.
+    static func perform(payload: String, presenter: UIViewController?, context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceExtensionResult) -> Void) {
         precondition(Thread.isMainThread)
-        guard active == nil, let request = try? MediaLibraryRequest(payload) else {
+        guard let request = try? MediaLibraryRequest(payload) else {
+            respond(.failed("Invalid or busy media library request."))
+            return
+        }
+        guard request.mayStart(admittedAction: context.admittedAction) else { respond(.cancelled); return }
+        guard active == nil else {
             respond(.failed("Invalid or busy media library request."))
             return
         }
         guard UIApplication.shared.applicationState == .active else { respond(.cancelled); return }
         _ = teardown
-        let task = MediaLibraryTask(request, respond: respond)
+        let task = MediaLibraryTask(request, context: context, respond: respond)
         active = task
         task.start(presenter)
     }
@@ -78,6 +92,7 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
     typealias JSON = [String: Any]
 
     let request: MediaLibraryRequest
+    private let context: MobileServiceExtensionContext
     private let respond: (MobileServiceExtensionResult) -> Void
     private let work = Progress(totalUnitCount: 1)
     private var picker: PHPickerViewController?
@@ -90,8 +105,10 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
     private var remaining = 0
     private var contributingIDs = Set<String>()
 
-    init(_ request: MediaLibraryRequest, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+    init(_ request: MediaLibraryRequest, context: MobileServiceExtensionContext,
+         respond: @escaping (MobileServiceExtensionResult) -> Void) {
         self.request = request
+        self.context = context
         self.respond = respond
     }
 
@@ -108,6 +125,7 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
                     finish(.unsupported("Photo library access is not configured."))
                     return
                 }
+                guard context.canPresent else { finish(.cancelled); return }
                 PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] _ in
                     DispatchQueue.main.async { self?.readLibrary() }
                 }
@@ -128,7 +146,8 @@ private final class MediaLibraryTask: NSObject, PHPickerViewControllerDelegate, 
                 try self.encode(Self.preview(file, dimension), id, dimension, bytes, access: access)
             }
         case let .pick(kind, count, _, _):
-            guard let presenter, presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil
+            guard context.canPresent, let presenter, presenter.viewIfLoaded?.window != nil,
+                  presenter.presentedViewController == nil
             else { finish(.cancelled); return }
             var config = MediaLibraryAccess.current.readable ? PHPickerConfiguration(photoLibrary: .shared()) : PHPickerConfiguration()
             config.filter = kind == "photo" ? .images : kind == "video" ? .videos : .any(of: [.images, .videos])
