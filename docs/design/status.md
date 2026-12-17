@@ -153,10 +153,12 @@ band, and deadzone `TapHoldAction` fallback. Renderer coverage:
 - **UIKit (`render/ios/GofastrViewTree.swift`)**: press-and-hold gauge track,
   live delta readout, haptic ticks, disabled/dispose cancellation, and VoiceOver
   `±Step`, `±FastStep`, and exact-entry custom actions.
-- **Native Android (`render/android/ViewTree.java`)**: UI-thread press-and-hold
-  stepping, haptic ticks, patch/clear timer cancellation, and TalkBack `±Step`,
-  `±FastStep`, and exact-entry actions. Android does **not** draw a visual
-  gauge overlay.
+- **Native Android (`render/android/ViewTree.java`)**: UI-thread scrub loop with
+  floating vertical gauge overlay (`ScrubGaugeOverlay` hosted on a roomy
+  ancestor for compact controls), live value/delta/speed readout, `InstantDrag`
+  immediate touch-drag scrub that preserves quick `OnTap`, haptic ticks,
+  `cancelScrub`/`cancelAllScrubs` teardown, and TalkBack `±Step` / `±FastStep` /
+  `Set exact` actions.
 - **WebView (`render/webview/view.go`, `render/webview/webview.js`)**: pointer
   press-and-hold gauge mounted on `document.body`, live readout, disconnect and
   disabled cleanup, and keyboard-reachable actions-bar buttons.
@@ -168,28 +170,30 @@ band, and deadzone `TapHoldAction` fallback. Renderer coverage:
   (`render/webview`). Hardware device, simulator, emulator, VoiceOver, and
   TalkBack runs for `OnScrub` are **NOT RUN**.
 
-UIKit also implements three optional `view/v1` gesture fields.
+UIKit and native Android also implement three optional `view/v1` gesture fields.
 
 - `ViewGestures.OnSwipe` dispatches a directional swipe with one to four
-  fingers and exposes a VoiceOver custom action on enabled nodes. It can
-  dispatch a Go action, apply a local mutation, or do both.
+  fingers (rotation-aware on Android) and exposes a VoiceOver or TalkBack custom
+  action on enabled nodes. It can dispatch a Go action, apply a local mutation,
+  or do both.
 - `ScrubAction.InstantDrag` starts a scrub on touch-drag and preserves a quick
-  tap. For compact controls the gauge can appear on a roomier ancestor.
+  tap. For compact controls the floating gauge appears on a roomier ancestor.
 - `DragSource.TapMultiply` increases the drop count on additional finger
-  touchdowns and displays it on the drag preview. UIKit view-tree buttons
-  suppress activation during a drag or scrub and for 240 ms after a drag,
-  scrub, or swipe.
+  touchdowns and displays it on the drag preview. Draggable nodes with `OnTap`
+  preserve quick taps below drag slop. UIKit and native Android view-tree
+  buttons suppress activation during a drag or scrub and for 240 ms after a
+  drag, scrub, or swipe.
 
-Native Android, WebView, desktop GPU, and `nativeframe` ignore the three
-fields. A swipe-only action needs a separate supported control for access on
-those renderers. Android and WebView keep press-and-hold scrubbing when
-`InstantDrag` is set. Where drag is supported, extra finger taps leave the
-ordinary drop count unchanged. Other supported count gestures, such as swirl,
-retain their behavior.
+WebView, desktop GPU, and `nativeframe` ignore the three fields. A swipe-only
+action needs a separate supported control for access on those renderers. WebView
+keeps press-and-hold scrubbing when `InstantDrag` is set. Where drag is
+supported, extra finger taps leave the ordinary drop count unchanged. Other
+supported count gestures, such as swirl, retain their behavior.
 
-Verification includes Go validation and patch tests, UIKit source contracts,
-and a Mac Catalyst fixture for swipe accessibility actions. Simulator, device,
-and live VoiceOver runs for these gestures are **NOT RUN**.
+Verification includes Go validation and patch tests, UIKit source contracts and
+a Mac Catalyst fixture, plus Android SDK `javac` compilation and JVM gesture
+and TalkBack fixtures (`cmd/gofastr-native`). Simulator, emulator, device,
+VoiceOver, and TalkBack runs for these gestures are **NOT RUN**.
 
 ## v0.6.0 renderer coverage
 
@@ -267,23 +271,24 @@ sources whose content changed.
   | `ExcludeTargetID` | Supported | Supported | Supported |
   | Disabled drop targets | Skipped by accessibility actions | Skipped by touch and TalkBack | Skipped by pointer and keyboard |
   | Drop target highlight | Supported | Overlay tint from `PreviewTintHex` or `HighlightTintHex` | Outline in the same tint |
-  | `DropBanner`, `RemoveBanner` | Supported | Ignored | Ignored |
-  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Ignored | Ignored |
+  | `DropBanner`, `RemoveBanner` | Supported | Ignored (shows target `DropZone.Banner` and floating drag puck) | Ignored |
+  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | `SafeArea` ignored; scroll supports `MaxHeight`/`MaxWidth` | Ignored |
   | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
   | Nested scroll offsets | Preserved in place on retained scroll views; restored when replaced | Preserved in place on retained scroll views; restored when replaced | Preserved in place on reconciled DOM; restored on full replacement |
   | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
-  | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | UI-thread scrub loop + haptic ticks + TalkBack `±Step` / `±FastStep` / exact actions (no visual gauge overlay) | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
-  | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Ignored | Ignored |
-  | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Press-and-hold scrub | Press-and-hold scrub |
-  | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Ignored | Ignored |
+  | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | Floating gauge + live readout + haptics + TalkBack `±Step` / `±FastStep` / exact actions | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
+  | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Directional swipe with one to four fingers and a TalkBack custom action | Ignored |
+  | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
+  | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
 
+  UIKit and native Android also implement `ScreenTheme`, full-bleed screens, and responsive
+  `"center"` overlay max-width caps (620pt/dp in wide/regular layouts, 420pt/dp in compact).
   UIKit also implements live watch on view-only screens. A view read dropped because the screen
   disappeared or the app was suspended is read again when the screen returns, and the watch then
   resumes (`TestUIKitViewRefreshSurvivesDisappear` pins this in the Swift source; a run against a live
-  app is **NOT RUN**). It also implements `ScreenTheme`, full-bleed screens, responsive
-  `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and
+  app is **NOT RUN**). UIKit also implements
   bounded `UIFontMetrics` Dynamic Type scaling (`size >= 36 ? size * 1.15 : min(size * 1.45, 40)`) in
   `applyTypography`. Each
   renderer also offers drag and drop and snap points as accessibility actions (VoiceOver and TalkBack
