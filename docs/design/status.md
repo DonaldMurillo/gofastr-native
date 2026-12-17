@@ -1976,11 +1976,10 @@ with cancellation (staging cleanup runs when the worker next checks
 cancellation, up to socket timeouts), deletion without following links, and
 orphan `.tmp` sweeping on `clear`, including dangling symlinks.
 `GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
-canonical app-private storage root, requires a resumed
-hosting activity to start `download` (adapter API 2 does not pass Go's
-explicit-action flag, so continuations or deferred replies while resumed are
-not refused at the adapter boundary), and ties each lifecycle callback to its
-operation. Parsing, I/O and platform failures return fixed messages without
+canonical app-private storage root, requires an admitted foreground action
+(the explicit-action flag adapter API 2 passes to `perform`) and a resumed
+hosting activity to start `download`, so continuations and deferred replies
+settle as `cancelled`, and ties each lifecycle callback to its operation. Parsing, I/O and platform failures return fixed messages without
 OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
 Android API 24+ APIs. See [offline maps](../offline-maps.md).
 
@@ -2032,9 +2031,9 @@ opaque tokens shared process-wide across activity recreation, exported
 thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
 and I/O errors settle with fixed path-free messages. Operations require a
 resumed hosting activity tracked through
-`Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
-does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
-a single `Uri` per picker launch). WebView omits the adapter and settles
+`Application.ActivityLifecycleCallbacks` (the adapter does not read the
+explicit-action flag that adapter API 2 passes to `perform`, and
+`ExtensionHost.choose` delivers a single `Uri` per picker launch). WebView omits the adapter and settles
 as `unsupported`.
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and

@@ -90,7 +90,23 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
         return Collections.singletonMap(OfflineMapsPolicy.CAPABILITY, OPERATIONS);
     }
 
+    /** Direct calls without the admission flag are treated as not admitted. */
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, false, null, result);
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                                  Consumer<JSONObject> result) {
+        perform(host, request, admittedAction, null, result);
+    }
+
+    /**
+     * Runs a request. {@code download} starts only when {@code admittedAction} is true (the renderer
+     * passes true only for a current foreground user action) and the activity is resumed. List,
+     * status, delete and clear do not need an admitted action.
+     */
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                                  Object rendererOwner, Consumer<JSONObject> result) {
         if (request == null) {
             deliver(host, result, errorJson("failed", "Offline map request is missing."));
             return;
@@ -100,6 +116,11 @@ public final class GofastrOfflineMaps implements Extensions.ServiceFactory {
             Activity activity = host.activity();
             ensureLifecycleTracker(activity);
             String operation = request.optString("operation", "");
+            if (OfflineMapsPolicy.OP_DOWNLOAD.equals(operation) && !admittedAction) {
+                sink.accept(OfflineMapsPolicy.Outcome.error(
+                        "cancelled", "Offline map download requires a user action."));
+                return;
+            }
             if (OfflineMapsPolicy.OP_DOWNLOAD.equals(operation) && !isActivityResumed(activity)) {
                 sink.accept(OfflineMapsPolicy.Outcome.error(
                         "cancelled", "Offline map download requires a resumed foreground activity."));
