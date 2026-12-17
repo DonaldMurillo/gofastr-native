@@ -4424,7 +4424,8 @@ final class MobileDrawOverlayView: UIView {
     private let glowLayer = CAShapeLayer()
     private let inkLayer = CAShapeLayer()
     private var strokes: [[CGPoint]] = []
-    private var activeStroke: [CGPoint] = []
+    private var activeStrokes: [ObjectIdentifier: [CGPoint]] = [:]
+    private var activeOrder: [ObjectIdentifier] = []
     private var commitWork: DispatchWorkItem?
     private var commitDelayMs: Int = 380
     private var onStrokeStart: (() -> Void)?
@@ -4434,7 +4435,7 @@ final class MobileDrawOverlayView: UIView {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
-        isMultipleTouchEnabled = false
+        isMultipleTouchEnabled = true
 
         glowLayer.fillColor = UIColor.clear.cgColor
         glowLayer.lineCap = .round
@@ -4494,7 +4495,8 @@ final class MobileDrawOverlayView: UIView {
         commitWork?.cancel()
         commitWork = nil
         strokes.removeAll()
-        activeStroke.removeAll()
+        activeStrokes.removeAll()
+        activeOrder.removeAll()
         inkLayer.path = nil
         glowLayer.path = nil
         inkLayer.opacity = 1
@@ -4502,67 +4504,103 @@ final class MobileDrawOverlayView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        beginStroke(at: touch.location(in: self))
+        for touch in touches {
+            beginStroke(at: touch.location(in: self), key: ObjectIdentifier(touch))
+        }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        appendStrokePoint(touch.location(in: self))
+        for touch in touches {
+            appendStrokePoint(touch.location(in: self), key: ObjectIdentifier(touch))
+        }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        endStroke(at: touches.first?.location(in: self))
+        for touch in touches {
+            endStroke(at: touch.location(in: self), key: ObjectIdentifier(touch))
+        }
     }
 
-    func beginStroke(at point: CGPoint) {
+    func beginStroke(at point: CGPoint, key: ObjectIdentifier? = nil) {
+        let strokeKey = key ?? ObjectIdentifier(self)
         commitWork?.cancel()
         commitWork = nil
         inkLayer.opacity = 1
         glowLayer.opacity = 0.45
-        if strokes.count >= 8 {
-            strokes.removeFirst()
+        if activeStrokes[strokeKey] == nil {
+            activeOrder.append(strokeKey)
         }
-        activeStroke = [point]
+        activeStrokes[strokeKey] = [point]
         onStrokeStart?()
         redrawPath()
     }
 
-    func appendStrokePoint(_ point: CGPoint) {
-        if let last = activeStroke.last {
+    func appendStrokePoint(_ point: CGPoint, key: ObjectIdentifier? = nil) {
+        let strokeKey = key ?? ObjectIdentifier(self)
+        var stroke = activeStrokes[strokeKey] ?? []
+        if let last = stroke.last {
             let dx = point.x - last.x
             let dy = point.y - last.y
             if dx * dx + dy * dy < 9.0 { return }
         }
-        activeStroke.append(point)
+        if activeStrokes[strokeKey] == nil {
+            activeOrder.append(strokeKey)
+        }
+        stroke.append(point)
+        activeStrokes[strokeKey] = stroke
         redrawPath()
     }
 
-    func endStroke(at point: CGPoint?) {
-        if let point, activeStroke.last != point {
-            activeStroke.append(point)
+    func endStroke(at point: CGPoint?, key: ObjectIdentifier? = nil) {
+        let strokeKey = key ?? ObjectIdentifier(self)
+        var stroke = activeStrokes.removeValue(forKey: strokeKey) ?? []
+        activeOrder.removeAll { $0 == strokeKey }
+        if let point, stroke.last != point {
+            stroke.append(point)
         }
-        if !activeStroke.isEmpty {
-            strokes.append(activeStroke)
-            activeStroke.removeAll()
+        if !stroke.isEmpty {
+            while strokes.count >= 8 {
+                strokes.removeFirst()
+            }
+            strokes.append(stroke)
         }
         redrawPath()
-        scheduleCommit()
+        if activeStrokes.isEmpty && !strokes.isEmpty {
+            scheduleCommit()
+        }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        activeStroke.removeAll()
-        if strokes.isEmpty {
-            cancelPending()
+        if touches.isEmpty {
+            activeStrokes.removeAll()
+            activeOrder.removeAll()
         } else {
-            scheduleCommit()
+            for touch in touches {
+                let strokeKey = ObjectIdentifier(touch)
+                activeStrokes.removeValue(forKey: strokeKey)
+                activeOrder.removeAll { $0 == strokeKey }
+            }
+        }
+        if activeStrokes.isEmpty {
+            if strokes.isEmpty {
+                cancelPending()
+            } else {
+                redrawPath()
+                scheduleCommit()
+            }
+        } else {
+            redrawPath()
         }
     }
 
     private func redrawPath() {
         let path = UIBezierPath()
         var all = strokes
-        if !activeStroke.isEmpty { all.append(activeStroke) }
+        for k in activeOrder {
+            if let s = activeStrokes[k], !s.isEmpty {
+                all.append(s)
+            }
+        }
         for s in all {
             guard let first = s.first else { continue }
             path.move(to: first)
@@ -4599,7 +4637,8 @@ final class MobileDrawOverlayView: UIView {
         commitWork = nil
         let captured = strokes
         strokes.removeAll()
-        activeStroke.removeAll()
+        activeStrokes.removeAll()
+        activeOrder.removeAll()
 
         var totalLen: CGFloat = 0
         var minX = CGFloat.greatestFiniteMagnitude
@@ -4623,7 +4662,7 @@ final class MobileDrawOverlayView: UIView {
         inkLayer.opacity = 0
         glowLayer.opacity = 0
         CATransaction.setCompletionBlock { [weak self] in
-            guard let self, self.strokes.isEmpty, self.activeStroke.isEmpty else { return }
+            guard let self, self.strokes.isEmpty, self.activeStrokes.isEmpty else { return }
             self.inkLayer.path = nil
             self.glowLayer.path = nil
             self.inkLayer.opacity = 1
