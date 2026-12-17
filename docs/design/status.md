@@ -288,8 +288,10 @@ sources whose content changed.
   view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
   patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
-  patch round-trips and iOS Simulator SDK typechecking (`render/ios`), Android SDK compilation (`javac`
-  against `android-35`) and JVM unit tests (`cmd/gofastr-native`), and Node DOM + Go tests (`render/webview`).
+  patch round-trips and malformed-patch refusals (`render/ios`, in the macOS CI job) and iOS Simulator SDK
+  typechecking, Android SDK compilation (`javac` against `android-35`) and JVM unit tests for patches,
+  malformed-patch refusals and motion math (`cmd/gofastr-native`, `render/android`), and Node DOM + Go tests
+  (`render/webview`) for patches, malformed patches, in-flight reply fences and `ViewMotion` bounds.
   Interactive simulator, emulator, physical-device 120Hz motion, iPad/Dynamic Type visual checks, and
   VoiceOver/TalkBack runs are **NOT RUN**.
 

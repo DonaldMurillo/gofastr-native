@@ -2421,3 +2421,299 @@ test('view/v1 the first patch adopts a focused server-rendered input', async () 
   assert.strictEqual(doc.activeElement, input, 'the input keeps focus');
   fixture.depart();
 });
+
+// A view/v1 screen with a text node and an action button, mounted the way the
+// Go markup mounts it. The text node shows whether a patch reached the DOM.
+// With live, the screen also starts its live watch and has the live controls.
+const answered = (cmd) => {
+  if (cmd.kind === 'action' || cmd.kind === 'complete') return { response: { version: 1, announcement: 'Updated' } };
+  if (cmd.kind === 'open') return { instance: 'instance-2', screen: {} };
+  return {};
+};
+const patchScreen = async (handle, options = {}) => {
+  const fetched = [];
+  const fixture = await connected(handle, {
+    config: { route: '/p', routes: [{ path: '/p', actions: ['go'] }] },
+    openScreen: {
+      ...(options.live ? { live: { version: 'v1' } } : {}),
+      view: { kind: 'vstack', id: 'root', children: [{ kind: 'text', id: 'a', text: 'A' }, { kind: 'button', id: 'b', label: 'Go', action: 'go' }] },
+    },
+    openReply: { viewRevision: options.viewRevision ?? 1 },
+    setup(f) {
+      if (!options.live) return;
+      const panel = el(f.document, 'div', { 'data-gfw-live-controls': '' });
+      f.liveCancel = el(f.document, 'button', { type: 'button', 'data-gfw-live-cancel': '' });
+      panel.append(el(f.document, 'p', { 'data-gfw-live-status': '' }), el(f.document, 'button', { type: 'button', 'data-gfw-live-retry': '' }), f.liveCancel);
+      f.root.append(panel);
+    },
+    beforeRuntime(inner) {
+      // A full live refresh reads the screen's HTML; record it instead.
+      inner.context.fetch = async (url) => { fetched.push(url); return { ok: false }; };
+      if (!options.viewport) return;
+      Object.assign(inner.window, { innerWidth: 390, innerHeight: 844, devicePixelRatio: 3, matchMedia: () => ({ matches: false }) });
+      inner.load('viewport.js');
+    },
+  });
+  const doc = fixture.document;
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  const text = el(doc, 'div', { 'data-gfw-vkind': 'text', 'data-gfw-vid': 'a' }, 'A');
+  const button = el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'b', 'data-gfw-view-action': 'go' }, 'Go');
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  stack.append(text, button);
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const press = async () => { button.click(); await flush(); await flush(); };
+  const settle = async () => { await flush(); await flush(); };
+  const resize = async (width, height) => {
+    Object.assign(fixture.window, { innerWidth: width, innerHeight: height });
+    fixture.window.dispatchEvent({ type: 'resize' });
+    assert.ok(fixture.tick(150), 'a resize schedules one settled report');
+    await settle();
+  };
+  return { fixture, stack, text, button, viewRoot, press, settle, resize, fetched };
+};
+const patchReply = (cmd, ops) => ({ changed: true, viewRevision: cmd.viewRevision + 1, viewPatch: { baseRevision: cmd.viewRevision, ops } });
+const changeText = { op: 'set-text', path: [0], text: 'Changed' };
+
+test('view-patch/v1 refuses malformed patches and asks for the full screen', async () => {
+  const node = { kind: 'text', text: 'New' };
+  const badOps = {
+    'null op': null,
+    'path past end': { op: 'set-text', path: [2], text: 'Outside' },
+    'replace missing node': { op: 'replace', path: [0] },
+    'replace past end': { op: 'replace', path: [2], node },
+    'replace negative': { op: 'replace', path: [-1], node },
+    'insert missing index': { op: 'insert', path: [], node },
+    'insert fractional index': { op: 'insert', path: [], index: 0.5, node },
+    'insert past end': { op: 'insert', path: [], index: 3, node },
+    'insert negative': { op: 'insert', path: [], index: -1, node },
+    'remove missing index': { op: 'remove', path: [] },
+    'remove past end': { op: 'remove', path: [], index: 2 },
+    'remove negative': { op: 'remove', path: [], index: -1 },
+    'reorder short': { op: 'reorder', path: [], order: [1] },
+    'reorder duplicate': { op: 'reorder', path: [], order: [0, 0] },
+    'reorder out of range': { op: 'reorder', path: [], order: [0, 2] },
+    'reorder fractional': { op: 'reorder', path: [], order: [0, 0.5] },
+    'unknown op': { op: 'set-everything', path: [0] },
+    'checked not boolean': { op: 'set-checked', path: [0], checked: 'yes' },
+    'disabled missing': { op: 'set-disabled', path: [0] },
+    'open missing': { op: 'set-open', path: [0] },
+    'slider not a number': { op: 'set-slider', path: [0], sliderValue: 'x' },
+    'picker options not a list': { op: 'set-picker', path: [0], options: 'x' },
+  };
+  const badReplies = {
+    'result revision not after its base': cmd => ({ changed: true, viewRevision: cmd.viewRevision, viewPatch: { baseRevision: cmd.viewRevision, ops: [changeText] } }),
+    'unchanged at another revision': cmd => ({ changed: false, viewRevision: cmd.viewRevision + 1 }),
+    'stale error': () => ({ error: { code: 'stale', message: 'Open the screen again to refresh it.' } }),
+  };
+  let reply;
+  const { fixture, stack, text, press } = await patchScreen(async (cmd) => cmd.kind === 'refresh-view' ? reply(cmd) : answered(cmd));
+  const cases = [
+    ...Object.entries(badOps).map(([name, op]) => [name, cmd => patchReply(cmd, [changeText, op])]),
+    ...Object.entries(badReplies),
+  ];
+  for (const [name, answer] of cases) {
+    reply = answer;
+    const navigations = fixture.navigations.length;
+    await press();
+    assert.equal(fixture.navigations.length, navigations + 1, `${name}: expected a full refresh`);
+    assert.equal(text.textContent, 'A', `${name}: the mounted tree changed`);
+    assert.equal(stack.children.length, 2, `${name}: the mounted children changed`);
+  }
+  reply = cmd => patchReply(cmd, [changeText]);
+  const navigations = fixture.navigations.length;
+  await press();
+  assert.equal(fixture.navigations.length, navigations, 'a valid patch needs no full refresh');
+  assert.equal(text.textContent, 'Changed');
+  fixture.depart();
+});
+
+test('view-patch/v1 without a view revision refreshes the full screen and sends no refresh-view', async () => {
+  const { fixture, press } = await patchScreen(async (cmd) => answered(cmd), { viewRevision: 0 });
+  await press();
+  assert.equal(fixture.commands.filter(c => c.kind === 'refresh-view').length, 0);
+  assert.equal(fixture.navigations.length, 1);
+  fixture.depart();
+});
+
+test('view-patch/v1 drops a reply whose baseline was replaced while it was in flight', async () => {
+  const held = [];
+  const { fixture, stack, press, settle, resize } = await patchScreen(async (cmd) => {
+    if (cmd.kind === 'refresh-view') return new Promise(resolve => held.push({ cmd, resolve }));
+    return answered(cmd);
+  }, { viewport: true });
+  await resize(1180, 820);
+  await press();
+  assert.equal(held.length, 2, 'a resize refresh and an action refresh should both be in flight');
+  assert.deepEqual(held.map(h => h.cmd.viewRevision), [1, 1]);
+  held[1].resolve(patchReply(held[1].cmd, [{ op: 'insert', path: [], index: 0, node: { kind: 'text', id: 'n1', text: 'First' } }]));
+  await settle();
+  assert.equal(stack.children.length, 3);
+  held[0].resolve({ changed: true, viewRevision: 3, viewPatch: { baseRevision: 1, ops: [{ op: 'insert', path: [], index: 0, node: { kind: 'text', id: 'n2', text: 'Second' } }] } });
+  await settle();
+  assert.deepEqual(stack.children.map(c => c.textContent), ['First', 'A', 'Go'], 'the older reply must not patch the newer tree');
+  fixture.depart();
+});
+
+test('view-patch/v1 ignores a reply that arrives after its screen moved on', async (t) => {
+  const pending = async (setup, change, check) => {
+    const held = [];
+    const screen = await patchScreen(async (cmd) => {
+      if (cmd.kind === 'watch') return { changed: true, dataVersion: 'v2' };
+      if (cmd.kind === 'refresh-view') return new Promise(resolve => held.push({ cmd, resolve }));
+      return answered(cmd);
+    }, setup);
+    if (setup.live) {
+      screen.fixture.tick(50);
+      await screen.settle();
+    } else await screen.press();
+    assert.equal(held.length, 1, 'a refresh-view should be in flight');
+    await change(screen);
+    held[0].resolve(patchReply(held[0].cmd, [changeText]));
+    await screen.settle();
+    assert.equal(screen.text.textContent, 'A', 'the late reply patched the view');
+    check?.(screen);
+  };
+  await t.test('the screen left the document', () => pending({}, ({ fixture }) => fixture.root.remove()));
+  await t.test('the screen was set up again', () => pending({}, async ({ fixture, settle }) => {
+    fixture.root.dataset.gfwConfig = JSON.stringify({ ...JSON.parse(fixture.root.dataset.gfwConfig), title: 'again' });
+    fixture.mutate();
+    await settle();
+  }));
+  await t.test('the screen navigated', () => pending({}, async ({ fixture, viewRoot, settle }) => {
+    const link = el(fixture.document, 'a', { 'data-gfw-view-dest': '/p' }, 'Again');
+    viewRoot.append(link);
+    link.click();
+    await settle();
+    assert.equal(fixture.navigations.length, 1);
+  }));
+  await t.test('the live read was cancelled', () => pending({ live: true }, async ({ fixture }) => {
+    fixture.liveCancel.click();
+  }));
+});
+
+test('a pending refresh-view during a live read keeps the view and reads no HTML', async () => {
+  const { fixture, text, settle, fetched } = await patchScreen(async (cmd) => {
+    if (cmd.kind === 'watch') return { changed: true, dataVersion: 'v2' };
+    if (cmd.kind === 'refresh-view') return { error: { code: 'pending', message: 'Wait for the current action before refreshing the view.' } };
+    return answered(cmd);
+  }, { live: true });
+  fixture.tick(50);
+  await settle();
+  assert.equal(fixture.commands.filter(c => c.kind === 'refresh-view').length, 1);
+  assert.deepEqual(fetched, [], 'a pending reply must not fall back to a full HTML read');
+  assert.equal(fixture.navigations.length, 0);
+  assert.equal(text.textContent, 'A');
+  fixture.depart();
+});
+
+// A ViewMotion drawer mounted in a view/v1 screen. With frames, animation
+// frames are queued for the test to run, and Date.now() reads clock.now.
+const motionScreen = async (motion, options = {}) => {
+  const actions = [];
+  const frames = [];
+  const clock = { now: 1000 };
+  const fixture = await connected(actionResponder(actions), {
+    config: { route: '/motion', routes: [{ path: '/motion', actions: ['snap'] }] },
+    beforeRuntime({ context }) {
+      if (!options.frames) return;
+      context.requestAnimationFrame = callback => frames.push(callback);
+      context.Date = class extends Date { static now() { return clock.now; } };
+    },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const drawer = el(doc, 'div', { 'data-gfw-vid': 'drawer', 'data-gfw-motion': JSON.stringify(motion) });
+  drawer.style = {};
+  viewRoot.append(drawer);
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+  const pointer = (type, clientX) => doc.dispatchEvent({ type, target: drawer, pointerId: 9, button: 0, clientX, clientY: 50, preventDefault() {} });
+  return { fixture, viewRoot, drawer, actions, frames, clock, pointer };
+};
+const drawerMotion = { axis: 'x', minX: -120, maxX: 0, snapPoints: [{ id: 'closed', x: 0 }, { id: 'open', x: -120 }], onSnap: { action: 'snap' } };
+
+test('ViewMotion without rubber band stops at its bounds and clamped bindings stop at their output range', async () => {
+  const { fixture, drawer, pointer } = await motionScreen({
+    axis: 'x', minX: -120, maxX: 0,
+    bindings: [{ input: 'tx', property: 'rotationDeg', inputMin: -60, inputMax: 0, outputMin: -6, outputMax: 0, clamp: true }],
+  });
+  pointer('pointerdown', 200);
+  pointer('pointermove', 0);
+  assert.equal(drawer.style.transform, 'translate3d(-120.00px, 0.00px, 0) rotate(-6.0deg)');
+  pointer('pointermove', 300);
+  assert.equal(drawer.style.transform, 'translate3d(0.00px, 0.00px, 0) rotate(0.0deg)');
+  pointer('pointerup', 300);
+  fixture.depart();
+});
+
+test('a cancelled ViewMotion drag settles without sending onSnap', async () => {
+  const { fixture, drawer, actions, pointer } = await motionScreen(drawerMotion);
+  pointer('pointerdown', 200);
+  pointer('pointermove', 110);
+  pointer('pointercancel', 110);
+  await flush();
+  await flush();
+  assert.equal(drawer.style.transform, 'translate3d(-120.00px, 0.00px, 0)');
+  assert.deepEqual(actions, []);
+  fixture.depart();
+});
+
+test('a ViewMotion spring lasts at least 50 ms and stops when its node leaves', async () => {
+  const { fixture, drawer, actions, frames, clock, pointer } = await motionScreen({ ...drawerMotion, springDurationMs: 1 }, { frames: true });
+  pointer('pointerdown', 200);
+  pointer('pointermove', 110);
+  pointer('pointerup', 110);
+  assert.equal(frames.length, 1, 'the snap should start a spring');
+  clock.now += 10;
+  frames.shift()();
+  assert.equal(frames.length, 1, 'the spring ended before its 50 ms floor');
+  assert.deepEqual(actions, []);
+  const shown = drawer.style.transform;
+  drawer.remove();
+  clock.now += 10;
+  frames.shift()();
+  assert.equal(frames.length, 0, 'the spring kept running for a removed node');
+  assert.equal(drawer.style.transform, shown, 'the spring moved a removed node');
+  await flush();
+  assert.deepEqual(actions, []);
+  fixture.depart();
+});
+
+test('a ViewMotion drag stops when its node or screen is no longer current', async (t) => {
+  const drag = async (change) => {
+    const screen = await motionScreen(drawerMotion);
+    screen.pointer('pointerdown', 200);
+    screen.pointer('pointermove', 150);
+    const shown = screen.drawer.style.transform;
+    assert.equal(shown, 'translate3d(-50.00px, 0.00px, 0)');
+    await change(screen);
+    screen.pointer('pointermove', 80);
+    assert.equal(screen.drawer.style.transform, shown, 'the drag kept moving the node');
+    screen.pointer('pointerup', 80);
+    await flush();
+    await flush();
+    assert.equal(screen.drawer.style.transform, shown, 'the release settled the node');
+    assert.deepEqual(screen.actions, [], 'the release sent onSnap');
+  };
+  await t.test('the node left the document', () => drag(({ drawer }) => drawer.remove()));
+  await t.test('the screen left the document', () => drag(({ fixture }) => fixture.root.remove()));
+  await t.test('the node moved to another screen', () => drag(({ fixture, drawer }) => {
+    const other = el(fixture.document, 'div', { 'data-gfw-screen': '' });
+    fixture.document.body.append(other);
+    other.append(drawer);
+  }));
+  await t.test('the screen navigated', () => drag(async ({ fixture, viewRoot }) => {
+    const link = el(fixture.document, 'a', { 'data-gfw-view-dest': '/motion' }, 'Again');
+    viewRoot.append(link);
+    link.click();
+    await flush();
+    assert.equal(fixture.navigations.length, 1);
+  }));
+  await t.test('the screen was set up again', () => drag(async ({ fixture }) => {
+    fixture.root.dataset.gfwConfig = JSON.stringify({ ...JSON.parse(fixture.root.dataset.gfwConfig), title: 'again' });
+    fixture.mutate();
+    await flush();
+  }));
+});
