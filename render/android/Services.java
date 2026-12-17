@@ -474,12 +474,14 @@ public final class Services {
             else if(request.has("scan")) {
                 Extensions.ServiceFactory scanner=Extensions.service(host,"scanner/v1");
                 if(scanner==null){finish(outcome("unsupported","Barcode scanning is not compiled into this app."));return;}
-                scanner.perform(host,request.getJSONObject("scan"),taskCallback(this::finish));
+                boolean admitted = admittedAction && foreground && !disposed;
+                scanner.perform(host,request.getJSONObject("scan"),admitted,owner,taskCallback(this::finish));
             }
             else if(request.has("ar")) {
                 Extensions.ServiceFactory ar=Extensions.service(host,"ar/v1");
                 if(ar==null){finish(outcome("unsupported","Native AR is not compiled into this app."));return;}
-                ar.perform(host,request.getJSONObject("ar"),taskCallback(this::finish));
+                boolean admitted = admittedAction && foreground && !disposed;
+                ar.perform(host,request.getJSONObject("ar"),admitted,owner,taskCallback(this::finish));
             }
             else finish(outcome("unsupported","This service is unavailable."));
         }catch(Exception e){failed(e);}

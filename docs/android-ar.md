@@ -60,7 +60,13 @@ Use `github.com/DonaldMurillo/gofastr-native/device/ar` and register
 `result.AR.Availability`: ready, install-needed, update-needed, unsupported,
 or unknown. Checking does not request camera permission or install anything.
 
-A separate explicit `ar.Place` request opens a native camera screen. Move
+A separate explicit `ar.Place` request opens a native camera screen. It
+opens only for an admitted action: a Go action the renderer runs while the
+activity is in the foreground. Otherwise, for example for a request from a
+continuation or a deferred reply, it settles as `cancelled` with the message
+"AR placement requires a user action." before the screen, the ARCore install
+flow or the camera permission prompt can appear. `ar.Check` shows no UI and
+runs without an admitted action. Move
 the camera until a surface is detected, tap a point on it (or use **Place
 at center**), then choose **Done**. A completed result returns the anchor's
 `result.AR.Position` as x, y, z in meters relative to that session only.
