@@ -19,7 +19,7 @@ bounds):
 | Operation | Purpose | Key bounds |
 | --- | --- | --- |
 | `access-status` | Read current OS media library grant (`none`, `partial`, `full`, `denied`, `unavailable`) without prompting. | `kind`: `photo`, `video`, or `mixed`. |
-| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use, only from a user action. | `maxAlbums`: `1..64`. |
+| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use; on Android only from a user action. | `maxAlbums`: `1..64`. |
 | `browse-album` | Paginate items inside a previously listed opaque `albumId`. | `limit`: `1..32`, `offset`: `0..10000`. |
 | `thumbnail` | Export a bounded JPEG or PNG thumbnail for a previously listed or staged opaque `assetId`. | `maxDimension`: `32..512`, `maxBytes`: `1..36864` (36 KiB raw so base64 + JSON stays within `extension.MaxServiceResult`, 64 KiB). |
 | `pick-media` | Launch the system picker without requiring broad library access. Stage selected files privately and roll back the batch on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
@@ -41,6 +41,9 @@ extension is registered. Scoped `pick-media` needs no purpose string.
 Only `list-albums` requests authorization. If a prompt is needed but no
 purpose string is configured, it returns `unsupported`. PhotoKit calls the
 read grant `.readWrite`. The adapter performs no library writes.
+The UIKit adapter does not read Go's admitted-action flag yet, so on iOS
+`list-albums` can show the authorization prompt and `pick-media` can present
+the picker without an admitted action.
 
 `access-status` never prompts. It maps undetermined to `none`, limited to
 `partial`, authorized to `full`, denied or restricted to `denied`, and unknown
