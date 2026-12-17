@@ -68,6 +68,7 @@ final class MobileViewTreeHost: UIView {
         var scrubRecognizer: MobileScrubLongPressRecognizer?
         var scrubPanRecognizer: MobileScrubPanRecognizer?
         var swipeRecognizers: [MobileSwipeGestureRecognizer] = []
+        var drawOverlay: MobileDrawOverlayView?
         var motionTX: CGFloat = 0
         var motionTY: CGFloat = 0
         var motionBaseTX: CGFloat = 0
@@ -371,6 +372,7 @@ final class MobileViewTreeHost: UIView {
         localStore = nil
         serverTree = nil
         cancelAllHolds(recordCooldownIfFired: false)
+        if let root = rootMounted { cancelDrawSubtree(root) }
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
         scrollViewsByID.removeAll()
@@ -457,6 +459,13 @@ final class MobileViewTreeHost: UIView {
             holdState.invalidate()
         }
         activeHolds.removeAll()
+    }
+
+    private func cancelDrawSubtree(_ m: MountedNode) {
+        m.drawOverlay?.cancelPending()
+        for child in m.children {
+            cancelDrawSubtree(child)
+        }
     }
 
     private func handleTrackedTouchesMoved(_ touches: Set<UITouch>) {
@@ -1404,7 +1413,7 @@ final class MobileViewTreeHost: UIView {
             }
             applyWrapperStyle(m, wrapper: wrapper, style: next.style)
         }
-        if prev.gestures != next.gestures {
+        if prev.gestures != next.gestures || prev.disabled != next.disabled {
             applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: next.style, gestures: next.gestures, isMount: false)
         }
     }
@@ -1765,6 +1774,53 @@ final class MobileViewTreeHost: UIView {
                 wrapper.addGestureRecognizer(gr)
                 m.swipeRecognizers.append(gr)
             }
+        }
+
+        if let draw = gestures?.onDraw {
+            let drawDisabled = m.node.disabled == true
+            let overlay: MobileDrawOverlayView
+            if let existing = m.drawOverlay {
+                overlay = existing
+            } else {
+                overlay = MobileDrawOverlayView()
+                overlay.translatesAutoresizingMaskIntoConstraints = false
+                wrapper.contentHolder.addSubview(overlay)
+                NSLayoutConstraint.activate([
+                    overlay.topAnchor.constraint(equalTo: wrapper.contentHolder.topAnchor),
+                    overlay.leadingAnchor.constraint(equalTo: wrapper.contentHolder.leadingAnchor),
+                    overlay.trailingAnchor.constraint(equalTo: wrapper.contentHolder.trailingAnchor),
+                    overlay.bottomAnchor.constraint(equalTo: wrapper.contentHolder.bottomAnchor),
+                ])
+                m.drawOverlay = overlay
+            }
+            wrapper.contentHolder.bringSubviewToFront(overlay)
+            overlay.isUserInteractionEnabled = !drawDisabled
+            overlay.configure(
+                strokeColor: Self.color(hex: draw.strokeColorHex ?? "#F59E0B"),
+                glowColor: Self.color(hex: draw.glowColorHex ?? draw.strokeColorHex ?? "#F59E0B"),
+                lineWidth: CGFloat(draw.strokeWidth ?? 5.5),
+                commitDelayMs: draw.commitDelayMs ?? 380,
+                onStrokeStart: {
+                    Self.fireHaptic("light")
+                },
+                onCommit: { [weak self, weak m] strokesJSON, cx, cy in
+                    guard let self, self.active, let m, m.node.disabled != true,
+                          let currentDraw = m.node.gestures?.onDraw else { return }
+                    Self.fireHaptic(currentDraw.haptic ?? "medium")
+                    var vals = currentDraw.values ?? [:]
+                    vals["strokes"] = strokesJSON
+                    vals["cx"] = "\(cx)"
+                    vals["cy"] = "\(cy)"
+                    self.onAction?(currentDraw.action, vals)
+                }
+            )
+            if drawDisabled {
+                overlay.cancelPending()
+            }
+        } else if let existing = m.drawOverlay {
+            existing.cancelPending()
+            existing.removeFromSuperview()
+            m.drawOverlay = nil
         }
 
         if let oldMotion = m.motionRecognizer {
@@ -4362,6 +4418,255 @@ private final class MobileViewOverlayLayer: UIView {
     @objc private func escapePressed() { dismiss() }
 
     override func accessibilityPerformEscape() -> Bool { dismiss() }
+}
+
+final class MobileDrawOverlayView: UIView {
+    private let glowLayer = CAShapeLayer()
+    private let inkLayer = CAShapeLayer()
+    private var strokes: [[CGPoint]] = []
+    private var activeStroke: [CGPoint] = []
+    private var commitWork: DispatchWorkItem?
+    private var commitDelayMs: Int = 380
+    private var onStrokeStart: (() -> Void)?
+    private var onCommit: ((String, Int, Int) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isMultipleTouchEnabled = false
+
+        glowLayer.fillColor = UIColor.clear.cgColor
+        glowLayer.lineCap = .round
+        glowLayer.lineJoin = .round
+        glowLayer.opacity = 0.45
+
+        inkLayer.fillColor = UIColor.clear.cgColor
+        inkLayer.lineCap = .round
+        inkLayer.lineJoin = .round
+        inkLayer.shadowOffset = .zero
+        inkLayer.shadowRadius = 10
+        inkLayer.shadowOpacity = 0.85
+
+        layer.addSublayer(glowLayer)
+        layer.addSublayer(inkLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit {
+        commitWork?.cancel()
+    }
+
+    override func willMove(toWindow newWindow: UIWindow?) {
+        super.willMove(toWindow: newWindow)
+        if newWindow == nil {
+            cancelPending()
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        glowLayer.frame = bounds
+        inkLayer.frame = bounds
+    }
+
+    func configure(
+        strokeColor: UIColor,
+        glowColor: UIColor,
+        lineWidth: CGFloat,
+        commitDelayMs: Int,
+        onStrokeStart: @escaping () -> Void,
+        onCommit: @escaping (String, Int, Int) -> Void
+    ) {
+        let clampedW = max(1.5, min(32.0, lineWidth))
+        inkLayer.strokeColor = strokeColor.cgColor
+        inkLayer.lineWidth = clampedW
+        inkLayer.shadowColor = glowColor.cgColor
+        glowLayer.strokeColor = glowColor.cgColor
+        glowLayer.lineWidth = clampedW * 2.4
+        self.commitDelayMs = max(100, min(3000, commitDelayMs))
+        self.onStrokeStart = onStrokeStart
+        self.onCommit = onCommit
+    }
+
+    func cancelPending() {
+        commitWork?.cancel()
+        commitWork = nil
+        strokes.removeAll()
+        activeStroke.removeAll()
+        inkLayer.path = nil
+        glowLayer.path = nil
+        inkLayer.opacity = 1
+        glowLayer.opacity = 0.45
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        beginStroke(at: touch.location(in: self))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        appendStrokePoint(touch.location(in: self))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endStroke(at: touches.first?.location(in: self))
+    }
+
+    func beginStroke(at point: CGPoint) {
+        commitWork?.cancel()
+        commitWork = nil
+        inkLayer.opacity = 1
+        glowLayer.opacity = 0.45
+        if strokes.count >= 8 {
+            strokes.removeFirst()
+        }
+        activeStroke = [point]
+        onStrokeStart?()
+        redrawPath()
+    }
+
+    func appendStrokePoint(_ point: CGPoint) {
+        if let last = activeStroke.last {
+            let dx = point.x - last.x
+            let dy = point.y - last.y
+            if dx * dx + dy * dy < 9.0 { return }
+        }
+        activeStroke.append(point)
+        redrawPath()
+    }
+
+    func endStroke(at point: CGPoint?) {
+        if let point, activeStroke.last != point {
+            activeStroke.append(point)
+        }
+        if !activeStroke.isEmpty {
+            strokes.append(activeStroke)
+            activeStroke.removeAll()
+        }
+        redrawPath()
+        scheduleCommit()
+    }
+
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        activeStroke.removeAll()
+        if strokes.isEmpty {
+            cancelPending()
+        } else {
+            scheduleCommit()
+        }
+    }
+
+    private func redrawPath() {
+        let path = UIBezierPath()
+        var all = strokes
+        if !activeStroke.isEmpty { all.append(activeStroke) }
+        for s in all {
+            guard let first = s.first else { continue }
+            path.move(to: first)
+            if s.count == 1 {
+                path.addLine(to: CGPoint(x: first.x + 0.5, y: first.y + 0.5))
+            } else if s.count == 2 {
+                path.addLine(to: s[1])
+            } else {
+                for i in 1..<s.count {
+                    let prev = s[i - 1]
+                    let curr = s[i]
+                    let mid = CGPoint(x: (prev.x + curr.x) * 0.5, y: (prev.y + curr.y) * 0.5)
+                    path.addQuadCurve(to: mid, controlPoint: prev)
+                }
+                if let last = s.last {
+                    path.addLine(to: last)
+                }
+            }
+        }
+        inkLayer.path = path.cgPath
+        glowLayer.path = path.cgPath
+    }
+
+    private func scheduleCommit() {
+        commitWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.commitNow()
+        }
+        commitWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(commitDelayMs), execute: work)
+    }
+
+    private func commitNow() {
+        commitWork = nil
+        let captured = strokes
+        strokes.removeAll()
+        activeStroke.removeAll()
+
+        var totalLen: CGFloat = 0
+        var minX = CGFloat.greatestFiniteMagnitude
+        var maxX = -CGFloat.greatestFiniteMagnitude
+        var minY = CGFloat.greatestFiniteMagnitude
+        var maxY = -CGFloat.greatestFiniteMagnitude
+        for s in captured {
+            for i in 0..<s.count {
+                let p = s[i]
+                minX = min(minX, p.x); maxX = max(maxX, p.x)
+                minY = min(minY, p.y); maxY = max(maxY, p.y)
+                if i > 0 {
+                    totalLen += hypot(p.x - s[i - 1].x, p.y - s[i - 1].y)
+                }
+            }
+        }
+
+        // Fade out the glowing trail cleanly.
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.18)
+        inkLayer.opacity = 0
+        glowLayer.opacity = 0
+        CATransaction.setCompletionBlock { [weak self] in
+            guard let self, self.strokes.isEmpty, self.activeStroke.isEmpty else { return }
+            self.inkLayer.path = nil
+            self.glowLayer.path = nil
+            self.inkLayer.opacity = 1
+            self.glowLayer.opacity = 0.45
+        }
+        CATransaction.commit()
+
+        guard totalLen >= 14.0, bounds.width > 1, bounds.height > 1 else { return }
+
+        let w = bounds.width
+        let h = bounds.height
+        let cx = max(0, min(1000, Int((((minX + maxX) * 0.5) / w * 1000.0).rounded())))
+        let cy = max(0, min(1000, Int((((minY + maxY) * 0.5) / h * 1000.0).rounded())))
+
+        var encodedStrokes: [[[Int]]] = []
+        for s in captured.prefix(8) {
+            let sampled = Self.downsample(s, maxPoints: 32)
+            var pts: [[Int]] = []
+            pts.reserveCapacity(sampled.count)
+            for p in sampled {
+                let nx = max(0, min(1000, Int((p.x / w * 1000.0).rounded())))
+                let ny = max(0, min(1000, Int((p.y / h * 1000.0).rounded())))
+                pts.append([nx, ny])
+            }
+            if !pts.isEmpty { encodedStrokes.append(pts) }
+        }
+        guard !encodedStrokes.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: encodedStrokes),
+              let json = String(data: data, encoding: .utf8) else { return }
+        onCommit?(json, cx, cy)
+    }
+
+    private static func downsample(_ pts: [CGPoint], maxPoints: Int) -> [CGPoint] {
+        guard pts.count > maxPoints, maxPoints >= 2 else { return pts }
+        var out: [CGPoint] = []
+        out.reserveCapacity(maxPoints)
+        let lastIdx = Double(pts.count - 1)
+        for i in 0..<maxPoints {
+            let idx = Int((Double(i) / Double(maxPoints - 1) * lastIdx).rounded())
+            out.append(pts[min(pts.count - 1, max(0, idx))])
+        }
+        return out
+    }
 }
 #endif
 

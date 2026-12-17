@@ -721,6 +721,11 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 		}
 		out.OnScrub = &cp
 	}
+	if g.OnDraw != nil {
+		cp := *g.OnDraw
+		cp.Values = maps.Clone(g.OnDraw.Values)
+		out.OnDraw = &cp
+	}
 	if g.Draggable != nil {
 		cp := *g.Draggable
 		out.Draggable = &cp

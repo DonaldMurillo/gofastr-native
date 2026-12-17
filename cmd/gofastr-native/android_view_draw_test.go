@@ -1,0 +1,243 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
+)
+
+func TestAndroidViewDrawOverlay(t *testing.T) {
+	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view)", "        registerMounted(mounted);")
+	sections := []string{
+		androidJavaSection(t, source, "    private static boolean hasOnDraw(", "    private LinearLayout dragOverlayPuck"),
+		androidJavaSection(t, source, "    private static boolean canPatchInPlace(", "    private void registerMounted("),
+		androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView"),
+		androidJavaSection(t, source, "    private void cancelSubtreeMotionAndScrubs(", "    private void clearLayout("),
+	}
+	runAndroidJavaFixture(t, "ViewDrawFixture", `import java.util.*;
+import java.util.function.*;
+
+class ViewDrawFixture {
+`+androidJSONFixtureStubs+`
+    static class Context {}
+    static class Looper { static Looper getMainLooper() { return new Looper(); } }
+    static class Handler {
+        static final List<Runnable> pending = new ArrayList<>();
+        Handler(Looper looper) {}
+        void postDelayed(Runnable task, long delay) { pending.add(task); }
+        void removeCallbacks(Runnable task) { pending.remove(task); }
+        static void flush() {
+            List<Runnable> ready = new ArrayList<>(pending);
+            pending.clear();
+            ready.forEach(Runnable::run);
+        }
+    }
+    static class Animator {
+        void cancel() {}
+        Animator alpha(float value) { return this; }
+        Animator setDuration(long duration) { return this; }
+        Animator withEndAction(Runnable action) { return this; }
+        void start() {}
+    }
+    static class View {
+        final Animator animator = new Animator();
+        ViewGroup parent;
+        boolean enabled = true;
+        View(Context context) {}
+        protected void onDetachedFromWindow() {}
+        public boolean onTouchEvent(MotionEvent event) { return false; }
+        protected void onDraw(Canvas canvas) {}
+        Animator animate() { return animator; }
+        void invalidate() {}
+        void setAlpha(float alpha) {}
+        void setEnabled(boolean value) { enabled = value; }
+        boolean isEnabled() { return enabled; }
+        int getWidth() { return 200; }
+        int getHeight() { return 200; }
+        ViewGroup getParent() { return parent; }
+        void setLayoutParams(ViewGroup.LayoutParams params) {}
+        void bringToFront() {}
+        boolean performHapticFeedback(int kind) { return true; }
+    }
+    static class ViewGroup extends View {
+        static class LayoutParams {
+            static final int MATCH_PARENT = -1;
+            LayoutParams(int width, int height) {}
+        }
+        final List<View> children = new ArrayList<>();
+        ViewGroup(Context context) { super(context); }
+        int getChildCount() { return children.size(); }
+        View getChildAt(int index) { return children.get(index); }
+        int indexOfChild(View view) { return children.indexOf(view); }
+        void addView(View view, LayoutParams params) { addView(view, children.size(), params); }
+        void addView(View view, int index, LayoutParams params) {
+            check(view.parent == null, "duplicate parent");
+            children.add(index, view);
+            view.parent = this;
+        }
+        void removeViewAt(int index) { removeView(children.get(index)); }
+        void removeView(View view) {
+            if (children.remove(view)) {
+                view.parent = null;
+                view.onDetachedFromWindow();
+            }
+        }
+        void requestDisallowInterceptTouchEvent(boolean disallow) {}
+    }
+    static class FrameLayout extends ViewGroup { FrameLayout(Context context) { super(context); } }
+    static class LinearLayout extends ViewGroup { LinearLayout(Context context) { super(context); } }
+    static class ScrollView extends FrameLayout {
+        ScrollView(Context context) { super(context); }
+        @Override void addView(View view, int index, LayoutParams params) {
+            check(children.isEmpty(), "scroll view accepted two direct children");
+            super.addView(view, index, params);
+        }
+    }
+    static class HorizontalScrollView extends ScrollView { HorizontalScrollView(Context context) { super(context); } }
+    static class ScrubGaugeOverlay extends View { ScrubGaugeOverlay(Context context) { super(context); } }
+    static class MotionEvent {
+        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3;
+        final int action;
+        final float x, y;
+        MotionEvent(int action, float x, float y) { this.action = action; this.x = x; this.y = y; }
+        int getActionMasked() { return action; }
+        float getX() { return x; }
+        float getY() { return y; }
+    }
+    static class HapticFeedbackConstants { static final int CLOCK_TICK = 1, VIRTUAL_KEY = 2; }
+    static class Color {
+        static int red(int color) { return (color >> 16) & 255; }
+        static int green(int color) { return (color >> 8) & 255; }
+        static int blue(int color) { return color & 255; }
+        static int rgb(int r, int g, int b) { return argb(255, r, g, b); }
+        static int argb(int a, int r, int g, int b) { return (a << 24) | (r << 16) | (g << 8) | b; }
+    }
+    static class Paint {
+        static final int ANTI_ALIAS_FLAG = 1;
+        enum Style { STROKE }
+        enum Cap { ROUND }
+        enum Join { ROUND }
+        Paint(int flags) {}
+        void setStyle(Style style) {}
+        void setStrokeCap(Cap cap) {}
+        void setStrokeJoin(Join join) {}
+        void setColor(int color) {}
+        void setStrokeWidth(float width) {}
+    }
+    static class Path {
+        void reset() {}
+        void moveTo(float x, float y) {}
+        void lineTo(float x, float y) {}
+        void quadTo(float x, float y, float midX, float midY) {}
+        boolean isEmpty() { return true; }
+    }
+    static class Canvas { void drawPath(Path path, Paint paint) {} }
+    static class Overlay { FrameLayout panel; }
+    static class MountedNode {
+        View view, drawInner;
+        JSONObject node;
+        Overlay overlay;
+        DrawOverlayView drawOverlay;
+        Animator motionAnimator;
+        final List<MountedNode> children = new ArrayList<>();
+        MountedNode(View view, JSONObject node) { this.view = view; this.node = node; }
+    }
+
+    final Context context = new Context();
+    final List<Map<String, String>> sent = new ArrayList<>();
+    final BiConsumer<String, Map<String, String>> onAction = (action, values) -> {
+        check("draw".equals(action), "wrong drawing action");
+        sent.add(values);
+    };
+    static boolean isSideways(JSONObject node) { return false; }
+    int parseHexColor(String hex, int fallback) { return fallback; }
+    float dpFloat(double length) { return (float)length; }
+    boolean isReducedMotion() { return true; }
+    void cancelScrub(MountedNode m) {}
+    Map<String, String> decodeValues(JSONObject obj) {
+        Map<String, String> out = new HashMap<>();
+        if (obj != null) obj.map.forEach((key, val) -> out.put(key, String.valueOf(val)));
+        return out;
+    }
+    void wrap(MountedNode mounted) {
+        JSONObject node = mounted.node;
+        String kind = node.optString("kind", "");
+`+wrap+`
+    }
+    static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+    static void stroke(DrawOverlayView view, float y, float end) {
+        check(view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, y)), "drawing did not retain touch");
+        view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (end + 50) / 2, y));
+        view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, end, y));
+    }
+    void exercise() {
+        JSONObject draw = new JSONObject("{\"action\":\"draw\",\"values\":{\"source\":\"ink\"}}");
+        JSONObject node = new JSONObject().put("gestures", new JSONObject().put("onDraw", draw));
+        JSONObject disabled = new JSONObject().put("gestures", node.optJSONObject("gestures")).put("disabled", true);
+        ScrollView scroll = new ScrollView(context);
+        HorizontalScrollView horizontal = new HorizontalScrollView(context);
+        scroll.addView(new LinearLayout(context), null);
+        horizontal.addView(new LinearLayout(context), null);
+        for (View inner : List.of(scroll, horizontal, new LinearLayout(context), new View(context))) {
+            MountedNode surface = new MountedNode(inner, node);
+            wrap(surface);
+            attachDrawOverlay(surface, draw);
+            check(surface.drawOverlay != null && surface.drawOverlay.getParent() == surface.view
+                && inner.getParent() == surface.view, "drawing requires a wrapper with both children");
+        }
+        check(scroll.getChildCount() == 1 && horizontal.getChildCount() == 1, "drawing changed scroll children");
+        check(!canPatchInPlace(node, new JSONObject()) && !canPatchInPlace(new JSONObject(), node),
+            "changing OnDraw must rebuild its mount");
+
+        FrameLayout box = new FrameLayout(context);
+        MountedNode surface = new MountedNode(box, node);
+        attachDrawOverlay(surface, draw);
+        DrawOverlayView overlay = surface.drawOverlay;
+        View child = new View(context);
+        syncContainerChildren(box, List.of(new MountedNode(child, new JSONObject())), index -> null);
+        check(overlay.getParent() == box && child.getParent() == box, "reconciliation removed the overlay");
+
+        for (int i = 1; i <= 9; i++) stroke(overlay, i * 10, 150);
+        check(sent.isEmpty(), "drawing committed before the quiet period");
+        Handler.flush();
+        check(sent.size() == 1, "drawing did not settle once");
+        Map<String, String> values = sent.get(0);
+        JSONArray strokes = (JSONArray)parseValue(values.get("strokes"), new int[]{0});
+        JSONArray first = (JSONArray)((JSONArray)strokes.get(0)).get(0);
+        check(strokes.length() == 8 && ((Number)first.get(1)).intValue() == 100, "drawing did not keep the newest eight strokes");
+        check("500".equals(values.get("cx")) && "275".equals(values.get("cy")) && "ink".equals(values.get("source")),
+            "drawing center or action values incorrect");
+
+        stroke(overlay, 40, 52);
+        Handler.flush();
+        check(sent.size() == 1, "short stroke dispatched");
+        stroke(overlay, 40, 150);
+        surface.node = disabled;
+        Handler.flush();
+        check(sent.size() == 1, "callback delivered after disable");
+        attachDrawOverlay(surface, draw);
+        check(!overlay.isEnabled() && !overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 40)),
+            "disabled overlay accepted drawing input");
+
+        surface.node = node;
+        attachDrawOverlay(surface, draw);
+        stroke(overlay, 40, 150);
+        cancelSubtreeMotionAndScrubs(surface);
+        Handler.flush();
+        check(sent.size() == 1, "subtree cancellation did not retire the commit");
+        stroke(overlay, 40, 150);
+        detachDrawOverlay(surface);
+        Handler.flush();
+        check(overlay.getParent() == null && sent.size() == 1, "removing drawing kept its overlay or commit");
+    }
+    public static void main(String[] args) { new ViewDrawFixture().exercise(); }
+`+strings.Join(sections, "\n")+"\n}")
+}

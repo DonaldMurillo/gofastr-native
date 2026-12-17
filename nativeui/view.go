@@ -307,9 +307,33 @@ type ViewGestures struct {
 	OnHold     *HoldAction  `json:"onHold,omitempty"`
 	OnSwipe    *SwipeAction `json:"onSwipe,omitempty"`
 	OnScrub    *ScrubAction `json:"onScrub,omitempty"`
+	OnDraw     *DrawAction  `json:"onDraw,omitempty"`
 	Draggable  *DragSource  `json:"draggable,omitempty"`
 	DropTarget *DropZone    `json:"dropTarget,omitempty"`
 	Motion     *ViewMotion  `json:"motion,omitempty"`
+}
+
+// DrawAction attaches a freehand ink-stroke drawing surface to a View node.
+// Touching and dragging on the node renders a smooth glowing stroke trail
+// natively (UIKit and Android). After CommitDelayMs of inactivity following
+// finger-up (supporting multi-stroke glyphs), the client clears the trail and
+// dispatches Action with Values merged with:
+//   - "strokes": JSON array of strokes [[[x,y], ...], ...] normalized to 0..1000
+//     within the node's bounds (at most 8 strokes, up to 32 sampled points each)
+//   - "cx", "cy": normalized 0..1000 bounding-box center of the drawn gesture
+//
+// "strokes", "cx", and "cy" overwrite any keys of the same name in Values.
+// WebView, desktop GPU, and nativeframe ignore OnDraw. UIKit and Android
+// provide no VoiceOver or TalkBack action for drawing. Offer a separate
+// accessible control for any operation that would otherwise require drawing.
+type DrawAction struct {
+	Action         string            `json:"action"`
+	Values         map[string]string `json:"values,omitempty"`
+	StrokeColorHex string            `json:"strokeColorHex,omitempty"`
+	GlowColorHex   string            `json:"glowColorHex,omitempty"`
+	StrokeWidth    float64           `json:"strokeWidth,omitempty"`
+	CommitDelayMs  int               `json:"commitDelayMs,omitempty"`
+	Haptic         string            `json:"haptic,omitempty"`
 }
 
 // SwipeAction dispatches a registered route action on a directional single- or
@@ -864,7 +888,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
-		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnSwipe != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil) &&
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnSwipe != nil || g.OnScrub != nil || g.OnDraw != nil || g.Draggable != nil || g.Motion != nil) &&
 			strings.TrimSpace(node.AccessibilityLabel) == "" {
 			if vector, text := viewVectorAndText(node); vector && !text {
 				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
@@ -1337,6 +1361,30 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 			return err
 		}
 	}
+	if g.OnDraw != nil {
+		dr := g.OnDraw
+		if !behavior.SafeToken(dr.Action) || actions[dr.Action] == nil {
+			return fmt.Errorf("nativeui: undeclared onDraw action %q", dr.Action)
+		}
+		if err := validateActionValues(dr.Values); err != nil {
+			return err
+		}
+		if dr.StrokeColorHex != "" && !validHexColor(dr.StrokeColorHex) {
+			return fmt.Errorf("nativeui: invalid onDraw strokeColorHex %q", dr.StrokeColorHex)
+		}
+		if dr.GlowColorHex != "" && !validHexColor(dr.GlowColorHex) {
+			return fmt.Errorf("nativeui: invalid onDraw glowColorHex %q", dr.GlowColorHex)
+		}
+		if !validNonNeg(dr.StrokeWidth, 40) {
+			return errors.New("nativeui: invalid onDraw strokeWidth")
+		}
+		if dr.CommitDelayMs < 0 || dr.CommitDelayMs > 3000 {
+			return errors.New("nativeui: invalid onDraw commitDelayMs")
+		}
+		if err := validateHapticToken(dr.Haptic); err != nil {
+			return err
+		}
+	}
 	if g.Draggable != nil {
 		if strings.TrimSpace(g.Draggable.Payload) == "" || len(g.Draggable.Payload) > 256 {
 			return errors.New("nativeui: draggable requires a bounded non-empty payload")
@@ -1518,6 +1566,9 @@ func viewHasAction(node View, action string) bool {
 				return true
 			}
 			if g.OnScrub != nil && (g.OnScrub.Action == action || (g.OnScrub.TapHoldAction != "" && g.OnScrub.TapHoldAction == action)) {
+				return true
+			}
+			if g.OnDraw != nil && g.OnDraw.Action == action {
 				return true
 			}
 			if g.DropTarget != nil && g.DropTarget.Action == action {
