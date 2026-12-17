@@ -7,6 +7,17 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Bring native Android (`render/android`) to parity with UIKit for `view/v1`
+  gestures and layout: add `ViewGestures.OnSwipe` (1–4 finger rotation-aware
+  swipes, `LocalMutation` scoping, and TalkBack custom actions on enabled
+  nodes), `ScrubAction.InstantDrag` and a floating `ScrubGaugeOverlay` (hosted
+  on a roomy ancestor for compact controls), `DragSource.TapMultiply` with
+  floating drag puck/banner, `OnTap` + `Draggable` coexistence, rotation-aware
+  drop-zone hit-testing, 240 ms post-gesture button tap suppression,
+  `ScreenTheme` / `FullBleed` chrome-free view-only hosting, positioned
+  `ZStack` `WRAP_CONTENT` sizing, bounded `MaxHeight`/`MaxWidth` scroll views,
+  `ClipToBounds` rounded clipping, sideways `±90°` container layout, and
+  responsive `"center"` overlay width caps.
 - Add UIKit-only `view/v1` gesture options for
   `ViewGestures.OnSwipe` (`SwipeAction` with directional and 1–4 finger touch
   counts plus VoiceOver actions), `ScrubAction.InstantDrag` (immediate

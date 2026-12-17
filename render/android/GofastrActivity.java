@@ -181,7 +181,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         setTheme(dark()?android.R.style.Theme_Material_NoActionBar:android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(state);
         PdfPreview.cleanTempFiles(getCacheDir());
-        statusBar = new StatusBar(getWindow(), this::dark);
+        statusBar = new StatusBar(getWindow(), this::effectiveDark);
         backend = createBackend();
         if(android.os.Build.VERSION.SDK_INT>=33)getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->onBackPressed());
         services = new Services(this, backend.streamFiles(), state);
@@ -500,10 +500,56 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         shortCall(JSON.object("kind", "viewport", "connection", connection, "viewport", next.wire()), reply -> {});
     }
-    private void systemBars() {
-        getWindow().setStatusBarColor(background());
-        getWindow().setNavigationBarColor(background());
+    private boolean effectiveDark() {
+        if (current != null && current.screen != null) {
+            JSONObject theme = current.screen.optJSONObject("theme");
+            if (theme != null) {
+                String app = theme.optString("appearance", "");
+                if ("dark".equals(app)) return true;
+                if ("light".equals(app)) return false;
+            }
+        }
+        return dark();
+    }
+    private static boolean isFullBleed(JSONObject screen) {
+        JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
+        return theme != null && theme.optBoolean("fullBleed", false);
+    }
+    private static boolean isViewOnlyScreen(JSONObject screen) {
+        return screen != null && screen.has("view")
+                && !screen.has("form") && !screen.has("list")
+                && !screen.has("table") && !screen.has("grid")
+                && !screen.has("richText") && screen.optString("text").isEmpty()
+                && !screen.optBoolean("largeTitle") && screen.optString("prompt").isEmpty();
+    }
+    private static boolean isFullBleedViewOnly(JSONObject screen) {
+        return isFullBleed(screen) && isViewOnlyScreen(screen);
+    }
+    private int themeBackgroundColor(JSONObject theme, int fallback) {
+        if (theme == null) return fallback;
+        JSONObject bg = theme.optJSONObject("background");
+        if (bg == null) return fallback;
+        String hex = bg.optString("solidHex", "");
+        if (hex.isEmpty()) {
+            JSONObject grad = bg.optJSONObject("gradient");
+            JSONArray stops = grad == null ? null : grad.optJSONArray("stops");
+            if (stops != null && stops.length() > 0 && stops.optJSONObject(0) != null) {
+                hex = stops.optJSONObject(0).optString("colorHex", "");
+            }
+        }
+        if (hex.isEmpty()) return fallback;
+        return ViewTree.parseColorHex(hex, fallback);
+    }
+    private void applyScreenTheme(Frame f) {
+        JSONObject theme = f == null || f.screen == null ? null : f.screen.optJSONObject("theme");
+        int bg = themeBackgroundColor(theme, background());
+        shell.setBackgroundColor(bg);
+        getWindow().setStatusBarColor(bg);
+        getWindow().setNavigationBarColor(bg);
         statusBar.themeChanged();
+    }
+    private void systemBars() {
+        applyScreenTheme(current);
     }
     String statusBarAppearance(String operation, boolean admittedAction) {
         return statusBar.run(operation, admittedAction);
@@ -1394,11 +1440,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         keepAwake.show(frame,getWindow());
         // A refresh of the screen already on display keeps its views attached:
         // detaching them would destroy a camera or video surface every update.
-        if(viewport.getChildCount()!=1 || viewport.getChildAt(0)!=frame.scroll) {
+        View rootView = frame.displayRoot();
+        if(viewport.getChildCount()!=1 || viewport.getChildAt(0)!=rootView) {
             viewport.removeAllViews();
-            if(frame.scroll.getParent()!=null) ((ViewGroup)frame.scroll.getParent()).removeView(frame.scroll);
-            viewport.addView(frame.scroll);
+            if(rootView.getParent()!=null) ((ViewGroup)rootView.getParent()).removeView(rootView);
+            viewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
+        applyScreenTheme(frame);
         if(foreground)frame.resumeComponents();
         if(changingFrame)frame.scroll.post(restoreViewState);
         toolbar(); if(foreground && !frame.busy) watch(frame);
@@ -1406,11 +1454,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void toolbar() {
         if(current==null) return;
         Frame f=current;f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f));LinearLayout bar=f.modal && f.modalBar!=null?f.modalBar:this.bar;bar.removeAllViews();if(!f.modal)tabs.removeAllViews();
-        bar.setPadding(dp(8),dp(6),dp(12),dp(6));bar.setMinimumHeight(dp(64));bar.setBackgroundColor(background());
+        JSONObject theme = f.screen.optJSONObject("theme");
+        int barBg = themeBackgroundColor(theme, background());
+        bar.setPadding(dp(8),dp(6),dp(12),dp(6));bar.setMinimumHeight(dp(64));bar.setBackgroundColor(barBg);
         if(stack().size()>1) bar.addView(iconButton("Back","back","native.back",v->back()));
         JSONArray actions=JSON.array(f.screen,"actions");
         for(int i=0;i<actions.length();i++) { JSONObject a=actions.optJSONObject(i); if(a.optBoolean("leading")) bar.addView(actionButton(f,a,false)); }
         TextView title=text(f.screen.optString("title"),18); title.setTypeface(null,Typeface.BOLD); title.setSingleLine(true);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (theme != null) {
+            String app = theme.optString("appearance", "");
+            if ("dark".equals(app)) title.setTextColor(0xFFF8FAFC);
+            else if ("light".equals(app)) title.setTextColor(0xFF111827);
+        }
         if(f.screen.optBoolean("largeTitle")) {
             title.setAlpha(f.scroll.getScrollY()>dp(70)?1:0);
             title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -1431,7 +1486,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONArray models=JSON.array(f.screen,"tabs");
         if(f.modal)return;
         tabs.setVisibility(inPictureInPictureMode || models.length()==0?View.GONE:View.VISIBLE);
-        bar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
+        bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE);
         tabs.setPadding(dp(12),dp(8),dp(12),dp(8));tabs.setBackgroundColor(appearance.surface());
         for(int i=0;i<models.length();i++) {
             JSONObject tab=models.optJSONObject(i);
@@ -2012,7 +2067,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBar;
-        ScrollView scroll; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
+        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
+        View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         final RichText richText=new RichText();
         ViewTree viewTree;
         final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
@@ -2480,8 +2536,41 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(viewModel!=null) {
                 if(viewTree==null) {
                     viewTree=new ViewTree(GofastrActivity.this);
-                    int at=content.indexOfChild(media);
-                    content.addView(viewTree.view(),at>=0?at:content.getChildCount(),new LinearLayout.LayoutParams(-1,-2));
+                }
+                if (isFullBleedViewOnly(screen)) {
+                    if (fullBleedHost == null) {
+                        fullBleedHost = new FrameLayout(GofastrActivity.this);
+                        identify(fullBleedHost, "native.screen");
+                    }
+                    if (viewTree.view().getParent() != fullBleedHost) {
+                        if (viewTree.view().getParent() instanceof ViewGroup) {
+                            ((ViewGroup) viewTree.view().getParent()).removeView(viewTree.view());
+                        }
+                        fullBleedHost.removeAllViews();
+                        fullBleedHost.addView(viewTree.view(), new FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    }
+                } else {
+                    if (fullBleedHost != null) {
+                        fullBleedHost.removeAllViews();
+                        fullBleedHost = null;
+                    }
+                    boolean viewOnly = isViewOnlyScreen(screen);
+                    if (viewOnly) {
+                        content.setPadding(0, 0, 0, 0);
+                    } else {
+                        content.setPadding(dp(20), dp(12), dp(20), dp(28));
+                    }
+                    if (viewTree.view().getParent() != content) {
+                        if (viewTree.view().getParent() instanceof ViewGroup) {
+                            ((ViewGroup) viewTree.view().getParent()).removeView(viewTree.view());
+                        }
+                        int at=content.indexOfChild(media);
+                        LinearLayout.LayoutParams vlp = viewOnly
+                                ? new LinearLayout.LayoutParams(-1, 0, 1f)
+                                : new LinearLayout.LayoutParams(-1, -2);
+                        content.addView(viewTree.view(), at>=0?at:content.getChildCount(), vlp);
+                    }
                 }
                 viewTree.bind(screen,
                     (act, extra) -> { if(this==current) viewAction(this, act, extra); },
@@ -2492,7 +2581,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     });
             } else if(viewTree!=null) {
                 viewTree.clear();
-                content.removeView(viewTree.view());
+                if (viewTree.view().getParent() instanceof ViewGroup) {
+                    ((ViewGroup) viewTree.view().getParent()).removeView(viewTree.view());
+                }
+                fullBleedHost = null;
                 viewTree=null;
             }
             syncPictureInPictureLayout();

@@ -36,7 +36,10 @@ class ViewTree {
         JSONObject(String action) { this(Map.of("action", action)); }
         JSONObject(Map<String,String> values) { this.values = values; }
         String optString(String key, String fallback) { return values.getOrDefault(key, fallback); }
-        boolean optBoolean(String key, boolean fallback) { return fallback; }
+        boolean optBoolean(String key, boolean fallback) {
+            if (!values.containsKey(key)) return fallback;
+            return "true".equals(values.get(key));
+        }
         int optInt(String key, int fallback) { return Integer.parseInt(values.getOrDefault(key, Integer.toString(fallback))); }
         double optDouble(String key, double fallback) {
             return Double.parseDouble(values.getOrDefault(key, Double.toString(key.equals("guardInset") ? 12 : fallback)));
@@ -108,15 +111,21 @@ class ViewTree {
     }
     static class GofastrActivity { static void identify(View view, String id) {} }
     static class MotionEvent {
-        static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3;
+        static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5, ACTION_POINTER_UP=6;
         final int action;
         final float x, y;
+        long eventTime = 1L;
+        int pointerCount = 1;
+        int actionIndex = 0;
         MotionEvent(int action, float x) { this(action, x, 50); }
         MotionEvent(int action, float x, float y) { this.action=action; this.x=x; this.y=y; }
         static MotionEvent obtain(long down, long time, int action, float x, float y, int meta) { return new MotionEvent(action, x, y); }
         long getDownTime() { return 0; }
+        long getEventTime() { return eventTime; }
         void recycle() {}
         int getActionMasked() { return action; }
+        int getActionIndex() { return actionIndex; }
+        int getPointerCount() { return pointerCount; }
         float getX() { return x; }
         float getY() { return y; }
         float getRawX() { return getX(); }
@@ -215,8 +224,15 @@ class ViewTree {
     final Map<String, MountedOneShotAnim> mountedOneShotAnims = new HashMap<>();
     final Set<String> seenOneShotAnimIds = new HashSet<>();
     ActiveHold activeHold;
-    boolean dragActive, rebuilding;
-    long lastDragEndMs, lastHoldEndMs;
+    boolean dragActive, scrubActive, rebuilding;
+    long lastDragEndMs, lastScrubEndMs, lastSwipeEndMs, lastHoldEndMs;
+    int gaugeShown, gaugeUpdated, gaugeHidden;
+    boolean handleDragPointerEvent(MotionEvent ev) { return false; }
+    boolean handleRootSwipeEvent(MotionEvent ev) { return false; }
+    float resolveScrubHalfSpan(View v) { return Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150))); }
+    Object showScrubGauge(View v, String accentHex, boolean hasTapHold) { gaugeShown++; return new Object(); }
+    void updateScrubGauge(Object handle, int value, int delta, float norm, String speedText) { gaugeUpdated++; }
+    void hideScrubGauge(Object handle) { gaugeHidden++; }
     final List<String> actions = new ArrayList<>();
     final List<Map<String,String>> actionValues = new ArrayList<>();
     final List<String> destinations = new ArrayList<>();
@@ -442,6 +458,7 @@ class ViewTree {
         if (View.focused.click != null) View.focused.click.accept(View.focused);
         check(tree.actions.isEmpty(), "a second activation reached the sibling");
 
+        tree.lastScrubEndMs = 0;
         View destination = tree.buildButton(new JSONObject(Map.of("destination", "/details")));
         destination.click.accept(destination);
         View action = tree.buildButton(new JSONObject("reset"));
@@ -450,6 +467,58 @@ class ViewTree {
         tree.onDestination = null;
         destination.click.accept(destination);
         check(tree.actions.equals(List.of("reset")), "destination without handler dispatched an action");
+        // Button suppresses activation during drag, scrub, or cooldown.
+        tree.actions.clear();
+        tree.dragActive = true;
+        action.click.accept(action);
+        tree.dragActive = false;
+        tree.scrubActive = true;
+        action.click.accept(action);
+        tree.scrubActive = false;
+        tree.lastSwipeEndMs = System.currentTimeMillis() + 60000;
+        action.click.accept(action);
+        tree.lastSwipeEndMs = 0;
+        check(tree.actions.isEmpty(), "button fired during drag/scrub/swipe cooldown: " + tree.actions);
+
+        // InstantDrag scrub starts immediately on drag without hold delay and preserves quick tap.
+        tree.actions.clear();
+        tree.actionValues.clear();
+        tree.lastScrubEndMs = 0;
+        tree.gaugeShown = 0;
+        tree.gaugeUpdated = 0;
+        tree.gaugeHidden = 0;
+        View corner = new View();
+        MountedNode cornerMounted = new MountedNode();
+        JSONObject instantSpec = new JSONObject(Map.of(
+            "action", "cmd_scrub",
+            "initialValue", "3",
+            "minValue", "0",
+            "maxValue", "21",
+            "step", "1",
+            "fastStep", "5",
+            "instantDrag", "true"
+        ));
+        tree.attachScrubGesture(cornerMounted, corner, instantSpec, new JSONObject("open_cmd"), null);
+        corner.touch.onTouch(corner, new MotionEvent(MotionEvent.ACTION_DOWN, 20, 20));
+        check(tree.handler.posted.isEmpty(), "instantDrag should not arm a hold delay timer");
+        corner.touch.onTouch(corner, new MotionEvent(MotionEvent.ACTION_UP, 20, 20));
+        check(tree.actions.equals(List.of("open_cmd")), "quick tap on instantDrag did not fire onTap: " + tree.actions);
+        check(tree.gaugeShown == 0, "quick tap on instantDrag should not show scrub gauge");
+
+        tree.actions.clear();
+        tree.actionValues.clear();
+        corner.touch.onTouch(corner, new MotionEvent(MotionEvent.ACTION_DOWN, 20, 50));
+        corner.touch.onTouch(corner, new MotionEvent(MotionEvent.ACTION_MOVE, 20, 30));
+        check(tree.scrubActive && tree.gaugeShown == 1 && tree.gaugeUpdated >= 1,
+            "instantDrag did not activate scrubbing and show floating gauge immediately");
+        corner.touch.onTouch(corner, new MotionEvent(MotionEvent.ACTION_UP, 20, 30));
+        check(!tree.scrubActive && tree.gaugeHidden == 1 && tree.handler.posted.isEmpty(),
+            "instantDrag release did not hide gauge and clear timers");
+        check(tree.actions.equals(List.of("cmd_scrub"))
+            && "4".equals(tree.actionValues.get(0).get("value"))
+            && "1".equals(tree.actionValues.get(0).get("delta")),
+            "instantDrag commit values mismatch: " + tree.actions + " " + tree.actionValues);
+        tree.lastScrubEndMs = 0;
 
         JSONObject spin = new JSONObject(Map.of("kind", "spin"));
         Settings.Global.scale = 0;
@@ -915,3 +984,252 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
         return num.contains(".") ? Double.parseDouble(num) : Integer.parseInt(num);
     }
 `
+
+func TestAndroidViewTreeSwipeAndTapMultiply(t *testing.T) {
+	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	dragSec := androidJavaSection(t, source, "    private void attachDragGesture(View view, JSONObject drag) {", "    /** Hit-tests enabled drop targets")
+	swipeSec := androidJavaSection(t, source, "    /** Routes extra finger touchdowns anywhere on the view tree", "    /** Returns view when roomy enough for the vertical scrub gauge")
+	activeDragSec := androidJavaSection(t, source, "    private static final class DropEntry {", "    ViewTree(Context context) {")
+	cooldownSec := androidJavaSection(t, source, "    private boolean isGestureActiveOrCoolingDown() {", "    private View buildBadge(")
+
+	runAndroidJavaFixture(t, "ViewSwipeDragFixture", `import java.util.*;
+import java.util.function.*;
+
+class ViewSwipeDragFixture {
+`+androidJSONFixtureStubs+`
+    static class Color {
+        static int rgb(int r, int g, int b) { return (0xFF << 24) | (r << 16) | (g << 8) | b; }
+        static int argb(int a, int r, int g, int b) { return (a << 24) | (r << 16) | (g << 8) | b; }
+        static int red(int c) { return (c >> 16) & 0xFF; }
+        static int green(int c) { return (c >> 8) & 0xFF; }
+        static int blue(int c) { return c & 0xFF; }
+    }
+    static class ColorDrawable {
+        ColorDrawable(int color) {}
+        void setBounds(int l, int t, int r, int b) {}
+    }
+    static class Overlay {
+        final List<Object> layers = new ArrayList<>();
+        void add(Object d) { layers.add(d); }
+        void remove(Object d) { layers.remove(d); }
+    }
+    static class HapticFeedbackConstants { static final int VIRTUAL_KEY = 1, LONG_PRESS = 2, CLOCK_TICK = 3; }
+    static class android {
+        static class view {
+            interface ViewParent { void requestDisallowInterceptTouchEvent(boolean d); }
+        }
+    }
+    static class View {
+        interface OnTouchListener { boolean onTouch(View v, MotionEvent ev); }
+        OnTouchListener touch;
+        Consumer<View> click;
+        Predicate<View> longClick;
+        final Overlay overlay = new Overlay();
+        boolean enabled = true;
+        float rotation = 0f;
+        int left, top, width = 200, height = 200;
+        int haptics = 0;
+        boolean isEnabled() { return enabled; }
+        void setClickable(boolean v) {}
+        void setLongClickable(boolean v) {}
+        void setOnTouchListener(OnTouchListener l) { touch = l; }
+        void setOnClickListener(Consumer<View> l) { click = l; }
+        void setOnLongClickListener(Predicate<View> l) { longClick = l; }
+        android.view.ViewParent getParent() { return null; }
+        int getWidth() { return width; }
+        int getHeight() { return height; }
+        float getRotation() { return rotation; }
+        void getLocationOnScreen(int[] out) { out[0] = left; out[1] = top; }
+        Overlay getOverlay() { return overlay; }
+        boolean performHapticFeedback(int f) { haptics++; return true; }
+    }
+    static class Button extends View {}
+    static class MountedNode {
+        boolean actionsDisabled = false;
+    }
+    static class MotionEvent {
+        static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5, ACTION_POINTER_UP=6;
+        final int action;
+        final int actionIndex;
+        final long eventTime;
+        final int[] ids;
+        final float[] xs, ys;
+        MotionEvent(int action, int actionIndex, long eventTime, int[] ids, float[] xs, float[] ys) {
+            this.action = action; this.actionIndex = actionIndex; this.eventTime = eventTime;
+            this.ids = ids; this.xs = xs; this.ys = ys;
+        }
+        static MotionEvent single(int action, long t, float x, float y) {
+            return new MotionEvent(action, 0, t, new int[]{0}, new float[]{x}, new float[]{y});
+        }
+        int getActionMasked() { return action; }
+        int getActionIndex() { return actionIndex; }
+        long getEventTime() { return eventTime; }
+        int getPointerCount() { return ids.length; }
+        int getPointerId(int i) { return ids[i]; }
+        float getX(int i) { return xs[i]; }
+        float getY(int i) { return ys[i]; }
+        float getRawX() { return xs[0]; }
+        float getRawY() { return ys[0]; }
+    }
+
+    final View root = new View();
+    final List<DropEntry> dropZones = new ArrayList<>();
+    final List<SwipeEntry> swipeEntries = new ArrayList<>();
+    final Map<Integer, float[]> swipePointers = new HashMap<>();
+    int swipeMaxPointers = 0;
+    boolean swipeFiredForStream = false;
+    boolean dragActive = false, scrubActive = false;
+    long lastDragEndMs = 0L, lastScrubEndMs = 0L, lastSwipeEndMs = 0L;
+    ActiveDrag activeDrag = null;
+    final List<String> actions = new ArrayList<>();
+    final List<Map<String, String>> actionValues = new ArrayList<>();
+    int overlayUpdates = 0, overlayHides = 0;
+    BiConsumer<String, Map<String, String>> onAction = (a, v) -> { actions.add(a); actionValues.add(v); };
+
+    float dpFloat(double v) { return (float) v; }
+    static int parseHexColor(String hex, int fb) { return fb; }
+    static String spokenName(String v) { return v == null ? "" : v.trim(); }
+    static Map<String, String> decodeValues(JSONObject o) {
+        Map<String, String> out = new HashMap<>();
+        if (o == null) return out;
+        for (Map.Entry<String, Object> e : o.map.entrySet()) out.put(e.getKey(), String.valueOf(e.getValue()));
+        return out;
+    }
+    boolean cancelActiveHold(boolean r) { return false; }
+    boolean fireAction(JSONObject a) {
+        if (a == null) return false;
+        String act = a.optString("action", "");
+        if (!act.isEmpty() && onAction != null) { onAction.accept(act, decodeValues(a.optJSONObject("values"))); return true; }
+        return false;
+    }
+    boolean viewScreenRect(View v, float[] out) {
+        out[0] = v.left; out[1] = v.top; out[2] = v.left + v.width; out[3] = v.top + v.height;
+        return true;
+    }
+    float totalViewRotationDeg(View v) { return v.rotation; }
+    DropEntry findDropZone(float rx, float ry, String excludeId) {
+        for (DropEntry e : dropZones) {
+            if (e.disabled || (!excludeId.isEmpty() && excludeId.equals(e.id))) continue;
+            if (rx >= e.view.left && rx <= e.view.left + e.view.width && ry >= e.view.top && ry <= e.view.top + e.view.height) return e;
+        }
+        return null;
+    }
+    void updateDragOverlay(float rx, float ry, String label, String tint, int count, boolean tapM, boolean swirl, boolean rem, String banner) {
+        overlayUpdates++;
+    }
+    void hideDragOverlay() { overlayHides++; }
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        ViewSwipeDragFixture f = new ViewSwipeDragFixture();
+
+        // 1. Directional swipe matching
+        check(matchesSwipeDirection("up", 5, -40, 36), "up should match");
+        check(!matchesSwipeDirection("up", 5, 40, 36), "down should not match up");
+        check(matchesSwipeDirection("down", 0, 50, 36), "down should match");
+        check(matchesSwipeDirection("left", -45, 5, 36), "left should match");
+        check(matchesSwipeDirection("right", 45, 5, 36), "right should match");
+        check(matchesSwipeDirection("horizontal", -45, 10, 36), "horizontal should match");
+        check(matchesSwipeDirection("vertical", 10, -45, 36), "vertical should match");
+        check(matchesSwipeDirection("any", 30, 30, 36), "any should match diagonal");
+        check(!matchesSwipeDirection("any", 10, 10, 36), "short movement must not match");
+
+        // 2. 2-finger swipe on a 180-degree rotated card
+        View card = new View();
+        card.left = 0; card.top = 0; card.width = 200; card.height = 200; card.rotation = 180f;
+        MountedNode cardM = new MountedNode();
+        JSONObject swipeSpec = new JSONObject("{\"action\":\"toggle_drawer\",\"direction\":\"up\",\"touches\":2,\"haptic\":\"light\",\"values\":{\"seat\":\"p1\"}}");
+        f.swipeEntries.add(new SwipeEntry(cardM, card, swipeSpec, false));
+
+        // 1-finger swipe should NOT fire a 2-finger swipe
+        check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_DOWN, 1, 100, 50)), "down should not fire");
+        check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_MOVE, 2, 100, 120)), "1-finger move should not fire 2-finger swipe");
+        check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_UP, 3, 100, 120)), "1-finger up should not fire");
+        check(f.actions.isEmpty(), "1-finger swipe wrongly fired 2-finger action");
+
+        // 2-finger swipe physically DOWN (+Y) on a 180-deg rotated card = local UP -> MUST fire!
+        f.handleRootSwipeEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 0, 10, new int[]{0}, new float[]{80}, new float[]{50}));
+        f.handleRootSwipeEvent(new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 11, new int[]{0, 1}, new float[]{80, 120}, new float[]{50, 50}));
+        boolean fired = f.handleRootSwipeEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 0, 12, new int[]{0, 1}, new float[]{80, 120}, new float[]{110, 110}));
+        check(fired, "2-finger local-up swipe on 180-deg rotated card did not fire");
+        check(f.actions.equals(List.of("toggle_drawer")) && "p1".equals(f.actionValues.get(0).get("seat")),
+            "2-finger swipe values mismatch: " + f.actions + " " + f.actionValues);
+        check(card.haptics == 1, "swipe did not trigger haptic");
+        f.handleRootSwipeEvent(new MotionEvent(MotionEvent.ACTION_UP, 0, 13, new int[]{0}, new float[]{80}, new float[]{110}));
+        check(f.isGestureActiveOrCoolingDown(), "swipe did not set 240ms cooldown");
+
+        // 3. onTap + draggable coexistence & TapMultiply across drop targets
+        f.actions.clear();
+        f.actionValues.clear();
+        f.lastSwipeEndMs = 0L;
+        View target1 = new View(); target1.left = 0; target1.top = 0; target1.width = 100; target1.height = 100;
+        View target2 = new View(); target2.left = 120; target2.top = 0; target2.width = 100; target2.height = 100;
+        f.dropZones.add(new DropEntry("p1", target1, new JSONObject("{\"action\":\"drop_roll\",\"banner\":\"Roll P1\"}"), false, "P1"));
+        f.dropZones.add(new DropEntry("p2", target2, new JSONObject("{\"action\":\"drop_roll\",\"banner\":\"Roll P2\"}"), false, "P2"));
+
+        View coinBtn = new View();
+        JSONObject coinDrag = new JSONObject("{\"payload\":\"coin\",\"tapMultiply\":true,\"swirlMax\":5,\"previewLabel\":\"COIN\"}");
+        JSONObject coinTap = new JSONObject("{\"action\":\"quick_coin\"}");
+        f.attachDragGesture(coinBtn, coinDrag, coinTap, null);
+
+        // Quick tap (<10dp movement) fires onTap without starting drag
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_DOWN, 20, 50, 50));
+        check(!f.dragActive, "tap-capable drag node should not enter dragActive on ACTION_DOWN");
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_UP, 21, 52, 52));
+        check(f.actions.equals(List.of("quick_coin")), "quick tap on draggable+tap node failed: " + f.actions);
+
+        // Dragging past slop activates drag, extra finger taps increment count, hovering target2 keeps count!
+        f.actions.clear();
+        f.actionValues.clear();
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_DOWN, 30, 50, 50));
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_MOVE, 31, 50, 80));
+        check(f.dragActive, "dragging past slop did not activate drag");
+        // Tap 2nd finger seen by both root and view at same timestamp -> deduplicated (+1 => count=2)
+        MotionEvent p2 = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 32, new int[]{0, 1}, new float[]{50, 180}, new float[]{80, 180});
+        check(f.handleDragPointerEvent(p2), "root did not consume TapMultiply pointer down");
+        coinBtn.touch.onTouch(coinBtn, p2);
+        // Tap 3rd finger anywhere on screen (root only) -> +1 => count=3
+        MotionEvent p3 = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 35, new int[]{0, 2}, new float[]{50, 190}, new float[]{80, 190});
+        check(f.handleDragPointerEvent(p3), "root did not consume second TapMultiply pointer down");
+        // Move from target1 to target2: count must stay 3 (not reset like swirl)
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_MOVE, 36, 150, 50));
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_UP, 37, 150, 50));
+        check(!f.dragActive && f.overlayHides == 1, "drag end did not clear state or hide overlay");
+        check(f.actions.equals(List.of("drop_roll")), "drag drop did not dispatch action: " + f.actions);
+        check("3".equals(f.actionValues.get(0).get("count"))
+            && "p2".equals(f.actionValues.get(0).get("dropTarget"))
+            && "coin".equals(f.actionValues.get(0).get("dragPayload")),
+            "TapMultiply drop values mismatch: " + f.actionValues.get(0));
+    }
+`+strings.Join([]string{activeDragSec, cooldownSec, dragSec, swipeSec}, "\n")+"\n}")
+
+	// Verify LocalStore resolves onSwipe.localMutation alongside onTap/onHold
+	localSec := androidJavaSection(t, source, "                JSONObject g = node.optJSONObject(\"gestures\");", "                if (hasSequence(node)) {")
+	if !strings.Contains(localSec, `"onSwipe"`) {
+		t.Error("LocalStore.resolveNode must scope onSwipe.localMutation alongside onTap and onHold")
+	}
+	// Verify ZStack uses WRAP_CONTENT for positioned alignments
+	zstackSec := androidJavaSection(t, source, "    private void patchZStackLayout(", "    private static final class BoundedScrollView")
+	if !strings.Contains(zstackSec, "gravity == Gravity.FILL ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT") {
+		t.Error("patchZStackLayout must size non-FILL children with WRAP_CONTENT")
+	}
+	// Verify GofastrActivity supports ScreenTheme.fullBleed
+	actBody, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actSrc := string(actBody)
+	for _, want := range []string{
+		`theme.optBoolean("fullBleed", false)`,
+		`bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE)`,
+		`isFullBleedViewOnly(screen)`,
+	} {
+		if !strings.Contains(actSrc, want) {
+			t.Errorf("GofastrActivity.java is missing %q", want)
+		}
+	}
+}
