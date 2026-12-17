@@ -200,10 +200,16 @@ These are implementation boundaries, not hardware acceptance results. See
 [verification](#what-has-been-verified), [remaining checks](#not-verified-yet)
 and the [implementation log](agent-notes.md).
 
+The v0.6.0 release notes credit iOS Simulator, Android emulator and Chromium
+preview runs of these features. No such run is recorded: they are **NOT RUN**.
+What ran was Go tests, WebView Node tests, Android JVM fixtures and UIKit
+compilation for the iOS Simulator SDK. The CHANGELOG's "Corrections to v0.6.0
+notes" lists each claim and the v0.6.0 issues fixed since.
+
 | Renderer | Added in v0.6.0 |
 |---|---|
 | UIKit, native Android, and WebView | Composable Go view trees (`view/v1`, up to 1024 nodes, `ViewVector`, `ViewSlot`, animations, press/scroll/shadow parity), keyed in-place reconciliation, `view-patch/v1` incremental refreshes, UI-thread `ViewMotion` bindings and spring snap points, long-lived action receipt reclamation past 64 actions, `gofastr.canvas/v1`, `gofastr.haptics/v1`, and `gofastr.qr/v1`. |
-| UIKit and native Android | Bounded serial queuing (128 entries) of distinct `view/v1` actions during settlement. |
+| UIKit and native Android | Bounded serial queuing (128 entries) of `view/v1` actions during settlement. Queued actions are not de-duplicated: a second tap on a control that stays on screen queues the action again. |
 | UIKit | Live watch for `view/v1` screens, safe-area layout, content-sized scroll regions, directional tap guards, simultaneous holds, drag banners/snapshots, `MultiTouch` content pass-through, iOS Bonjour adapter for `gofastr.nearby/v1`, and CLI/extension Info.plist merging (`--ios-bonjour-services`, `--ios-local-network-usage`). |
 | CLI (`cmd/gofastr-native`) | `gofastr-native extension gen` (Swift and Java codegen from Go schemas, with `--check`). |
 
