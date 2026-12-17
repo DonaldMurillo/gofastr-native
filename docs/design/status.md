@@ -279,7 +279,10 @@ sources whose content changed.
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Press-and-hold scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Ignored | Ignored |
 
-  UIKit also implements live watch on view-only screens, `ScreenTheme`, full-bleed screens, responsive
+  UIKit also implements live watch on view-only screens. A view read dropped because the screen
+  disappeared or the app was suspended is read again when the screen returns, and the watch then
+  resumes (`TestUIKitViewRefreshSurvivesDisappear` pins this in the Swift source; a run against a live
+  app is **NOT RUN**). It also implements `ScreenTheme`, full-bleed screens, responsive
   `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and
   bounded `UIFontMetrics` Dynamic Type scaling (`size >= 36 ? size * 1.15 : min(size * 1.45, 40)`) in
   `applyTypography`. Each
@@ -340,9 +343,10 @@ sources whose content changed.
     spaces. These send `dragPayload`, `dropTarget`, `count` (1 or −1), and `remove` through the same code
     as a finger drop. Pan motions get **Move to** *snap point*, which moves at once and sends `OnSnap`
     with the finger path's `snapId`, `x`, and `y`.
-  - Reduce Motion: with the animator duration scale at 0, `spin`, `flip-y`, and `pulse` do not start and
-    snap settles are instant. On API 33 and later, a change to the scale stops or restarts the repeating
-    animations of the mounted tree.
+  - Reduce Motion: with the animator duration scale at 0, `spin`, `flip-y`, and `pulse` do not start,
+    a `fade-out` node hides after its delay without a transition, and snap settles are instant. On
+    API 33 and later, a change to the scale stops or restarts the repeating animations of the mounted
+    tree.
 
   WebView screen-reader and keyboard behavior for `view/v1` (`render/webview/view.go`,
   `render/webview/webview.js`):
@@ -374,7 +378,10 @@ sources whose content changed.
   compiles the renderer against `android-35`. `TestWebViewViewAccessibilityMarkup` checks the Go markup,
   and Node DOM tests in `render/webview/view.test.cjs` check the JavaScript builder's ARIA output, actions
   bar labels and values, disabled blocking, `ExcludeTargetID`, focus retention across a keyed patch, and
-  reduced-motion snaps. TalkBack, Switch Access, and hardware keyboard runs on an emulator or device, and
+  reduced-motion snaps. `TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath` runs the Android reduced-motion
+  `fade-out` on the JVM, and `TestWebViewReducedMotionFadeOutWaitsForDelay` (`internal/simtest`) samples
+  a delayed `fade-out` in headless Chromium with and without reduced motion; it skips when no Chromium
+  is installed. TalkBack, Switch Access, and hardware keyboard runs on an emulator or device, and
   VoiceOver, NVDA, Narrator, and Orca runs against WebView, are **NOT RUN**.
 - **Composable views in the GPU desktop window (`view/v1`, `view-patch/v1`)**:
   `render/desktop` advertises both capabilities on Windows, macOS and Linux
