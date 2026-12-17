@@ -7,6 +7,13 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: UIKit `view/v1` screens kept live watch off after a view refresh
+  was still in flight when the screen disappeared or the app was suspended.
+  Those paths now clear the in-flight flag, and the screen reads the view
+  again when it returns before the watch resumes.
+- Tests: the WebView reduced-motion `fade-out` is sampled in headless
+  Chromium to check that it waits for `DelayMs`, and the Android
+  reduced-motion `fade-out` (first mount and keyed rebuild) runs on the JVM.
 - Fixed: the runtime no longer keeps the `value` of a `Secure`
   `ViewTextInput` in action receipts or continuation receipts, and does not
   pass it to presentation, file or service continuations. Retries are
