@@ -616,3 +616,90 @@ func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	actions := map[string]Handle{"open_card": noop, "cmd_damage": noop, "drop_token": noop}
+
+	srcVals := map[string]string{"seat": "p1"}
+	swiped := Box().WithID("seat-p1").OnSwipe(SwipeAction{
+		Action:    "open_card",
+		Values:    srcVals,
+		Direction: "any",
+		Touches:   2,
+		Haptic:    "light",
+	})
+	if err := validateViewTree(swiped, actions, nil); err != nil {
+		t.Fatalf("valid onSwipe rejected: %v", err)
+	}
+	if !viewHasAction(swiped, "open_card") {
+		t.Fatalf("expected viewHasAction true for onSwipe action")
+	}
+	srcVals["seat"] = "mutated"
+	if swiped.Gestures.OnSwipe.Values["seat"] != "p1" {
+		t.Fatalf("OnSwipe builder did not deep-copy Values")
+	}
+
+	localOnly := Box().WithLocalState("revealed", LocalBool(false)).OnSwipe(SwipeAction{
+		LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"},
+	})
+	if err := validateViewTree(localOnly, nil, nil); err != nil {
+		t.Fatalf("local-only onSwipe rejected: %v", err)
+	}
+
+	// DiffView / ApplyViewPatch round-trip preserves OnSwipe, InstantDrag, and TapMultiply.
+	minV := 0
+	full := Box().WithID("combo").
+		OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"seat": "p1"}, Direction: "horizontal", Touches: 2}).
+		OnScrub(ScrubAction{Action: "cmd_damage", InitialValue: 5, MinValue: &minV, InstantDrag: true}).
+		Draggable("coin", DragTapMultiply(20), DragPreview("COIN", "#F59E0B"))
+	if err := validateViewTree(full, actions, nil); err != nil {
+		t.Fatalf("valid combo gestures rejected: %v", err)
+	}
+	prev := Box().WithID("combo")
+	patch, ok := DiffView(&prev, &full)
+	if !ok {
+		t.Fatalf("DiffView failed for swipe/instant-scrub/tap-multiply")
+	}
+	applied, err := ApplyViewPatch(&prev, patch)
+	if err != nil || applied == nil || applied.Gestures == nil {
+		t.Fatalf("ApplyViewPatch failed: %v", err)
+	}
+	if applied.Gestures.OnSwipe == nil || applied.Gestures.OnSwipe.Touches != 2 || applied.Gestures.OnSwipe.Direction != "horizontal" {
+		t.Fatalf("ApplyViewPatch lost OnSwipe: %+v", applied.Gestures.OnSwipe)
+	}
+	if applied.Gestures.OnScrub == nil || !applied.Gestures.OnScrub.InstantDrag {
+		t.Fatalf("ApplyViewPatch lost OnScrub.InstantDrag: %+v", applied.Gestures.OnScrub)
+	}
+	if applied.Gestures.Draggable == nil || !applied.Gestures.Draggable.TapMultiply || applied.Gestures.Draggable.SwirlMax != 20 {
+		t.Fatalf("ApplyViewPatch lost Draggable.TapMultiply: %+v", applied.Gestures.Draggable)
+	}
+
+	tooManyValues := make(map[string]string, maxActionValueKeys+1)
+	for i := 0; i <= maxActionValueKeys; i++ {
+		tooManyValues["value"+strconv.Itoa(i)] = "1"
+	}
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"undeclared swipe", Box().OnSwipe(SwipeAction{Action: "missing"}), "undeclared onSwipe action"},
+		{"swipe without action or mutation", Box().OnSwipe(SwipeAction{}), "undeclared onSwipe action"},
+		{"bad swipe values key", Box().OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"oversized swipe value", Box().OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"seat": strings.Repeat("a", 513)}}), "invalid view action value key"},
+		{"too many swipe values", Box().OnSwipe(SwipeAction{Action: "open_card", Values: tooManyValues}), "too many view action values"},
+		{"undeclared swipe local key", Box().OnSwipe(SwipeAction{LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"}}), "undeclared local-state key"},
+		{"bad direction", Box().OnSwipe(SwipeAction{Action: "open_card", Direction: "diagonal"}), "invalid onSwipe direction"},
+		{"negative touches", Box().OnSwipe(SwipeAction{Action: "open_card", Touches: -1}), "invalid onSwipe touches"},
+		{"too many touches", Box().OnSwipe(SwipeAction{Action: "open_card", Touches: 5}), "invalid onSwipe touches"},
+		{"bad haptic", Box().OnSwipe(SwipeAction{Action: "open_card", Haptic: "buzz"}), "unsupported haptic"},
+		{"vector-only swipe needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnSwipe(SwipeAction{Action: "open_card"}), "accessibilityLabel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

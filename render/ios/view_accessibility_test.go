@@ -99,6 +99,32 @@ enum ViewAccessibilityChecks {
         let quiet = sent.count
         precondition(!off.accessibilityActivate() && sent.count == quiet, "a disabled node must not send its tap")
 
+        // The native button owns its disabled state. A retained VoiceOver
+        // custom action must also refuse activation after it is disabled.
+        let swipeHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
+        swipeHost.onAction = { sent.append(($0, $1)) }
+        let swipeJSON = #"""
+        {"kind":"button","id":"swipe-button","label":"Browse","disabled":false,
+         "action":"open","gestures":{"onSwipe":{"direction":"right","action":"next","values":{"page":"2"}}}}
+        """#
+        func swipeActions(_ wrapper: UIView) -> [UIAccessibilityCustomAction] {
+            let elements = wrapper.accessibilityElements?.compactMap { $0 as? NSObject } ?? []
+            return ([wrapper as NSObject] + elements).flatMap { $0.accessibilityCustomActions ?? [] }
+        }
+        swipeHost.reconcile(node(swipeJSON), components: [])
+        swipeHost.layoutIfNeeded()
+        let swipeWrapper = find("swipe-button", in: swipeHost)
+        guard let swipe = swipeActions(swipeWrapper).first(where: { $0.name == "Swipe: next" }),
+              let handler = swipe.actionHandler else { fatalError("enabled button has no swipe action") }
+        precondition(handler(swipe) && sent.last?.0 == "next" && sent.last?.1 == ["page": "2"], "enabled swipe must send its action")
+        let beforeDisabledSwipe = sent.count
+        let disabledSwipe = swipeJSON.replacingOccurrences(of: #""disabled":false"#, with: #""disabled":true"#)
+        swipeHost.reconcile(node(disabledSwipe), components: [])
+        let disabledWrapper = find("swipe-button", in: swipeHost)
+        precondition(disabledWrapper === swipeWrapper, "disabling must keep the mounted button")
+        precondition(!swipeActions(disabledWrapper).contains(where: { $0.name == "Swipe: next" }), "disabled button still exposes swipe")
+        precondition(!handler(swipe) && sent.count == beforeDisabledSwipe, "the retained swipe action fired after the button was disabled")
+
         // Drag and drop without a finger path.
         let chip = find("chip", in: host)
         precondition(chip.isAccessibilityElement && chip.accessibilityLabel == "Tea", "drag source must be an element")
@@ -196,6 +222,11 @@ func TestUIKitViewAccessibilitySourceContracts(t *testing.T) {
 		"if actionsDisabled { return }",
 		"let dur = reducesMotion() ? 0.0",
 		"animateMotion(0.22, damping: 0.68",
+	)
+	requireTokens(t, source, "swipe accessibility must respect the mounted control's disabled state",
+		"if node.disabled != true, let swipe = node.gestures?.onSwipe {",
+		"guard let self, self.active, let m, m.node.disabled != true,",
+		"m.node.gestures?.onSwipe == swipe else { return false }",
 	)
 	requireTokens(t, strings.Join(strings.Fields(source), " "), "view tree Reduce Motion paths",
 		"m.motionPressActive = pressed let dur = self.reducesMotion() ? 0.0",

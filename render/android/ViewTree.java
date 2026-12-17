@@ -706,7 +706,7 @@ final class ViewTree {
             return existing;
         }
         if (existing != null) {
-            cancelSubtreeMotionAndScrubs(existing);
+            discardMountedSubtree(existing);
         }
         return buildMountedNode(nextNode, nextSer);
     }
@@ -918,19 +918,56 @@ final class ViewTree {
         }
     }
 
+    private void discardMountedSubtree(MountedNode mounted) {
+        if (mounted.node.has("_localSourceKey") && mounted.view.hasFocus()) {
+            // Focus moves to a view with no action: the open overlay that holds the
+            // control, so Escape and Back still reach it, or else the view's root.
+            OverlayLayer layer = enclosingOpenOverlay(mounted.view);
+            if (layer != null) {
+                layer.requestFocus();
+            } else {
+                root.setFocusableInTouchMode(true);
+                root.requestFocus();
+            }
+        }
+        cancelSubtreeMotionAndScrubs(mounted);
+    }
+
+    private static OverlayLayer enclosingOpenOverlay(View view) {
+        for (Object p = view.getParent(); p instanceof View; p = ((View) p).getParent()) {
+            if (p instanceof OverlayLayer && ((OverlayLayer) p).open) return (OverlayLayer) p;
+        }
+        return null;
+    }
+
+    private static String viewReconcileKey(JSONObject node, boolean useSourceKey) {
+        String id = node.optString("id", "");
+        if (!id.isEmpty()) return "#" + id;
+        return useSourceKey ? node.optString("_localSourceKey", "") : "";
+    }
+
     private List<MountedNode> reconcileChildList(List<MountedNode> existingChildren, JSONArray nextChildrenJson) {
         List<MountedNode> out = new ArrayList<>();
         if (nextChildrenJson == null || nextChildrenJson.length() == 0) {
             for (MountedNode old : existingChildren) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
             return out;
         }
         Map<String, MountedNode> keyed = new HashMap<>();
         List<MountedNode> unkeyed = new ArrayList<>();
+        boolean hasSourceKeys = false;
+        for (int i = 0; i < nextChildrenJson.length(); i++) {
+            JSONObject child = nextChildrenJson.optJSONObject(i);
+            if (child != null && child.has("_localSourceKey")) {
+                hasSourceKeys = true;
+                break;
+            }
+        }
         for (MountedNode old : existingChildren) {
-            if (old.key != null && !old.key.isEmpty()) {
-                keyed.put(old.key, old);
+            String key = viewReconcileKey(old.node, hasSourceKeys);
+            if (!key.isEmpty()) {
+                keyed.put(key, old);
             } else {
                 unkeyed.add(old);
             }
@@ -940,11 +977,9 @@ final class ViewTree {
         for (int i = 0; i < nextChildrenJson.length(); i++) {
             JSONObject childJson = nextChildrenJson.optJSONObject(i);
             if (childJson == null) continue;
-            String cid = childJson.optString("id", "");
-            MountedNode match = null;
-            if (!cid.isEmpty()) {
-                match = keyed.remove(cid);
-            } else if (unkeyedIdx < unkeyed.size()) {
+            String key = viewReconcileKey(childJson, hasSourceKeys);
+            MountedNode match = keyed.remove(key);
+            if (match == null && childJson.optString("id", "").isEmpty() && unkeyedIdx < unkeyed.size()) {
                 match = unkeyed.get(unkeyedIdx++);
             }
             MountedNode nextChild = reconcileNode(match, childJson);
@@ -955,7 +990,7 @@ final class ViewTree {
         }
         for (MountedNode old : existingChildren) {
             if (!reused.contains(old)) {
-                cancelSubtreeMotionAndScrubs(old);
+                discardMountedSubtree(old);
             }
         }
         return out;
@@ -2980,10 +3015,10 @@ final class ViewTree {
     }
 
     /** Sends a control's action with its value merged into the node's values. */
-    private void sendValue(MountedNode m, String action, String value) {
-        if (m == null || action == null || action.isEmpty() || onAction == null) return;
-        if (m.node.optBoolean("disabled", false)) return;
-        Map<String, String> values = new LinkedHashMap<>(decodeValues(m.node.optJSONObject("values")));
+    private void sendValue(JSONObject node, String action, String value) {
+        if (node == null || action == null || action.isEmpty() || onAction == null) return;
+        if (node.optBoolean("disabled", false)) return;
+        Map<String, String> values = new LinkedHashMap<>(decodeValues(node.optJSONObject("values")));
         values.put("value", value);
         onAction.accept(action, values);
     }
@@ -3359,7 +3394,7 @@ final class ViewTree {
             handler.removeCallbacks(changeTask);
             changePending = false;
             dirty = false;
-            if (mounted != null) sendValue(mounted, mounted.node.optString("changeAction", ""), text());
+            if (mounted != null) sendValue(mounted.node, mounted.node.optString("changeAction", ""), text());
         }
 
         /** Sends a pending change now, as leaving the field does. */
@@ -3371,7 +3406,7 @@ final class ViewTree {
             handler.removeCallbacks(changeTask);
             changePending = false;
             dirty = false;
-            if (mounted != null) sendValue(mounted, mounted.node.optString("action", ""), text());
+            if (mounted != null) sendValue(mounted.node, mounted.node.optString("action", ""), text());
         }
     }
 
@@ -3447,10 +3482,13 @@ final class ViewTree {
             double value = value();
             if (lastSent != null && lastSent == value) return;
             lastSent = value;
-            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
-                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
+            // Keep the node from before the local change: the re-render replaces
+            // mounted.node.
+            JSONObject node = mounted == null ? null : mounted.node;
+            if (node != null && !node.optBoolean("disabled", false)) {
+                runLocal(node.optJSONObject("localMutation"), new LocalValue("number", false, value, ""));
             }
-            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), formatViewNumber(value));
+            sendValue(node, node == null ? "" : node.optString("action", ""), formatViewNumber(value));
         }
     }
 
@@ -3576,10 +3614,12 @@ final class ViewTree {
         private void choose(String value) {
             if (value.equals(selected)) return;
             selected = value;
-            if (mounted != null && !mounted.node.optBoolean("disabled", false)) {
-                runLocal(mounted.node.optJSONObject("localMutation"), new LocalValue("string", false, 0, value));
+            // Keep the node from before the local change, as a slider does.
+            JSONObject node = mounted == null ? null : mounted.node;
+            if (node != null && !node.optBoolean("disabled", false)) {
+                runLocal(node.optJSONObject("localMutation"), new LocalValue("string", false, 0, value));
             }
-            sendValue(mounted, mounted == null ? "" : mounted.node.optString("action", ""), value);
+            sendValue(node, node == null ? "" : node.optString("action", ""), value);
         }
     }
 
@@ -4248,6 +4288,16 @@ final class ViewTree {
         return "/".equals(parent) ? "/" + index : parent + "/" + index;
     }
 
+    /**
+     * A node's reconcile identity in Go's tree: its parent's path, then "#" and its ID, or "~" and
+     * its index among its unkeyed siblings, hidden ones counted. Keyed siblings are not counted, so
+     * Go adding or removing one leaves an unkeyed control's path, and its view, as they were.
+     */
+    static String localSourcePath(String parent, String seg) {
+        if (parent.isEmpty()) return "/";
+        return ("/".equals(parent) ? "/" : parent + "/") + seg;
+    }
+
     static boolean hasLocalState(JSONObject node) {
         JSONObject state = node.optJSONObject("localState");
         return state != null && state.keys().hasNext();
@@ -4359,7 +4409,7 @@ final class ViewTree {
          */
         JSONObject resolve(JSONObject root) {
             if (root == null) return null;
-            return resolveNode(root, localScopeKey(root, "", 0), new ArrayList<>());
+            return resolveNode(root, localScopeKey(root, "", 0), new ArrayList<>(), localSourcePath("", ""));
         }
 
         private static JSONObject copy(JSONObject node) {
@@ -4384,7 +4434,7 @@ final class ViewTree {
             return out;
         }
 
-        private JSONObject resolveNode(JSONObject node, String key, List<String> parentChain) {
+        private JSONObject resolveNode(JSONObject node, String key, List<String> parentChain, String source) {
             List<String> chain = parentChain;
             if (hasLocalState(node)) {
                 chain = new ArrayList<>(parentChain);
@@ -4392,6 +4442,7 @@ final class ViewTree {
             }
             JSONObject out = copy(node);
             try {
+                out.put("_localSourceKey", source);
                 JSONObject b = node.optJSONObject("bindings");
                 if (b != null) {
                     JSONObject visible = b.optJSONObject("visible");
@@ -4473,10 +4524,13 @@ final class ViewTree {
                 JSONArray kids = node.optJSONArray("children");
                 if (kids != null) {
                     JSONArray next = new JSONArray();
+                    int unkeyed = 0;
                     for (int i = 0; i < kids.length(); i++) {
                         JSONObject child = kids.optJSONObject(i);
                         if (child == null) continue;
-                        JSONObject r = resolveNode(child, localScopeKey(child, key, i), chain);
+                        String id = child.optString("id", "");
+                        String seg = id.isEmpty() ? "~" + unkeyed++ : "#" + id;
+                        JSONObject r = resolveNode(child, localScopeKey(child, key, i), chain, localSourcePath(source, seg));
                         if (r != null) next.put(r);
                     }
                     if (next.length() == 0) out.remove("children"); else out.put("children", next);

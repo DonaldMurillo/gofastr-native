@@ -480,6 +480,11 @@ func validateGestureLocalMutations(g ViewGestures, scopes localScopes) error {
 			return err
 		}
 	}
+	if g.OnSwipe != nil && g.OnSwipe.LocalMutation != nil {
+		if err := validateLocalMutation(*g.OnSwipe.LocalMutation, scopes, ""); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
