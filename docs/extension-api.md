@@ -266,7 +266,11 @@ Android service factories can override
 `perform(host, request, boolean admittedAction, result)` for operations that
 require a current foreground screen action. Check this flag and start any
 permission prompt synchronously within that call. The default overload calls
-the three-argument method. Core capability replacements keep using that method.
+the three-argument method. The renderer calls the five-argument overload
+below for named services and for the core `scanner/v1` and `ar/v1` services, so
+a replacement that overrides only the three-argument method never sees the
+flag. Only named services receive `ownerLost`, `onPause`, `onStop` and
+`dispose`.
 
 To track the initiating screen, override
 `perform(host, request, boolean admittedAction, Object owner, result)`.

@@ -2371,6 +2371,10 @@ scheduling and notification taps, reboot, and accessibility are **NOT RUN**.
 Native Android builds can opt into [ARCore](../android-ar.md) for a
 camera-free availability check and local plane detection with one anchor.
 The app can still run on an Android device without ARCore support.
+Placement opens the AR screen only for an admitted action (the renderer's
+`admittedAction && foreground && !disposed`); otherwise it settles as
+`cancelled`. The availability check runs without one. JVM fixtures cover both
+directions through every `perform` overload and the renderer's dispatch.
 Place → Cancel on API 34: **NOT RUN** (ARCore could not open the camera).
 An API 30 VirtualScene emulator verified Place → Cancel and intermittent
 camera tracking. Successful emulator plane detection and anchor placement:
@@ -6308,9 +6312,14 @@ Vision decoder and picker cancellation state. Runtime acceptance for the
 new picker flow, camera and accessibility is **NOT RUN**.
 Native Android serves the same `scanner/v1` request through the opt-in
 `extension/barcode` adapter. It decodes live camera frames, a still photo or a
-selected image offline in Go, including PDF417 and Aztec. Go fixture tests,
-Java lifecycle tests and the Android SDK compile check pass. Emulator and
-hardware runs are **NOT RUN**.
+selected image offline in Go, including PDF417 and Aztec. A scan opens the
+mode chooser, camera, camera app or picker only for an admitted action (the
+renderer's `admittedAction && foreground && !disposed`); otherwise it settles
+as `cancelled`. Go fixture tests and Java lifecycle and admission tests
+pass. The Android SDK compile check passed before the admission check was
+added; with it, the SDK compile is **NOT RUN**. UIKit's scanner and AR
+placement do not read the admitted-action flag yet. Emulator and hardware
+runs are **NOT RUN**.
 
 WebView advertises `scanner/v1` with the operations its secure document and
 browser detector support. `image` uses the local picker and bitmap APIs. `live`
