@@ -1413,7 +1413,7 @@ final class MobileViewTreeHost: UIView {
             }
             applyWrapperStyle(m, wrapper: wrapper, style: next.style)
         }
-        if prev.gestures != next.gestures {
+        if prev.gestures != next.gestures || prev.disabled != next.disabled {
             applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: next.style, gestures: next.gestures, isMount: false)
         }
     }
