@@ -987,6 +987,7 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
         String optString(String k, String fb) { Object v = map.get(k); return v instanceof String ? (String) v : fb; }
         boolean optBoolean(String k, boolean fb) { Object v = map.get(k); return v instanceof Boolean ? (Boolean) v : fb; }
         int optInt(String k, int fb) { Object v = map.get(k); return v instanceof Number ? ((Number) v).intValue() : fb; }
+        long optLong(String k, long fb) { Object v = map.get(k); return v instanceof Number ? ((Number) v).longValue() : fb; }
         double optDouble(String k, double fb) { Object v = map.get(k); return v instanceof Number ? ((Number) v).doubleValue() : fb; }
         JSONObject optJSONObject(String k) { Object v = map.get(k); return v instanceof JSONObject ? (JSONObject) v : null; }
         JSONArray optJSONArray(String k) { Object v = map.get(k); return v instanceof JSONArray ? (JSONArray) v : null; }
