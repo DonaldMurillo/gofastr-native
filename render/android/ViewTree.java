@@ -143,6 +143,7 @@ final class ViewTree {
         final String kind;
         View view;
         View sidewaysInner;
+        View drawInner;
         ViewGroup container;
         final List<MountedNode> children = new ArrayList<>();
         VectorIconView vectorView;
@@ -179,6 +180,12 @@ final class ViewTree {
             this.key = id.isEmpty() ? null : id;
             this.kind = node.optString("kind", "box");
             this.view = view;
+        }
+
+        View contentView() {
+            if (sidewaysInner != null) return sidewaysInner;
+            if (drawInner != null) return drawInner;
+            return view;
         }
     }
 
@@ -712,6 +719,9 @@ final class ViewTree {
         if (isSideways(prev) != isSideways(next)) {
             return false;
         }
+        if (hasOnDraw(prev) != hasOnDraw(next)) {
+            return false;
+        }
         if ("box".equals(kind) || kind.isEmpty()) {
             JSONArray pc = prev.optJSONArray("children");
             JSONArray nc = next.optJSONArray("children");
@@ -729,7 +739,7 @@ final class ViewTree {
         if (!id.isEmpty()) {
             mountedById.put(id, m);
             if ("scroll".equals(m.kind)) {
-                scrollViewsById.put(id, m.view);
+                scrollViewsById.put(id, m.contentView());
             }
             JSONObject anim = node.optJSONObject("animation");
             if (anim != null) {
@@ -739,7 +749,7 @@ final class ViewTree {
                 }
             }
         } else if ("scroll".equals(m.kind)) {
-            scrollViewsById.put("__scroll_" + scrollViewsById.size(), m.view);
+            scrollViewsById.put("__scroll_" + scrollViewsById.size(), m.contentView());
         }
         if (m.overlay != null) {
             mountedOverlays.add(m.overlay);
@@ -750,7 +760,7 @@ final class ViewTree {
             sizedNodes.add(m);
         }
         JSONObject gestures = node.optJSONObject("gestures");
-        View targetView = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+        View targetView = m.contentView();
         if (gestures != null) {
             JSONObject drop = gestures.optJSONObject("dropTarget");
             if (drop != null) {
@@ -896,6 +906,14 @@ final class ViewTree {
             mounted.sidewaysInner = inner;
             mounted.view = wrapper;
         }
+        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view) && !"overlay".equals(kind)) {
+            View inner = mounted.view;
+            FrameLayout drawHost = new FrameLayout(context);
+            drawHost.addView(inner, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mounted.drawInner = inner;
+            mounted.view = drawHost;
+        }
         registerMounted(mounted);
         applyStyleAndGestures(mounted, node);
         applyAccessibility(mounted, node);
@@ -910,15 +928,16 @@ final class ViewTree {
         m.node = next;
         m.serialized = nextSer;
         String kind = m.kind;
+        View inner = m.contentView();
         switch (kind) {
             case "vstack":
-                patchStackLayout(m, (LinearLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next, LinearLayout.VERTICAL);
+                patchStackLayout(m, (LinearLayout) inner, next, LinearLayout.VERTICAL);
                 break;
             case "hstack":
-                patchStackLayout(m, (LinearLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next, LinearLayout.HORIZONTAL);
+                patchStackLayout(m, (LinearLayout) inner, next, LinearLayout.HORIZONTAL);
                 break;
             case "zstack":
-                patchZStackLayout(m, (FrameLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next);
+                patchZStackLayout(m, (FrameLayout) inner, next);
                 break;
             case "scroll": {
                 boolean horizontal = "horizontal".equals(next.optString("axis"));
@@ -926,12 +945,12 @@ final class ViewTree {
                 boolean showInd = style != null && style.optBoolean("showsIndicator", false);
                 int maxW = style != null && style.optDouble("maxWidth", 0) > 0 ? dp(style.optDouble("maxWidth", 0)) : 0;
                 int maxH = style != null && style.optDouble("maxHeight", 0) > 0 ? dp(style.optDouble("maxHeight", 0)) : 0;
-                if (horizontal && m.view instanceof BoundedHorizontalScrollView) {
-                    BoundedHorizontalScrollView hsv = (BoundedHorizontalScrollView) m.view;
+                if (horizontal && inner instanceof BoundedHorizontalScrollView) {
+                    BoundedHorizontalScrollView hsv = (BoundedHorizontalScrollView) inner;
                     hsv.setHorizontalScrollBarEnabled(showInd);
                     hsv.setMaxBounds(maxW, maxH);
-                } else if (!horizontal && m.view instanceof BoundedScrollView) {
-                    BoundedScrollView sv = (BoundedScrollView) m.view;
+                } else if (!horizontal && inner instanceof BoundedScrollView) {
+                    BoundedScrollView sv = (BoundedScrollView) inner;
                     sv.setVerticalScrollBarEnabled(showInd);
                     sv.setMaxBounds(maxW, maxH);
                 }
@@ -941,22 +960,22 @@ final class ViewTree {
                 break;
             }
             case "text":
-                updateTextView((TextView) m.view, next);
+                updateTextView((TextView) inner, next);
                 break;
             case "button":
-                updateButtonView((Button) m.view, next);
+                updateButtonView((Button) inner, next);
                 break;
             case "badge":
-                updateBadgeView((TextView) m.view, next);
+                updateBadgeView((TextView) inner, next);
                 break;
             case "switch":
                 updateSwitchNode(m, next);
                 break;
             case "divider": {
                 String hex = next.optString("tintHex", "#FFFFFF24");
-                m.view.setBackgroundColor(parseHexColor(hex, 0x24FFFFFF));
+                inner.setBackgroundColor(parseHexColor(hex, 0x24FFFFFF));
                 int thickness = Math.max(1, dp(next.optDouble("thickness", 1)));
-                m.view.setMinimumHeight(thickness);
+                inner.setMinimumHeight(thickness);
                 break;
             }
             case "vector":
@@ -968,7 +987,7 @@ final class ViewTree {
                 }
                 break;
             case "slot":
-                updateSlotView((FrameLayout) m.view, prev, next);
+                updateSlotView((FrameLayout) inner, prev, next);
                 break;
             case "spacer":
                 break;
@@ -988,7 +1007,7 @@ final class ViewTree {
                 if (m.picker != null) m.picker.configure(next);
                 break;
             case "grid":
-                patchGrid(m, (GridLayoutView) m.view, next);
+                patchGrid(m, (GridLayoutView) inner, next);
                 break;
             case "overlay":
                 if (m.overlay != null) {
@@ -997,7 +1016,7 @@ final class ViewTree {
                 }
                 break;
             default:
-                patchBoxLayout(m, (FrameLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next);
+                patchBoxLayout(m, (FrameLayout) inner, next);
                 break;
         }
         registerMounted(m);
@@ -1669,7 +1688,7 @@ final class ViewTree {
     }
 
     private void applyStyleAndGestures(MountedNode mounted, JSONObject node) {
-        View view = mounted.sidewaysInner != null ? mounted.sidewaysInner : mounted.view;
+        View view = mounted.contentView();
         JSONObject style = node.optJSONObject("style");
         if (mounted.overlay != null) {
             // An overlay's style dresses its panel; its place in the tree is an empty anchor.
@@ -1777,6 +1796,11 @@ final class ViewTree {
                 wantsFocus = true;
             }
         }
+        if (draw != null) {
+            attachDrawOverlay(mounted, draw);
+        } else {
+            detachDrawOverlay(mounted);
+        }
         if (nativeControl) {
             // Text fields, sliders and pickers keep their own touch, focus and key handling.
             return;
@@ -1796,14 +1820,7 @@ final class ViewTree {
             }
         }
         if (gestures == null) {
-            detachDrawOverlay(mounted);
             return;
-        }
-
-        if (draw != null) {
-            attachDrawOverlay(mounted, view, draw);
-        } else {
-            detachDrawOverlay(mounted);
         }
 
         if (drag != null) {
@@ -2908,6 +2925,18 @@ final class ViewTree {
         }
     }
 
+    private static boolean hasOnDraw(JSONObject node) {
+        if (node == null) return false;
+        JSONObject g = node.optJSONObject("gestures");
+        return g != null && g.optJSONObject("onDraw") != null;
+    }
+
+    private static boolean isDirectDrawOverlayHost(View v) {
+        return v instanceof FrameLayout
+                && !(v instanceof ScrollView)
+                && !(v instanceof HorizontalScrollView);
+    }
+
     private void detachDrawOverlay(MountedNode mounted) {
         if (mounted.drawOverlay == null) return;
         mounted.drawOverlay.cancelPending();
@@ -2917,14 +2946,12 @@ final class ViewTree {
         mounted.drawOverlay = null;
     }
 
-    private void attachDrawOverlay(MountedNode mounted, View view, JSONObject draw) {
+    private void attachDrawOverlay(MountedNode mounted, JSONObject draw) {
         ViewGroup host = null;
-        if (view instanceof FrameLayout) {
-            host = (ViewGroup) view;
-        } else if (mounted.container instanceof FrameLayout) {
-            host = mounted.container;
-        } else if (view instanceof ViewGroup && !(view instanceof LinearLayout)) {
-            host = (ViewGroup) view;
+        if (mounted.overlay != null) {
+            host = mounted.overlay.panel;
+        } else if (isDirectDrawOverlayHost(mounted.view)) {
+            host = (ViewGroup) mounted.view;
         }
         if (host == null) return;
 
@@ -3648,7 +3675,7 @@ final class ViewTree {
     }
 
     private void applyAccessibility(MountedNode m, JSONObject node) {
-        View view = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+        View view = m.contentView();
         String label = spokenName(node.optString("accessibilityLabel", ""));
         m.hint = spokenName(node.optString("accessibilityHint", ""));
         if (isNativeControl(m.kind) && label.isEmpty()) {
@@ -3796,7 +3823,7 @@ final class ViewTree {
 
         @Override
         public boolean performAccessibilityAction(View host, int action, Bundle args) {
-            View target = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+            View target = m.contentView();
             if (action >= A11Y_ACTION_BASE && host == target) {
                 if (m.actionsDisabled) return false;
                 List<NodeAction> actions = accessibilityActions(m);
@@ -3895,7 +3922,7 @@ final class ViewTree {
             out.add(new NodeAction(title, () -> {
                 if (m.actionsDisabled || m.node.optBoolean("disabled", false)) return;
                 if (!swipeSpec.optString("haptic", "").isEmpty()) {
-                    View hapticTarget = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+                    View hapticTarget = m.contentView();
                     hapticTarget.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 }
                 fireAction(swipeSpec);
