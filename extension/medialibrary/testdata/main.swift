@@ -7,9 +7,17 @@ func rejects(_ body: () throws -> Void) {
     } catch {}
 }
 
+var admissionChecks = 0
 for payload in CommandLine.arguments.dropFirst(2) {
-    _ = try MediaLibraryRequest(payload)
+    let request = try MediaLibraryRequest(payload)
+    // Only pick-media needs an admitted action to start. list-albums checks
+    // admission where it would prompt, in the UIKit adapter.
+    let pick = payload.contains(#""operation":"pick-media""#)
+    precondition(request.mayStart(admittedAction: true))
+    precondition(request.mayStart(admittedAction: false) == !pick)
+    admissionChecks += pick ? 1 : 0
 }
+precondition(admissionChecks == 1)
 for (cancelled, failed) in [(false, false), (true, false), (false, true)] {
     var delivery = MediaLibraryImageDelivery()
     precondition(!delivery.accept(degraded: true, cancelled: false, failed: false))
