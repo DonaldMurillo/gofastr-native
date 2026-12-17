@@ -123,6 +123,29 @@ band, and deadzone `TapHoldAction` fallback. Renderer coverage:
   (`render/webview`). Hardware device, simulator, emulator, VoiceOver, and
   TalkBack runs for `OnScrub` are **NOT RUN**.
 
+UIKit also implements three optional `view/v1` gesture fields.
+
+- `ViewGestures.OnSwipe` dispatches a directional swipe with one to four
+  fingers and exposes a VoiceOver custom action on enabled nodes. It can
+  dispatch a Go action, apply a local mutation, or do both.
+- `ScrubAction.InstantDrag` starts a scrub on touch-drag and preserves a quick
+  tap. For compact controls the gauge can appear on a roomier ancestor.
+- `DragSource.TapMultiply` increases the drop count on additional finger
+  touchdowns and displays it on the drag preview. UIKit view-tree buttons
+  suppress activation during a drag or scrub and for 240 ms after a drag,
+  scrub, or swipe.
+
+Native Android, WebView, desktop GPU, and `nativeframe` ignore the three
+fields. A swipe-only action needs a separate supported control for access on
+those renderers. Android and WebView keep press-and-hold scrubbing when
+`InstantDrag` is set. Where drag is supported, extra finger taps leave the
+ordinary drop count unchanged. Other supported count gestures, such as swirl,
+retain their behavior.
+
+Verification includes Go validation and patch tests, UIKit source contracts,
+and a Mac Catalyst fixture for swipe accessibility actions. Simulator, device,
+and live VoiceOver runs for these gestures are **NOT RUN**.
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
@@ -207,6 +230,9 @@ sources whose content changed.
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
   | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | UI-thread scrub loop + haptic ticks + TalkBack `±Step` / `±FastStep` / exact actions (no visual gauge overlay) | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
+  | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Ignored | Ignored |
+  | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Press-and-hold scrub | Press-and-hold scrub |
+  | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Ignored | Ignored |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, full-bleed screens, responsive
   `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and
