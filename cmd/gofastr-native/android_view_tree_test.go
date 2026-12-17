@@ -194,11 +194,13 @@ class ViewTree {
         }
     }
 
+    static class DrawOverlayView { void cancelPending() {} }
     static class MountedNode {
         JSONObject node = new JSONObject(Map.of());
         View view = new View();
         ValueAnimator motionAnimator;
         Runnable scrubCancel;
+        DrawOverlayView drawOverlay;
         final List<MountedNode> children = new ArrayList<>();
     }
     static class JSONArray {

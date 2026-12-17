@@ -107,12 +107,18 @@ class ViewAccessibilityFixture {
         JSONObject node;
         final View view = new View();
         View sidewaysInner = null;
+        View drawInner = null;
         boolean actionsDisabled, motionPressActive;
         float motionTX, motionTY;
         ValueAnimator motionAnimator;
         MountedNode(String raw) {
             node = new JSONObject(raw);
             actionsDisabled = node.optBoolean("disabled", false);
+        }
+        View contentView() {
+            if (sidewaysInner != null) return sidewaysInner;
+            if (drawInner != null) return drawInner;
+            return view;
         }
     }
     static class DropEntry {
@@ -284,7 +290,7 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
 			"wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;",
 			"else if (tap != null || hold != null || swipe != null) {\n                wantsFocus = true;",
