@@ -6,68 +6,80 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/barcode"
 )
 
-func TestAndroidBarcodeOperationDiscovery(t *testing.T) {
+// barcodeOperationsFixture runs GofastrBarcode's modes and every perform
+// overload against stubs. The ServiceFactory default overloads come from the
+// renderer's Extensions.java, so the fixture dispatches as the app does.
+func barcodeOperationsFixture(t *testing.T, class, checks string) {
+	t.Helper()
 	source, err := barcode.Definition().Assets.ReadFile("GofastrBarcode.java")
 	if err != nil {
 		t.Fatal(err)
 	}
-	modes := androidJavaSection(t, string(source), "    private static List<String> modes(", "    @Override public void perform(")
-	perform := androidJavaSection(t, string(source), "public void perform(", "    private static void start(")
-	runAndroidJavaFixture(t, "BarcodeOperations", `import java.util.*;
+	modes := androidJavaSection(t, string(source), "    private static List<String> modes(", "    /** Direct calls without the admission flag")
+	perform := androidJavaSection(t, string(source), "    /** Direct calls without the admission flag", "    private static void start(")
+	runAndroidJavaFixture(t, class, `import java.util.*;
 import java.util.function.*;
-class BarcodeOperations {
+class `+class+` implements ServiceFactory {
     static final String LIVE = "live", PHOTO = "photo", IMAGE = "image";
-    static class PackageManager {
-        static final String FEATURE_CAMERA_ANY = "camera";
-        boolean hardware = true, photo = true;
-        boolean hasSystemFeature(String feature) { return hardware; }
-    }
-    static class Activity {
-        final PackageManager packages = new PackageManager();
-        PackageManager getPackageManager() { return packages; }
-    }
-    static class ExtensionHost {
-        final Activity activity = new Activity();
-        boolean cameraEnabled = true;
-        final List<String> started = new ArrayList<>();
-        Activity activity() { return activity; }
-        boolean canUseCamera() { return cameraEnabled; }
-    }
-    static class MediaStore { static final String ACTION_IMAGE_CAPTURE = "capture"; }
-    static class Intent {
-        Intent(String action) { if (!action.equals("capture")) throw new AssertionError(); }
-        Object resolveActivity(PackageManager packages) { return packages.photo ? this : null; }
-    }
-    static class GofastrLiveBarcode {
-        static int id;
-        static int cameraId() { return id; }
-    }
-    static class JSONObject {
-        final Map<String, String> fields;
-        JSONObject(Map<String, String> fields) { this.fields = fields; }
-        String optString(String key) { return fields.getOrDefault(key, ""); }
-    }
-    static class Barcodebind {
-        static boolean supports(String request) { return true; }
-    }
-    static class Services {
-        static JSONObject outcome(String status, String message) { return new JSONObject(Map.of("status", status)); }
-    }
-    static class AlertDialog {
-        void setOnDismissListener(Consumer<AlertDialog> listener) {}
-        void show() { throw new AssertionError("explicit scan mode opened the chooser"); }
-        static class Builder {
-            Builder(Activity activity) {}
-            Builder setTitle(String title) { return this; }
-            Builder setItems(String[] choices, BiConsumer<AlertDialog, Integer> selected) { return this; }
-            Builder setNegativeButton(String title, Object listener) { return this; }
-            AlertDialog create() { return new AlertDialog(); }
-        }
-    }
     static void start(ExtensionHost host, String title, String scan, String mode, Consumer<JSONObject> result) {
         host.started.add(mode);
     }
-`+modes+perform+`
+`+modes+perform+checks+`
+}
+`+serviceFactoryFixture(t)+`
+class PackageManager {
+    static final String FEATURE_CAMERA_ANY = "camera";
+    boolean hardware = true, photo = true;
+    boolean hasSystemFeature(String feature) { return hardware; }
+}
+class Activity {
+    final PackageManager packages = new PackageManager();
+    PackageManager getPackageManager() { return packages; }
+}
+class ExtensionHost {
+    final Activity activity = new Activity();
+    boolean cameraEnabled = true;
+    final List<String> started = new ArrayList<>();
+    Activity activity() { return activity; }
+    boolean canUseCamera() { return cameraEnabled; }
+}
+class MediaStore { static final String ACTION_IMAGE_CAPTURE = "capture"; }
+class Intent {
+    Intent(String action) { if (!action.equals("capture")) throw new AssertionError(); }
+    Object resolveActivity(PackageManager packages) { return packages.photo ? this : null; }
+}
+class GofastrLiveBarcode {
+    static int id;
+    static int cameraId() { return id; }
+}
+class JSONObject {
+    final Map<String, String> fields;
+    JSONObject(Map<String, String> fields) { this.fields = fields; }
+    String optString(String key) { return fields.getOrDefault(key, ""); }
+}
+class Barcodebind {
+    static boolean supported = true;
+    static boolean supports(String request) { return supported; }
+}
+class Services {
+    static JSONObject outcome(String status, String message) { return new JSONObject(Map.of("status", status, "message", message)); }
+}
+class AlertDialog {
+    static int shown;
+    void setOnDismissListener(Consumer<AlertDialog> listener) {}
+    void show() { shown++; }
+    static class Builder {
+        Builder(Activity activity) {}
+        Builder setTitle(String title) { return this; }
+        Builder setItems(String[] choices, BiConsumer<AlertDialog, Integer> selected) { return this; }
+        Builder setNegativeButton(String title, Object listener) { return this; }
+        AlertDialog create() { return new AlertDialog(); }
+    }
+}`)
+}
+
+func TestAndroidBarcodeOperationDiscovery(t *testing.T) {
+	barcodeOperationsFixture(t, "BarcodeOperations", `
     static void expect(ExtensionHost host, String... expected) {
         List<String> found = modes(host);
         if (!found.equals(List.of(expected))) throw new AssertionError(found);
@@ -90,16 +102,67 @@ class BarcodeOperations {
         BarcodeOperations scanner = new BarcodeOperations();
         List<String> outcomes = new ArrayList<>();
         Consumer<JSONObject> result = outcome -> outcomes.add(outcome.optString("status"));
-        scanner.perform(host, new JSONObject(Map.of("mode", IMAGE)), result);
-        if (!host.started.equals(List.of(IMAGE)) || !outcomes.isEmpty()) {
+        scanner.perform(host, new JSONObject(Map.of("mode", IMAGE)), true, new Object(), result);
+        if (!host.started.equals(List.of(IMAGE)) || !outcomes.isEmpty() || AlertDialog.shown != 0) {
             throw new AssertionError("advertised image mode did not start directly");
         }
-        scanner.perform(host, new JSONObject(Map.of("mode", LIVE)), result);
-        if (!host.started.equals(List.of(IMAGE)) || !outcomes.equals(List.of("unsupported"))) {
+        scanner.perform(host, new JSONObject(Map.of("mode", LIVE)), true, new Object(), result);
+        if (!host.started.equals(List.of(IMAGE)) || !outcomes.equals(List.of("unsupported")) || AlertDialog.shown != 0) {
             throw new AssertionError("unadvertised live mode did not settle as unsupported");
         }
+    }`)
+}
+
+// TestAndroidBarcodeRequiresAdmittedAction checks that no overload opens the
+// mode chooser, the camera or the image picker without an admitted action,
+// and that an admitted action still does.
+func TestAndroidBarcodeRequiresAdmittedAction(t *testing.T) {
+	barcodeOperationsFixture(t, "BarcodeAdmission", `
+    interface Call { void run(BarcodeAdmission scanner, ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception; }
+    static final Map<String, Call> REFUSED = new LinkedHashMap<>();
+    static final Map<String, Call> ADMITTED = new LinkedHashMap<>();
+    static {
+        REFUSED.put("three-argument", (s, h, r, c) -> s.perform(h, r, c));
+        REFUSED.put("four-argument not admitted", (s, h, r, c) -> s.perform(h, r, false, c));
+        REFUSED.put("five-argument not admitted", (s, h, r, c) -> s.perform(h, r, false, new Object(), c));
+        REFUSED.put("five-argument not admitted, no owner", (s, h, r, c) -> s.perform(h, r, false, null, c));
+        ADMITTED.put("four-argument admitted", (s, h, r, c) -> s.perform(h, r, true, c));
+        ADMITTED.put("five-argument admitted", (s, h, r, c) -> s.perform(h, r, true, new Object(), c));
     }
-}`)
+    static List<JSONObject> run(Call call, String mode, ExtensionHost host) throws Exception {
+        List<JSONObject> outcomes = new ArrayList<>();
+        call.run(new BarcodeAdmission(), host, new JSONObject(mode == null ? Map.of() : Map.of("mode", mode)), outcomes::add);
+        return outcomes;
+    }
+    public static void main(String[] args) throws Exception {
+        for (Map.Entry<String, Call> entry : REFUSED.entrySet()) {
+            for (String mode : Arrays.asList(null, LIVE, PHOTO, IMAGE)) {
+                ExtensionHost host = new ExtensionHost();
+                int shown = AlertDialog.shown;
+                List<JSONObject> outcomes = run(entry.getValue(), mode, host);
+                String where = entry.getKey() + " mode " + mode;
+                if (!host.started.isEmpty() || AlertDialog.shown != shown) throw new AssertionError(where + " opened UI: " + host.started);
+                if (outcomes.size() != 1) throw new AssertionError(where + " settled " + outcomes.size() + " times");
+                JSONObject outcome = outcomes.get(0);
+                if (!"cancelled".equals(outcome.optString("status"))) throw new AssertionError(where + " status " + outcome.fields);
+                if (!"Barcode scanning requires a user action.".equals(outcome.optString("message"))) throw new AssertionError(where + " message " + outcome.fields);
+            }
+        }
+        for (Map.Entry<String, Call> entry : ADMITTED.entrySet()) {
+            for (String mode : List.of(LIVE, PHOTO, IMAGE)) {
+                ExtensionHost host = new ExtensionHost();
+                List<JSONObject> outcomes = run(entry.getValue(), mode, host);
+                if (!host.started.equals(List.of(mode)) || !outcomes.isEmpty()) throw new AssertionError(entry.getKey() + " did not start " + mode);
+            }
+            ExtensionHost host = new ExtensionHost();
+            int shown = AlertDialog.shown;
+            List<JSONObject> outcomes = run(entry.getValue(), null, host);
+            if (AlertDialog.shown != shown + 1 || !host.started.isEmpty() || !outcomes.isEmpty()) throw new AssertionError(entry.getKey() + " did not open the mode chooser");
+        }
+        Barcodebind.supported = false;
+        List<JSONObject> outcomes = run(REFUSED.get("three-argument"), IMAGE, new ExtensionHost());
+        if (outcomes.size() != 1 || !"unsupported".equals(outcomes.get(0).optString("status"))) throw new AssertionError("unsupported formats: " + outcomes);
+    }`)
 }
 
 func TestAndroidLiveBarcodeLifecycle(t *testing.T) {

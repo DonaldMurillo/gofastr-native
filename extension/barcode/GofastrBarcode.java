@@ -18,7 +18,11 @@ import java.util.Map;
 import java.util.function.Consumer;
 import org.json.JSONObject;
 
-/** Serves scanner/v1 using the same offline decoder for camera frames, photos and images. */
+/**
+ * Serves scanner/v1 using the same offline decoder for camera frames, photos and images.
+ * A scan starts only from an admitted action (adapter API 2's explicit-action flag);
+ * the overloads without the flag count as not admitted.
+ */
 public final class GofastrBarcode implements Extensions.ServiceFactory {
     private static final String LIVE = "live", PHOTO = "photo", IMAGE = "image";
     private static final int MAX_IMAGE_BYTES = 16 << 20;
@@ -43,10 +47,31 @@ public final class GofastrBarcode implements Extensions.ServiceFactory {
         return modes;
     }
 
+    /** Direct calls without the admission flag count as not admitted. */
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception {
+        perform(host, request, false, null, result);
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                                  Consumer<JSONObject> result) throws Exception {
+        perform(host, request, admittedAction, null, result);
+    }
+
+    /**
+     * Runs a scanner/v1 request. Every mode opens UI: the mode chooser, the
+     * camera with its permission prompt, or the image picker. Unless
+     * admittedAction says the request comes from a current foreground user
+     * action, the request settles as cancelled before any of them opens.
+     */
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                                  Consumer<JSONObject> result) throws Exception {
         String scan = request.toString();
         if (!Barcodebind.supports(scan)) {
             result.accept(Services.outcome("unsupported", "Android cannot read the requested code formats."));
+            return;
+        }
+        if (!admittedAction) {
+            result.accept(Services.outcome("cancelled", "Barcode scanning requires a user action."));
             return;
         }
         List<String> modes = modes(host);

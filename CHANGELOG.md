@@ -7,6 +7,17 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the native Android renderer called the core `scanner/v1` and
+  `ar/v1` services without the explicit-action flag, and the barcode and
+  ARCore adapters overrode only the three-argument `perform`. A scan could
+  open the mode chooser, camera, camera app or image picker, and AR placement
+  could open the AR screen, the ARCore install flow or the camera permission
+  prompt, without a current foreground user action. The renderer now passes
+  `admittedAction && foreground && !disposed` and the owner to both. Without
+  an admitted action a scan settles as `cancelled` ("Barcode scanning
+  requires a user action.") and AR placement settles as `cancelled` ("AR
+  placement requires a user action."). The overloads without the flag count
+  as not admitted. AR availability checks are unchanged.
 - Fixed: the Android media library extension ignored the explicit-action
   flag, so `pick-media` could open the system picker and `list-albums` could
   show a permission prompt without a current foreground user action.

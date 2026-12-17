@@ -21,12 +21,33 @@ public final class ARCore implements Extensions.ServiceFactory {
         return Collections.singletonMap("ar/v1", "available");
     }
 
+    /** Direct calls without the admission flag count as not admitted. */
     @Override public void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) {
+        perform(host, request, false, null, result);
+    }
+
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                                  Consumer<JSONObject> result) {
+        perform(host, request, admittedAction, null, result);
+    }
+
+    /**
+     * Runs an ar/v1 request. check shows no UI and runs without an admitted
+     * action. place opens the AR screen, which can start the ARCore install
+     * flow and the camera permission prompt, so it settles as cancelled unless
+     * admittedAction says the request comes from a current foreground user action.
+     */
+    @Override public void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                                  Consumer<JSONObject> result) {
         switch (request.optString("operation")) {
             case "check":
                 check(host, result);
                 break;
             case "place":
+                if (!admittedAction) {
+                    result.accept(Services.outcome("cancelled", "AR placement requires a user action."));
+                    break;
+                }
                 GofastrActivity activity = (GofastrActivity)host.activity();
                 activity.deviceServices().launchARActivity(new Intent(activity, ARSessionActivity.class), data -> {
                     if (data == null) {
