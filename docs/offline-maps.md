@@ -99,13 +99,17 @@ The adapter shares one process-wide `OfflineMapsPolicy` instance per canonical
 storage root directory so recreating an activity cannot run overlapping writes
 or exceed `MaxPacks`.
 
-`download` requires the hosting Android activity to be resumed when `perform`
-runs; if the activity is paused, stopped, finishing, destroyed, or otherwise
-not resumed, `download` settles as `cancelled` without opening a network
-connection. Because adapter API 2 `ServiceFactory.perform` does not receive
-Go's explicit-action flag, a continuation or deferred reply that arrives while
-the activity is resumed can still invoke `download` unless the Go route gates
-it.
+`download` requires an admitted foreground action and a resumed hosting
+activity. The adapter overrides the adapter API 2
+`ServiceFactory.perform(host, request, admittedAction, owner, result)`
+overload. The renderer passes `admittedAction` as true only for a current
+foreground user action, so a continuation or deferred reply settles
+`download` as `cancelled` with a fixed message and opens no network
+connection. A direct call through the overloads that carry no flag counts as
+not admitted. If the activity is paused, stopped, finishing, destroyed, or
+otherwise not resumed, `download` also settles as `cancelled` without opening
+a network connection. `list`, `status`, `delete` and `clear` do not need an
+admitted action.
 
 `OfflineMapsPolicy.java` owns the pure-Java HTTPS tile fetch, Slippy Map tile
 enumeration, per-tile PNG/JPEG/WebP magic-byte verification, byte and
