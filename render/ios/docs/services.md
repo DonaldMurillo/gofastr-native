@@ -15,8 +15,10 @@ starting audio. Cancel on backgrounding and ignore retired provider callbacks.
 ## Local augmented reality
 
 The [UIKit AR service](../../../docs/ios-ar.md) advertises a camera-free
-`check` and gates `place` on hardware and camera purpose text. Each placement
-uses the shared foreground slot. Start world tracking after authorization on
+`check` and gates `place` on hardware and camera purpose text. `place` first
+requires `canPresent` (the runner's `admittedAction && isForegroundActive()`)
+and otherwise settles as `cancelled`. Each placement uses the shared
+foreground slot. Start world tracking after authorization on
 the active scene. Retain the pending request through transient permission
 inactivity. On background, interruption or dismissal, end the placement
 without restarting the session. The controller fences callbacks by session and
@@ -28,7 +30,8 @@ dismiss and report the result.
 `GofastrScanner.swift` offers `image` through PHPicker and Vision, and `live`
 through AVFoundation when camera hardware and purpose text are available.
 Both modes use the same result validation and settle through the shared
-service runner after dismissal. Read provider bytes inside the file
+service runner after dismissal. The runner opens neither unless `canPresent`
+holds; otherwise the scan settles as `cancelled`. Read provider bytes inside the file
 representation callback. The provider removes its temporary file when that
 callback returns. Decode the bounded image off the main thread. On
 cancellation, release the provider and ignore late work. See

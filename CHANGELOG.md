@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the UIKit service runner opened the barcode scanner (Photos picker
+  or live camera) after checking only that the app was not in the
+  background, and opened the AR placement screen without any admission
+  check. A continuation, legacy dispatch or deferred reply could open them
+  without a current foreground user action. Both now require the runner's
+  `canPresent` (`admittedAction && isForegroundActive()`), as on Android.
+  Otherwise a scan settles as `cancelled` ("Barcode scanning requires a user
+  action.") and AR placement settles as `cancelled` ("AR placement requires a
+  user action."). AR availability checks are unchanged.
 - Fixed: the native Android renderer called the core `scanner/v1` and
   `ar/v1` services without the explicit-action flag, and the barcode and
   ARCore adapters overrode only the three-argument `perform`. A scan could

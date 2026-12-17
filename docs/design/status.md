@@ -2438,7 +2438,9 @@ VoiceOver: **NOT RUN**.
 ## UIKit augmented reality service
 
 The [UIKit AR service](../ios-ar.md) offers a camera-free ARKit availability
-check and one local anchor on a detected surface. The Swift executable checks
+check and one local anchor on a detected surface. Placement opens only for an
+admitted action in the foreground (the runner's `canPresent`); otherwise it
+settles as `cancelled`, and the check still runs. The Swift executable checks
 authorization, stale callbacks and cleanup before settlement. The example linked
 with generated Go bindings for the iOS device and simulator SDKs. Interactive
 iOS simulator acceptance: **NOT RUN**. Physical iOS placement, permissions,
@@ -6324,9 +6326,18 @@ mode chooser, camera, camera app or picker only for an admitted action (the
 renderer's `admittedAction && foreground && !disposed`); otherwise it settles
 as `cancelled`. Go fixture tests and Java lifecycle and admission tests
 pass. The Android SDK compile check passed before the admission check was
-added; with it, the SDK compile is **NOT RUN**. UIKit's scanner and AR
-placement do not read the admitted-action flag yet. Emulator and hardware
+added; with it, the SDK compile is **NOT RUN**. Emulator and hardware
 runs are **NOT RUN**.
+UIKit opens the Photos picker or live scanner only when the service runner's
+`canPresent` holds (`admittedAction && isForegroundActive()`); continuations,
+legacy dispatches and deferred replies are not admitted and settle as
+`cancelled`. A Linux source contract test covers the gate and its wiring,
+including the `admittedAction` argument the screen passes to the runner and
+the foreground check the runner repeats at execution. The Mac Catalyst check
+runs only in macOS CI: it runs the runner directly and sends AR placement
+replies from the Go runtime through the screen controller (a continuation, an
+app that leaves the foreground before execution, and a reply not admitted on
+arrival). Simulator and hardware acceptance of the gate is **NOT RUN**.
 
 WebView advertises `scanner/v1` with the operations its secure document and
 browser detector support. `image` uses the local picker and bitmap APIs. `live`
