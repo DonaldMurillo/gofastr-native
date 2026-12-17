@@ -906,6 +906,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var listHeaderLabel: UILabel?
     private var listLoading = false
     private var viewLoading = false
+    /// A view read was dropped by disappearing or suspending before its
+    /// reply arrived, so the next appearance reads the view again.
+    private var viewNeedsRefresh = false
     private var loadingFooterRevision: Int?
     private var listNeedsRefresh = false
     private var liveVisible = false
@@ -998,7 +1001,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if host.active {
             componentViews?.activate(screen.components ?? [])
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
-            if appeared && screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
+            if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
@@ -1083,6 +1086,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingCheckpoint?.cancel()
         revision += 1
         listLoading = false
+        if viewLoading { viewNeedsRefresh = true }
+        viewLoading = false
         pendingFocusRowID = nil
         loadMore?.isUserInteractionEnabled = !busy
         table?.refreshControl?.endRefreshing()
@@ -1476,6 +1481,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         cancelWatch()
         readFailed = false
+        viewNeedsRefresh = false
         revision += 1
         let current = revision
         let query = values
@@ -2487,6 +2493,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         revision += 1
         if listLoading { listNeedsRefresh = true }
         listLoading = false
+        if viewLoading { viewNeedsRefresh = true }
+        viewLoading = false
         table?.refreshControl?.endRefreshing()
         collectionGrid?.endRefreshing()
     }
@@ -2498,7 +2506,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.activate(screen.components ?? [])
         viewTreeHost?.activate(screen.view, components: screen.components ?? [])
         liveReadRecovery.reset()
-        if screen.view != nil && (readFailed || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
+        if screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
         else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }

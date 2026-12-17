@@ -218,7 +218,8 @@ class ViewTree {
     static final String VIEW_ID = "native.view";
     static class Handler {
         final List<Runnable> posted = new ArrayList<>();
-        void postDelayed(Runnable r, long ms) { posted.add(r); }
+        final List<Long> delays = new ArrayList<>();
+        void postDelayed(Runnable r, long ms) { posted.add(r); delays.add(ms); }
         void removeCallbacks(Runnable r) { posted.remove(r); }
         void runNext() { posted.remove(0).run(); }
     }
@@ -586,6 +587,35 @@ class ViewTree {
         ObjectAnimator fadeOut = (ObjectAnimator) tree.animators.get(1);
         check(card.alpha == 1f && fadeOut.delay == 200 && fadeOut.property.equals("alpha")
             && Arrays.equals(fadeOut.values, new float[] {1f, 0f}), "delayed fade-out did not animate to zero alpha");
+
+        // With animations off, fade-out keeps the node visible for its delay and then hides it.
+        Settings.Global.scale = 0;
+        int animatorsBefore = tree.animators.size();
+        View instant = new View();
+        tree.applyAnimation(instant, new JSONObject(Map.of("kind", "fade-out")));
+        check(instant.alpha == 0f && tree.handler.posted.isEmpty(), "reduced-motion fade-out without a delay did not hide at once");
+        View delayed = new View();
+        delayed.alpha = 0.5f;
+        tree.applyAnimation(delayed, fade);
+        check(delayed.alpha == 1f, "reduced-motion fade-out hid the node before its delay");
+        check(tree.handler.posted.size() == 1 && tree.handler.delays.get(tree.handler.delays.size() - 1) == 200L,
+            "reduced-motion fade-out did not schedule the hide after delayMs");
+        tree.handler.runNext();
+        check(delayed.alpha == 0f, "reduced-motion fade-out did not hide the node after its delay");
+        View banner = new View();
+        tree.applyAnimation(banner, fade, "banner");
+        check(banner.alpha == 1f && tree.handler.posted.size() == 1, "keyed reduced-motion fade-out did not wait for its delay");
+        View rebuiltBanner = new View();
+        rebuiltBanner.alpha = 0.5f;
+        tree.applyAnimation(rebuiltBanner, fade, "banner");
+        long remaining = tree.handler.delays.get(tree.handler.delays.size() - 1);
+        check(rebuiltBanner.alpha == 1f && tree.handler.posted.size() == 2 && remaining > 0L && remaining <= 200L,
+            "rebuilt reduced-motion fade-out did not keep the rest of its delay");
+        tree.handler.runNext();
+        tree.handler.runNext();
+        check(banner.alpha == 0f && rebuiltBanner.alpha == 0f, "keyed reduced-motion fade-out did not hide after its delay");
+        check(tree.animators.size() == animatorsBefore, "reduced-motion fade-out started an animator");
+        Settings.Global.scale = 1;
 
         View dialog = new View();
         JSONObject delayedEase = new JSONObject(Map.of("kind", "ease-out", "delayMs", "600", "durationMs", "200"));
