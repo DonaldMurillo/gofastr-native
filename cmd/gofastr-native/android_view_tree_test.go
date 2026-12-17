@@ -1264,7 +1264,8 @@ class ViewSwipeDragFixture {
         check(f.root.dispatchTouchEvent(MotionEvent.single(MotionEvent.ACTION_MOVE, 2, 90, 100)),
             "root.dispatchTouchEvent must handle swipe MOVE");
         check(f.root.cancelDispatches == 1, "firing swipe must dispatch ACTION_CANCEL to children");
-        // Second MOVE in same stream must NOT flood/re-fire
+        // Second MOVE in same stream must NOT flood/re-fire even after the 240ms cooldown elapses
+        f.lastSwipeEndMs = 0L;
         f.root.dispatchTouchEvent(MotionEvent.single(MotionEvent.ACTION_MOVE, 3, 40, 100));
         f.root.dispatchTouchEvent(MotionEvent.single(MotionEvent.ACTION_UP, 4, 40, 100));
         check(f.actions.equals(List.of("next_card")), "swipe-only node should fire once per stream: " + f.actions);
@@ -1394,9 +1395,14 @@ class ViewSwipeDragFixture {
         f.handleDragPointerEvent(p4);
         // Move from target1 to target2: count must stay 3 (not reset like swirl)
         coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_MOVE, 97, 150, 50));
+        f.lastDragEndMs = 0L;
         coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_UP, 98, 150, 50));
         check(!f.dragActive && f.activeDrag == null && f.overlayHides == 1, "drag end did not clear dragActive/activeDrag or hide overlay");
-        check(f.actions.equals(List.of("drop_roll")), "drag drop did not dispatch action: " + f.actions);
+        check(f.lastDragEndMs > 0L && f.isGestureActiveOrCoolingDown(), "drag end did not start 240ms cooldown");
+        // Immediate tap after drag end must be suppressed by the post-drag cooldown
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_DOWN, 99, 50, 50));
+        coinBtn.touch.onTouch(coinBtn, MotionEvent.single(MotionEvent.ACTION_UP, 100, 51, 51));
+        check(f.actions.equals(List.of("drop_roll")), "drag drop did not dispatch action or cooldown missed tap: " + f.actions);
         check("3".equals(f.actionValues.get(0).get("count"))
             && "p2".equals(f.actionValues.get(0).get("dropTarget"))
             && "coin".equals(f.actionValues.get(0).get("dragPayload")),
@@ -1448,30 +1454,169 @@ class ViewSwipeDragFixture {
 	if !strings.Contains(zstackSec, "gravity == Gravity.FILL ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT") {
 		t.Error("patchZStackLayout must size non-FILL children with WRAP_CONTENT")
 	}
-	// Verify scrub gauge overlay host restricts to plain FrameLayouts (not stacks or scroll views)
+	// Behavioral JVM test for resolveScrubOverlayHost: skips LinearLayout, ScrollView, HorizontalScrollView, and SidewaysRotateFrame
 	overlayHostSec := androidJavaSection(t, source, "    /** Only plain FrameLayouts", "    private float resolveScrubHalfSpan(")
-	for _, want := range []string{
-		"v instanceof FrameLayout",
-		"!(v instanceof ScrollView)",
-		"!(v instanceof HorizontalScrollView)",
-		"!(v instanceof SidewaysRotateFrame)",
-	} {
-		if !strings.Contains(overlayHostSec, want) {
-			t.Errorf("resolveScrubOverlayHost is missing %q", want)
-		}
-	}
-	// Verify GofastrActivity supports ScreenTheme.fullBleed in both main viewport and modal sheets
+	runAndroidJavaFixture(t, "ScrubOverlayHostFixture", `class ScrubOverlayHostFixture {
+    static class android {
+        static class view {
+            interface ViewParent {}
+        }
+    }
+    static class View {
+        android.view.ViewParent parent;
+        int w, h;
+        View(int w, int h) { this.w = w; this.h = h; }
+        int getWidth() { return w; }
+        int getHeight() { return h; }
+        android.view.ViewParent getParent() { return parent; }
+    }
+    static class ViewGroup extends View implements android.view.ViewParent {
+        ViewGroup(int w, int h) { super(w, h); }
+        void attach(View child) { child.parent = this; }
+    }
+    static class FrameLayout extends ViewGroup { FrameLayout(int w, int h) { super(w, h); } }
+    static class LinearLayout extends ViewGroup { LinearLayout(int w, int h) { super(w, h); } }
+    static class ScrollView extends FrameLayout { ScrollView(int w, int h) { super(w, h); } }
+    static class HorizontalScrollView extends FrameLayout { HorizontalScrollView(int w, int h) { super(w, h); } }
+    static class SidewaysRotateFrame extends FrameLayout { SidewaysRotateFrame(int w, int h) { super(w, h); } }
+
+    final FrameLayout root = new FrameLayout(400, 800);
+    int dp(double v) { return (int) Math.round(v); }
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        ScrubOverlayHostFixture f = new ScrubOverlayHostFixture();
+        // Hierarchy: root -> card(FrameLayout 200x300) -> scroll(ScrollView 200x300) -> hscroll(HorizontalScrollView 200x300) -> stack(LinearLayout 200x300) -> badge(View 44x44)
+        FrameLayout card = new FrameLayout(200, 300);
+        ScrollView scroll = new ScrollView(200, 300);
+        HorizontalScrollView hscroll = new HorizontalScrollView(200, 300);
+        LinearLayout stack = new LinearLayout(200, 300);
+        View badge = new View(44, 44);
+        f.root.attach(card);
+        card.attach(scroll);
+        scroll.attach(hscroll);
+        hscroll.attach(stack);
+        stack.attach(badge);
+
+        // Roomy LinearLayout itself must NOT be chosen (must skip self and scroll ancestors to card FrameLayout)
+        check(f.resolveScrubOverlayHost(stack) == card, "roomy LinearLayout scrub view must skip to FrameLayout ancestor");
+        // Compact badge inside stack + scroll views must skip all non-overlay hosts to card FrameLayout
+        check(f.resolveScrubOverlayHost(badge) == card, "compact badge inside stack/scroll must resolve to FrameLayout ancestor");
+        // Roomy FrameLayout itself IS overlay-capable
+        check(f.resolveScrubOverlayHost(card) == card, "roomy FrameLayout must host its own gauge");
+        // SidewaysRotateFrame must be skipped to root
+        SidewaysRotateFrame sideways = new SidewaysRotateFrame(200, 300);
+        LinearLayout innerStack = new LinearLayout(200, 300);
+        f.root.attach(sideways);
+        sideways.attach(innerStack);
+        check(f.resolveScrubOverlayHost(innerStack) == f.root, "SidewaysRotateFrame must be skipped to root");
+    }
+`+overlayHostSec+"\n}")
+
+	// Behavioral JVM test for GofastrActivity.syncDisplayRoot across main viewport, modal sheets, and live fullBleed toggles
 	actBody, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
 	}
 	actSrc := string(actBody)
+	syncRootSec := androidJavaSection(t, actSrc, "    private void syncDisplayRoot(Frame frame) {", "    private void show(Frame frame) {")
+	runAndroidJavaFixture(t, "DisplayRootSyncFixture", `import java.util.*;
+
+class DisplayRootSyncFixture {
+    static class JSONObject {
+        final boolean fullBleed;
+        final int bgColor;
+        JSONObject(boolean fullBleed, int bgColor) { this.fullBleed = fullBleed; this.bgColor = bgColor; }
+        JSONObject optJSONObject(String k) { return this; }
+    }
+    static class ViewGroup extends View {
+        static class LayoutParams { static final int MATCH_PARENT = -1; }
+        final List<View> children = new ArrayList<>();
+        int getChildCount() { return children.size(); }
+        View getChildAt(int i) { return children.get(i); }
+        void removeAllViews() { for (View c : children) c.parent = null; children.clear(); }
+        void removeView(View v) { if (children.remove(v)) v.parent = null; }
+        void addView(View v, Object lp) { v.parent = this; children.add(v); }
+    }
+    static class View {
+        ViewGroup parent;
+        int bg;
+        ViewGroup getParent() { return parent; }
+        void setBackgroundColor(int c) { bg = c; }
+    }
+    static class FrameLayout extends ViewGroup {
+        static class LayoutParams {
+            static final int MATCH_PARENT = -1;
+            LayoutParams(int w, int h) {}
+        }
+    }
+    static class LinearLayout extends ViewGroup {}
+    static class Frame {
+        boolean modal;
+        JSONObject screen;
+        final View scroll = new View();
+        View fullBleedHost;
+        LinearLayout modalBody;
+        FrameLayout modalViewport;
+        View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
+        void applyFullBleed(boolean on, int bg) {
+            screen = new JSONObject(on, bg);
+            fullBleedHost = on ? (fullBleedHost != null ? fullBleedHost : new View()) : null;
+        }
+    }
+
+    final FrameLayout viewport = new FrameLayout();
+    int themeApplied = 0;
+    int background() { return 0xFFFFFFFF; }
+    int themeBackgroundColor(JSONObject theme, int fb) { return theme != null ? theme.bgColor : fb; }
+    void applyScreenTheme(Frame f) { themeApplied++; }
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        DisplayRootSyncFixture host = new DisplayRootSyncFixture();
+
+        // 1. Non-modal screen toggles fullBleed false -> true -> false (simulating action reply / refresh)
+        Frame main = new Frame();
+        main.applyFullBleed(false, 0xFF111111);
+        host.syncDisplayRoot(main);
+        check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.scroll && host.themeApplied == 1,
+            "initial non-fullBleed screen did not mount scroll");
+
+        main.applyFullBleed(true, 0xFF05050A);
+        host.syncDisplayRoot(main);
+        check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.fullBleedHost && host.themeApplied == 2,
+            "toggling fullBleed on did not swap viewport to fullBleedHost or reapply theme");
+
+        main.applyFullBleed(false, 0xFF222222);
+        host.syncDisplayRoot(main);
+        check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.scroll && host.themeApplied == 3,
+            "toggling fullBleed off did not restore scroll in viewport");
+
+        // 2. Modal sheet opens fullBleed and toggles fullBleed -> scroll
+        Frame sheet = new Frame();
+        sheet.modal = true;
+        sheet.modalBody = new LinearLayout();
+        sheet.modalViewport = new FrameLayout();
+        sheet.applyFullBleed(true, 0xFF06060B);
+        host.syncDisplayRoot(sheet);
+        check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.fullBleedHost,
+            "fullBleed sheet did not mount fullBleedHost in modalViewport");
+        check(sheet.modalBody.bg == 0xFF06060B, "fullBleed sheet did not apply theme bg to modalBody");
+
+        sheet.applyFullBleed(false, 0xFFEEEEEE);
+        host.syncDisplayRoot(sheet);
+        check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.scroll,
+            "sheet toggling fullBleed off did not swap modalViewport back to scroll");
+        check(sheet.modalBody.bg == 0xFFEEEEEE, "sheet update did not refresh modalBody theme bg");
+    }
+`+syncRootSec+"\n}")
+
 	for _, want := range []string{
 		`theme.optBoolean("fullBleed", false)`,
 		`bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE)`,
 		`isFullBleedViewOnly(screen)`,
-		`View modalRoot = frame.displayRoot();`,
-		`frame.modalViewport.addView(modalRoot,`,
+		`if (this == current) {`,
+		`syncDisplayRoot(this);`,
 	} {
 		if !strings.Contains(actSrc, want) {
 			t.Errorf("GofastrActivity.java is missing %q", want)

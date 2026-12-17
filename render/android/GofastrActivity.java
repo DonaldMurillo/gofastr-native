@@ -1387,6 +1387,27 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         shortCall(JSON.object("kind","close","connection",connection,"instance",instance,"revision",0), r -> {});
     }
     private void close(Frame frame) { frame.dispose(); if(!frame.instance.isEmpty()) retire(frame.instance); }
+    private void syncDisplayRoot(Frame frame) {
+        if (frame == null) return;
+        View rootView = frame.displayRoot();
+        if (frame.modal) {
+            if (frame.modalBody != null) {
+                frame.modalBody.setBackgroundColor(themeBackgroundColor(frame.screen.optJSONObject("theme"), background()));
+            }
+            if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != rootView)) {
+                frame.modalViewport.removeAllViews();
+                if (rootView.getParent() != null) ((ViewGroup) rootView.getParent()).removeView(rootView);
+                frame.modalViewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            }
+            return;
+        }
+        if (viewport != null && (viewport.getChildCount() != 1 || viewport.getChildAt(0) != rootView)) {
+            viewport.removeAllViews();
+            if (rootView.getParent() != null) ((ViewGroup) rootView.getParent()).removeView(rootView);
+            viewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        applyScreenTheme(frame);
+    }
     private void show(Frame frame) {
         if(frame.retired)return;
         if(current!=frame)clipboardGeneration++;
@@ -1429,15 +1450,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 body.addView(frame.modalViewport,new LinearLayout.LayoutParams(-1,0,1));dialog.setContentView(body);frame.routeDialog=dialog;
                 if(android.os.Build.VERSION.SDK_INT>=33)dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->back());
             }
-            if (frame.modalBody != null) {
-                frame.modalBody.setBackgroundColor(themeBackgroundColor(frame.screen.optJSONObject("theme"), background()));
-            }
-            View modalRoot = frame.displayRoot();
-            if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != modalRoot)) {
-                frame.modalViewport.removeAllViews();
-                if (modalRoot.getParent() != null) ((ViewGroup) modalRoot.getParent()).removeView(modalRoot);
-                frame.modalViewport.addView(modalRoot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            }
+            syncDisplayRoot(frame);
             Window window=frame.routeDialog.getWindow();
             keepAwake.show(frame,window);
             frame.routeDialog.show();if(window!=null){window.setGravity(Gravity.BOTTOM);window.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
@@ -1449,13 +1462,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         keepAwake.show(frame,getWindow());
         // A refresh of the screen already on display keeps its views attached:
         // detaching them would destroy a camera or video surface every update.
-        View rootView = frame.displayRoot();
-        if(viewport.getChildCount()!=1 || viewport.getChildAt(0)!=rootView) {
-            viewport.removeAllViews();
-            if(rootView.getParent()!=null) ((ViewGroup)rootView.getParent()).removeView(rootView);
-            viewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        }
-        applyScreenTheme(frame);
+        syncDisplayRoot(frame);
         if(foreground)frame.resumeComponents();
         if(changingFrame)frame.scroll.post(restoreViewState);
         toolbar(); if(foreground && !frame.busy) watch(frame);
@@ -2588,6 +2595,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 viewTree=null;
             }
             syncPictureInPictureLayout();
+            if (this == current) {
+                syncDisplayRoot(this);
+            }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
         }
         private boolean componentsVisible;
