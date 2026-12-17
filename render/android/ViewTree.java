@@ -684,7 +684,7 @@ final class ViewTree {
             root.getParent().requestDisallowInterceptTouchEvent(false);
         }
         if (recordCooldownIfFired && hold.fired) {
-            lastHoldEndMs = System.currentTimeMillis();
+            lastHoldEndMs = monotonicMs();
         }
         return hold.fired;
     }
@@ -1089,6 +1089,7 @@ final class ViewTree {
         }
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View childView = container.getChildAt(i);
+            if (childView instanceof ScrubGaugeOverlay) continue;
             if (!nextViews.contains(childView)) {
                 container.removeViewAt(i);
             }
@@ -1420,12 +1421,17 @@ final class ViewTree {
         });
     }
 
+    /** Monotonic millisecond clock for gesture cooldowns (immune to wall-clock adjustments). */
+    private long monotonicMs() {
+        return android.os.SystemClock.uptimeMillis();
+    }
+
     private boolean isGestureActiveOrCoolingDown() {
-        long now = System.currentTimeMillis();
+        long now = monotonicMs();
         return dragActive || scrubActive
-                || (now - lastDragEndMs) < 240L
-                || (now - lastScrubEndMs) < 240L
-                || (now - lastSwipeEndMs) < 240L;
+                || (lastDragEndMs > 0L && (now - lastDragEndMs) < 240L)
+                || (lastScrubEndMs > 0L && (now - lastScrubEndMs) < 240L)
+                || (lastSwipeEndMs > 0L && (now - lastSwipeEndMs) < 240L);
     }
 
     private View buildBadge(JSONObject node) {
@@ -1842,6 +1848,7 @@ final class ViewTree {
         }
 
         final boolean[] alive = new boolean[]{true};
+        final boolean[] owningScrub = new boolean[]{false};
         final Runnable[] timers = new Runnable[2]; // [0]=startRun, [1]=tickRun
         final Object[] gaugeHolder = new Object[1];
         final Runnable cancelFn = () -> {
@@ -1858,7 +1865,10 @@ final class ViewTree {
                 hideScrubGauge(gaugeHolder[0]);
                 gaugeHolder[0] = null;
             }
-            scrubActive = false;
+            if (owningScrub[0]) {
+                owningScrub[0] = false;
+                scrubActive = false;
+            }
         };
         mounted.scrubCancel = cancelFn;
         activeScrubCancels.add(cancelFn);
@@ -1917,6 +1927,7 @@ final class ViewTree {
 
             private void beginScrubbing(View v, float currentY) {
                 scrubbing = true;
+                owningScrub[0] = true;
                 scrubActive = true;
                 cancelActiveHold(false);
                 if (delegatedDown && delegate != null) {
@@ -1965,7 +1976,10 @@ final class ViewTree {
                 if (!alive[0] || !v.isEnabled()) {
                     pending = false;
                     scrubbing = false;
-                    scrubActive = false;
+                    if (owningScrub[0]) {
+                        owningScrub[0] = false;
+                        scrubActive = false;
+                    }
                     stopTimers();
                     if (gaugeHolder[0] != null) {
                         hideScrubGauge(gaugeHolder[0]);
@@ -2047,8 +2061,9 @@ final class ViewTree {
                             gaugeHolder[0] = null;
                         }
                         if (wasScrub) {
+                            owningScrub[0] = false;
                             scrubActive = false;
-                            lastScrubEndMs = System.currentTimeMillis();
+                            lastScrubEndMs = monotonicMs();
                             if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                             delegatedDown = false;
                             if (commit && onAction != null) {
@@ -2113,7 +2128,7 @@ final class ViewTree {
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                long now = System.currentTimeMillis();
+                long now = monotonicMs();
                 if (isGestureActiveOrCoolingDown()) {
                     active = false;
                     // Keep suppressed touches out of the platform click and long-click path.
@@ -2164,7 +2179,7 @@ final class ViewTree {
                         }
                         return active;
                     case MotionEvent.ACTION_UP:
-                        boolean holdHadFired = cancelActiveHold(true) || (now - lastHoldEndMs < 240L);
+                        boolean holdHadFired = cancelActiveHold(true) || (lastHoldEndMs > 0L && (now - lastHoldEndMs) < 240L);
                         boolean fireTap = active && !holdHadFired && tap != null;
                         active = false;
                         if (fireTap) {
@@ -2413,7 +2428,7 @@ final class ViewTree {
                             activeDrag = null;
                         }
                         session = null;
-                        lastDragEndMs = System.currentTimeMillis();
+                        lastDragEndMs = monotonicMs();
                         hoveredId = null;
                         hoveredEntry = null;
                         count = 1;
@@ -2658,7 +2673,7 @@ final class ViewTree {
             String dir = entry.swipe.optString("direction", "");
             if (!matchesSwipeDirection(dir, localDx, localDy, minDist)) continue;
             swipeFiredForStream = true;
-            lastSwipeEndMs = System.currentTimeMillis();
+            lastSwipeEndMs = monotonicMs();
             cancelActiveHold(true);
             String haptic = entry.swipe.optString("haptic", "");
             if (!haptic.isEmpty()) {
@@ -3546,7 +3561,8 @@ final class ViewTree {
             out.add(new NodeAction(title, () -> {
                 if (m.actionsDisabled || m.node.optBoolean("disabled", false)) return;
                 if (!swipeSpec.optString("haptic", "").isEmpty()) {
-                    m.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    View hapticTarget = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+                    hapticTarget.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                 }
                 fireAction(swipeSpec);
             }));

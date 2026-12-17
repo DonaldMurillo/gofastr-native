@@ -271,8 +271,8 @@ sources whose content changed.
   | `ExcludeTargetID` | Supported | Supported | Supported |
   | Disabled drop targets | Skipped by accessibility actions | Skipped by touch and TalkBack | Skipped by pointer and keyboard |
   | Drop target highlight | Supported | Overlay tint from `PreviewTintHex` or `HighlightTintHex` | Outline in the same tint |
-  | `DropBanner`, `RemoveBanner` | Supported | Floating drag puck and banner | Ignored |
-  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | Window insets + bounded `MaxHeight`/`MaxWidth` scroll | Ignored |
+  | `DropBanner`, `RemoveBanner` | Supported | Ignored (shows target `DropZone.Banner` and floating drag puck) | Ignored |
+  | `SafeArea`, scroll shrink-to-content up to `MaxHeight` | Supported | `SafeArea` ignored; scroll supports `MaxHeight`/`MaxWidth` | Ignored |
   | `ShowsIndicator` | Supported | Supported | Browser scrollbar behavior |
   | Nested scroll offsets | Preserved in place on retained scroll views; restored when replaced | Preserved in place on retained scroll views; restored when replaced | Preserved in place on reconciled DOM; restored on full replacement |
   | `TextStyle.Shadow` | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity | Supports radius, offsets, color, and opacity |

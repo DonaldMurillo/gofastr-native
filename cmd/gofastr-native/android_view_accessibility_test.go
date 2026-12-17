@@ -106,6 +106,7 @@ class ViewAccessibilityFixture {
     static class MountedNode {
         JSONObject node;
         final View view = new View();
+        View sidewaysInner = null;
         boolean actionsDisabled, motionPressActive;
         float motionTX, motionTY;
         ValueAnimator motionAnimator;
@@ -238,6 +239,12 @@ class ViewAccessibilityFixture {
         check(tree.sent.equals(List.of("toggle_drawer")), "swipe actions sent: " + tree.sent);
         check(tree.sentValues.get(0).equals(Map.of("seat", "p1")), "swipe values: " + tree.sentValues.get(0));
         check(swipeCard.view.haptics == 1, "swipe TalkBack action did not fire haptic");
+        // Disabling node after action creation must still block execution when triggered.
+        tree.sent.clear();
+        swipeCard.actionsDisabled = true;
+        swipes.get(0).run.run();
+        check(tree.sent.isEmpty(), "disabled swipe TalkBack action still ran after disabling");
+        swipeCard.actionsDisabled = false;
         check(tree.accessibilityActions(new MountedNode(`+disabledSwipeNode+`)).isEmpty(),
             "disabled swipe node offered TalkBack actions");
         MountedNode disabledBtnSwipe = new MountedNode(`+disabledButtonSwipeNode+`);

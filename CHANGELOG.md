@@ -11,13 +11,16 @@ This repository holds two Go modules, tagged separately:
   gestures and layout: add `ViewGestures.OnSwipe` (1–4 finger rotation-aware
   swipes, `LocalMutation` scoping, and TalkBack custom actions on enabled
   nodes), `ScrubAction.InstantDrag` and a floating `ScrubGaugeOverlay` (hosted
-  on a roomy ancestor for compact controls), `DragSource.TapMultiply` with
-  floating drag puck/banner, `OnTap` + `Draggable` coexistence, rotation-aware
-  drop-zone hit-testing, 240 ms post-gesture button tap suppression,
-  `ScreenTheme` / `FullBleed` chrome-free view-only hosting, positioned
+  on a roomy `FrameLayout` ancestor for compact controls), `DragSource.TapMultiply`
+  with floating drag puck and target `DropZone.Banner` preview, `OnTap` +
+  `Draggable` coexistence, rotation-aware `findDropZone` hit-testing (preferring
+  the topmost/last matching target), 240 ms monotonic-clock post-gesture button
+  tap suppression, `ScreenTheme` / `FullBleed` chrome-free view-only hosting
+  (including sheet dialogs and theme-aware toolbar title ink), positioned
   `ZStack` `WRAP_CONTENT` sizing, bounded `MaxHeight`/`MaxWidth` scroll views,
-  `ClipToBounds` rounded clipping, sideways `±90°` container layout, and
-  responsive `"center"` overlay width caps.
+  `ClipToBounds` rounded clipping, sideways `±90°` container layout, gradient
+  card borders, and responsive `"center"` overlay caps (`620dp`/`420dp`,
+  `heightShare = 0.9`).
 - Fixed: the runtime no longer keeps the `value` of a `Secure`
   `ViewTextInput` in action receipts or continuation receipts, and does not
   pass it to presentation, file or service continuations. Retries are
