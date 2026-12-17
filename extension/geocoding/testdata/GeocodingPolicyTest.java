@@ -89,12 +89,18 @@ public final class GeocodingPolicyTest {
     }
 
     public static void main(String[] args) {
+        if (args.length > 0 && "whitespace".equals(args[0])) {
+            testGoWhitespaceCodePoints(args);
+            System.out.println("GeocodingPolicyTest whitespace: PASS");
+            return;
+        }
         testCapabilityDiscovery();
         testUnavailableProvider();
         testForwardLookupWithoutAndWithBounds();
         testReverseLookupAndZeroResults();
         testRequestValidationRejections();
         testSanitizationTruncationAndCapping();
+        testNoBreakSpaceOnlyFields();
         testProviderErrorAndSyncThrow();
         testDeadlineTimeoutAndLateCallbackSuppression();
         testSingleActiveLookupAndSingleSettlement();
@@ -284,6 +290,39 @@ public final class GeocodingPolicyTest {
         GeocodingPolicy.Place second = normalized.get(1);
         assertEqual("48.85660, 2.35220", second.label, "coordinate fallback label");
         assertEqual("FR", second.countryCode, "valid lowercase country code uppercased");
+    }
+
+    private static void testNoBreakSpaceOnlyFields() {
+        assertEqual("", GeocodingPolicy.sanitizeField("\u00A0", 128), "U+00A0 alone is empty");
+        assertEqual("", GeocodingPolicy.sanitizeField(" \u2007\u202F ", 128), "U+2007 and U+202F alone are empty");
+        assertEqual("10 Main", GeocodingPolicy.sanitizeField("\u00A010\u00A0Main\u202F", 128), "no-break spaces collapse and trim");
+
+        List<GeocodingPolicy.RawAddress> raw = Collections.singletonList(
+            new GeocodingPolicy.RawAddress(true, true, 40.0, -74.0,
+                "\u00A0", "\u2007", "\u202F", "\u00A0", "Springfield", "\u00A0", "\u202F", "\u2007", "US")
+        );
+        List<GeocodingPolicy.Place> places = GeocodingPolicy.normalizePlaces(raw, 1);
+        assertEqual(1, places.size(), "place with no-break-space fields kept");
+        GeocodingPolicy.Place place = places.get(0);
+        assertEqual("Springfield", place.label, "label skips no-break-space-only line and feature");
+        assertEqual("", place.street, "no-break-space-only street dropped");
+        assertEqual("", place.region, "no-break-space-only region dropped");
+        assertEqual("", place.postalCode, "no-break-space-only postal code dropped");
+        assertEqual("", place.country, "no-break-space-only country dropped");
+    }
+
+    // Each argument after "whitespace" is a hex code point that Go's
+    // unicode.IsSpace accepts, so strings.TrimSpace removes it.
+    private static void testGoWhitespaceCodePoints(String[] args) {
+        assertTrue(args.length > 1, "whitespace code points supplied");
+        for (int i = 1; i < args.length; i++) {
+            int cp = Integer.parseInt(args[i], 16);
+            String space = new String(Character.toChars(cp));
+            String label = "U+" + args[i];
+            assertEqual("", GeocodingPolicy.sanitizeField(space + space, 128), label + " alone is empty");
+            String inner = GeocodingPolicy.sanitizeField("A" + space + "B", 128);
+            assertTrue("AB".equals(inner) || "A B".equals(inner), label + " between letters is dropped or a space: " + inner);
+        }
     }
 
     private static void testProviderErrorAndSyncThrow() {
