@@ -42,8 +42,11 @@ This repository holds two Go modules, tagged separately:
   WebView, Android and UIKit check that malformed patches are refused.
   WebView also checks its in-flight reply fences, the zero-revision and
   `pending` cases, and the `ViewMotion` bounds, binding clamp, spring floor,
-  `pointercancel` and current-screen checks. The macOS CI job now runs
-  `TestUIKitViewPatchAndMotionRoundTrip`.
+  `pointercancel` and current-screen checks, including a release with no
+  move after the node moved to another screen or the screen navigated. The
+  Android JVM fixtures' org.json stub now throws `IndexOutOfBoundsException`
+  for a negative `JSONArray.put` index, as Android's org.json does. The macOS
+  CI job now runs `TestUIKitViewPatchAndMotionRoundTrip`.
 - Tests: secure text inputs are checked as password fields on WebView (script
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the
