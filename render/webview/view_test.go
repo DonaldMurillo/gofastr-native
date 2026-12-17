@@ -399,7 +399,7 @@ func TestWebViewPrimitiveMarkup(t *testing.T) {
 	field.AccessibilityHint = "Used for receipts"
 	expect("text input", render(field),
 		[]string{`<input`, `type="email"`, `inputmode="email"`, `aria-label="Email"`, `aria-description="Used for receipts"`, `placeholder="you@example.com"`,
-			`maxlength="64"`, `value="ada@example.com"`, `data-gfw-view-input="save"`, `data-gfw-view-change="draft"`, `data-gfw-view-values="{&quot;form&quot;:&quot;signup&quot;}"`},
+			`data-gfw-max-length="64"`, `value="ada@example.com"`, `data-gfw-view-input="save"`, `data-gfw-view-change="draft"`, `data-gfw-view-values="{&quot;form&quot;:&quot;signup&quot;}"`},
 		[]string{`role=`})
 	secret := nativeui.TextInputNode("Password", "", "", "login", nil)
 	secret.Secure = true

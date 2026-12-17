@@ -656,7 +656,9 @@ func textInputMarkup(node nativeui.View, attrs map[string]string) render.HTML {
 		attrs["placeholder"] = node.Placeholder
 	}
 	if node.MaxLength > 0 {
-		attrs["maxlength"] = fmt.Sprintf("%d", node.MaxLength)
+		// Go counts MaxLength in runes and the maxlength attribute counts
+		// UTF-16 units, so webview.js enforces it from this attribute.
+		attrs["data-gfw-max-length"] = fmt.Sprintf("%d", node.MaxLength)
 	}
 	if node.Disabled {
 		attrs["disabled"] = ""

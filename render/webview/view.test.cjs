@@ -1138,7 +1138,7 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
   const input = byId('name');
   assert.equal(input.tagName, 'INPUT');
-  for (const [name, value] of [['type', 'text'], ['aria-label', 'Name'], ['placeholder', 'Your name'], ['maxlength', '40'],
+  for (const [name, value] of [['type', 'text'], ['aria-label', 'Name'], ['placeholder', 'Your name'], ['data-gfw-max-length', '40'],
     ['data-gfw-view-input', 'save'], ['data-gfw-view-change', 'draft'], ['value', 'Ada'], ['autocomplete', 'off']]) {
     assert.equal(input.getAttribute(name), value, `text input ${name}`);
   }
@@ -1238,6 +1238,13 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   segments[0].click();
   await settle();
   assert.equal(input.value, 'Grace');
+  // A value Go applied is what the next edit is measured against.
+  input.value = 'G' + 'x'.repeat(50) + 'race';
+  doc.dispatchEvent({ type: 'input', target: input });
+  assert.equal(input.value, 'G' + 'x'.repeat(35) + 'race', 'only the inserted text is cut to maxLength');
+  input.value = 'Grace';
+  doc.dispatchEvent({ type: 'input', target: input });
+  for (const timer of [...fixture.timers.keys()]) fixture.timers.delete(timer);
   assert.strictEqual(byId('vol'), slider);
   assert.equal(slider.value, '0.25');
   assert.strictEqual(byId('range'), group);
@@ -1264,6 +1271,57 @@ test('view/v1 text inputs, sliders, pickers, images and overlays build, dispatch
   doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.activeElement });
   await settle();
   assert.equal(actions.length, sent, 'Escape does nothing once the overlay is closed');
+  fixture.depart();
+});
+
+test('view/v1 secure text inputs build and patch as password fields', async () => {
+  const go = { kind: 'button', id: 'go', label: 'Go', action: 'go' };
+  const pin = (secure, keyboard) => ({ kind: 'text-input', id: 'pin', label: 'PIN', action: 'save', keyboard, ...(secure ? { secure: true } : {}) });
+  const patches = [{ op: 'replace', path: [], node: { kind: 'vstack', id: 'root', children: [go, pin(true, 'number')] } }];
+  let revision = 1;
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind === 'refresh-view') {
+      const op = patches.shift();
+      if (!op) return { changed: false, viewRevision: revision };
+      revision++;
+      return { changed: true, viewRevision: revision, viewPatch: { baseRevision: revision - 1, ops: [op] } };
+    }
+    return actionResponder([])(cmd, fx);
+  }, {
+    config: { route: '/pin', routes: [{ path: '/pin', actions: ['go', 'save'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [go] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  stack.append(el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'go' }, 'Go'));
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
+  const step = async () => {
+    byId('go').click();
+    for (let i = 0; i < 4; i++) await flush();
+  };
+
+  // The builder makes a secure field a password field, whatever its keyboard.
+  await step();
+  const input = byId('pin');
+  assert.equal(input.tagName, 'INPUT');
+  assert.equal(input.getAttribute('type'), 'password', 'a secure field built in the page is a password field');
+  assert.equal(input.getAttribute('autocomplete'), 'current-password');
+
+  // set-value can turn a field plain and back to secure in place.
+  patches.push({ op: 'set-value', path: [1], keyboard: 'number' });
+  await step();
+  assert.strictEqual(byId('pin'), input, 'set-value patches the field in place');
+  assert.equal(input.getAttribute('type'), 'text', 'a field that turns plain shows its text');
+  assert.equal(input.getAttribute('inputmode'), 'numeric');
+  patches.push({ op: 'set-value', path: [1], keyboard: 'number', secure: true });
+  await step();
+  assert.strictEqual(byId('pin'), input, 'set-value patches the field in place');
+  assert.equal(input.getAttribute('type'), 'password', 'a field that turns secure must stop showing its text');
+  assert.equal(input.getAttribute('autocomplete'), 'current-password');
   fixture.depart();
 });
 
@@ -2156,6 +2214,79 @@ test('view/v1 OnScrub pointer gauge, clamping, disconnect cleanup, deadzone TapH
   await flush();
   assert.equal(actions.length, 0, 'disconnected scrub must not commit');
 
+  fixture.depart();
+});
+
+test('view/v1 text inputs fit typed and pasted text to the shared Go limits', async () => {
+  const fixtureData = JSON.parse(require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '..', '..', 'nativeui', 'testdata', 'text_input_fit.json'), 'utf8'));
+  assert.equal(fixtureData.maxBytes, 8192);
+  const expand = (pieces) => pieces.map(([text, count]) => text.repeat(count)).join('');
+  const actions = [];
+  const fixture = await connected(actionResponder(actions), {
+    config: { route: '/fit', routes: [{ path: '/fit', actions: ['save'] }] },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  fixture.root.append(viewRoot);
+  const field = (multiline, maxLength) => {
+    const attrs = { 'data-gfw-view-input': 'save' };
+    if (maxLength > 0) attrs['data-gfw-max-length'] = String(maxLength);
+    const input = el(doc, multiline ? 'textarea' : 'input', attrs);
+    viewRoot.append(input);
+    return input;
+  };
+  const type = (input, value, composing = false) => {
+    input.value = value;
+    doc.dispatchEvent({ type: 'input', target: input, isComposing: composing });
+  };
+  for (const c of fixtureData.cases) {
+    const existing = expand(c.existing);
+    const want = expand(c.want);
+    const input = field(c.multiline, c.maxLength);
+    type(input, existing);
+    assert.equal(input.value, existing, `${c.name}: existing text stays`);
+    type(input, existing + expand(c.insert));
+    assert.equal(input.value, want, `${c.name}`);
+    // Pasting everything into an empty field fits the same way.
+    const pasted = field(c.multiline, c.maxLength);
+    type(pasted, existing + expand(c.insert));
+    assert.equal(pasted.value, want, `${c.name} (one paste)`);
+  }
+
+  // An insertion in the middle is what gets cut, not the text after it.
+  const middle = field(false, 5);
+  type(middle, 'abcd');
+  type(middle, 'axyzbcd');
+  assert.equal(middle.value, 'axbcd');
+  // A field's first edit keeps the value its markup came with.
+  const seeded = el(doc, 'input', { 'data-gfw-view-input': 'save', 'data-gfw-max-length': '5', value: 'abcd' });
+  viewRoot.append(seeded);
+  type(seeded, 'axyzbcd');
+  assert.equal(seeded.value, 'axbcd');
+  // Replacing half of a surrogate pair replaces the whole character.
+  const emoji = field(false, 0);
+  type(emoji, 'x\ud83d\ude00');
+  type(emoji, 'x\ud83d\ude01');
+  assert.equal(emoji.value, 'x\ud83d\ude01');
+  type(emoji, 'a\ud83d\ude00x');
+  type(emoji, 'a\ud83e\ude00x');
+  assert.equal(emoji.value, 'a\ud83e\ude00x');
+  // Lone surrogates never reach Go, which would turn them into U+FFFD.
+  const lone = field(false, 0);
+  type(lone, 'a\ud800b\udc00c\ud83d\ude00');
+  assert.equal(lone.value, 'abc\ud83d\ude00');
+  // The text is left alone during composition and fitted when it ends.
+  const ime = field(false, 2);
+  type(ime, 'abc', true);
+  assert.equal(ime.value, 'abc');
+  doc.dispatchEvent({ type: 'compositionend', target: ime });
+  assert.equal(ime.value, 'ab');
+  // What the field submits is the fitted text.
+  doc.dispatchEvent({ type: 'keydown', key: 'Enter', target: lone });
+  await flush();
+  await flush();
+  assert.deepEqual(actions.at(-1), { action: 'save', values: { value: 'abc\ud83d\ude00' } });
   fixture.depart();
 });
 
