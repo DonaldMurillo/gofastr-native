@@ -382,6 +382,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             navigation.presentationController?.delegate = dismissalDelegate
         }
         else if let scan = request.scan {
+            guard canPresent else {
+                finish(token, MobileServiceResult(status: "cancelled", message: Self.scanRequiresAction))
+                return
+            }
             guard UIApplication.shared.applicationState != .background, window.windowScene?.activationState != .background else {
                 finish(token, MobileServiceResult(status: "cancelled"))
                 return
@@ -420,6 +424,14 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             task.start(signIn)
         }
     }
+
+    static let scanRequiresAction = "Barcode scanning requires a user action."
+    static let arRequiresAction = "AR placement requires a user action."
+
+    /// Scan and AR placement UI opens only for the action that produced the
+    /// request (not a continuation or deferred reply) while its screen is
+    /// still in the foreground. Same meaning as MobileServiceExtensionContext.canPresent.
+    private var canPresent: Bool { admittedAction && isForegroundActive() }
 
     private var clipboardForegroundActive: Bool {
         guard let presenter, let window = presenter.viewIfLoaded?.window,
@@ -606,6 +618,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         let capabilities = MobileARWorld.capabilities
         if request.operation == .check {
             finish(token, MobileServiceResult(status: "completed", ar: MobileARResult(availability: capabilities.availability)))
+            return
+        }
+        guard canPresent else {
+            finish(token, MobileServiceResult(status: "cancelled", message: Self.arRequiresAction))
             return
         }
         if let unavailable = capabilities.placementUnavailable {

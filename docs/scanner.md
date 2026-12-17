@@ -108,6 +108,16 @@ cameras and accessibility are **NOT RUN**.
 
 ## iOS permissions and lifecycle
 
+A scan opens the picker or the live camera only for an admitted action: the
+reply to the Go action the user just ran, while its screen is still the
+visible, active foreground screen. A request from a continuation (the reply
+to a presentation, file or service result), a legacy dispatch or a deferred
+reply is not admitted. Neither is one that arrives after the app or screen
+left the foreground. Such a scan settles as `cancelled` with the message
+"Barcode scanning requires a user action." before any UI opens. On iOS this
+check comes before the mode check, so a non-admitted request for a mode the
+device lacks also settles as `cancelled`.
+
 `image` uses the system Photos picker without requesting access to the photo
 library or camera. `live` is additionally available when the app has nonblank
 `NSCameraUsageDescription` and the device has a camera. A request without a
@@ -125,6 +135,13 @@ image off the main thread. An unreadable, oversized, timed-out or
 code-free image reports `failed`. Revoked access reports `denied`.
 Cancellation retires the provider work and ignores late callbacks. A scan
 settles once. Go receives the code and format. The app saves no image or video.
+
+`TestUIKitScanARAdmissionSourceContract` checks the gate and the
+admitted-action wiring on any OS. `TestUIKitScanARAdmissionGate` runs the
+UIKit service runner with Mac Catalyst in the `macOS UIKit (2/3)` CI job: it
+checks that no scan presents UI without an admitted foreground action. That
+check needs macOS with Xcode and is **NOT RUN** outside CI. Hardware and
+simulator acceptance of the gate is **NOT RUN**.
 
 The CLI includes camera purpose text by default. Use an accurate purpose such
 as `--camera-usage 'Scan a code when you choose Scan code.'`. An empty
