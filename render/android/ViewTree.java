@@ -86,6 +86,7 @@ final class ViewTree {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<ValueAnimator> animators = new ArrayList<>();
     private final List<DropEntry> dropZones = new ArrayList<>();
+    private final List<SwipeEntry> swipeEntries = new ArrayList<>();
 
     private BiConsumer<String, Map<String, String>> onAction;
     private Consumer<String> onDestination;
@@ -109,6 +110,13 @@ final class ViewTree {
     private String lastSerialized = "";
     private boolean dragActive = false;
     private long lastDragEndMs = 0L;
+    private boolean scrubActive = false;
+    private long lastScrubEndMs = 0L;
+    private long lastSwipeEndMs = 0L;
+    private ActiveDrag activeDrag = null;
+    private final Map<Integer, float[]> swipePointers = new HashMap<>();
+    private int swipeMaxPointers = 0;
+    private boolean swipeFiredForStream = false;
     private ActiveHold activeHold = null;
     private long lastHoldEndMs = 0L;
     private final List<Runnable> activeScrubCancels = new ArrayList<>();
@@ -130,7 +138,8 @@ final class ViewTree {
         String serialized;
         final String key;
         final String kind;
-        final View view;
+        View view;
+        View sidewaysInner;
         ViewGroup container;
         final List<MountedNode> children = new ArrayList<>();
         VectorIconView vectorView;
@@ -220,6 +229,36 @@ final class ViewTree {
         }
     }
 
+    private static final class SwipeEntry {
+        final MountedNode mounted;
+        final View view;
+        final JSONObject swipe;
+        final boolean disabled;
+        SwipeEntry(MountedNode mounted, View view, JSONObject swipe, boolean disabled) {
+            this.mounted = mounted;
+            this.view = view;
+            this.swipe = swipe;
+            this.disabled = disabled;
+        }
+    }
+
+    private static final class ActiveDrag {
+        final boolean tapMultiply;
+        final boolean multiRemove;
+        final int maxCount;
+        final Runnable onPointerIncrement;
+        final Runnable onMultiRemove;
+        long lastPointerDownTime = -1L;
+        int lastPointerDownIndex = -1;
+        ActiveDrag(boolean tapMultiply, boolean multiRemove, int maxCount, Runnable onPointerIncrement, Runnable onMultiRemove) {
+            this.tapMultiply = tapMultiply;
+            this.multiRemove = multiRemove;
+            this.maxCount = maxCount;
+            this.onPointerIncrement = onPointerIncrement;
+            this.onMultiRemove = onMultiRemove;
+        }
+    }
+
     ViewTree(Context context) {
         this.context = context;
         this.root = new FrameLayout(context) {
@@ -240,6 +279,16 @@ final class ViewTree {
                         default:
                             break;
                     }
+                }
+                if (handleDragPointerEvent(ev)) {
+                    super.dispatchTouchEvent(ev);
+                    return true;
+                }
+                if (handleRootSwipeEvent(ev)) {
+                    MotionEvent cancel = MotionEvent.obtain(ev.getDownTime(), ev.getEventTime(), MotionEvent.ACTION_CANCEL, ev.getX(), ev.getY(), 0);
+                    super.dispatchTouchEvent(cancel);
+                    cancel.recycle();
+                    return true;
                 }
                 boolean handled = super.dispatchTouchEvent(ev);
                 return handled || activeHold != null;
@@ -317,6 +366,7 @@ final class ViewTree {
             }
             scrollViewsById.clear();
             dropZones.clear();
+            swipeEntries.clear();
             mountedById.clear();
             motionNodes.clear();
             seenOneShotAnimIds.clear();
@@ -346,9 +396,17 @@ final class ViewTree {
                     if (nextRoot.view.getParent() instanceof ViewGroup) {
                         ((ViewGroup) nextRoot.view.getParent()).removeView(nextRoot.view);
                     }
+                    boolean fillHeight = theme != null && theme.optBoolean("fullBleed", false);
                     root.addView(nextRoot.view, new FrameLayout.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT));
+                            fillHeight ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT));
+                } else if (nextRoot.view.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                    boolean fillHeight = theme != null && theme.optBoolean("fullBleed", false);
+                    int wantH = fillHeight ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+                    if (nextRoot.view.getLayoutParams().height != wantH) {
+                        nextRoot.view.getLayoutParams().height = wantH;
+                        nextRoot.view.requestLayout();
+                    }
                 }
                 rootMounted = nextRoot;
                 for (MountedNode mn : motionNodes) {
@@ -523,6 +581,14 @@ final class ViewTree {
             cancelAllAnimators();
             cancelAllScrubs();
             dropZones.clear();
+            swipeEntries.clear();
+            activeDrag = null;
+            dragActive = false;
+            scrubActive = false;
+            swipePointers.clear();
+            swipeMaxPointers = 0;
+            swipeFiredForStream = false;
+            hideDragOverlay();
             scrollViewsById.clear();
             mountedById.clear();
             motionNodes.clear();
@@ -636,6 +702,9 @@ final class ViewTree {
                 || !prev.optString("overlayStyle", "").equals(next.optString("overlayStyle", ""))) {
             return false;
         }
+        if (isSideways(prev) != isSideways(next)) {
+            return false;
+        }
         if ("box".equals(kind) || kind.isEmpty()) {
             JSONArray pc = prev.optJSONArray("children");
             JSONArray nc = next.optJSONArray("children");
@@ -674,12 +743,17 @@ final class ViewTree {
             sizedNodes.add(m);
         }
         JSONObject gestures = node.optJSONObject("gestures");
+        View targetView = m.sidewaysInner != null ? m.sidewaysInner : m.view;
         if (gestures != null) {
             JSONObject drop = gestures.optJSONObject("dropTarget");
             if (drop != null) {
                 String dropId = !id.isEmpty() ? id : "drop-" + dropZones.size();
-                dropZones.add(new DropEntry(dropId, m.view, drop, node.optBoolean("disabled", false),
+                dropZones.add(new DropEntry(dropId, targetView, drop, node.optBoolean("disabled", false),
                         node.optString("accessibilityLabel", "").trim()));
+            }
+            JSONObject swipe = gestures.optJSONObject("onSwipe");
+            if (swipe != null) {
+                swipeEntries.add(new SwipeEntry(m, targetView, swipe, node.optBoolean("disabled", false)));
             }
             if (gestures.optJSONObject("motion") != null) {
                 motionNodes.add(m);
@@ -809,6 +883,12 @@ final class ViewTree {
                 mounted = buildMountedBox(node, serialized);
                 break;
         }
+        if (isSideways(node) && isSidewaysContainerKind(kind)) {
+            View inner = mounted.view;
+            SidewaysRotateFrame wrapper = new SidewaysRotateFrame(context, inner);
+            mounted.sidewaysInner = inner;
+            mounted.view = wrapper;
+        }
         registerMounted(mounted);
         applyStyleAndGestures(mounted, node);
         applyAccessibility(mounted, node);
@@ -825,22 +905,28 @@ final class ViewTree {
         String kind = m.kind;
         switch (kind) {
             case "vstack":
-                patchStackLayout(m, (LinearLayout) m.view, next, LinearLayout.VERTICAL);
+                patchStackLayout(m, (LinearLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next, LinearLayout.VERTICAL);
                 break;
             case "hstack":
-                patchStackLayout(m, (LinearLayout) m.view, next, LinearLayout.HORIZONTAL);
+                patchStackLayout(m, (LinearLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next, LinearLayout.HORIZONTAL);
                 break;
             case "zstack":
-                patchZStackLayout(m, (FrameLayout) m.view, next);
+                patchZStackLayout(m, (FrameLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next);
                 break;
             case "scroll": {
                 boolean horizontal = "horizontal".equals(next.optString("axis"));
                 JSONObject style = next.optJSONObject("style");
                 boolean showInd = style != null && style.optBoolean("showsIndicator", false);
-                if (horizontal && m.view instanceof HorizontalScrollView) {
-                    ((HorizontalScrollView) m.view).setHorizontalScrollBarEnabled(showInd);
-                } else if (!horizontal && m.view instanceof ScrollView) {
-                    ((ScrollView) m.view).setVerticalScrollBarEnabled(showInd);
+                int maxW = style != null && style.optDouble("maxWidth", 0) > 0 ? dp(style.optDouble("maxWidth", 0)) : 0;
+                int maxH = style != null && style.optDouble("maxHeight", 0) > 0 ? dp(style.optDouble("maxHeight", 0)) : 0;
+                if (horizontal && m.view instanceof BoundedHorizontalScrollView) {
+                    BoundedHorizontalScrollView hsv = (BoundedHorizontalScrollView) m.view;
+                    hsv.setHorizontalScrollBarEnabled(showInd);
+                    hsv.setMaxBounds(maxW, maxH);
+                } else if (!horizontal && m.view instanceof BoundedScrollView) {
+                    BoundedScrollView sv = (BoundedScrollView) m.view;
+                    sv.setVerticalScrollBarEnabled(showInd);
+                    sv.setMaxBounds(maxW, maxH);
                 }
                 if (m.container instanceof LinearLayout) {
                     patchStackLayout(m, (LinearLayout) m.container, next, horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
@@ -904,7 +990,7 @@ final class ViewTree {
                 }
                 break;
             default:
-                patchBoxLayout(m, (FrameLayout) m.view, next);
+                patchBoxLayout(m, (FrameLayout) (m.sidewaysInner != null ? m.sidewaysInner : m.view), next);
                 break;
         }
         registerMounted(m);
@@ -1095,29 +1181,138 @@ final class ViewTree {
         mounted.children.addAll(nextChildren);
         syncContainerChildren(frame, nextChildren, i -> {
             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
-                    gravity == Gravity.CENTER ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
-                    gravity == Gravity.CENTER ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT,
+                    gravity == Gravity.FILL ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
+                    gravity == Gravity.FILL ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT,
                     gravity);
             applyExplicitSize(lp, nextChildren.get(i).node.optJSONObject("style"));
             return lp;
         });
     }
 
+    private static final class BoundedScrollView extends ScrollView {
+        int maxW;
+        int maxH;
+        BoundedScrollView(Context context) { super(context); }
+        void setMaxBounds(int w, int h) {
+            if (maxW != w || maxH != h) {
+                maxW = w;
+                maxH = h;
+                requestLayout();
+            }
+        }
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            if (maxW > 0) {
+                int w = MeasureSpec.getSize(widthSpec);
+                int mode = MeasureSpec.getMode(widthSpec);
+                widthSpec = MeasureSpec.makeMeasureSpec(mode == MeasureSpec.UNSPECIFIED ? maxW : Math.min(w, maxW),
+                        mode == MeasureSpec.EXACTLY ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+            }
+            if (maxH > 0) {
+                int h = MeasureSpec.getSize(heightSpec);
+                int mode = MeasureSpec.getMode(heightSpec);
+                heightSpec = MeasureSpec.makeMeasureSpec(mode == MeasureSpec.UNSPECIFIED ? maxH : Math.min(h, maxH),
+                        mode == MeasureSpec.EXACTLY ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    private static final class BoundedHorizontalScrollView extends HorizontalScrollView {
+        int maxW;
+        int maxH;
+        BoundedHorizontalScrollView(Context context) { super(context); }
+        void setMaxBounds(int w, int h) {
+            if (maxW != w || maxH != h) {
+                maxW = w;
+                maxH = h;
+                requestLayout();
+            }
+        }
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            if (maxW > 0) {
+                int w = MeasureSpec.getSize(widthSpec);
+                int mode = MeasureSpec.getMode(widthSpec);
+                widthSpec = MeasureSpec.makeMeasureSpec(mode == MeasureSpec.UNSPECIFIED ? maxW : Math.min(w, maxW),
+                        mode == MeasureSpec.EXACTLY ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+            }
+            if (maxH > 0) {
+                int h = MeasureSpec.getSize(heightSpec);
+                int mode = MeasureSpec.getMode(heightSpec);
+                heightSpec = MeasureSpec.makeMeasureSpec(mode == MeasureSpec.UNSPECIFIED ? maxH : Math.min(h, maxH),
+                        mode == MeasureSpec.EXACTLY ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
+    }
+
+    private static final class SidewaysRotateFrame extends FrameLayout {
+        final View inner;
+        SidewaysRotateFrame(Context context, View inner) {
+            super(context);
+            this.inner = inner;
+            setClipChildren(false);
+            setClipToPadding(false);
+            addView(inner, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            inner.measure(heightSpec, widthSpec);
+            setMeasuredDimension(
+                    resolveSize(inner.getMeasuredHeight(), widthSpec),
+                    resolveSize(inner.getMeasuredWidth(), heightSpec));
+        }
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int w = r - l;
+            int h = b - t;
+            int cw = Math.max(0, h);
+            int ch = Math.max(0, w);
+            if (inner.getMeasuredWidth() != cw || inner.getMeasuredHeight() != ch) {
+                inner.measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY),
+                        MeasureSpec.makeMeasureSpec(ch, MeasureSpec.EXACTLY));
+            }
+            int left = (w - cw) / 2;
+            int top = (h - ch) / 2;
+            inner.layout(left, top, left + cw, top + ch);
+            inner.setPivotX(cw * 0.5f);
+            inner.setPivotY(ch * 0.5f);
+        }
+    }
+
+    private static boolean isSideways(JSONObject node) {
+        if (node == null) return false;
+        JSONObject style = node.optJSONObject("style");
+        if (style == null) return false;
+        double deg = style.optDouble("rotationDeg", 0);
+        return Math.abs(Math.sin(Math.toRadians(deg))) > 0.5;
+    }
+
+    private static boolean isSidewaysContainerKind(String kind) {
+        return kind == null || kind.isEmpty() || "box".equals(kind) || "zstack".equals(kind)
+                || "vstack".equals(kind) || "hstack".equals(kind);
+    }
+
     private MountedNode buildMountedScroll(JSONObject node, String serialized) {
         boolean horizontal = "horizontal".equals(node.optString("axis"));
         JSONObject style = node.optJSONObject("style");
         boolean showInd = style != null && style.optBoolean("showsIndicator", false);
+        int maxW = style != null && style.optDouble("maxWidth", 0) > 0 ? dp(style.optDouble("maxWidth", 0)) : 0;
+        int maxH = style != null && style.optDouble("maxHeight", 0) > 0 ? dp(style.optDouble("maxHeight", 0)) : 0;
         LinearLayout stack = new LinearLayout(context);
         stack.setOrientation(horizontal ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
         View scrollView;
         if (horizontal) {
-            HorizontalScrollView hsv = new HorizontalScrollView(context);
+            BoundedHorizontalScrollView hsv = new BoundedHorizontalScrollView(context);
             hsv.setHorizontalScrollBarEnabled(showInd);
+            hsv.setMaxBounds(maxW, maxH);
             hsv.addView(stack);
             scrollView = hsv;
         } else {
-            ScrollView sv = new ScrollView(context);
+            BoundedScrollView sv = new BoundedScrollView(context);
             sv.setVerticalScrollBarEnabled(showInd);
+            sv.setMaxBounds(maxW, maxH);
             sv.addView(stack);
             scrollView = sv;
         }
@@ -1189,6 +1384,9 @@ final class ViewTree {
         JSONObject local = node.optJSONObject("localMutation");
         Map<String, String> vals = decodeValues(node.optJSONObject("values"));
         btn.setOnClickListener(v -> {
+            if (isGestureActiveOrCoolingDown()) {
+                return;
+            }
             if (!dest.isEmpty() && onDestination != null) {
                 onDestination.accept(dest);
                 return;
@@ -1198,6 +1396,14 @@ final class ViewTree {
                 onAction.accept(action, new LinkedHashMap<>(vals));
             }
         });
+    }
+
+    private boolean isGestureActiveOrCoolingDown() {
+        long now = System.currentTimeMillis();
+        return dragActive || scrubActive
+                || (now - lastDragEndMs) < 240L
+                || (now - lastScrubEndMs) < 240L
+                || (now - lastSwipeEndMs) < 240L;
     }
 
     private View buildBadge(JSONObject node) {
@@ -1428,7 +1634,7 @@ final class ViewTree {
     }
 
     private void applyStyleAndGestures(MountedNode mounted, JSONObject node) {
-        View view = mounted.view;
+        View view = mounted.sidewaysInner != null ? mounted.sidewaysInner : mounted.view;
         JSONObject style = node.optJSONObject("style");
         if (mounted.overlay != null) {
             // An overlay's style dresses its panel; its place in the tree is an empty anchor.
@@ -1513,12 +1719,13 @@ final class ViewTree {
         JSONObject gestures = node.optJSONObject("gestures");
         JSONObject tap = gestures == null ? null : gestures.optJSONObject("onTap");
         JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
+        JSONObject swipe = gestures == null ? null : gestures.optJSONObject("onSwipe");
         JSONObject scrub = gestures == null ? null : gestures.optJSONObject("onScrub");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
         JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
-                && (tap != null || hold != null || scrub != null || drag != null || motion != null);
+                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null);
         boolean wantsFocus = false;
         if (gestures != null) {
             if (drag != null) {
@@ -1527,8 +1734,8 @@ final class ViewTree {
                 JSONArray snaps = motion.optJSONArray("snapPoints");
                 boolean offersSnaps = !"press".equals(motion.optString("axis", "x"))
                         && snaps != null && snaps.length() > 0;
-                wantsFocus = tap != null || hold != null || offersSnaps;
-            } else if (tap != null || hold != null) {
+                wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;
+            } else if (tap != null || hold != null || swipe != null) {
                 wantsFocus = true;
             } else if (scrub != null) {
                 wantsFocus = true;
@@ -1557,7 +1764,7 @@ final class ViewTree {
         }
 
         if (drag != null) {
-            attachDragGesture(view, drag);
+            attachDragGesture(view, drag, tap, hold);
             if (!(view instanceof Button)) {
                 // Keyboard and TalkBack reach the "Drop on" actions from here.
                 view.setFocusable(true);
@@ -1568,6 +1775,8 @@ final class ViewTree {
             attachMotionGesture(mounted, motion, tap, hold);
         } else if (tap != null || hold != null) {
             attachTapHoldGesture(view, tap, hold);
+        } else if (swipe != null && !(view instanceof Button)) {
+            view.setFocusable(true);
         }
         if (mounted.actionsDisabled && !(view instanceof Button)) {
             // A disabled view still consumes its touches, so a tappable parent does not act
@@ -1579,6 +1788,7 @@ final class ViewTree {
 
     private void attachScrubGesture(MountedNode mounted, View view, JSONObject scrub, JSONObject tap, JSONObject hold) {
         cancelScrub(mounted);
+        final boolean instantDrag = scrub.optBoolean("instantDrag", false);
         final long delayMs = Math.max(120L, scrub.optLong("delayMs", 240L));
         final int initialValue = scrub.optInt("initialValue", 0);
         final boolean hasMin = scrub.has("minValue") && !scrub.isNull("minValue");
@@ -1590,9 +1800,11 @@ final class ViewTree {
         final double centerFraction = scrub.optDouble("centerFraction", 0.0);
         final String action = scrub.optString("action", "");
         final String tapHoldAction = scrub.optString("tapHoldAction", "");
+        final String accentHex = scrub.optString("accentHex", "#F59E0B");
         final Map<String, String> baseVals = decodeValues(scrub.optJSONObject("values"));
         final Map<String, String> tapHoldVals = decodeValues(scrub.optJSONObject("tapHoldValues"));
         final float cancelPx = dpFloat(18);
+        final float instantDragSlopPx = dpFloat(8);
         final Predicate<MotionEvent> inScrubBand = event -> {
             int width = view.getWidth();
             return centerFraction <= 0 || centerFraction >= 1 || width <= 0
@@ -1609,6 +1821,7 @@ final class ViewTree {
 
         final boolean[] alive = new boolean[]{true};
         final Runnable[] timers = new Runnable[2]; // [0]=startRun, [1]=tickRun
+        final Object[] gaugeHolder = new Object[1];
         final Runnable cancelFn = () -> {
             alive[0] = false;
             if (timers[0] != null) {
@@ -1619,6 +1832,11 @@ final class ViewTree {
                 handler.removeCallbacks(timers[1]);
                 timers[1] = null;
             }
+            if (gaugeHolder[0] != null) {
+                hideScrubGauge(gaugeHolder[0]);
+                gaugeHolder[0] = null;
+            }
+            scrubActive = false;
         };
         mounted.scrubCancel = cancelFn;
         activeScrubCancels.add(cancelFn);
@@ -1647,6 +1865,23 @@ final class ViewTree {
                 }
             }
 
+            private String speedCaption(float n) {
+                float mag = Math.abs(n);
+                if (mag < 0.14f) {
+                    return tapHoldAction.isEmpty() ? "SLIDE ▲ ▼" : "SLIDE ▲▼ · RELEASE KEYPAD";
+                }
+                String dir = n > 0f ? "+" : "−";
+                if (mag >= 0.80f) return "FAST " + dir + fastStep;
+                if (mag >= 0.48f) return "MED " + dir + step;
+                return "SLOW " + dir + step;
+            }
+
+            private void refreshGauge() {
+                if (gaugeHolder[0] != null) {
+                    updateScrubGauge(gaugeHolder[0], currentValue, currentValue - initialValue, norm, speedCaption(norm));
+                }
+            }
+
             private void applyStep(View target, int dir, int mag) {
                 int next = currentValue + dir * mag;
                 if (hasMin && next < minVal) next = minVal;
@@ -1654,7 +1889,53 @@ final class ViewTree {
                 if (next != currentValue) {
                     currentValue = next;
                     target.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    refreshGauge();
                 }
+            }
+
+            private void beginScrubbing(View v, float currentY) {
+                scrubbing = true;
+                scrubActive = true;
+                cancelActiveHold(false);
+                if (delegatedDown && delegate != null) {
+                    MotionEvent cancelEv = MotionEvent.obtain(downTimeMs, downTimeMs + delayMs, MotionEvent.ACTION_CANCEL, startX, startY, 0);
+                    delegate.onTouch(v, cancelEv);
+                    cancelEv.recycle();
+                    delegatedDown = false;
+                }
+                lastTickMs = nowMs();
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                gaugeHolder[0] = showScrubGauge(v, accentHex, !tapHoldAction.isEmpty());
+                float halfSpan = resolveScrubHalfSpan(v);
+                norm = Math.max(-1f, Math.min(1f, -(currentY - startY) / halfSpan));
+                int initZ = norm >= 0.14f ? 1 : (norm <= -0.14f ? -1 : 0);
+                if (initZ != 0) {
+                    applyStep(v, initZ > 0 ? 1 : -1, step);
+                    lastTickMs = nowMs();
+                }
+                refreshGauge();
+                timers[1] = new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!alive[0] || !scrubbing || !v.isEnabled()) return;
+                        float mag = Math.abs(norm);
+                        if (mag >= 0.14f) {
+                            int dir = norm > 0f ? 1 : -1;
+                            long interval = mag >= 0.80f ? 95L : (mag >= 0.48f ? 70L : 190L);
+                            int amt = mag >= 0.80f ? fastStep : step;
+                            long now = nowMs();
+                            if (now - lastTickMs >= interval) {
+                                lastTickMs = now;
+                                applyStep(v, dir, amt);
+                            }
+                        }
+                        if (alive[0] && scrubbing) {
+                            handler.postDelayed(this, 30L);
+                        }
+                    }
+                };
+                handler.postDelayed(timers[1], 30L);
             }
 
             @Override
@@ -1662,11 +1943,21 @@ final class ViewTree {
                 if (!alive[0] || !v.isEnabled()) {
                     pending = false;
                     scrubbing = false;
+                    scrubActive = false;
                     stopTimers();
+                    if (gaugeHolder[0] != null) {
+                        hideScrubGauge(gaugeHolder[0]);
+                        gaugeHolder[0] = null;
+                    }
                     return false;
                 }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        if (dragActive || scrubActive) {
+                            pending = false;
+                            scrubbing = false;
+                            return true;
+                        }
                         if (!inScrubBand.test(ev)) {
                             pending = false;
                             scrubbing = false;
@@ -1682,55 +1973,34 @@ final class ViewTree {
                         scrubbing = false;
                         downTimeMs = ev.getDownTime();
                         delegatedDown = delegate != null && delegate.onTouch(v, ev);
-                        timers[0] = () -> {
-                            if (!alive[0] || !pending || !v.isEnabled()) return;
-                            scrubbing = true;
-                            cancelActiveHold(false);
-                            if (delegatedDown && delegate != null) {
-                                MotionEvent cancelEv = MotionEvent.obtain(downTimeMs, downTimeMs + delayMs, MotionEvent.ACTION_CANCEL, startX, startY, 0);
-                                delegate.onTouch(v, cancelEv);
-                                cancelEv.recycle();
-                                delegatedDown = false;
-                            }
-                            lastTickMs = nowMs();
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
-                            timers[1] = new Runnable() {
-                                @Override
-                                public void run() {
-                                    if (!alive[0] || !scrubbing || !v.isEnabled()) return;
-                                    float mag = Math.abs(norm);
-                                    if (mag >= 0.14f) {
-                                        int dir = norm > 0f ? 1 : -1;
-                                        long interval = mag >= 0.80f ? 95L : (mag >= 0.48f ? 70L : 190L);
-                                        int amt = mag >= 0.80f ? fastStep : step;
-                                        long now = nowMs();
-                                        if (now - lastTickMs >= interval) {
-                                            lastTickMs = now;
-                                            applyStep(v, dir, amt);
-                                        }
-                                    }
-                                    if (alive[0] && scrubbing) {
-                                        handler.postDelayed(this, 30L);
-                                    }
-                                }
+                        if (!instantDrag) {
+                            timers[0] = () -> {
+                                if (!alive[0] || !pending || !v.isEnabled()) return;
+                                beginScrubbing(v, startY);
                             };
-                            handler.postDelayed(timers[1], 30L);
-                        };
-                        handler.postDelayed(timers[0], delayMs);
+                            handler.postDelayed(timers[0], delayMs);
+                        }
                         return true;
                     case MotionEvent.ACTION_MOVE:
                         if (!pending && !scrubbing) {
                             return delegatedDown && delegate != null && delegate.onTouch(v, ev);
                         }
                         if (!scrubbing) {
-                            if (Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
+                            double dist = Math.hypot(ev.getX() - startX, ev.getY() - startY);
+                            if (instantDrag) {
+                                if (dist >= instantDragSlopPx) {
+                                    beginScrubbing(v, ev.getY());
+                                    return true;
+                                }
+                                return delegatedDown && delegate != null ? delegate.onTouch(v, ev) : true;
+                            }
+                            if (dist > cancelPx) {
                                 pending = false;
                                 stopTimers();
                             }
                             return delegatedDown && delegate != null ? delegate.onTouch(v, ev) : true;
                         }
-                        float halfSpan = Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150)));
+                        float halfSpan = resolveScrubHalfSpan(v);
                         float nextNorm = Math.max(-1f, Math.min(1f, -(ev.getY() - startY) / halfSpan));
                         int prevZ = norm >= 0.14f ? 1 : (norm <= -0.14f ? -1 : 0);
                         int nextZ = nextNorm >= 0.14f ? 1 : (nextNorm <= -0.14f ? -1 : 0);
@@ -1739,6 +2009,7 @@ final class ViewTree {
                             applyStep(v, nextZ > 0 ? 1 : -1, step);
                             lastTickMs = nowMs();
                         }
+                        refreshGauge();
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
@@ -1749,7 +2020,14 @@ final class ViewTree {
                         pending = false;
                         scrubbing = false;
                         stopTimers();
+                        if (gaugeHolder[0] != null) {
+                            hideScrubGauge(gaugeHolder[0]);
+                            gaugeHolder[0] = null;
+                        }
                         if (wasScrub) {
+                            scrubActive = false;
+                            lastScrubEndMs = System.currentTimeMillis();
+                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(false);
                             delegatedDown = false;
                             if (commit && onAction != null) {
                                 int delta = currentValue - initialValue;
@@ -1814,7 +2092,7 @@ final class ViewTree {
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
                 long now = System.currentTimeMillis();
-                if (dragActive || now - lastDragEndMs < 240L) {
+                if (isGestureActiveOrCoolingDown()) {
                     active = false;
                     // Keep suppressed touches out of the platform click and long-click path.
                     return true;
@@ -1886,21 +2164,46 @@ final class ViewTree {
     }
 
     private void attachDragGesture(View view, JSONObject drag) {
+        attachDragGesture(view, drag, null, null);
+    }
+
+    private void attachDragGesture(View view, JSONObject drag, JSONObject tap, JSONObject hold) {
         final String payload = drag.optString("payload", "");
         final boolean multiRemove = drag.optBoolean("multiTouchRemove", false);
         final boolean swirlEnabled = drag.optBoolean("swirlMultiply", false);
-        final int swirlMax = Math.max(1, drag.optInt("swirlMax", 20));
+        final boolean tapMultiply = drag.optBoolean("tapMultiply", false);
+        final int swirlMax = Math.max(1, Math.min(99, drag.optInt("swirlMax", 20)));
         final String excludeId = drag.optString("excludeTargetId", "");
         final String previewTint = drag.optString("previewTintHex", "");
+        final String previewLabel = drag.optString("previewLabel", "");
+        final float dragSlopPx = dpFloat(10);
+        final boolean deferUntilSlop = tap != null || hold != null;
+
+        if (!(view instanceof Button) && (tap != null || hold != null)) {
+            view.setClickable(true);
+            view.setOnClickListener(v -> {
+                if (!v.isEnabled() || isGestureActiveOrCoolingDown()) return;
+                fireAction(tap != null ? tap : hold);
+            });
+            if (hold != null) {
+                view.setLongClickable(true);
+                view.setOnLongClickListener(v -> v.isEnabled() && !isGestureActiveOrCoolingDown() && fireAction(hold));
+            }
+        }
 
         view.setOnTouchListener(new View.OnTouchListener() {
             boolean removeMode = false;
+            boolean dragging = false;
+            boolean downPending = false;
+            float downRawX = 0f, downRawY = 0f;
             int count = 1;
             String hoveredId = null;
+            DropEntry hoveredEntry = null;
             double lastX, lastY, prevVx, prevVy, accAngle;
             boolean hasLast = false, hasPrevVec = false;
             View highlightedView = null;
             ColorDrawable highlight = null;
+            ActiveDrag session = null;
 
             /** Tints the hovered drop target through its overlay, which TalkBack never sees. */
             void showHighlight(DropEntry target) {
@@ -1923,44 +2226,117 @@ final class ViewTree {
             }
 
             void resetSwirl() {
-                count = 1;
+                if (!tapMultiply) {
+                    count = 1;
+                }
                 accAngle = 0;
                 hasLast = false;
                 hasPrevVec = false;
             }
 
+            void syncVisuals(float rawX, float rawY) {
+                String label = !previewLabel.isEmpty() ? previewLabel
+                        : payload.substring(0, Math.min(4, payload.length())).toUpperCase(java.util.Locale.ROOT);
+                String banner = hoveredEntry == null ? "" : spokenName(hoveredEntry.zone.optString("banner", ""));
+                updateDragOverlay(rawX, rawY, label, previewTint, count, tapMultiply, swirlEnabled, removeMode, banner);
+            }
+
+            void beginDrag(View v, float rawX, float rawY, int pointerCount) {
+                if (dragging) return;
+                dragging = true;
+                downPending = false;
+                cancelActiveHold(false);
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                dragActive = true;
+                removeMode = multiRemove && pointerCount >= 2;
+                count = tapMultiply ? Math.min(swirlMax, Math.max(1, pointerCount)) : 1;
+                hoveredId = null;
+                hoveredEntry = null;
+                accAngle = 0;
+                hasLast = false;
+                hasPrevVec = false;
+                session = new ActiveDrag(tapMultiply, multiRemove, swirlMax, () -> {
+                    if (!dragging || !tapMultiply) return;
+                    if (count < swirlMax) {
+                        count++;
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        syncVisuals((float) lastX, (float) lastY);
+                    }
+                }, () -> {
+                    if (!dragging || !multiRemove || removeMode) return;
+                    removeMode = true;
+                    showHighlight(hoveredEntry);
+                    syncVisuals((float) lastX, (float) lastY);
+                });
+                activeDrag = session;
+                lastX = rawX;
+                lastY = rawY;
+                v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                syncVisuals(rawX, rawY);
+            }
+
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
+                if (!v.isEnabled()) return false;
                 float rawX = ev.getRawX();
                 float rawY = ev.getRawY();
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
-                        cancelActiveHold(false);
-                        if (v.getParent() != null) {
-                            v.getParent().requestDisallowInterceptTouchEvent(true);
+                        if (dragActive || scrubActive) return true;
+                        downRawX = rawX;
+                        downRawY = rawY;
+                        dragging = false;
+                        downPending = true;
+                        if (!deferUntilSlop) {
+                            beginDrag(v, rawX, rawY, ev.getPointerCount());
                         }
-                        dragActive = true;
-                        removeMode = multiRemove && ev.getPointerCount() >= 2;
-                        hoveredId = null;
-                        resetSwirl();
-                        v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                         return true;
                     case MotionEvent.ACTION_POINTER_DOWN:
-                        if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
+                        if (!dragging && downPending && (tapMultiply || multiRemove)) {
+                            beginDrag(v, rawX, rawY, 1);
+                        }
+                        if (dragging && session != null) {
+                            long t = ev.getEventTime();
+                            int idx = ev.getActionIndex();
+                            if (session.lastPointerDownTime != t || session.lastPointerDownIndex != idx) {
+                                session.lastPointerDownTime = t;
+                                session.lastPointerDownIndex = idx;
+                                if (tapMultiply) {
+                                    session.onPointerIncrement.run();
+                                }
+                                if (multiRemove && ev.getPointerCount() >= 2) {
+                                    session.onMultiRemove.run();
+                                }
+                            }
+                        }
                         return true;
                     case MotionEvent.ACTION_MOVE:
+                        if (!dragging) {
+                            if (!downPending) return false;
+                            if (Math.hypot(rawX - downRawX, rawY - downRawY) >= dragSlopPx) {
+                                beginDrag(v, rawX, rawY, ev.getPointerCount());
+                            } else {
+                                return true;
+                            }
+                        }
                         if (v.getParent() != null) {
                             v.getParent().requestDisallowInterceptTouchEvent(true);
                         }
-                        if (multiRemove && ev.getPointerCount() >= 2) removeMode = true;
+                        if (multiRemove && ev.getPointerCount() >= 2 && !removeMode) {
+                            removeMode = true;
+                            showHighlight(hoveredEntry);
+                        }
                         DropEntry hit = findDropZone(rawX, rawY, excludeId);
                         String hitId = hit == null ? null : hit.id;
                         if ((hitId == null && hoveredId != null) || (hitId != null && !hitId.equals(hoveredId))) {
                             hoveredId = hitId;
+                            hoveredEntry = hit;
                             resetSwirl();
                             showHighlight(hit);
                         }
-                        if (swirlEnabled && hitId != null) {
+                        if (swirlEnabled && !tapMultiply && hitId != null) {
                             if (!hasLast) {
                                 lastX = rawX; lastY = rawY; hasLast = true;
                             } else {
@@ -1984,7 +2360,11 @@ final class ViewTree {
                                     prevVx = vx; prevVy = vy; hasPrevVec = true;
                                 }
                             }
+                        } else {
+                            lastX = rawX;
+                            lastY = rawY;
                         }
+                        syncVisuals(rawX, rawY);
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
@@ -1992,14 +2372,32 @@ final class ViewTree {
                             v.getParent().requestDisallowInterceptTouchEvent(false);
                         }
                         boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
+                        boolean wasDragging = dragging;
+                        boolean wasPending = downPending;
+                        dragging = false;
+                        downPending = false;
+                        if (!wasDragging) {
+                            if (commit && wasPending && tap != null && !isGestureActiveOrCoolingDown()) {
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                                fireAction(tap);
+                            }
+                            return true;
+                        }
                         DropEntry target = commit ? findDropZone(rawX, rawY, excludeId) : null;
                         int finalCount = Math.max(1, count);
                         boolean wasRemove = removeMode;
                         dragActive = false;
+                        if (activeDrag == session) {
+                            activeDrag = null;
+                        }
+                        session = null;
                         lastDragEndMs = System.currentTimeMillis();
                         hoveredId = null;
+                        hoveredEntry = null;
+                        count = 1;
                         resetSwirl();
                         clearHighlight();
+                        hideDragOverlay();
                         if (target != null) {
                             dispatchDrop(target, payload, finalCount, wasRemove);
                         }
@@ -2026,16 +2424,518 @@ final class ViewTree {
 
     /** Hit-tests enabled drop targets, skipping the source's ExcludeTargetID. */
     private DropEntry findDropZone(float rawX, float rawY, String excludeId) {
-        int[] loc = new int[2];
-        for (DropEntry entry : dropZones) {
+        float[] bounds = new float[4];
+        for (int i = dropZones.size() - 1; i >= 0; i--) {
+            DropEntry entry = dropZones.get(i);
             if (entry.disabled || (!excludeId.isEmpty() && excludeId.equals(entry.id))) continue;
-            entry.view.getLocationOnScreen(loc);
-            if (rawX >= loc[0] && rawX <= loc[0] + entry.view.getWidth()
-                    && rawY >= loc[1] && rawY <= loc[1] + entry.view.getHeight()) {
+            if (!viewScreenRect(entry.view, bounds)) continue;
+            if (rawX >= bounds[0] && rawX <= bounds[2]
+                    && rawY >= bounds[1] && rawY <= bounds[3]) {
                 return entry;
             }
         }
         return null;
+    }
+
+    /** Computes a view's axis-aligned screen bounding box [left, top, right, bottom], handling rotated views. */
+    private boolean viewScreenRect(View v, float[] out) {
+        if (v == null || v.getWidth() <= 0 || v.getHeight() <= 0) return false;
+        float w = v.getWidth();
+        float h = v.getHeight();
+        float[] pts = new float[] { 0f, 0f, w, 0f, 0f, h, w, h };
+        View cur = v;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        while (cur != null) {
+            m.set(cur.getMatrix());
+            m.mapPoints(pts);
+            android.view.ViewParent parent = cur.getParent();
+            if (!(parent instanceof View)) {
+                int[] loc = new int[2];
+                cur.getLocationOnScreen(loc);
+                for (int i = 0; i < pts.length; i += 2) {
+                    pts[i] += loc[0];
+                    pts[i + 1] += loc[1];
+                }
+                break;
+            }
+            View pv = (View) parent;
+            float dx = cur.getLeft() - pv.getScrollX();
+            float dy = cur.getTop() - pv.getScrollY();
+            for (int i = 0; i < pts.length; i += 2) {
+                pts[i] += dx;
+                pts[i + 1] += dy;
+            }
+            if (pv == root) {
+                int[] loc = new int[2];
+                root.getLocationOnScreen(loc);
+                for (int i = 0; i < pts.length; i += 2) {
+                    pts[i] += loc[0];
+                    pts[i + 1] += loc[1];
+                }
+                break;
+            }
+            cur = pv;
+        }
+        float minX = Math.min(Math.min(pts[0], pts[2]), Math.min(pts[4], pts[6]));
+        float maxX = Math.max(Math.max(pts[0], pts[2]), Math.max(pts[4], pts[6]));
+        float minY = Math.min(Math.min(pts[1], pts[3]), Math.min(pts[5], pts[7]));
+        float maxY = Math.max(Math.max(pts[1], pts[3]), Math.max(pts[5], pts[7]));
+        out[0] = minX;
+        out[1] = minY;
+        out[2] = maxX;
+        out[3] = maxY;
+        return true;
+    }
+
+    private static float totalViewRotationDeg(View v) {
+        float deg = 0f;
+        View cur = v;
+        while (cur != null) {
+            deg += cur.getRotation();
+            android.view.ViewParent parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+        }
+        return deg;
+    }
+
+    /** Routes extra finger touchdowns anywhere on the view tree to an active TapMultiply / MultiTouchRemove drag. */
+    private boolean handleDragPointerEvent(MotionEvent ev) {
+        ActiveDrag drag = activeDrag;
+        if (!dragActive || drag == null) return false;
+        if (ev.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) {
+            long t = ev.getEventTime();
+            int idx = ev.getActionIndex();
+            if (drag.lastPointerDownTime != t || drag.lastPointerDownIndex != idx) {
+                drag.lastPointerDownTime = t;
+                drag.lastPointerDownIndex = idx;
+                if (drag.tapMultiply && drag.onPointerIncrement != null) {
+                    drag.onPointerIncrement.run();
+                }
+                if (drag.multiRemove && ev.getPointerCount() >= 2 && drag.onMultiRemove != null) {
+                    drag.onMultiRemove.run();
+                }
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Tracks 1-to-4 finger swipes across the view tree so container swipe gestures
+     * (such as a two-finger swipe across a card with interactive child zones) work
+     * cleanly and suppress stray child taps on lift.
+     */
+    private boolean handleRootSwipeEvent(MotionEvent ev) {
+        if (swipeEntries.isEmpty()) return false;
+        int action = ev.getActionMasked();
+        int[] rootLoc = new int[2];
+        root.getLocationOnScreen(rootLoc);
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                swipePointers.clear();
+                swipeMaxPointers = 1;
+                swipeFiredForStream = false;
+                if (ev.getPointerCount() > 0) {
+                    float rx = rootLoc[0] + ev.getX(0);
+                    float ry = rootLoc[1] + ev.getY(0);
+                    swipePointers.put(ev.getPointerId(0), new float[] { rx, ry, rx, ry });
+                }
+                return false;
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int idx = ev.getActionIndex();
+                int id = ev.getPointerId(idx);
+                float rx = rootLoc[0] + ev.getX(idx);
+                float ry = rootLoc[1] + ev.getY(idx);
+                swipePointers.put(id, new float[] { rx, ry, rx, ry });
+                swipeMaxPointers = Math.max(swipeMaxPointers, ev.getPointerCount());
+                return false;
+            }
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_UP: {
+                for (int i = 0; i < ev.getPointerCount(); i++) {
+                    float[] pt = swipePointers.get(ev.getPointerId(i));
+                    if (pt != null) {
+                        pt[2] = rootLoc[0] + ev.getX(i);
+                        pt[3] = rootLoc[1] + ev.getY(i);
+                    }
+                }
+                boolean fired = false;
+                if (!swipeFiredForStream && !dragActive && !scrubActive && !isGestureActiveOrCoolingDown()) {
+                    fired = tryFireSwipe();
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    swipePointers.clear();
+                    swipeMaxPointers = 0;
+                    swipeFiredForStream = false;
+                }
+                return fired;
+            }
+            case MotionEvent.ACTION_CANCEL:
+                swipePointers.clear();
+                swipeMaxPointers = 0;
+                swipeFiredForStream = false;
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    private boolean tryFireSwipe() {
+        if (swipePointers.isEmpty()) return false;
+        float minDist = dpFloat(36);
+        float sumDx = 0f, sumDy = 0f;
+        int n = swipePointers.size();
+        for (float[] pt : swipePointers.values()) {
+            sumDx += (pt[2] - pt[0]);
+            sumDy += (pt[3] - pt[1]);
+        }
+        float avgDx = sumDx / n;
+        float avgDy = sumDy / n;
+        if (Math.hypot(avgDx, avgDy) < minDist) return false;
+        float[] bounds = new float[4];
+        for (int i = swipeEntries.size() - 1; i >= 0; i--) {
+            SwipeEntry entry = swipeEntries.get(i);
+            if (entry.disabled || entry.mounted.actionsDisabled) continue;
+            int reqTouches = Math.max(1, Math.min(4, entry.swipe.optInt("touches", 1)));
+            if (swipeMaxPointers != reqTouches) continue;
+            if (!viewScreenRect(entry.view, bounds)) continue;
+            boolean allInside = true;
+            for (float[] pt : swipePointers.values()) {
+                if (pt[0] < bounds[0] || pt[0] > bounds[2] || pt[1] < bounds[1] || pt[1] > bounds[3]) {
+                    allInside = false;
+                    break;
+                }
+            }
+            if (!allInside) continue;
+            double rad = Math.toRadians(-totalViewRotationDeg(entry.view));
+            double cos = Math.cos(rad);
+            double sin = Math.sin(rad);
+            double localDx = avgDx * cos - avgDy * sin;
+            double localDy = avgDx * sin + avgDy * cos;
+            String dir = entry.swipe.optString("direction", "");
+            if (!matchesSwipeDirection(dir, localDx, localDy, minDist)) continue;
+            swipeFiredForStream = true;
+            lastSwipeEndMs = System.currentTimeMillis();
+            cancelActiveHold(true);
+            String haptic = entry.swipe.optString("haptic", "");
+            if (!haptic.isEmpty()) {
+                entry.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
+            fireAction(entry.swipe);
+            return true;
+        }
+        return false;
+    }
+
+    static boolean matchesSwipeDirection(String direction, double dx, double dy, double minDist) {
+        double ax = Math.abs(dx);
+        double ay = Math.abs(dy);
+        if (Math.hypot(dx, dy) < minDist) return false;
+        if (direction == null || direction.isEmpty() || "any".equals(direction)) {
+            return true;
+        }
+        switch (direction) {
+            case "up": return dy <= -minDist && ay >= ax * 0.7;
+            case "down": return dy >= minDist && ay >= ax * 0.7;
+            case "left": return dx <= -minDist && ax >= ay * 0.7;
+            case "right": return dx >= minDist && ax >= ay * 0.7;
+            case "horizontal": return ax >= minDist && ax >= ay * 0.7;
+            case "vertical": return ay >= minDist && ay >= ax * 0.7;
+            default: return true;
+        }
+    }
+
+    /** Returns view when roomy enough for the vertical scrub gauge, or walks up to a roomy ancestor (e.g. a rotated card). */
+    private ViewGroup resolveScrubOverlayHost(View view) {
+        if (view instanceof ViewGroup && view.getWidth() >= dp(120) && view.getHeight() >= dp(120)) {
+            return (ViewGroup) view;
+        }
+        android.view.ViewParent p = view.getParent();
+        while (p instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) p;
+            if (vg == root) return root;
+            if (vg.getWidth() >= dp(140) && vg.getHeight() >= dp(140)) {
+                return vg;
+            }
+            p = vg.getParent();
+        }
+        return root;
+    }
+
+    private float resolveScrubHalfSpan(View view) {
+        ViewGroup host = resolveScrubOverlayHost(view);
+        int h = host != null && host.getHeight() > 0 ? host.getHeight() : view.getHeight();
+        return Math.max(dpFloat(56), Math.min(h * 0.44f, dpFloat(150)));
+    }
+
+    private static final class ScrubGaugeOverlay extends FrameLayout {
+        final View track;
+        final View fill;
+        final View thumb;
+        final TextView valueLabel;
+        final TextView deltaLabel;
+        final TextView speedLabel;
+        final LinearLayout readoutPill;
+        final int accentColor;
+        final float density;
+        float norm = 0f;
+
+        ScrubGaugeOverlay(Context context, int accentColor) {
+            super(context);
+            this.accentColor = accentColor;
+            this.density = context.getResources().getDisplayMetrics().density;
+            setClickable(false);
+            setFocusable(false);
+            setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            setBackgroundColor(Color.argb(88, 6, 8, 14));
+
+            track = new View(context);
+            GradientDrawable trackBg = new GradientDrawable();
+            trackBg.setCornerRadius(d(6));
+            trackBg.setColor(Color.argb(190, 18, 22, 34));
+            trackBg.setStroke(Math.max(1, (int) d(1)), Color.argb(90, 255, 255, 255));
+            track.setBackground(trackBg);
+            addView(track);
+
+            fill = new View(context);
+            GradientDrawable fillBg = new GradientDrawable();
+            fillBg.setCornerRadius(d(5));
+            fillBg.setColor(accentColor);
+            fill.setBackground(fillBg);
+            addView(fill);
+
+            thumb = new View(context);
+            GradientDrawable thumbBg = new GradientDrawable();
+            thumbBg.setShape(GradientDrawable.OVAL);
+            thumbBg.setColor(Color.WHITE);
+            thumbBg.setStroke(Math.max(2, (int) d(2.5f)), accentColor);
+            thumb.setBackground(thumbBg);
+            thumb.setElevation(d(4));
+            addView(thumb);
+
+            readoutPill = new LinearLayout(context);
+            readoutPill.setOrientation(LinearLayout.VERTICAL);
+            readoutPill.setGravity(Gravity.CENTER);
+            int padH = (int) d(14);
+            int padV = (int) d(8);
+            readoutPill.setPadding(padH, padV, padH, padV);
+            GradientDrawable pillBg = new GradientDrawable();
+            pillBg.setCornerRadius(d(14));
+            pillBg.setColor(Color.argb(232, 14, 17, 26));
+            pillBg.setStroke(Math.max(1, (int) d(1.5f)), accentColor);
+            readoutPill.setBackground(pillBg);
+            readoutPill.setElevation(d(6));
+
+            valueLabel = new TextView(context);
+            valueLabel.setTextColor(Color.WHITE);
+            valueLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f);
+            valueLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            valueLabel.setGravity(Gravity.CENTER);
+            readoutPill.addView(valueLabel);
+
+            deltaLabel = new TextView(context);
+            deltaLabel.setTextColor(accentColor);
+            deltaLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            deltaLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            deltaLabel.setGravity(Gravity.CENTER);
+            readoutPill.addView(deltaLabel);
+
+            speedLabel = new TextView(context);
+            speedLabel.setTextColor(Color.argb(200, 210, 218, 232));
+            speedLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            speedLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            speedLabel.setGravity(Gravity.CENTER);
+            readoutPill.addView(speedLabel);
+
+            addView(readoutPill, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        }
+
+        private float d(float dpVal) {
+            return dpVal * (density > 0f ? density : 1f);
+        }
+
+        void update(int value, int delta, float nextNorm, String speedText) {
+            norm = Math.max(-1f, Math.min(1f, nextNorm));
+            valueLabel.setText(String.valueOf(value));
+            String sign = delta > 0 ? "+" : (delta < 0 ? "−" : "");
+            deltaLabel.setText(delta == 0 ? "0" : sign + Math.abs(delta));
+            deltaLabel.setTextColor(delta > 0 ? Color.rgb(0x4A, 0xDE, 0x80) : (delta < 0 ? Color.rgb(0xF8, 0x71, 0x71) : accentColor));
+            speedLabel.setText(speedText == null ? "" : speedText);
+            layoutGaugeTrack();
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            layoutGaugeTrack();
+        }
+
+        private void layoutGaugeTrack() {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            int trackW = Math.max(8, (int) d(10));
+            int trackH = Math.max((int) d(72), Math.min((int) (h * 0.76f), (int) d(240)));
+            int trackR = w - (int) d(14);
+            int trackL = trackR - trackW;
+            int trackT = (h - trackH) / 2;
+            int trackB = trackT + trackH;
+            track.layout(trackL, trackT, trackR, trackB);
+
+            int midY = (trackT + trackB) / 2;
+            int thumbSize = Math.max(16, (int) d(20));
+            int halfTrack = Math.max(1, trackH / 2 - thumbSize / 2);
+            int thumbCenterY = midY - Math.round(norm * halfTrack);
+            int thumbL = trackL + (trackW - thumbSize) / 2;
+            int thumbT = thumbCenterY - thumbSize / 2;
+            thumb.layout(thumbL, thumbT, thumbL + thumbSize, thumbT + thumbSize);
+
+            int fillTop = Math.min(midY, thumbCenterY);
+            int fillBot = Math.max(midY, thumbCenterY);
+            fill.layout(trackL + 1, fillTop, trackR - 1, fillBot);
+        }
+    }
+
+    private Object showScrubGauge(View view, String accentHex, boolean hasTapHold) {
+        ViewGroup host = resolveScrubOverlayHost(view);
+        if (host == null || host.getWidth() <= 0 || host.getHeight() <= 0) return null;
+        int accent = parseHexColor(accentHex, Color.rgb(0xF5, 0x9E, 0x0B));
+        ScrubGaugeOverlay overlay = new ScrubGaugeOverlay(context, accent);
+        host.addView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.bringToFront();
+        if (!isReducedMotion()) {
+            overlay.setAlpha(0f);
+            overlay.animate().alpha(1f).setDuration(140L).start();
+        }
+        return overlay;
+    }
+
+    private void updateScrubGauge(Object handle, int value, int delta, float norm, String speedText) {
+        if (handle instanceof ScrubGaugeOverlay) {
+            ((ScrubGaugeOverlay) handle).update(value, delta, norm, speedText);
+        }
+    }
+
+    private void hideScrubGauge(Object handle) {
+        if (handle instanceof View) {
+            View v = (View) handle;
+            v.animate().cancel();
+            if (v.getParent() instanceof ViewGroup) {
+                ((ViewGroup) v.getParent()).removeView(v);
+            }
+        }
+    }
+
+    private LinearLayout dragOverlayPuck = null;
+    private TextView dragOverlayLabel = null;
+    private TextView dragOverlayBadge = null;
+    private TextView dragOverlayBanner = null;
+
+    private void updateDragOverlay(float rawX, float rawY, String label, String tintHex, int count,
+                                   boolean tapMultiply, boolean swirlEnabled, boolean removeMode, String banner) {
+        if (root.getWidth() <= 0 || root.getHeight() <= 0) return;
+        int[] rootLoc = new int[2];
+        root.getLocationOnScreen(rootLoc);
+        float lx = rawX - rootLoc[0];
+        float ly = rawY - rootLoc[1];
+        int tint = removeMode ? Color.rgb(0xE5, 0x39, 0x35) : parseHexColor(tintHex, Color.rgb(0xF5, 0x9E, 0x0B));
+
+        if (dragOverlayPuck == null) {
+            dragOverlayPuck = new LinearLayout(context);
+            dragOverlayPuck.setOrientation(LinearLayout.HORIZONTAL);
+            dragOverlayPuck.setGravity(Gravity.CENTER_VERTICAL);
+            dragOverlayPuck.setPadding(dp(14), dp(8), dp(14), dp(8));
+            dragOverlayPuck.setElevation(dpFloat(10));
+            dragOverlayPuck.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            dragOverlayLabel = new TextView(context);
+            dragOverlayLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            dragOverlayLabel.setTypeface(Typeface.DEFAULT_BOLD);
+            dragOverlayPuck.addView(dragOverlayLabel);
+            dragOverlayBadge = new TextView(context);
+            dragOverlayBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            dragOverlayBadge.setTypeface(Typeface.DEFAULT_BOLD);
+            dragOverlayBadge.setPadding(dp(7), dp(2), dp(7), dp(2));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.leftMargin = dp(8);
+            dragOverlayPuck.addView(dragOverlayBadge, blp);
+            root.addView(dragOverlayPuck, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
+        GradientDrawable puckBg = new GradientDrawable();
+        puckBg.setCornerRadius(dpFloat(20));
+        puckBg.setColor(tint);
+        puckBg.setStroke(Math.max(1, dp(1.5)), Color.argb(180, 255, 255, 255));
+        dragOverlayPuck.setBackground(puckBg);
+        dragOverlayLabel.setText(label);
+        dragOverlayLabel.setTextColor(removeMode ? Color.WHITE : contrastInk(tint));
+
+        boolean showCount = tapMultiply || swirlEnabled;
+        dragOverlayBadge.setVisibility(showCount ? View.VISIBLE : View.GONE);
+        if (showCount) {
+            String badgeText = tapMultiply ? ("×" + Math.max(1, count)) : ((removeMode ? "−" : "+") + Math.max(1, count));
+            dragOverlayBadge.setText(badgeText);
+            GradientDrawable bBg = new GradientDrawable();
+            bBg.setCornerRadius(dpFloat(10));
+            bBg.setColor(removeMode && !tapMultiply ? Color.WHITE : Color.rgb(0x0B, 0x0E, 0x16));
+            dragOverlayBadge.setBackground(bBg);
+            dragOverlayBadge.setTextColor(removeMode && !tapMultiply ? Color.rgb(0xE5, 0x39, 0x35) : tint);
+        }
+        dragOverlayPuck.measure(
+                View.MeasureSpec.makeMeasureSpec(root.getWidth(), View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(root.getHeight(), View.MeasureSpec.AT_MOST));
+        float pw = dragOverlayPuck.getMeasuredWidth();
+        float ph = dragOverlayPuck.getMeasuredHeight();
+        dragOverlayPuck.setX(Math.max(dpFloat(8), Math.min(root.getWidth() - pw - dpFloat(8), lx - pw * 0.5f)));
+        dragOverlayPuck.setY(Math.max(dpFloat(8), Math.min(root.getHeight() - ph - dpFloat(8), ly - ph - dpFloat(24))));
+        dragOverlayPuck.bringToFront();
+
+        if (banner != null && !banner.isEmpty()) {
+            if (dragOverlayBanner == null) {
+                dragOverlayBanner = new TextView(context);
+                dragOverlayBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+                dragOverlayBanner.setTypeface(Typeface.DEFAULT_BOLD);
+                dragOverlayBanner.setTextColor(Color.WHITE);
+                dragOverlayBanner.setPadding(dp(12), dp(6), dp(12), dp(6));
+                dragOverlayBanner.setElevation(dpFloat(9));
+                dragOverlayBanner.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+                lp.topMargin = dp(12);
+                root.addView(dragOverlayBanner, lp);
+            }
+            GradientDrawable banBg = new GradientDrawable();
+            banBg.setCornerRadius(dpFloat(14));
+            banBg.setColor(Color.argb(232, 14, 17, 26));
+            banBg.setStroke(Math.max(1, dp(1.5)), tint);
+            dragOverlayBanner.setBackground(banBg);
+            String fullBanner = showCount ? (banner + " " + dragOverlayBadge.getText()) : banner;
+            dragOverlayBanner.setText(fullBanner);
+            dragOverlayBanner.setVisibility(View.VISIBLE);
+            dragOverlayBanner.bringToFront();
+        } else if (dragOverlayBanner != null) {
+            dragOverlayBanner.setVisibility(View.GONE);
+        }
+    }
+
+    private void hideDragOverlay() {
+        if (dragOverlayPuck != null) {
+            if (dragOverlayPuck.getParent() instanceof ViewGroup) {
+                ((ViewGroup) dragOverlayPuck.getParent()).removeView(dragOverlayPuck);
+            }
+            dragOverlayPuck = null;
+            dragOverlayLabel = null;
+            dragOverlayBadge = null;
+        }
+        if (dragOverlayBanner != null) {
+            if (dragOverlayBanner.getParent() instanceof ViewGroup) {
+                ((ViewGroup) dragOverlayBanner.getParent()).removeView(dragOverlayBanner);
+            }
+            dragOverlayBanner = null;
+        }
     }
 
     private void applyAnimation(View view, JSONObject anim) {
@@ -2239,7 +3139,7 @@ final class ViewTree {
     }
 
     private void applyAccessibility(MountedNode m, JSONObject node) {
-        View view = m.view;
+        View view = m.sidewaysInner != null ? m.sidewaysInner : m.view;
         String label = spokenName(node.optString("accessibilityLabel", ""));
         m.hint = spokenName(node.optString("accessibilityHint", ""));
         if (isNativeControl(m.kind) && label.isEmpty()) {
@@ -2307,7 +3207,8 @@ final class ViewTree {
     private static boolean hasPrimaryGesture(JSONObject node) {
         JSONObject g = node.optJSONObject("gestures");
         return g != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null
-                || g.optJSONObject("onScrub") != null || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
+                || g.optJSONObject("onSwipe") != null || g.optJSONObject("onScrub") != null
+                || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
     }
 
     static String spokenName(String value) {
@@ -2385,7 +3286,8 @@ final class ViewTree {
 
         @Override
         public boolean performAccessibilityAction(View host, int action, Bundle args) {
-            if (action >= A11Y_ACTION_BASE && host == m.view) {
+            View target = m.sidewaysInner != null ? m.sidewaysInner : m.view;
+            if (action >= A11Y_ACTION_BASE && host == target) {
                 if (m.actionsDisabled) return false;
                 List<NodeAction> actions = accessibilityActions(m);
                 int index = action - A11Y_ACTION_BASE;
@@ -2475,6 +3377,19 @@ final class ViewTree {
                 }));
             }
         }
+        JSONObject swipe = g.optJSONObject("onSwipe");
+        if (swipe != null && !m.node.optBoolean("disabled", false)) {
+            String swipeAct = swipe.optString("action", "");
+            String title = swipeAct.isEmpty() ? "Swipe" : "Swipe: " + spokenToken(swipeAct);
+            final JSONObject swipeSpec = swipe;
+            out.add(new NodeAction(title, () -> {
+                if (m.actionsDisabled || m.node.optBoolean("disabled", false)) return;
+                if (!swipeSpec.optString("haptic", "").isEmpty()) {
+                    m.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                }
+                fireAction(swipeSpec);
+            }));
+        }
         return out;
     }
 
@@ -2559,6 +3474,10 @@ final class ViewTree {
             out.put(k, obj.optString(k, ""));
         }
         return out;
+    }
+
+    static int parseColorHex(String hex, int fallback) {
+        return parseHexColor(hex, fallback);
     }
 
     private static int parseHexColor(String hex, int fallback) {
@@ -2665,8 +3584,7 @@ final class ViewTree {
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
-                long now = System.currentTimeMillis();
-                if (dragActive || now - lastDragEndMs < 240L) {
+                if (isGestureActiveOrCoolingDown()) {
                     active = false;
                     dragging = false;
                     recycleVelocity();
@@ -3025,18 +3943,25 @@ final class ViewTree {
 
     private void applyClipShape(View view, JSONObject style) {
         final String shape = style == null ? "" : style.optString("clipShape", "");
-        if (shape.isEmpty()) {
+        final boolean hasClipToBounds = style != null && style.has("clipToBounds");
+        final boolean clipToBounds = style != null && style.optBoolean("clipToBounds", false);
+        if (view instanceof ViewGroup && hasClipToBounds) {
+            ((ViewGroup) view).setClipChildren(clipToBounds);
+            ((ViewGroup) view).setClipToPadding(clipToBounds);
+        }
+        if (shape.isEmpty() && !clipToBounds) {
             view.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
             view.setClipToOutline(false);
             return;
         }
         JSONObject border = style.optJSONObject("border");
         final float radius = border != null ? dpFloat(border.optDouble("radius", 0)) : 0f;
+        final boolean roundedRect = shape.isEmpty() || "rounded-rect".equals(shape);
         view.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View v, Outline outline) {
                 // Half the shorter side: a circle when square, a capsule otherwise.
-                float r = "rounded-rect".equals(shape) ? radius : Math.min(v.getWidth(), v.getHeight()) / 2f;
+                float r = roundedRect ? radius : Math.min(v.getWidth(), v.getHeight()) / 2f;
                 outline.setRoundRect(0, 0, v.getWidth(), v.getHeight(), r);
             }
         });
@@ -3819,6 +4744,8 @@ final class ViewTree {
     /** An overlay panel's size: a width cap, a share of the height, or the whole layer. */
     private static final class PanelFrame extends FrameLayout {
         int widthCap = Integer.MAX_VALUE;
+        int wideWidthCap = 0;
+        int wideThreshold = 0;
         float heightShare = 1f;
         boolean fill;
 
@@ -3834,7 +4761,8 @@ final class ViewTree {
                 super.onMeasure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
                 return;
             }
-            super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(w, widthCap), MeasureSpec.EXACTLY),
+            int cap = (wideWidthCap > 0 && wideThreshold > 0 && w >= wideThreshold) ? wideWidthCap : widthCap;
+            super.onMeasure(MeasureSpec.makeMeasureSpec(Math.min(w, cap), MeasureSpec.EXACTLY),
                     MeasureSpec.makeMeasureSpec((int) (h * heightShare), MeasureSpec.AT_MOST));
         }
     }
@@ -3887,6 +4815,9 @@ final class ViewTree {
                     plp.gravity = Gravity.CENTER;
                     plp.setMargins(dp(16), dp(16), dp(16), dp(16));
                     panel.widthCap = dp(420);
+                    panel.wideWidthCap = dp(620);
+                    panel.wideThreshold = dp(600);
+                    panel.heightShare = 0.9f;
                     break;
                 case "popover":
                     plp.gravity = Gravity.TOP | Gravity.END;
@@ -4487,7 +5418,7 @@ final class ViewTree {
                 JSONObject g = node.optJSONObject("gestures");
                 if (g != null) {
                     JSONObject gc = copy(g);
-                    for (String name : new String[] { "onTap", "onHold" }) {
+                    for (String name : new String[] { "onTap", "onHold", "onSwipe" }) {
                         JSONObject a = g.optJSONObject(name);
                         if (a != null && a.optJSONObject("localMutation") != null) {
                             JSONObject ac = copy(a);
