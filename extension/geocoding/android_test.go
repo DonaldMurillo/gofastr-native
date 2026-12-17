@@ -5,10 +5,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
+	"github.com/DonaldMurillo/gofastr-native/extension/geocoding"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -32,6 +35,47 @@ func TestAndroidGeocodingPolicy(t *testing.T) {
 		t.Fatalf("run geocoding policy tests: %v\n%s", err, output)
 	}
 	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+// TestAndroidGeocodingSanitizesGoWhitespace checks that the Java field
+// sanitizer drops every rune that Go's strings.TrimSpace removes. A field the
+// adapter sends that is made only of such runes fails Place.Validate, and with
+// it the whole completed result.
+func TestAndroidGeocodingSanitizesGoWhitespace(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	args := []string{"-cp", "", "dev.gofastr.nativeui.GeocodingPolicyTest", "whitespace"}
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.IsSpace(r) {
+			args = append(args, strconv.FormatInt(int64(r), 16))
+		}
+	}
+	if !slices.Contains(args, "a0") || !slices.Contains(args, "202f") {
+		t.Fatalf("expected no-break spaces in Go's space set, got %v", args[4:])
+	}
+	classes := t.TempDir()
+	args[1] = classes
+	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes,
+		"GeocodingPolicy.java", filepath.Join("testdata", "GeocodingPolicyTest.java"),
+	).CombinedOutput(); err != nil {
+		t.Fatalf("compile geocoding policy and tests: %v\n%s", err, output)
+	}
+	output, err := exec.Command(java, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run whitespace checks: %v\n%s", err, output)
+	}
+	for _, field := range []string{"\u00a0", "\u2007\u202f"} {
+		place := geocoding.Place{Latitude: 1, Longitude: 2, Label: "Place", City: field}
+		if place.Validate() == nil {
+			t.Fatalf("Go accepted a city made only of %q; the Java sanitizer must drop it", field)
+		}
+	}
 }
 
 func TestAndroidGofastrGeocodingAdapterJVM(t *testing.T) {

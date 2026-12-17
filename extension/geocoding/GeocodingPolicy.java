@@ -330,7 +330,11 @@ final class GeocodingPolicy {
                 cp = ch;
                 i += 1;
             }
-            if (cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == 0x0B || Character.isWhitespace(cp)) {
+            // isSpaceChar adds the no-break spaces (U+00A0, U+2007, U+202F) that
+            // isWhitespace excludes. Go's strings.TrimSpace removes them, so a
+            // field made only of them would fail Go result validation.
+            if (cp == '\t' || cp == '\n' || cp == '\r' || cp == '\f' || cp == 0x0B
+                || Character.isWhitespace(cp) || Character.isSpaceChar(cp)) {
                 if (cleaned.length() > 0) {
                     pendingSpace = true;
                 }
