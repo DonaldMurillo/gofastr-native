@@ -217,7 +217,75 @@ enum ViewPrimitiveChecks {
         RunLoop.main.run(until: Date().addingTimeInterval(seconds))
     }
 
+    static func checkDrawOverlay() {
+        let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        var actions: [[String: String]] = []
+        host.onAction = { action, values in
+            precondition(action == "draw")
+            actions.append(values)
+        }
+        func drawTree(disabled: Bool = false) -> MobileViewNode {
+            node("""
+            {"id":"ink","kind":"box","disabled":\(disabled),"style":{"width":200,"height":200},
+             "gestures":{"onDraw":{"action":"draw","commitDelayMs":100,"values":{"source":"ink"}}}}
+            """)
+        }
+        func stroke(_ overlay: MobileDrawOverlayView, y: CGFloat, end: CGFloat = 150) {
+            overlay.beginStroke(at: CGPoint(x: 50, y: y))
+            overlay.appendStrokePoint(CGPoint(x: (50 + end) / 2, y: y))
+            overlay.endStroke(at: CGPoint(x: end, y: y))
+        }
+        host.reconcile(drawTree(), components: [])
+        host.layoutIfNeeded()
+        guard let overlay = all(host).compactMap({ $0 as? MobileDrawOverlayView }).first else {
+            fatalError("draw overlay was not mounted")
+        }
+        precondition(overlay.isUserInteractionEnabled)
+        overlay.bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        for y in 1...9 { stroke(overlay, y: CGFloat(y * 10)) }
+        precondition(actions.isEmpty, "draw committed before the quiet period")
+        settle(0.2)
+        precondition(actions.count == 1, "multi-stroke draw did not settle once")
+        let values = actions[0]
+        let data = Data((values["strokes"] ?? "").utf8)
+        let strokes = try! JSONDecoder().decode([[[Int]]].self, from: data)
+        precondition(strokes.count == 8 && strokes[0].first == [250, 100], "draw must keep the newest eight strokes")
+        precondition(values["cx"] == "500" && values["cy"] == "275" && values["source"] == "ink")
+
+        stroke(overlay, y: 20, end: 52)
+        settle(0.2)
+        precondition(actions.count == 1, "short stroke dispatched")
+        overlay.beginStroke(at: CGPoint(x: 50, y: 20))
+        overlay.appendStrokePoint(CGPoint(x: 150, y: 20))
+        overlay.touchesCancelled([], with: nil)
+        let ink = overlay.layer.sublayers?.compactMap { $0 as? CAShapeLayer } ?? []
+        precondition(!ink.isEmpty && ink.allSatisfy { $0.path == nil }, "interrupted draw left a trail")
+        settle(0.2)
+        precondition(actions.count == 1, "interrupted stroke dispatched")
+
+        stroke(overlay, y: 20)
+        host.reconcile(drawTree(disabled: true), components: [])
+        settle(0.2)
+        precondition(!overlay.isUserInteractionEnabled && actions.count == 1, "disabled draw kept pending work")
+        host.reconcile(drawTree(), components: [])
+        stroke(overlay, y: 20)
+        host.reconcile(node(#"{"id":"ink","kind":"box","style":{"width":200,"height":200}}"#), components: [])
+        settle(0.2)
+        precondition(overlay.superview == nil && actions.count == 1, "removing OnDraw kept its overlay or commit")
+
+        host.reconcile(drawTree(), components: [])
+        guard let recreated = all(host).compactMap({ $0 as? MobileDrawOverlayView }).first else {
+            fatalError("draw overlay was not remounted")
+        }
+        recreated.bounds = CGRect(x: 0, y: 0, width: 200, height: 200)
+        stroke(recreated, y: 30)
+        host.dispose()
+        settle(0.2)
+        precondition(actions.count == 1, "disposed drawing host dispatched an action")
+    }
+
     static func main() {
+        checkDrawOverlay()
         let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 1600))
         host.reducesMotion = { true }
         var sent: [(String, [String: String])] = []

@@ -4420,7 +4420,7 @@ private final class MobileViewOverlayLayer: UIView {
     override func accessibilityPerformEscape() -> Bool { dismiss() }
 }
 
-private final class MobileDrawOverlayView: UIView {
+final class MobileDrawOverlayView: UIView {
     private let glowLayer = CAShapeLayer()
     private let inkLayer = CAShapeLayer()
     private var strokes: [[CGPoint]] = []
@@ -4503,6 +4503,19 @@ private final class MobileDrawOverlayView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
+        beginStroke(at: touch.location(in: self))
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let touch = touches.first else { return }
+        appendStrokePoint(touch.location(in: self))
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        endStroke(at: touches.first?.location(in: self))
+    }
+
+    func beginStroke(at point: CGPoint) {
         commitWork?.cancel()
         commitWork = nil
         inkLayer.opacity = 1
@@ -4510,30 +4523,24 @@ private final class MobileDrawOverlayView: UIView {
         if strokes.count >= 8 {
             strokes.removeFirst()
         }
-        let pt = touch.location(in: self)
-        activeStroke = [pt]
+        activeStroke = [point]
         onStrokeStart?()
         redrawPath()
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard let touch = touches.first else { return }
-        let pt = touch.location(in: self)
+    func appendStrokePoint(_ point: CGPoint) {
         if let last = activeStroke.last {
-            let dx = pt.x - last.x
-            let dy = pt.y - last.y
+            let dx = point.x - last.x
+            let dy = point.y - last.y
             if dx * dx + dy * dy < 9.0 { return }
         }
-        activeStroke.append(pt)
+        activeStroke.append(point)
         redrawPath()
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let touch = touches.first {
-            let pt = touch.location(in: self)
-            if activeStroke.last != pt {
-                activeStroke.append(pt)
-            }
+    func endStroke(at point: CGPoint?) {
+        if let point, activeStroke.last != point {
+            activeStroke.append(point)
         }
         if !activeStroke.isEmpty {
             strokes.append(activeStroke)

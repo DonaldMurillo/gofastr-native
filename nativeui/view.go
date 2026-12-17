@@ -323,6 +323,9 @@ type ViewGestures struct {
 //   - "cx", "cy": normalized 0..1000 bounding-box center of the drawn gesture
 //
 // "strokes", "cx", and "cy" overwrite any keys of the same name in Values.
+// WebView, desktop GPU, and nativeframe ignore OnDraw. UIKit and Android
+// provide no VoiceOver or TalkBack action for drawing. Offer a separate
+// accessible control for any operation that would otherwise require drawing.
 type DrawAction struct {
 	Action         string            `json:"action"`
 	Values         map[string]string `json:"values,omitempty"`
