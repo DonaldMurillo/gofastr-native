@@ -19,7 +19,7 @@ bounds):
 | Operation | Purpose | Key bounds |
 | --- | --- | --- |
 | `access-status` | Read current OS media library grant (`none`, `partial`, `full`, `denied`, `unavailable`) without prompting. | `kind`: `photo`, `video`, or `mixed`. |
-| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use. | `maxAlbums`: `1..64`. |
+| `list-albums` | List accessible albums sorted by item count, title, and opaque ID. May prompt for library access on first use, only from a user action. | `maxAlbums`: `1..64`. |
 | `browse-album` | Paginate items inside a previously listed opaque `albumId`. | `limit`: `1..32`, `offset`: `0..10000`. |
 | `thumbnail` | Export a bounded JPEG or PNG thumbnail for a previously listed or staged opaque `assetId`. | `maxDimension`: `32..512`, `maxBytes`: `1..36864` (36 KiB raw so base64 + JSON stays within `extension.MaxServiceResult`, 64 KiB). |
 | `pick-media` | Launch the system picker without requiring broad library access. Stage selected files privately and roll back the batch on failure. | `maxItems`: `1..16`, `maxItemBytes`: `1..64 MiB`, `maxTotalBytes`: `maxItemBytes..256 MiB`. |
@@ -92,8 +92,16 @@ initialization.
   `pick-media` stages one user-selected item per invocation under adapter API 2
   (the pure-Java policy engine enforces multi-item batch bounds and rollback
   when multiple sources are supplied).
-- The Android adapter does not read the explicit-action flag that adapter API 2
-  passes to `Extensions.ServiceFactory.perform`. It gates every operation on a resumed
+- The Android adapter reads the explicit-action flag that adapter API 2
+  passes to `Extensions.ServiceFactory.perform` (true only for a current
+  foreground user action). Without it, `pick-media` settles as `cancelled`
+  before opening the system picker, and `list-albums` settles as `cancelled`
+  instead of showing a permission prompt. `list-albums` still completes
+  without an admitted action when library access is already granted.
+  `access-status`, `browse-album`, `thumbnail` and `release` never show UI or
+  prompts and do not need an admitted action. The `perform` overloads without
+  the flag count as not admitted.
+- The adapter also gates every operation on a resumed
   foreground hosting activity tracked through
   `Application.ActivityLifecycleCallbacks` plus
   `!isFinishing() && !isDestroyed()`, settling as `cancelled` when the hosting
