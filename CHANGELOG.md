@@ -13,6 +13,13 @@ This repository holds two Go modules, tagged separately:
   such field failed the whole completed lookup. The adapter now treats every
   Unicode space as whitespace, and a JVM check covers each rune that Go's
   `unicode.IsSpace` accepts.
+- Fixed: the Android media library extension ignored the explicit-action
+  flag, so `pick-media` could open the system picker and `list-albums` could
+  show a permission prompt without a current foreground user action.
+  Without an admitted action, `pick-media` now settles as `cancelled` before
+  opening the picker, and `list-albums` settles as `cancelled` instead of
+  prompting (it still lists albums when access is already granted).
+  `access-status`, `browse-album`, `thumbnail` and `release` are unchanged.
 - Fixed: UIKit `view/v1` screens kept live watch off after a view refresh
   was still in flight when the screen disappeared or the app was suspended.
   Those paths now clear the in-flight flag, and the screen reads the view

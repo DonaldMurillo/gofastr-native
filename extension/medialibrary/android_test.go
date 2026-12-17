@@ -527,6 +527,14 @@ public final class Extensions {
     public interface ServiceFactory extends Factory {
         default Map<String, List<String>> supportedOperations(ExtensionHost host) { return Collections.emptyMap(); }
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, admittedAction, result);
+        }
     }
 }
 `),
@@ -559,7 +567,7 @@ public final class Extensions {
 		"FinishingQueuedAlbums", "FinishingQueuedItems", "FinishingQueuedThumbnail",
 		"PauseQueuedAlbums", "PauseQueuedItems", "PauseQueuedThumbnail", "PauseQueuedPicker",
 		"SelectedPermissionQueriesOnWorker", "SelectedPublicationQueriesOnWorker",
-		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota",
+		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota", "AdmittedActionGate",
 	} {
 		t.Run(name, func(t *testing.T) {
 			args := []string{"-cp", classes, "dev.gofastr.nativeui.GofastrMediaLibraryAdapterTest"}
