@@ -409,11 +409,45 @@ func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
 		t.Fatalf("expected compact patch from DiffView")
 	}
 
+	// Each malformed patch follows a valid op with a bad one. Swift must
+	// refuse the whole patch, and never index past a child list.
+	n := len(before.Children)
+	at := func(i int) *int { return &i }
+	inserted := nativeui.TextNode("New", nil)
+	duplicate, outOfRange := make([]int, n), make([]int, n)
+	for i := range n {
+		duplicate[i], outOfRange[i] = i, i
+	}
+	duplicate[n-1], outOfRange[n-1] = 0, n
+	rejects := map[string]nativeui.ViewPatch{}
+	for name, op := range map[string]nativeui.ViewPatchOp{
+		"path past end":        {Op: "set-text", Path: []int{n}, Text: "Outside"},
+		"path negative":        {Op: "set-text", Path: []int{-1}, Text: "Outside"},
+		"replace missing node": {Op: "replace", Path: []int{0}},
+		"replace past end":     {Op: "replace", Path: []int{n}, Node: &inserted},
+		"remove missing index": {Op: "remove"},
+		"remove past end":      {Op: "remove", Index: at(n)},
+		"remove negative":      {Op: "remove", Index: at(-1)},
+		"insert missing index": {Op: "insert", Node: &inserted},
+		"insert missing node":  {Op: "insert", Index: at(0)},
+		"insert past end":      {Op: "insert", Index: at(n + 1), Node: &inserted},
+		"insert negative":      {Op: "insert", Index: at(-1), Node: &inserted},
+		"reorder short":        {Op: "reorder", Order: []int{0}},
+		"reorder duplicate":    {Op: "reorder", Order: duplicate},
+		"reorder out of range": {Op: "reorder", Order: outOfRange},
+		"unknown op":           {Op: "set-everything", Path: []int{0}},
+		"checked missing":      {Op: "set-checked", Path: []int{0}},
+		"disabled missing":     {Op: "set-disabled", Path: []int{0}},
+	} {
+		rejects[name] = nativeui.ViewPatch{Ops: []nativeui.ViewPatchOp{{Op: "set-text", Path: []int{0}, Text: "Changed"}, op}}
+	}
+
 	payload, err := json.Marshal(struct {
-		Before nativeui.View       `json:"before"`
-		After  nativeui.View       `json:"after"`
-		Patch  *nativeui.ViewPatch `json:"patch"`
-	}{Before: before, After: after, Patch: patch})
+		Before  nativeui.View                 `json:"before"`
+		After   nativeui.View                 `json:"after"`
+		Patch   *nativeui.ViewPatch           `json:"patch"`
+		Rejects map[string]nativeui.ViewPatch `json:"rejects"`
+	}{Before: before, After: after, Patch: patch, Rejects: rejects})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,10 +472,15 @@ struct Fixture: Decodable {
     let before: MobileViewNode
     let after: MobileViewNode
     let patch: MobileViewPatch
+    let rejects: [String: MobileViewPatch]
 }
 
 let raw = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
 let fx = try JSONDecoder().decode(Fixture.self, from: raw)
+for (name, bad) in fx.rejects.sorted(by: { $0.key < $1.key }) where fx.before.applying(bad) != nil {
+    fputs("malformed patch was applied: \(name)\n", stderr)
+    exit(1)
+}
 guard let drawer = fx.before.children?.first(where: { $0.id == "drawer" }),
       let motion = drawer.gestures?.motion,
       motion.axis == "x",
