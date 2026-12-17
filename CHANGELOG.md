@@ -7,6 +7,12 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the Android geocoding adapter kept provider fields made only of
+  no-break spaces (U+00A0, U+2007, U+202F), because Java's
+  `Character.isWhitespace` excludes them. Go's validation trims them, so one
+  such field failed the whole completed lookup. The adapter now treats every
+  Unicode space as whitespace, and a JVM check covers each rune that Go's
+  `unicode.IsSpace` accepts.
 - Fixed: the Android media library extension ignored the explicit-action
   flag, so `pick-media` could open the system picker and `list-albums` could
   show a permission prompt without a current foreground user action.
