@@ -41,6 +41,19 @@ This repository holds two Go modules, tagged separately:
   set `IME_FLAG_NO_PERSONALIZED_LEARNING`.
 - Fixed: the desktop GPU renderer refuses a `data:` image whose decoded payload
   is over 512 KiB before decoding it, without relying on `view/v1` validation.
+- Tests: `view-patch/v1` guards now have tests that fail when the guard is
+  removed. Go covers the `refresh-view` capability check, editor redaction,
+  stale replies for editor and protection changes, component-only updates,
+  the over-budget full screen, the revision bump on `render-screen`, the
+  `DiffView` remount and key rules, and more `ApplyViewPatch` bounds.
+  WebView, Android and UIKit check that malformed patches are refused.
+  WebView also checks its in-flight reply fences, the zero-revision and
+  `pending` cases, and the `ViewMotion` bounds, binding clamp, spring floor,
+  `pointercancel` and current-screen checks, including a release with no
+  move after the node moved to another screen or the screen navigated. The
+  Android JVM fixtures' org.json stub now throws `IndexOutOfBoundsException`
+  for a negative `JSONArray.put` index, as Android's org.json does. The macOS
+  CI job now runs `TestUIKitViewPatchAndMotionRoundTrip`.
 - Tests: secure text inputs are checked as password fields on WebView (script
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the
