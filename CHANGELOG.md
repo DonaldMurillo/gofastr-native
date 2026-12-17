@@ -7,6 +7,12 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Add `ViewGestures.OnDraw`, `DrawAction`, and `View.OnDraw` for
+  multi-stroke drawing in UIKit and native Android. The gesture sends
+  normalized strokes and their bounding-box center to the registered action.
+  WebView, desktop GPU, and `nativeframe` ignore it. Provide a separate
+  accessible control where an operation would otherwise require freehand input.
+
 - Fixed: the UIKit service runner opened the barcode scanner (Photos picker
   or live camera) after checking only that the app was not in the
   background, and opened the AR placement screen without any admission

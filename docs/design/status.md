@@ -194,6 +194,20 @@ a Mac Catalyst fixture, plus Android SDK `javac` compilation and JVM gesture
 and TalkBack fixtures (`cmd/gofastr-native`). Simulator, emulator, device,
 VoiceOver, and TalkBack runs for these gestures are **NOT RUN**.
 
+`ViewGestures.OnDraw` (`DrawAction`, `View.OnDraw`) collects freehand
+strokes on UIKit and native Android and sends normalized points and a
+bounding-box center to the registered action after the commit delay.
+WebView, desktop GPU, and `nativeframe` ignore the gesture. UIKit and Android
+provide no screen-reader action for it, so applications need a separate
+accessible control for any operation that would otherwise require drawing.
+
+Go tests cover action validation and view-patch round-trips. The Android
+JVM fixture covers mounting, stroke limits, dispatch, and cancellation, and
+the renderer compiles against Android SDK 35.
+The macOS CI job runs a Mac Catalyst fixture for stroke commits and overlay
+lifecycle. Interactive simulator, Android emulator, physical-device,
+VoiceOver, and TalkBack runs for drawing are **NOT RUN**.
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
@@ -288,6 +302,7 @@ sources whose content changed.
   | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Directional swipe with one to four fingers and a TalkBack custom action | Ignored |
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
+  | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
 
   UIKit and native Android also implement `ScreenTheme`, full-bleed screens, and responsive
   `"center"` overlay max-width caps (620pt/dp in wide/regular layouts, 420pt/dp in compact).

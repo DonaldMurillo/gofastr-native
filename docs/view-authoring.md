@@ -139,6 +139,21 @@ must stay within ±1e9 (`MinValue <= InitialValue <= MaxValue` when set). UIKit
 and WebView show a trailing vertical gauge and readout; Android emits haptic
 ticks without a visual gauge; desktop and `nativeframe` ignore `OnScrub`.
 
+### Freehand drawing (`OnDraw`)
+
+Use `view.OnDraw(nativeui.DrawAction{Action: "draw"})` on a drawing surface
+and register the action on its route. Native UIKit and Android collect
+multiple strokes and dispatch after the quiet period set by `CommitDelayMs`
+(380 ms by default). The action receives a JSON string in `strokes` with at
+most eight strokes and up to 32 sampled points per stroke. Each coordinate
+and the bounding-box center in `cx` and `cy` are normalized to 0–1000
+within the view. These three fields take precedence over keys in `Values`.
+
+WebView, desktop GPU, and `nativeframe` ignore this gesture. UIKit and
+Android have no VoiceOver or TalkBack action for freehand drawing. Provide a
+separate accessible control when drawing is the only way to invoke an
+operation.
+
 ## Conditions and lists
 
 `When(cond, view)` returns a zero `View` when `cond` is false. A zero view is
