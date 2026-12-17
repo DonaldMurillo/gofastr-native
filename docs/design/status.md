@@ -294,7 +294,8 @@ sources whose content changed.
   patch round-trips and malformed-patch refusals (`render/ios`, in the macOS CI job) and iOS Simulator SDK
   typechecking, Android SDK compilation (`javac` against `android-35`) and JVM unit tests for patches,
   malformed-patch refusals and motion math (`cmd/gofastr-native`, `render/android`), and Node DOM + Go tests
-  (`render/webview`) for patches, malformed patches, in-flight reply fences and `ViewMotion` bounds.
+  (`render/webview`) for patches, malformed patches, in-flight reply fences, `ViewMotion` bounds and the
+  snap fence on a release after the screen changed.
   Interactive simulator, emulator, physical-device 120Hz motion, iPad/Dynamic Type visual checks, and
   VoiceOver/TalkBack runs are **NOT RUN**.
 

@@ -2717,3 +2717,34 @@ test('a ViewMotion drag stops when its node or screen is no longer current', asy
     await flush();
   }));
 });
+
+// No pointermove runs between the change and the release, so only the checks
+// on pointerup, on settle entry and in dispatchSnap stand between the release
+// and an onSnap sent for a screen that is no longer current.
+test('a ViewMotion release with no move after its node or screen changed sends no onSnap', async (t) => {
+  const release = async (change) => {
+    const screen = await motionScreen(drawerMotion);
+    screen.pointer('pointerdown', 200);
+    screen.pointer('pointermove', 150);
+    const shown = screen.drawer.style.transform;
+    assert.equal(shown, 'translate3d(-50.00px, 0.00px, 0)');
+    await change(screen);
+    screen.pointer('pointerup', 150);
+    await flush();
+    await flush();
+    assert.deepEqual(screen.actions, [], 'the release sent onSnap');
+    assert.equal(screen.drawer.style.transform, shown, 'the release settled the node');
+  };
+  await t.test('the node moved to another screen', () => release(({ fixture, drawer }) => {
+    const other = el(fixture.document, 'div', { 'data-gfw-screen': '' });
+    fixture.document.body.append(other);
+    other.append(drawer);
+  }));
+  await t.test('the screen navigated', () => release(async ({ fixture, viewRoot }) => {
+    const link = el(fixture.document, 'a', { 'data-gfw-view-dest': '/motion' }, 'Again');
+    viewRoot.append(link);
+    link.click();
+    await flush();
+    assert.equal(fixture.navigations.length, 1);
+  }));
+});

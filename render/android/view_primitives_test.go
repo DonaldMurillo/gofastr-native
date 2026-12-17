@@ -195,9 +195,10 @@ const viewFixtureJSONStubs = `    static class JSONException extends RuntimeExce
         int length() { return items.size(); }
         Object get(int i) { return items.get(i); }
         JSONArray put(Object v) { items.add(v); return this; }
-        // Like org.json, an index past the end pads the array with nulls.
+        // Like Android's org.json, an index past the end pads the array with
+        // nulls and a negative index throws IndexOutOfBoundsException (from
+        // List.set), which is not a JSONException.
         JSONArray put(int i, Object v) {
-            if (i < 0) throw new JSONException("Index " + i + " out of range");
             while (items.size() <= i) items.add(null);
             items.set(i, v);
             return this;
