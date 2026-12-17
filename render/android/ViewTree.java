@@ -9,8 +9,11 @@ import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
@@ -151,6 +154,7 @@ final class ViewTree {
         float motionBaseTX = 0f;
         float motionBaseTY = 0f;
         Runnable scrubCancel;
+        DrawOverlayView drawOverlay;
         boolean motionInitialized = false;
         boolean motionPressActive = false;
         ValueAnimator motionAnimator = null;
@@ -566,6 +570,9 @@ final class ViewTree {
     private void cancelSubtreeMotionAndScrubs(MountedNode node) {
         if (node == null) return;
         cancelScrub(node);
+        if (node.drawOverlay != null) {
+            node.drawOverlay.cancelPending();
+        }
         if (node.motionAnimator != null) {
             node.motionAnimator.cancel();
             node.motionAnimator = null;
@@ -1089,7 +1096,7 @@ final class ViewTree {
         }
         for (int i = container.getChildCount() - 1; i >= 0; i--) {
             View childView = container.getChildAt(i);
-            if (childView instanceof ScrubGaugeOverlay) continue;
+            if (childView instanceof ScrubGaugeOverlay || childView instanceof DrawOverlayView) continue;
             if (!nextViews.contains(childView)) {
                 container.removeViewAt(i);
             }
@@ -1751,9 +1758,10 @@ final class ViewTree {
         JSONObject scrub = gestures == null ? null : gestures.optJSONObject("onScrub");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
         JSONObject motion = gestures == null ? null : gestures.optJSONObject("motion");
+        JSONObject draw = gestures == null ? null : gestures.optJSONObject("onDraw");
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
-                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null);
+                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);
         boolean wantsFocus = false;
         if (gestures != null) {
             if (drag != null) {
@@ -1788,7 +1796,14 @@ final class ViewTree {
             }
         }
         if (gestures == null) {
+            detachDrawOverlay(mounted);
             return;
+        }
+
+        if (draw != null) {
+            attachDrawOverlay(mounted, view, draw);
+        } else {
+            detachDrawOverlay(mounted);
         }
 
         if (drag != null) {
@@ -2893,6 +2908,312 @@ final class ViewTree {
         }
     }
 
+    private void detachDrawOverlay(MountedNode mounted) {
+        if (mounted.drawOverlay == null) return;
+        mounted.drawOverlay.cancelPending();
+        if (mounted.drawOverlay.getParent() instanceof ViewGroup) {
+            ((ViewGroup) mounted.drawOverlay.getParent()).removeView(mounted.drawOverlay);
+        }
+        mounted.drawOverlay = null;
+    }
+
+    private void attachDrawOverlay(MountedNode mounted, View view, JSONObject draw) {
+        ViewGroup host = null;
+        if (view instanceof FrameLayout) {
+            host = (ViewGroup) view;
+        } else if (mounted.container instanceof FrameLayout) {
+            host = mounted.container;
+        } else if (view instanceof ViewGroup && !(view instanceof LinearLayout)) {
+            host = (ViewGroup) view;
+        }
+        if (host == null) return;
+
+        DrawOverlayView overlay = mounted.drawOverlay;
+        if (overlay == null) {
+            overlay = new DrawOverlayView(context);
+            host.addView(overlay, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            mounted.drawOverlay = overlay;
+        } else if (overlay.getParent() != host) {
+            if (overlay.getParent() instanceof ViewGroup) {
+                ((ViewGroup) overlay.getParent()).removeView(overlay);
+            }
+            host.addView(overlay, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        overlay.bringToFront();
+
+        boolean disabled = mounted.node != null && mounted.node.optBoolean("disabled", false);
+        int strokeColor = parseHexColor(draw.optString("strokeColorHex", "#F59E0B"), Color.rgb(0xF5, 0x9E, 0x0B));
+        int glowColor = parseHexColor(draw.optString("glowColorHex", draw.optString("strokeColorHex", "#F59E0B")), strokeColor);
+        float strokeWidthPx = dpFloat(Math.max(1.5, Math.min(32.0, draw.optDouble("strokeWidth", 5.5))));
+        long commitDelayMs = Math.max(100L, Math.min(3000L, draw.optLong("commitDelayMs", 380L)));
+        overlay.setEnabled(!disabled);
+        overlay.configure(strokeColor, glowColor, strokeWidthPx, commitDelayMs, dpFloat(14.0), isReducedMotion(), (strokesJson, cx, cy) -> {
+            if (mounted.node == null || mounted.node.optBoolean("disabled", false)) return;
+            JSONObject curGestures = mounted.node.optJSONObject("gestures");
+            JSONObject curDraw = curGestures == null ? null : curGestures.optJSONObject("onDraw");
+            if (curDraw == null) return;
+            String act = curDraw.optString("action", "");
+            if (onAction == null || act.isEmpty()) return;
+            String haptic = curDraw.optString("haptic", "medium");
+            if (!"none".equals(haptic)) {
+                mounted.view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+            }
+            Map<String, String> vals = decodeValues(curDraw.optJSONObject("values"));
+            vals.put("strokes", strokesJson);
+            vals.put("cx", String.valueOf(cx));
+            vals.put("cy", String.valueOf(cy));
+            onAction.accept(act, vals);
+        });
+        if (disabled) {
+            overlay.cancelPending();
+        }
+    }
+
+    private interface DrawCommitListener {
+        void onCommit(String strokesJson, int cx, int cy);
+    }
+
+    private static final class DrawOverlayView extends View {
+        private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint inkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path drawPath = new Path();
+        private final Handler commitHandler = new Handler(Looper.getMainLooper());
+        private final List<List<float[]>> strokes = new ArrayList<>();
+        private List<float[]> activeStroke = new ArrayList<>();
+        private long commitDelayMs = 380L;
+        private float minLengthPx = 28f;
+        private boolean reducedMotion = false;
+        private DrawCommitListener commitListener;
+        private final Runnable commitRunnable = this::commitNow;
+
+        DrawOverlayView(Context context) {
+            super(context);
+            glowPaint.setStyle(Paint.Style.STROKE);
+            glowPaint.setStrokeCap(Paint.Cap.ROUND);
+            glowPaint.setStrokeJoin(Paint.Join.ROUND);
+
+            inkPaint.setStyle(Paint.Style.STROKE);
+            inkPaint.setStrokeCap(Paint.Cap.ROUND);
+            inkPaint.setStrokeJoin(Paint.Join.ROUND);
+        }
+
+        void configure(int strokeColor, int glowColor, float strokeWidthPx, long commitDelayMs,
+                       float minLengthPx, boolean reducedMotion, DrawCommitListener listener) {
+            inkPaint.setColor(strokeColor);
+            inkPaint.setStrokeWidth(strokeWidthPx);
+            int glowWithAlpha = Color.argb(115, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor));
+            glowPaint.setColor(glowWithAlpha);
+            glowPaint.setStrokeWidth(strokeWidthPx * 2.4f);
+            this.commitDelayMs = commitDelayMs;
+            this.minLengthPx = minLengthPx;
+            this.reducedMotion = reducedMotion;
+            this.commitListener = listener;
+        }
+
+        void cancelPending() {
+            commitHandler.removeCallbacks(commitRunnable);
+            animate().cancel();
+            setAlpha(1f);
+            strokes.clear();
+            activeStroke.clear();
+            drawPath.reset();
+            invalidate();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            cancelPending();
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (!isEnabled()) return false;
+            int action = event.getActionMasked();
+            float x = event.getX();
+            float y = event.getY();
+            switch (action) {
+                case MotionEvent.ACTION_DOWN: {
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(true);
+                    }
+                    commitHandler.removeCallbacks(commitRunnable);
+                    animate().cancel();
+                    setAlpha(1f);
+                    if (strokes.size() >= 8) {
+                        strokes.remove(0);
+                    }
+                    activeStroke = new ArrayList<>();
+                    activeStroke.add(new float[] { x, y });
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                    rebuildPath();
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (activeStroke.isEmpty()) {
+                        activeStroke.add(new float[] { x, y });
+                    } else {
+                        float[] last = activeStroke.get(activeStroke.size() - 1);
+                        if (Math.hypot(x - last[0], y - last[1]) >= 2.0) {
+                            activeStroke.add(new float[] { x, y });
+                        }
+                    }
+                    rebuildPath();
+                    invalidate();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP: {
+                    if (!activeStroke.isEmpty()) {
+                        float[] last = activeStroke.get(activeStroke.size() - 1);
+                        if (Math.hypot(x - last[0], y - last[1]) >= 1.0) {
+                            activeStroke.add(new float[] { x, y });
+                        }
+                        strokes.add(activeStroke);
+                        activeStroke = new ArrayList<>();
+                    }
+                    rebuildPath();
+                    invalidate();
+                    scheduleCommit();
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL: {
+                    activeStroke = new ArrayList<>();
+                    if (strokes.isEmpty()) {
+                        cancelPending();
+                    } else {
+                        rebuildPath();
+                        invalidate();
+                        scheduleCommit();
+                    }
+                    return true;
+                }
+                default:
+                    return super.onTouchEvent(event);
+            }
+        }
+
+        private void rebuildPath() {
+            drawPath.reset();
+            List<List<float[]>> all = new ArrayList<>(strokes);
+            if (!activeStroke.isEmpty()) {
+                all.add(activeStroke);
+            }
+            for (List<float[]> s : all) {
+                if (s.isEmpty()) continue;
+                float[] first = s.get(0);
+                drawPath.moveTo(first[0], first[1]);
+                if (s.size() == 1) {
+                    drawPath.lineTo(first[0] + 0.5f, first[1] + 0.5f);
+                } else if (s.size() == 2) {
+                    float[] p1 = s.get(1);
+                    drawPath.lineTo(p1[0], p1[1]);
+                } else {
+                    for (int i = 1; i < s.size(); i++) {
+                        float[] prev = s.get(i - 1);
+                        float[] curr = s.get(i);
+                        float midX = (prev[0] + curr[0]) * 0.5f;
+                        float midY = (prev[1] + curr[1]) * 0.5f;
+                        drawPath.quadTo(prev[0], prev[1], midX, midY);
+                    }
+                    float[] last = s.get(s.size() - 1);
+                    drawPath.lineTo(last[0], last[1]);
+                }
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            if (drawPath.isEmpty()) return;
+            canvas.drawPath(drawPath, glowPaint);
+            canvas.drawPath(drawPath, inkPaint);
+        }
+
+        private void scheduleCommit() {
+            commitHandler.removeCallbacks(commitRunnable);
+            commitHandler.postDelayed(commitRunnable, commitDelayMs);
+        }
+
+        private void commitNow() {
+            List<List<float[]>> captured = new ArrayList<>(strokes);
+            strokes.clear();
+            activeStroke.clear();
+
+            double totalLen = 0.0;
+            float minX = Float.MAX_VALUE;
+            float maxX = -Float.MAX_VALUE;
+            float minY = Float.MAX_VALUE;
+            float maxY = -Float.MAX_VALUE;
+            for (List<float[]> s : captured) {
+                for (int i = 0; i < s.size(); i++) {
+                    float[] p = s.get(i);
+                    if (p[0] < minX) minX = p[0];
+                    if (p[0] > maxX) maxX = p[0];
+                    if (p[1] < minY) minY = p[1];
+                    if (p[1] > maxY) maxY = p[1];
+                    if (i > 0) {
+                        float[] prev = s.get(i - 1);
+                        totalLen += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+                    }
+                }
+            }
+
+            if (reducedMotion) {
+                drawPath.reset();
+                invalidate();
+            } else {
+                animate().alpha(0f).setDuration(180L).withEndAction(() -> {
+                    if (strokes.isEmpty() && activeStroke.isEmpty()) {
+                        drawPath.reset();
+                        setAlpha(1f);
+                        invalidate();
+                    }
+                }).start();
+            }
+
+            int w = getWidth();
+            int h = getHeight();
+            if (totalLen < minLengthPx || w <= 1 || h <= 1 || commitListener == null) return;
+
+            int cx = Math.max(0, Math.min(1000, Math.round(((minX + maxX) * 0.5f) / w * 1000f)));
+            int cy = Math.max(0, Math.min(1000, Math.round(((minY + maxY) * 0.5f) / h * 1000f)));
+
+            JSONArray encodedStrokes = new JSONArray();
+            int maxStrokes = Math.min(8, captured.size());
+            for (int si = 0; si < maxStrokes; si++) {
+                List<float[]> sampled = downsample(captured.get(si), 32);
+                JSONArray pts = new JSONArray();
+                for (float[] p : sampled) {
+                    int nx = Math.max(0, Math.min(1000, Math.round(p[0] / w * 1000f)));
+                    int ny = Math.max(0, Math.min(1000, Math.round(p[1] / h * 1000f)));
+                    JSONArray pair = new JSONArray();
+                    pair.put(nx);
+                    pair.put(ny);
+                    pts.put(pair);
+                }
+                if (pts.length() > 0) {
+                    encodedStrokes.put(pts);
+                }
+            }
+            if (encodedStrokes.length() == 0) return;
+            commitListener.onCommit(encodedStrokes.toString(), cx, cy);
+        }
+
+        private static List<float[]> downsample(List<float[]> pts, int maxPoints) {
+            if (pts.size() <= maxPoints || maxPoints < 2) return pts;
+            List<float[]> out = new ArrayList<>(maxPoints);
+            double lastIdx = pts.size() - 1;
+            for (int i = 0; i < maxPoints; i++) {
+                int idx = (int) Math.round((i / (double) (maxPoints - 1)) * lastIdx);
+                out.add(pts.get(Math.max(0, Math.min(pts.size() - 1, idx))));
+            }
+            return out;
+        }
+    }
+
     private LinearLayout dragOverlayPuck = null;
     private TextView dragOverlayLabel = null;
     private TextView dragOverlayBadge = null;
@@ -3396,7 +3717,8 @@ final class ViewTree {
         JSONObject g = node.optJSONObject("gestures");
         return g != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null
                 || g.optJSONObject("onSwipe") != null || g.optJSONObject("onScrub") != null
-                || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null);
+                || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null
+                || g.optJSONObject("onDraw") != null);
     }
 
     static String spokenName(String value) {
