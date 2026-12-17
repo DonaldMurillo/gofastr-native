@@ -229,6 +229,7 @@ class ViewTree {
     int gaugeShown, gaugeUpdated, gaugeHidden;
     boolean handleDragPointerEvent(MotionEvent ev) { return false; }
     boolean handleRootSwipeEvent(MotionEvent ev) { return false; }
+    boolean hasActiveSwipeCandidate() { return false; }
     float resolveScrubHalfSpan(View v) { return Math.max(dpFloat(56), Math.min(v.getHeight() * 0.44f, dpFloat(150))); }
     Object showScrubGauge(View v, String accentHex, boolean hasTapHold) { gaugeShown++; return new Object(); }
     void updateScrubGauge(Object handle, int value, int delta, float norm, String speedText) { gaugeUpdated++; }
@@ -992,7 +993,7 @@ func TestAndroidViewTreeSwipeAndTapMultiply(t *testing.T) {
 	}
 	source := string(body)
 	dragSec := androidJavaSection(t, source, "    private void attachDragGesture(View view, JSONObject drag) {", "    /** Hit-tests enabled drop targets")
-	swipeSec := androidJavaSection(t, source, "    /** Routes extra finger touchdowns anywhere on the view tree", "    /** Returns view when roomy enough for the vertical scrub gauge")
+	swipeSec := androidJavaSection(t, source, "    /** Routes extra finger touchdowns anywhere on the view tree", "    /** Only plain FrameLayouts")
 	activeDragSec := androidJavaSection(t, source, "    private static final class DropEntry {", "    ViewTree(Context context) {")
 	cooldownSec := androidJavaSection(t, source, "    private boolean isGestureActiveOrCoolingDown() {", "    private View buildBadge(")
 
@@ -1145,11 +1146,18 @@ class ViewSwipeDragFixture {
         JSONObject swipeSpec = new JSONObject("{\"action\":\"toggle_drawer\",\"direction\":\"up\",\"touches\":2,\"haptic\":\"light\",\"values\":{\"seat\":\"p1\"}}");
         f.swipeEntries.add(new SwipeEntry(cardM, card, swipeSpec, false));
 
-        // 1-finger swipe should NOT fire a 2-finger swipe
+        // 1-finger swipe should NOT fire a 2-finger swipe, but touchdown inside an enabled swipe-only node retains the stream
         check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_DOWN, 1, 100, 50)), "down should not fire");
+        check(f.hasActiveSwipeCandidate(), "touchdown inside enabled swipe node must retain touch stream");
         check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_MOVE, 2, 100, 120)), "1-finger move should not fire 2-finger swipe");
         check(!f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_UP, 3, 100, 120)), "1-finger up should not fire");
+        check(!f.hasActiveSwipeCandidate(), "released touch stream should clear swipe candidate");
         check(f.actions.isEmpty(), "1-finger swipe wrongly fired 2-finger action");
+
+        // Touchdown outside swipe node does not retain stream
+        f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_DOWN, 4, 250, 250));
+        check(!f.hasActiveSwipeCandidate(), "touchdown outside swipe node must not retain touch stream");
+        f.handleRootSwipeEvent(MotionEvent.single(MotionEvent.ACTION_UP, 5, 250, 250));
 
         // 2-finger swipe physically DOWN (+Y) on a 180-deg rotated card = local UP -> MUST fire!
         f.handleRootSwipeEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 0, 10, new int[]{0}, new float[]{80}, new float[]{50}));
@@ -1217,7 +1225,19 @@ class ViewSwipeDragFixture {
 	if !strings.Contains(zstackSec, "gravity == Gravity.FILL ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT") {
 		t.Error("patchZStackLayout must size non-FILL children with WRAP_CONTENT")
 	}
-	// Verify GofastrActivity supports ScreenTheme.fullBleed
+	// Verify scrub gauge overlay host restricts to plain FrameLayouts (not stacks or scroll views)
+	overlayHostSec := androidJavaSection(t, source, "    /** Only plain FrameLayouts", "    private float resolveScrubHalfSpan(")
+	for _, want := range []string{
+		"v instanceof FrameLayout",
+		"!(v instanceof ScrollView)",
+		"!(v instanceof HorizontalScrollView)",
+		"!(v instanceof SidewaysRotateFrame)",
+	} {
+		if !strings.Contains(overlayHostSec, want) {
+			t.Errorf("resolveScrubOverlayHost is missing %q", want)
+		}
+	}
+	// Verify GofastrActivity supports ScreenTheme.fullBleed in both main viewport and modal sheets
 	actBody, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -1227,6 +1247,8 @@ class ViewSwipeDragFixture {
 		`theme.optBoolean("fullBleed", false)`,
 		`bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE)`,
 		`isFullBleedViewOnly(screen)`,
+		`View modalRoot = frame.displayRoot();`,
+		`frame.modalViewport.addView(modalRoot,`,
 	} {
 		if !strings.Contains(actSrc, want) {
 			t.Errorf("GofastrActivity.java is missing %q", want)

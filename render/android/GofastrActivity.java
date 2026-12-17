@@ -1424,10 +1424,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     }
                 };
                 dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);dialog.setCancelable(false);dialog.setCanceledOnTouchOutside(false);
-                LinearLayout body=column();body.setBackgroundColor(background());frame.modalBar=row();body.addView(frame.modalBar);
-                if(frame.scroll.getParent()!=null)((ViewGroup)frame.scroll.getParent()).removeView(frame.scroll);
-                body.addView(frame.scroll,new LinearLayout.LayoutParams(-1,0,1));dialog.setContentView(body);frame.routeDialog=dialog;
+                LinearLayout body=column();body.setBackgroundColor(background());frame.modalBody=body;frame.modalBar=row();body.addView(frame.modalBar);
+                frame.modalViewport=new FrameLayout(this);
+                body.addView(frame.modalViewport,new LinearLayout.LayoutParams(-1,0,1));dialog.setContentView(body);frame.routeDialog=dialog;
                 if(android.os.Build.VERSION.SDK_INT>=33)dialog.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->back());
+            }
+            if (frame.modalBody != null) {
+                frame.modalBody.setBackgroundColor(themeBackgroundColor(frame.screen.optJSONObject("theme"), background()));
+            }
+            View modalRoot = frame.displayRoot();
+            if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != modalRoot)) {
+                frame.modalViewport.removeAllViews();
+                if (modalRoot.getParent() != null) ((ViewGroup) modalRoot.getParent()).removeView(modalRoot);
+                frame.modalViewport.addView(modalRoot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
             Window window=frame.routeDialog.getWindow();
             keepAwake.show(frame,window);
@@ -1484,9 +1493,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         if (f.tableView != null) f.tableView.syncInteractive();
         JSONArray models=JSON.array(f.screen,"tabs");
+        bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE);
         if(f.modal)return;
         tabs.setVisibility(inPictureInPictureMode || models.length()==0?View.GONE:View.VISIBLE);
-        bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE);
         tabs.setPadding(dp(12),dp(8),dp(12),dp(8));tabs.setBackgroundColor(appearance.surface());
         for(int i=0;i<models.length();i++) {
             JSONObject tab=models.optJSONObject(i);
@@ -2066,7 +2075,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
-        Dialog routeDialog;LinearLayout modalBar;
+        Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll; FrameLayout fullBleedHost; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
         View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         final RichText richText=new RichText();
