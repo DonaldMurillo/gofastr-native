@@ -31,6 +31,14 @@ This repository holds two Go modules, tagged separately:
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the
   desktop (header side and byte cap) are checked with oversized inputs.
+- Add UIKit-only `view/v1` gesture options for
+  `ViewGestures.OnSwipe` (`SwipeAction` with directional and 1–4 finger touch
+  counts plus VoiceOver actions), `ScrubAction.InstantDrag` (immediate
+  touch-drag scrub that preserves quick `OnTap` and automatically hosts the
+  floating gauge on a roomy ancestor for compact controls), and
+  `DragSource.TapMultiply` (extra-finger taps while dragging increment the drop
+  count with live puck/banner badges). UIKit view-tree buttons suppress
+  activation during a drag or scrub and for 240 ms after a drag, scrub, or swipe.
 - Fix `view/v1` controls that sent another control's action after a
   `LocalMutation` re-render. When a control's local change hid it, the
   WebView, native Android and UIKit renderers matched unkeyed children by

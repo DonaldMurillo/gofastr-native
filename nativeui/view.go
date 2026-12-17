@@ -305,10 +305,26 @@ type TextStyle struct {
 type ViewGestures struct {
 	OnTap      *ViewAction  `json:"onTap,omitempty"`
 	OnHold     *HoldAction  `json:"onHold,omitempty"`
+	OnSwipe    *SwipeAction `json:"onSwipe,omitempty"`
 	OnScrub    *ScrubAction `json:"onScrub,omitempty"`
 	Draggable  *DragSource  `json:"draggable,omitempty"`
 	DropTarget *DropZone    `json:"dropTarget,omitempty"`
 	Motion     *ViewMotion  `json:"motion,omitempty"`
+}
+
+// SwipeAction dispatches a registered route action on a directional single- or
+// multi-finger swipe. Direction selects "", "any", "up", "down", "left",
+// "right", "horizontal", or "vertical". Touches sets the required finger count
+// (1..4; 0 defaults to 1).
+type SwipeAction struct {
+	Action    string            `json:"action"`
+	Values    map[string]string `json:"values,omitempty"`
+	Direction string            `json:"direction,omitempty"`
+	Touches   int               `json:"touches,omitempty"`
+	Haptic    string            `json:"haptic,omitempty"`
+	// LocalMutation changes client-side local state on the swipe, before
+	// Action reaches Go. With a LocalMutation, Action may be empty.
+	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
 }
 
 // ViewAction dispatches a registered route action with static values.
@@ -375,9 +391,12 @@ type ScrubAction struct {
 	Step           int               `json:"step,omitempty"`
 	FastStep       int               `json:"fastStep,omitempty"`
 	CenterFraction float64           `json:"centerFraction,omitempty"`
-	AccentHex      string            `json:"accentHex,omitempty"`
-	Label          string            `json:"label,omitempty"`
-	Haptic         string            `json:"haptic,omitempty"`
+	// InstantDrag lets a vertical touch-drag start scrubbing immediately without
+	// waiting for DelayMs (quick taps still pass through to OnTap).
+	InstantDrag bool   `json:"instantDrag,omitempty"`
+	AccentHex   string `json:"accentHex,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Haptic      string `json:"haptic,omitempty"`
 }
 
 // DragSource marks a node as draggable onto any View node with a DropTarget.
@@ -385,13 +404,16 @@ type DragSource struct {
 	Payload          string `json:"payload"`
 	MultiTouchRemove bool   `json:"multiTouchRemove,omitempty"`
 	SwirlMultiply    bool   `json:"swirlMultiply,omitempty"`
-	SwirlMax         int    `json:"swirlMax,omitempty"`
-	PreviewLabel     string `json:"previewLabel,omitempty"`
-	PreviewTintHex   string `json:"previewTintHex,omitempty"`
-	DropBanner       string `json:"dropBanner,omitempty"`      // UIKit drop feedback.
-	RemoveBanner     string `json:"removeBanner,omitempty"`    // UIKit removal feedback.
-	ExcludeTargetID  string `json:"excludeTargetId,omitempty"` // UIKit skips this drop target.
-	SnapshotSource   bool   `json:"snapshotSource,omitempty"`
+	// TapMultiply lets extra finger taps anywhere on screen while dragging
+	// increment the drop count (1..SwirlMax, defaulting to 20).
+	TapMultiply     bool   `json:"tapMultiply,omitempty"`
+	SwirlMax        int    `json:"swirlMax,omitempty"`
+	PreviewLabel    string `json:"previewLabel,omitempty"`
+	PreviewTintHex  string `json:"previewTintHex,omitempty"`
+	DropBanner      string `json:"dropBanner,omitempty"`      // UIKit drop feedback.
+	RemoveBanner    string `json:"removeBanner,omitempty"`    // UIKit removal feedback.
+	ExcludeTargetID string `json:"excludeTargetId,omitempty"` // UIKit skips this drop target.
+	SnapshotSource  bool   `json:"snapshotSource,omitempty"`
 }
 
 // DropZone accepts a Draggable node and dispatches Action with Values merged
@@ -842,7 +864,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
-		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil) &&
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnSwipe != nil || g.OnScrub != nil || g.Draggable != nil || g.Motion != nil) &&
 			strings.TrimSpace(node.AccessibilityLabel) == "" {
 			if vector, text := viewVectorAndText(node); vector && !text {
 				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
@@ -1241,6 +1263,26 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 			return errors.New("nativeui: invalid onHold dragCancelPt")
 		}
 	}
+	if g.OnSwipe != nil {
+		sw := g.OnSwipe
+		if (sw.Action != "" || sw.LocalMutation == nil) && (!behavior.SafeToken(sw.Action) || actions[sw.Action] == nil) {
+			return fmt.Errorf("nativeui: undeclared onSwipe action %q", sw.Action)
+		}
+		if err := validateActionValues(sw.Values); err != nil {
+			return err
+		}
+		switch sw.Direction {
+		case "", "any", "up", "down", "left", "right", "horizontal", "vertical":
+		default:
+			return fmt.Errorf("nativeui: invalid onSwipe direction %q", sw.Direction)
+		}
+		if sw.Touches < 0 || sw.Touches > 4 {
+			return errors.New("nativeui: invalid onSwipe touches")
+		}
+		if err := validateHapticToken(sw.Haptic); err != nil {
+			return err
+		}
+	}
 	if g.OnScrub != nil {
 		const maxScrubValue = 1_000_000_000
 		sc := g.OnScrub
@@ -1470,6 +1512,9 @@ func viewHasAction(node View, action string) bool {
 				return true
 			}
 			if g.OnHold != nil && g.OnHold.Action == action {
+				return true
+			}
+			if g.OnSwipe != nil && g.OnSwipe.Action == action {
 				return true
 			}
 			if g.OnScrub != nil && (g.OnScrub.Action == action || (g.OnScrub.TapHoldAction != "" && g.OnScrub.TapHoldAction == action)) {
