@@ -7,6 +7,14 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the UIKit media library and HealthKit extensions implemented only
+  the `perform` overload without a context, so the protocol default dropped
+  the admitted-action context. `pick-media` could present the picker,
+  `list-albums` could show the photo library prompt, and health `authorize`
+  could show the HealthKit prompt without a current user action. Without an
+  admitted action, these now settle as `cancelled` before the picker or
+  prompt. `list-albums` still lists albums when access is already granted.
+  The overload without a context counts as not admitted.
 - CI: the render/ios UIKit Swift checks moved out of the `macOS desktop` job
   into three parallel `macOS UIKit (n/3)` jobs, each running part of the
   same test list with a 25-minute test timeout and a 35-minute job limit. As

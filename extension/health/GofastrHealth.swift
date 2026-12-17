@@ -253,7 +253,15 @@ enum GofastrHealth: MobileServiceExtensionFactory {
 
     static func cancel() { HealthPending.cancel() }
 
+    /// Direct calls without a context count as not admitted.
     static func perform(payload: String, presenter: UIViewController?, respond: @escaping (MobileServiceExtensionResult) -> Void) {
+        perform(payload: payload, presenter: presenter, context: .unadmitted, respond: respond)
+    }
+
+    /// Like Android, authorize shows the HealthKit prompt only from an
+    /// admitted action. status and read never prompt.
+    static func perform(payload: String, presenter: UIViewController?, context: MobileServiceExtensionContext,
+                        respond: @escaping (MobileServiceExtensionResult) -> Void) {
         precondition(Thread.isMainThread)
         guard available else { respond(.unsupported(nil)); return }
         guard let request = HealthRequest(payload) else { respond(.failed("Invalid health request.")); return }
@@ -265,7 +273,8 @@ enum GofastrHealth: MobileServiceExtensionFactory {
             let result = encode(["operation": operation, "permissions": scopes.map(\.permission)])
             let types = Set<HKObjectType>(scopes.filter { $0.access == "read" }.map { $0.kind.sampleType })
             guard operation == "authorize", !types.isEmpty else { pending.finish(result); return }
-            guard presenter?.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
+            guard context.canPresent,
+                  presenter?.viewIfLoaded?.window?.windowScene?.activationState == .foregroundActive else {
                 pending.finish(.cancelled)
                 return
             }
