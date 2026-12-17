@@ -195,7 +195,13 @@ const viewFixtureJSONStubs = `    static class JSONException extends RuntimeExce
         int length() { return items.size(); }
         Object get(int i) { return items.get(i); }
         JSONArray put(Object v) { items.add(v); return this; }
-        JSONArray put(int i, Object v) { items.set(i, v); return this; }
+        // Like org.json, an index past the end pads the array with nulls.
+        JSONArray put(int i, Object v) {
+            if (i < 0) throw new JSONException("Index " + i + " out of range");
+            while (items.size() <= i) items.add(null);
+            items.set(i, v);
+            return this;
+        }
         int optInt(int i, int fb) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof Number ? ((Number) v).intValue() : fb; }
         String optString(int i, String fb) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof String ? (String) v : fb; }
         JSONObject optJSONObject(int i) { Object v = i >= 0 && i < items.size() ? items.get(i) : null; return v instanceof JSONObject ? (JSONObject) v : null; }
