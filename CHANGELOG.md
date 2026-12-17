@@ -7,6 +7,12 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: the Android geocoding adapter kept provider fields made only of
+  no-break spaces (U+00A0, U+2007, U+202F), because Java's
+  `Character.isWhitespace` excludes them. Go's validation trims them, so one
+  such field failed the whole completed lookup. The adapter now treats every
+  Unicode space as whitespace, and a JVM check covers each rune that Go's
+  `unicode.IsSpace` accepts.
 - Fixed: UIKit `view/v1` screens kept live watch off after a view refresh
   was still in flight when the screen disappeared or the app was suspended.
   Those paths now clear the in-flight flag, and the screen reads the view
