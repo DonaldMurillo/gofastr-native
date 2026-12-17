@@ -15,6 +15,28 @@ This repository holds two Go modules, tagged separately:
   admitted action, these now settle as `cancelled` before the picker or
   prompt. `list-albums` still lists albums when access is already granted.
   The overload without a context counts as not admitted.
+- CI: the render/ios UIKit Swift checks moved out of the `macOS desktop` job
+  into three parallel `macOS UIKit (n/3)` jobs, each running part of the
+  same test list with a 25-minute test timeout and a 35-minute job limit. As
+  one step they could pass Go's 30-minute test timeout on a slow runner. The
+  `macOS desktop` job's limit is now 40 minutes.
+- Bring native Android (`render/android`) to parity with UIKit for `view/v1`
+  gestures and layout: add `ViewGestures.OnSwipe` (1–4 finger rotation-aware
+  swipes, `LocalMutation` scoping, and TalkBack custom actions on enabled
+  nodes), `ScrubAction.InstantDrag` and a floating `ScrubGaugeOverlay` (hosted
+  on a roomy `FrameLayout` ancestor for compact controls), `DragSource.TapMultiply`
+  with floating drag puck and target `DropZone.Banner` preview, `OnTap` +
+  `Draggable` coexistence, rotation-aware `findDropZone` hit-testing (preferring
+  the topmost/last matching target), 240 ms monotonic-clock post-gesture button
+  tap suppression, `ScreenTheme` / `FullBleed` chrome-free view-only hosting
+  (including sheet dialogs, live full-bleed refresh toggling, and theme-aware
+  toolbar title and `TextInput` ink), positioned `ZStack` `WRAP_CONTENT` sizing,
+  cross-axis `HStack`/`VStack` alignment and `SpacerView` sizing, bounded
+  `MaxHeight`/`MaxWidth` scroll views, `cover`/`fill` image bounds,
+  `AdjustsToFit` display scaling (24 sp+) and single-line truncation,
+  `ClipToBounds` rounded clipping, sideways `±90°` container layout, gradient
+  card borders, and `"fullscreen"`/`"center"` overlay viewport fill, insets, and
+  width caps (`620dp`/`420dp`, `heightShare = 0.9`).
 - Fixed: the Android geocoding adapter kept provider fields made only of
   no-break spaces (U+00A0, U+2007, U+202F), because Java's
   `Character.isWhitespace` excludes them. Go's validation trims them, so one
