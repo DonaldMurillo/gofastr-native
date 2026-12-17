@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -68,5 +69,90 @@ func TestIOSMediaLibraryPolicy(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gofastr-medialibrary")); !os.IsNotExist(err) {
 		t.Fatalf("snapshot directory survived cleanup: %v", err)
+	}
+}
+
+// swiftBody returns the body of the one function whose header matches header,
+// up to its closing brace at indent.
+func swiftBody(t *testing.T, source, header, indent string) string {
+	t.Helper()
+	re := regexp.MustCompile(`(?s)` + header + `[^{]*\{\n(.*?)\n` + indent + `\}\n`)
+	matches := re.FindAllStringSubmatch(source, -1)
+	if len(matches) != 1 {
+		t.Fatalf("want one function matching %q, found %d", header, len(matches))
+	}
+	return matches[0][1]
+}
+
+// ordered fails unless each part occurs once in text, in the given order.
+func ordered(t *testing.T, what, text string, parts ...string) {
+	t.Helper()
+	at := -1
+	for _, part := range parts {
+		if n := strings.Count(text, part); n != 1 {
+			t.Fatalf("%s: want %q once, found %d", what, part, n)
+		}
+		i := strings.Index(text, part)
+		if i < at {
+			t.Fatalf("%s: %q is out of order", what, part)
+		}
+		at = i
+	}
+}
+
+// The UIKit adapter must not drop the admitted-action context: pick-media is
+// refused before the picker, and list-albums only where it would prompt.
+// Runs on any OS; the Swift executable and UIKit compile need a toolchain.
+func TestIOSMediaLibraryAdmittedActionGate(t *testing.T) {
+	data, err := Definition().Assets.ReadFile("GofastrMediaLibrary.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(data)
+	policy, err := Definition().Assets.ReadFile("MediaLibraryPolicy.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	direct := swiftBody(t, source, `static func perform\(payload: String, presenter: UIViewController\?,\s+respond:`, "    ")
+	if strings.TrimSpace(direct) != "perform(payload: payload, presenter: presenter, context: .unadmitted, respond: respond)" {
+		t.Fatalf("perform without a context must forward as not admitted:\n%s", direct)
+	}
+	withContext := swiftBody(t, source,
+		`static func perform\(payload: String, presenter: UIViewController\?, context: MobileServiceExtensionContext,\s+respond:`, "    ")
+	ordered(t, "perform", withContext,
+		"try? MediaLibraryRequest(payload)",
+		"guard request.mayStart(admittedAction: context.admittedAction) else { respond(.cancelled); return }",
+		"guard active == nil else",
+		"UIApplication.shared.applicationState == .active",
+		"MediaLibraryTask(request, context: context, respond: respond)",
+		"task.start(presenter)")
+
+	mayStart := swiftBody(t, string(policy), `func mayStart\(admittedAction: Bool\) -> Bool`, "    ")
+	if want := "if case .pick = self { return admittedAction }\n        return true"; strings.TrimSpace(mayStart) != want {
+		t.Fatalf("mayStart must refuse only pick-media without admission:\n%s", mayStart)
+	}
+
+	start := swiftBody(t, source, `func start\(_ presenter: UIViewController\?\)`, "    ")
+	// Listing with access already granted needs no admitted action.
+	ordered(t, "list-albums prompt", start,
+		"case .albums:\n            if MediaLibraryAccess.current == .none {",
+		`finish(.unsupported("Photo library access is not configured."))`,
+		"guard context.canPresent else { finish(.cancelled); return }\n                PHPhotoLibrary.requestAuthorization(",
+		"} else { readLibrary() }",
+		"case .browse:")
+	ordered(t, "pick-media picker", start,
+		"case let .pick(kind, count, _, _):",
+		"guard context.canPresent, let presenter,",
+		"presenter.present(controller, animated: true)",
+		"case let .release(id):")
+	for _, call := range []string{"requestAuthorization(", ".present(", "PHPickerViewController(configuration",
+		"context.admittedAction"} {
+		if n := strings.Count(source, call); n != 1 {
+			t.Fatalf("want one %s call behind the gate, found %d", call, n)
+		}
+	}
+	if n := strings.Count(source, "context.canPresent"); n != 2 {
+		t.Fatalf("want context.canPresent only before the prompt and the picker, found %d", n)
 	}
 }

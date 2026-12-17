@@ -97,6 +97,14 @@ enum MediaLibraryRequest {
     case pick(String, Int, Int, Int)
     case release(String?)
 
+    /// pick-media presents the system picker, so it starts only from an
+    /// admitted action. list-albums checks admission later, only where it
+    /// would prompt. The other operations never show UI or prompts.
+    func mayStart(admittedAction: Bool) -> Bool {
+        if case .pick = self { return admittedAction }
+        return true
+    }
+
     init(_ payload: String) throws {
         guard payload.utf8.count <= 8192,
               let fields = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
