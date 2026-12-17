@@ -15,9 +15,9 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/vector"
@@ -210,24 +210,17 @@ func (h *viewHost) editing() bool {
 	return it != nil
 }
 
-// viewCleanInput drops what a field cannot hold: control characters, and
-// line breaks outside a multiline field.
-func viewCleanInput(text string, multiline bool) string {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r':
-			if multiline {
-				return '\n'
-			}
-			return ' '
-		case r == '\t':
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		}
-		return r
-	}, text)
+// viewFitInput fits typed, pasted or assistive-technology text into a
+// field that already holds kept: it applies uitext.FitInput's rules with
+// the runes left under MaxLength and the bytes left under
+// nativeui.MaxTextInputBytes, so the value Go receives and echoes back
+// always passes its validation.
+func viewFitInput(view *nativeui.View, kept, text string) string {
+	maxRunes := -1
+	if view.MaxLength > 0 {
+		maxRunes = max(0, view.MaxLength-utf8.RuneCountInString(kept))
+	}
+	return uitext.FitInput(text, view.Multiline, maxRunes, max(0, nativeui.MaxTextInputBytes-len(kept)))
 }
 
 // changed marks an edit as the person's and schedules its ChangeAction.
@@ -245,11 +238,8 @@ func (h *viewHost) typeText(text string) bool {
 	if it == nil {
 		return false
 	}
-	insert := []rune(viewCleanInput(text, it.view.Multiline))
+	insert := []rune(viewFitInput(it.view, e.value, text))
 	runes := []rune(e.value)
-	if limit := it.view.MaxLength; limit > 0 {
-		insert = insert[:max(0, min(len(insert), limit-len(runes)))]
-	}
 	if len(insert) == 0 {
 		return false
 	}
@@ -270,10 +260,7 @@ func (h *viewHost) setText(it *viewItem, text string) bool {
 	if state.edit == nil {
 		state.edit = &viewEdit{model: it.view.Value}
 	}
-	runes := []rune(viewCleanInput(text, it.view.Multiline))
-	if limit := it.view.MaxLength; limit > 0 && len(runes) > limit {
-		runes = runes[:limit]
-	}
+	runes := []rune(viewFitInput(it.view, "", text))
 	state.edit.value, state.edit.caret = string(runes), len(runes)
 	h.changed(it, state.edit)
 	return true
@@ -882,6 +869,11 @@ func (h *viewHost) tickControls(now time.Time) (acted, waiting bool) {
 // viewMaxImageSide caps a decoded image's side in pixels.
 const viewMaxImageSide = 4096
 
+// viewMaxImageBytes caps a data image's decoded bytes. view/v1 validation
+// already refuses a source over 512 KiB; this keeps the decoder bounded
+// without relying on that.
+const viewMaxImageBytes = 512 << 10
+
 type viewDecodedImage struct {
 	img  image.Image
 	w, h int
@@ -912,7 +904,7 @@ func viewDecode(source string) *viewDecodedImage {
 	d := &viewDecodedImage{}
 	viewImages.entries[source] = d
 	_, payload, found := strings.Cut(source, ";base64,")
-	if !found {
+	if !found || base64.StdEncoding.DecodedLen(len(payload)) > viewMaxImageBytes+2 {
 		return d
 	}
 	raw, err := base64.StdEncoding.DecodeString(payload)
