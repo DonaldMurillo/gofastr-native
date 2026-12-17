@@ -7,6 +7,11 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- CI: the render/ios UIKit Swift checks moved out of the `macOS desktop` job
+  into three parallel `macOS UIKit (n/3)` jobs, each running part of the
+  same test list with a 25-minute test timeout and a 35-minute job limit. As
+  one step they could pass Go's 30-minute test timeout on a slow runner. The
+  `macOS desktop` job's limit is now 40 minutes.
 - Fixed: the Android geocoding adapter kept provider fields made only of
   no-break spaces (U+00A0, U+2007, U+202F), because Java's
   `Character.isWhitespace` excludes them. Go's validation trims them, so one

@@ -50,7 +50,7 @@ UIKit, native Android, WebView, and the desktop GPU renderer.
   `TestAndroidViewImageDecodeIsBounded` (JVM, with a stand-in for
   `BitmapFactory`) and `TestViewImageDecodeIsBounded` check these bounds.
 - `TestUIKitViewPrimitivePatchRoundTrip` and `TestUIKitViewPrimitiveControls`
-  run in the macOS CI job. Hardware device acceptance, IME composition and
+  run in the macOS UIKit CI jobs. Hardware device acceptance, IME composition and
   screen-reader walkthroughs are **NOT RUN**.
 
 Known open limitations of these primitives:
@@ -125,8 +125,7 @@ limitations:
   renderer also reads a control's action and values before its
   `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
   (including an unkeyed button that hides itself) and
-  `TestUIKitViewPrimitiveControls` run in the macOS CI job's UIKit Swift
-  step.
+  `TestUIKitViewPrimitiveControls` run in the macOS UIKit CI jobs.
   The WebView focus tests use the repository's fake DOM, not a browser.
   Live simulator/emulator animation, real key repeat, Reduce Motion on
   devices, TalkBack and VoiceOver acceptance are **NOT RUN**.
@@ -291,7 +290,7 @@ sources whose content changed.
   view revision on refresh. A missing or stale revision triggers a full snapshot instead of an incremental
   patch. A WebView snap action stays tied to the screen that started the gesture. Verification for `view-patch/v1`,
   keyed in-place reconciliation, and `ViewMotion` covers Go unit/runtime tests (`nativeui`), Swift Foundation
-  patch round-trips and malformed-patch refusals (`render/ios`, in the macOS CI job) and iOS Simulator SDK
+  patch round-trips and malformed-patch refusals (`render/ios`, in the macOS UIKit CI jobs) and iOS Simulator SDK
   typechecking, Android SDK compilation (`javac` against `android-35`) and JVM unit tests for patches,
   malformed-patch refusals and motion math (`cmd/gofastr-native`, `render/android`), and Node DOM + Go tests
   (`render/webview`) for patches, malformed patches, in-flight reply fences, `ViewMotion` bounds and the
