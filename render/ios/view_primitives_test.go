@@ -1,7 +1,13 @@
 package ios
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -146,8 +152,13 @@ print("PASS: view/v1 primitive patches")
 // patches update controls in place, grids place their children, overlays
 // open, trap VoiceOver and dismiss, and the new style properties size and
 // clip their nodes.
+//
+// It also checks the bounds on untrusted input: images by bytes and by the
+// header's pixel size before decoding, HTTPS downloads as they stream, and
+// text inputs by nativeui's shared fitting cases.
 func TestUIKitViewPrimitiveControls(t *testing.T) {
-	runUIKitCatalystChecks(t, `
+	images := uikitImageFixtures(t)
+	program := strings.NewReplacer("// TEXT-FIT-CASES", swiftTextFitCases(t), "IMAGE-DIR", images).Replace(`
 import UIKit
 
 @main
@@ -241,6 +252,7 @@ enum ViewPrimitiveChecks {
                      "an edit within maxLength is allowed")
         precondition(!name.textField(field, shouldChangeCharactersIn: NSRange(location: 3, length: 0), replacementString: "xyz"),
                      "maxLength 5 must refuse a sixth character")
+        precondition(field.text == "Adaxy", "maxLength 5 keeps what fits of a longer insertion, got \(field.text ?? "")")
         field.text = "Adam"
         name.textChanged()
         precondition(!sent.contains { $0.0 == "draft" }, "the change action waits for a pause in typing")
@@ -346,8 +358,160 @@ enum ViewPrimitiveChecks {
                      outerLayer.isHidden && innerLayer.isHidden, "closing parent hides nested open overlay")
         host.reconcile(node(#"{"kind":"vstack","children":[{"kind":"text","text":"gone"}]}"#), components: [])
         precondition(layer.superview == nil, "removing the overlay removes its layer")
+
+        // Text inputs fit typed and pasted text as Go's validation accepts it.
+        func fit(_ name: String, _ existing: String, _ insert: String, _ multiline: Bool, _ maxLength: Int, _ want: String) {
+            let input = MobileViewTextInput(multiline: multiline)
+            input.configure(node("{\"kind\":\"text-input\",\"maxLength\":\(maxLength)}"), label: nil)
+            let end = NSRange(location: (existing as NSString).length, length: 0)
+            let typed = existing + (input.fitted(existing, replacing: end, with: insert) ?? insert)
+            precondition(typed == want, "\(name): typed \(typed.utf8.count) bytes, want \(want.utf8.count)")
+            let all = existing + insert
+            let pasted = input.fitted("", replacing: NSRange(location: 0, length: 0), with: all) ?? all
+            precondition(pasted == want, "\(name): pasted \(pasted.utf8.count) bytes, want \(want.utf8.count)")
+        }
+        // TEXT-FIT-CASES
+        guard let notesArea = notes.area else { fatalError("multiline input must be a text view") }
+        notesArea.text = ""
+        precondition(!notes.textView(notesArea, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "a\u{0}b\r\nc") &&
+                     notesArea.text == "ab\nc", "a text view puts in the fitted text, got \(String(describing: notesArea.text))")
+        precondition(notes.textView(notesArea, shouldChangeTextIn: NSRange(location: 4, length: 0), replacementText: "d"),
+                     "text that fits goes through unchanged")
+
+        // Images are bounded by bytes and by the header's size before decoding.
+        let wide = try! Data(contentsOf: URL(fileURLWithPath: "IMAGE-DIR/wide.png"))
+        let huge = try! Data(contentsOf: URL(fileURLWithPath: "IMAGE-DIR/huge.png"))
+        let under = try! String(contentsOfFile: "IMAGE-DIR/under.txt", encoding: .utf8)
+        let over = try! String(contentsOfFile: "IMAGE-DIR/over.txt", encoding: .utf8)
+        guard let shrunk = MobileViewImageLoader.decode(wide)?.cgImage else { fatalError("a 5000 px wide image must decode") }
+        precondition(shrunk.width == 4096 && shrunk.height <= 50, "a wide image decodes to 4096 px, got \(shrunk.width)x\(shrunk.height)")
+        precondition(MobileViewImageLoader.decode(huge) == nil, "a 20000 px side is refused before decoding")
+        precondition(MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1) && MobileViewImageLoader.acceptsSourceSize(width: 4096, height: 4096) &&
+                     MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1024) &&
+                     !MobileViewImageLoader.acceptsSourceSize(width: 16385, height: 1) && !MobileViewImageLoader.acceptsSourceSize(width: 1, height: 16385) &&
+                     !MobileViewImageLoader.acceptsSourceSize(width: 4097, height: 4096) && !MobileViewImageLoader.acceptsSourceSize(width: 16384, height: 1025) &&
+                     !MobileViewImageLoader.acceptsSourceSize(width: 0, height: 1),
+                     "source size bounds")
+        precondition(MobileViewImageLoader.shared.immediate(under) != nil, "a data image within Go's limit decodes")
+        precondition(MobileViewImageLoader.shared.immediate(over) == nil, "a data image over Go's 512 KiB limit is refused")
+
+        // HTTPS downloads stop at the byte cap and send no cookies.
+        let url = URL(string: "https://example.com/a.png")!
+        precondition(!MobileViewImageLoader.Download(source: "", done: { _ in }).accept(
+            HTTPURLResponse(url: url, statusCode: 404, httpVersion: "HTTP/1.1", headerFields: nil)!), "a 404 is refused")
+        precondition(!MobileViewImageLoader.Download(source: "", done: { _ in }).accept(
+            HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": "8388609"])!),
+            "a declared length over the cap is refused")
+        let download = MobileViewImageLoader.Download(source: url.absoluteString, done: { _ in })
+        precondition(download.accept(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: nil)!),
+                     "a 200 without a length is accepted")
+        precondition(download.append(Data(count: MobileViewImageLoader.maxDownloadBytes)), "the cap itself fits")
+        precondition(!download.append(Data(count: 1)) && download.refused && download.data.isEmpty, "one byte past the cap is refused")
+        let config = MobileViewImageLoader.shared.session.configuration
+        precondition(config.httpCookieAcceptPolicy == .never && !config.httpShouldSetCookies && config.httpCookieStorage == nil &&
+                     config.urlCache == nil, "image requests carry no cookies and use no shared cache")
         print("PASS: view/v1 primitives")
     }
 }
 `)
+	runUIKitCatalystChecks(t, program)
+}
+
+// swiftString quotes s as a Swift string literal.
+func swiftString(s string) string {
+	var out strings.Builder
+	out.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			out.WriteByte('\\')
+			out.WriteRune(r)
+		case r >= 0x20 && r < 0x7f:
+			out.WriteRune(r)
+		default:
+			fmt.Fprintf(&out, "\\u{%X}", r)
+		}
+	}
+	out.WriteByte('"')
+	return out.String()
+}
+
+// swiftTextFitCases turns nativeui's shared text-input cases into calls of
+// the Swift program's fit function.
+func swiftTextFitCases(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "nativeui", "testdata", "text_input_fit.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		MaxBytes int `json:"maxBytes"`
+		Cases    []struct {
+			Name      string  `json:"name"`
+			Existing  [][]any `json:"existing"`
+			Insert    [][]any `json:"insert"`
+			Multiline bool    `json:"multiline"`
+			MaxLength int     `json:"maxLength"`
+			Want      [][]any `json:"want"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	if fixture.MaxBytes != nativeui.MaxTextInputBytes {
+		t.Fatalf("fixture caps at %d bytes, nativeui at %d", fixture.MaxBytes, nativeui.MaxTextInputBytes)
+	}
+	pieces := func(list [][]any) string {
+		parts := []string{`""`}
+		for _, piece := range list {
+			parts = append(parts, fmt.Sprintf("String(repeating: %s, count: %d)", swiftString(piece[0].(string)), int(piece[1].(float64))))
+		}
+		return strings.Join(parts, " + ")
+	}
+	var out strings.Builder
+	fmt.Fprintf(&out, "precondition(mobileViewTextMaxBytes == %d, \"byte cap\")\n", nativeui.MaxTextInputBytes)
+	for _, c := range fixture.Cases {
+		fmt.Fprintf(&out, "        fit(%s, %s, %s, %t, %d, %s)\n", swiftString(c.Name), pieces(c.Existing), pieces(c.Insert),
+			c.Multiline, c.MaxLength, pieces(c.Want))
+	}
+	return out.String()
+}
+
+// uikitImageFixtures writes the image inputs TestUIKitViewPrimitiveControls
+// reads: wide.png (5000x50), huge.png (20000x1), and data: URIs just under
+// (under.txt) and over (over.txt) Go's 512 KiB data-image limit.
+func uikitImageFixtures(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	encode := func(img image.Image) []byte {
+		var out bytes.Buffer
+		if err := png.Encode(&out, img); err != nil {
+			t.Fatal(err)
+		}
+		return out.Bytes()
+	}
+	noise := func(side int) string {
+		img := image.NewGray(image.Rect(0, 0, side, side))
+		random := rand.New(rand.NewPCG(1, uint64(side)))
+		for i := range img.Pix {
+			img.Pix[i] = byte(random.Uint32())
+		}
+		return "data:image/png;base64," + base64.StdEncoding.EncodeToString(encode(img))
+	}
+	const limit = 512 * 1024
+	under, over := noise(580), noise(700)
+	if len(under) > limit || len(under) < limit*3/4 || len(over) <= limit {
+		t.Fatalf("data image sizes %d and %d do not straddle %d", len(under), len(over), limit)
+	}
+	for name, data := range map[string][]byte{
+		"wide.png":  encode(image.NewGray(image.Rect(0, 0, 5000, 50))),
+		"huge.png":  encode(image.NewGray(image.Rect(0, 0, 20000, 1))),
+		"under.txt": []byte(under),
+		"over.txt":  []byte(over),
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
 }

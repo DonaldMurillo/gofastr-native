@@ -7,21 +7,66 @@ Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
 `MinItemWidth`), `ViewOverlay` (`sheet`, `center`, `popover`, `fullscreen`),
 `AspectRatio`, `WidthFraction`, `HeightFraction`, `ClipShape`, and patch ops
 `set-image`, `set-value`, `set-slider`, `set-picker`, and `set-open` across
-UIKit, native Android, WebView, and the desktop GPU renderer. Known open
-limitations:
-- `omitSecureValues` (`nativeui/components.go`) currently strips only `Form`
-  `FieldSecureText` values; a `ViewTextInput` with `Secure: true` still keeps
-  its `value` in runtime action receipts.
-- UIKit's `MobileViewImageLoader` (`render/ios/GofastrViewTreeControls.swift`)
-  decodes with `UIImage(data:)` without pixel bounds or downsampling, checks
-  the 8 MiB HTTPS cap after buffering the body, and uses
-  `URLSessionConfiguration.default`.
-- WebView and Android cap text-input length only when `MaxLength > 0`, while
-  Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
-  inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` runs in the macOS CI job's UIKit Swift
-  step.
-  Hardware device acceptance and screen-reader walkthroughs are **NOT RUN**.
+UIKit, native Android, WebView, and the desktop GPU renderer.
+- The runtime drops the `value` a `Secure` `ViewTextInput` sends from action
+  receipts and continuation receipts. A retry of the same request identity is
+  matched against an HMAC of the whole submission, keyed per `Runtime`.
+  Respond, file-result and service-result handlers do not receive the
+  earlier action's secure `value`. While the view has a secure text input,
+  the runtime also drops `value` from those continuation commands and from
+  checkpoints; a continuation of an ordinary input's action still gets that
+  input's `value` from its receipt. A view screen has no `Form`, so no draft
+  holds a view input's value. A secure `Value` that the app echoes back into
+  the tree stays in the retained screen, as every other node field does.
+- A secure text input is a password field on every renderer: `type=password`
+  on WebView, from the Go markup, the script builder and a `set-value`
+  patch; `TYPE_TEXT_VARIATION_PASSWORD` or `TYPE_NUMBER_VARIATION_PASSWORD`
+  with `IME_FLAG_NO_PERSONALIZED_LEARNING` on Android; `isSecureTextEntry`
+  on UIKit. The WebView Node suite and the Android JVM fixture
+  (`TestAndroidViewSecureInputUsesPasswordTypes`) check this.
+- Every renderer fits typed and pasted text-input text by the same rules
+  (`uitext.FitInput`). A line break becomes `\n` in a multiline field and a
+  space in a single-line field. A tab stays only in a multiline field. Other
+  control characters and lone surrogates are dropped. The text stops at
+  `MaxLength` runes and at `nativeui.MaxTextInputBytes` (8192) UTF-8 bytes.
+  WebView enforces `MaxLength` in script from `data-gfw-max-length`, not the
+  `maxlength` attribute, which counts UTF-16 units.
+  `nativeui/testdata/text_input_fit.json` holds the shared cases.
+  `TestTextInputFitContract` checks them against Go and checks each
+  renderer's byte cap. The desktop, WebView and Android tests run the same
+  cases.
+- UIKit `view/v1` images refuse a `data:` source over 512 KiB. A download
+  stops once it passes 8 MiB, by its `Content-Length` or as it streams in.
+  An image whose header reports a side over 16,384 px or more than
+  4096 × 4096 pixels is refused before decoding. Other images decode through
+  ImageIO to at most 4096 px a side. Image requests use an ephemeral session
+  with no cookies, stored credentials or URL cache, follow only HTTPS
+  redirects, and the decoded-image cache has a 128 MiB cost limit. For formats
+  other than JPEG, ImageIO may decode the full source before scaling it.
+- Android `view/v1` images stop reading at 8 MiB and decode with
+  `inSampleSize` so no side passes 4096 px; the desktop refuses a `data:`
+  image whose decoded payload is over 512 KiB (base64 text up to about
+  683 KiB) and a header side over 4096 px before decoding.
+  `TestAndroidViewImageDecodeIsBounded` (JVM, with a stand-in for
+  `BitmapFactory`) and `TestViewImageDecodeIsBounded` check these bounds.
+- `TestUIKitViewPrimitivePatchRoundTrip` and `TestUIKitViewPrimitiveControls`
+  run in the macOS CI job. Hardware device acceptance, IME composition and
+  screen-reader walkthroughs are **NOT RUN**.
+
+Known open limitations of these primitives:
+- Android's HTTPS `Content-Length` refusal, the `BitmapFactory` decode
+  itself, and every image bound on a device are **NOT RUN**: the JVM test
+  replaces the Android framework.
+- A secure `Value` that the app puts in the tree is written to the WebView
+  input's `value` attribute, where attribute-selector CSS or DOM
+  serialization can read it. Apps should not echo a secure value back.
+- When Android's text filter trims an insertion at a limit, it returns plain
+  text and drops composing spans; some keyboards may duplicate text there.
+- Length caps count runes and can split a grapheme cluster, on every
+  renderer, as Go does.
+- Untested guards: the Android kept-bytes subtraction when a selection is
+  replaced near the 8192-byte cap (the field trims more than it must), and
+  the WebView `compositionend` `disabled` check.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
 contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
