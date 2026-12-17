@@ -1520,14 +1520,31 @@ class ViewSwipeDragFixture {
 	}
 	actSrc := string(actBody)
 	syncRootSec := androidJavaSection(t, actSrc, "    private void syncDisplayRoot(Frame frame) {", "    private void show(Frame frame) {")
+	frameUpdateSec := androidJavaSection(t, actSrc, "        void update() {", "        private boolean componentsVisible;")
+	updateDisplaySec := androidJavaSection(t, frameUpdateSec, "            syncPictureInPictureLayout();", "            if(editor!=null")
+	actionReplySec := androidJavaSection(t, actSrc, "        JSONObject update=response.optJSONObject(\"screen\");", "        Map<String,String> effects=")
 	runAndroidJavaFixture(t, "DisplayRootSyncFixture", `import java.util.*;
 
 class DisplayRootSyncFixture {
     static class JSONObject {
         final boolean fullBleed;
         final int bgColor;
-        JSONObject(boolean fullBleed, int bgColor) { this.fullBleed = fullBleed; this.bgColor = bgColor; }
-        JSONObject optJSONObject(String k) { return this; }
+        final JSONObject replyScreen;
+        JSONObject(boolean fullBleed, int bgColor) { this(fullBleed, bgColor, null); }
+        JSONObject(JSONObject replyScreen) { this(false, 0, replyScreen); }
+        JSONObject(boolean fullBleed, int bgColor, JSONObject replyScreen) {
+            this.fullBleed = fullBleed;
+            this.bgColor = bgColor;
+            this.replyScreen = replyScreen;
+        }
+        boolean has(String k) { return false; }
+        JSONObject optJSONObject(String k) {
+            if ("screen".equals(k)) return replyScreen;
+            return "theme".equals(k) ? this : null;
+        }
+    }
+    static class JSON {
+        static Map<String, String> values(JSONObject values) { return new HashMap<>(); }
     }
     static class ViewGroup extends View {
         static class LayoutParams { static final int MATCH_PARENT = -1; }
@@ -1551,63 +1568,74 @@ class DisplayRootSyncFixture {
         }
     }
     static class LinearLayout extends ViewGroup {}
-    static class Frame {
+    class Frame {
         boolean modal;
         JSONObject screen;
+        long viewRevision;
+        Map<String, String> values;
         final View scroll = new View();
         View fullBleedHost;
         LinearLayout modalBody;
         FrameLayout modalViewport;
         View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
-        void applyFullBleed(boolean on, int bg) {
-            screen = new JSONObject(on, bg);
-            fullBleedHost = on ? (fullBleedHost != null ? fullBleedHost : new View()) : null;
+        void syncPictureInPictureLayout() {}
+        void update() {
+            // Stand in for rebuilding the view subtree and keep the actual display-root sync below.
+            fullBleedHost = screen.fullBleed ? (fullBleedHost != null ? fullBleedHost : new View()) : null;
+`+updateDisplaySec+`
         }
     }
 
     final FrameLayout viewport = new FrameLayout();
+    Frame current;
     int themeApplied = 0;
     int background() { return 0xFFFFFFFF; }
     int themeBackgroundColor(JSONObject theme, int fb) { return theme != null ? theme.bgColor : fb; }
     void applyScreenTheme(Frame f) { themeApplied++; }
+    void toolbar() {}
+    void applyActionReply(Frame f, JSONObject response) {
+`+actionReplySec+`
+    }
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
 
     public static void main(String[] args) {
         DisplayRootSyncFixture host = new DisplayRootSyncFixture();
 
-        // 1. Non-modal screen toggles fullBleed false -> true -> false (simulating action reply / refresh)
-        Frame main = new Frame();
-        main.applyFullBleed(false, 0xFF111111);
+        Frame main = host.new Frame();
+        main.screen = new JSONObject(false, 0xFF111111);
+        main.update();
+        host.current = main;
         host.syncDisplayRoot(main);
         check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.scroll && host.themeApplied == 1,
             "initial non-fullBleed screen did not mount scroll");
 
-        main.applyFullBleed(true, 0xFF05050A);
-        host.syncDisplayRoot(main);
+        host.applyActionReply(main, new JSONObject(new JSONObject(true, 0xFF05050A)));
         check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.fullBleedHost && host.themeApplied == 2,
             "toggling fullBleed on did not swap viewport to fullBleedHost or reapply theme");
 
-        main.applyFullBleed(false, 0xFF222222);
-        host.syncDisplayRoot(main);
+        host.applyActionReply(main, new JSONObject(new JSONObject(false, 0xFF222222)));
         check(host.viewport.getChildCount() == 1 && host.viewport.getChildAt(0) == main.scroll && host.themeApplied == 3,
             "toggling fullBleed off did not restore scroll in viewport");
 
-        // 2. Modal sheet opens fullBleed and toggles fullBleed -> scroll
-        Frame sheet = new Frame();
+        Frame sheet = host.new Frame();
         sheet.modal = true;
         sheet.modalBody = new LinearLayout();
         sheet.modalViewport = new FrameLayout();
-        sheet.applyFullBleed(true, 0xFF06060B);
+        sheet.screen = new JSONObject(true, 0xFF06060B);
+        sheet.update();
+        host.current = sheet;
         host.syncDisplayRoot(sheet);
         check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.fullBleedHost,
             "fullBleed sheet did not mount fullBleedHost in modalViewport");
         check(sheet.modalBody.bg == 0xFF06060B, "fullBleed sheet did not apply theme bg to modalBody");
 
-        sheet.applyFullBleed(false, 0xFFEEEEEE);
-        host.syncDisplayRoot(sheet);
+        host.applyActionReply(sheet, new JSONObject(new JSONObject(false, 0xFFEEEEEE)));
         check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.scroll,
             "sheet toggling fullBleed off did not swap modalViewport back to scroll");
         check(sheet.modalBody.bg == 0xFFEEEEEE, "sheet update did not refresh modalBody theme bg");
+        host.applyActionReply(sheet, new JSONObject(new JSONObject(true, 0xFF06060B)));
+        check(sheet.modalViewport.getChildCount() == 1 && sheet.modalViewport.getChildAt(0) == sheet.fullBleedHost,
+            "sheet action reply did not restore its full-bleed root");
     }
 `+syncRootSec+"\n}")
 
@@ -1615,8 +1643,6 @@ class DisplayRootSyncFixture {
 		`theme.optBoolean("fullBleed", false)`,
 		`bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE)`,
 		`isFullBleedViewOnly(screen)`,
-		`if (this == current) {`,
-		`syncDisplayRoot(this);`,
 	} {
 		if !strings.Contains(actSrc, want) {
 			t.Errorf("GofastrActivity.java is missing %q", want)
