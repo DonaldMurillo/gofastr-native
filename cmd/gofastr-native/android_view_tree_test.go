@@ -21,7 +21,7 @@ func TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath(t *testing.T) {
 	touch := androidJavaSection(t, source, "    private void attachScrubGesture(", "    private void attachDragGesture(")
 	scrubCancel := androidJavaSection(t, source, "    private void cancelScrub(", "    void clear() {")
 	subtreeCancel := androidJavaSection(t, source, "    private void cancelAllAnimators()", "    private void clearLayout()")
-	reconcileChildren := androidJavaSection(t, source, "    private List<MountedNode> reconcileChildList(", "    private void syncContainerChildren(")
+	reconcileChildren := androidJavaSection(t, source, "    private void discardMountedSubtree(", "    private void syncContainerChildren(")
 	root := androidJavaSection(t, source, "    ViewTree(Context context) {", "    View view() {")
 	hold := androidJavaSection(t, source, "    private static final class ActiveHold", "    private static final class DropEntry")
 	button := androidJavaSection(t, source, "    private View buildButton(", "    private View buildBadge(")
@@ -132,6 +132,10 @@ class ViewTree {
         final Overlay overlay = new Overlay();
         float alpha = 1f;
         boolean enabled = true;
+        static View focused;
+        boolean hasFocus() { return focused == this; }
+        void setFocusableInTouchMode(boolean value) {}
+        boolean requestFocus() { focused = this; return true; }
         void setEnabled(boolean value) { enabled = value; }
         boolean isEnabled() { return enabled; }
         void setFocusable(boolean enabled) {}
@@ -154,6 +158,7 @@ class ViewTree {
         FrameLayout(Context context) {}
         boolean dispatchTouchEvent(MotionEvent event) { return false; }
     }
+    static class OverlayLayer extends View { boolean open; }
     static class Button extends View {
         Button(Context context, Object attrs, int style) {}
         void setAllCaps(boolean value) {}
@@ -176,7 +181,8 @@ class ViewTree {
     }
 
     static class MountedNode {
-        String key;
+        JSONObject node = new JSONObject(Map.of());
+        View view = new View();
         ValueAnimator motionAnimator;
         Runnable scrubCancel;
         final List<MountedNode> children = new ArrayList<>();
@@ -190,8 +196,10 @@ class ViewTree {
     MountedNode rootMounted;
 
     MountedNode reconcileNode(MountedNode existing, JSONObject node) {
-        if (existing == null) throw new AssertionError("expected a retained child");
-        return existing;
+        MountedNode mounted = existing == null ? new MountedNode() : existing;
+        mounted.node = node;
+        mounted.view.setOnClickListener(view -> fireAction(node));
+        return mounted;
     }
     static final String VIEW_ID = "native.view";
     static class Handler {
@@ -406,10 +414,10 @@ class ViewTree {
 
         // Removing a subtree cancels its scrub even if a sibling remains.
         MountedNode kept = new MountedNode();
-        kept.key = "kept";
+        kept.node = new JSONObject(Map.of("id", "kept"));
         for (JSONArray next : new JSONArray[] {null, new JSONArray(new JSONObject(Map.of("id", "kept")))}) {
             MountedNode removed = new MountedNode();
-            removed.key = "removed";
+            removed.node = new JSONObject(Map.of("id", "removed"));
             removed.children.add(scrubOnlyMounted);
             tree.attachScrubGesture(scrubOnlyMounted, scrubOnly, scrubSpec, null, null);
             scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_DOWN, 50));
@@ -422,6 +430,17 @@ class ViewTree {
             scrubOnly.touch.onTouch(scrubOnly, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
             check(tree.actions.isEmpty(), "removed scrub sent an action");
         }
+
+        JSONObject dismissedNode = new JSONObject(Map.of("_localSourceKey", "#root/0"));
+        JSONObject keptNode = new JSONObject(Map.of("_localSourceKey", "#root/1", "action", "confirm"));
+        MountedNode dismissed = tree.reconcileNode(null, dismissedNode);
+        MountedNode nextControl = tree.reconcileNode(null, keptNode);
+        dismissed.view.requestFocus();
+        List<MountedNode> visible = tree.reconcileChildList(List.of(dismissed, nextControl), new JSONArray(keptNode));
+        check(visible.equals(List.of(nextControl)), "the remaining unkeyed control replaced the focused view");
+        check(tree.root.hasFocus(), "focus did not move to the view root");
+        if (View.focused.click != null) View.focused.click.accept(View.focused);
+        check(tree.actions.isEmpty(), "a second activation reached the sibling");
 
         View destination = tree.buildButton(new JSONObject(Map.of("destination", "/details")));
         destination.click.accept(destination);

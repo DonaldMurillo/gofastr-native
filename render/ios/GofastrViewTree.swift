@@ -46,6 +46,10 @@ final class MobileViewTreeHost: UIView {
     fileprivate final class MountedNode {
         var node: MobileViewNode
         let key: String?
+        /// An unkeyed node's place in Go's tree among its unkeyed siblings,
+        /// hidden ones counted. Read from the current node, so a view that a
+        /// plain tree patched in place does not keep an older tree's key.
+        var sourceKey: String? { (node.id ?? "").isEmpty ? node.localSourceKey : nil }
         let rootView: UIView
         let innerView: UIView
         var stackHost: UIStackView?
@@ -62,6 +66,8 @@ final class MobileViewTreeHost: UIView {
         var dragRecognizer: MobileDragSourcePanRecognizer?
         var motionRecognizer: MobileMotionPanRecognizer?
         var scrubRecognizer: MobileScrubLongPressRecognizer?
+        var scrubPanRecognizer: MobileScrubPanRecognizer?
+        var swipeRecognizers: [MobileSwipeGestureRecognizer] = []
         var motionTX: CGFloat = 0
         var motionTY: CGFloat = 0
         var motionBaseTX: CGFloat = 0
@@ -142,6 +148,7 @@ final class MobileViewTreeHost: UIView {
     private weak var dragHiddenSourceView: UIView?
     private var activeDragSource: MobileViewDragSource?
     private var dragIsRemove = false
+    private var dragTapCount = 1
     private var swirlTracker = MobileSwirlTracker()
     private var hoveredDropID: String?
     private var lastDragEndedTime: CFTimeInterval = 0
@@ -150,10 +157,14 @@ final class MobileViewTreeHost: UIView {
     private var activeScrub: ActiveScrub?
     private var scrubLink: CADisplayLink?
     private var lastScrubEndedTime: CFTimeInterval = 0
+    private var lastSwipeEndedTime: CFTimeInterval = 0
 
     var isDragActiveOrCoolingDown: Bool {
         let now = CACurrentMediaTime()
-        return activeDragSource != nil || activeScrub != nil || (now - lastDragEndedTime) < 0.24 || (now - lastScrubEndedTime) < 0.24
+        return activeDragSource != nil || activeScrub != nil
+            || (now - lastDragEndedTime) < 0.24
+            || (now - lastScrubEndedTime) < 0.24
+            || (now - lastSwipeEndedTime) < 0.24
     }
 
     private func isNodeCoolingDown(_ nodeID: String) -> Bool {
@@ -168,6 +179,9 @@ final class MobileViewTreeHost: UIView {
         isMultipleTouchEnabled = true
         touchCounter.onTouchCountChanged = { [weak self] count in
             self?.handleTouchCountChanged(count)
+        }
+        touchCounter.onAdditionalTouchesBegan = { [weak self] added in
+            self?.handleAdditionalTouchesBegan(added)
         }
         touchCounter.onTouchesMoved = { [weak self] touches in
             self?.handleTrackedTouchesMoved(touches)
@@ -674,7 +688,8 @@ final class MobileViewTreeHost: UIView {
         wireControl(mounted)
 
         if let btn = inner as? UIButton {
-            btn.addAction(UIAction { [weak mounted] _ in
+            btn.addAction(UIAction { [weak self, weak mounted] _ in
+                if self?.isDragActiveOrCoolingDown == true { return }
                 mounted?.buttonAction?()
             }, for: .primaryActionTriggered)
         } else if node.kind == "switch", let row = inner as? UIStackView,
@@ -944,9 +959,22 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func matchChildren(existing: [MountedNode], next: [MobileViewNode], componentsChanged: Bool) -> [MountedNode] {
+        // Keyed nodes match by ID. Unkeyed nodes of a tree with local state
+        // match by their source key, their place among Go's unkeyed
+        // siblings, so a node a local binding hides leaves its place empty
+        // and the next sibling keeps its own view (and focus) instead of
+        // taking over the hidden one's, and a keyed sibling Go adds or
+        // removes moves no unkeyed view. A view mounted from a plain tree has
+        // no source key: the first tree with local state adopts it by index.
+        // Other unkeyed nodes match by index.
         var keyedPool: [String: MountedNode] = [:]
+        var sourcePool: [String: MountedNode] = [:]
         for item in existing {
-            if let k = item.key, !k.isEmpty { keyedPool[k] = item }
+            if let k = item.key, !k.isEmpty {
+                keyedPool[k] = item
+            } else if let s = item.sourceKey, !s.isEmpty {
+                sourcePool[s] = item
+            }
         }
         var used = Set<ObjectIdentifier>()
         var result: [MountedNode] = []
@@ -955,6 +983,15 @@ final class MobileViewTreeHost: UIView {
             var candidate: MountedNode?
             if let k = childNode.id, !k.isEmpty, let matched = keyedPool[k], !used.contains(ObjectIdentifier(matched)) {
                 candidate = matched
+            } else if (childNode.id ?? "").isEmpty, let s = childNode.localSourceKey, !s.isEmpty {
+                if let matched = sourcePool[s], !used.contains(ObjectIdentifier(matched)) {
+                    candidate = matched
+                } else if idx < existing.count {
+                    let pos = existing[idx]
+                    if (pos.key ?? "").isEmpty && (pos.sourceKey ?? "").isEmpty && !used.contains(ObjectIdentifier(pos)) {
+                        candidate = pos
+                    }
+                }
             } else if idx < existing.count {
                 let pos = existing[idx]
                 if (pos.key == nil || pos.key?.isEmpty == true) && !used.contains(ObjectIdentifier(pos)) {
@@ -1643,33 +1680,91 @@ final class MobileViewTreeHost: UIView {
         let scrubDisabled = m.node.disabled == true
         if let scrub = gestures?.onScrub {
             wrapper.hasScrubRecognizer = true
-            if scrubDisabled, let existing = m.scrubRecognizer, activeScrub?.recognizer === existing {
-                cancelActiveScrub()
+            let wantInstant = scrub.instantDrag == true
+            if scrubDisabled {
+                if let existing = m.scrubRecognizer, activeScrub?.recognizer === existing { cancelActiveScrub() }
+                if let existingPan = m.scrubPanRecognizer, activeScrub?.recognizer === existingPan { cancelActiveScrub() }
             }
-            if let existing = m.scrubRecognizer {
-                existing.scrub = scrub
-                existing.mounted = m
-                existing.isEnabled = !scrubDisabled
-                let delay = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
-                if abs(existing.minimumPressDuration - delay) > 0.01 {
-                    existing.minimumPressDuration = delay
+            if wantInstant {
+                if let oldLP = m.scrubRecognizer {
+                    if activeScrub?.recognizer === oldLP { cancelActiveScrub() }
+                    wrapper.removeGestureRecognizer(oldLP)
+                    m.scrubRecognizer = nil
+                }
+                if let existingPan = m.scrubPanRecognizer {
+                    existingPan.scrub = scrub
+                    existingPan.mounted = m
+                    existingPan.isEnabled = !scrubDisabled
+                } else {
+                    let pan = MobileScrubPanRecognizer(mounted: m, scrub: scrub, target: self, action: #selector(handleScrubPan(_:)))
+                    pan.minimumNumberOfTouches = 1
+                    pan.maximumNumberOfTouches = 1
+                    pan.cancelsTouchesInView = true
+                    pan.delaysTouchesBegan = false
+                    pan.isEnabled = !scrubDisabled
+                    wrapper.addGestureRecognizer(pan)
+                    m.scrubPanRecognizer = pan
                 }
             } else {
-                let lp = MobileScrubLongPressRecognizer(mounted: m, scrub: scrub, target: self, action: #selector(handleScrubGesture(_:)))
-                lp.minimumPressDuration = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
-                lp.allowableMovement = 18
-                lp.cancelsTouchesInView = true
-                lp.delaysTouchesBegan = false
-                lp.isEnabled = !scrubDisabled
-                wrapper.addGestureRecognizer(lp)
-                m.scrubRecognizer = lp
+                if let oldPan = m.scrubPanRecognizer {
+                    if activeScrub?.recognizer === oldPan { cancelActiveScrub() }
+                    wrapper.removeGestureRecognizer(oldPan)
+                    m.scrubPanRecognizer = nil
+                }
+                if let existing = m.scrubRecognizer {
+                    existing.scrub = scrub
+                    existing.mounted = m
+                    existing.isEnabled = !scrubDisabled
+                    let delay = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
+                    if abs(existing.minimumPressDuration - delay) > 0.01 {
+                        existing.minimumPressDuration = delay
+                    }
+                } else {
+                    let lp = MobileScrubLongPressRecognizer(mounted: m, scrub: scrub, target: self, action: #selector(handleScrubGesture(_:)))
+                    lp.minimumPressDuration = max(0.12, Double(scrub.delayMs ?? 240) / 1000.0)
+                    lp.allowableMovement = 18
+                    lp.cancelsTouchesInView = true
+                    lp.delaysTouchesBegan = false
+                    lp.isEnabled = !scrubDisabled
+                    wrapper.addGestureRecognizer(lp)
+                    m.scrubRecognizer = lp
+                }
             }
-        } else if let oldScrub = m.scrubRecognizer {
-            if activeScrub?.recognizer === oldScrub {
-                cancelActiveScrub()
+        } else {
+            if let oldScrub = m.scrubRecognizer {
+                if activeScrub?.recognizer === oldScrub { cancelActiveScrub() }
+                wrapper.removeGestureRecognizer(oldScrub)
+                m.scrubRecognizer = nil
             }
-            wrapper.removeGestureRecognizer(oldScrub)
-            m.scrubRecognizer = nil
+            if let oldPan = m.scrubPanRecognizer {
+                if activeScrub?.recognizer === oldPan { cancelActiveScrub() }
+                wrapper.removeGestureRecognizer(oldPan)
+                m.scrubPanRecognizer = nil
+            }
+        }
+
+        for oldSwipe in m.swipeRecognizers {
+            wrapper.removeGestureRecognizer(oldSwipe)
+        }
+        m.swipeRecognizers.removeAll()
+        wrapper.hasSwipeRecognizer = false
+        if let swipe = gestures?.onSwipe {
+            wrapper.hasSwipeRecognizer = true
+            let reqTouches = max(1, min(4, swipe.touches ?? 1))
+            if reqTouches >= 2 {
+                Self.enableMultiTouchSubtree(wrapper)
+            }
+            let dirs = Self.swipeDirections(for: swipe.direction)
+            for dir in dirs {
+                let gr = MobileSwipeGestureRecognizer(mounted: m, swipe: swipe, target: self, action: #selector(handleSwipeGesture(_:)))
+                gr.direction = dir
+                gr.numberOfTouchesRequired = reqTouches
+                gr.cancelsTouchesInView = true
+                gr.delaysTouchesBegan = false
+                gr.isEnabled = m.node.disabled != true
+                wrapper.addGestureRecognizer(gr)
+                m.swipeRecognizers.append(gr)
+            }
         }
 
         if let oldMotion = m.motionRecognizer {
@@ -1865,10 +1960,51 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
-    // MARK: - Hold-and-Scrub Right-Side Gauge
+    // MARK: - Directional & Multi-Finger Swipe
+
+    private static func swipeDirections(for raw: String?) -> [UISwipeGestureRecognizer.Direction] {
+        switch raw {
+        case "up": return [.up]
+        case "down": return [.down]
+        case "left": return [.left]
+        case "right": return [.right]
+        case "horizontal": return [.left, .right]
+        case "vertical": return [.up, .down]
+        default: return [.up, .down, .left, .right]
+        }
+    }
+
+    private static func enableMultiTouchSubtree(_ view: UIView) {
+        view.isMultipleTouchEnabled = true
+        for sub in view.subviews {
+            enableMultiTouchSubtree(sub)
+        }
+    }
+
+    @objc private func handleSwipeGesture(_ gr: MobileSwipeGestureRecognizer) {
+        guard gr.state == .ended else { return }
+        if activeDragSource != nil || activeScrub != nil { return }
+        if (CACurrentMediaTime() - lastSwipeEndedTime) < 0.24 { return }
+        if let wrapper = gr.view as? MobileInteractiveNodeView, wrapper.actionsDisabled || gr.mounted?.node.disabled == true {
+            return
+        }
+        cancelAllHolds(recordCooldownIfFired: true)
+        interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+        lastSwipeEndedTime = CACurrentMediaTime()
+        let sw = gr.swipe
+        if let haptic = sw.haptic, !haptic.isEmpty {
+            Self.fireHaptic(haptic)
+        }
+        runLocal(sw.localMutation)
+        if !sw.action.isEmpty {
+            onAction?(sw.action, sw.values ?? [:])
+        }
+    }
+
+    // MARK: - Hold-and-Scrub / Instant-Drag Right-Side Gauge
 
     private final class ActiveScrub {
-        weak var recognizer: MobileScrubLongPressRecognizer?
+        weak var recognizer: UIGestureRecognizer?
         weak var hostView: UIView?
         let scrub: MobileViewScrubAction
         let overlay: MobileScrubGaugeOverlay
@@ -1880,7 +2016,7 @@ final class MobileViewTreeHost: UIView {
         var lastTickTime: CFTimeInterval = 0
         var lastHapticTime: CFTimeInterval = 0
 
-        init(recognizer: MobileScrubLongPressRecognizer, hostView: UIView, scrub: MobileViewScrubAction, overlay: MobileScrubGaugeOverlay, anchorY: CGFloat, halfSpan: CGFloat) {
+        init(recognizer: UIGestureRecognizer, hostView: UIView, scrub: MobileViewScrubAction, overlay: MobileScrubGaugeOverlay, anchorY: CGFloat, halfSpan: CGFloat) {
             self.recognizer = recognizer
             self.hostView = hostView
             self.scrub = scrub
@@ -1892,41 +2028,65 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
-    @objc private func handleScrubGesture(_ gr: MobileScrubLongPressRecognizer) {
+    /// Returns hostView when roomy enough for the vertical gauge, or walks up to
+    /// the nearest roomy ancestor (e.g. a rotated seat card) for compact controls
+    /// such as 44x44pt corner badges.
+    private func resolveScrubOverlayHost(for hostView: UIView) -> UIView {
+        if hostView.bounds.width >= 120 && hostView.bounds.height >= 120 {
+            return hostView
+        }
+        var cur = hostView.superview
+        while let v = cur, v !== self {
+            if v.bounds.width >= 140 && v.bounds.height >= 140 {
+                return v
+            }
+            cur = v.superview
+        }
+        return self
+    }
+
+    private func handleScrubEvent(_ gr: UIGestureRecognizer, mounted: MountedNode?, scrub: MobileViewScrubAction, initialAnchorOffsetY: CGFloat) {
         guard let hostView = gr.view else { return }
-        if let wrapper = hostView as? MobileInteractiveNodeView, wrapper.actionsDisabled || gr.mounted?.node.disabled == true {
+        if let wrapper = hostView as? MobileInteractiveNodeView, wrapper.actionsDisabled || mounted?.node.disabled == true {
             if activeScrub?.recognizer === gr { cancelActiveScrub() }
             return
         }
-        let pt = gr.location(in: hostView)
+        let overlayHost = activeScrub?.recognizer === gr ? (activeScrub?.hostView ?? resolveScrubOverlayHost(for: hostView)) : resolveScrubOverlayHost(for: hostView)
+        let pt = gr.location(in: overlayHost)
         switch gr.state {
         case .began:
             cancelAllHolds(recordCooldownIfFired: false)
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
             cancelActiveScrub()
 
-            let scrub = gr.scrub
             let accent = Self.color(hex: scrub.accentHex ?? "#F59E0B")
             let overlay = MobileScrubGaugeOverlay(accent: accent, hasTapHold: !(scrub.tapHoldAction ?? "").isEmpty)
-            overlay.frame = hostView.bounds
+            overlay.frame = overlayHost.bounds
             overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            hostView.addSubview(overlay)
-            hostView.bringSubviewToFront(overlay)
+            overlayHost.addSubview(overlay)
+            overlayHost.bringSubviewToFront(overlay)
 
-            let halfSpan = max(56, min(hostView.bounds.height * 0.44, 150))
+            let halfSpan = max(56, min(overlayHost.bounds.height * 0.44, 150))
+            let anchorY = pt.y - initialAnchorOffsetY
             let state = ActiveScrub(
                 recognizer: gr,
-                hostView: hostView,
+                hostView: overlayHost,
                 scrub: scrub,
                 overlay: overlay,
-                anchorY: pt.y,
+                anchorY: anchorY,
                 halfSpan: halfSpan
             )
             state.lastTickTime = CACurrentMediaTime()
             activeScrub = state
 
             Self.fireHaptic(scrub.haptic?.isEmpty == false ? scrub.haptic! : "medium")
-            overlay.update(value: state.currentValue, delta: 0, norm: 0, speedText: (scrub.tapHoldAction ?? "").isEmpty ? "SLIDE ▲ ▼" : "SLIDE ▲▼ · RELEASE KEYPAD")
+            let initialNorm = max(-1.0, min(1.0, -(pt.y - anchorY) / state.halfSpan))
+            state.norm = initialNorm
+            let initialZone = scrubZone(initialNorm)
+            if initialZone != 0 {
+                applyScrubStep(state, dir: initialZone > 0 ? 1 : -1, magnitude: max(1, scrub.step ?? 1))
+            }
+            overlay.update(value: state.currentValue, delta: state.currentValue - state.initialValue, norm: initialNorm, speedText: initialZone == 0 ? ((scrub.tapHoldAction ?? "").isEmpty ? "SLIDE ▲ ▼" : "SLIDE ▲▼ · RELEASE KEYPAD") : scrubSpeedCaption(state, norm: initialNorm))
             overlay.animateIn(reducedMotion: reducesMotion())
             startScrubDisplayLink()
 
@@ -1971,6 +2131,16 @@ final class MobileViewTreeHost: UIView {
         default:
             break
         }
+    }
+
+    @objc private func handleScrubGesture(_ gr: MobileScrubLongPressRecognizer) {
+        handleScrubEvent(gr, mounted: gr.mounted, scrub: gr.scrub, initialAnchorOffsetY: 0)
+    }
+
+    @objc private func handleScrubPan(_ gr: MobileScrubPanRecognizer) {
+        let host = gr.view.map { resolveScrubOverlayHost(for: $0) } ?? self
+        let initOffset = gr.state == .began ? gr.translation(in: host).y : 0
+        handleScrubEvent(gr, mounted: gr.mounted, scrub: gr.scrub, initialAnchorOffsetY: initOffset)
     }
 
     private func scrubZone(_ norm: CGFloat) -> Int {
@@ -2166,6 +2336,36 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
+    private func handleAdditionalTouchesBegan(_ added: Int) {
+        guard let src = activeDragSource, src.tapMultiply == true, added > 0 else { return }
+        cancelAllHolds()
+        interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+        let maxCount = max(1, min(99, src.swirlMax ?? 20))
+        let next = min(maxCount, dragTapCount + added)
+        if next != dragTapCount {
+            dragTapCount = next
+            let intensity = min(1.0, 0.65 + Double(dragTapCount) * 0.05)
+            let gen = UIImpactFeedbackGenerator(style: .medium)
+            gen.prepare()
+            gen.impactOccurred(intensity: CGFloat(intensity))
+            if !reducesMotion() && !dragPuck.isHidden {
+                dragPuck.transform = CGAffineTransform(scaleX: 1.30, y: 1.30)
+                animateMotion(0.20, damping: 0.58, velocity: 0.7) {
+                    self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                }
+            }
+            refreshDragPuck(src)
+            refreshDropHighlights(src)
+        }
+    }
+
+    private func effectiveDragCount(for src: MobileViewDragSource) -> Int {
+        if src.tapMultiply == true {
+            return max(1, dragTapCount)
+        }
+        return max(1, swirlTracker.count)
+    }
+
     @objc private func handleDragPan(_ gr: MobileDragSourcePanRecognizer) {
         let src = gr.source
         let pt = gr.location(in: self)
@@ -2175,7 +2375,9 @@ final class MobileViewTreeHost: UIView {
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
             activeDragSource = src
             dragIsRemove = src.multiTouchRemove == true && (gr.numberOfTouches >= 2 || touchCounter.activeTouchCount >= 2)
-            swirlTracker = MobileSwirlTracker(maxCount: src.swirlMax ?? 20)
+            let maxCount = max(1, min(99, src.swirlMax ?? 20))
+            dragTapCount = src.tapMultiply == true ? min(maxCount, max(1, touchCounter.activeTouchCount)) : 1
+            swirlTracker = MobileSwirlTracker(maxCount: maxCount)
             hoveredDropID = nil
             Self.fireHaptic(dragIsRemove ? "rigid" : "heavy")
             if src.snapshotSource == true, let srcView = gr.view, srcView.bounds.width > 1, srcView.bounds.height > 1 {
@@ -2262,9 +2464,10 @@ final class MobileViewTreeHost: UIView {
         case .ended, .cancelled, .failed:
             let dropID = hoveredDropID
             let wasRemove = dragIsRemove
-            let count = max(1, swirlTracker.count)
+            let count = effectiveDragCount(for: src)
             activeDragSource = nil
             dragIsRemove = false
+            dragTapCount = 1
             hoveredDropID = nil
             swirlTracker.reset()
             lastDragEndedTime = CACurrentMediaTime()
@@ -2353,6 +2556,17 @@ final class MobileViewTreeHost: UIView {
                 }
                 if let scrub = node.gestures?.onScrub {
                     actions += scrubAccessibilityActions(scrub)
+                }
+                if node.disabled != true, let swipe = node.gestures?.onSwipe {
+                    let actionName = swipe.action.isEmpty ? "Swipe" : "Swipe: \(Self.spokenToken(swipe.action))"
+                    actions.append(UIAccessibilityCustomAction(name: actionName) { [weak self, weak m] _ in
+                        guard let self, self.active, let m, m.node.disabled != true,
+                              m.node.gestures?.onSwipe == swipe else { return false }
+                        if let haptic = swipe.haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
+                        self.runLocal(swipe.localMutation)
+                        if !swipe.action.isEmpty { self.onAction?(swipe.action, swipe.values ?? [:]) }
+                        return true
+                    })
                 }
             }
             wrapper.hostAccessibilityActions = actions
@@ -2476,10 +2690,15 @@ final class MobileViewTreeHost: UIView {
         dragPuckRing.shadowColor = (dragIsRemove ? UIColor.systemRed : tint).cgColor
         dragPuckLabel.text = src.previewLabel ?? src.payload.prefix(4).uppercased()
         dragPuckLabel.textColor = dragIsRemove ? .white : Self.contrastInk(for: tint)
-        let showCount = src.swirlMultiply == true
-        dragPuckBadge.isHidden = !showCount
-        dragPuckRing.isHidden = !showCount
-        if showCount {
+        let showSwirl = src.swirlMultiply == true
+        let showTap = src.tapMultiply == true
+        dragPuckBadge.isHidden = !(showSwirl || showTap)
+        dragPuckRing.isHidden = !showSwirl
+        if showTap {
+            dragPuckBadge.text = "×\(max(1, dragTapCount))"
+            dragPuckBadge.backgroundColor = .black
+            dragPuckBadge.textColor = tint
+        } else if showSwirl {
             let sign = dragIsRemove ? "−" : "+"
             dragPuckBadge.text = "\(sign)\(swirlTracker.count)"
             dragPuckBadge.backgroundColor = dragIsRemove ? .white : .black
@@ -2489,7 +2708,9 @@ final class MobileViewTreeHost: UIView {
 
     private func refreshDropHighlights(_ src: MobileViewDragSource) {
         let sign = dragIsRemove ? "−" : "+"
-        let showCount = src.swirlMultiply == true
+        let showSwirl = src.swirlMultiply == true
+        let showTap = src.tapMultiply == true
+        let tapCount = max(1, dragTapCount)
         for dz in dropZones {
             let active = dz.id == hoveredDropID
             let tint = dragIsRemove ? UIColor.systemRed : Self.color(hex: src.previewTintHex ?? dz.zone.highlightTintHex ?? "#7AE038")
@@ -2499,14 +2720,20 @@ final class MobileViewTreeHost: UIView {
             dz.bannerLabel.textColor = dragIsRemove ? .white : Self.contrastInk(for: tint)
             let customBanner = dragIsRemove ? (src.removeBanner ?? src.dropBanner) : src.dropBanner
             if let b = customBanner, !b.isEmpty {
-                if showCount {
+                if showSwirl {
                     dz.bannerLabel.text = "  \(sign)\(swirlTracker.count) \(b)  "
                 } else {
                     let resolved = b.replacingOccurrences(of: "{seat}", with: dz.zone.banner ?? "")
-                    dz.bannerLabel.text = "  \(resolved)  "
+                    if showTap && tapCount > 1 {
+                        dz.bannerLabel.text = "  \(tapCount)× \(resolved)  "
+                    } else {
+                        dz.bannerLabel.text = "  \(resolved)  "
+                    }
                 }
-            } else if showCount {
+            } else if showSwirl {
                 dz.bannerLabel.text = "  \(sign)\(swirlTracker.count) \(src.previewLabel ?? dz.zone.banner ?? "")  "
+            } else if showTap && tapCount > 1 {
+                dz.bannerLabel.text = "  \(tapCount)× \(src.previewLabel ?? dz.zone.banner ?? "")  "
             } else {
                 dz.bannerLabel.text = "  \(dz.zone.banner ?? src.previewLabel ?? "")  "
             }
@@ -2823,6 +3050,7 @@ private final class MobileInteractiveNodeView: UIView {
     var hasDragRecognizer = false
     var hasMotionRecognizer = false
     var hasScrubRecognizer = false
+    var hasSwipeRecognizer = false
     /// A pan motion with snap points, which VoiceOver reaches through "Move to" actions.
     var offersMotionActions = false
     var onPressChanged: ((Bool) -> Void)?
@@ -2839,7 +3067,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -2850,7 +3078,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer {
+        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
@@ -3102,7 +3330,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     /// Whether VoiceOver can act on this node: tap, hold, scrub, drag or snap.
     var providesAccessibilityActions: Bool {
-        tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || offersMotionActions
+        tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || hasSwipeRecognizer || offersMotionActions
     }
 
     /// The explicit label, or else the visible text of non-interactive
@@ -3407,6 +3635,48 @@ private final class MobileScrubLongPressRecognizer: UILongPressGestureRecognizer
     }
 }
 
+private final class MobileScrubPanRecognizer: UIPanGestureRecognizer {
+    weak var mounted: MobileViewTreeHost.MountedNode?
+    var scrub: MobileViewScrubAction
+
+    init(mounted: MobileViewTreeHost.MountedNode, scrub: MobileViewScrubAction, target: Any?, action: Selector?) {
+        self.mounted = mounted
+        self.scrub = scrub
+        super.init(target: target, action: action)
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if let view, let touch = touches.first {
+            let frac = CGFloat(scrub.centerFraction ?? 0)
+            if frac > 0 && frac < 1 && view.bounds.width > 0 {
+                let pt = touch.location(in: view)
+                let half = view.bounds.width * frac * 0.5
+                if abs(pt.x - view.bounds.midX) > half {
+                    state = .failed
+                    return
+                }
+            }
+        }
+        super.touchesBegan(touches, with: event)
+    }
+}
+
+private final class MobileSwipeGestureRecognizer: UISwipeGestureRecognizer, UIGestureRecognizerDelegate {
+    weak var mounted: MobileViewTreeHost.MountedNode?
+    var swipe: MobileViewSwipeAction
+
+    init(mounted: MobileViewTreeHost.MountedNode, swipe: MobileViewSwipeAction, target: Any?, action: Selector?) {
+        self.mounted = mounted
+        self.swipe = swipe
+        super.init(target: target, action: action)
+        delegate = self
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        otherGestureRecognizer is MobileViewTouchCountRecognizer || otherGestureRecognizer is MobileSwipeGestureRecognizer
+    }
+}
+
 /// Sleek frosted-obsidian vertical gauge anchored along the trailing (right)
 /// edge of a scrubbed node, with a live value/delta readout pill.
 private final class MobileScrubGaugeOverlay: UIView {
@@ -3618,6 +3888,7 @@ private final class MobileScrubGaugeOverlay: UIView {
 
 private final class MobileViewTouchCountRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     var onTouchCountChanged: ((Int) -> Void)?
+    var onAdditionalTouchesBegan: ((Int) -> Void)?
     var onTouchesMoved: ((Set<UITouch>) -> Void)?
     var onTouchesEnded: ((Set<UITouch>) -> Void)?
     private var tracked = Set<UITouch>()
@@ -3632,7 +3903,12 @@ private final class MobileViewTouchCountRecognizer: UIGestureRecognizer, UIGestu
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        let prev = tracked.count
         tracked.formUnion(touches)
+        let added = tracked.count - prev
+        if prev >= 1 && added > 0 {
+            onAdditionalTouchesBegan?(added)
+        }
         onTouchCountChanged?(tracked.count)
     }
 

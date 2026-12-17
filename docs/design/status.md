@@ -19,9 +19,9 @@ limitations:
 - WebView and Android cap text-input length only when `MaxLength > 0`, while
   Go caps `Value` at 8192 bytes and counts `MaxLength` in runes; controlled
   inputs can fail validation on over-long or control-character input.
-- `TestUIKitViewPrimitiveControls` is not in the macOS CI `-run` list, so
-  UIKit primitive control runtime behavior is **NOT RUN** in CI. Hardware
-  device acceptance and screen-reader walkthroughs are **NOT RUN**.
+- `TestUIKitViewPrimitiveControls` runs in the macOS CI job's UIKit Swift
+  step.
+  Hardware device acceptance and screen-reader walkthroughs are **NOT RUN**.
 
 Go screens can also be authored with copy-on-write fluent modifiers and
 contrast-checked `DesignTokens` (`DarkTokens`, `LightTokens`) in
@@ -37,16 +37,54 @@ limitations:
   Go authorizes actions inside a closed `OpenKey` overlay, nodes hidden by a
   `Visible` binding, and `OnCompleteAction` on a `Disabled` node. App code
   must enforce authorization and state checks in Go action handlers.
-- WebView click, Enter/Space keydown, and switch `change` handlers run
-  `runViewLocal` before reading `data-gfw-view-action` and values from the
-  element (and Android slider `commit` / picker `choose` read `mounted.node`
-  after `runLocal`), so a control that hides itself on tap can dispatch an
-  adjacent unidentified sibling's action.
-- Verification covers Go validation/patch tests, WebView DOM tests, Android
-  source/JVM checks, and desktop GPU tests. `TestUIKitViewLocalStateAndSequences`
-  is not in the macOS CI `-run` list, so UIKit local-state/sequence behavior
-  is **NOT RUN** in CI. Live simulator/emulator animation and Reduce Motion
-  acceptance are **NOT RUN**.
+- A local-state scope or a `preserve` value on a node without an `ID` is
+  keyed by the node's position, so a sibling Go inserts or removes before it
+  moves the value to another node. Give such nodes an `ID`. A sibling that a
+  `Visible` binding hides keeps its position and moves nothing.
+- The WebView, in every `view/v1` tree, and native Android and UIKit, in
+  trees with local state or a sequence, match an unkeyed node to its element
+  or view by its index among its unkeyed siblings in Go's tree, hidden ones
+  counted. Keyed siblings are not counted, so a keyed sibling Go inserts or
+  removes, such as an error message above a text input, leaves the input
+  its element, focus and unsent text. A control that hides itself loses its
+  element; the next unkeyed sibling keeps its own, so it never inherits the
+  hidden control's focus or rebinds its handlers. Elements or views built
+  before these keys existed (a server-rendered WebView DOM, or an Android
+  or UIKit plain tree before its first local one) are adopted by index. In Android and
+  UIKit plain trees, unkeyed views still match by index: Android among
+  unkeyed children, UIKit among all children, so on UIKit a keyed sibling
+  Go inserts or removes before an unkeyed text input rebuilds it. The
+  desktop renderer keys unkeyed items by their index among all siblings,
+  so there a keyed sibling Go inserts or removes shifts the keys, and the
+  focus, of the unkeyed items after it. Give a text input an `ID` to keep
+  it in these cases.
+- If a control that hides itself had keyboard focus, the WebView moves
+  focus to the view
+  container (`[data-gfw-view]`, given `tabindex="-1"`) and native Android to
+  the open overlay that held it or else to the view's root, which is then
+  focusable in touch mode. Neither has an action, so a second Enter or a
+  held Enter's key repeat sends nothing until focus moves to another
+  control. UIKit and the desktop renderer
+  remove the control and leave focus to the platform (desktop clears its
+  focus key); screen-reader focus on every renderer is left to the platform.
+- Verification covers Go validation/store/patch tests, WebView DOM tests,
+  Android JVM fixtures of `LocalStore`, `SeqRunner`, the value controls,
+  `reconcileChildList` and the focus hand-off, and desktop GPU tests.
+  WebView DOM tests and a desktop test press a focused control that hides
+  itself twice and check that nothing reaches Go for the sibling. WebView
+  DOM tests, an Android JVM fixture and the UIKit Catalyst check remove and
+  insert a keyed sibling before an unkeyed text input with typed text and
+  check that it keeps its element or view and text (and, in the WebView and
+  the Android fixture, focus); a WebView test checks that the first patch on
+  a server-rendered DOM keeps a focused input. Every
+  renderer also reads a control's action and values before its
+  `LocalMutation` re-renders the tree. `TestUIKitViewLocalStateAndSequences`
+  (including an unkeyed button that hides itself) and
+  `TestUIKitViewPrimitiveControls` run in the macOS CI job's UIKit Swift
+  step.
+  The WebView focus tests use the repository's fake DOM, not a browser.
+  Live simulator/emulator animation, real key repeat, Reduce Motion on
+  devices, TalkBack and VoiceOver acceptance are **NOT RUN**.
 
 Compiled Android extensions can include Kotlin sources, and
 `gofastr-native extension gen --lang kotlin` generates Kotlin types from Go
@@ -84,6 +122,29 @@ band, and deadzone `TapHoldAction` fallback. Renderer coverage:
   fixtures (`cmd/gofastr-native`), and WebView Go + Node DOM tests
   (`render/webview`). Hardware device, simulator, emulator, VoiceOver, and
   TalkBack runs for `OnScrub` are **NOT RUN**.
+
+UIKit also implements three optional `view/v1` gesture fields.
+
+- `ViewGestures.OnSwipe` dispatches a directional swipe with one to four
+  fingers and exposes a VoiceOver custom action on enabled nodes. It can
+  dispatch a Go action, apply a local mutation, or do both.
+- `ScrubAction.InstantDrag` starts a scrub on touch-drag and preserves a quick
+  tap. For compact controls the gauge can appear on a roomier ancestor.
+- `DragSource.TapMultiply` increases the drop count on additional finger
+  touchdowns and displays it on the drag preview. UIKit view-tree buttons
+  suppress activation during a drag or scrub and for 240 ms after a drag,
+  scrub, or swipe.
+
+Native Android, WebView, desktop GPU, and `nativeframe` ignore the three
+fields. A swipe-only action needs a separate supported control for access on
+those renderers. Android and WebView keep press-and-hold scrubbing when
+`InstantDrag` is set. Where drag is supported, extra finger taps leave the
+ordinary drop count unchanged. Other supported count gestures, such as swirl,
+retain their behavior.
+
+Verification includes Go validation and patch tests, UIKit source contracts,
+and a Mac Catalyst fixture for swipe accessibility actions. Simulator, device,
+and live VoiceOver runs for these gestures are **NOT RUN**.
 
 ## v0.6.0 renderer coverage
 
@@ -169,6 +230,9 @@ sources whose content changed.
   | Keyed in-place reconciliation & `view-patch/v1` (`refresh-view`) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed views/slots; falls back to full screen) | Supported (reuses keyed DOM/slots; falls back to full refresh) |
   | `ViewMotion` (pan/press, bounds, rubber-band, snap points, cross-node bindings) | UIKit main-thread pan/press + spring settle | Android UI-thread `VelocityTracker` pan/press + spring settle | Pointer pan/press + rAF spring settle |
   | `ViewGestures.OnScrub` (press-and-hold vertical scrub gauge) | Floating gauge + live readout + haptics + VoiceOver `±Step` / `±FastStep` / exact actions | UI-thread scrub loop + haptic ticks + TalkBack `±Step` / `±FastStep` / exact actions (no visual gauge overlay) | Floating `document.body` gauge + live readout + keyboard actions-bar `±Step` / `±FastStep` / exact buttons |
+  | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Ignored | Ignored |
+  | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Press-and-hold scrub | Press-and-hold scrub |
+  | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Ignored | Ignored |
 
   UIKit also implements live watch on view-only screens, `ScreenTheme`, full-bleed screens, responsive
   `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and

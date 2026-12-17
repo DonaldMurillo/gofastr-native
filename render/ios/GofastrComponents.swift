@@ -1213,10 +1213,20 @@ struct MobileViewHoldAction: Decodable, Equatable {
     var localMutation: MobileLocalMutation? = nil
 }
 
+struct MobileViewSwipeAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let direction: String?
+    let touches: Int?
+    let haptic: String?
+    var localMutation: MobileLocalMutation? = nil
+}
+
 struct MobileViewDragSource: Decodable, Equatable {
     let payload: String
     let multiTouchRemove: Bool?
     let swirlMultiply: Bool?
+    let tapMultiply: Bool?
     let swirlMax: Int?
     let previewLabel: String?
     let previewTintHex: String?
@@ -1277,6 +1287,7 @@ struct MobileViewScrubAction: Decodable, Equatable {
     let step: Int?
     let fastStep: Int?
     let centerFraction: Double?
+    let instantDrag: Bool?
     let accentHex: String?
     let label: String?
     let haptic: String?
@@ -1285,6 +1296,7 @@ struct MobileViewScrubAction: Decodable, Equatable {
 struct MobileViewGestures: Decodable, Equatable {
     let onTap: MobileViewAction?
     let onHold: MobileViewHoldAction?
+    let onSwipe: MobileViewSwipeAction?
     let onScrub: MobileViewScrubAction?
     let draggable: MobileViewDragSource?
     let dropTarget: MobileViewDropZone?
@@ -1381,6 +1393,7 @@ struct MobileViewNode: Decodable, Equatable {
         case columns, minItemWidth, columnSpacing
         case open, overlayStyle, backdropHex, dismissAction, dismissLocalMutation
         case localState, localMutation, bindings
+        case localSourceKey
     }
 
     // Heap-backed copy-on-write storage keeps MobileViewNode pointer-sized (8 bytes)
@@ -1449,6 +1462,8 @@ struct MobileViewNode: Decodable, Equatable {
         var localState: [String: MobileLocalStateVar]?
         var localMutation: MobileLocalMutation?
         var bindings: MobileViewBindings?
+        // Set by MobileLocalStore.resolve. Go does not send it.
+        var localSourceKey: String?
 
         init(kind: String) {
             self.kind = kind
@@ -1513,6 +1528,7 @@ struct MobileViewNode: Decodable, Equatable {
             box.localState = try container.decodeIfPresent([String: MobileLocalStateVar].self, forKey: .localState)
             box.localMutation = try container.decodeIfPresent(MobileLocalMutation.self, forKey: .localMutation)
             box.bindings = try container.decodeIfPresent(MobileViewBindings.self, forKey: .bindings)
+            box.localSourceKey = try container.decodeIfPresent(String.self, forKey: .localSourceKey)
             return box
         }
 
@@ -1572,6 +1588,7 @@ struct MobileViewNode: Decodable, Equatable {
             clone.localState = localState
             clone.localMutation = localMutation
             clone.bindings = bindings
+            clone.localSourceKey = localSourceKey
             return clone
         }
 
@@ -1631,7 +1648,8 @@ struct MobileViewNode: Decodable, Equatable {
                 lhs.dismissLocalMutation == rhs.dismissLocalMutation &&
                 lhs.localState == rhs.localState &&
                 lhs.localMutation == rhs.localMutation &&
-                lhs.bindings == rhs.bindings
+                lhs.bindings == rhs.bindings &&
+                lhs.localSourceKey == rhs.localSourceKey
         }
     }
 
@@ -1712,6 +1730,9 @@ struct MobileViewNode: Decodable, Equatable {
     var localState: [String: MobileLocalStateVar]? { get { storage.localState } set { ensureUnique(); storage.localState = newValue } }
     var localMutation: MobileLocalMutation? { get { storage.localMutation } set { ensureUnique(); storage.localMutation = newValue } }
     var bindings: MobileViewBindings? { get { storage.bindings } set { ensureUnique(); storage.bindings = newValue } }
+    /// Set by MobileLocalStore.resolve, never sent by Go: the node's place
+    /// in Go's tree with hidden siblings counted. Unkeyed views match by it.
+    var localSourceKey: String? { get { storage.localSourceKey } set { ensureUnique(); storage.localSourceKey = newValue } }
 
     func applying(_ patch: MobileViewPatch) -> MobileViewNode? {
         var root = self
