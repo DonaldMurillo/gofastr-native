@@ -7,6 +7,13 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+- Fixed: UIKit `view/v1` screens kept live watch off after a view refresh
+  was still in flight when the screen disappeared or the app was suspended.
+  Those paths now clear the in-flight flag, and the screen reads the view
+  again when it returns before the watch resumes.
+- Tests: the WebView reduced-motion `fade-out` is sampled in headless
+  Chromium to check that it waits for `DelayMs`, and the Android
+  reduced-motion `fade-out` (first mount and keyed rebuild) runs on the JVM.
 - Fixed: the runtime no longer keeps the `value` of a `Secure`
   `ViewTextInput` in action receipts or continuation receipts, and does not
   pass it to presentation, file or service continuations. Retries are
@@ -210,6 +217,23 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- `extension/offlinemaps`: the Android adapter now refuses `download` unless
+  the renderer admitted it as a current foreground user action. It overrides
+  the adapter API 2 `perform` overload that carries the explicit-action flag,
+  so a continuation or deferred reply that arrives while the activity is
+  resumed settles as `cancelled` with a fixed message and fetches no tiles.
+  Direct calls without the flag count as not admitted. The resumed-activity
+  check still applies.
+- `extension/offlinemaps`: tests cover the admitted-action gate, a cancel
+  that arrives after a pack is committed (refused, and the download stays
+  completed), a failed tile write that settles with a fixed message and no
+  storage path, pack ID or tile coordinate, and the separate messages for
+  missing bounds, zoom or `maxBytes` keys. They also cover the earlier
+  path-leak, fetch, lifecycle and shared-policy fixes.
+- Docs: the offline maps, media library and status docs no longer say that
+  adapter API 2 `perform` does not receive the explicit-action flag. The
+  offline maps docs also say the Android SDK compile test skips without an
+  SDK platform and that the CI log does not show whether it ran.
 - Transfers: add checks for the resume and redirect guards that tests did not
   yet hold. A resumed Android download whose `206 Content-Range` starts before
   the staged offset, with no `Content-Length` or earlier total, now has a test

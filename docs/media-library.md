@@ -92,8 +92,8 @@ initialization.
   `pick-media` stages one user-selected item per invocation under adapter API 2
   (the pure-Java policy engine enforces multi-item batch bounds and rollback
   when multiple sources are supplied).
-- Adapter API 2 `Extensions.ServiceFactory.perform` does not receive Go's
-  explicit-action flag. The Android adapter gates every operation on a resumed
+- The Android adapter does not read the explicit-action flag that adapter API 2
+  passes to `Extensions.ServiceFactory.perform`. It gates every operation on a resumed
   foreground hosting activity tracked through
   `Application.ActivityLifecycleCallbacks` plus
   `!isFinishing() && !isDestroyed()`, settling as `cancelled` when the hosting

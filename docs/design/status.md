@@ -279,7 +279,10 @@ sources whose content changed.
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Press-and-hold scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Ignored | Ignored |
 
-  UIKit also implements live watch on view-only screens, `ScreenTheme`, full-bleed screens, responsive
+  UIKit also implements live watch on view-only screens. A view read dropped because the screen
+  disappeared or the app was suspended is read again when the screen returns, and the watch then
+  resumes (`TestUIKitViewRefreshSurvivesDisappear` pins this in the Swift source; a run against a live
+  app is **NOT RUN**). It also implements `ScreenTheme`, full-bleed screens, responsive
   `"center"` overlay max-width caps (620pt in `.regular` horizontal size class, 420pt in compact), and
   bounded `UIFontMetrics` Dynamic Type scaling (`size >= 36 ? size * 1.15 : min(size * 1.45, 40)`) in
   `applyTypography`. Each
@@ -342,9 +345,10 @@ sources whose content changed.
     spaces. These send `dragPayload`, `dropTarget`, `count` (1 or −1), and `remove` through the same code
     as a finger drop. Pan motions get **Move to** *snap point*, which moves at once and sends `OnSnap`
     with the finger path's `snapId`, `x`, and `y`.
-  - Reduce Motion: with the animator duration scale at 0, `spin`, `flip-y`, and `pulse` do not start and
-    snap settles are instant. On API 33 and later, a change to the scale stops or restarts the repeating
-    animations of the mounted tree.
+  - Reduce Motion: with the animator duration scale at 0, `spin`, `flip-y`, and `pulse` do not start,
+    a `fade-out` node hides after its delay without a transition, and snap settles are instant. On
+    API 33 and later, a change to the scale stops or restarts the repeating animations of the mounted
+    tree.
 
   WebView screen-reader and keyboard behavior for `view/v1` (`render/webview/view.go`,
   `render/webview/webview.js`):
@@ -376,7 +380,10 @@ sources whose content changed.
   compiles the renderer against `android-35`. `TestWebViewViewAccessibilityMarkup` checks the Go markup,
   and Node DOM tests in `render/webview/view.test.cjs` check the JavaScript builder's ARIA output, actions
   bar labels and values, disabled blocking, `ExcludeTargetID`, focus retention across a keyed patch, and
-  reduced-motion snaps. TalkBack, Switch Access, and hardware keyboard runs on an emulator or device, and
+  reduced-motion snaps. `TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath` runs the Android reduced-motion
+  `fade-out` on the JVM, and `TestWebViewReducedMotionFadeOutWaitsForDelay` (`internal/simtest`) samples
+  a delayed `fade-out` in headless Chromium with and without reduced motion; it skips when no Chromium
+  is installed. TalkBack, Switch Access, and hardware keyboard runs on an emulator or device, and
   VoiceOver, NVDA, Narrator, and Orca runs against WebView, are **NOT RUN**.
 - **Composable views in the GPU desktop window (`view/v1`, `view-patch/v1`)**:
   `render/desktop` advertises both capabilities on Windows, macOS and Linux
@@ -2023,11 +2030,10 @@ with cancellation (staging cleanup runs when the worker next checks
 cancellation, up to socket timeouts), deletion without following links, and
 orphan `.tmp` sweeping on `clear`, including dangling symlinks.
 `GofastrOfflineMaps.java` shares one process-wide `OfflineMapsPolicy` per
-canonical app-private storage root, requires a resumed
-hosting activity to start `download` (adapter API 2 does not pass Go's
-explicit-action flag, so continuations or deferred replies while resumed are
-not refused at the adapter boundary), and ties each lifecycle callback to its
-operation. Parsing, I/O and platform failures return fixed messages without
+canonical app-private storage root, requires an admitted foreground action
+(the explicit-action flag adapter API 2 passes to `perform`) and a resumed
+hosting activity to start `download`, so continuations and deferred replies
+settle as `cancelled`, and ties each lifecycle callback to its operation. Parsing, I/O and platform failures return fixed messages without
 OS paths or tile coordinates. The adapter uses `ExtensionHost` and standard
 Android API 24+ APIs. See [offline maps](../offline-maps.md).
 
@@ -2042,12 +2048,14 @@ dependency error messages, and traversal refusal) and unmodified
 `GofastrOfflineMaps.java` (`TestAndroidGofastrOfflineMapsAdapterJVM` against minimal Android stubs,
 including process-wide policy sharing, resumed-activity gating, metered/offline
 checks, operation-scoped pause/stop/destroy callbacks with delayed removal,
-fixed messages for malformed bounds and executor rejection, and cleanup of
+fixed messages for malformed bounds, missing keys, executor rejection and a
+failed tile write (no storage path, pack ID or tile coordinate), and cleanup of
 live and dangling symlinks). Local runs with Android SDK platform
 `android-36` verified `TestAndroidOfflineMapsCompileAgainstSDK`
 (`javac --release 11`) and `gofastr-native extension check --pkg
-./extension/offlinemaps --java`. The package-level CI log omits individual
-test outcomes. Android emulator runtime, physical-device
+./extension/offlinemaps --java`. The compile test skips without an SDK
+platform `android.jar`, and the package-level CI log does not show whether it
+compiled or skipped. Android emulator runtime, physical-device
 offline map pack downloads over real tile servers, hardware metered/unmetered
 transitions, and TalkBack checks are **NOT RUN**.
 
@@ -2077,9 +2085,9 @@ opaque tokens shared process-wide across activity recreation, exported
 thumbnails are bounded to 36 KiB / 512 px within `extension.MaxServiceResult`,
 and I/O errors settle with fixed path-free messages. Operations require a
 resumed hosting activity tracked through
-`Application.ActivityLifecycleCallbacks` (adapter API 2 `ServiceFactory.perform`
-does not receive Go's explicit-action flag, and `ExtensionHost.choose` delivers
-a single `Uri` per picker launch). WebView omits the adapter and settles
+`Application.ActivityLifecycleCallbacks` (the adapter does not read the
+explicit-action flag that adapter API 2 passes to `perform`, and
+`ExtensionHost.choose` delivers a single `Uri` per picker launch). WebView omits the adapter and settles
 as `unsupported`.
 
 Go checks cover `extensiontest.Check`, `extensionlint.Static`, request and

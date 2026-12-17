@@ -47,11 +47,13 @@ public final class GofastrOfflineMapsAdapterTest {
         testCapabilitiesAndInvalidRequests(new File(base, "caps"));
         testBoundsKeyValidation(new File(base, "bounds"));
         testExecutorExceptionUsesFixedMessage(new File(base, "executor"));
+        testTileWriteFailureHidesStoragePath(new File(base, "write-failure"));
         testAndroidNetworkPolicyMeteredAndOffline(new File(base, "network"));
         testSingleSettleSink(new File(base, "sink"));
         testLifecyclePauseStopDestroyFiltering(new File(base, "lifecycle"));
         testProcessWidePolicySharing(new File(base, "shared-policy"));
         testResumedActivityGate(new File(base, "resumed-gate"));
+        testAdmittedActionGate(new File(base, "admitted-gate"));
         System.out.println("GofastrOfflineMapsAdapterTest PASS");
     }
 
@@ -102,6 +104,8 @@ public final class GofastrOfflineMapsAdapterTest {
             req.optJSONObject("bounds").remove(key);
             JSONObject out = performSync(adapter, env.host, req);
             assertEq("failed", out.optString("status", ""), "missing bounds." + key + " rejected");
+            assertEq("Bounds require south, west, north, and east.", out.optString("message", ""),
+                    "missing bounds." + key + " uses the bounds-key message");
         }
 
         // Missing zoom/maxBytes keys
@@ -110,6 +114,8 @@ public final class GofastrOfflineMapsAdapterTest {
             req.remove(key);
             JSONObject out = performSync(adapter, env.host, req);
             assertEq("failed", out.optString("status", ""), "missing " + key + " rejected");
+            assertEq("Download requires minZoom, maxZoom, and maxBytes.", out.optString("message", ""),
+                    "missing " + key + " uses the required-key message");
         }
 
         JSONObject malformedBounds = validDownloadJson();
@@ -137,6 +143,31 @@ public final class GofastrOfflineMapsAdapterTest {
                 "executor exception uses fixed message");
         assertEq("completed", performSync(adapter, env.host, validDownloadJson()).optString("status", ""),
                 "executor exception releases policy slot");
+    }
+
+    private static void testTileWriteFailureHidesStoragePath(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        TestEnv env = new TestEnv(root, true, false);
+        env.resume();
+        File storage = new File(root, "gofastr-offlinemaps");
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> {
+            // Put a directory where the tile file goes, so the tile write
+            // fails with an IOException naming the private storage path.
+            File[] staging = storage.listFiles((dir, name) -> name.endsWith(".tmp"));
+            assertTrue(staging != null && staging.length == 1, "one staging directory exists");
+            assertTrue(new File(staging[0], "tiles/0/0/0.png").mkdirs(), "create directory at tile path");
+            return PNG_TILE;
+        });
+        JSONObject out = performSync(adapter, env.host, validDownloadJson());
+        assertEq("failed", out.optString("status", ""), "tile write failure fails download");
+        String message = out.optString("message", "");
+        assertEq("Offline map download failed.", message, "tile write failure uses fixed message");
+        for (String secret : new String[] {
+                root.getPath(), root.getName(), "gofastr-offlinemaps", "mappack-", ".tmp", "tiles", "0.png" }) {
+            assertTrue(!message.contains(secret), "settled message must not contain " + secret);
+        }
+        String[] left = storage.list();
+        assertEq(0, left == null ? 0 : left.length, "tile write failure leaves no staging or pack");
     }
 
     private static void testAndroidNetworkPolicyMeteredAndOffline(File root) throws Exception {
@@ -226,7 +257,7 @@ public final class GofastrOfflineMapsAdapterTest {
                     } catch (InterruptedException ignored) {}
                     return PNG_TILE;
                 });
-                adapter.perform(env.host, validDownloadJson(), payload -> {
+                adapter.perform(env.host, validDownloadJson(), true, null, payload -> {
                     outRef.set(payload);
                     settled.countDown();
                 });
@@ -287,7 +318,7 @@ public final class GofastrOfflineMapsAdapterTest {
             });
             GofastrOfflineMaps adapter2 = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
 
-            adapter1.perform(env1.host, validDownloadJson(), payload -> {
+            adapter1.perform(env1.host, validDownloadJson(), true, null, payload -> {
                 firstOut.set(payload);
                 firstDone.countDown();
             });
@@ -337,9 +368,9 @@ public final class GofastrOfflineMapsAdapterTest {
             GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> PNG_TILE);
             AtomicReference<JSONObject> firstOut = new AtomicReference<>();
             AtomicReference<JSONObject> secondOut = new AtomicReference<>();
-            adapter.perform(first.host, validDownloadJson(), firstOut::set);
+            adapter.perform(first.host, validDownloadJson(), true, null, firstOut::set);
             assertEq(2, firstPosts.size(), event + ": removal and delivery still queued for first activity");
-            adapter.perform(second, validDownloadJson(), secondOut::set);
+            adapter.perform(second, validDownloadJson(), true, null, secondOut::set);
             assertEq(1, secondWork.size(), event + ": second activity acquired the shared policy slot");
 
             if ("pause".equals(event)) {
@@ -408,6 +439,55 @@ public final class GofastrOfflineMapsAdapterTest {
         assertEq(1, fetches.get(), "destroyed activity performs zero fetches");
     }
 
+    private static void testAdmittedActionGate(File root) throws Exception {
+        GofastrOfflineMaps.resetForTests();
+        AtomicInteger fetches = new AtomicInteger(0);
+        TestEnv env = new TestEnv(root, true, false);
+        env.resume();
+        GofastrOfflineMaps adapter = new GofastrOfflineMaps((url, max, cancelled) -> {
+            fetches.incrementAndGet();
+            return PNG_TILE;
+        });
+        String refusal = "Offline map download requires a user action.";
+
+        // 1. Renderer overload with admittedAction=false on a resumed activity -> cancelled, no fetch.
+        JSONObject notAdmitted = performSync(adapter, env.host, validDownloadJson(), false);
+        assertEq("cancelled", notAdmitted.optString("status", ""), "unadmitted download is cancelled");
+        assertEq(refusal, notAdmitted.optString("message", ""), "unadmitted download uses the fixed message");
+        assertEq(0, fetches.get(), "unadmitted download performs zero fetches");
+
+        // 2. The 4-argument overload forwards the flag.
+        CountDownLatch fourArg = new CountDownLatch(1);
+        AtomicReference<JSONObject> fourOut = new AtomicReference<>();
+        adapter.perform(env.host, validDownloadJson(), false, payload -> {
+            fourOut.set(payload);
+            fourArg.countDown();
+        });
+        assertTrue(fourArg.await(5, TimeUnit.SECONDS), "4-argument perform settled");
+        assertEq("cancelled", fourOut.get().optString("status", ""), "4-argument unadmitted download is cancelled");
+        assertEq(0, fetches.get(), "4-argument unadmitted download performs zero fetches");
+
+        // 3. The 3-argument overload carries no flag and is treated as not admitted.
+        CountDownLatch threeArg = new CountDownLatch(1);
+        AtomicReference<JSONObject> threeOut = new AtomicReference<>();
+        adapter.perform(env.host, validDownloadJson(), payload -> {
+            threeOut.set(payload);
+            threeArg.countDown();
+        });
+        assertTrue(threeArg.await(5, TimeUnit.SECONDS), "3-argument perform settled");
+        assertEq("cancelled", threeOut.get().optString("status", ""), "3-argument download is cancelled");
+        assertEq(0, fetches.get(), "3-argument download performs zero fetches");
+
+        // 4. Reads and deletes do not need an admitted action.
+        JSONObject list = performSync(adapter, env.host, new JSONObject().put("operation", "list"), false);
+        assertEq("completed", list.optString("status", ""), "unadmitted list completes");
+
+        // 5. Admitted and resumed -> download runs.
+        JSONObject admitted = performSync(adapter, env.host, validDownloadJson(), true);
+        assertEq("completed", admitted.optString("status", ""), "admitted download completes");
+        assertEq(1, fetches.get(), "admitted download fetches the tile");
+    }
+
     private static JSONObject validDownloadJson() throws JSONException {
         return new JSONObject()
                 .put("operation", "download")
@@ -425,10 +505,16 @@ public final class GofastrOfflineMapsAdapterTest {
                 .put("allowMetered", false);
     }
 
+    /** Calls the overload the renderer uses, with an admitted foreground action. */
     private static JSONObject performSync(GofastrOfflineMaps adapter, ExtensionHost host, JSONObject req) throws Exception {
+        return performSync(adapter, host, req, true);
+    }
+
+    private static JSONObject performSync(GofastrOfflineMaps adapter, ExtensionHost host, JSONObject req,
+                                          boolean admittedAction) throws Exception {
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<JSONObject> out = new AtomicReference<>();
-        adapter.perform(host, req, payload -> {
+        adapter.perform(host, req, admittedAction, new Object(), payload -> {
             out.set(payload);
             latch.countDown();
         });

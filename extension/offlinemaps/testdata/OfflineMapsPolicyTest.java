@@ -58,6 +58,7 @@ public final class OfflineMapsPolicyTest {
         testFetchHttpsTileGuards();
         testBusyGuard(new File(base, "busy"));
         testCancelAfterLastTilePreventsCommit(new File(base, "precommit-cancel"));
+        testCancelAfterCommitIsRefused(new File(base, "postcommit-cancel"));
         testCommitTimeMaxPacksRecheck(new File(base, "commit-maxpacks"));
         testReadMetadataIntegrity(new File(base, "metadata-integrity"));
         testSafeMessageAndPathSanitization(new File(base, "sanitize"));
@@ -520,6 +521,28 @@ public final class OfflineMapsPolicyTest {
         } finally {
             bg.shutdownNow();
         }
+    }
+
+    private static void testCancelAfterCommitIsRefused(File root) {
+        OfflineMapsPolicy policy = newPolicy(
+                root,
+                (url, max, cancelled) -> PNG_TILE,
+                fixedNetwork(true, false),
+                () -> 1_700_000_000_000L,
+                () -> sequentialId(1));
+        AtomicReference<Boolean> cancelResult = new AtomicReference<>();
+        // A pause after the pack is renamed into place but before the task finishes must not
+        // report the download as cancelled: the pack is already stored.
+        policy.afterCommitForTests = () -> cancelResult.set(policy.cancel("o", "Cancelled."));
+
+        OfflineMapsPolicy.Bounds b = new OfflineMapsPolicy.Bounds(0, 0, 0, 0);
+        OfflineMapsPolicy.DownloadRequest req = new OfflineMapsPolicy.DownloadRequest(
+                "Late Cancel", VALID_URL, "© Example", b, 0, 0, 1024, false);
+
+        OfflineMapsPolicy.Outcome out = runSingle(sink -> policy.performDownload(req, "o", DIRECT, sink));
+        assertEq(Boolean.FALSE, cancelResult.get(), "cancel after commit is refused");
+        assertEq("completed", out.status, "cancel after commit keeps the completed result");
+        assertEq(1, countPackEntries(root), "cancel after commit keeps the stored pack");
     }
 
     private static void testCancelAfterLastTilePreventsCommit(File root) {
