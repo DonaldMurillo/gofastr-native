@@ -1133,7 +1133,9 @@ final class ViewTree {
         if (equal && flex <= 0f) flex = 1f;
         int w = orientation == LinearLayout.HORIZONTAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
         int h = orientation == LinearLayout.VERTICAL && flex > 0f ? 0 : ViewGroup.LayoutParams.WRAP_CONTENT;
-        if (orientation == LinearLayout.VERTICAL && (style == null || style.optDouble("width", 0) <= 0)) {
+        if (orientation == LinearLayout.VERTICAL && !"spacer".equals(kind)
+                && (align == null || align.isEmpty() || "fill".equals(align))
+                && (style == null || style.optDouble("width", 0) <= 0)) {
             w = ViewGroup.LayoutParams.MATCH_PARENT;
         }
         if (orientation == LinearLayout.HORIZONTAL && !"spacer".equals(kind)
@@ -4812,6 +4814,7 @@ final class ViewTree {
             if (layer.getParent() != host) {
                 if (layer.getParent() instanceof ViewGroup) ((ViewGroup) layer.getParent()).removeView(layer);
                 host.addView(layer, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                layer.requestApplyInsets();
                 newlyAttached.add(layer);
             } else {
                 layer.bringToFront();
