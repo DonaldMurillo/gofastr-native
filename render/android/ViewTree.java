@@ -291,7 +291,7 @@ final class ViewTree {
                     return true;
                 }
                 boolean handled = super.dispatchTouchEvent(ev);
-                return handled || activeHold != null;
+                return handled || activeHold != null || hasActiveSwipeCandidate();
             }
         };
         GofastrActivity.identify(this.root, VIEW_ID);
@@ -2603,6 +2603,26 @@ final class ViewTree {
         }
     }
 
+    /** Whether the current pointer stream started inside at least one enabled swipe target. */
+    private boolean hasActiveSwipeCandidate() {
+        if (swipePointers.isEmpty() || swipeEntries.isEmpty()) return false;
+        float[] bounds = new float[4];
+        for (int i = swipeEntries.size() - 1; i >= 0; i--) {
+            SwipeEntry entry = swipeEntries.get(i);
+            if (entry.disabled || entry.mounted.actionsDisabled) continue;
+            if (!viewScreenRect(entry.view, bounds)) continue;
+            boolean allInside = true;
+            for (float[] pt : swipePointers.values()) {
+                if (pt[0] < bounds[0] || pt[0] > bounds[2] || pt[1] < bounds[1] || pt[1] > bounds[3]) {
+                    allInside = false;
+                    break;
+                }
+            }
+            if (allInside) return true;
+        }
+        return false;
+    }
+
     private boolean tryFireSwipe() {
         if (swipePointers.isEmpty()) return false;
         float minDist = dpFloat(36);
@@ -2668,16 +2688,24 @@ final class ViewTree {
         }
     }
 
-    /** Returns view when roomy enough for the vertical scrub gauge, or walks up to a roomy ancestor (e.g. a rotated card). */
+    /** Only plain FrameLayouts (ZStack, Box, ViewTree root) can overlay a child without affecting stack/scroll layout. */
+    private static boolean isOverlayCapableHost(View v) {
+        return v instanceof FrameLayout
+                && !(v instanceof ScrollView)
+                && !(v instanceof HorizontalScrollView)
+                && !(v instanceof SidewaysRotateFrame);
+    }
+
+    /** Returns view when roomy enough and overlay-capable for the vertical scrub gauge, or walks up to a roomy FrameLayout ancestor. */
     private ViewGroup resolveScrubOverlayHost(View view) {
-        if (view instanceof ViewGroup && view.getWidth() >= dp(120) && view.getHeight() >= dp(120)) {
+        if (isOverlayCapableHost(view) && view.getWidth() >= dp(120) && view.getHeight() >= dp(120)) {
             return (ViewGroup) view;
         }
         android.view.ViewParent p = view.getParent();
         while (p instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) p;
             if (vg == root) return root;
-            if (vg.getWidth() >= dp(140) && vg.getHeight() >= dp(140)) {
+            if (isOverlayCapableHost(vg) && vg.getWidth() >= dp(140) && vg.getHeight() >= dp(140)) {
                 return vg;
             }
             p = vg.getParent();
