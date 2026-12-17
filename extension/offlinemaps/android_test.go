@@ -294,6 +294,14 @@ public final class Extensions {
         Map<String, String> capabilities(ExtensionHost host);
         Map<String, List<String>> supportedOperations(ExtensionHost host);
         void perform(ExtensionHost host, JSONObject request, Consumer<JSONObject> result) throws Exception;
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, result);
+        }
+        default void perform(ExtensionHost host, JSONObject request, boolean admittedAction, Object owner,
+                             Consumer<JSONObject> result) throws Exception {
+            perform(host, request, admittedAction, result);
+        }
     }
 }
 `,
