@@ -1293,11 +1293,22 @@ struct MobileViewScrubAction: Decodable, Equatable {
     let haptic: String?
 }
 
+struct MobileViewDrawAction: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let strokeColorHex: String?
+    let glowColorHex: String?
+    let strokeWidth: Double?
+    let commitDelayMs: Int?
+    let haptic: String?
+}
+
 struct MobileViewGestures: Decodable, Equatable {
     let onTap: MobileViewAction?
     let onHold: MobileViewHoldAction?
     let onSwipe: MobileViewSwipeAction?
     let onScrub: MobileViewScrubAction?
+    let onDraw: MobileViewDrawAction?
     let draggable: MobileViewDragSource?
     let dropTarget: MobileViewDropZone?
     let motion: MobileViewMotion?

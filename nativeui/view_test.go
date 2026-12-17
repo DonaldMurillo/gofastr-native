@@ -703,3 +703,75 @@ func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestViewOnDrawValidation(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	actions := map[string]Handle{"cast_rune": noop}
+
+	srcVals := map[string]string{"mode": "arcane"}
+	pad := Box().WithID("rune-pad").OnDraw(DrawAction{
+		Action:         "cast_rune",
+		Values:         srcVals,
+		StrokeColorHex: "#F59E0B",
+		GlowColorHex:   "#A855F7",
+		StrokeWidth:    6.0,
+		CommitDelayMs:  360,
+		Haptic:         "medium",
+	})
+	if err := validateViewTree(pad, actions, nil); err != nil {
+		t.Fatalf("valid onDraw rejected: %v", err)
+	}
+	if !viewHasAction(pad, "cast_rune") {
+		t.Fatalf("expected viewHasAction true for onDraw action")
+	}
+	disabledPad := pad
+	disabledPad.Disabled = true
+	if viewHasAction(disabledPad, "cast_rune") {
+		t.Fatalf("expected viewHasAction false for disabled onDraw node")
+	}
+	srcVals["mode"] = "mutated"
+	if pad.Gestures.OnDraw.Values["mode"] != "arcane" {
+		t.Fatalf("OnDraw builder did not deep-copy Values")
+	}
+
+	prev := Box().WithID("rune-pad")
+	patch, ok := DiffView(&prev, &pad)
+	if !ok {
+		t.Fatalf("DiffView failed for OnDraw change")
+	}
+	applied, err := ApplyViewPatch(&prev, patch)
+	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnDraw == nil {
+		t.Fatalf("ApplyViewPatch lost OnDraw: err=%v applied=%+v", err, applied)
+	}
+	if applied.Gestures.OnDraw.Action != "cast_rune" || applied.Gestures.OnDraw.CommitDelayMs != 360 || applied.Gestures.OnDraw.GlowColorHex != "#A855F7" {
+		t.Fatalf("ApplyViewPatch corrupted OnDraw: %+v", applied.Gestures.OnDraw)
+	}
+	applied.Gestures.OnDraw.Values["mode"] = "patched"
+	if pad.Gestures.OnDraw.Values["mode"] != "arcane" {
+		t.Fatalf("cloneViewGestures did not deep-copy OnDraw.Values")
+	}
+
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"undeclared action", Box().OnDraw(DrawAction{Action: "missing"}), "undeclared onDraw action"},
+		{"empty action", Box().OnDraw(DrawAction{}), "undeclared onDraw action"},
+		{"bad values key", Box().OnDraw(DrawAction{Action: "cast_rune", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"bad stroke color", Box().OnDraw(DrawAction{Action: "cast_rune", StrokeColorHex: "gold"}), "invalid onDraw strokeColorHex"},
+		{"bad glow color", Box().OnDraw(DrawAction{Action: "cast_rune", GlowColorHex: "purple"}), "invalid onDraw glowColorHex"},
+		{"negative stroke width", Box().OnDraw(DrawAction{Action: "cast_rune", StrokeWidth: -1}), "invalid onDraw strokeWidth"},
+		{"oversized stroke width", Box().OnDraw(DrawAction{Action: "cast_rune", StrokeWidth: 50}), "invalid onDraw strokeWidth"},
+		{"negative commit delay", Box().OnDraw(DrawAction{Action: "cast_rune", CommitDelayMs: -1}), "invalid onDraw commitDelayMs"},
+		{"oversized commit delay", Box().OnDraw(DrawAction{Action: "cast_rune", CommitDelayMs: 4000}), "invalid onDraw commitDelayMs"},
+		{"bad haptic", Box().OnDraw(DrawAction{Action: "cast_rune", Haptic: "buzz"}), "unsupported haptic"},
+		{"vector-only draw needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnDraw(DrawAction{Action: "cast_rune"}), "accessibilityLabel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

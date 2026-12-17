@@ -592,6 +592,13 @@ func (v View) OnScrub(scrub ScrubAction) View {
 	return v.editGestures(func(g *ViewGestures) { g.OnScrub = &cp })
 }
 
+// OnDraw returns a copy of v with a freehand multi-stroke drawing surface.
+func (v View) OnDraw(draw DrawAction) View {
+	cp := draw
+	cp.Values = maps.Clone(draw.Values)
+	return v.editGestures(func(g *ViewGestures) { g.OnDraw = &cp })
+}
+
 // DragOption configures a drag source added with View.Draggable.
 type DragOption func(*DragSource)
 
