@@ -62,6 +62,9 @@ only the standard Android SDK `android.location.Geocoder` and
 - **Lifecycle and bounds**: Enforces one active lookup at a time, single
   settlement, deadline timeout, late-callback suppression, non-sensitive error
   messages, UTF-8 byte-safe field sanitization/truncation, and result capping.
+  Sanitization collapses every Unicode space, no-break spaces included, so a
+  provider field made only of spaces is dropped rather than failing Go
+  validation of the whole result.
   On activity pause, owner loss, or disposal, the adapter settles the Go task
   as `cancelled` and discards late replies. On API 24–32, the worker skips
   dispatch if the task settles while the lookup is queued, including on timeout.
@@ -85,7 +88,8 @@ renderers without a compiled adapter settle requests as `unsupported`.
   controlled doubles, covering capability discovery, unavailable provider
   settlement, forward (bounded and unbounded) and reverse lookups, zero-place
   results, coordinate and request-key rejection, UTF-8 truncation and
-  control-character sanitization, result capping, non-sensitive error mapping,
+  control-character sanitization, dropping fields made only of runes that Go's
+  `unicode.IsSpace` accepts, result capping, non-sensitive error mapping,
   deadline timeouts, single active lookup, single settlement, stale-callback
   token fencing across consecutive lookups, pause/stop/destroy/activity-switch
   teardown, and suppression of queued API 24–32 lookups after pause, destroy,
