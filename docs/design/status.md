@@ -6331,9 +6331,13 @@ runs are **NOT RUN**.
 UIKit opens the Photos picker or live scanner only when the service runner's
 `canPresent` holds (`admittedAction && isForegroundActive()`); continuations,
 legacy dispatches and deferred replies are not admitted and settle as
-`cancelled`. A Linux source contract test covers the gate and its wiring;
-the Mac Catalyst runner check runs only in macOS CI. Simulator and hardware
-acceptance of the gate is **NOT RUN**.
+`cancelled`. A Linux source contract test covers the gate and its wiring,
+including the `admittedAction` argument the screen passes to the runner and
+the foreground check the runner repeats at execution. The Mac Catalyst check
+runs only in macOS CI: it runs the runner directly and sends AR placement
+replies from the Go runtime through the screen controller (a continuation, an
+app that leaves the foreground before execution, and a reply not admitted on
+arrival). Simulator and hardware acceptance of the gate is **NOT RUN**.
 
 WebView advertises `scanner/v1` with the operations its secure document and
 browser detector support. `image` uses the local picker and bitmap APIs. `live`

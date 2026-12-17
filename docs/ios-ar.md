@@ -50,8 +50,10 @@ while its screen is still the visible, active foreground screen. A request
 from a continuation, a legacy dispatch or a deferred reply, or one that
 arrives after the screen left the foreground, settles as `cancelled` with the
 message "AR placement requires a user action." before the screen or the
-camera permission prompt can appear. `ar.Check` shows no UI and runs without
-an admitted action. On a supported device, the camera opens after permission
+camera permission prompt can appear. The admission check comes before the
+device check, so an unadmitted placement on a device that cannot place
+anchors settles as `cancelled`, not `unsupported`, as on Android. `ar.Check`
+shows no UI and runs without an admitted action. On a supported device, the camera opens after permission
 is granted. Move the device until it detects
 a horizontal or vertical surface, then tap it or aim the reticle and choose
 **Place at center**. **Done** becomes available after ARKit adds the anchor.
@@ -79,7 +81,11 @@ stale authorization, invalid anchor data, and cleanup before one-shot settlement
 `TestUIKitScanARAdmissionSourceContract` checks the admission gate on any OS.
 `TestUIKitScanARAdmissionGate` runs the service runner with Mac Catalyst in
 CI and checks that `place` settles as `cancelled` without an admitted
-foreground action while `check` still completes. That check needs macOS with
+foreground action while `check` still completes. It also sends `place`
+replies from the Go runtime through the screen controller and the foreground
+coordinator, and checks that a continuation, an app that leaves the
+foreground between the reply and execution, and a reply that was not
+admitted when it arrived each settle as `cancelled`. That check needs macOS with
 Xcode and is **NOT RUN** outside CI.
 The iOS device and simulator SDK builds link the example with generated Go
 bindings. The source-wiring check also runs on hosts without Xcode.

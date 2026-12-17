@@ -114,9 +114,11 @@ visible, active foreground screen. A request from a continuation (the reply
 to a presentation, file or service result), a legacy dispatch or a deferred
 reply is not admitted. Neither is one that arrives after the app or screen
 left the foreground. Such a scan settles as `cancelled` with the message
-"Barcode scanning requires a user action." before any UI opens. On iOS this
-check comes before the mode check, so a non-admitted request for a mode the
-device lacks also settles as `cancelled`.
+"Barcode scanning requires a user action." before any UI opens. As on
+Android, this check comes before the mode check, so a non-admitted request
+for a mode the device lacks also settles as `cancelled`. Android also checks
+the requested code formats first and reports formats it cannot read as
+`unsupported` before the admission check; iOS has no such format check.
 
 `image` uses the system Photos picker without requesting access to the photo
 library or camera. `live` is additionally available when the app has nonblank
@@ -137,11 +139,17 @@ Cancellation retires the provider work and ignores late callbacks. A scan
 settles once. Go receives the code and format. The app saves no image or video.
 
 `TestUIKitScanARAdmissionSourceContract` checks the gate and the
-admitted-action wiring on any OS. `TestUIKitScanARAdmissionGate` runs the
-UIKit service runner with Mac Catalyst in the `macOS UIKit (2/3)` CI job: it
-checks that no scan presents UI without an admitted foreground action. That
-check needs macOS with Xcode and is **NOT RUN** outside CI. Hardware and
-simulator acceptance of the gate is **NOT RUN**.
+admitted-action wiring on any OS: the admission the screen computes for a
+reply, the `admittedAction` argument it passes to the foreground coordinator,
+and the foreground check the runner repeats when it executes.
+`TestUIKitScanARAdmissionGate` runs the UIKit service runner with Mac Catalyst
+in the `macOS UIKit (2/3)` CI job: it checks that no scan presents UI without
+an admitted foreground action. It also drives AR placement replies from the Go
+runtime through the screen controller and the foreground coordinator: a
+continuation, an app that leaves the foreground between the reply and
+execution, and a reply that was not admitted when it arrived all settle as
+`cancelled`. That check needs macOS with Xcode and is **NOT RUN** outside CI.
+Hardware and simulator acceptance of the gate is **NOT RUN**.
 
 The CLI includes camera purpose text by default. Use an accurate purpose such
 as `--camera-usage 'Scan a code when you choose Scan code.'`. An empty
