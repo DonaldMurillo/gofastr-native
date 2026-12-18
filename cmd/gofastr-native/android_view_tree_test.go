@@ -1865,6 +1865,9 @@ class ScrollViewsFixture {
     public static void main(String[] args) {
         Context ctx = new Context();
 
+        check(newScreenScrollView(ctx) instanceof BoundedScrollView,
+            "screen scroll containers must use the protected scroll view");
+
         // 1. Overflow threshold checks
         check(!scrollOverflows(80, 0), "zero viewport must not overflow");
         check(!scrollOverflows(120, 120), "equal extent must not overflow");
@@ -1946,6 +1949,15 @@ class ScrollViewsFixture {
         check(vScroll.superInterceptCalls == 0, "super.onInterceptTouchEvent must not run while yielding to SeekBar");
         vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 90, 10));
 
+        vScroll.scrollTo(0, 200);
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 20)),
+            "vertical scroll offset must map the visible touch to the enabled slider");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+        check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 60)),
+            "vertical scroll offset must map the next row to the disabled slider");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 60));
+        vScroll.scrollTo(0, 0);
+
         // Enabled single-touch DrawOverlayView yields and stops active fling
         vScroll.superInterceptCalls = 0;
         vScroll.smoothScrollZeroCalls = 0;
@@ -2001,6 +2013,11 @@ class ScrollViewsFixture {
         check(hScroll.smoothScrollZeroCalls == 2,
             "horizontal scroll view must stop active fling before yielding to SeekBar");
         hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 25));
+        hSlider.setBounds(210, 10, 180, 40);
+        hScroll.scrollTo(200, 0);
+        check(!hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 25)),
+            "horizontal scroll offset must map the visible touch to the enabled slider");
+        hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 25));
 
         // 5. Nested vertical BoundedScrollView inside overflowing outer ScrollView
         BoundedScrollView outer = new BoundedScrollView(ctx);
@@ -2018,6 +2035,27 @@ class ScrollViewsFixture {
         // Dragging down (dy > 0) at top edge (canScrollVertically(-1) == false): releases to outer
         inner.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 110));
         check(!outer.disallowIntercept, "inner scroll view must hand off to outer ScrollView at scroll boundary");
+
+        // After the inner view takes over the stream, Android sends the remaining
+        // drag through onTouchEvent. Reaching the bottom should release the outer view.
+        MotionEvent innerDown = new MotionEvent(MotionEvent.ACTION_DOWN, 40, 100);
+        inner.onInterceptTouchEvent(innerDown);
+        inner.onTouchEvent(innerDown);
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 80));
+        check(outer.disallowIntercept, "inner touch handler must keep the claim while it can scroll");
+        inner.superCanDown = false;
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 60));
+        check(!outer.disallowIntercept, "inner touch handler must release the claim at the bottom edge");
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 60));
+
+        inner.superCanDown = true;
+        for (int endAction : new int[] { MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL }) {
+            inner.onInterceptTouchEvent(innerDown);
+            inner.onTouchEvent(innerDown);
+            check(outer.disallowIntercept, "new inner drag must claim the outer scroll view");
+            inner.onTouchEvent(new MotionEvent(endAction, 40, 100));
+            check(!outer.disallowIntercept, "ending the inner touch stream must release the outer scroll view");
+        }
 
         // Nested vertical BoundedScrollView inside horizontal scroll view must NOT claim parent intercept
         BoundedHorizontalScrollView hOuter = new BoundedHorizontalScrollView(ctx);
