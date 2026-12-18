@@ -182,8 +182,9 @@ jobs:
           key: go-lint-${{ runner.os }}-${{ github.sha }}
 
   cross-vet:
-    # Vets packages whose Go file sets differ on macOS or Windows (CGO_ENABLED=0)
-    # in parallel with `lint`.
+    # Vets the affected package closure on macOS and Windows (CGO_ENABLED=0) on
+    # PRs, and every package on main, merge_group, and workflow_dispatch, in
+    # parallel with `lint`.
     name: cross-vet (darwin · windows)
     runs-on: ubuntu-latest
     timeout-minutes: 15
