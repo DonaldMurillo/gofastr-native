@@ -61,4 +61,17 @@ func TestPrepareAndLinkExecutable(t *testing.T) {
 	if strings.TrimSpace(string(out)) != "hi cache" {
 		t.Fatalf("got %q, want %q", strings.TrimSpace(string(out)), "hi cache")
 	}
+
+	// Removing an object while leaving ready in place must self-heal instead of
+	// returning a broken cache entry.
+	if err := os.Remove(pre2.ObjPaths[0]); err != nil {
+		t.Fatal(err)
+	}
+	pre3, err := Prepare(ctx, t, spec)
+	if err != nil {
+		t.Fatalf("self-heal after missing object: %v", err)
+	}
+	if _, err := os.Stat(pre3.ObjPaths[0]); err != nil {
+		t.Fatalf("rebuilt object missing: %v", err)
+	}
 }

@@ -1,3 +1,5 @@
+//gofastr:test-reads render/webview/webview.js render/android/ViewTree.java render/ios/GofastrViewTreeControls.swift
+
 package nativeui
 
 import (

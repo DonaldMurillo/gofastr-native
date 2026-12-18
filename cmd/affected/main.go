@@ -45,7 +45,6 @@ var alwaysAll = []string{
 	"go.work.sum",
 	"cmd/affected/",
 	".github/workflows/ci.yml",
-	"scripts/content-mtimes.sh",
 	"scripts/go-cache-prune.sh",
 	"scripts/go-test-shard.sh",
 }
@@ -165,7 +164,7 @@ func main() {
 	}
 	opts.root = strings.TrimSpace(root)
 
-	pkgs, changed, err := compute(opts)
+	pkgs, err := compute(opts)
 	if err != nil {
 		fatal(err)
 	}
@@ -184,7 +183,7 @@ func main() {
 	fmt.Fprintf(os.Stderr, "affected: %d package(s)\n", len(pkgs))
 	c := exec.Command(cmd[0], append(cmd[1:], pkgs...)...)
 	c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
-	c.Env = changeEnv(commandEnv(), changed, os.Stderr)
+	c.Env = commandEnv()
 	if err := c.Run(); err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
@@ -199,24 +198,6 @@ func commandEnv() []string {
 		return strings.HasPrefix(kv, "GOFLAGS=")
 	})
 	return append(env, "GOFLAGS="+noVCSStamp(os.Getenv("GOFLAGS")))
-}
-
-const changedFilesEnv = "GOFASTR_AFFECTED_FILES"
-const maxChangedEnv = 64 << 10
-
-func changeEnv(env, changed []string, stderr io.Writer) []string {
-	env = slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
-		return strings.HasPrefix(kv, changedFilesEnv+"=")
-	})
-	if changed == nil {
-		return append(env, "GOFASTR_TEST_ALL=1")
-	}
-	list := strings.Join(changed, "\n")
-	if len(list) > maxChangedEnv || slices.ContainsFunc(changed, func(p string) bool { return strings.ContainsAny(p, "\r\n") }) {
-		fmt.Fprintf(stderr, "affected: %d changed files are too many or contain line breaks for %s; it runs as GOFASTR_TEST_ALL=1\n", len(changed), changedFilesEnv)
-		return append(env, "GOFASTR_TEST_ALL=1")
-	}
-	return append(env, changedFilesEnv+"="+list)
 }
 
 func noVCSStamp(goflags string) string {
@@ -234,18 +215,18 @@ func fatal(err error) {
 	os.Exit(2)
 }
 
-func compute(o options) ([]string, []string, error) {
+func compute(o options) ([]string, error) {
 	all, err := listPackages(o.root, o.tags)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if len(o.differFrom) > 0 {
 		if o.differing, err = filesDiffer(o, all); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	if o.all {
-		return format(o, all, nil), nil, nil
+		return format(o, all, nil), nil
 	}
 
 	files, base := o.files, ""
@@ -253,12 +234,12 @@ func compute(o options) ([]string, []string, error) {
 		files, base, err = changedFiles(o)
 		if err != nil {
 			fmt.Fprintf(o.stderr, "affected: %v; testing everything\n", err)
-			return format(o, all, nil), nil, nil
+			return format(o, all, nil), nil
 		}
 	}
 	if trigger := widensToAll(files, o.allIfChanged); trigger != "" {
 		fmt.Fprintf(o.stderr, "affected: %s changed; testing everything\n", trigger)
-		return format(o, all, nil), nil, nil
+		return format(o, all, nil), nil
 	}
 
 	owners := ownerDirs(o.root, files, all)
@@ -269,7 +250,7 @@ func compute(o options) ([]string, []string, error) {
 			affected[p.ImportPath] = true
 		}
 	}
-	return format(o, all, affected), files, nil
+	return format(o, all, affected), nil
 }
 
 func widensToAll(files []string, extra []string) string {
@@ -455,7 +436,27 @@ func filesDiffer(o options, here []pkg) (map[string]bool, error) {
 			differing[p.ImportPath] = true
 		}
 	}
-	return differing, nil
+	// Widen to any package whose transitive or test dependencies include an
+	// OS-differing package, so API signature mismatches in dependents are still
+	// type-checked and vetted under the target GOOS.
+	hasDiff := func(list []string) bool {
+		for _, dep := range list {
+			if differing[dep] {
+				return true
+			}
+		}
+		return false
+	}
+	widened := map[string]bool{}
+	for k := range differing {
+		widened[k] = true
+	}
+	for _, p := range here {
+		if hasDiff(p.Deps) || hasDiff(p.TestImports) || hasDiff(p.XTestImports) {
+			widened[p.ImportPath] = true
+		}
+	}
+	return widened, nil
 }
 
 func listPackages(root, tags string) ([]pkg, error) {

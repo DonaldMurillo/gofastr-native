@@ -322,7 +322,16 @@ func requireMacSwiftZeroWarnings(t *testing.T) {
 			return
 		}
 		defer os.RemoveAll(dir)
-		sources := swiftcheck.SourcesFromFS(t, Sources)
+		sources, err := swiftcheck.ReadSourcesFromFS(Sources)
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
+		modCache, err := swiftcheck.ModuleCacheDir("macosx")
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
 		swiftFiles := make([]string, 0, len(sources))
 		for _, src := range sources {
 			path := filepath.Join(dir, src.Name)
@@ -338,7 +347,7 @@ func requireMacSwiftZeroWarnings(t *testing.T) {
 			"--sdk", "macosx", "swiftc",
 			"-parse-as-library", "-typecheck", "-warnings-as-errors",
 			"-j", strconv.Itoa(swiftcheck.Jobs()),
-			"-module-cache-path", swiftcheck.ModuleCache(t, "macosx"),
+			"-module-cache-path", modCache,
 			"-target", targetTriple() + "-apple-macos14",
 		}, swiftFiles...)
 		if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {

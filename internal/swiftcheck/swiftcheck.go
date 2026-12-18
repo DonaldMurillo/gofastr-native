@@ -1,8 +1,8 @@
 // Package swiftcheck caches compiled Swift object files and Clang/Swift SDK
 // module caches across test invocations on macOS so suites that compile small
 // test harnesses or extensions against the full render/ios or render/macos
-// Swift sources only compile the shared base once per toolchain, target, and
-// source content hash.
+// Swift sources only compile the shared base once per toolchain, SDK build,
+// target, and source content hash.
 package swiftcheck
 
 import (
@@ -30,12 +30,17 @@ const (
 )
 
 var (
-	sdkMu    sync.Mutex
-	sdkPaths = map[string]string{}
+	sdkMu          sync.Mutex
+	sdkPaths       = map[string]string{}
+	sdkBuildVers   = map[string]string{}
+	failedPrepares = map[string]error{}
 
 	versionOnce sync.Once
 	swiftVer    string
 	swiftVerErr error
+
+	frontendSemOnce sync.Once
+	frontendSem     chan struct{}
 )
 
 // Jobs returns the parallel compilation job count for swiftc (-j / -num-threads).
@@ -47,6 +52,18 @@ func Jobs() int {
 	return n
 }
 
+func acquireFrontendSlot(ctx context.Context) (func(), error) {
+	frontendSemOnce.Do(func() {
+		frontendSem = make(chan struct{}, Jobs())
+	})
+	select {
+	case frontendSem <- struct{}{}:
+		return func() { <-frontendSem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 // Arch maps runtime.GOARCH onto the Apple Swift target architecture.
 func Arch() string {
 	if runtime.GOARCH == "amd64" {
@@ -55,22 +72,36 @@ func Arch() string {
 	return runtime.GOARCH
 }
 
-// CacheRoot returns the shared Swift cache root directory.
+// CacheRoot returns the shared Swift cache root directory. Defaults to
+// os.UserCacheDir so macOS periodic /tmp cleanup does not evict individual
+// cached object files out from under a completed entry.
 func CacheRoot() string {
 	if dir := strings.TrimSpace(os.Getenv(CacheDirEnv)); dir != "" {
 		return dir
 	}
+	if base, err := os.UserCacheDir(); err == nil && base != "" {
+		return filepath.Join(base, "gofastr-swift-cache")
+	}
 	return filepath.Join(os.TempDir(), "gofastr-swift-cache")
 }
 
-// ModuleCache returns a shared Clang/Swift module cache directory partitioned
-// by target label (for example "macosx", "iphoneos", "iphonesimulator", or
-// "maccatalyst").
-func ModuleCache(t *testing.T, partition string) string {
-	t.Helper()
+// ModuleCacheDir returns a shared Clang/Swift module cache directory
+// partitioned by target label (for example "macosx", "iphoneos",
+// "iphonesimulator", or "maccatalyst").
+func ModuleCacheDir(partition string) (string, error) {
 	dir := filepath.Join(CacheRoot(), "module-cache", partition)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("create Swift module cache %s: %v", dir, err)
+		return "", fmt.Errorf("create Swift module cache %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// ModuleCache is the testing wrapper around ModuleCacheDir.
+func ModuleCache(t *testing.T, partition string) string {
+	t.Helper()
+	dir, err := ModuleCacheDir(partition)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return dir
 }
@@ -98,6 +129,28 @@ func SDKPath(sdk string) (string, error) {
 	return p, nil
 }
 
+// SDKBuildVersion returns the cached `xcrun --sdk <sdk> --show-sdk-build-version`
+// output so SDK updates invalidate cached object files even when the path stays
+// unchanged.
+func SDKBuildVersion(sdk string) (string, error) {
+	sdkMu.Lock()
+	if v, ok := sdkBuildVers[sdk]; ok {
+		sdkMu.Unlock()
+		return v, nil
+	}
+	sdkMu.Unlock()
+
+	out, err := exec.Command("xcrun", "--sdk", sdk, "--show-sdk-build-version").Output()
+	if err != nil {
+		return "", err
+	}
+	v := strings.TrimSpace(string(out))
+	sdkMu.Lock()
+	sdkBuildVers[sdk] = v
+	sdkMu.Unlock()
+	return v, nil
+}
+
 func swiftVersion() (string, error) {
 	versionOnce.Do(func() {
 		out, err := exec.Command("xcrun", "swiftc", "--version").Output()
@@ -116,14 +169,13 @@ type Source struct {
 	Data []byte
 }
 
-// SourcesFromFS reads the named files from fsys, or every *.swift file at the
-// root of fsys when names is empty.
-func SourcesFromFS(t *testing.T, fsys fs.ReadFileFS, names ...string) []Source {
-	t.Helper()
+// ReadSourcesFromFS reads the named files from fsys, or every *.swift file at
+// the root of fsys when names is empty.
+func ReadSourcesFromFS(fsys fs.ReadFileFS, names ...string) ([]Source, error) {
 	if len(names) == 0 {
 		entries, err := fs.ReadDir(fsys, ".")
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
 		for _, entry := range entries {
 			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".swift") {
@@ -135,9 +187,20 @@ func SourcesFromFS(t *testing.T, fsys fs.ReadFileFS, names ...string) []Source {
 	for _, name := range names {
 		data, err := fsys.ReadFile(name)
 		if err != nil {
-			t.Fatalf("read embedded Swift source %s: %v", name, err)
+			return nil, fmt.Errorf("read embedded Swift source %s: %w", name, err)
 		}
 		out = append(out, Source{Name: name, Data: data})
+	}
+	return out, nil
+}
+
+// SourcesFromFS reads the named files from fsys, or every *.swift file at the
+// root of fsys when names is empty.
+func SourcesFromFS(t *testing.T, fsys fs.ReadFileFS, names ...string) []Source {
+	t.Helper()
+	out, err := ReadSourcesFromFS(fsys, names...)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return out
 }
@@ -177,10 +240,16 @@ func IOSDeviceSpec(sources []Source) BaseSpec {
 // IOSSimulatorSpec returns the shared BaseSpec for compiling against the iOS
 // Simulator SDK (iphonesimulator, <arch>-apple-ios16.0-simulator).
 func IOSSimulatorSpec(sources []Source) BaseSpec {
+	return IOSSimulatorSpecWithMinIOS("16.0", sources)
+}
+
+// IOSSimulatorSpecWithMinIOS returns the shared BaseSpec for compiling against
+// the iOS Simulator SDK at a specific minimum iOS deployment target.
+func IOSSimulatorSpecWithMinIOS(minIOS string, sources []Source) BaseSpec {
 	return BaseSpec{
 		SDK:        "iphonesimulator",
 		Partition:  "iphonesimulator",
-		Target:     Arch() + "-apple-ios16.0-simulator",
+		Target:     Arch() + "-apple-ios" + minIOS + "-simulator",
 		ModuleName: "GofastrIOSSimHost",
 		Sources:    sources,
 	}
@@ -237,6 +306,23 @@ type outputMapEntry struct {
 	Object string `json:"object"`
 }
 
+func entryComplete(readyPath string, srcPaths, objPaths []string) bool {
+	if _, err := os.Stat(readyPath); err != nil {
+		return false
+	}
+	for _, p := range srcPaths {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	for _, p := range objPaths {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 // Prepare ensures the base Swift sources described by spec are compiled into
 // object files in the shared cache and returns their paths. Concurrent tests
 // and parallel `go test` packages coordinate via a lock file so the base is
@@ -247,6 +333,10 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	if err != nil {
 		return nil, fmt.Errorf("locate %s SDK: %w", spec.SDK, err)
 	}
+	sdkBuild, err := SDKBuildVersion(spec.SDK)
+	if err != nil {
+		return nil, fmt.Errorf("query %s SDK build version: %w", spec.SDK, err)
+	}
 	ver, err := swiftVersion()
 	if err != nil {
 		return nil, fmt.Errorf("query swiftc version: %w", err)
@@ -255,7 +345,10 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	if partition == "" {
 		partition = spec.SDK
 	}
-	modCache := ModuleCache(t, partition)
+	modCache, err := ModuleCacheDir(partition)
+	if err != nil {
+		return nil, err
+	}
 
 	sources := slices.Clone(spec.Sources)
 	slices.SortFunc(sources, func(a, b Source) int {
@@ -267,10 +360,11 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	writePart("v1")
+	writePart("v2")
 	writePart(ver)
 	writePart(spec.SDK)
 	writePart(sdkPath)
+	writePart(sdkBuild)
 	writePart(spec.Target)
 	writePart(spec.ModuleName)
 	for _, flag := range spec.CompileArgs {
@@ -312,19 +406,35 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 		}
 	}
 
-	if _, err := os.Stat(readyPath); err == nil {
-		return buildResult(), nil
+	res := buildResult()
+	if entryComplete(readyPath, res.SrcPaths, res.ObjPaths) {
+		return res, nil
 	}
 
-	unlock, err := lockFile(filepath.Join(objectsRoot, key+".lock"))
+	// Fast-fail if an earlier test in this process already failed to compile
+	// the exact same key, instead of serially retrying under the lock.
+	sdkMu.Lock()
+	if prevErr := failedPrepares[key]; prevErr != nil {
+		sdkMu.Unlock()
+		return nil, prevErr
+	}
+	sdkMu.Unlock()
+
+	unlock, err := lockFile(ctx, filepath.Join(objectsRoot, key+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock Swift object cache: %w", err)
 	}
 	defer unlock()
 
-	if _, err := os.Stat(readyPath); err == nil {
-		return buildResult(), nil
+	if entryComplete(readyPath, res.SrcPaths, res.ObjPaths) {
+		return res, nil
 	}
+	sdkMu.Lock()
+	if prevErr := failedPrepares[key]; prevErr != nil {
+		sdkMu.Unlock()
+		return nil, prevErr
+	}
+	sdkMu.Unlock()
 
 	tmpDir, err := os.MkdirTemp(objectsRoot, key+".tmp.")
 	if err != nil {
@@ -373,23 +483,35 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	args = append(args, tmpSrcs...)
 
 	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("precompile Swift base %s: %w\n%s", spec.ModuleName, err, out)
+		prepErr := fmt.Errorf("precompile Swift base %s: %w\n%s", spec.ModuleName, err, out)
+		if ctx.Err() == nil {
+			sdkMu.Lock()
+			failedPrepares[key] = prepErr
+			sdkMu.Unlock()
+		}
+		return nil, prepErr
 	}
 	if err := os.WriteFile(filepath.Join(tmpDir, "ready"), []byte("ok\n"), 0o600); err != nil {
 		return nil, err
 	}
+	// Remove any incomplete prior entry before publishing the verified build.
+	_ = os.RemoveAll(entryDir)
 	if err := os.Rename(tmpDir, entryDir); err != nil {
-		if _, statErr := os.Stat(readyPath); statErr != nil {
+		if !entryComplete(readyPath, res.SrcPaths, res.ObjPaths) {
 			return nil, err
 		}
 	}
-	return buildResult(), nil
+	return res, nil
 }
 
 // CompileExtras compiles only extraFiles in the same Swift module as p using
 // swift-frontend -c -primary-file, returning the resulting .o paths inside
 // outDir. When parseAsLibrary is false, top-level code in extraFiles is allowed
 // (for executable main.swift harnesses).
+//
+// Note: swift-frontend is invoked directly without the Swift driver, so sources
+// that require driver-supplied macro plugins (such as @Observable) are not
+// supported here.
 func (p *Precompiled) CompileExtras(ctx context.Context, outDir string, parseAsLibrary bool, extraCompileArgs []string, extraFiles ...string) ([]string, error) {
 	objs, _, err := p.CompileExtrasOutput(ctx, outDir, parseAsLibrary, extraCompileArgs, extraFiles...)
 	return objs, err
@@ -401,6 +523,12 @@ func (p *Precompiled) CompileExtrasOutput(ctx context.Context, outDir string, pa
 	if len(extraFiles) == 0 {
 		return nil, "", nil
 	}
+	release, err := acquireFrontendSlot(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	defer release()
+
 	args := []string{"--sdk", p.SDK, "swift-frontend", "-c"}
 	if parseAsLibrary {
 		args = append(args, "-parse-as-library")
@@ -439,15 +567,15 @@ func (p *Precompiled) LinkExecutable(ctx context.Context, workDir, exePath strin
 }
 
 // LinkExecutableSplit compiles libraryFiles (with -parse-as-library) and
-// mainFile (with top-level entry point) in parallel against p, then links them
-// with p's cached base object files into exePath.
+// mainFile (with top-level entry point) in parallel against p (bounded by the
+// package-wide frontend semaphore), then links them with p's cached base
+// object files into exePath.
 func (p *Precompiled) LinkExecutableSplit(ctx context.Context, workDir, exePath, mainFile string, libraryFiles ...string) error {
 	allExtra := make([]string, 0, len(libraryFiles)+1)
 	allExtra = append(allExtra, mainFile)
 	allExtra = append(allExtra, libraryFiles...)
 
 	objs := make([]string, len(allExtra))
-	sem := make(chan struct{}, Jobs())
 	var wg sync.WaitGroup
 	var errMu sync.Mutex
 	var firstErr error
@@ -459,8 +587,16 @@ func (p *Precompiled) LinkExecutableSplit(ctx context.Context, workDir, exePath,
 		wg.Add(1)
 		go func(idx int, prim, outObj string, parseLib bool) {
 			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			release, err := acquireFrontendSlot(ctx)
+			if err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = err
+				}
+				errMu.Unlock()
+				return
+			}
+			defer release()
 
 			errMu.Lock()
 			failed := firstErr != nil

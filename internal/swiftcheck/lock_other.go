@@ -1,7 +1,9 @@
-//go:build !unix
+//go:build !(darwin || linux || freebsd || netbsd || openbsd || dragonfly)
 
 package swiftcheck
 
-func lockFile(string) (func(), error) {
+import "context"
+
+func lockFile(context.Context, string) (func(), error) {
 	return func() {}, nil
 }

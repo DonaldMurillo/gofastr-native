@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/jpeg"
@@ -249,23 +250,25 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const info = `<?xml version="1.0" encoding="UTF-8"?>
+	info := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>dev.gofastr.clipboard-checks</string>
+<key>CFBundleIdentifier</key><string>%s</string>
 <key>CFBundleExecutable</key><string>ClipboardChecks</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
-</dict></plist>`
+</dict></plist>`, catalystBundleID("dev.gofastr.clipboard-checks", directory))
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(contents, "MacOS", "ClipboardChecks")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	pre, err := swiftcheck.Prepare(ctx, t, uikitCatalystBaseSpec(t))
+	prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	pre, err := swiftcheck.Prepare(prepCtx, t, uikitCatalystBaseSpec(t))
+	prepCancel()
 	if err != nil {
 		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
 	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, filepath.Join("testdata", "clipboard_renderer.swift")); err != nil {
 		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
 	}
