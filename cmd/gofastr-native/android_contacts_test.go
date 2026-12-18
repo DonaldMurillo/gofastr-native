@@ -17,6 +17,7 @@ import (
 )
 
 func TestAndroidContactsPicker(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")
@@ -75,6 +76,7 @@ func TestAndroidContactsPicker(t *testing.T) {
 }
 
 func TestAndroidContactsBuildGating(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		a := nativeApp(t).forAndroid(34)
 		a.Contacts = enabled
@@ -146,6 +148,7 @@ func TestAndroidContactsBuildGating(t *testing.T) {
 }
 
 func TestAndroidContactsHostWiring(t *testing.T) {
+	t.Parallel()
 	activityBytes, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +187,7 @@ func TestAndroidContactsHostWiring(t *testing.T) {
 }
 
 func TestAndroidContactsExpandedProvider(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -1326,6 +1330,7 @@ public class ContactsExpandedCheck {
 `
 
 func TestAndroidContactsConnectLegacyHelloFallback(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)

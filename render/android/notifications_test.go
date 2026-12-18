@@ -26,6 +26,7 @@ import (
 )
 
 func TestAndroidNotificationReplyDelivery(t *testing.T) {
+	t.Parallel()
 	activity, err := android.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +144,7 @@ func parseReminderIntConstant(t *testing.T, source, name string) int {
 }
 
 func TestAndroidNotificationAttachmentBoundsMatchSharedGoPolicy(t *testing.T) {
+	t.Parallel()
 	src, err := android.Sources.ReadFile("ReminderReceiver.java")
 	if err != nil {
 		t.Fatal(err)
@@ -203,6 +205,7 @@ func makeFixturePNGHeaderOnly(width, height uint32) []byte {
 }
 
 func TestAndroidNotificationAttachmentLifecycleAndWireRoundTrip(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"javac", "java"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("missing %s", tool)

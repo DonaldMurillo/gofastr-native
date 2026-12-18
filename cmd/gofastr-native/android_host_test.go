@@ -17,6 +17,7 @@ import (
 const androidHelloCapabilities = androidConnectCapabilities
 
 func TestAndroidUSBReceiverPermissionManifest(t *testing.T) {
+	t.Parallel()
 	a := nativeApp(t).forAndroid(34)
 	permission := a.ID + ".GOFASTR_USB_PERMISSION"
 	for _, config := range []struct {
@@ -54,6 +55,7 @@ func TestAndroidUSBReceiverPermissionManifest(t *testing.T) {
 }
 
 func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
@@ -126,6 +128,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 }
 
 func TestAndroidContactsPickerManifest(t *testing.T) {
+	t.Parallel()
 	for _, renderer := range []string{"native", "webview"} {
 		t.Run(renderer, func(t *testing.T) {
 			a := nativeApp(t).forAndroid(34)
@@ -202,6 +205,7 @@ func androidHostSources(t *testing.T, a *app) (string, []string) {
 // the SDK and the bindings gomobile generates for its capturebind package,
 // and the manifest declares its permissions and foreground service.
 func TestCaptureExtensionCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
@@ -246,6 +250,7 @@ func TestCaptureExtensionCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 }
 
 func TestBarcodeExtensionCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
@@ -287,6 +292,7 @@ func TestBarcodeExtensionCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 // camera, location and microphone, and compiles against the SDK and the
 // app's generated bindings.
 func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
+	t.Parallel()
 	const pkg = "github.com/DonaldMurillo/gofastr-native/examples/capture/capturewebview"
 	application, err := newApp(pkg, "capturewebview", "dev.gofastr.capturewebview", "Capture", "")
 	if err != nil {
@@ -390,6 +396,7 @@ func TestCaptureWebViewShellGrantsDeclaredFeatures(t *testing.T) {
 }
 
 func TestNativeAndroidDryRunAndPermissionPackaging(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	directory := filepath.Join(t.TempDir(), "unwritten")
 	args := []string{"build", "--platform", "android-emu", "--renderer", "native", "--pkg", "../../examples/notes/notesnative", "--url-scheme", "notes-test", "--microphone-usage", "Record private audio.", "--out", directory, "--dry-run"}
@@ -423,6 +430,7 @@ func TestNativeAndroidDryRunAndPermissionPackaging(t *testing.T) {
 }
 
 func TestAndroidSpeechServiceVisibility(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, renderer, mic string
 	}{
@@ -452,6 +460,7 @@ func TestAndroidSpeechServiceVisibility(t *testing.T) {
 }
 
 func TestDefaultAndroidAVDPrefersPhoneToTV(t *testing.T) {
+	t.Parallel()
 	if got := preferredAndroidAVD([]string{"Homi_TV_API34", "Pixel_5_API_34"}); got != "Pixel_5_API_34" {
 		t.Fatalf("phone APK would boot incompatible TV image: %s", got)
 	}
@@ -464,6 +473,7 @@ func TestDefaultAndroidAVDPrefersPhoneToTV(t *testing.T) {
 // WebViewServices, with or without the page's own device features. The SDK
 // compile test skips without an Android SDK, so check the rendered source.
 func TestWebViewShellRoutesReminderLifecycle(t *testing.T) {
+	t.Parallel()
 	plain := notesApp(t).forAndroid(34)
 	plain.Renderer = "webview"
 	featured := plain

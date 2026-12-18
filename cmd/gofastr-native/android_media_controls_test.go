@@ -14,6 +14,7 @@ import (
 )
 
 func TestAndroidMediaControlsBuildGatingAndManifestDeduplication(t *testing.T) {
+	t.Parallel()
 	const (
 		fgPerm      = `<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />`
 		mediaPerm   = `<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />`
@@ -113,6 +114,7 @@ func TestAndroidMediaControlsBuildGatingAndManifestDeduplication(t *testing.T) {
 }
 
 func TestAndroidMediaControlsHostWiringAndLegacyHello(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -216,6 +218,7 @@ public class MediaControlsHelloChecks {
 }
 
 func TestAndroidMediaControlsAdapterBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

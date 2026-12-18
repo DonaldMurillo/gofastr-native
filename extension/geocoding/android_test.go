@@ -16,6 +16,7 @@ import (
 )
 
 func TestAndroidGeocodingPolicy(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -42,6 +43,7 @@ func TestAndroidGeocodingPolicy(t *testing.T) {
 // adapter sends that is made only of such runes fails Place.Validate, and with
 // it the whole completed result.
 func TestAndroidGeocodingSanitizesGoWhitespace(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -79,6 +81,7 @@ func TestAndroidGeocodingSanitizesGoWhitespace(t *testing.T) {
 }
 
 func TestAndroidGofastrGeocodingAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -274,6 +277,7 @@ public final class Extensions {
 }
 
 func TestAndroidGeocodingCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

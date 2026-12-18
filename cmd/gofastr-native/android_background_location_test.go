@@ -12,6 +12,7 @@ import (
 )
 
 func TestAndroidBackgroundLocationFlagsAndValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, platform, renderer string
 		flags                    []string
@@ -46,6 +47,7 @@ func TestAndroidBackgroundLocationFlagsAndValidation(t *testing.T) {
 }
 
 func TestAndroidBackgroundLocationManifestActivityAndReportAreOptIn(t *testing.T) {
+	t.Parallel()
 	plain := nativeApp(t).forAndroid(34)
 	plainManifest, err := render("templates/android/AndroidManifest.xml.tmpl", plain)
 	if err != nil {
@@ -149,6 +151,7 @@ func TestAndroidBackgroundLocationManifestActivityAndReportAreOptIn(t *testing.T
 }
 
 func TestAndroidBackgroundLocationWiring(t *testing.T) {
+	t.Parallel()
 	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +184,7 @@ func TestAndroidBackgroundLocationWiring(t *testing.T) {
 }
 
 func TestAndroidBackgroundLocationDispatchAndConnectDowngrade(t *testing.T) {
+	t.Parallel()
 	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -362,6 +366,7 @@ class BackgroundLocationDispatchAndConnectChecks {
 }
 
 func TestAndroidBackgroundLocationProviderServiceAndRelay(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

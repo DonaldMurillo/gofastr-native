@@ -10,6 +10,7 @@ import (
 
 // Execute the template's callback with controllable worker and UI queues.
 func TestAndroidWebViewBridgeAfterDestroy(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

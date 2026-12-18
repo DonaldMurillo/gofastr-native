@@ -11,6 +11,7 @@ import (
 )
 
 func TestAndroidBookmarksWiringAndManifest(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,7 @@ func TestAndroidBookmarksWiringAndManifest(t *testing.T) {
 }
 
 func TestAndroidBookmarksHelloLegacyDowngrade(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -141,6 +143,7 @@ class BookmarkHelloChecks {
 }
 
 func TestAndroidBookmarksSAFBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

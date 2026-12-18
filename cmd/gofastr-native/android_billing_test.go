@@ -23,6 +23,7 @@ import (
 )
 
 func TestReadPlayBillingConfig(t *testing.T) {
+	t.Parallel()
 	encodeKey := func(key any) string {
 		t.Helper()
 		der, err := x509.MarshalPKIXPublicKey(key)
@@ -90,6 +91,7 @@ func TestReadPlayBillingConfig(t *testing.T) {
 }
 
 func TestAndroidPlayBillingFakeClient(t *testing.T) {
+	t.Parallel()
 	javac, java := jdkTool("javac"), jdkTool("java")
 	if javac == "" || java == "" {
 		t.Skip("JDK unavailable")
@@ -108,6 +110,7 @@ func TestAndroidPlayBillingFakeClient(t *testing.T) {
 }
 
 func TestAndroidPlayBillingPurchaseGuards(t *testing.T) {
+	t.Parallel()
 	dir := filepath.Join("..", "..", "render", "android", "billing")
 	adapter := readBillingTestFile(t, filepath.Join(dir, "PlayBilling.java"))
 	extract := func(source, start, end string) string {
@@ -135,6 +138,7 @@ func TestAndroidPlayBillingPurchaseGuards(t *testing.T) {
 }
 
 func TestAndroidPlayBillingOptIn(t *testing.T) {
+	t.Parallel()
 	base := app{ID: "dev.test.billing", Name: "Billing test", Renderer: "native", JavaPkg: "app", JavaClass: "App", MinSDK: minSDK}.forAndroid(36)
 	render := func(a app) (string, string, []string) {
 		t.Helper()
@@ -202,6 +206,7 @@ func readBillingTestFile(t *testing.T, path string) string {
 }
 
 func TestAndroidPlayBillingDownloadRequiresLicenseAcceptance(t *testing.T) {
+	t.Parallel()
 	var stdout, stderr bytes.Buffer
 	out := filepath.Join(t.TempDir(), "libraries")
 	code := playBillingLibrariesCommand(context.Background(), []string{"--out", out}, &stdout, &stderr)
@@ -214,6 +219,7 @@ func TestAndroidPlayBillingDownloadRequiresLicenseAcceptance(t *testing.T) {
 }
 
 func TestAndroidPlayBillingAdapterWithStubSDK(t *testing.T) {
+	t.Parallel()
 	javac, java := jdkTool("javac"), jdkTool("java")
 	if javac == "" || java == "" {
 		t.Skip("JDK unavailable")

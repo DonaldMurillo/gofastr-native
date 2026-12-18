@@ -39,6 +39,7 @@ func writeJavaFile(t *testing.T, root, rel, content string) string {
 }
 
 func TestAndroidVideoPictureInPictureJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -922,6 +923,7 @@ public class VideoPipHarness extends Activity {
 }
 
 func TestAndroidVideoPictureInPictureCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
