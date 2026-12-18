@@ -11,6 +11,7 @@ import (
 )
 
 func TestFileStreamsSwiftContracts(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	directory := t.TempDir()
 	sources := swiftSources(t, directory, Sources, rendererSourceFiles...)

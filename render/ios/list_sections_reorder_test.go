@@ -14,6 +14,7 @@ import (
 )
 
 func TestSectionedListAndReorderSwiftContracts(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	var mu sync.Mutex
 	reversed := false
@@ -629,6 +630,7 @@ enum ListSectionsReorderChecks {
 `
 
 func TestUIKitReorderKeepsBackOnPushedList(t *testing.T) {
+	t.Parallel()
 	runUIKitCatalystChecks(t, `
 import UIKit
 

@@ -51,6 +51,7 @@ func assertJSONKeys(t *testing.T, obj map[string]any, required ...string) {
 }
 
 func TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission(t *testing.T) {
+	t.Parallel()
 	tableWire := renderFixtureJSON(t, nativeui.Screen{
 		Title:   "Stock",
 		Actions: []nativeui.Action{{ID: "save", Label: "Save"}},
@@ -527,6 +528,7 @@ enum TableGridRichTextChecks {
 `
 
 func TestUIKitGridDisposalAndRefreshOwnership(t *testing.T) {
+	t.Parallel()
 	runUIKitCatalystChecks(t, `
 import UIKit
 

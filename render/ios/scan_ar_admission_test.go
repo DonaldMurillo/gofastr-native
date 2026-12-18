@@ -181,6 +181,7 @@ func scanARAdmissionRuntime(t *testing.T, results *[]string) func(string) (strin
 // leaves the foreground between the reply and execution, and a reply that was
 // not admitted when it arrived.
 func TestUIKitScanARAdmissionGate(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	var results []string
 	runUIKitCatalystCommandChecks(t, scanARAdmissionCatalystChecks, scanARAdmissionRuntime(t, &results))

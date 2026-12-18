@@ -120,6 +120,7 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 }
 
 func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	directory := t.TempDir()
 	sources := swiftSources(t, directory, Sources, rendererSourceFiles...)
@@ -220,6 +221,7 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 // with a controlled command backend and pasteboard. Mac Catalyst provides UIKit
 // without a simulator or a system pasteboard permission prompt.
 func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	directory := t.TempDir()
 	fixture, err := json.Marshal(map[string]nativeui.ServiceRequest{

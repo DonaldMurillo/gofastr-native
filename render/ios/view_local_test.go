@@ -10,6 +10,7 @@ import "testing"
 // unkeyed button, and a keyed sibling Go adds or removes before an unkeyed
 // text input must leave the input its view and typed text.
 func TestUIKitViewLocalStateAndSequences(t *testing.T) {
+	t.Parallel()
 	runUIKitCatalystChecks(t, `
 import UIKit
 

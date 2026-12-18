@@ -45,6 +45,7 @@ func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 }
 
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	t.Run("number draft", func(t *testing.T) {
 		var submitted []string
