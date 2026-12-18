@@ -1270,6 +1270,13 @@ final class ViewTree {
             return scrollEnabled;
         }
 
+        void stopActiveScroll() {
+            // Two zero-delta smoothScrollBy calls hit ScrollView's rapid-call branch
+            // (<= ANIMATED_SCROLL_GAP) on the second call, aborting any active fling.
+            smoothScrollBy(0, 0);
+            smoothScrollBy(0, 0);
+        }
+
         void updateScrollEnabledForFit() {
             if (!disableScrollWhenFitting) {
                 scrollEnabled = true;
@@ -1288,8 +1295,11 @@ final class ViewTree {
             }
             boolean overflows = scrollOverflows(content, viewport);
             scrollEnabled = overflows;
-            if (!overflows && (getScrollX() != 0 || getScrollY() != 0)) {
-                scrollTo(0, 0);
+            if (!overflows) {
+                stopActiveScroll();
+                if (getScrollX() != 0 || getScrollY() != 0) {
+                    scrollTo(0, 0);
+                }
             }
         }
 
@@ -1368,6 +1378,7 @@ final class ViewTree {
                 nestedLastY = ev.getY();
                 nestedClaimed = false;
                 if (yieldTouchToChild) {
+                    stopActiveScroll();
                     return false;
                 }
                 if (nearestScrollAncestor(this) instanceof ScrollView
@@ -1378,6 +1389,9 @@ final class ViewTree {
                 }
             } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
                 if (yieldTouchToChild || hitsProtectedTouchTarget(this, ev)) {
+                    if (!yieldTouchToChild) {
+                        stopActiveScroll();
+                    }
                     yieldTouchToChild = true;
                     releaseNestedClaim();
                     return false;
@@ -1442,6 +1456,13 @@ final class ViewTree {
             return scrollEnabled;
         }
 
+        void stopActiveScroll() {
+            // Two zero-delta smoothScrollBy calls hit HorizontalScrollView's rapid-call branch
+            // (<= ANIMATED_SCROLL_GAP) on the second call, aborting any active fling.
+            smoothScrollBy(0, 0);
+            smoothScrollBy(0, 0);
+        }
+
         void updateScrollEnabledForFit() {
             if (!disableScrollWhenFitting) {
                 scrollEnabled = true;
@@ -1460,8 +1481,11 @@ final class ViewTree {
             }
             boolean overflows = scrollOverflows(content, viewport);
             scrollEnabled = overflows;
-            if (!overflows && (getScrollX() != 0 || getScrollY() != 0)) {
-                scrollTo(0, 0);
+            if (!overflows) {
+                stopActiveScroll();
+                if (getScrollX() != 0 || getScrollY() != 0) {
+                    scrollTo(0, 0);
+                }
             }
         }
 
@@ -1509,10 +1533,14 @@ final class ViewTree {
             if (action == MotionEvent.ACTION_DOWN) {
                 yieldTouchToChild = hitsProtectedTouchTarget(this, ev);
                 if (yieldTouchToChild) {
+                    stopActiveScroll();
                     return false;
                 }
             } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
                 if (yieldTouchToChild || hitsProtectedTouchTarget(this, ev)) {
+                    if (!yieldTouchToChild) {
+                        stopActiveScroll();
+                    }
                     yieldTouchToChild = true;
                     return false;
                 }

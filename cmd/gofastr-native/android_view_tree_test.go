@@ -1826,7 +1826,9 @@ class ScrollViewsFixture {
         boolean superInterceptResult = true;
         int superInterceptCalls;
         int superTouchCalls;
+        int smoothScrollZeroCalls;
         ScrollView(Context c) { super(c); }
+        void smoothScrollBy(int dx, int dy) { if (dx == 0 && dy == 0) smoothScrollZeroCalls++; }
         @Override public boolean canScrollVertically(int dir) { return dir < 0 ? superCanUp : superCanDown; }
         @Override public boolean onInterceptTouchEvent(MotionEvent ev) { superInterceptCalls++; return superInterceptResult; }
         @Override public boolean onTouchEvent(MotionEvent ev) { superTouchCalls++; return true; }
@@ -1836,7 +1838,9 @@ class ScrollViewsFixture {
         boolean superInterceptResult = true;
         int superInterceptCalls;
         int superTouchCalls;
+        int smoothScrollZeroCalls;
         HorizontalScrollView(Context c) { super(c); }
+        void smoothScrollBy(int dx, int dy) { if (dx == 0 && dy == 0) smoothScrollZeroCalls++; }
         @Override public boolean canScrollHorizontally(int dir) { return dir < 0 ? superCanLeft : superCanRight; }
         @Override public boolean onInterceptTouchEvent(MotionEvent ev) { superInterceptCalls++; return superInterceptResult; }
         @Override public boolean onTouchEvent(MotionEvent ev) { superTouchCalls++; return true; }
@@ -1930,19 +1934,25 @@ class ScrollViewsFixture {
             vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, x, y));
         }
 
-        // Enabled SeekBar yields on DOWN and stays yielded even if MOVE drifts outside the slider band
+        // Enabled SeekBar yields on DOWN, stops active fling, and stays yielded even if MOVE drifts outside the slider band
         vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
         check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 220)),
             "scroll view must yield to enabled SeekBar on ACTION_DOWN");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding to SeekBar on ACTION_DOWN must stop any active scroll fling");
         check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 90, 10)),
             "scroll view must keep yielding while SeekBar gesture drifts vertically");
         check(vScroll.superInterceptCalls == 0, "super.onInterceptTouchEvent must not run while yielding to SeekBar");
         vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 90, 10));
 
-        // Enabled single-touch DrawOverlayView yields
+        // Enabled single-touch DrawOverlayView yields and stops active fling
         vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
         check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 330)),
             "scroll view must yield over enabled single-touch DrawOverlayView");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding to DrawOverlayView on ACTION_DOWN must stop any active scroll fling");
         check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20)),
             "scroll view must keep yielding during active drawing stroke");
         check(vScroll.superInterceptCalls == 0, "super.onInterceptTouchEvent must not run during single-touch draw");
@@ -1962,12 +1972,15 @@ class ScrollViewsFixture {
         check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 330)) && vScroll.superInterceptCalls == 1,
             "single finger over minTouches=2 DrawOverlayView must still allow scrolling");
         vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
         MotionEvent twoFingers = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, new float[] { 50, 80 }, new float[] { 330, 340 });
         check(!vScroll.onInterceptTouchEvent(twoFingers) && vScroll.superInterceptCalls == 0,
             "second finger over minTouches=2 DrawOverlayView must cause scroll view to yield");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding on multi-finger DrawOverlayView activation must stop any active scroll fling");
         vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 330));
 
-        // 4. Horizontal scroll view also yields to SeekBar and DrawOverlayView and supports disableScrollWhenFitting
+        // 4. Horizontal scroll view also yields to SeekBar and DrawOverlayView, stops fling, and supports disableScrollWhenFitting
         BoundedHorizontalScrollView hScroll = new BoundedHorizontalScrollView(ctx);
         hScroll.setDisableScrollWhenFitting(true);
         ViewGroup hContent = new ViewGroup(ctx);
@@ -1982,8 +1995,11 @@ class ScrollViewsFixture {
         hScroll.onLayout(false, 0, 0, 300, 100);
         check(hScroll.isScrollEnabled(), "overflowing horizontal scroll must enable scrolling");
         hScroll.superInterceptCalls = 0;
+        hScroll.smoothScrollZeroCalls = 0;
         check(!hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 25)) && hScroll.superInterceptCalls == 0,
             "horizontal scroll view must yield to SeekBar");
+        check(hScroll.smoothScrollZeroCalls == 2,
+            "horizontal scroll view must stop active fling before yielding to SeekBar");
         hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 25));
 
         // 5. Nested vertical BoundedScrollView inside overflowing outer ScrollView
