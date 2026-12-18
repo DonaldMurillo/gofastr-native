@@ -62,8 +62,8 @@ func TestPrepareAndLinkExecutable(t *testing.T) {
 		t.Fatalf("got %q, want %q", strings.TrimSpace(string(out)), "hi cache")
 	}
 
-	// Removing an object while leaving ready in place must self-heal instead of
-	// returning a broken cache entry.
+	// Removing or truncating an object while leaving ready in place must
+	// self-heal instead of returning a broken cache entry.
 	if err := os.Remove(pre2.ObjPaths[0]); err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,17 @@ func TestPrepareAndLinkExecutable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("self-heal after missing object: %v", err)
 	}
-	if _, err := os.Stat(pre3.ObjPaths[0]); err != nil {
-		t.Fatalf("rebuilt object missing: %v", err)
+	if info, err := os.Stat(pre3.ObjPaths[0]); err != nil || info.Size() == 0 {
+		t.Fatalf("rebuilt object missing or empty: err=%v", err)
+	}
+	if err := os.WriteFile(pre3.ObjPaths[0], nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pre4, err := Prepare(ctx, t, spec)
+	if err != nil {
+		t.Fatalf("self-heal after truncated object: %v", err)
+	}
+	if info, err := os.Stat(pre4.ObjPaths[0]); err != nil || info.Size() == 0 {
+		t.Fatalf("rebuilt object missing or empty after truncation: err=%v", err)
 	}
 }

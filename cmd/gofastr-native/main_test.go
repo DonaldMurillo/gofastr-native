@@ -1,4 +1,4 @@
-//gofastr:test-reads render/ extension/ examples/ cmd/gofastr-devices/
+//gofastr:test-reads render/ extension/ examples/ cmd/gofastr-devices/ nativeui/nativeuitest/ browsersim/
 
 package main
 
