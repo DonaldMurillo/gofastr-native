@@ -13,9 +13,10 @@ func TestAndroidViewDrawOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(body)
-	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view)", "        registerMounted(mounted);")
+	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && (!isDirectDrawOverlayHost(mounted.view) || hasMultiTouchOnDraw(node))", "        registerMounted(mounted);")
 	sections := []string{
 		androidJavaSection(t, source, "    private static boolean hasOnDraw(", "    private LinearLayout dragOverlayPuck"),
+		androidJavaSection(t, source, "    private static final class PanelFrame extends", "    private final class OverlayLayer"),
 		androidJavaSection(t, source, "    private static boolean canPatchInPlace(", "    private void registerMounted("),
 		androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView"),
 		androidJavaSection(t, source, "    private void cancelSubtreeMotionAndScrubs(", "    private void clearLayout("),
@@ -53,6 +54,12 @@ class ViewDrawFixture {
         protected void onDetachedFromWindow() {}
         public boolean onTouchEvent(MotionEvent event) { return false; }
         protected void onDraw(Canvas canvas) {}
+        protected void onMeasure(int widthSpec, int heightSpec) {}
+        static class MeasureSpec {
+            static final int EXACTLY = 1, AT_MOST = 2;
+            static int getSize(int spec) { return spec; }
+            static int makeMeasureSpec(int size, int mode) { return size; }
+        }
         Animator animate() { return animator; }
         void invalidate() {}
         void setAlpha(float alpha) {}
@@ -72,6 +79,7 @@ class ViewDrawFixture {
         }
         final List<View> children = new ArrayList<>();
         ViewGroup(Context context) { super(context); }
+        public boolean onInterceptTouchEvent(MotionEvent event) { return false; }
         int getChildCount() { return children.size(); }
         View getChildAt(int index) { return children.get(index); }
         int indexOfChild(View view) { return children.indexOf(view); }
@@ -194,6 +202,11 @@ class ViewDrawFixture {
         view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, (end + 50) / 2, y));
         view.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, end, y));
     }
+    static void checkPoint(JSONArray stroke, int index, int x, int y) {
+        JSONArray point = (JSONArray)stroke.get(index);
+        check(((Number)point.get(0)).intValue() == x && ((Number)point.get(1)).intValue() == y,
+            "drawing attributed a point to the wrong stroke or centroid");
+    }
     void exercise() {
         JSONObject draw = new JSONObject("{\"action\":\"draw\",\"values\":{\"source\":\"ink\"}}");
         JSONObject node = new JSONObject().put("gestures", new JSONObject().put("onDraw", draw));
@@ -233,6 +246,10 @@ class ViewDrawFixture {
         check(sent.size() == 1, "two-finger draw did not commit after both pointers lifted");
         JSONArray dualStrokes = (JSONArray)parseValue(sent.get(0).get("strokes"), new int[]{0});
         check(dualStrokes.length() == 2, "two-finger draw must emit both strokes");
+        checkPoint((JSONArray)dualStrokes.get(0), 0, 800, 200);
+        checkPoint((JSONArray)dualStrokes.get(0), 2, 800, 800);
+        checkPoint((JSONArray)dualStrokes.get(1), 0, 200, 200);
+        checkPoint((JSONArray)dualStrokes.get(1), 2, 200, 800);
         sent.clear();
 
         for (int i = 1; i <= 9; i++) stroke(overlay, i * 10, 150);
@@ -263,10 +280,98 @@ class ViewDrawFixture {
         cancelSubtreeMotionAndScrubs(surface);
         Handler.flush();
         check(sent.size() == 1, "subtree cancellation did not retire the commit");
+
+        // minTouches: 2 wraps even a FrameLayout in DrawHostFrameLayout so the parent intercepts 2-finger streams
+        // while single-finger ACTION_DOWN passes through unintercepted to child controls.
+        JSONObject drawTwo = new JSONObject("{\"action\":\"draw\",\"minTouches\":2,\"values\":{\"source\":\"ink\"}}");
+        JSONObject twoNode = new JSONObject().put("gestures", new JSONObject().put("onDraw", drawTwo));
+        check(!canPatchInPlace(node, twoNode), "switching minTouches must rebuild into DrawHostFrameLayout");
+        MountedNode twoSurface = new MountedNode(new FrameLayout(context), twoNode);
+        wrap(twoSurface);
+        attachDrawOverlay(twoSurface, drawTwo);
+        check(twoSurface.view instanceof DrawHostFrameLayout, "minTouches >= 2 must mount DrawHostFrameLayout");
+        DrawHostFrameLayout drawHost = (DrawHostFrameLayout) twoSurface.view;
+        DrawOverlayView multiOverlay = twoSurface.drawOverlay;
+        MotionEvent down = new MotionEvent(MotionEvent.ACTION_DOWN, 10, 10);
+        MotionEvent up = new MotionEvent(MotionEvent.ACTION_UP, 150, 160);
+        MotionEvent secondDown = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new int[] { 1, 2 },
+            new float[] { 40, 60 }, new float[] { 40, 40 });
+        MotionEvent move = new MotionEvent(MotionEvent.ACTION_MOVE, 0, new int[] { 1, 2 },
+            new float[] { 140, 160 }, new float[] { 40, 40 });
+        MotionEvent secondUp = new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new int[] { 1, 2 },
+            new float[] { 140, 160 }, new float[] { 40, 40 });
+        MotionEvent cancel = new MotionEvent(MotionEvent.ACTION_CANCEL, 0, new int[] { 1, 2 },
+            new float[] { 140, 160 }, new float[] { 40, 40 });
+
+        check(!drawHost.onInterceptTouchEvent(down) && !multiOverlay.onTouchEvent(down),
+            "both parent and overlay must let a child control handle the first finger");
+        // With no handling child, Android offers the initial down and then
+        // subsequent events to the host's onTouchEvent directly.
+        check(drawHost.onTouchEvent(down) && !multiOverlay.isMultiFingerActive(),
+            "host did not retain the first finger over non-interactive content");
+        check(drawHost.onTouchEvent(secondDown) && multiOverlay.isMultiFingerActive(),
+            "second finger did not start a stroke over non-interactive content");
+        drawHost.onTouchEvent(move);
+        drawHost.onTouchEvent(secondUp);
+        check(!multiOverlay.isMultiFingerActive(), "dropping below the threshold did not end the stroke");
+        drawHost.onTouchEvent(up);
+        check(!drawHost.onInterceptTouchEvent(down), "next single-finger down was intercepted");
+
+        // When a child handled the initial down, the parent's intercept hook
+        // starts the stroke as Android cancels the child's stream.
+        check(drawHost.onInterceptTouchEvent(secondDown) && multiOverlay.isMultiFingerActive(),
+            "host did not intercept the second finger over interactive content");
+        drawHost.onTouchEvent(move);
+        Handler.flush();
+        check(sent.size() == 1, "previous stroke committed while a new stroke was active");
+        drawHost.onTouchEvent(cancel);
+        check(!multiOverlay.isMultiFingerActive(), "touch cancellation left the stroke active");
+        Handler.flush();
+        check(sent.size() == 2, "touch cancellation discarded a previously completed stroke");
+        JSONArray centroidStrokes = (JSONArray)parseValue(sent.get(1).get("strokes"), new int[]{0});
+        check(centroidStrokes.length() == 1, "drawing did not commit exactly one centroid stroke");
+        JSONArray centroidStroke = (JSONArray)centroidStrokes.get(0);
+        check(centroidStroke.length() == 2, "pre-threshold or trailing single-finger input reached the stroke");
+        checkPoint(centroidStroke, 0, 250, 200);
+        checkPoint(centroidStroke, 1, 750, 200);
+
+        drawHost.onInterceptTouchEvent(secondDown);
+        drawHost.onTouchEvent(move);
+        multiOverlay.cancelPending();
+        check(!multiOverlay.isMultiFingerActive() && !drawHost.onInterceptTouchEvent(down),
+            "lifecycle cancellation left the host intercepting single fingers");
+
+        drawHost.onInterceptTouchEvent(secondDown);
+        drawHost.onTouchEvent(move);
+        twoSurface.node = new JSONObject().put("gestures", twoNode.optJSONObject("gestures")).put("disabled", true);
+        attachDrawOverlay(twoSurface, drawTwo);
+        check(!multiOverlay.isEnabled() && !multiOverlay.isMultiFingerActive(),
+            "disabling the surface left the stroke active");
+        check(!drawHost.onInterceptTouchEvent(secondDown) && !drawHost.onTouchEvent(secondDown)
+                && !drawHost.onTouchEvent(down), "disabled drawing host took the touch stream");
+        Handler.flush();
+        check(sent.size() == 2, "cancelled or disabled stroke dispatched");
+        twoSurface.node = twoNode;
+        attachDrawOverlay(twoSurface, drawTwo);
+        check(!drawHost.onInterceptTouchEvent(down), "re-enabled drawing host intercepted a single finger");
+        detachDrawOverlay(twoSurface);
+        check(drawHost.drawOverlay == null, "detaching overlay must clear DrawHostFrameLayout reference");
+
+        MountedNode modal = new MountedNode(new View(context), twoNode);
+        modal.overlay = new Overlay();
+        PanelFrame panel = new PanelFrame(context);
+        modal.overlay.panel = panel;
+        attachDrawOverlay(modal, drawTwo);
+        check(panel.drawOverlay == modal.drawOverlay && panel.onInterceptTouchEvent(secondDown),
+            "modal panels must route multi-finger drawing through their touch dispatcher");
+        detachDrawOverlay(modal);
+
+        surface.node = node;
+        attachDrawOverlay(surface, draw);
         stroke(overlay, 40, 150);
         detachDrawOverlay(surface);
         Handler.flush();
-        check(overlay.getParent() == null && sent.size() == 1, "removing drawing kept its overlay or commit");
+        check(overlay.getParent() == null && sent.size() == 2, "removing drawing kept its overlay or commit");
     }
     public static void main(String[] args) { new ViewDrawFixture().exercise(); }
 `+strings.Join(sections, "\n")+"\n}")

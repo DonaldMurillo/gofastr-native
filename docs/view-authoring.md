@@ -149,6 +149,15 @@ most eight strokes and up to 32 sampled points per stroke. Each coordinate
 and the bounding-box center in `cx` and `cy` are normalized to 0–1000
 within the view. These three fields take precedence over keys in `Values`.
 
+`MinTouches` accepts 0–5. With 0 or 1, simultaneous fingers draw separate
+strokes in lift order and the quiet period starts after all fingers lift.
+Use 2–5 to keep single-finger input available to the underlying content.
+Each recognized multi-finger gesture traces one stroke along the centroid
+of the fingers. Points before the required finger count are skipped. Android
+starts on the threshold finger-down and ends the stroke when the count
+drops below the threshold. UIKit starts once the pan recognizes movement
+and skips samples below the threshold while the pan remains active.
+
 WebView, desktop GPU, and `nativeframe` ignore this gesture. UIKit and
 Android have no VoiceOver or TalkBack action for freehand drawing. Provide a
 separate accessible control when drawing is the only way to invoke an

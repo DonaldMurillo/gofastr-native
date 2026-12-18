@@ -1300,6 +1300,7 @@ struct MobileViewDrawAction: Decodable, Equatable {
     let glowColorHex: String?
     let strokeWidth: Double?
     let commitDelayMs: Int?
+    let minTouches: Int?
     let haptic: String?
 }
 
