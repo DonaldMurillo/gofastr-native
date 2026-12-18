@@ -68,6 +68,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import org.json.JSONArray;
@@ -158,6 +159,7 @@ final class ViewTree {
         DrawOverlayView drawOverlay;
         boolean motionInitialized = false;
         boolean motionPressActive = false;
+        boolean motionDragging = false;
         ValueAnimator motionAnimator = null;
         String appliedAnimKey = "";
         /** A disabled gestured node keeps its touches but sends no action from touch, keys or TalkBack. */
@@ -2168,7 +2170,7 @@ final class ViewTree {
         }
 
         if (drag != null) {
-            attachDragGesture(view, drag, tap, hold);
+            attachDragGesture(view, drag, tap, hold, multiTap);
             if (!(view instanceof Button)) {
                 // Keyboard and TalkBack reach the "Drop on" actions from here.
                 view.setFocusable(true);
@@ -2176,7 +2178,7 @@ final class ViewTree {
         } else if (scrub != null) {
             attachScrubGesture(mounted, view, scrub, tap, hold, multiTap);
         } else if (motion != null) {
-            attachMotionGesture(mounted, motion, tap, hold);
+            attachMotionGesture(mounted, motion, tap, hold, multiTap);
         } else if (tap != null || hold != null || multiTap != null) {
             attachTapHoldGesture(view, tap, hold, multiTap);
         } else if (swipe != null && !(view instanceof Button)) {
@@ -2464,6 +2466,17 @@ final class ViewTree {
                             return delegate.onTouch(v, ev);
                         }
                         return wasPending;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                    case MotionEvent.ACTION_POINTER_UP:
+                        // Extra fingers reach the delegate only for OnMultiTap; they end a pending scrub.
+                        if (multiTap == null || scrubbing || !delegatedDown || delegate == null) {
+                            return false;
+                        }
+                        if (pending) {
+                            pending = false;
+                            stopTimers();
+                        }
+                        return delegate.onTouch(v, ev);
                     default:
                         return false;
                 }
@@ -2690,6 +2703,10 @@ final class ViewTree {
     }
 
     private void attachDragGesture(View view, JSONObject drag, JSONObject tap, JSONObject hold) {
+        attachDragGesture(view, drag, tap, hold, null);
+    }
+
+    private void attachDragGesture(View view, JSONObject drag, JSONObject tap, JSONObject hold, JSONObject multiTap) {
         final String payload = drag.optString("payload", "");
         final boolean multiRemove = drag.optBoolean("multiTouchRemove", false);
         final boolean swirlEnabled = drag.optBoolean("swirlMultiply", false);
@@ -2699,13 +2716,14 @@ final class ViewTree {
         final String previewTint = drag.optString("previewTintHex", "");
         final String previewLabel = drag.optString("previewLabel", "");
         final float dragSlopPx = dpFloat(10);
-        final boolean deferUntilSlop = tap != null || hold != null;
+        // A tap, hold or multi-tap waits for drag slop, so a still touch stays a tap.
+        final boolean deferUntilSlop = tap != null || hold != null || multiTap != null;
 
-        if (!(view instanceof Button) && (tap != null || hold != null)) {
+        if (!(view instanceof Button) && (tap != null || hold != null || multiTap != null)) {
             view.setClickable(true);
             view.setOnClickListener(v -> {
                 if (!v.isEnabled() || isGestureActiveOrCoolingDown()) return;
-                fireAction(tap != null ? tap : hold);
+                fireAction(tap != null ? tap : (hold != null ? hold : multiTap));
             });
             if (hold != null) {
                 view.setLongClickable(true);
@@ -2713,7 +2731,7 @@ final class ViewTree {
             }
         }
 
-        view.setOnTouchListener(new View.OnTouchListener() {
+        view.setOnTouchListener(withMultiTap(new View.OnTouchListener() {
             boolean removeMode = false;
             boolean dragging = false;
             boolean downPending = false;
@@ -2928,7 +2946,106 @@ final class ViewTree {
                         return true;
                 }
             }
-        });
+        }, multiTap, hold, () -> dragActive));
+    }
+
+    /**
+     * Adds OnMultiTap to a Draggable or Motion node's touch listener. A second
+     * finger that lands before the inner gesture owns the touch sends the inner
+     * listener ACTION_CANCEL, which drops its pending tap and hold, and makes
+     * the touch a multi-tap candidate. Once a drag or motion pan has started,
+     * extra fingers stay with it and no multi-tap fires.
+     */
+    private View.OnTouchListener withMultiTap(View.OnTouchListener inner, JSONObject multiTap, JSONObject hold,
+                                              BooleanSupplier innerOwnsTouch) {
+        if (multiTap == null) return inner;
+        final int reqTouches = Math.max(2, Math.min(4, multiTap.optInt("touches", 2)));
+        final String multiFlashHex = multiTap.optString("flashHex", "");
+        // The same slop as the tap and hold listener: OnHold's DragCancelPt, at least 24dp.
+        final float slopPx = Math.max(hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20), dpFloat(24));
+        return new View.OnTouchListener() {
+            boolean candidate = false;
+            boolean movedTooFar = false;
+            boolean holdFired = false;
+            int maxPointers = 0;
+            long downTimeMs = 0L;
+            final Map<Integer, float[]> starts = new HashMap<>();
+
+            void record(MotionEvent ev, int idx) {
+                if (idx < 0 || idx >= ev.getPointerCount()) return;
+                int id = ev.getPointerId(idx);
+                if (!starts.containsKey(id)) {
+                    starts.put(id, new float[] { ev.getX(idx), ev.getY(idx) });
+                }
+            }
+
+            void reset() {
+                candidate = false;
+                movedTooFar = false;
+                holdFired = false;
+                maxPointers = 0;
+                downTimeMs = 0L;
+                starts.clear();
+            }
+
+            @Override
+            public boolean onTouch(View v, MotionEvent ev) {
+                long now = monotonicMs();
+                int action = ev.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    reset();
+                    maxPointers = 1;
+                    downTimeMs = now;
+                    record(ev, 0);
+                    return inner.onTouch(v, ev);
+                }
+                if (!candidate) {
+                    if (action != MotionEvent.ACTION_POINTER_DOWN || downTimeMs == 0L
+                            || innerOwnsTouch.getAsBoolean() || isGestureActiveOrCoolingDown()) {
+                        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                            reset();
+                        }
+                        return inner.onTouch(v, ev);
+                    }
+                    candidate = true;
+                    holdFired = cancelActiveHold(true);
+                    MotionEvent cancel = MotionEvent.obtain(ev.getDownTime(), ev.getEventTime(),
+                            MotionEvent.ACTION_CANCEL, ev.getX(), ev.getY(), 0);
+                    inner.onTouch(v, cancel);
+                    cancel.recycle();
+                }
+                switch (action) {
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        maxPointers = Math.max(maxPointers, ev.getPointerCount());
+                        record(ev, ev.getActionIndex());
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        for (int i = 0; i < ev.getPointerCount(); i++) {
+                            float[] start = starts.get(ev.getPointerId(i));
+                            if (start != null && Math.hypot(ev.getX(i) - start[0], ev.getY(i) - start[1]) > slopPx) {
+                                movedTooFar = true;
+                            }
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP: {
+                        boolean fire = !holdFired && !movedTooFar && maxPointers >= reqTouches
+                                && (now - downTimeMs) <= 450L && !isGestureActiveOrCoolingDown();
+                        reset();
+                        if (fire) {
+                            showPressFlash(v, multiFlashHex);
+                            v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                            fireAction(multiTap);
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_CANCEL:
+                        reset();
+                        return true;
+                    default:
+                        return true;
+                }
+            }
+        };
     }
 
     /** Sends a drop with the values the finger path and TalkBack actions share. */
@@ -4490,7 +4607,10 @@ final class ViewTree {
             int reqTouches = Math.max(2, Math.min(4, multiTap.optInt("touches", 2)));
             String label = spokenName(multiTap.optString("accessibilityLabel", ""));
             if (label.isEmpty()) label = reqTouches + "-finger tap";
-            out.add(new NodeAction(label, () -> fireAction(multiTap)));
+            out.add(new NodeAction(label, () -> {
+                if (m.actionsDisabled) return;
+                fireAction(multiTap);
+            }));
         }
         JSONObject drag = g.optJSONObject("draggable");
         if (drag != null) {
@@ -4705,7 +4825,7 @@ final class ViewTree {
 
     // MARK: - UI-Thread Declarative ViewMotion Driver
 
-    private void attachMotionGesture(MountedNode mounted, JSONObject motion, JSONObject tap, JSONObject hold) {
+    private void attachMotionGesture(MountedNode mounted, JSONObject motion, JSONObject tap, JSONObject hold, JSONObject multiTap) {
         final View view = mounted.view;
         final String axis = motion.optString("axis", "x");
         final double minX = motion.optDouble("minX", 0.0);
@@ -4730,12 +4850,12 @@ final class ViewTree {
 
         if (!(view instanceof Button)) {
             boolean offersSnaps = !"press".equals(axis) && snapPoints != null && snapPoints.length() > 0;
-            view.setFocusable(tap != null || hold != null || offersSnaps);
-            if (tap != null || hold != null) {
+            view.setFocusable(tap != null || hold != null || multiTap != null || offersSnaps);
+            if (tap != null || hold != null || multiTap != null) {
                 // Keyboard, TalkBack and Switch Access activation, matching tap and hold nodes.
                 view.setOnClickListener(v -> {
                     if (!v.isEnabled()) return;
-                    fireAction(tap != null ? tap : hold);
+                    fireAction(tap != null ? tap : (hold != null ? hold : multiTap));
                 });
                 view.setClickable(true);
             }
@@ -4750,7 +4870,7 @@ final class ViewTree {
         final long holdRepeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
         final float holdCancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
 
-        view.setOnTouchListener(new View.OnTouchListener() {
+        view.setOnTouchListener(withMultiTap(new View.OnTouchListener() {
             float downRawX, downRawY;
             float startTX, startTY;
             boolean dragging = false;
@@ -4769,6 +4889,7 @@ final class ViewTree {
                 if (isGestureActiveOrCoolingDown()) {
                     active = false;
                     dragging = false;
+                    mounted.motionDragging = false;
                     recycleVelocity();
                     return true;
                 }
@@ -4783,6 +4904,7 @@ final class ViewTree {
                         startTX = mounted.motionTX;
                         startTY = mounted.motionTY;
                         dragging = false;
+                        mounted.motionDragging = false;
                         active = true;
                         mounted.motionPressActive = true;
                         if (!"press".equals(axis)) {
@@ -4820,6 +4942,7 @@ final class ViewTree {
                                     : (allowX ? Math.abs(dxPx) : Math.abs(dyPx));
                             if (primary >= touchSlopPx) {
                                 dragging = true;
+                                mounted.motionDragging = true;
                                 cancelActiveHold(false);
                                 if (v.getParent() != null) {
                                     v.getParent().requestDisallowInterceptTouchEvent(true);
@@ -4848,6 +4971,7 @@ final class ViewTree {
                         boolean wasDragging = dragging;
                         boolean wasActive = active;
                         dragging = false;
+                        mounted.motionDragging = false;
                         active = false;
                         mounted.motionPressActive = false;
                         boolean holdFired = cancelActiveHold(true);
@@ -4875,7 +4999,7 @@ final class ViewTree {
                         return active;
                 }
             }
-        });
+        }, multiTap, hold, () -> mounted.motionDragging));
     }
 
     private void applyMotionTransformAndBindings(MountedNode mounted, JSONObject motion) {

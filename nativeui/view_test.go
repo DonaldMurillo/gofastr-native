@@ -821,6 +821,51 @@ func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.Values")
 	}
 
+	// cloneViewGestures deep-copies LocalMutation, and the builder copies
+	// Values and LocalMutation rather than aliasing the caller's map.
+	srcValues := map[string]string{"delta": "-1"}
+	src := MultiTapAction{Values: srcValues, LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1}}
+	built := Box(TextNode("Tile", nil)).OnMultiTap(src)
+	srcValues["delta"] = "aliased"
+	src.LocalMutation.Number = 9
+	if got := built.Gestures.OnMultiTap; got.Values["delta"] != "-1" || got.LocalMutation.Number != 1 {
+		t.Fatalf("View.OnMultiTap aliased its argument: %+v", got)
+	}
+	cloned := cloneViewGestures(*built.Gestures)
+	cloned.OnMultiTap.LocalMutation.Number = 7
+	if built.Gestures.OnMultiTap.LocalMutation.Number != 1 {
+		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.LocalMutation")
+	}
+
+	// Four fingers is the upper bound and is accepted.
+	four := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 4})
+	if err := validateViewTree(four, actions, nil); err != nil {
+		t.Fatalf("Touches == 4 rejected: %v", err)
+	}
+
+	// A LocalMutation-only multi-tap needs no Action, and its LocalMutation is
+	// validated against declared local state like OnTap's.
+	localOnly := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{
+		LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1},
+	})).WithLocalState("n", LocalNumber(0))
+	if err := validateViewTree(localOnly, actions, nil); err != nil {
+		t.Fatalf("LocalMutation-only OnMultiTap rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		mut  LocalMutation
+		want string
+	}{
+		{"undeclared key", LocalMutation{Key: "undeclared", Op: "increment"}, "undeclared local-state key"},
+		{"unknown op", LocalMutation{Key: "n", Op: "explode"}, "localMutation on \"n\""},
+	} {
+		bad := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &tc.mut})).
+			WithLocalState("n", LocalNumber(0))
+		if err := validateViewTree(bad, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("OnMultiTap LocalMutation %s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
 	// Default Touches == 0 is valid (2-finger tap).
 	defaultTouches := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement"})
 	if err := validateViewTree(defaultTouches, actions, nil); err != nil {
