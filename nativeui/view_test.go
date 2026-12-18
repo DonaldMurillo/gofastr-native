@@ -501,6 +501,9 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		{"drop banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", DropBanner: strings.Repeat("a", 65)}}), "invalid draggable dropBanner"},
 		{"remove banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", RemoveBanner: strings.Repeat("a", 65)}}), "invalid draggable removeBanner"},
 		{"excluded target", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExcludeTargetID: "in valid"}}), "invalid draggable excludeTargetId"},
+		{"hold delay too small", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 25}}), "invalid draggable holdDelayMs"},
+		{"hold delay too large", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 4000}}), "invalid draggable holdDelayMs"},
+		{"extract target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExtractFromID: "bad id"}}), "invalid draggable extractFromId"},
 		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
 		{"oversized animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: 30001}), "animation delayMs"},
 	} {

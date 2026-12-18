@@ -347,6 +347,7 @@ sources whose content changed.
   | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Directional swipe with one to four fingers and a TalkBack custom action | Ignored |
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
+  | `DragSource.HoldDelayMs` / `ExtractFromID` | Press-and-hold drag lift (50–3000 ms) with circular extracted-image preview and source pull-in animation | Press-and-hold drag lift (50–3000 ms) with source pull-in animation | Ignored |
   | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
   | `ViewGestures.OnMultiTap` | Simultaneous 2–4 finger tap; a VoiceOver custom action beside `OnTap`/`OnHold`, default activation alone | Simultaneous 2–4 finger tap; a TalkBack custom action beside `OnTap`/`OnHold`, default activation alone | Ignored |
 

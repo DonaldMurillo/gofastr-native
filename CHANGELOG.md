@@ -9,6 +9,14 @@ This repository holds two Go modules, tagged separately:
 
 ### Composable views, gestures, and runtime
 
+- Add `DragSource.HoldDelayMs` (`DragHoldDelay`) and `DragSource.ExtractFromID`
+  (`DragExtractFrom`) for press-and-hold drag previews in UIKit and native
+  Android. Setting `HoldDelayMs` (50–3000 ms) lifts the drag preview after a
+  still hold while preserving quick taps; setting `ExtractFromID` animates the
+  referenced node inward and dimmed during the drag and lifts its image layer
+  into a circular preview on UIKit. WebView, desktop GPU, and `nativeframe`
+  ignore both fields.
+
 - Add `ViewGestures.OnMultiTap`, `MultiTapAction`, and `View.OnMultiTap` for
   simultaneous multi-finger taps (2–4 fingers, defaulting to 2) in UIKit and
   native Android. Multi-finger touchdowns cancel any pending single-finger
