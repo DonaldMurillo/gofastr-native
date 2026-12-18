@@ -4134,8 +4134,8 @@ final class ViewTree {
         endDragExtract(false);
         if (nodeId == null || nodeId.isEmpty()) return;
         MountedNode ext = mountedById.get(nodeId);
-        if (ext == null || ext.rootView == null) return;
-        dragExtractedView = ext.rootView;
+        if (ext == null || ext.view == null) return;
+        dragExtractedView = ext.view;
         dragExtractedAlpha = dragExtractedView.getAlpha();
         dragExtractedScaleX = dragExtractedView.getScaleX();
         dragExtractedScaleY = dragExtractedView.getScaleY();
