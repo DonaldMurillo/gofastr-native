@@ -1,3 +1,5 @@
+//gofastr:test-reads examples/notes/
+
 package notesnative
 
 import (

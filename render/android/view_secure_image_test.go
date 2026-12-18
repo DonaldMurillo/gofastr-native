@@ -34,6 +34,7 @@ func runViewTreeJava(t *testing.T, name, program string) {
 // that loses its password variation shows the secret on screen, to
 // accessibility services and to the keyboard.
 func TestAndroidViewSecureInputUsesPasswordTypes(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +151,7 @@ class ViewSecureFixture {
 // the image size from an 8-byte header and allocates nothing, so the test can
 // feed a header far larger than any real image.
 func TestAndroidViewImageDecodeIsBounded(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)

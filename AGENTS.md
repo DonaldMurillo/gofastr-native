@@ -12,6 +12,10 @@ their own `AGENTS.md` (`render/ios`, `render/android`, `extension/media`,
 - Use `GOWORK=off` for any check you report as passing. The local `go.work`
   may point at a gofastr checkout that a fresh clone does not have.
 - Run `gofmt -l .` in each module you touched (`.`, `tui`, `examples/chordharp`).
+- If a test reads files outside its package's Go import closure (or runs a
+  generated scaffold against another package), add a
+  `//gofastr:test-reads <repo-relative-path>` comment in a `*_test.go` file of
+  that package so `cmd/affected` selects it on pull requests.
 
 ## Writing docs, notes and comments
 

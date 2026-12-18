@@ -365,7 +365,7 @@ func TestAppKitGalleryGridAndRichTextNegotiation(t *testing.T) {
 }
 
 const gridRichTextChecks = `
-private struct GalleryGridRichTextFixtures: Decodable {
+struct GalleryGridRichTextFixtures: Decodable {
     let gridInitial: String
     let gridReversed: String
     let gridChild: String

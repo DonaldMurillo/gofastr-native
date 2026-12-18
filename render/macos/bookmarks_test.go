@@ -10,11 +10,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -71,39 +69,7 @@ func TestBookmarkWiringGuards(t *testing.T) {
 }
 
 func TestMacBookmarksSwiftZeroWarnings(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the AppKit renderer builds only on macOS")
-	}
-	if _, err := exec.LookPath("xcrun"); err != nil {
-		t.Skip("the Swift toolchain is not installed")
-	}
-	dir := t.TempDir()
-	entries, err := fs.ReadDir(Sources, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var swiftFiles []string
-	for _, entry := range entries {
-		content, err := Sources.ReadFile(entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, entry.Name())
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		swiftFiles = append(swiftFiles, path)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	args := append([]string{
-		"--sdk", "macosx", "swiftc",
-		"-parse-as-library", "-typecheck", "-warnings-as-errors",
-		"-target", targetTriple() + "-apple-macos14",
-	}, swiftFiles...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("swiftc -warnings-as-errors failed: %v\n%s", err, out)
-	}
+	requireMacSwiftZeroWarnings(t)
 }
 
 const bookmarkAdapterChecks = `

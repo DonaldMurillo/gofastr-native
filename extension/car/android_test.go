@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidCarTemplatePolicy(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -36,6 +37,7 @@ func TestAndroidCarTemplatePolicy(t *testing.T) {
 }
 
 func TestAndroidCarAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

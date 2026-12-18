@@ -1,3 +1,5 @@
+//gofastr:test-reads **
+
 package repocheck
 
 import (

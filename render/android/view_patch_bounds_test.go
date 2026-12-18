@@ -16,6 +16,7 @@ import (
 // be refused (null) so the renderer asks for a full screen instead of drawing
 // a tree Go never sent.
 func TestAndroidViewPatchRejectsMalformedOps(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")

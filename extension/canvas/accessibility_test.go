@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/canvas"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 // TestCanvasUIKitAccessibility mounts the UIKit adapter in real UIKit (Mac
@@ -132,14 +134,9 @@ enum CanvasAccessibilityChecks {
 // program for Mac Catalyst, then runs it inside an app bundle.
 func runCanvasCatalyst(t *testing.T, dir, program string, arguments ...string) {
 	t.Helper()
-	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
+	spec, err := swiftcheck.MacCatalystSpec(t, swiftcheck.SourcesFromFS(t, renderios.Sources))
 	if err != nil {
 		t.Skipf("macOS SDK unavailable: %v", err)
-	}
-	sdk := strings.TrimSpace(string(sdkOutput))
-	renderer, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(renderer) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	contents := filepath.Join(dir, "CanvasChecks.app", "Contents")
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
@@ -159,21 +156,15 @@ func runCanvasCatalyst(t *testing.T, dir, program string, arguments ...string) {
 	if err := os.WriteFile(checks, []byte(program), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arch := runtime.GOARCH
-	if arch == "amd64" {
-		arch = "x86_64"
-	}
 	executable := filepath.Join(contents, "MacOS", "CanvasChecks")
-	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
-		"-target", arch + "-apple-ios16.0-macabi",
-		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", filepath.Join(dir, "module-cache"), "GofastrCanvas.swift", checks}
-	args = append(args, renderer...)
-	args = append(args, "-o", executable)
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile canvas UIKit check: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(ctx, t, spec)
+	if err != nil {
+		t.Fatalf("compile canvas UIKit check: %v", err)
+	}
+	if err := pre.LinkExecutable(ctx, dir, executable, true, nil, "GofastrCanvas.swift", checks); err != nil {
+		t.Fatalf("compile canvas UIKit check: %v", err)
 	}
 	run, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()

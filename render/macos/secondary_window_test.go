@@ -5,11 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io/fs"
-	"os"
 	"os/exec"
-	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1539,40 +1535,9 @@ func (store *quitDraftStore) ClearIfRevision(ctx context.Context, key string, re
 }
 
 func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("the AppKit renderer builds only on macOS")
-	}
-	if _, err := exec.LookPath("xcrun"); err != nil {
-		t.Skip("the Swift toolchain is not installed")
-	}
-	dir := t.TempDir()
-	entries, err := fs.ReadDir(Sources, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, entry := range entries {
-		content, err := Sources.ReadFile(entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, entry.Name())
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, path)
-	}
-	mainPath := filepath.Join(dir, "main.swift")
-	if err := os.WriteFile(mainPath, []byte(realRuntimeBridgeProgram), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(dir, "bridge")
+	exe := compileMacSwift(t, realRuntimeBridgeProgram)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	args := append([]string{"--sdk", "macosx", "swiftc", "-target", targetTriple() + "-apple-macos14", "-o", exe}, append(files, mainPath)...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("swiftc: %v\n%s", err, out)
-	}
 
 	screens, err := gallery.New()
 	if err != nil {

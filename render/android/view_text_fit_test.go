@@ -1,3 +1,5 @@
+//gofastr:test-reads nativeui/testdata/text_input_fit.json
+
 package android_test
 
 import (
@@ -50,6 +52,7 @@ func javaPieces(t *testing.T, pieces [][]any) string {
 // filter on a JVM against nativeui's shared cases: typed text at the end of
 // the field, one paste into an empty field, and an insertion in the middle.
 func TestAndroidViewTextFilterFitsTheSharedCases(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")

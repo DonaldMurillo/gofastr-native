@@ -1,3 +1,5 @@
+//gofastr:test-reads render/ios/
+
 package medialibrary
 
 import (
@@ -8,29 +10,25 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 )
 
 func TestIOSMediaLibraryCompile(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("UIKit compilation requires Xcode on macOS")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphoneos", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
 		t.Skipf("no iOS SDK: %v", err)
 	}
 	dir := t.TempDir()
-	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit renderer: %v", err)
+	host := swiftcheck.SourcesFromGlob(t, filepath.Join("..", "..", "render", "ios", "*.swift"))
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(host))
+	if err != nil {
+		t.Fatalf("compile media library with UIKit: %v", err)
 	}
-	args := []string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-module-name", "MediaLibraryChecks",
-		"-target", "arm64-apple-ios16.0", "-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache"), "-whole-module-optimization",
-		"-emit-object", "-o", filepath.Join(dir, "checks.o")}
-	args = append(args, host...)
-	args = append(args, Definition().Manifest.IOS.Sources...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile media library with UIKit: %v\n%s", err, output)
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, Definition().Manifest.IOS.Sources...); err != nil {
+		t.Fatalf("compile media library with UIKit: %v", err)
 	}
 }
 

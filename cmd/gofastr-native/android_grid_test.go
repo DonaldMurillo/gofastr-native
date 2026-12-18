@@ -16,6 +16,7 @@ import (
 )
 
 func TestAndroidGridActivityWiring(t *testing.T) {
+	t.Parallel()
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -47,6 +48,7 @@ func TestAndroidGridActivityWiring(t *testing.T) {
 }
 
 func TestAndroidGridConnectLegacyHelloDowngrade(t *testing.T) {
+	t.Parallel()
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +113,7 @@ class GridLegacyHelloChecks {
 }
 
 func TestAndroidGridRendererBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -321,6 +324,7 @@ func TestAndroidGridRendererBehavior(t *testing.T) {
 }
 
 func TestAndroidGridActivityGating(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

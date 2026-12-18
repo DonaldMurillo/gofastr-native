@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 // Resolve from the consuming module. A root-module import or a hand-built
@@ -92,14 +94,45 @@ func TestIndependentComponent(t *testing.T) {
 					if runtime.GOOS != "darwin" {
 						t.Skip("UIKit requires macOS with Xcode")
 					}
-					sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+					if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
+						t.Fatal(err)
+					}
+					baseSources := swiftcheck.SourcesFromFS(t, renderios.Sources)
+					baseMap := make(map[string][]byte, len(baseSources))
+					for _, s := range baseSources {
+						baseMap[s.Name] = s.Data
+					}
+					// Only App.swift depends on generated Go bindings.
+					var extras []string
+					matched := 0
+					for _, p := range sources[1:] {
+						data, err := os.ReadFile(p)
+						if err != nil {
+							t.Fatal(err)
+						}
+						if want, ok := baseMap[filepath.Base(p)]; ok && bytes.Equal(data, want) {
+							matched++
+							continue
+						}
+						extras = append(extras, p)
+					}
+					if matched == len(baseSources) && len(extras) > 0 {
+						pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpecWithMinIOS(minIOS, baseSources))
+						if err != nil {
+							t.Fatalf("compile UIKit renderer, catalog and chart: %v", err)
+						}
+						if err := pre.LinkLibrary(t.Context(), dir, filepath.Join(dir, "libTrailChecks.dylib"), nil, nil, extras...); err != nil {
+							t.Fatalf("compile UIKit renderer, catalog and chart: %v", err)
+						}
+						return
+					}
+					sdk, err := swiftcheck.SDKPath("iphonesimulator")
 					if err != nil {
 						t.Fatal(err)
 					}
 					args := []string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-emit-library", "-module-name", "TrailChecks",
-						"-target", simArch() + "-apple-ios" + minIOS + "-simulator", "-sdk", strings.TrimSpace(string(sdk)),
-						"-module-cache-path", filepath.Join(dir, "module-cache"), "-o", filepath.Join(dir, "libTrailChecks.dylib")}
-					// Only App.swift depends on generated Go bindings.
+						"-target", simArch() + "-apple-ios" + minIOS + "-simulator", "-sdk", sdk,
+						"-module-cache-path", swiftcheck.ModuleCache(t, "iphonesimulator"), "-o", filepath.Join(dir, "libTrailChecks.dylib")}
 					if output, err := exec.CommandContext(t.Context(), "xcrun", append(args, sources[1:]...)...).CombinedOutput(); err != nil {
 						t.Fatalf("compile UIKit renderer, catalog and chart: %v\n%s", err, output)
 					}

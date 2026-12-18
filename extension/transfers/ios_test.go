@@ -2,16 +2,15 @@ package transfers_test
 
 import (
 	"bytes"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/transfers"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
@@ -36,31 +35,17 @@ func TestIOSTransfersCompileAgainstSDK(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS compilation requires macOS and Xcode")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphoneos", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
 		t.Skipf("no iOS SDK: %v", err)
 	}
 	dir := t.TempDir()
-	args := []string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-target", "arm64-apple-ios16.0",
-		"-sdk", strings.TrimSpace(string(sdk)), "-module-cache-path", filepath.Join(dir, "module-cache"),
-		"-module-name", "TransferChecks", "-emit-module", "-emit-module-path", filepath.Join(dir, "TransferChecks.swiftmodule")}
+	var extras []string
 	write := func(name string, src []byte) {
 		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, src, 0600); err != nil {
+		if err := os.WriteFile(path, src, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		args = append(args, path)
-	}
-	sources, err := fs.Glob(renderios.Sources, "*.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range sources {
-		source, err := renderios.Sources.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(name, source)
+		extras = append(extras, path)
 	}
 	def := transfers.Definition()
 	for _, name := range def.Manifest.IOS.Sources {
@@ -71,8 +56,12 @@ func TestIOSTransfersCompileAgainstSDK(t *testing.T) {
 		write(name, source)
 	}
 	write("Registration.swift", []byte("func registerTransfers() { MobileServiceExtensions.install(["+def.Manifest.IOS.Factory+".self]) }"))
-	if out, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile transfer extension with UIKit host: %v\n%s", err, out)
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("compile transfer extension with UIKit host: %v", err)
+	}
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
+		t.Fatalf("compile transfer extension with UIKit host: %v", err)
 	}
 }
 

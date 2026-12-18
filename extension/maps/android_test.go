@@ -9,6 +9,7 @@ import (
 )
 
 func TestAndroidRasterTileFetchPolicy(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -43,6 +44,7 @@ func TestAndroidRasterTileFetchPolicy(t *testing.T) {
 }
 
 func TestAndroidMapPresentation(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
