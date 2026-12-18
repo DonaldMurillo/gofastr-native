@@ -110,6 +110,34 @@ func TestAffectedSelectionRepo(t *testing.T) {
 		t.Errorf("expected ./render/desktop to be affected by ocr.png; got %v", ocrPkgs)
 	}
 
+	// Scaffold-imported packages must select cmd/gofastr-native.
+	for _, f := range []string{
+		"nativeui/nativeuitest/session.go",
+		"browsersim/sim.go",
+	} {
+		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(got, "./cmd/gofastr-native") {
+			t.Errorf("expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
+		}
+	}
+
+	// Editing any sibling under examples/notes/ must select examples/notes/notesnative.
+	for _, f := range []string{
+		"examples/notes/notesmobile/main.go",
+		"examples/notes/README.md",
+	} {
+		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(got, "./examples/notes/notesnative") {
+			t.Errorf("expected ./examples/notes/notesnative to be affected by %s; got %v", f, got)
+		}
+	}
+
 	// Editing a docs-only file must still select internal/repocheck, and not render/ios.
 	docPkgs, err := compute(options{
 		root:   root,

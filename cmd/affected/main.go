@@ -8,7 +8,7 @@
 //	go run ./cmd/affected -format dir             # ./relative/dir per line
 //	go run ./cmd/affected -- go test              # run with the set appended
 //	go run ./cmd/affected -exclude 'internal/simtest$' -match '/render/ios$'
-//	GOOS=windows affected -files-differ-from 'GOOS=linux CGO_ENABLED=1' -- go vet
+//	GOOS=windows go run ./cmd/affected -- go vet
 //
 // Environment: GOFASTR_TEST_ALL=1 (same as -all), GOFASTR_AFFECTED_BASE
 // (base ref when -base is not given, else origin/main, else main),
@@ -57,8 +57,6 @@ type options struct {
 	all          bool     // skip the graph, list everything
 	files        []string // change set override (repo-relative); nil = ask git
 	allIfChanged []string // extra prefixes that widen to everything
-	differFrom   []string // KEY=VALUE environment; keep packages whose Go files differ under it
-	differing    map[string]bool
 	exclude      *regexp.Regexp
 	match        *regexp.Regexp
 	format       string // "import" or "dir"
@@ -105,7 +103,6 @@ func main() {
 		exclude  = flag.String("exclude", "", "drop import paths matching this regexp from the output")
 		match    = flag.String("match", "", "keep only import paths matching this regexp")
 		format   = flag.String("format", "import", "output form: import (import paths) or dir (./relative dirs)")
-		differ   = flag.String("files-differ-from", "", "keep only packages whose Go files differ from those built under this space-separated KEY=VALUE environment, e.g. 'GOOS=linux CGO_ENABLED=1'")
 		allIf    stringList
 	)
 	flag.Var(&allIf, "all-if-changed", "repo-relative file or dir/ prefix whose change widens to every package (repeatable)")
@@ -150,12 +147,6 @@ func main() {
 	}
 	if opts.format != "import" && opts.format != "dir" {
 		fatal(fmt.Errorf("-format must be import or dir, got %q", opts.format))
-	}
-	opts.differFrom = strings.Fields(*differ)
-	for _, kv := range opts.differFrom {
-		if k, _, ok := strings.Cut(kv, "="); !ok || k == "" {
-			fatal(fmt.Errorf("-files-differ-from wants KEY=VALUE pairs, got %q", kv))
-		}
 	}
 
 	root, err := gitOutput("", "rev-parse", "--show-toplevel")
@@ -219,11 +210,6 @@ func compute(o options) ([]string, error) {
 	all, err := listPackages(o.root, o.tags)
 	if err != nil {
 		return nil, err
-	}
-	if len(o.differFrom) > 0 {
-		if o.differing, err = filesDiffer(o, all); err != nil {
-			return nil, err
-		}
 	}
 	if o.all {
 		return format(o, all, nil), nil
@@ -378,9 +364,6 @@ func format(o options, all []pkg, set map[string]bool) []string {
 		if o.match != nil && !o.match.MatchString(p.ImportPath) {
 			continue
 		}
-		if o.differing != nil && !o.differing[p.ImportPath] {
-			continue
-		}
 		if o.format == "dir" {
 			rel, err := filepath.Rel(o.root, p.Dir)
 			if err != nil || rel == "." {
@@ -394,69 +377,6 @@ func format(o options, all []pkg, set map[string]bool) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-func goFiles(p pkg) string {
-	lists := [][]string{p.GoFiles, p.CgoFiles, p.TestGoFiles, p.XTestGoFiles}
-	parts := make([]string, len(lists))
-	for i, l := range lists {
-		parts[i] = strings.Join(l, "\x00")
-	}
-	return strings.Join(parts, "\x01")
-}
-
-func filesDiffer(o options, here []pkg) (map[string]bool, error) {
-	args := []string{"list", "-e", "-json=ImportPath,GoFiles,CgoFiles,TestGoFiles,XTestGoFiles"}
-	if o.tags != "" {
-		args = append(args, "-tags", o.tags)
-	}
-	cmd := exec.Command("go", append(args, "./...")...)
-	cmd.Dir = o.root
-	cmd.Env = append(os.Environ(), o.differFrom...)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("go list under %s: %w\n%s", strings.Join(o.differFrom, " "), err, stderr.String())
-	}
-	there := map[string]string{}
-	dec := json.NewDecoder(bytes.NewReader(out))
-	for {
-		var p pkg
-		if err := dec.Decode(&p); err == io.EOF {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("go list output: %w", err)
-		}
-		there[p.ImportPath] = goFiles(p)
-	}
-	differing := map[string]bool{}
-	for _, p := range here {
-		if files, ok := there[p.ImportPath]; !ok || files != goFiles(p) {
-			differing[p.ImportPath] = true
-		}
-	}
-	// Widen to any package whose transitive or test dependencies include an
-	// OS-differing package, so API signature mismatches in dependents are still
-	// type-checked and vetted under the target GOOS.
-	hasDiff := func(list []string) bool {
-		for _, dep := range list {
-			if differing[dep] {
-				return true
-			}
-		}
-		return false
-	}
-	widened := map[string]bool{}
-	for k := range differing {
-		widened[k] = true
-	}
-	for _, p := range here {
-		if hasDiff(p.Deps) || hasDiff(p.TestImports) || hasDiff(p.XTestImports) {
-			widened[p.ImportPath] = true
-		}
-	}
-	return widened, nil
 }
 
 func listPackages(root, tags string) ([]pkg, error) {

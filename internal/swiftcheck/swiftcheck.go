@@ -21,12 +21,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const (
 	// CacheDirEnv points at the shared directory that holds Clang/Swift SDK
 	// module caches and content-addressed precompiled Swift object files.
 	CacheDirEnv = "GOFASTR_SWIFT_CACHE"
+
+	defaultPrepareTimeout = 5 * time.Minute
 )
 
 var (
@@ -307,16 +310,16 @@ type outputMapEntry struct {
 }
 
 func entryComplete(readyPath string, srcPaths, objPaths []string) bool {
-	if _, err := os.Stat(readyPath); err != nil {
+	if info, err := os.Stat(readyPath); err != nil || !info.Mode().IsRegular() {
 		return false
 	}
 	for _, p := range srcPaths {
-		if _, err := os.Stat(p); err != nil {
+		if info, err := os.Stat(p); err != nil || !info.Mode().IsRegular() {
 			return false
 		}
 	}
 	for _, p := range objPaths {
-		if _, err := os.Stat(p); err != nil {
+		if info, err := os.Stat(p); err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 			return false
 		}
 	}
@@ -326,9 +329,15 @@ func entryComplete(readyPath string, srcPaths, objPaths []string) bool {
 // Prepare ensures the base Swift sources described by spec are compiled into
 // object files in the shared cache and returns their paths. Concurrent tests
 // and parallel `go test` packages coordinate via a lock file so the base is
-// compiled once.
+// compiled once. If ctx has no deadline, a default timeout is applied so a
+// stalled compile fails cleanly rather than hitting go test's panic timeout.
 func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, error) {
 	t.Helper()
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, defaultPrepareTimeout)
+		defer cancel()
+	}
 	sdkPath, err := SDKPath(spec.SDK)
 	if err != nil {
 		return nil, fmt.Errorf("locate %s SDK: %w", spec.SDK, err)
@@ -494,9 +503,17 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	if err := os.WriteFile(filepath.Join(tmpDir, "ready"), []byte("ok\n"), 0o600); err != nil {
 		return nil, err
 	}
-	// Remove any incomplete prior entry before publishing the verified build.
-	_ = os.RemoveAll(entryDir)
+	// Move any incomplete prior entry aside before publishing the verified
+	// build, then clean up the stale directory after the atomic swap.
+	staleDir := filepath.Join(objectsRoot, key+".stale."+strconv.Itoa(os.Getpid())+"."+strconv.FormatInt(time.Now().UnixNano(), 36))
+	movedStale := os.Rename(entryDir, staleDir) == nil
+	if movedStale {
+		defer os.RemoveAll(staleDir)
+	}
 	if err := os.Rename(tmpDir, entryDir); err != nil {
+		if movedStale {
+			_ = os.Rename(staleDir, entryDir)
+		}
 		if !entryComplete(readyPath, res.SrcPaths, res.ObjPaths) {
 			return nil, err
 		}

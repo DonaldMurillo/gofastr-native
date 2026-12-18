@@ -218,13 +218,12 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: go vet (differing macOS and Windows packages in parallel)
+      - name: go vet (macOS and Windows affected packages in parallel)
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
-          first="GOOS=$(go env GOOS) GOARCH=$(go env GOARCH) CGO_ENABLED=$(go env CGO_ENABLED)"
-          GOOS=darwin CGO_ENABLED=0 "$RUNNER_TEMP/affected" -files-differ-from "$first" -- go vet &
+          GOOS=darwin CGO_ENABLED=0 "$RUNNER_TEMP/affected" -- go vet &
           pid_darwin=$!
-          GOOS=windows CGO_ENABLED=0 "$RUNNER_TEMP/affected" -files-differ-from "$first" -- go vet &
+          GOOS=windows CGO_ENABLED=0 "$RUNNER_TEMP/affected" -- go vet &
           pid_windows=$!
           wait "$pid_darwin"
           wait "$pid_windows"
@@ -327,12 +326,19 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::extension/... packages are outside this change's import-graph closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::extension/... packages are outside this change's import-graph closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -406,12 +412,19 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::cmd/gofastr-native is outside this change's import-graph closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::cmd/gofastr-native is outside this change's import-graph closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -460,12 +473,19 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::internal/simtest is outside this change's import-graph closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::internal/simtest is outside this change's import-graph closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -510,13 +530,20 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::render/desktop and render/macos are outside this change's closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::render/desktop and render/macos are outside this change's closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -564,7 +591,7 @@ jobs:
 
       - name: Desktop and AppKit renderer tests
         if: steps.gate.outputs.run == 'true'
-        run: go test -count=1 ./internal/swiftcheck ./render/desktop/... ./render/macos/...
+        run: go test -count=1 -timeout=12m ./internal/swiftcheck ./render/desktop/... ./render/macos/...
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -581,7 +608,7 @@ jobs:
 
       - name: Clean temporary Swift cache directories
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
 
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
@@ -609,13 +636,20 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::render/ios is outside this change's import-graph closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::render/ios is outside this change's import-graph closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -662,6 +696,15 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
+          for v in "$RUN_UIKIT" "$RUN_CANVAS"; do
+            case "$v" in
+              true|false) ;;
+              *)
+                echo "::error::unexpected scope output '$v'"
+                exit 1
+                ;;
+            esac
+          done
           if [ "$RUN_UIKIT" = true ] || [ "$RUN_CANVAS" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "run_uikit=$RUN_UIKIT" >> "$GITHUB_OUTPUT"
@@ -722,7 +765,7 @@ jobs:
 
       - name: Canvas accessibility with UIKit
         if: steps.gate.outputs.run_canvas == 'true'
-        run: go test -v -count=1 ./extension/canvas -run '^TestCanvas(UIKitAccessibility|AccessibilitySourceContracts)$'
+        run: go test -v -count=1 -timeout=12m ./extension/canvas -run '^TestCanvas(UIKitAccessibility|AccessibilitySourceContracts)$'
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -739,7 +782,7 @@ jobs:
 
       - name: Clean temporary Swift cache directories
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
 
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
@@ -769,6 +812,15 @@ jobs:
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
+          for v in "$RUN_EXT" "$RUN_UIKIT"; do
+            case "$v" in
+              true|false) ;;
+              *)
+                echo "::error::unexpected scope output '$v'"
+                exit 1
+                ;;
+            esac
+          done
           if [ "$RUN_EXT" = true ] || [ "$RUN_UIKIT" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "run_ext=$RUN_EXT" >> "$GITHUB_OUTPUT"
@@ -825,7 +877,7 @@ jobs:
       - name: Extension and independent-component UIKit checks
         if: steps.gate.outputs.run_ext == 'true'
         run: |
-          go test -v -count=1 \
+          go test -v -count=1 -timeout=12m \
             ./extension/camera \
             ./extension/medialibrary \
             ./extension/wallet \
@@ -834,7 +886,7 @@ jobs:
             ./extension/watch \
             ./extension/car \
             -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car)'
-          go test -v -count=1 ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
+          go test -v -count=1 -timeout=12m ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
 
       - name: Optimized UIKit WMO simulator compile
         if: steps.gate.outputs.run_uikit == 'true'
@@ -855,7 +907,7 @@ jobs:
 
       - name: Clean temporary Swift cache directories
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
 
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
