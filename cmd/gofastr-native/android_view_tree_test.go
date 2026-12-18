@@ -463,6 +463,29 @@ class ViewTree {
         tree.actions.clear();
         tree.animators.clear();
 
+        // Without OnMultiTap a second finger leaves the pending scrub alone:
+        // the start timer stays posted and the scrub starts when it runs.
+        View scrubPlain = new View();
+        MountedNode scrubPlainMounted = new MountedNode();
+        tree.attachScrubGesture(scrubPlainMounted, scrubPlain, new JSONObject(Map.of("action", "scrub-plain", "initialValue", "10", "delayMs", "240")),
+            new JSONObject("plain-tap"), null, null);
+        scrubPlain.touch.onTouch(scrubPlain, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        check(tree.handler.posted.size() == 1, "scrub without OnMultiTap did not schedule its start");
+        scrubPlain.touch.onTouch(scrubPlain, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new float[]{50, 60}, new float[]{50, 50}));
+        check(tree.handler.posted.size() == 1, "a second finger ended the pending scrub on a node without OnMultiTap");
+        scrubPlain.touch.onTouch(scrubPlain, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 60}, new float[]{50, 50}));
+        check(tree.handler.posted.size() == 1 && tree.actions.isEmpty(), "a lifted second finger ended the pending scrub or acted: " + tree.actions);
+        tree.handler.runNext();
+        check(tree.scrubActive, "the scrub did not start after a second finger on a node without OnMultiTap");
+        scrubPlain.touch.onTouch(scrubPlain, new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20));
+        scrubPlain.touch.onTouch(scrubPlain, new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+        check(tree.actions.equals(List.of("scrub-plain")) && !"10".equals(tree.actionValues.get(0).get("value")),
+            "scrub after a second finger did not commit a changed value: " + tree.actions + " " + tree.actionValues);
+        check(tree.handler.posted.isEmpty() && !tree.scrubActive, "scrub after a second finger left a timer or stayed active");
+        tree.actions.clear();
+        tree.actionValues.clear();
+        tree.lastScrubEndMs = 0;
+
         // Scrub + multiTap test
         tree.actions.clear();
         tree.actionValues.clear();
@@ -1619,6 +1642,29 @@ class ViewSwipeDragFixture {
         tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 563, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 90}));
         tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 564, 50, 50));
         check(f.actions.isEmpty() && !f.dragActive, "a moved two-finger touch fired or dragged: " + f.actions);
+        // The first finger is measured too: past slop it fires nothing, within slop it still fires.
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 565, 50, 50));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 566, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_MOVE, 0, 567, new int[]{0, 1}, new float[]{50, 60}, new float[]{90, 50}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 568, new int[]{0, 1}, new float[]{50, 60}, new float[]{90, 50}));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 569, 50, 90));
+        check(f.actions.isEmpty() && !f.dragActive, "a first finger moved past slop fired the multi-tap or dragged: " + f.actions);
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 565, 50, 50));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 566, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_MOVE, 0, 567, new int[]{0, 1}, new float[]{50, 60}, new float[]{70, 50}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 568, new int[]{0, 1}, new float[]{50, 60}, new float[]{70, 50}));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 569, 50, 70));
+        check(f.actions.equals(List.of("tile_multi")) && !f.dragActive, "a first finger moved within slop did not fire the multi-tap: " + f.actions);
+        f.actions.clear(); f.actionValues.clear(); f.lastDragEndMs = 0L;
+        // A second finger that lands during a cooldown is not a candidate, even if the cooldown ends before the lift.
+        f.lastSwipeEndMs = f.monotonicMs() + 60000;
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 575, 50, 50));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 576, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        f.lastSwipeEndMs = 0L;
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 577, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 578, 50, 50));
+        check(!f.actions.contains("tile_multi") && !f.dragActive, "a second finger during a cooldown fired the multi-tap: " + f.actions);
+        f.actions.clear(); f.actionValues.clear(); f.lastDragEndMs = 0L; f.lastSwipeEndMs = 0L;
         tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 570, 50, 50));
         f.holdHadFired = true;
         tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 571, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
