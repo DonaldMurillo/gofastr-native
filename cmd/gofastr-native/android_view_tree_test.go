@@ -201,7 +201,8 @@ class ViewTree {
         static class R { static class attr { static int borderlessButtonStyle; } }
         static class os {
             static class SystemClock {
-                static long uptimeMillis() { return System.nanoTime() / 1_000_000L; }
+                static long offset = 0L;
+                static long uptimeMillis() { return System.nanoTime() / 1_000_000L + offset; }
             }
         }
         static class graphics {
@@ -302,6 +303,23 @@ class ViewTree {
         if (!ok) throw new AssertionError(message);
     }
 
+    /** Lands fingers one by one, waits heldMs, then lifts them in reverse order. */
+    static void fingerTap(View v, int fingers, long heldMs) {
+        v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        for (int n = 2; n <= fingers; n++) {
+            float[] xs = new float[n], ys = new float[n];
+            for (int i = 0; i < n; i++) { xs[i] = 50 + 10 * i; ys[i] = 50; }
+            v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, n - 1, xs, ys));
+        }
+        android.os.SystemClock.offset += heldMs;
+        for (int n = fingers; n >= 2; n--) {
+            float[] xs = new float[n], ys = new float[n];
+            for (int i = 0; i < n; i++) { xs[i] = 50 + 10 * i; ys[i] = 50; }
+            v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_POINTER_UP, n - 1, xs, ys));
+        }
+        v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+    }
+
     public static void main(String[] args) {
         ViewTree tree = new ViewTree(new Context());
         View card = new View();
@@ -383,6 +401,67 @@ class ViewTree {
         multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 75}, new float[]{50, 55}));
         multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
         check(tree.actions.isEmpty(), "multi-tap fired after 1-finger hold had already fired: " + tree.actions);
+
+        // The required finger count holds: a touches:3 node ignores two fingers.
+        tree.actions.clear();
+        tree.animators.clear();
+        View three = new View();
+        tree.attachTapHoldGesture(three, new JSONObject("tap"), null, new JSONObject(Map.of("action", "multi3", "touches", "3")));
+        fingerTap(three, 2, 0);
+        check(tree.actions.isEmpty(), "two fingers fired a touches:3 multi-tap or a tap: " + tree.actions);
+        fingerTap(three, 3, 0);
+        check(tree.actions.equals(List.of("multi3")), "three fingers did not fire the touches:3 multi-tap: " + tree.actions);
+
+        // Touches above 4 clamp to 4.
+        tree.actions.clear();
+        View clamped = new View();
+        tree.attachTapHoldGesture(clamped, new JSONObject("tap"), null, new JSONObject(Map.of("action", "multi4", "touches", "9")));
+        fingerTap(clamped, 3, 0);
+        check(tree.actions.isEmpty(), "touches:9 fired on three fingers: " + tree.actions);
+        fingerTap(clamped, 4, 0);
+        check(tree.actions.equals(List.of("multi4")), "touches:9 did not clamp to four fingers: " + tree.actions);
+
+        // A press longer than 450 ms is not a multi-tap; a shorter one is.
+        tree.actions.clear();
+        fingerTap(multiCard, 2, 500);
+        check(tree.actions.isEmpty(), "a 500 ms two-finger press fired the multi-tap: " + tree.actions);
+        fingerTap(multiCard, 2, 400);
+        check(tree.actions.equals(List.of("multi-dec")), "a 400 ms two-finger tap did not fire: " + tree.actions);
+
+        // A node with only onMultiTap fires it from touch and from the
+        // keyboard, TalkBack and Switch Access click path; one finger does nothing.
+        tree.actions.clear();
+        View only = new View();
+        tree.attachTapHoldGesture(only, null, null, new JSONObject(Map.of("action", "only")));
+        check(only.touch != null && only.click != null && only.longClick == null, "onMultiTap-only node missing touch or click listener");
+        only.touch.onTouch(only, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        only.touch.onTouch(only, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.isEmpty() && tree.activeHold == null, "one finger acted on an onMultiTap-only node: " + tree.actions);
+        fingerTap(only, 2, 0);
+        check(tree.actions.equals(List.of("only")), "two fingers did not fire an onMultiTap-only node: " + tree.actions);
+        only.click.accept(only);
+        check(tree.actions.equals(List.of("only", "only")), "click on an onMultiTap-only node did not dispatch it: " + tree.actions);
+        only.enabled = false;
+        only.click.accept(only);
+        check(tree.actions.size() == 2, "disabled onMultiTap-only click dispatched");
+        only.enabled = true;
+
+        // On a scrub node a second finger ends the pending scrub and reaches the multi-tap.
+        tree.actions.clear();
+        View scrubMulti = new View();
+        MountedNode scrubMultiMounted = new MountedNode();
+        tree.attachScrubGesture(scrubMultiMounted, scrubMulti, new JSONObject(Map.of("action", "scrub", "initialValue", "10", "delayMs", "240")),
+            null, null, new JSONObject(Map.of("action", "scrub-multi")));
+        scrubMulti.touch.onTouch(scrubMulti, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        check(!tree.handler.posted.isEmpty(), "scrub did not schedule its start");
+        scrubMulti.touch.onTouch(scrubMulti, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new float[]{50, 60}, new float[]{50, 50}));
+        check(tree.handler.posted.isEmpty(), "a second finger did not end the pending scrub");
+        scrubMulti.touch.onTouch(scrubMulti, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 60}, new float[]{50, 50}));
+        scrubMulti.touch.onTouch(scrubMulti, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.equals(List.of("scrub-multi")), "two fingers on a scrub node did not fire the multi-tap: " + tree.actions);
+        check(tree.handler.posted.isEmpty() && !tree.scrubActive, "a second finger left the scrub timer pending");
+        tree.actions.clear();
+        tree.animators.clear();
 
         // Scrub + multiTap test
         tree.actions.clear();
@@ -1180,7 +1259,8 @@ class ViewSwipeDragFixture {
     static class android {
         static class os {
             static class SystemClock {
-                static long uptimeMillis() { return System.nanoTime() / 1_000_000L; }
+                static long offset = 0L;
+                static long uptimeMillis() { return System.nanoTime() / 1_000_000L + offset; }
             }
         }
         static class view {
@@ -1286,12 +1366,31 @@ class ViewSwipeDragFixture {
         for (Map.Entry<String, Object> e : o.map.entrySet()) out.put(e.getKey(), String.valueOf(e.getValue()));
         return out;
     }
-    boolean cancelActiveHold(boolean r) { return false; }
+    boolean holdHadFired = false;
+    boolean cancelActiveHold(boolean r) { boolean fired = holdHadFired; holdHadFired = false; return fired; }
+    final List<String> flashes = new ArrayList<>();
+    void showPressFlash(View v, String hex) { flashes.add(hex); }
     boolean fireAction(JSONObject a) {
         if (a == null) return false;
         String act = a.optString("action", "");
         if (!act.isEmpty() && onAction != null) { onAction.accept(act, decodeValues(a.optJSONObject("values"))); return true; }
         return false;
+    }
+    /** Lands fingers one by one at time t, holds heldMs, then lifts them. */
+    static void dragFingerTap(View v, int fingers, long t, long heldMs) {
+        v.touch.onTouch(v, MotionEvent.single(MotionEvent.ACTION_DOWN, t, 50, 50));
+        for (int n = 2; n <= fingers; n++) {
+            int[] ids = new int[n]; float[] xs = new float[n], ys = new float[n];
+            for (int i = 0; i < n; i++) { ids[i] = i; xs[i] = 50 + 10 * i; ys[i] = 50; }
+            v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, n - 1, t + n, ids, xs, ys));
+        }
+        android.os.SystemClock.offset += heldMs;
+        for (int n = fingers; n >= 2; n--) {
+            int[] ids = new int[n]; float[] xs = new float[n], ys = new float[n];
+            for (int i = 0; i < n; i++) { ids[i] = i; xs[i] = 50 + 10 * i; ys[i] = 50; }
+            v.touch.onTouch(v, new MotionEvent(MotionEvent.ACTION_POINTER_UP, n - 1, t + 10 + n, ids, xs, ys));
+        }
+        v.touch.onTouch(v, MotionEvent.single(MotionEvent.ACTION_UP, t + 20, 50, 50));
     }
     boolean viewScreenRect(View v, float[] out) {
         out[0] = v.left; out[1] = v.top; out[2] = v.left + v.width; out[3] = v.top + v.height;
@@ -1491,6 +1590,107 @@ class ViewSwipeDragFixture {
         }
         bigDragBtn.touch.onTouch(bigDragBtn, MotionEvent.single(MotionEvent.ACTION_UP, 400, 50, 50));
         check("99".equals(f.actionValues.get(0).get("count")), "swirlMax did not clamp at 99: " + f.actionValues.get(0));
+
+        // 5. Draggable + OnTap + OnMultiTap: a still two-finger tap fires the
+        // multi-tap only, starts no drag, and flashes once.
+        f.actions.clear(); f.actionValues.clear(); f.lastDragEndMs = 0L; f.dragActive = false; f.activeDrag = null;
+        View tile = new View();
+        f.attachDragGesture(tile, new JSONObject("{\"payload\":\"tile\",\"tapMultiply\":true}"), new JSONObject("{\"action\":\"tile_tap\"}"), null,
+            new JSONObject("{\"action\":\"tile_multi\",\"values\":{\"delta\":\"-1\"},\"flashHex\":\"#FFFFFF40\"}"));
+        dragFingerTap(tile, 2, 500, 0);
+        check(f.actions.equals(List.of("tile_multi")) && "-1".equals(f.actionValues.get(0).get("delta")),
+            "two-finger tap on a draggable did not fire only the multi-tap: " + f.actions);
+        check(!f.dragActive && f.activeDrag == null, "two-finger tap on a draggable started a drag");
+        check(f.flashes.equals(List.of("#FFFFFF40")) && tile.haptics == 1, "multi-tap on a draggable did not flash and tick once: " + f.flashes);
+        // One finger still taps.
+        f.actions.clear();
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 520, 50, 50));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 521, 51, 51));
+        check(f.actions.equals(List.of("tile_tap")), "one-finger tap on a draggable multi-tap node: " + f.actions);
+
+        // A press longer than 450 ms, fingers that move past slop, a hold that
+        // already fired, and a gesture cooldown each fire nothing.
+        f.actions.clear();
+        dragFingerTap(tile, 2, 530, 500);
+        check(f.actions.isEmpty(), "a 500 ms press fired the draggable multi-tap: " + f.actions);
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 560, 50, 50));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 561, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_MOVE, 0, 562, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 90}));
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 563, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 90}));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 564, 50, 50));
+        check(f.actions.isEmpty() && !f.dragActive, "a moved two-finger touch fired or dragged: " + f.actions);
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 570, 50, 50));
+        f.holdHadFired = true;
+        tile.touch.onTouch(tile, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 571, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 572, 50, 50));
+        check(f.actions.isEmpty(), "multi-tap fired after the hold had fired: " + f.actions);
+        f.lastSwipeEndMs = f.monotonicMs() + 60000;
+        dragFingerTap(tile, 2, 580, 0);
+        check(!f.actions.contains("tile_multi"), "cooldown did not suppress the draggable multi-tap: " + f.actions);
+        f.lastSwipeEndMs = 0L; f.lastDragEndMs = 0L;
+
+        // Once the drag has started, a second finger belongs to the drag.
+        f.actions.clear(); f.actionValues.clear();
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_DOWN, 600, 50, 50));
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_MOVE, 601, 150, 50));
+        check(f.dragActive, "drag did not start past slop");
+        MotionEvent extra = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 602, new int[]{0, 1}, new float[]{150, 160}, new float[]{50, 50});
+        tile.touch.onTouch(tile, extra);
+        f.handleDragPointerEvent(extra);
+        tile.touch.onTouch(tile, MotionEvent.single(MotionEvent.ACTION_UP, 603, 150, 50));
+        check(f.actions.equals(List.of("drop_roll")) && "2".equals(f.actionValues.get(0).get("count")),
+            "a finger added mid-drag did not stay with the drag: " + f.actions + " " + f.actionValues);
+        f.lastDragEndMs = 0L;
+
+        // A draggable with only OnMultiTap waits for slop, fires on two
+        // fingers, and dispatches it from the click path.
+        f.actions.clear(); f.actionValues.clear();
+        View three = new View();
+        f.attachDragGesture(three, new JSONObject("{\"payload\":\"x\"}"), null, null, new JSONObject("{\"action\":\"three\",\"touches\":3}"));
+        three.touch.onTouch(three, MotionEvent.single(MotionEvent.ACTION_DOWN, 700, 50, 50));
+        check(!f.dragActive, "a draggable with OnMultiTap started its drag on touchdown");
+        three.touch.onTouch(three, MotionEvent.single(MotionEvent.ACTION_UP, 701, 50, 50));
+        dragFingerTap(three, 2, 710, 0);
+        check(f.actions.isEmpty(), "two fingers fired a touches:3 draggable multi-tap: " + f.actions);
+        dragFingerTap(three, 3, 730, 0);
+        check(f.actions.equals(List.of("three")), "three fingers did not fire the draggable multi-tap: " + f.actions);
+        check(three.click != null, "draggable OnMultiTap node has no click activation");
+        three.click.accept(three);
+        check(f.actions.equals(List.of("three", "three")), "click did not dispatch the draggable multi-tap: " + f.actions);
+
+        // withMultiTap, as Motion uses it: before the inner gesture owns the
+        // touch, a second finger cancels the inner listener and later events
+        // stay out of it; once it owns the touch, every event reaches it.
+        f.actions.clear();
+        List<Integer> innerSeen = new ArrayList<>();
+        boolean[] owns = new boolean[]{false};
+        View pan = new View();
+        pan.touch = f.withMultiTap((v, ev) -> { innerSeen.add(ev.getActionMasked()); return true; },
+            new JSONObject("{\"action\":\"pan_multi\"}"), null, () -> owns[0]);
+        dragFingerTap(pan, 2, 800, 0);
+        check(innerSeen.equals(List.of(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL)), "inner listener events before ownership: " + innerSeen);
+        check(f.actions.equals(List.of("pan_multi")), "wrapped multi-tap did not fire: " + f.actions);
+        f.actions.clear();
+        innerSeen.clear();
+        pan.touch.onTouch(pan, MotionEvent.single(MotionEvent.ACTION_DOWN, 820, 50, 50));
+        owns[0] = true;
+        pan.touch.onTouch(pan, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 821, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        pan.touch.onTouch(pan, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 822, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        pan.touch.onTouch(pan, MotionEvent.single(MotionEvent.ACTION_UP, 823, 50, 50));
+        check(innerSeen.equals(List.of(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_POINTER_UP, MotionEvent.ACTION_UP)),
+            "inner listener events while it owns the touch: " + innerSeen);
+        check(f.actions.isEmpty(), "multi-tap fired while the inner gesture owned the touch: " + f.actions);
+        // OnHold's larger DragCancelPt widens the slop: 30 of movement stays within 40.
+        f.actions.clear();
+        View wide = new View();
+        wide.touch = f.withMultiTap((v, ev) -> true, new JSONObject("{\"action\":\"wide_multi\"}"),
+            new JSONObject("{\"action\":\"hold\",\"dragCancelPt\":40}"), () -> false);
+        wide.touch.onTouch(wide, MotionEvent.single(MotionEvent.ACTION_DOWN, 900, 50, 50));
+        wide.touch.onTouch(wide, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 901, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        wide.touch.onTouch(wide, new MotionEvent(MotionEvent.ACTION_MOVE, 0, 902, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 80}));
+        wide.touch.onTouch(wide, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 903, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 80}));
+        wide.touch.onTouch(wide, MotionEvent.single(MotionEvent.ACTION_UP, 904, 50, 50));
+        check(f.actions.equals(List.of("wide_multi")), "OnHold's DragCancelPt did not widen the multi-tap slop: " + f.actions);
     }
 `+strings.Join([]string{holdSec, activeDragSec, rootSec, cooldownSec, dragSec, swipeSec}, "\n")+"\n}")
 

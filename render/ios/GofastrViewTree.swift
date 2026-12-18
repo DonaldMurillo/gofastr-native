@@ -1415,8 +1415,14 @@ final class MobileViewTreeHost: UIView {
             applyWrapperStyle(m, wrapper: wrapper, style: next.style)
         }
         if prev.gestures != next.gestures || prev.disabled != next.disabled {
+            if prev.gestures?.onMultiTap != nil && next.gestures?.onMultiTap == nil {
+                // Without OnMultiTap the wrapper goes back to its style's flag;
+                // a draw or multi-finger swipe recognizer re-enables it below.
+                wrapper.isMultipleTouchEnabled = next.style?.multiTouch == true
+                wrapper.contentHolder.isMultipleTouchEnabled = next.style?.multiTouch == true
+            }
             applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: next.style, gestures: next.gestures, isMount: false)
-        } else if m.drawPanRecognizer != nil {
+        } else if m.drawPanRecognizer != nil || next.gestures?.onMultiTap != nil {
             // A style or child patch can reset the flags or mount new content.
             Self.enableMultiTouchSubtree(wrapper)
         }
@@ -3320,12 +3326,7 @@ private final class MobileInteractiveNodeView: UIView {
     var onBeginHold: ((UITouch, MobileViewHoldAction) -> Void)?
     var onCancelHold: (() -> Bool)?
     private var touchStartPoint: CGPoint?
-    private var activeTouches: Set<UITouch> = []
-    private var touchStartPoints: [ObjectIdentifier: CGPoint] = [:]
-    private var maxTouchesInGesture = 0
-    private var multiTouchMovedTooFar = false
-    private var holdFiredInGesture = false
-    private var gestureStartTime: CFTimeInterval = 0
+    private var multiTracker = MobileMultiTapTracker()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3583,7 +3584,7 @@ private final class MobileInteractiveNodeView: UIView {
                 })
             }
             if let multiTap = multiTapAction, tapAction != nil || holdAction != nil {
-                let reqTouches = max(2, min(4, multiTap.touches ?? 2))
+                let reqTouches = MobileMultiTapTracker.requiredTouches(multiTap.touches)
                 let customLabel = multiTap.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let actionName = customLabel.isEmpty ? "\(reqTouches)-finger tap" : customLabel
                 actions.append(UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
@@ -3684,12 +3685,11 @@ private final class MobileInteractiveNodeView: UIView {
 
     func cancelPendingTouch() {
         touchStartPoint = nil
-        activeTouches.removeAll()
-        touchStartPoints.removeAll()
-        maxTouchesInGesture = 0
-        multiTouchMovedTooFar = false
-        holdFiredInGesture = false
-        gestureStartTime = 0
+        multiTracker.reset()
+    }
+
+    private func tracked(_ touches: Set<UITouch>) -> [(ObjectIdentifier, CGPoint)] {
+        touches.map { (ObjectIdentifier($0), $0.location(in: self)) }
     }
 
     private func showPressFlash(hex: String) {
@@ -3728,26 +3728,19 @@ private final class MobileInteractiveNodeView: UIView {
         // A disabled node still owns its touches, so a tappable parent does not act on them.
         if actionsDisabled { return }
 
-        if activeTouches.isEmpty {
-            gestureStartTime = CACurrentMediaTime()
-            maxTouchesInGesture = 0
-            multiTouchMovedTooFar = false
-            holdFiredInGesture = false
-        }
-        for t in touches {
-            activeTouches.insert(t)
-            touchStartPoints[ObjectIdentifier(t)] = t.location(in: self)
-        }
-        maxTouchesInGesture = max(maxTouchesInGesture, activeTouches.count)
+        let joining = !multiTracker.isEmpty
+        multiTracker.begin(tracked(touches), at: CACurrentMediaTime(), multiTap: multiTapAction != nil)
 
-        if multiTapAction != nil && maxTouchesInGesture >= 2 {
+        if multiTapAction != nil && multiTracker.maxTouches >= 2 {
             // Once a second finger joins a multi-tap node, cancel any pending 1-finger tap or hold.
             if onCancelHold?() == true {
-                holdFiredInGesture = true
+                multiTracker.holdFired = true
             }
             touchStartPoint = nil
             return
         }
+        // Without OnMultiTap a finger that joins a touch neither restarts the hold nor moves the tap.
+        if joining { return }
 
         guard tapAction != nil || holdAction != nil else {
             return
@@ -3782,14 +3775,10 @@ private final class MobileInteractiveNodeView: UIView {
             cancelPendingTouch()
             return
         }
-        let multiLimit = max(24.0, CGFloat(holdAction?.dragCancelPt ?? 20.0))
-        for t in touches {
-            if let start = touchStartPoints[ObjectIdentifier(t)] {
-                let pt = t.location(in: self)
-                if hypot(pt.x - start.x, pt.y - start.y) > multiLimit {
-                    multiTouchMovedTooFar = true
-                }
-            }
+        multiTracker.move(tracked(touches), limit: MobileMultiTapTracker.movementLimit(dragCancelPt: holdAction?.dragCancelPt))
+        if multiTapAction != nil, (gestureRecognizers ?? []).contains(where: { $0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed) }) {
+            // A touch that has started a drag or motion pan is not a multi-tap.
+            multiTracker.abandon()
         }
         if let start = touchStartPoint, let touch = touches.first {
             let pt = touch.location(in: self)
@@ -3802,28 +3791,24 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches {
-            activeTouches.remove(t)
-            touchStartPoints.removeValue(forKey: ObjectIdentifier(t))
-        }
-        if !activeTouches.isEmpty {
+        let lifted = touches.map { ObjectIdentifier($0) }
+        guard multiTracker.end(lifted) else {
             return
         }
         if onPressChanged != nil {
             onPressChanged?(false)
         }
-        let holdHadFired = (onCancelHold?() ?? false) || holdFiredInGesture
-        let maxTouches = maxTouchesInGesture
-        let movedTooFar = multiTouchMovedTooFar
-        let elapsed = gestureStartTime > 0 ? (CACurrentMediaTime() - gestureStartTime) : 0
-        let shouldFireTap = shouldIgnoreTap?() != true && !holdHadFired && touchStartPoint != nil
+        let holdHadFired = onCancelHold?() ?? false
+        let ignored = shouldIgnoreTap?() == true
+        let shouldFireTap = !ignored && !holdHadFired && !multiTracker.holdFired && touchStartPoint != nil
         let tap = tapAction
         let multiTap = multiTapAction
+        let wasMultiTouch = multiTracker.maxTouches >= 2
+        let fireMulti = multiTap != nil && multiTracker.shouldFire(touches: multiTap?.touches, at: CACurrentMediaTime(), holdFired: holdHadFired, ignored: ignored)
         cancelPendingTouch()
 
-        if let multiTap, maxTouches >= 2 {
-            let reqTouches = max(2, min(4, multiTap.touches ?? 2))
-            if shouldIgnoreTap?() != true && !holdHadFired && !movedTooFar && maxTouches >= reqTouches && elapsed <= 0.45 {
+        if let multiTap, wasMultiTouch {
+            if fireMulti {
                 if let flashHex = multiTap.flashHex, !flashHex.isEmpty {
                     showPressFlash(hex: flashHex)
                 }
@@ -3837,12 +3822,8 @@ private final class MobileInteractiveNodeView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        for t in touches {
-            activeTouches.remove(t)
-            touchStartPoints.removeValue(forKey: ObjectIdentifier(t))
-        }
-        multiTouchMovedTooFar = true
-        if activeTouches.isEmpty {
+        let cancelled = touches.map { ObjectIdentifier($0) }
+        if multiTracker.cancel(cancelled) {
             if onPressChanged != nil {
                 onPressChanged?(false)
             }
@@ -3852,6 +3833,92 @@ private final class MobileInteractiveNodeView: UIView {
             _ = onCancelHold?()
             touchStartPoint = nil
         }
+    }
+}
+
+/// Finger bookkeeping and the fire decision for `OnMultiTap`. It holds no
+/// `UITouch`, so runtime checks drive it with plain identifiers, points and
+/// times. A multi-tap fires when the last finger lifts, if enough fingers
+/// landed, none moved past the slop, no touch was cancelled, no hold fired,
+/// no gesture cooldown applies, and the touch lasted at most 0.45 s.
+struct MobileMultiTapTracker {
+    static let window: CFTimeInterval = 0.45
+
+    private(set) var starts: [ObjectIdentifier: CGPoint] = [:]
+    private(set) var maxTouches = 0
+    private(set) var movedTooFar = false
+    private(set) var startTime: CFTimeInterval = 0
+    /// Set when a hold had already fired as a second finger landed.
+    var holdFired = false
+
+    var isEmpty: Bool { starts.isEmpty }
+
+    /// The finger count a multi-tap needs: `touches` clamped to 2...4, default 2.
+    static func requiredTouches(_ touches: Int?) -> Int {
+        max(2, min(4, touches ?? 2))
+    }
+
+    /// How far a finger may move, in points, before the touch is no longer a multi-tap.
+    static func movementLimit(dragCancelPt: Double?) -> CGFloat {
+        max(24.0, CGFloat(dragCancelPt ?? 20.0))
+    }
+
+    /// Records fingers that land. The first finger of a touch starts a new
+    /// gesture. Without `OnMultiTap` only that first finger is tracked.
+    mutating func begin(_ touches: [(ObjectIdentifier, CGPoint)], at time: CFTimeInterval, multiTap: Bool) {
+        if starts.isEmpty {
+            startTime = time
+            maxTouches = 0
+            movedTooFar = false
+            holdFired = false
+        }
+        for (id, point) in touches {
+            if !multiTap && !starts.isEmpty { break }
+            starts[id] = point
+        }
+        maxTouches = max(maxTouches, starts.count)
+    }
+
+    mutating func move(_ touches: [(ObjectIdentifier, CGPoint)], limit: CGFloat) {
+        for (id, point) in touches {
+            if let start = starts[id], hypot(point.x - start.x, point.y - start.y) > limit {
+                movedTooFar = true
+            }
+        }
+    }
+
+    /// Ends the multi-tap for the rest of this touch, as when a drag has started.
+    mutating func abandon() {
+        movedTooFar = true
+    }
+
+    /// Removes lifted fingers and reports whether none remain.
+    mutating func end(_ ids: [ObjectIdentifier]) -> Bool {
+        for id in ids {
+            starts.removeValue(forKey: id)
+        }
+        return starts.isEmpty
+    }
+
+    /// Removes cancelled fingers, which ends the multi-tap, and reports whether none remain.
+    mutating func cancel(_ ids: [ObjectIdentifier]) -> Bool {
+        movedTooFar = true
+        return end(ids)
+    }
+
+    mutating func reset() {
+        starts.removeAll()
+        maxTouches = 0
+        movedTooFar = false
+        holdFired = false
+        startTime = 0
+    }
+
+    /// Whether lifting the last finger at `time` fires a multi-tap that needs `touches` fingers.
+    func shouldFire(touches: Int?, at time: CFTimeInterval, holdFired holdHadFired: Bool, ignored: Bool) -> Bool {
+        let elapsed = startTime > 0 ? time - startTime : 0
+        return !ignored && !holdHadFired && !holdFired && !movedTooFar
+            && maxTouches >= Self.requiredTouches(touches) && elapsed <= Self.window
     }
 }
 

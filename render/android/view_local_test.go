@@ -53,7 +53,9 @@ func localAndroidTree(likes float64) nativeui.View {
 	roll := nativeui.ButtonNode("Roll", "", nil).WithID("roll").
 		WithLocalMutation(nativeui.LocalMutation{Key: "rolls", Op: "increment"})
 	stage := nativeui.View{Kind: nativeui.ViewText, ID: "stage", Bindings: &nativeui.ViewBindings{TextTemplate: "{{stage}}"}}
-	return nativeui.VStack(4, counter, label, toggle, details, opener, sheet, tabs, chip, die, roll, stage).WithID("root").
+	minus := nativeui.Box(nativeui.TextNode("-1", nil)).WithID("minus").
+		OnMultiTap(nativeui.MultiTapAction{LocalMutation: &nativeui.LocalMutation{Key: "likes", Op: "decrement"}})
+	return nativeui.VStack(4, counter, label, toggle, details, opener, sheet, tabs, chip, die, roll, stage, minus).WithID("root").
 		WithLocalState("likes", nativeui.LocalStateVar{Type: "number", Number: likes, Reconcile: "server", Min: localFloat(0), Max: localFloat(7)}).
 		WithLocalState("wifi", nativeui.LocalBool(false)).
 		WithLocalState("open", nativeui.LocalBool(false)).
@@ -161,10 +163,17 @@ class ViewLocalFixture {
         check(find(shown, "details") == null, "details must wait for wifi");
         check("#root".equals(find(shown, "plus").optJSONObject("localMutation").optString("scope", "")), "mutations carry their scope");
 
+        // A multi-tap's local mutation carries its scope like a tap's.
+        JSONObject minus = find(shown, "minus").optJSONObject("gestures").optJSONObject("onMultiTap").optJSONObject("localMutation");
+        check("#root".equals(minus.optString("scope", "")), "onMultiTap mutation carries no scope: " + minus);
+        check(store.apply(minus, null), "onMultiTap mutation did not apply");
+        show();
+        check("4 likes".equals(find(shown, "count").optString("text", "")), "after a multi-tap: " + find(shown, "count"));
+
         // The optimistic counter changes at once and stops at Max.
-        for (int i = 0; i < 3; i++) tap("plus");
+        for (int i = 0; i < 4; i++) tap("plus");
         check("7 likes".equals(find(shown, "count").optString("text", "")), "after three taps: " + find(shown, "count"));
-        check(sent.size() == 3 && sent.get(0).equals("like"), "sent " + sent);
+        check(sent.size() == 4 && sent.get(0).equals("like"), "sent " + sent);
         // An unchanged declaration keeps the local value; a new one from Go replaces it.
         store.sync(server);
         show();

@@ -315,18 +315,28 @@ type ViewGestures struct {
 }
 
 // MultiTapAction dispatches a registered route action on a simultaneous
-// multi-finger tap (2..4 fingers; 0 defaults to 2) in UIKit and native Android.
-// When combined with OnTap or OnHold on the same node, landing 2+ simultaneous
-// touches suppresses single-finger tap and hold actions so multi-finger taps
-// never trigger both gestures. WebView, desktop GPU, and nativeframe ignore it.
-// AccessibilityLabel names the VoiceOver/TalkBack custom action when provided.
+// multi-finger tap in UIKit and native Android. It fires when the last finger
+// lifts if at least Touches fingers landed (2..4; 0 means 2) within 450 ms of
+// the first, no finger moved more than 24 points (or OnHold's DragCancelPt
+// when larger), and no hold fired. A second finger cancels any pending OnTap
+// or OnHold on the node. With Draggable or Motion, a second finger that lands
+// before the drag starts makes the touch a multi-tap; once the drag has
+// started, extra fingers belong to it. WebView, desktop GPU, and nativeframe
+// ignore it.
+//
+// Beside OnTap or OnHold, the multi-tap is a VoiceOver or TalkBack custom
+// action named AccessibilityLabel, or "<N>-finger tap" when that is empty.
+// Without OnTap and OnHold there is no custom action: the platform's default
+// activation dispatches the multi-tap and AccessibilityLabel is unused.
 type MultiTapAction struct {
-	Action             string            `json:"action"`
-	Values             map[string]string `json:"values,omitempty"`
-	Touches            int               `json:"touches,omitempty"`
-	Haptic             string            `json:"haptic,omitempty"`
-	FlashHex           string            `json:"flashHex,omitempty"`
-	AccessibilityLabel string            `json:"accessibilityLabel,omitempty"`
+	Action  string            `json:"action"`
+	Values  map[string]string `json:"values,omitempty"`
+	Touches int               `json:"touches,omitempty"`
+	// Haptic is played by UIKit. Android plays its standard key-press
+	// feedback, as it does for OnTap.
+	Haptic             string `json:"haptic,omitempty"`
+	FlashHex           string `json:"flashHex,omitempty"`
+	AccessibilityLabel string `json:"accessibilityLabel,omitempty"`
 	// LocalMutation changes client-side local state on the multi-finger tap,
 	// before Action reaches Go. With a LocalMutation, Action may be empty.
 	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
