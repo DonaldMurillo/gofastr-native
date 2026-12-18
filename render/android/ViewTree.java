@@ -2745,30 +2745,13 @@ final class ViewTree {
             boolean hasLast = false, hasPrevVec = false;
             View highlightedView = null;
             ColorDrawable highlight = null;
-            View extractedView = null;
-            float extractedOrigAlpha = 1f;
-            float extractedOrigScaleX = 1f;
-            float extractedOrigScaleY = 1f;
             Runnable holdDragTimer = null;
             ActiveDrag session = null;
 
             void cancelHoldDragTimer(View v) {
                 if (holdDragTimer != null) {
-                    v.removeCallbacks(holdDragTimer);
+                    cancelDragHold(v, holdDragTimer);
                     holdDragTimer = null;
-                }
-            }
-
-            void restoreExtracted() {
-                if (extractedView != null) {
-                    extractedView.animate().cancel();
-                    extractedView.animate()
-                            .alpha(extractedOrigAlpha)
-                            .scaleX(extractedOrigScaleX)
-                            .scaleY(extractedOrigScaleY)
-                            .setDuration(220)
-                            .start();
-                    extractedView = null;
                 }
             }
 
@@ -2841,20 +2824,7 @@ final class ViewTree {
                 lastX = rawX;
                 lastY = rawY;
                 if (!extractFromId.isEmpty()) {
-                    MountedNode extNode = mountedById.get(extractFromId);
-                    if (extNode != null && extNode.view != null) {
-                        extractedView = extNode.view;
-                        extractedOrigAlpha = extractedView.getAlpha();
-                        extractedOrigScaleX = extractedView.getScaleX();
-                        extractedOrigScaleY = extractedView.getScaleY();
-                        extractedView.animate().cancel();
-                        extractedView.animate()
-                                .alpha(0.26f)
-                                .scaleX(0.74f)
-                                .scaleY(0.74f)
-                                .setDuration(240)
-                                .start();
-                    }
+                    beginDragExtract(extractFromId);
                 }
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 syncVisuals(rawX, rawY);
@@ -2880,7 +2850,7 @@ final class ViewTree {
                                 if (!downPending || dragging || dragActive || scrubActive) return;
                                 beginDrag(v, downRawX, downRawY, 1);
                             };
-                            v.postDelayed(holdDragTimer, clampedHold);
+                            scheduleDragHold(v, holdDragTimer, clampedHold);
                         } else if (!deferUntilSlop) {
                             beginDrag(v, rawX, rawY, ev.getPointerCount());
                         }
@@ -2998,7 +2968,6 @@ final class ViewTree {
                         count = 1;
                         resetSwirl();
                         clearHighlight();
-                        restoreExtracted();
                         hideDragOverlay();
                         if (target != null) {
                             dispatchDrop(target, payload, finalCount, wasRemove);
@@ -4148,7 +4117,61 @@ final class ViewTree {
         }
     }
 
+    private View dragExtractedView = null;
+    private float dragExtractedAlpha = 1f;
+    private float dragExtractedScaleX = 1f;
+    private float dragExtractedScaleY = 1f;
+
+    private void scheduleDragHold(View v, Runnable task, int delayMs) {
+        v.postDelayed(task, delayMs);
+    }
+
+    private void cancelDragHold(View v, Runnable task) {
+        v.removeCallbacks(task);
+    }
+
+    private void beginDragExtract(String nodeId) {
+        endDragExtract(false);
+        if (nodeId == null || nodeId.isEmpty()) return;
+        MountedNode ext = mountedById.get(nodeId);
+        if (ext == null || ext.rootView == null) return;
+        dragExtractedView = ext.rootView;
+        dragExtractedAlpha = dragExtractedView.getAlpha();
+        dragExtractedScaleX = dragExtractedView.getScaleX();
+        dragExtractedScaleY = dragExtractedView.getScaleY();
+        dragExtractedView.animate().cancel();
+        dragExtractedView.animate()
+                .alpha(0.26f)
+                .scaleX(0.74f)
+                .scaleY(0.74f)
+                .setDuration(240)
+                .start();
+    }
+
+    private void endDragExtract(boolean animate) {
+        if (dragExtractedView == null) return;
+        View target = dragExtractedView;
+        float alpha = dragExtractedAlpha;
+        float sx = dragExtractedScaleX;
+        float sy = dragExtractedScaleY;
+        dragExtractedView = null;
+        target.animate().cancel();
+        if (animate) {
+            target.animate()
+                    .alpha(alpha)
+                    .scaleX(sx)
+                    .scaleY(sy)
+                    .setDuration(220)
+                    .start();
+        } else {
+            target.setAlpha(alpha);
+            target.setScaleX(sx);
+            target.setScaleY(sy);
+        }
+    }
+
     private void hideDragOverlay() {
+        endDragExtract(true);
         if (dragOverlayPuck != null) {
             if (dragOverlayPuck.getParent() instanceof ViewGroup) {
                 ((ViewGroup) dragOverlayPuck.getParent()).removeView(dragOverlayPuck);
