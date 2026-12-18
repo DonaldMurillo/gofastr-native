@@ -2116,6 +2116,7 @@ final class ViewTree {
         JSONObject gestures = node.optJSONObject("gestures");
         JSONObject tap = gestures == null ? null : gestures.optJSONObject("onTap");
         JSONObject hold = gestures == null ? null : gestures.optJSONObject("onHold");
+        JSONObject multiTap = gestures == null ? null : gestures.optJSONObject("onMultiTap");
         JSONObject swipe = gestures == null ? null : gestures.optJSONObject("onSwipe");
         JSONObject scrub = gestures == null ? null : gestures.optJSONObject("onScrub");
         JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
@@ -2123,7 +2124,7 @@ final class ViewTree {
         JSONObject draw = gestures == null ? null : gestures.optJSONObject("onDraw");
         boolean ownsControl = view instanceof Button || "switch".equals(mounted.kind) || nativeControl;
         mounted.actionsDisabled = !ownsControl && node.optBoolean("disabled", false)
-                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);
+                && (tap != null || hold != null || multiTap != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);
         boolean wantsFocus = false;
         if (gestures != null) {
             if (drag != null) {
@@ -2132,8 +2133,8 @@ final class ViewTree {
                 JSONArray snaps = motion.optJSONArray("snapPoints");
                 boolean offersSnaps = !"press".equals(motion.optString("axis", "x"))
                         && snaps != null && snaps.length() > 0;
-                wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;
-            } else if (tap != null || hold != null || swipe != null) {
+                wantsFocus = tap != null || hold != null || multiTap != null || swipe != null || offersSnaps;
+            } else if (tap != null || hold != null || multiTap != null || swipe != null) {
                 wantsFocus = true;
             } else if (scrub != null) {
                 wantsFocus = true;
@@ -2173,11 +2174,11 @@ final class ViewTree {
                 view.setFocusable(true);
             }
         } else if (scrub != null) {
-            attachScrubGesture(mounted, view, scrub, tap, hold);
+            attachScrubGesture(mounted, view, scrub, tap, hold, multiTap);
         } else if (motion != null) {
             attachMotionGesture(mounted, motion, tap, hold);
-        } else if (tap != null || hold != null) {
-            attachTapHoldGesture(view, tap, hold);
+        } else if (tap != null || hold != null || multiTap != null) {
+            attachTapHoldGesture(view, tap, hold, multiTap);
         } else if (swipe != null && !(view instanceof Button)) {
             view.setFocusable(true);
         }
@@ -2190,6 +2191,10 @@ final class ViewTree {
     }
 
     private void attachScrubGesture(MountedNode mounted, View view, JSONObject scrub, JSONObject tap, JSONObject hold) {
+        attachScrubGesture(mounted, view, scrub, tap, hold, null);
+    }
+
+    private void attachScrubGesture(MountedNode mounted, View view, JSONObject scrub, JSONObject tap, JSONObject hold, JSONObject multiTap) {
         cancelScrub(mounted);
         final boolean instantDrag = scrub.optBoolean("instantDrag", false);
         final long delayMs = Math.max(120L, scrub.optLong("delayMs", 240L));
@@ -2214,8 +2219,8 @@ final class ViewTree {
                     || Math.abs(event.getX() - width * 0.5f) <= width * centerFraction * 0.5;
         };
         // Center taps still reach the delegate. Only the outer band starts an ordinary hold.
-        final View.OnTouchListener delegate = (tap != null || hold != null)
-                ? buildTapHoldTouchListener(view, tap, hold, inScrubBand.negate())
+        final View.OnTouchListener delegate = (tap != null || hold != null || multiTap != null)
+                ? buildTapHoldTouchListener(view, tap, hold, multiTap, inScrubBand.negate())
                 : null;
         if (delegate == null && !(view instanceof Button)) {
             view.setFocusable(true);
@@ -2467,10 +2472,39 @@ final class ViewTree {
     }
 
     private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold) {
-        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold, event -> true));
+        attachTapHoldGesture(view, tap, hold, null);
     }
 
-    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold,
+    private void attachTapHoldGesture(View view, JSONObject tap, JSONObject hold, JSONObject multiTap) {
+        view.setOnTouchListener(buildTapHoldTouchListener(view, tap, hold, multiTap, event -> true));
+    }
+
+    private void showPressFlash(View v, String hex) {
+        if (hex == null || hex.isEmpty() || v.getWidth() <= 0 || v.getHeight() <= 0) {
+            return;
+        }
+        int color = parseHexColor(hex, Color.TRANSPARENT);
+        int startAlpha = Color.alpha(color);
+        if (startAlpha <= 0) {
+            return;
+        }
+        final ColorDrawable wash = new ColorDrawable(color);
+        wash.setBounds(0, 0, v.getWidth(), v.getHeight());
+        v.getOverlay().add(wash);
+        ValueAnimator fade = ValueAnimator.ofInt(startAlpha, 0);
+        fade.setDuration(220L);
+        fade.addUpdateListener(a -> wash.setAlpha((Integer) a.getAnimatedValue()));
+        fade.addListener(new AnimatorListenerAdapter() {
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                v.getOverlay().remove(wash);
+            }
+        });
+        fade.start();
+        animators.add(fade);
+    }
+
+    private View.OnTouchListener buildTapHoldTouchListener(View view, JSONObject tap, JSONObject hold, JSONObject multiTap,
                                                            Predicate<MotionEvent> canStartHold) {
         final float guardPx = tap != null ? dpFloat(tap.optDouble("guardInset", 0)) : 0f;
         JSONObject gi = tap != null ? tap.optJSONObject("guardInsets") : null;
@@ -2479,7 +2513,10 @@ final class ViewTree {
         final float guardBot = gi != null ? dpFloat(gi.optDouble("bottom", 0)) : guardPx;
         final float guardTrail = gi != null ? dpFloat(gi.optDouble("trailing", 0)) : guardPx;
         final String flashHex = tap != null ? tap.optString("flashHex", "") : "";
+        final String multiFlashHex = multiTap != null ? multiTap.optString("flashHex", "") : "";
+        final int multiReqTouches = multiTap != null ? Math.max(2, Math.min(4, multiTap.optInt("touches", 2))) : 2;
         final float cancelPx = hold != null ? dpFloat(hold.optDouble("dragCancelPt", 20)) : dpFloat(20);
+        final float multiCancelPx = Math.max(cancelPx, dpFloat(24));
         final long delayMs = hold != null ? Math.max(50L, hold.optLong("delayMs", 380L)) : 380L;
         final long repeatMs = hold != null ? hold.optLong("repeatMs", 300L) : 0L;
 
@@ -2489,7 +2526,7 @@ final class ViewTree {
             view.setOnClickListener(v -> {
                 // Keyboard, TalkBack and Switch Access activation; a disabled node sends nothing.
                 if (!v.isEnabled()) return;
-                fireAction(tap != null ? tap : hold);
+                fireAction(tap != null ? tap : (hold != null ? hold : multiTap));
             });
             if (hold != null) {
                 view.setLongClickable(true);
@@ -2500,17 +2537,64 @@ final class ViewTree {
         return new View.OnTouchListener() {
             float startX, startY;
             boolean active = false;
+            int maxPointers = 0;
+            long downTimeMs = 0L;
+            boolean multiMovedTooFar = false;
+            boolean holdFiredInGesture = false;
+            final int[] ptrIds = new int[8];
+            final float[] ptrX = new float[8];
+            final float[] ptrY = new float[8];
+            int ptrCount = 0;
+
+            void recordPointer(MotionEvent ev, int idx) {
+                if (idx < 0 || idx >= ev.getPointerCount()) return;
+                int id = ev.getPointerId(idx);
+                float x = ev.getX(idx);
+                float y = ev.getY(idx);
+                for (int i = 0; i < ptrCount; i++) {
+                    if (ptrIds[i] == id) {
+                        ptrX[i] = x;
+                        ptrY[i] = y;
+                        return;
+                    }
+                }
+                if (ptrCount < ptrIds.length) {
+                    ptrIds[ptrCount] = id;
+                    ptrX[ptrCount] = x;
+                    ptrY[ptrCount] = y;
+                    ptrCount++;
+                }
+            }
+
+            void resetMulti() {
+                maxPointers = 0;
+                downTimeMs = 0L;
+                multiMovedTooFar = false;
+                holdFiredInGesture = false;
+                ptrCount = 0;
+            }
 
             @Override
             public boolean onTouch(View v, MotionEvent ev) {
                 long now = monotonicMs();
                 if (isGestureActiveOrCoolingDown()) {
                     active = false;
+                    resetMulti();
                     // Keep suppressed touches out of the platform click and long-click path.
                     return true;
                 }
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
+                        resetMulti();
+                        maxPointers = Math.max(1, ev.getPointerCount());
+                        downTimeMs = now;
+                        for (int i = 0; i < ev.getPointerCount(); i++) {
+                            recordPointer(ev, i);
+                        }
+                        if (multiTap != null && maxPointers >= 2) {
+                            active = false;
+                            return true;
+                        }
                         if ((guardLead > 0f && ev.getX() < guardLead)
                                 || (guardTrail > 0f && ev.getX() > v.getWidth() - guardTrail)
                                 || (guardTop > 0f && ev.getY() < guardTop)
@@ -2520,26 +2604,9 @@ final class ViewTree {
                         }
                         startX = ev.getX();
                         startY = ev.getY();
-                        active = true;
-                        if (!flashHex.isEmpty() && v.getWidth() > 0 && v.getHeight() > 0) {
-                            int color = parseHexColor(flashHex, Color.TRANSPARENT);
-                            int startAlpha = Color.alpha(color);
-                            if (startAlpha > 0) {
-                                final ColorDrawable wash = new ColorDrawable(color);
-                                wash.setBounds(0, 0, v.getWidth(), v.getHeight());
-                                v.getOverlay().add(wash);
-                                ValueAnimator fade = ValueAnimator.ofInt(startAlpha, 0);
-                                fade.setDuration(220L);
-                                fade.addUpdateListener(a -> wash.setAlpha((Integer) a.getAnimatedValue()));
-                                fade.addListener(new AnimatorListenerAdapter() {
-                                    @Override
-                                    public void onAnimationEnd(Animator animation) {
-                                        v.getOverlay().remove(wash);
-                                    }
-                                });
-                                fade.start();
-                                animators.add(fade);
-                            }
+                        active = (tap != null || hold != null);
+                        if (!flashHex.isEmpty()) {
+                            showPressFlash(v, flashHex);
                         }
                         if (hold != null && canStartHold.test(ev)) {
                             String hAct = hold.optString("action", "");
@@ -2547,16 +2614,58 @@ final class ViewTree {
                             beginHold(ev.getRawX(), ev.getRawY(), cancelPx, delayMs, repeatMs, hAct, hVals, hold.optJSONObject("localMutation"));
                         }
                         return true;
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                        int pc = ev.getPointerCount();
+                        if (pc > maxPointers) maxPointers = pc;
+                        recordPointer(ev, ev.getActionIndex());
+                        if (multiTap != null && maxPointers >= 2) {
+                            active = false;
+                            if (cancelActiveHold(true)) {
+                                holdFiredInGesture = true;
+                            }
+                        }
+                        return true;
                     case MotionEvent.ACTION_MOVE:
+                        if (multiTap != null && maxPointers >= 2 && !multiMovedTooFar) {
+                            for (int i = 0; i < ev.getPointerCount(); i++) {
+                                int id = ev.getPointerId(i);
+                                for (int j = 0; j < ptrCount; j++) {
+                                    if (ptrIds[j] == id) {
+                                        if (Math.hypot(ev.getX(i) - ptrX[j], ev.getY(i) - ptrY[j]) > multiCancelPx) {
+                                            multiMovedTooFar = true;
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         if (active && Math.hypot(ev.getX() - startX, ev.getY() - startY) > cancelPx) {
                             active = false;
                             cancelActiveHold(true);
                         }
-                        return active;
+                        return active || (multiTap != null && maxPointers >= 2);
+                    case MotionEvent.ACTION_POINTER_UP:
+                        return active || (multiTap != null && maxPointers >= 2);
                     case MotionEvent.ACTION_UP:
+                        if (multiTap != null && maxPointers >= 2) {
+                            boolean holdFired = cancelActiveHold(true) || holdFiredInGesture;
+                            boolean fireMulti = !holdFired && !multiMovedTooFar && maxPointers >= multiReqTouches
+                                    && downTimeMs > 0L && (now - downTimeMs) <= 450L;
+                            active = false;
+                            resetMulti();
+                            if (fireMulti) {
+                                if (!multiFlashHex.isEmpty()) {
+                                    showPressFlash(v, multiFlashHex);
+                                }
+                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                                fireAction(multiTap);
+                            }
+                            return true;
+                        }
                         boolean holdHadFired = cancelActiveHold(true) || (lastHoldEndMs > 0L && (now - lastHoldEndMs) < 240L);
                         boolean fireTap = active && !holdHadFired && tap != null;
                         active = false;
+                        resetMulti();
                         if (fireTap) {
                             v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
                             fireAction(tap);
@@ -2564,12 +2673,13 @@ final class ViewTree {
                         return true;
                     case MotionEvent.ACTION_CANCEL:
                         active = false;
+                        resetMulti();
                         if (!rebuilding) {
                             cancelActiveHold(true);
                         }
                         return false;
                     default:
-                        return active;
+                        return active || (multiTap != null && maxPointers >= 2);
                 }
             }
         };
@@ -4268,6 +4378,7 @@ final class ViewTree {
     private static boolean hasPrimaryGesture(JSONObject node) {
         JSONObject g = node.optJSONObject("gestures");
         return g != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null
+                || g.optJSONObject("onMultiTap") != null
                 || g.optJSONObject("onSwipe") != null || g.optJSONObject("onScrub") != null
                 || g.optJSONObject("draggable") != null || g.optJSONObject("motion") != null
                 || g.optJSONObject("onDraw") != null);
@@ -4324,7 +4435,8 @@ final class ViewTree {
             JSONObject g = m.node.optJSONObject("gestures");
             JSONObject tap = g == null ? null : g.optJSONObject("onTap");
             JSONObject hold = g == null ? null : g.optJSONObject("onHold");
-            if (tap != null || hold != null) {
+            JSONObject multiTap = g == null ? null : g.optJSONObject("onMultiTap");
+            if (tap != null || hold != null || multiTap != null) {
                 info.setClassName(Button.class.getName());
             } else if ("vector".equals(m.kind) && host.getContentDescription() != null) {
                 info.setClassName("android.widget.ImageView");
@@ -4373,6 +4485,13 @@ final class ViewTree {
         List<NodeAction> out = new ArrayList<>();
         JSONObject g = m.node.optJSONObject("gestures");
         if (g == null || m.actionsDisabled) return out;
+        JSONObject multiTap = g.optJSONObject("onMultiTap");
+        if (multiTap != null && (g.optJSONObject("onTap") != null || g.optJSONObject("onHold") != null)) {
+            int reqTouches = Math.max(2, Math.min(4, multiTap.optInt("touches", 2)));
+            String label = spokenName(multiTap.optString("accessibilityLabel", ""));
+            if (label.isEmpty()) label = reqTouches + "-finger tap";
+            out.add(new NodeAction(label, () -> fireAction(multiTap)));
+        }
         JSONObject drag = g.optJSONObject("draggable");
         if (drag != null) {
             String payload = drag.optString("payload", "");
@@ -6563,7 +6682,7 @@ final class ViewTree {
                 JSONObject g = node.optJSONObject("gestures");
                 if (g != null) {
                     JSONObject gc = copy(g);
-                    for (String name : new String[] { "onTap", "onHold", "onSwipe" }) {
+                    for (String name : new String[] { "onTap", "onHold", "onMultiTap", "onSwipe" }) {
                         JSONObject a = g.optJSONObject(name);
                         if (a != null && a.optJSONObject("localMutation") != null) {
                             JSONObject ac = copy(a);

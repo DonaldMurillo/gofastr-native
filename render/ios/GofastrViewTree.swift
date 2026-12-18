@@ -560,7 +560,7 @@ final class MobileViewTreeHost: UIView {
         }
         if let wrapper = m.rootView as? MobileInteractiveNodeView {
             accessibleWrappers.append(m)
-            if node.gestures?.onTap != nil || node.gestures?.onHold != nil {
+            if node.gestures?.onTap != nil || node.gestures?.onHold != nil || node.gestures?.onMultiTap != nil {
                 interactiveHoldViews.append(wrapper)
             }
             if let drop = node.gestures?.dropTarget, let hl = m.dropHighlight, let banner = m.dropBanner {
@@ -1611,14 +1611,17 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func applyWrapperGestures(_ m: MountedNode, wrapper: MobileInteractiveNodeView, nodeKey: String, style: MobileViewStyle?, gestures: MobileViewGestures?, isMount: Bool) {
-        if let g = gestures, g.onTap != nil || g.onHold != nil {
+        if let g = gestures, g.onTap != nil || g.onHold != nil || g.onMultiTap != nil {
+            if g.onMultiTap != nil {
+                Self.enableMultiTouchSubtree(wrapper)
+            }
             wrapper.onBeginHold = { [weak self] touch, hold in
                 self?.beginHold(touch: touch, nodeID: nodeKey, hold: hold)
             }
             wrapper.onCancelHold = { [weak self] in
                 self?.cancelHold(for: nodeKey) ?? false
             }
-            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold) { [weak self] action, vals, haptic, local in
+            wrapper.configureTouchActions(tap: g.onTap, hold: g.onHold, multiTap: g.onMultiTap) { [weak self] action, vals, haptic, local in
                 if let haptic, !haptic.isEmpty { Self.fireHaptic(haptic) }
                 self?.runLocal(local)
                 if !action.isEmpty { self?.onAction?(action, vals) }
@@ -3245,7 +3248,7 @@ private final class MobileInteractiveNodeView: UIView {
         while let v = cur, v !== ancestor {
             if v is UIControl || v is UIScrollView { return true }
             if let node = v as? MobileInteractiveNodeView,
-               node.tapAction != nil || node.holdAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
+               node.tapAction != nil || node.holdAction != nil || node.multiTapAction != nil || node.hasDragRecognizer || node.hasMotionRecognizer || node.hasScrubRecognizer || node.hasSwipeRecognizer {
                 return true
             }
             if !(v.gestureRecognizers ?? []).isEmpty { return true }
@@ -3256,7 +3259,7 @@ private final class MobileInteractiveNodeView: UIView {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
-        if tapAction != nil || holdAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
+        if tapAction != nil || holdAction != nil || multiTapAction != nil || hasDragRecognizer || hasMotionRecognizer || hasScrubRecognizer || hasSwipeRecognizer {
             if let h = hit, h !== self, Self.isInteractiveDescendant(h, stopAt: self) {
                 return h
             }
@@ -3312,10 +3315,17 @@ private final class MobileInteractiveNodeView: UIView {
 
     private var tapAction: MobileViewAction?
     private var holdAction: MobileViewHoldAction?
+    private var multiTapAction: MobileViewMultiTapAction?
     private var dispatch: ((String, [String: String], String?, MobileLocalMutation?) -> Void)?
     var onBeginHold: ((UITouch, MobileViewHoldAction) -> Void)?
     var onCancelHold: (() -> Bool)?
     private var touchStartPoint: CGPoint?
+    private var activeTouches: Set<UITouch> = []
+    private var touchStartPoints: [ObjectIdentifier: CGPoint] = [:]
+    private var maxTouchesInGesture = 0
+    private var multiTouchMovedTooFar = false
+    private var holdFiredInGesture = false
+    private var gestureStartTime: CFTimeInterval = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3503,24 +3513,27 @@ private final class MobileInteractiveNodeView: UIView {
     func clearTouchActions() {
         tapAction = nil
         holdAction = nil
+        multiTapAction = nil
         dispatch = nil
         onBeginHold = nil
         onCancelHold = nil
+        cancelPendingTouch()
         refreshAccessibility()
     }
 
-    func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, dispatch: @escaping (String, [String: String], String?, MobileLocalMutation?) -> Void) {
+    func configureTouchActions(tap: MobileViewAction?, hold: MobileViewHoldAction?, multiTap: MobileViewMultiTapAction? = nil, dispatch: @escaping (String, [String: String], String?, MobileLocalMutation?) -> Void) {
         self.tapAction = tap
         self.holdAction = hold
+        self.multiTapAction = multiTap
         self.dispatch = dispatch
         refreshAccessibility()
     }
 
     // MARK: Accessibility
 
-    /// Whether VoiceOver can act on this node: tap, hold, scrub, drag or snap.
+    /// Whether VoiceOver can act on this node: tap, hold, multi-tap, scrub, drag or snap.
     var providesAccessibilityActions: Bool {
-        tapAction != nil || holdAction != nil || hasScrubRecognizer || hasDragRecognizer || hasSwipeRecognizer || offersMotionActions
+        tapAction != nil || holdAction != nil || multiTapAction != nil || hasScrubRecognizer || hasDragRecognizer || hasSwipeRecognizer || offersMotionActions
     }
 
     /// The explicit label, or else the visible text of non-interactive
@@ -3557,7 +3570,7 @@ private final class MobileInteractiveNodeView: UIView {
     /// or ViewMotion appear dynamically once visible without another reconcile.
     func refreshAccessibility() {
         var traits: UIAccessibilityTraits = []
-        if tapAction != nil || holdAction != nil { traits.insert(.button) }
+        if tapAction != nil || holdAction != nil || multiTapAction != nil { traits.insert(.button) }
         if actionsDisabled { traits.insert(.notEnabled) }
         if accessibilitySelectedState { traits.insert(.selected) }
         var actions: [UIAccessibilityCustomAction] = []
@@ -3566,6 +3579,16 @@ private final class MobileInteractiveNodeView: UIView {
                 actions.append(UIAccessibilityCustomAction(name: "Hold") { [weak self] _ in
                     guard let self, !self.actionsDisabled else { return false }
                     self.dispatch?(hold.action, hold.values ?? [:], hold.haptic, hold.localMutation)
+                    return true
+                })
+            }
+            if let multiTap = multiTapAction, tapAction != nil || holdAction != nil {
+                let reqTouches = max(2, min(4, multiTap.touches ?? 2))
+                let customLabel = multiTap.accessibilityLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let actionName = customLabel.isEmpty ? "\(reqTouches)-finger tap" : customLabel
+                actions.append(UIAccessibilityCustomAction(name: actionName) { [weak self] _ in
+                    guard let self, !self.actionsDisabled else { return false }
+                    self.dispatch?(multiTap.action, multiTap.values ?? [:], multiTap.haptic, multiTap.localMutation)
                     return true
                 })
             }
@@ -3652,11 +3675,40 @@ private final class MobileInteractiveNodeView: UIView {
             dispatch?(hold.action, hold.values ?? [:], hold.haptic, hold.localMutation)
             return true
         }
+        if let multiTap = multiTapAction {
+            dispatch?(multiTap.action, multiTap.values ?? [:], multiTap.haptic, multiTap.localMutation)
+            return true
+        }
         return super.accessibilityActivate()
     }
 
     func cancelPendingTouch() {
         touchStartPoint = nil
+        activeTouches.removeAll()
+        touchStartPoints.removeAll()
+        maxTouchesInGesture = 0
+        multiTouchMovedTooFar = false
+        holdFiredInGesture = false
+        gestureStartTime = 0
+    }
+
+    private func showPressFlash(hex: String) {
+        // The press flash is an opacity fade, the Reduce Motion substitute
+        // for movement, and is never a VoiceOver element.
+        let flash = UIView(frame: bounds)
+        flash.isUserInteractionEnabled = false
+        flash.isAccessibilityElement = false
+        flash.accessibilityElementsHidden = true
+        flash.backgroundColor = MobileViewTreeHost.color(hex: hex)
+        flash.layer.cornerRadius = borderRadius
+        flash.layer.cornerCurve = .continuous
+        flash.clipsToBounds = true
+        addSubview(flash)
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+            flash.alpha = 0
+        }, completion: { _ in
+            flash.removeFromSuperview()
+        })
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -3667,15 +3719,40 @@ private final class MobileInteractiveNodeView: UIView {
         if onPressChanged != nil {
             onPressChanged?(true)
         }
-        guard tapAction != nil || holdAction != nil,
+        guard tapAction != nil || holdAction != nil || multiTapAction != nil,
               shouldIgnoreTap?() != true,
-              let touch = touches.first else {
+              let firstTouch = touches.first else {
             super.touchesBegan(touches, with: event)
             return
         }
         // A disabled node still owns its touches, so a tappable parent does not act on them.
         if actionsDisabled { return }
-        let pt = touch.location(in: self)
+
+        if activeTouches.isEmpty {
+            gestureStartTime = CACurrentMediaTime()
+            maxTouchesInGesture = 0
+            multiTouchMovedTooFar = false
+            holdFiredInGesture = false
+        }
+        for t in touches {
+            activeTouches.insert(t)
+            touchStartPoints[ObjectIdentifier(t)] = t.location(in: self)
+        }
+        maxTouchesInGesture = max(maxTouchesInGesture, activeTouches.count)
+
+        if multiTapAction != nil && maxTouchesInGesture >= 2 {
+            // Once a second finger joins a multi-tap node, cancel any pending 1-finger tap or hold.
+            if onCancelHold?() == true {
+                holdFiredInGesture = true
+            }
+            touchStartPoint = nil
+            return
+        }
+
+        guard tapAction != nil || holdAction != nil else {
+            return
+        }
+        let pt = firstTouch.location(in: self)
         if let gi = tapAction?.guardInsets {
             let top = CGFloat(gi.top ?? 0)
             let leading = CGFloat(gi.leading ?? 0)
@@ -3691,26 +3768,11 @@ private final class MobileInteractiveNodeView: UIView {
             }
         }
         if let flashHex = tapAction?.flashHex, !flashHex.isEmpty {
-            // The press flash is an opacity fade, the Reduce Motion substitute
-            // for movement, and is never a VoiceOver element.
-            let flash = UIView(frame: bounds)
-            flash.isUserInteractionEnabled = false
-            flash.isAccessibilityElement = false
-            flash.accessibilityElementsHidden = true
-            flash.backgroundColor = MobileViewTreeHost.color(hex: flashHex)
-            flash.layer.cornerRadius = borderRadius
-            flash.layer.cornerCurve = .continuous
-            flash.clipsToBounds = true
-            addSubview(flash)
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction], animations: {
-                flash.alpha = 0
-            }, completion: { _ in
-                flash.removeFromSuperview()
-            })
+            showPressFlash(hex: flashHex)
         }
         touchStartPoint = pt
         if let hold = holdAction {
-            onBeginHold?(touch, hold)
+            onBeginHold?(firstTouch, hold)
         }
     }
 
@@ -3720,35 +3782,76 @@ private final class MobileInteractiveNodeView: UIView {
             cancelPendingTouch()
             return
         }
+        let multiLimit = max(24.0, CGFloat(holdAction?.dragCancelPt ?? 20.0))
+        for t in touches {
+            if let start = touchStartPoints[ObjectIdentifier(t)] {
+                let pt = t.location(in: self)
+                if hypot(pt.x - start.x, pt.y - start.y) > multiLimit {
+                    multiTouchMovedTooFar = true
+                }
+            }
+        }
         if let start = touchStartPoint, let touch = touches.first {
             let pt = touch.location(in: self)
             let limit = CGFloat(holdAction?.dragCancelPt ?? 20.0)
             if hypot(pt.x - start.x, pt.y - start.y) > limit {
                 _ = onCancelHold?()
-                cancelPendingTouch()
+                touchStartPoint = nil
             }
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        for t in touches {
+            activeTouches.remove(t)
+            touchStartPoints.removeValue(forKey: ObjectIdentifier(t))
+        }
+        if !activeTouches.isEmpty {
+            return
+        }
         if onPressChanged != nil {
             onPressChanged?(false)
         }
-        let holdHadFired = onCancelHold?() ?? false
+        let holdHadFired = (onCancelHold?() ?? false) || holdFiredInGesture
+        let maxTouches = maxTouchesInGesture
+        let movedTooFar = multiTouchMovedTooFar
+        let elapsed = gestureStartTime > 0 ? (CACurrentMediaTime() - gestureStartTime) : 0
         let shouldFireTap = shouldIgnoreTap?() != true && !holdHadFired && touchStartPoint != nil
         let tap = tapAction
+        let multiTap = multiTapAction
         cancelPendingTouch()
+
+        if let multiTap, maxTouches >= 2 {
+            let reqTouches = max(2, min(4, multiTap.touches ?? 2))
+            if shouldIgnoreTap?() != true && !holdHadFired && !movedTooFar && maxTouches >= reqTouches && elapsed <= 0.45 {
+                if let flashHex = multiTap.flashHex, !flashHex.isEmpty {
+                    showPressFlash(hex: flashHex)
+                }
+                dispatch?(multiTap.action, multiTap.values ?? [:], multiTap.haptic, multiTap.localMutation)
+            }
+            return
+        }
         if shouldFireTap, let tap {
             dispatch?(tap.action, tap.values ?? [:], tap.haptic, tap.localMutation)
         }
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if onPressChanged != nil {
-            onPressChanged?(false)
+        for t in touches {
+            activeTouches.remove(t)
+            touchStartPoints.removeValue(forKey: ObjectIdentifier(t))
         }
-        _ = onCancelHold?()
-        cancelPendingTouch()
+        multiTouchMovedTooFar = true
+        if activeTouches.isEmpty {
+            if onPressChanged != nil {
+                onPressChanged?(false)
+            }
+            _ = onCancelHold?()
+            cancelPendingTouch()
+        } else {
+            _ = onCancelHold?()
+            touchStartPoint = nil
+        }
     }
 }
 

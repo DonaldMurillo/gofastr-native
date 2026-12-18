@@ -204,6 +204,18 @@ WebView, desktop GPU, and `nativeframe` ignore the gesture. UIKit and Android
 provide no screen-reader action for it, so applications need a separate
 accessible control for any operation that would otherwise require drawing.
 
+`ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
+an action or local mutation on a simultaneous 2–4 finger tap (default 2) on
+UIKit and native Android without adding delay to single-finger `OnTap`.
+Multi-finger touchdowns cancel any pending single-finger tap or hold on the
+same node, and enabled nodes expose a VoiceOver or TalkBack custom action
+(using `AccessibilityLabel` when set, or `<N>-finger tap`). WebView, desktop
+GPU, and `nativeframe` ignore the field. Verification covers Go validation
+and patch tests, UIKit simulator compilation and accessibility contracts, and
+Android SDK `javac` compilation plus JVM touch-path fixtures. Live device,
+simulator, emulator, VoiceOver, and TalkBack runs for `OnMultiTap` are
+**NOT RUN**.
+
 Go tests cover action validation and view-patch round-trips. The Android
 JVM fixture covers mounting, stroke limits, dispatch, and cancellation, and
 the renderer compiles against Android SDK 35.
@@ -321,6 +333,7 @@ sources whose content changed.
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
   | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
+  | `ViewGestures.OnMultiTap` | Simultaneous 2–4 finger tap and a VoiceOver custom action | Simultaneous 2–4 finger tap and a TalkBack custom action | Ignored |
 
   UIKit and native Android also implement `ScreenTheme`, full-bleed screens, and responsive
   `"center"` overlay max-width caps (620pt/dp in wide/regular layouts, 420pt/dp in compact).

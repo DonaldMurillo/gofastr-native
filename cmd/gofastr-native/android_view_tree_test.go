@@ -114,11 +114,32 @@ class ViewTree {
         static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5, ACTION_POINTER_UP=6;
         final int action;
         final float x, y;
+        final float[] xs;
+        final float[] ys;
+        final int[] ids;
         long eventTime = 1L;
         int pointerCount = 1;
         int actionIndex = 0;
         MotionEvent(int action, float x) { this(action, x, 50); }
-        MotionEvent(int action, float x, float y) { this.action=action; this.x=x; this.y=y; }
+        MotionEvent(int action, float x, float y) {
+            this.action = action;
+            this.x = x;
+            this.y = y;
+            this.xs = new float[] { x };
+            this.ys = new float[] { y };
+            this.ids = new int[] { 0 };
+        }
+        MotionEvent(int action, int actionIndex, float[] xs, float[] ys) {
+            this.action = action;
+            this.actionIndex = actionIndex;
+            this.pointerCount = xs.length;
+            this.x = xs[0];
+            this.y = ys[0];
+            this.xs = xs;
+            this.ys = ys;
+            this.ids = new int[xs.length];
+            for (int i = 0; i < xs.length; i++) this.ids[i] = i;
+        }
         static MotionEvent obtain(long down, long time, int action, float x, float y, int meta) { return new MotionEvent(action, x, y); }
         long getDownTime() { return 0; }
         long getEventTime() { return eventTime; }
@@ -126,8 +147,11 @@ class ViewTree {
         int getActionMasked() { return action; }
         int getActionIndex() { return actionIndex; }
         int getPointerCount() { return pointerCount; }
+        int getPointerId(int idx) { return idx < ids.length ? ids[idx] : idx; }
         float getX() { return x; }
         float getY() { return y; }
+        float getX(int idx) { return idx < xs.length ? xs[idx] : x; }
+        float getY(int idx) { return idx < ys.length ? ys[idx] : y; }
         float getRawX() { return getX(); }
         float getRawY() { return getY(); }
     }
@@ -281,7 +305,7 @@ class ViewTree {
     public static void main(String[] args) {
         ViewTree tree = new ViewTree(new Context());
         View card = new View();
-        tree.attachTapHoldGesture(card, new JSONObject("tap"), new JSONObject("hold"));
+        tree.attachTapHoldGesture(card, new JSONObject("tap"), new JSONObject("hold"), null);
         check(card.click != null && card.longClick != null, "missing accessibility actions");
         card.click.accept(card);
         check(card.longClick.test(card), "accessibility hold was not handled");
@@ -317,6 +341,52 @@ class ViewTree {
 
         tree.actions.clear();
         tree.actionValues.clear();
+        View multiCard = new View();
+        tree.attachTapHoldGesture(
+            multiCard,
+            new JSONObject("tap"),
+            new JSONObject("hold"),
+            new JSONObject(Map.of("action", "multi-dec", "touches", "2", "flashHex", "#FFFFFF40"))
+        );
+        // 2-finger tap cancels pending hold, suppresses 1-finger tap, and dispatches multi-dec once on final lift.
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        check(tree.activeHold != null, "1st finger down did not start hold");
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new float[]{50, 75}, new float[]{50, 55}));
+        check(tree.activeHold == null, "2nd finger down did not cancel hold");
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 75}, new float[]{50, 55}));
+        check(tree.actions.isEmpty(), "multi-tap fired before all fingers lifted");
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.equals(List.of("multi-dec")), "2-finger tap did not fire multi-dec exactly once: " + tree.actions);
+        check(tree.animators.size() == 1, "2-finger tap did not trigger flash animator: " + tree.animators.size());
+        tree.animators.clear();
+
+        // Single-finger tap still fires immediately on the same node.
+        tree.actions.clear();
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.equals(List.of("tap")), "single-finger tap failed on multi-tap node: " + tree.actions);
+
+        // Moving fingers beyond slop cancels multi-tap without firing tap either.
+        tree.actions.clear();
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new float[]{50, 75}, new float[]{50, 55}));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_MOVE, 0, new float[]{50, 75}, new float[]{95, 55}));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 75}, new float[]{95, 55}));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_UP, 50, 95));
+        check(tree.actions.isEmpty(), "dragged 2-finger gesture should not fire tap or multi-tap: " + tree.actions);
+
+        // If 1-finger hold already fired before 2nd finger landed, multi-tap must NOT fire.
+        tree.actions.clear();
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_DOWN, 50, 50));
+        tree.activeHold.fired = true;
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new float[]{50, 75}, new float[]{50, 55}));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new float[]{50, 75}, new float[]{50, 55}));
+        multiCard.touch.onTouch(multiCard, new MotionEvent(MotionEvent.ACTION_UP, 50, 50));
+        check(tree.actions.isEmpty(), "multi-tap fired after 1-finger hold had already fired: " + tree.actions);
+
+        // Scrub + multiTap test
+        tree.actions.clear();
+        tree.actionValues.clear();
         View scrub = new View();
         MountedNode scrubMounted = new MountedNode();
         JSONObject scrubSpec = new JSONObject(Map.of(
@@ -330,7 +400,7 @@ class ViewTree {
             "delayMs", "240",
             "tapHoldAction", "open-keypad"
         ));
-        tree.attachScrubGesture(scrubMounted, scrub, scrubSpec, new JSONObject("tap"), new JSONObject(Map.of("action", "hold", "delayMs", "50")));
+        tree.attachScrubGesture(scrubMounted, scrub, scrubSpec, new JSONObject("tap"), new JSONObject(Map.of("action", "hold", "delayMs", "50")), null);
 
         check(scrub.touch.onTouch(scrub, new MotionEvent(MotionEvent.ACTION_DOWN, 50)), "scrub did not own center down");
         check(tree.activeHold == null, "ordinary hold was scheduled inside the scrub band");

@@ -270,10 +270,11 @@ final class MobileLocalStore {
         }
         out.localMutation = scoped(node.localMutation)
         out.dismissLocalMutation = scoped(node.dismissLocalMutation)
-        if var g = node.gestures, g.onTap?.localMutation != nil || g.onHold?.localMutation != nil || g.onSwipe?.localMutation != nil {
-            if var tap = g.onTap { tap.localMutation = scoped(tap.localMutation); g = MobileViewGestures(onTap: tap, onHold: g.onHold, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
-            if var hold = g.onHold { hold.localMutation = scoped(hold.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: hold, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
-            if var swipe = g.onSwipe { swipe.localMutation = scoped(swipe.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: g.onHold, onSwipe: swipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
+        if var g = node.gestures, g.onTap?.localMutation != nil || g.onHold?.localMutation != nil || g.onMultiTap?.localMutation != nil || g.onSwipe?.localMutation != nil {
+            if var tap = g.onTap { tap.localMutation = scoped(tap.localMutation); g = MobileViewGestures(onTap: tap, onHold: g.onHold, onMultiTap: g.onMultiTap, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
+            if var hold = g.onHold { hold.localMutation = scoped(hold.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: hold, onMultiTap: g.onMultiTap, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
+            if var mt = g.onMultiTap { mt.localMutation = scoped(mt.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: g.onHold, onMultiTap: mt, onSwipe: g.onSwipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
+            if var swipe = g.onSwipe { swipe.localMutation = scoped(swipe.localMutation); g = MobileViewGestures(onTap: g.onTap, onHold: g.onHold, onMultiTap: g.onMultiTap, onSwipe: swipe, onScrub: g.onScrub, onDraw: g.onDraw, draggable: g.draggable, dropTarget: g.dropTarget, motion: g.motion) }
             out.gestures = g
         }
         if var a = node.animation, let steps = a.sequence, !steps.isEmpty {
