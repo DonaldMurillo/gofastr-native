@@ -1168,7 +1168,7 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func buildScrollMounted(_ node: MobileViewNode) -> (UIScrollView, UIStackView, [MountedNode]) {
-        let scroll = UIScrollView()
+        let scroll = MobileScrollView()
         scroll.keyboardDismissMode = .onDrag
         let showInd = node.style?.showsIndicator == true
         scroll.showsVerticalScrollIndicator = showInd && node.axis != "horizontal"
@@ -3158,6 +3158,69 @@ private final class MobilePassthroughView: UIView {
     }
 }
 
+/// A scroll view that lets a drag take over touches on controls while
+/// keeping slider tracking and drawing gestures local to their views.
+class MobileScrollView: UIScrollView {
+    /// When true, scrolling stays disabled unless content overflows the scroll
+    /// view's own bounds, preventing outer overlay scroll views from contending
+    /// with nested inner scroll views when the overlay already fits on screen.
+    var disableScrollWhenFitting = false
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        canCancelContentTouches = true
+        delaysContentTouches = false
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var contentSize: CGSize {
+        didSet { updateScrollEnabledForFit() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateScrollEnabledForFit()
+    }
+
+    private func updateScrollEnabledForFit() {
+        guard disableScrollWhenFitting else { return }
+        let overflows = contentSize.height > bounds.height + 1 || contentSize.width > bounds.width + 1
+        guard isScrollEnabled != overflows else { return }
+        isScrollEnabled = overflows
+        if !overflows {
+            let inset = adjustedContentInset
+            setContentOffset(CGPoint(x: -inset.left, y: -inset.top), animated: false)
+        }
+    }
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer,
+           hitsDrawingSurface(at: gestureRecognizer.location(in: self)) {
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    func hitsDrawingSurface(at point: CGPoint) -> Bool {
+        var hit = hitTest(point, with: nil)
+        while let view = hit, view !== self {
+            if view is MobileDrawOverlayView {
+                return true
+            }
+            hit = view.superview
+        }
+        return false
+    }
+
+    override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is MobileDrawOverlayView || view is UISlider {
+            return false
+        }
+        return view is UIControl || super.touchesShouldCancel(in: view)
+    }
+}
+
 private final class MobileInteractiveNodeView: UIView {
     let contentHolder: UIView = MobilePassthroughView()
     var shouldIgnoreTap: (() -> Bool)?
@@ -3396,6 +3459,18 @@ private final class MobileInteractiveNodeView: UIView {
             gl.endPoint = CGPoint(x: 0.5 + dx, y: 0.5 + dy)
         }
         return gl
+    }
+
+    func applyDefaultShadow(color: UIColor, opacity: Float, radius: CGFloat, offset: CGSize) {
+        hasShadow = true
+        layer.shadowColor = color.cgColor
+        layer.shadowOpacity = opacity
+        layer.shadowRadius = radius
+        layer.shadowOffset = offset
+        syncLayerGeometry()
+        if bounds.isEmpty {
+            setNeedsLayout()
+        }
     }
 
     private func syncLayerGeometry() {
@@ -4189,7 +4264,7 @@ private final class MobileViewOverlayLayer: UIView {
     let anchor = UIView()
     let scrim = UIControl()
     let panel = MobileInteractiveNodeView()
-    let scroll = UIScrollView()
+    let scroll = MobileScrollView()
     let stack = UIStackView()
     let style: String
     private(set) var isOpen = false
@@ -4222,6 +4297,7 @@ private final class MobileViewOverlayLayer: UIView {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceVertical = false
         scroll.contentInsetAdjustmentBehavior = .never
+        scroll.disableScrollWhenFitting = true
         panel.contentHolder.addSubview(scroll)
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -4327,10 +4403,7 @@ private final class MobileViewOverlayLayer: UIView {
         panel.layer.maskedCorners = corners
         panel.contentHolder.layer.maskedCorners = corners
         if style?.shadow == nil && (self.style == "center" || self.style == "popover") {
-            panel.layer.shadowColor = UIColor.black.cgColor
-            panel.layer.shadowOpacity = 0.18
-            panel.layer.shadowRadius = 18
-            panel.layer.shadowOffset = CGSize(width: 0, height: 6)
+            panel.applyDefaultShadow(color: .black, opacity: 0.18, radius: 18, offset: CGSize(width: 0, height: 6))
         }
         panel.alpha = 1
         let pad = style?.padding
