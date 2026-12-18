@@ -199,6 +199,39 @@ enum ViewAccessibilityChecks {
             fatalError("animated button must appear once visible without re-reconcile: \(String(describing: dragWrap.accessibilityElements))")
         }
         precondition(revealed[1] as AnyObject === revealBtn, "revealed button must follow the wrapper proxy")
+
+        // Multi-tap gesture enables multi-touch, exposes a VoiceOver custom action,
+        // and respects disabled state.
+        let mtHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        var mtSent: [(String, [String: String])] = []
+        mtHost.onAction = { a, v in mtSent.append((a, v)) }
+        let mtJSON = #"""
+        {"kind":"vstack","children":[
+          {"id":"mt_custom","kind":"box","gestures":{
+            "onTap":{"action":"inc","values":{"delta":"1"}},
+            "onMultiTap":{"action":"dec","values":{"delta":"-1"},"touches":2,"accessibilityLabel":"Decrease by 1"}
+          },"children":[{"kind":"text","text":"Counter"}]},
+          {"id":"mt_default","kind":"box","gestures":{
+            "onTap":{"action":"inc"},
+            "onMultiTap":{"action":"dec3","touches":3}
+          },"children":[{"kind":"text","text":"Three"}]},
+          {"id":"mt_disabled","kind":"box","disabled":true,"gestures":{
+            "onTap":{"action":"inc"},
+            "onMultiTap":{"action":"dec","touches":2,"accessibilityLabel":"Decrease disabled"}
+          },"children":[{"kind":"text","text":"Locked"}]}
+        ]}
+        """#
+        mtHost.reconcile(node(mtJSON), components: [])
+        let mtCustom = find("mt_custom", in: mtHost)
+        precondition(mtCustom.isMultipleTouchEnabled, "onMultiTap must enable multi-touch on the wrapper")
+        precondition(names(mtCustom) == ["Decrease by 1"], "custom multi-tap label mismatch: \(names(mtCustom))")
+        let mtCustomAction = mtCustom.accessibilityCustomActions?.first
+        precondition(mtCustomAction?.actionHandler?(mtCustomAction!) == true, "custom multi-tap VoiceOver action did not fire")
+        precondition(mtSent.count == 1 && mtSent[0].0 == "dec" && mtSent[0].1["delta"] == "-1", "multi-tap VoiceOver action payload mismatch: \(mtSent)")
+        let mtDefault = find("mt_default", in: mtHost)
+        precondition(names(mtDefault) == ["3-finger tap"], "default multi-tap label mismatch: \(names(mtDefault))")
+        let mtDisabled = find("mt_disabled", in: mtHost)
+        precondition(names(mtDisabled).isEmpty, "disabled onMultiTap must not expose VoiceOver custom actions")
         print("PASS: view/v1 accessibility")
     }
 }

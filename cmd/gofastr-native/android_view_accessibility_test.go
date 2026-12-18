@@ -290,10 +290,10 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || multiTap != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
-			"wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;",
-			"else if (tap != null || hold != null || swipe != null) {\n                wantsFocus = true;",
+			"wantsFocus = tap != null || hold != null || multiTap != null || swipe != null || offersSnaps;",
+			"else if (tap != null || hold != null || multiTap != null || swipe != null) {\n                wantsFocus = true;",
 			"else if (scrub != null) {\n                wantsFocus = true;",
 			"cancelScrub(mounted);",
 			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",

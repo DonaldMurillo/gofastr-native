@@ -303,14 +303,33 @@ type TextStyle struct {
 
 // ViewGestures attaches direct-manipulation gestures directly to a Go View node.
 type ViewGestures struct {
-	OnTap      *ViewAction  `json:"onTap,omitempty"`
-	OnHold     *HoldAction  `json:"onHold,omitempty"`
-	OnSwipe    *SwipeAction `json:"onSwipe,omitempty"`
-	OnScrub    *ScrubAction `json:"onScrub,omitempty"`
-	OnDraw     *DrawAction  `json:"onDraw,omitempty"`
-	Draggable  *DragSource  `json:"draggable,omitempty"`
-	DropTarget *DropZone    `json:"dropTarget,omitempty"`
-	Motion     *ViewMotion  `json:"motion,omitempty"`
+	OnTap      *ViewAction     `json:"onTap,omitempty"`
+	OnMultiTap *MultiTapAction `json:"onMultiTap,omitempty"`
+	OnHold     *HoldAction     `json:"onHold,omitempty"`
+	OnSwipe    *SwipeAction    `json:"onSwipe,omitempty"`
+	OnScrub    *ScrubAction    `json:"onScrub,omitempty"`
+	OnDraw     *DrawAction     `json:"onDraw,omitempty"`
+	Draggable  *DragSource     `json:"draggable,omitempty"`
+	DropTarget *DropZone       `json:"dropTarget,omitempty"`
+	Motion     *ViewMotion     `json:"motion,omitempty"`
+}
+
+// MultiTapAction dispatches a registered route action on a simultaneous
+// multi-finger tap (2..4 fingers; 0 defaults to 2) in UIKit and native Android.
+// When combined with OnTap or OnHold on the same node, landing 2+ simultaneous
+// touches suppresses single-finger tap and hold actions so multi-finger taps
+// never trigger both gestures. WebView, desktop GPU, and nativeframe ignore it.
+// AccessibilityLabel names the VoiceOver/TalkBack custom action when provided.
+type MultiTapAction struct {
+	Action             string            `json:"action"`
+	Values             map[string]string `json:"values,omitempty"`
+	Touches            int               `json:"touches,omitempty"`
+	Haptic             string            `json:"haptic,omitempty"`
+	FlashHex           string            `json:"flashHex,omitempty"`
+	AccessibilityLabel string            `json:"accessibilityLabel,omitempty"`
+	// LocalMutation changes client-side local state on the multi-finger tap,
+	// before Action reaches Go. With a LocalMutation, Action may be empty.
+	LocalMutation *LocalMutation `json:"localMutation,omitempty"`
 }
 
 // DrawAction attaches a freehand ink-stroke drawing surface to a View node.
@@ -895,7 +914,7 @@ func validateViewTree(root View, actions map[string]Handle, componentIDs map[str
 				return err
 			}
 		}
-		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnHold != nil || g.OnSwipe != nil || g.OnScrub != nil || g.OnDraw != nil || g.Draggable != nil || g.Motion != nil) &&
+		if g := node.Gestures; g != nil && (g.OnTap != nil || g.OnMultiTap != nil || g.OnHold != nil || g.OnSwipe != nil || g.OnScrub != nil || g.OnDraw != nil || g.Draggable != nil || g.Motion != nil) &&
 			strings.TrimSpace(node.AccessibilityLabel) == "" {
 			if vector, text := viewVectorAndText(node); vector && !text {
 				return errors.New("nativeui: vector-only view gestures require an accessibilityLabel")
@@ -1277,6 +1296,27 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 			return fmt.Errorf("nativeui: invalid onTap flashHex %q", g.OnTap.FlashHex)
 		}
 	}
+	if g.OnMultiTap != nil {
+		mt := g.OnMultiTap
+		if (mt.Action != "" || mt.LocalMutation == nil) && (!behavior.SafeToken(mt.Action) || actions[mt.Action] == nil) {
+			return fmt.Errorf("nativeui: undeclared onMultiTap action %q", mt.Action)
+		}
+		if err := validateActionValues(mt.Values); err != nil {
+			return err
+		}
+		if mt.Touches != 0 && (mt.Touches < 2 || mt.Touches > 4) {
+			return errors.New("nativeui: invalid onMultiTap touches")
+		}
+		if err := validateHapticToken(mt.Haptic); err != nil {
+			return err
+		}
+		if mt.FlashHex != "" && !validHexColor(mt.FlashHex) {
+			return fmt.Errorf("nativeui: invalid onMultiTap flash color %q", mt.FlashHex)
+		}
+		if len(mt.AccessibilityLabel) > 120 {
+			return errors.New("nativeui: onMultiTap accessibilityLabel too long")
+		}
+	}
 	if g.OnHold != nil {
 		if (g.OnHold.Action != "" || g.OnHold.LocalMutation == nil) && (!behavior.SafeToken(g.OnHold.Action) || actions[g.OnHold.Action] == nil) {
 			return fmt.Errorf("nativeui: undeclared onHold action %q", g.OnHold.Action)
@@ -1570,6 +1610,9 @@ func viewHasAction(node View, action string) bool {
 				return true
 			}
 			if g.OnHold != nil && g.OnHold.Action == action {
+				return true
+			}
+			if g.OnMultiTap != nil && g.OnMultiTap.Action == action {
 				return true
 			}
 			if g.OnSwipe != nil && g.OnSwipe.Action == action {
