@@ -19,6 +19,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -221,7 +222,6 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	requireSwift(t)
 	directory := t.TempDir()
-	sources := swiftDirectorySources(t, directory, Sources)
 	fixture, err := json.Marshal(map[string]nativeui.ServiceRequest{
 		"read": {ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}},
 		"write": {ID: "write", Clipboard: &sharing.Clipboard{
@@ -257,22 +257,15 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
-	if err != nil {
-		t.Fatalf("find Mac Catalyst SDK: %v", err)
-	}
-	sdk := strings.TrimSpace(string(sdkOutput))
 	executable := filepath.Join(contents, "MacOS", "ClipboardChecks")
-	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
-		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
-		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", sharedSwiftModuleCache(t, "maccatalyst", directory)}
-	args = append(args, sources...)
-	args = append(args, filepath.Join("testdata", "clipboard_renderer.swift"), "-o", executable)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile UIKit clipboard lifecycle check: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(ctx, t, uikitCatalystBaseSpec(t))
+	if err != nil {
+		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
+	}
+	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, filepath.Join("testdata", "clipboard_renderer.swift")); err != nil {
+		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
 	}
 	run, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()

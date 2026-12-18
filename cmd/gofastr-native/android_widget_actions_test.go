@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidWidgetLayoutAndWiring(t *testing.T) {
+	t.Parallel()
 	layout, err := renderandroid.Resources.ReadFile("resources/layout/gofastr_widget.xml")
 	if err != nil {
 		t.Fatal(err)
@@ -82,6 +83,7 @@ func TestAndroidWidgetLayoutAndWiring(t *testing.T) {
 }
 
 func TestAndroidWidgetActionEntryValidatesTokens(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -99,6 +101,7 @@ func TestAndroidWidgetActionEntryValidatesTokens(t *testing.T) {
 }
 
 func TestAndroidWidgetActionsJVMFixture(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

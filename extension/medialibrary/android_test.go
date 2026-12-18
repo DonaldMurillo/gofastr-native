@@ -14,6 +14,7 @@ import (
 )
 
 func TestAndroidMediaLibraryPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -36,6 +37,7 @@ func TestAndroidMediaLibraryPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidGofastrMediaLibraryAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -582,6 +584,7 @@ public final class Extensions {
 }
 
 func TestAndroidMediaLibraryCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

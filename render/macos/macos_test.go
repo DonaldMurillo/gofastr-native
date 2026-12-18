@@ -3,16 +3,18 @@ package macos
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -306,6 +308,63 @@ let printResults = try checkPrintWiring(in: filesTemp)
 print(String(decoding: printResults, as: UTF8.self))
 `
 
+var (
+	macZeroWarnOnce sync.Once
+	macZeroWarnErr  error
+)
+
+func requireMacSwiftZeroWarnings(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("the AppKit renderer builds only on macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("the Swift toolchain is not installed")
+	}
+	macZeroWarnOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "gofastr-mac-warn-")
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		sources := swiftcheck.SourcesFromFS(t, Sources)
+		swiftFiles := make([]string, 0, len(sources))
+		for _, src := range sources {
+			path := filepath.Join(dir, src.Name)
+			if err := os.WriteFile(path, src.Data, 0o600); err != nil {
+				macZeroWarnErr = err
+				return
+			}
+			swiftFiles = append(swiftFiles, path)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		args := append([]string{
+			"--sdk", "macosx", "swiftc",
+			"-parse-as-library", "-typecheck", "-warnings-as-errors",
+			"-j", strconv.Itoa(swiftcheck.Jobs()),
+			"-module-cache-path", swiftcheck.ModuleCache(t, "macosx"),
+			"-target", targetTriple() + "-apple-macos14",
+		}, swiftFiles...)
+		if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+			macZeroWarnErr = &macSwiftError{err: err, out: string(out)}
+		}
+	})
+	if macZeroWarnErr != nil {
+		t.Fatalf("swiftc -warnings-as-errors failed: %v", macZeroWarnErr)
+	}
+}
+
+type macSwiftError struct {
+	err error
+	out string
+}
+
+func (e *macSwiftError) Error() string {
+	return e.err.Error() + "\n" + e.out
+}
+
 func compileMacSwift(t *testing.T, mainSource string) string {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
@@ -315,22 +374,6 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 		t.Skip("the Swift toolchain is not installed")
 	}
 	dir := t.TempDir()
-	entries, err := fs.ReadDir(Sources, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, entry := range entries {
-		content, err := Sources.ReadFile(entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, entry.Name())
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, path)
-	}
 	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
 	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
@@ -339,9 +382,18 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 	exe := filepath.Join(dir, "check")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	args := append([]string{"--sdk", "macosx", "swiftc", "-target", targetTriple() + "-apple-macos14", "-o", exe}, append(files, main)...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("swiftc: %v\n%s", err, out)
+	pre, err := swiftcheck.Prepare(ctx, t, swiftcheck.BaseSpec{
+		SDK:        "macosx",
+		Partition:  "macosx",
+		Target:     targetTriple() + "-apple-macos14",
+		ModuleName: "GofastrMacChecks",
+		Sources:    swiftcheck.SourcesFromFS(t, Sources),
+	})
+	if err != nil {
+		t.Fatalf("swiftc: %v", err)
+	}
+	if err := pre.LinkExecutable(ctx, dir, exe, false, nil, main); err != nil {
+		t.Fatalf("swiftc: %v", err)
 	}
 	return exe
 }

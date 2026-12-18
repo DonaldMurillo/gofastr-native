@@ -12,6 +12,7 @@ import (
 )
 
 func TestAndroidGeofencesFlagsAndValidation(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, platform, renderer string
 		flags                    []string
@@ -45,6 +46,7 @@ func TestAndroidGeofencesFlagsAndValidation(t *testing.T) {
 }
 
 func TestAndroidGeofencesManifestActivityAndReportAreOptIn(t *testing.T) {
+	t.Parallel()
 	plain := nativeApp(t).forAndroid(34)
 	plainManifest, err := render("templates/android/AndroidManifest.xml.tmpl", plain)
 	if err != nil {
@@ -108,6 +110,7 @@ func TestAndroidGeofencesManifestActivityAndReportAreOptIn(t *testing.T) {
 }
 
 func TestAndroidGeofencesWiring(t *testing.T) {
+	t.Parallel()
 	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -140,6 +143,7 @@ func TestAndroidGeofencesWiring(t *testing.T) {
 }
 
 func TestAndroidGeofencesProviderAndRelay(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -187,6 +191,7 @@ func TestAndroidGeofencesProviderAndRelay(t *testing.T) {
 }
 
 func TestAndroidGeofencesServicesDispatchAndConnectDowngrade(t *testing.T) {
+	t.Parallel()
 	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -351,6 +356,7 @@ class GeofencesDispatchAndConnectChecks {
 }
 
 func TestAndroidGeofencesHelloEligibilityAndLifecycleWiring(t *testing.T) {
+	t.Parallel()
 	activityRaw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)

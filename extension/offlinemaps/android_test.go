@@ -15,6 +15,7 @@ import (
 )
 
 func TestAndroidOfflineMapsPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -62,6 +63,7 @@ func TestAndroidOfflineMapsPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidGofastrOfflineMapsAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -381,6 +383,7 @@ public final class Extensions {
 }
 
 func TestAndroidOfflineMapsCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

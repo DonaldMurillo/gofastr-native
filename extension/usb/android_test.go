@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidUSBAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -88,6 +89,7 @@ func TestAndroidUSBAdapterJVM(t *testing.T) {
 }
 
 func TestAndroidUSBPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -116,6 +118,7 @@ func TestAndroidUSBPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidUSBCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

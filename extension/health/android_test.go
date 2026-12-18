@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidHealthConnectPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -45,6 +46,7 @@ func TestAndroidHealthConnectPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -92,6 +94,7 @@ func TestAndroidHealthConnectRecordMappingsJVM(t *testing.T) {
 }
 
 func TestAndroidHealthConnectCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

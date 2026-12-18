@@ -1,8 +1,13 @@
 package ios
 
 import (
+	"encoding/json"
+	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 )
 
 func TestFileStreamsSwiftContracts(t *testing.T) {
@@ -15,9 +20,23 @@ func TestFileStreamsSwiftContracts(t *testing.T) {
 
 func TestFileStreamsUIKitSimulatorCompile(t *testing.T) {
 	directory := t.TempDir()
-	arguments := uikitSimulatorArguments(t, directory, "-parse-as-library", "-O", "-whole-module-optimization", "-emit-object", "-module-name", "GofastrNative",
-		"-o", filepath.Join(directory, "GofastrNative.o"))
-	arguments = append(arguments, swiftDirectorySources(t, directory, Sources)...)
+	sources := swiftDirectorySources(t, directory, Sources)
+	ofm := make(map[string]map[string]string, len(sources))
+	for _, s := range sources {
+		ofm[s] = map[string]string{"object": s + ".o"}
+	}
+	ofmData, err := json.Marshal(ofm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofmPath := filepath.Join(directory, "output-file-map.json")
+	if err := os.WriteFile(ofmPath, ofmData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	arguments := uikitSimulatorArguments(t, directory, "-parse-as-library", "-O", "-whole-module-optimization",
+		"-num-threads", strconv.Itoa(swiftcheck.Jobs()), "-emit-object", "-module-name", "GofastrNative",
+		"-output-file-map", ofmPath)
+	arguments = append(arguments, sources...)
 	requireXcrun(t, "UIKit renderer with file streams fails optimized simulator compilation", arguments...)
 }
 

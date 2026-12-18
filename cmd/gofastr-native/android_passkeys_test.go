@@ -14,6 +14,7 @@ import (
 )
 
 func TestAndroidPasskeysRPIDFlag(t *testing.T) {
+	t.Parallel()
 	got, err := parseAndroidPasskeysRPIDs("example.com, auth.example.com, example.com, xn--bcher-kva.example")
 	want := []string{"example.com", "auth.example.com", "xn--bcher-kva.example"}
 	if err != nil || !slices.Equal(got, want) {
@@ -54,6 +55,7 @@ func TestAndroidPasskeysRPIDFlag(t *testing.T) {
 }
 
 func TestAndroidPasskeysActivityOptIn(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, renderer, rpIDs string
 		want                  bool
@@ -93,6 +95,7 @@ func TestAndroidPasskeysActivityOptIn(t *testing.T) {
 }
 
 func TestAndroidPasskeysWiring(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		t.Helper()
 		raw, err := renderandroid.Sources.ReadFile(name)
@@ -135,6 +138,7 @@ func TestAndroidPasskeysWiring(t *testing.T) {
 }
 
 func TestAndroidPasskeysAdapterAndDispatch(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		t.Helper()
 		raw, err := renderandroid.Sources.ReadFile(name)

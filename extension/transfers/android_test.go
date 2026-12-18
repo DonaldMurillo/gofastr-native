@@ -15,6 +15,7 @@ import (
 )
 
 func TestAndroidTransferPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -44,6 +45,7 @@ func TestAndroidTransferPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -134,6 +136,7 @@ func checkAndroid24FileAPIs(t *testing.T, classes string) {
 }
 
 func TestAndroidTransfersCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

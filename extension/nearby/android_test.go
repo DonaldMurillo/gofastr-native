@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidNearbyPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -35,6 +36,7 @@ func TestAndroidNearbyPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidNearbyAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -72,6 +74,7 @@ func TestAndroidNearbyAdapterJVM(t *testing.T) {
 }
 
 func TestAndroidNearbyForegroundScopeWiring(t *testing.T) {
+	t.Parallel()
 	for source, checks := range map[string][]string{
 		"Services.java": {
 			"boolean admitted = admittedAction && foreground && !disposed;",
@@ -103,6 +106,7 @@ func TestAndroidNearbyForegroundScopeWiring(t *testing.T) {
 }
 
 func TestAndroidNearbyCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

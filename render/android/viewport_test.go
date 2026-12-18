@@ -13,6 +13,7 @@ import (
 // for the Android classes it reads: whole-dp rounding, the configuration
 // fallback before layout, tablet and foldable classes, and the wire shape.
 func TestAndroidScreenViewportJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

@@ -16,6 +16,7 @@ import (
 )
 
 func TestAndroidSectionedListAndReorderWiring(t *testing.T) {
+	t.Parallel()
 	source, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -45,6 +46,7 @@ func TestAndroidSectionedListAndReorderWiring(t *testing.T) {
 }
 
 func TestAndroidSectionedListAndReorderConnectDowngrade(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +128,7 @@ class SectionedListHelloChecks {
 }
 
 func TestAndroidSectionedListAndReorderJVMFixture(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

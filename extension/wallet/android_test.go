@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidWalletPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -35,6 +36,7 @@ func TestAndroidWalletPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidGofastrWalletAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -371,6 +373,7 @@ final class GofastrActivity {
 }
 
 func TestAndroidWalletSDKCompilation(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

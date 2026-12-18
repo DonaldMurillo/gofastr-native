@@ -16,6 +16,7 @@ import (
 )
 
 func TestAndroidStreamShareHostWiringAndBounds(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		t.Helper()
 		raw, err := renderandroid.Sources.ReadFile(name)
@@ -116,6 +117,7 @@ func TestAndroidStreamShareHostWiringAndBounds(t *testing.T) {
 }
 
 func TestAndroidStreamShareLegacyHelloDowngrade(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +238,7 @@ class AndroidStreamShareHelloDowngrade {
 }
 
 func TestAndroidStreamShareNonFormRefresh(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -389,6 +392,7 @@ class AndroidStreamShareNonFormRefresh {
 }
 
 func TestAndroidStreamShareBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

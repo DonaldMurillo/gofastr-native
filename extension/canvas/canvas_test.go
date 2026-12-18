@@ -1,3 +1,5 @@
+//gofastr:test-reads render/android/ render/ios/
+
 package canvas_test
 
 import (

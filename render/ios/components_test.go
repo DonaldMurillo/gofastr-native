@@ -3,7 +3,10 @@ package ios
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 )
 
 func TestComponentsWireRoutesAndState(t *testing.T) {
@@ -17,7 +20,7 @@ func TestComponentsWireRoutesAndState(t *testing.T) {
 func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
 	directory := t.TempDir()
 	arguments := uikitSimulatorArguments(t, directory,
-		"-O", "-parse-as-library", "-emit-library", "-module-name", "GofastrComponentsChecks",
+		"-O", "-j", strconv.Itoa(swiftcheck.Jobs()), "-parse-as-library", "-emit-library", "-module-name", "GofastrComponentsChecks",
 		"-emit-module", "-emit-module-path", filepath.Join(directory, "GofastrComponentsChecks.swiftmodule"))
 	arguments = append(arguments, swiftDirectorySources(t, directory, Sources)...)
 	arguments = append(arguments, "-o", filepath.Join(directory, "libGofastrComponentsChecks.dylib"))
