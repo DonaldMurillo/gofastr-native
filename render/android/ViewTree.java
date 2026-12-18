@@ -719,7 +719,7 @@ final class ViewTree {
         if (isSideways(prev) != isSideways(next)) {
             return false;
         }
-        if (hasOnDraw(prev) != hasOnDraw(next)) {
+        if (hasOnDraw(prev) != hasOnDraw(next) || hasMultiTouchOnDraw(prev) != hasMultiTouchOnDraw(next)) {
             return false;
         }
         if ("box".equals(kind) || kind.isEmpty()) {
@@ -906,9 +906,9 @@ final class ViewTree {
             mounted.sidewaysInner = inner;
             mounted.view = wrapper;
         }
-        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view) && !"overlay".equals(kind)) {
+        if (hasOnDraw(node) && (!isDirectDrawOverlayHost(mounted.view) || hasMultiTouchOnDraw(node)) && !"overlay".equals(kind)) {
             View inner = mounted.view;
-            FrameLayout drawHost = new FrameLayout(context);
+            DrawHostFrameLayout drawHost = new DrawHostFrameLayout(context);
             drawHost.addView(inner, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mounted.drawInner = inner;
@@ -2931,6 +2931,13 @@ final class ViewTree {
         return g != null && g.optJSONObject("onDraw") != null;
     }
 
+    private static boolean hasMultiTouchOnDraw(JSONObject node) {
+        if (node == null) return false;
+        JSONObject g = node.optJSONObject("gestures");
+        JSONObject d = g == null ? null : g.optJSONObject("onDraw");
+        return d != null && d.optInt("minTouches", 1) >= 2;
+    }
+
     private static boolean isDirectDrawOverlayHost(View v) {
         return v instanceof FrameLayout
                 && !(v instanceof ScrollView)
@@ -2940,6 +2947,9 @@ final class ViewTree {
     private void detachDrawOverlay(MountedNode mounted) {
         if (mounted.drawOverlay == null) return;
         mounted.drawOverlay.cancelPending();
+        if (mounted.drawOverlay.getParent() instanceof DrawHostFrameLayout) {
+            ((DrawHostFrameLayout) mounted.drawOverlay.getParent()).drawOverlay = null;
+        }
         if (mounted.drawOverlay.getParent() instanceof ViewGroup) {
             ((ViewGroup) mounted.drawOverlay.getParent()).removeView(mounted.drawOverlay);
         }
@@ -2962,11 +2972,17 @@ final class ViewTree {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mounted.drawOverlay = overlay;
         } else if (overlay.getParent() != host) {
+            if (overlay.getParent() instanceof DrawHostFrameLayout) {
+                ((DrawHostFrameLayout) overlay.getParent()).drawOverlay = null;
+            }
             if (overlay.getParent() instanceof ViewGroup) {
                 ((ViewGroup) overlay.getParent()).removeView(overlay);
             }
             host.addView(overlay, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (host instanceof DrawHostFrameLayout) {
+            ((DrawHostFrameLayout) host).drawOverlay = overlay;
         }
         overlay.bringToFront();
 
@@ -2975,8 +2991,9 @@ final class ViewTree {
         int glowColor = parseHexColor(draw.optString("glowColorHex", draw.optString("strokeColorHex", "#F59E0B")), strokeColor);
         float strokeWidthPx = dpFloat(Math.max(1.5, Math.min(32.0, draw.optDouble("strokeWidth", 5.5))));
         long commitDelayMs = Math.max(100L, Math.min(3000L, draw.optLong("commitDelayMs", 380L)));
+        int minTouches = Math.max(1, Math.min(5, draw.optInt("minTouches", 1)));
         overlay.setEnabled(!disabled);
-        overlay.configure(strokeColor, glowColor, strokeWidthPx, commitDelayMs, dpFloat(14.0), isReducedMotion(), (strokesJson, cx, cy) -> {
+        overlay.configure(strokeColor, glowColor, strokeWidthPx, commitDelayMs, minTouches, dpFloat(14.0), isReducedMotion(), (strokesJson, cx, cy) -> {
             if (mounted.node == null || mounted.node.optBoolean("disabled", false)) return;
             JSONObject curGestures = mounted.node.optJSONObject("gestures");
             JSONObject curDraw = curGestures == null ? null : curGestures.optJSONObject("onDraw");
@@ -3002,6 +3019,43 @@ final class ViewTree {
         void onCommit(String strokesJson, int cx, int cy);
     }
 
+    private static class DrawHostFrameLayout extends FrameLayout {
+        DrawOverlayView drawOverlay;
+
+        DrawHostFrameLayout(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (drawOverlay != null && drawOverlay.isEnabled() && drawOverlay.requiresMultiTouch()) {
+                if (drawOverlay.isMultiFingerActive()) {
+                    return true;
+                }
+                if (event.getPointerCount() >= drawOverlay.getMinTouches()) {
+                    drawOverlay.onTouchEvent(event);
+                    return true;
+                }
+            }
+            return super.onInterceptTouchEvent(event);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (drawOverlay != null && drawOverlay.isEnabled() && drawOverlay.requiresMultiTouch()) {
+                if (drawOverlay.isMultiFingerActive() || event.getPointerCount() >= drawOverlay.getMinTouches()) {
+                    return drawOverlay.onTouchEvent(event);
+                }
+                // A child control gets first refusal. Retain the stream when none
+                // handles the initial down so later pointers can start drawing.
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    return true;
+                }
+            }
+            return super.onTouchEvent(event);
+        }
+    }
+
     private static final class DrawOverlayView extends View {
         private final Paint glowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint inkPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -3009,6 +3063,9 @@ final class ViewTree {
         private final Handler commitHandler = new Handler(Looper.getMainLooper());
         private final List<List<float[]>> strokes = new ArrayList<>();
         private final java.util.LinkedHashMap<Integer, List<float[]>> activeStrokes = new java.util.LinkedHashMap<>();
+        private final List<float[]> multiFingerStroke = new ArrayList<>();
+        private boolean multiFingerActive = false;
+        private int minTouches = 1;
         private long commitDelayMs = 380L;
         private float minLengthPx = 28f;
         private boolean reducedMotion = false;
@@ -3027,17 +3084,22 @@ final class ViewTree {
         }
 
         void configure(int strokeColor, int glowColor, float strokeWidthPx, long commitDelayMs,
-                       float minLengthPx, boolean reducedMotion, DrawCommitListener listener) {
+                       int minTouches, float minLengthPx, boolean reducedMotion, DrawCommitListener listener) {
             inkPaint.setColor(strokeColor);
             inkPaint.setStrokeWidth(strokeWidthPx);
             int glowWithAlpha = Color.argb(115, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor));
             glowPaint.setColor(glowWithAlpha);
             glowPaint.setStrokeWidth(strokeWidthPx * 2.4f);
             this.commitDelayMs = commitDelayMs;
+            this.minTouches = Math.max(1, Math.min(5, minTouches));
             this.minLengthPx = minLengthPx;
             this.reducedMotion = reducedMotion;
             this.commitListener = listener;
         }
+
+        int getMinTouches() { return minTouches; }
+        boolean requiresMultiTouch() { return minTouches >= 2; }
+        boolean isMultiFingerActive() { return multiFingerActive; }
 
         void cancelPending() {
             commitHandler.removeCallbacks(commitRunnable);
@@ -3045,6 +3107,8 @@ final class ViewTree {
             setAlpha(1f);
             strokes.clear();
             activeStrokes.clear();
+            multiFingerStroke.clear();
+            multiFingerActive = false;
             drawPath.reset();
             invalidate();
         }
@@ -3055,10 +3119,101 @@ final class ViewTree {
             cancelPending();
         }
 
+        private float[] pointerCentroid(MotionEvent event, int excludeIndex) {
+            float sx = 0f, sy = 0f;
+            int n = 0;
+            int count = event.getPointerCount();
+            for (int i = 0; i < count; i++) {
+                if (i == excludeIndex) continue;
+                sx += event.getX(i);
+                sy += event.getY(i);
+                n++;
+            }
+            if (n == 0) return new float[] { event.getX(), event.getY() };
+            return new float[] { sx / n, sy / n };
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (!isEnabled()) return false;
             int action = event.getActionMasked();
+            if (minTouches >= 2) {
+                int count = event.getPointerCount();
+                if (!multiFingerActive && count < minTouches) {
+                    return false;
+                }
+                switch (action) {
+                    case MotionEvent.ACTION_DOWN:
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                    case MotionEvent.ACTION_MOVE: {
+                        if (count < minTouches) {
+                            return multiFingerActive;
+                        }
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        float[] c = pointerCentroid(event, -1);
+                        if (!multiFingerActive) {
+                            commitHandler.removeCallbacks(commitRunnable);
+                            animate().cancel();
+                            setAlpha(1f);
+                            multiFingerActive = true;
+                            multiFingerStroke.clear();
+                            multiFingerStroke.add(c);
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        } else if (multiFingerStroke.isEmpty()) {
+                            multiFingerStroke.add(c);
+                        } else {
+                            float[] last = multiFingerStroke.get(multiFingerStroke.size() - 1);
+                            if (Math.hypot(c[0] - last[0], c[1] - last[1]) >= 2.0) {
+                                multiFingerStroke.add(c);
+                            }
+                        }
+                        rebuildPath();
+                        invalidate();
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP:
+                    case MotionEvent.ACTION_UP: {
+                        int remaining = (action == MotionEvent.ACTION_UP) ? 0 : (count - 1);
+                        if (multiFingerActive && remaining < minTouches) {
+                            float[] c = pointerCentroid(event, -1);
+                            if (!multiFingerStroke.isEmpty()) {
+                                float[] last = multiFingerStroke.get(multiFingerStroke.size() - 1);
+                                if (Math.hypot(c[0] - last[0], c[1] - last[1]) >= 1.0) {
+                                    multiFingerStroke.add(c);
+                                }
+                                while (strokes.size() >= 8) {
+                                    strokes.remove(0);
+                                }
+                                strokes.add(new ArrayList<>(multiFingerStroke));
+                            }
+                            multiFingerStroke.clear();
+                            multiFingerActive = false;
+                            rebuildPath();
+                            invalidate();
+                            if (!strokes.isEmpty()) {
+                                scheduleCommit();
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_CANCEL: {
+                        multiFingerStroke.clear();
+                        multiFingerActive = false;
+                        if (strokes.isEmpty()) {
+                            cancelPending();
+                        } else {
+                            rebuildPath();
+                            invalidate();
+                            scheduleCommit();
+                        }
+                        return true;
+                    }
+                    default:
+                        return multiFingerActive;
+                }
+            }
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                 case MotionEvent.ACTION_POINTER_DOWN: {
@@ -3150,6 +3305,9 @@ final class ViewTree {
                     all.add(active);
                 }
             }
+            if (!multiFingerStroke.isEmpty()) {
+                all.add(multiFingerStroke);
+            }
             for (List<float[]> s : all) {
                 if (s.isEmpty()) continue;
                 float[] first = s.get(0);
@@ -3190,6 +3348,8 @@ final class ViewTree {
             List<List<float[]>> captured = new ArrayList<>(strokes);
             strokes.clear();
             activeStrokes.clear();
+            multiFingerStroke.clear();
+            multiFingerActive = false;
 
             double totalLen = 0.0;
             float minX = Float.MAX_VALUE;
@@ -3215,7 +3375,7 @@ final class ViewTree {
                 invalidate();
             } else {
                 animate().alpha(0f).setDuration(180L).withEndAction(() -> {
-                    if (strokes.isEmpty() && activeStrokes.isEmpty()) {
+                    if (strokes.isEmpty() && activeStrokes.isEmpty() && multiFingerStroke.isEmpty()) {
                         drawPath.reset();
                         setAlpha(1f);
                         invalidate();
@@ -5308,7 +5468,7 @@ final class ViewTree {
     }
 
     /** An overlay panel's size: a width cap, a share of the height, or the whole layer. */
-    private static final class PanelFrame extends FrameLayout {
+    private static final class PanelFrame extends DrawHostFrameLayout {
         int widthCap = Integer.MAX_VALUE;
         int wideWidthCap = 0;
         int wideThreshold = 0;
