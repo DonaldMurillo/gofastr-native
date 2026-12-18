@@ -8,10 +8,15 @@ This repository holds two Go modules, tagged separately:
 ## Unreleased
 
 - Add `ViewGestures.OnDraw`, `DrawAction`, and `View.OnDraw` for
-  multi-stroke drawing in UIKit and native Android. The gesture sends
-  normalized strokes and their bounding-box center to the registered action.
-  WebView, desktop GPU, and `nativeframe` ignore it. Provide a separate
-  accessible control where an operation would otherwise require freehand input.
+  multi-stroke drawing in UIKit and native Android. Each finger can draw
+  a simultaneous stroke. Once all fingers lift and the commit delay elapses,
+  the gesture sends up to eight normalized strokes in lift order and their
+  bounding-box center to the registered action. WebView, desktop GPU, and
+  `nativeframe` ignore it. Provide a separate accessible control where an
+  operation would otherwise require freehand input.
+- Add `DrawAction.MinTouches` (0–5). The default (0 or 1) draws per finger.
+  Values of 2–5 preserve single-finger input for underlying controls and
+  trace one stroke along the fingers' centroid when the threshold is met.
 
 - Fixed: the UIKit service runner opened the barcode scanner (Photos picker
   or live camera) after checking only that the app was not in the
