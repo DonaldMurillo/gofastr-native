@@ -3158,9 +3158,9 @@ private final class MobilePassthroughView: UIView {
     }
 }
 
-/// A scroll view that cancels touches on buttons and switches when the user
-/// begins dragging, preventing scroll hitches over dense control lists.
-private final class MobileScrollView: UIScrollView {
+/// A scroll view that lets a drag take over touches on controls while
+/// keeping slider tracking and drawing gestures local to their views.
+class MobileScrollView: UIScrollView {
     /// When true, scrolling stays disabled unless content overflows the scroll
     /// view's own bounds, preventing outer overlay scroll views from contending
     /// with nested inner scroll views when the overlay already fits on screen.
@@ -3186,33 +3186,38 @@ private final class MobileScrollView: UIScrollView {
     private func updateScrollEnabledForFit() {
         guard disableScrollWhenFitting else { return }
         let overflows = contentSize.height > bounds.height + 1 || contentSize.width > bounds.width + 1
-        if isScrollEnabled != overflows {
-            isScrollEnabled = overflows
+        guard isScrollEnabled != overflows else { return }
+        isScrollEnabled = overflows
+        if !overflows {
+            let inset = adjustedContentInset
+            setContentOffset(CGPoint(x: -inset.left, y: -inset.top), animated: false)
         }
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer {
-            let loc = gestureRecognizer.location(in: self)
-            var cur = hitTest(loc, with: nil)
-            while let v = cur, v !== self {
-                if v is MobileDrawOverlayView {
-                    return false
-                }
-                cur = v.superview
-            }
+        if gestureRecognizer === panGestureRecognizer,
+           hitsDrawingSurface(at: gestureRecognizer.location(in: self)) {
+            return false
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
+    func hitsDrawingSurface(at point: CGPoint) -> Bool {
+        var hit = hitTest(point, with: nil)
+        while let view = hit, view !== self {
+            if view is MobileDrawOverlayView {
+                return true
+            }
+            hit = view.superview
+        }
+        return false
+    }
+
     override func touchesShouldCancel(in view: UIView) -> Bool {
-        if view is MobileDrawOverlayView {
+        if view is MobileDrawOverlayView || view is UISlider {
             return false
         }
-        if view is UIButton || view is UISwitch {
-            return true
-        }
-        return super.touchesShouldCancel(in: view)
+        return view is UIControl || super.touchesShouldCancel(in: view)
     }
 }
 

@@ -211,6 +211,12 @@ The macOS CI job runs a Mac Catalyst fixture for stroke commits and overlay
 lifecycle. Interactive simulator, Android emulator, physical-device,
 VoiceOver, and TalkBack runs for drawing are **NOT RUN**.
 
+UIKit scroll nodes and overlay panels hand drags from controls such as
+buttons, switches, text fields, and segmented pickers to the scroll view.
+Sliders retain tracking, and the scroll pan yields when it starts over an
+interactive drawing surface. The outer overlay scroll view enables scrolling
+only while its content overflows the panel.
+
 ## v0.6.0 renderer coverage
 
 These are implementation boundaries, not hardware acceptance results. See
