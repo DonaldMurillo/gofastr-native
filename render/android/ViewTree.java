@@ -719,7 +719,7 @@ final class ViewTree {
         if (isSideways(prev) != isSideways(next)) {
             return false;
         }
-        if (hasOnDraw(prev) != hasOnDraw(next)) {
+        if (hasOnDraw(prev) != hasOnDraw(next) || hasMultiTouchOnDraw(prev) != hasMultiTouchOnDraw(next)) {
             return false;
         }
         if ("box".equals(kind) || kind.isEmpty()) {
@@ -906,9 +906,9 @@ final class ViewTree {
             mounted.sidewaysInner = inner;
             mounted.view = wrapper;
         }
-        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view) && !"overlay".equals(kind)) {
+        if (hasOnDraw(node) && (!isDirectDrawOverlayHost(mounted.view) || hasMultiTouchOnDraw(node)) && !"overlay".equals(kind)) {
             View inner = mounted.view;
-            FrameLayout drawHost = new FrameLayout(context);
+            DrawHostFrameLayout drawHost = new DrawHostFrameLayout(context);
             drawHost.addView(inner, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mounted.drawInner = inner;
@@ -2931,6 +2931,13 @@ final class ViewTree {
         return g != null && g.optJSONObject("onDraw") != null;
     }
 
+    private static boolean hasMultiTouchOnDraw(JSONObject node) {
+        if (node == null) return false;
+        JSONObject g = node.optJSONObject("gestures");
+        JSONObject d = g == null ? null : g.optJSONObject("onDraw");
+        return d != null && d.optInt("minTouches", 1) >= 2;
+    }
+
     private static boolean isDirectDrawOverlayHost(View v) {
         return v instanceof FrameLayout
                 && !(v instanceof ScrollView)
@@ -2940,6 +2947,9 @@ final class ViewTree {
     private void detachDrawOverlay(MountedNode mounted) {
         if (mounted.drawOverlay == null) return;
         mounted.drawOverlay.cancelPending();
+        if (mounted.drawOverlay.getParent() instanceof DrawHostFrameLayout) {
+            ((DrawHostFrameLayout) mounted.drawOverlay.getParent()).drawOverlay = null;
+        }
         if (mounted.drawOverlay.getParent() instanceof ViewGroup) {
             ((ViewGroup) mounted.drawOverlay.getParent()).removeView(mounted.drawOverlay);
         }
@@ -2962,11 +2972,17 @@ final class ViewTree {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             mounted.drawOverlay = overlay;
         } else if (overlay.getParent() != host) {
+            if (overlay.getParent() instanceof DrawHostFrameLayout) {
+                ((DrawHostFrameLayout) overlay.getParent()).drawOverlay = null;
+            }
             if (overlay.getParent() instanceof ViewGroup) {
                 ((ViewGroup) overlay.getParent()).removeView(overlay);
             }
             host.addView(overlay, new ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
+        if (host instanceof DrawHostFrameLayout) {
+            ((DrawHostFrameLayout) host).drawOverlay = overlay;
         }
         overlay.bringToFront();
 
@@ -3001,6 +3017,38 @@ final class ViewTree {
 
     private interface DrawCommitListener {
         void onCommit(String strokesJson, int cx, int cy);
+    }
+
+    private static final class DrawHostFrameLayout extends FrameLayout {
+        DrawOverlayView drawOverlay;
+
+        DrawHostFrameLayout(Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (drawOverlay != null && drawOverlay.isEnabled() && drawOverlay.requiresMultiTouch()) {
+                if (drawOverlay.isMultiFingerActive()) {
+                    return true;
+                }
+                if (event.getPointerCount() >= drawOverlay.getMinTouches()) {
+                    drawOverlay.onTouchEvent(event);
+                    return true;
+                }
+            }
+            return super.onInterceptTouchEvent(event);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent event) {
+            if (drawOverlay != null && drawOverlay.isEnabled() && drawOverlay.requiresMultiTouch()) {
+                if (drawOverlay.isMultiFingerActive() || event.getPointerCount() >= drawOverlay.getMinTouches()) {
+                    return drawOverlay.onTouchEvent(event);
+                }
+            }
+            return super.onTouchEvent(event);
+        }
     }
 
     private static final class DrawOverlayView extends View {
@@ -3043,6 +3091,10 @@ final class ViewTree {
             this.reducedMotion = reducedMotion;
             this.commitListener = listener;
         }
+
+        int getMinTouches() { return minTouches; }
+        boolean requiresMultiTouch() { return minTouches >= 2; }
+        boolean isMultiFingerActive() { return multiFingerActive; }
 
         void cancelPending() {
             commitHandler.removeCallbacks(commitRunnable);
