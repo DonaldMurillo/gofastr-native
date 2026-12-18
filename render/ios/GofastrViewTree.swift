@@ -3161,6 +3161,11 @@ private final class MobilePassthroughView: UIView {
 /// A scroll view that cancels touches on buttons and switches when the user
 /// begins dragging, preventing scroll hitches over dense control lists.
 private final class MobileScrollView: UIScrollView {
+    /// When true, scrolling stays disabled unless content overflows the scroll
+    /// view's own bounds, preventing outer overlay scroll views from contending
+    /// with nested inner scroll views when the overlay already fits on screen.
+    var disableScrollWhenFitting = false
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         canCancelContentTouches = true
@@ -3168,6 +3173,23 @@ private final class MobileScrollView: UIScrollView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var contentSize: CGSize {
+        didSet { updateScrollEnabledForFit() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        updateScrollEnabledForFit()
+    }
+
+    private func updateScrollEnabledForFit() {
+        guard disableScrollWhenFitting else { return }
+        let overflows = contentSize.height > bounds.height + 1 || contentSize.width > bounds.width + 1
+        if isScrollEnabled != overflows {
+            isScrollEnabled = overflows
+        }
+    }
 
     override func touchesShouldCancel(in view: UIView) -> Bool {
         if view is UIButton || view is UISwitch {
@@ -4253,6 +4275,7 @@ private final class MobileViewOverlayLayer: UIView {
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.alwaysBounceVertical = false
         scroll.contentInsetAdjustmentBehavior = .never
+        scroll.disableScrollWhenFitting = true
         panel.contentHolder.addSubview(scroll)
         stack.axis = .vertical
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -4469,16 +4492,6 @@ private final class MobileViewOverlayLayer: UIView {
         super.didMoveToWindow()
         updateCenterMaxWidth()
         claimFocus()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // Disable the outer overlay scroll view whenever the panel fits on screen so
-        // nested ScrollView children never contend with it for vertical pan gestures.
-        let overflows = scroll.contentSize.height > scroll.bounds.height + 1
-        if scroll.isScrollEnabled != overflows {
-            scroll.isScrollEnabled = overflows
-        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
