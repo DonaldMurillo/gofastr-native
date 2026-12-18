@@ -591,13 +591,13 @@ jobs:
           key: swift-obj-macos-v1-${{ runner.os }}-${{ hashFiles('render/macos/*.swift') }}
 
   macos-uikit-opt:
-    # Runs the two full -O / -whole-module-optimization UIKit simulator compile
-    # checks in parallel with the runtime and extension macOS jobs.
+    # Runs the optimized UIKit simulator dylib + public module check in
+    # parallel with the other macOS jobs.
     name: macOS UIKit (optimized)
     needs: scope
     if: ${{ !cancelled() }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - name: Check scope
         id: gate
@@ -637,9 +637,9 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Optimized UIKit simulator compiles
+      - name: Optimized UIKit simulator library compile
         if: steps.gate.outputs.run == 'true'
-        run: go test -v -count=1 -timeout=15m ./render/ios -run '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsUIKitSimulatorCompile)$'
+        run: go test -v -count=1 -timeout=12m ./render/ios -run '^TestComponentsUIKitOptimizedCompiles$'
 
   macos-uikit:
     # Runs all 21 render/ios runtime/contract checks (parallelized via
@@ -738,30 +738,36 @@ jobs:
           key: swift-obj-uikit-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
 
   macos-extensions:
-    # Runs the 7 iOS extension and independent-component UIKit checks in
-    # parallel using the shared iphoneos/iphonesimulator Swift object cache.
+    # Runs the 7 iOS extension and independent-component UIKit checks plus the
+    # optimized WMO UIKit simulator object compile (reusing the warmed
+    # iphonesimulator SDK module cache) in parallel with the other macOS jobs.
     name: macOS iOS extensions
     needs: scope
     if: ${{ !cancelled() }}
     runs-on: macos-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check scope
         id: gate
         env:
           SCOPE: ${{ needs.scope.result }}
-          RUN: ${{ needs.scope.outputs.macos_extensions }}
+          RUN_EXT: ${{ needs.scope.outputs.macos_extensions }}
+          RUN_UIKIT: ${{ needs.scope.outputs.macos_uikit }}
         run: |
           if [ "$SCOPE" != success ]; then
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN" = true ]; then
+          if [ "$RUN_EXT" = true ] || [ "$RUN_UIKIT" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "run_ext=$RUN_EXT" >> "$GITHUB_OUTPUT"
+            echo "run_uikit=$RUN_UIKIT" >> "$GITHUB_OUTPUT"
             echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::iOS extension packages are outside this change's closure; skipped (runs on main)."
+            echo "run_ext=false" >> "$GITHUB_OUTPUT"
+            echo "run_uikit=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::iOS extension and render/ios packages are outside this change's closure; skipped (runs on main)."
           fi
 
       - uses: actions/checkout@v7
@@ -799,7 +805,7 @@ jobs:
           cache: false
 
       - name: Extension and independent-component UIKit checks
-        if: steps.gate.outputs.run == 'true'
+        if: steps.gate.outputs.run_ext == 'true'
         run: |
           go test -v -count=1 \
             ./extension/camera \
@@ -811,6 +817,10 @@ jobs:
             ./extension/car \
             -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car)'
           go test -v -count=1 ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
+
+      - name: Optimized UIKit WMO simulator compile
+        if: steps.gate.outputs.run_uikit == 'true'
+        run: go test -v -count=1 -timeout=12m ./render/ios -run '^TestFileStreamsUIKitSimulatorCompile$'
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
