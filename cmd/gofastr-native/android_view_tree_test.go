@@ -1481,8 +1481,10 @@ class ViewSwipeDragFixture {
         }
         return null;
     }
+    int lastOverlayCount = 0;
     void updateDragOverlay(float rx, float ry, String label, String tint, int count, boolean tapM, boolean swirl, boolean rem, String banner) {
         overlayUpdates++;
+        lastOverlayCount = count;
     }
     void removeDragOverlayViews() { overlayHides++; }
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
@@ -1822,13 +1824,45 @@ class ViewSwipeDragFixture {
         // Movement under the 14dp hold slop keeps the timer, past the 10dp drag slop included.
         f.actions.clear();
         held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1010, 50, 50));
-        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1011, 50, 62));
-        check(!f.dragActive && held.posted.size() == 1, "12dp of movement started a hold-to-drag on slop or cancelled its timer");
-        // Moving 20dp before the delay cancels the drag.
-        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1012, 50, 70));
-        check(held.posted.isEmpty(), "20dp of movement did not cancel the hold-to-drag timer");
-        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1013, 50, 70));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1011, 50, 63));
+        check(!f.dragActive && held.posted.size() == 1, "13dp of movement started a hold-to-drag on slop or cancelled its timer");
+        // Moving 15dp before the delay cancels the drag.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1012, 50, 65));
+        check(held.posted.isEmpty(), "15dp of movement did not cancel the hold-to-drag timer");
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1013, 50, 65));
         check(!f.dragActive && f.actions.isEmpty(), "a cancelled hold-to-drag fired: " + f.actions);
+
+        // A hold that stays within 13dp still begins the drag on its timer, and
+        // a CANCEL during the drag animates the extracted node back.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1014, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1015, 63, 50));
+        held.runPosted();
+        check(f.dragActive && f.activeDrag != null, "a hold that moved 13dp did not begin the drag on its timer");
+        art.animator.finish();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1016, 63, 50));
+        check(!f.dragActive && f.actions.isEmpty(), "a cancelled hold-to-drag dispatched a drop: " + f.actions);
+        check(art.animator.running && art.animator.toA == 0.5f && art.animator.toX == 0.9f && art.animator.toY == 0.8f,
+            "CANCEL during a hold-to-drag did not animate the extracted node back");
+        art.animator.finish();
+        check(art.alpha == 0.5f && art.scaleX == 0.9f && art.scaleY == 0.8f,
+            "CANCEL left the extracted node at " + art.alpha + " " + art.scaleX + " " + art.scaleY);
+
+        // A press that is cancelled and pressed again leaves the first timer
+        // dead: only the second one begins the drag, on its own delay.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1017, 50, 50));
+        Runnable firstPress = held.posted.get(0);
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1018, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1019, 50, 50));
+        check(held.posted.size() == 1 && held.posted.get(0) != firstPress && held.postedDelays.get(0) == 200L,
+            "a second press did not post its own 200ms timer: " + held.postedDelays);
+        firstPress.run();
+        check(!f.dragActive && f.activeDrag == null, "a cancelled press's timer started the second press's drag");
+        check(held.posted.size() == 1, "a cancelled press's timer removed the second press's timer");
+        held.runPosted();
+        check(f.dragActive && f.activeDrag != null, "the second press's timer did not begin the drag");
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1019, 50, 50));
+        art.animator.finish();
+        check(!f.dragActive && art.alpha == 0.5f, "the second press's drag did not end cleanly");
 
         // CANCEL drops the timer.
         held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1020, 50, 50));
@@ -1841,7 +1875,14 @@ class ViewSwipeDragFixture {
         heldMulti.touch.onTouch(heldMulti, MotionEvent.single(MotionEvent.ACTION_DOWN, 1025, 50, 50));
         heldMulti.touch.onTouch(heldMulti, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 1026, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
         check(!f.dragActive, "a second finger started a hold-to-drag before its delay");
+        // The hold is still pending and begins the drag on time, with one item.
+        check(heldMulti.posted.size() == 1 && heldMulti.postedDelays.get(0) == 200L,
+            "a second finger cancelled the pending hold-to-drag: " + heldMulti.postedDelays);
+        heldMulti.runPosted();
+        check(f.dragActive && f.activeDrag != null && f.lastOverlayCount == 1,
+            "the hold-to-drag did not begin on time after a second finger, count " + f.lastOverlayCount);
         heldMulti.touch.onTouch(heldMulti, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1027, 50, 50));
+        check(!f.dragActive, "CANCEL did not end the hold-to-drag that began after a second finger");
 
         // The timer begins the drag and pulls the extracted node in; the drop
         // dispatches and the node animates back to its resting values.
@@ -1942,6 +1983,51 @@ class ViewSwipeDragFixture {
         check(held.posted.isEmpty(), "cancelAllDragHolds left a hold-to-drag timer posted");
         staleTimer.run();
         check(!f.dragActive, "a timer that outlived a rebuild started a drag");
+
+        // Rebinding one node leaves another node's pending hold alone.
+        View other = new View();
+        f.attachDragGesture(other, new JSONObject("{\"payload\":\"o\",\"holdDelayMs\":200}"), null, null);
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1080, 50, 50));
+        f.attachDragGesture(other, new JSONObject("{\"payload\":\"o\",\"holdDelayMs\":300}"), null, null);
+        check(held.posted.size() == 1, "rebinding another node cancelled this node's hold-to-drag timer");
+        held.runPosted();
+        check(f.dragActive && f.activeDrag != null, "rebinding another node stopped this node's hold-to-drag");
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1081, 50, 50));
+        art.animator.finish();
+        check(!f.dragActive && art.alpha == 0.7f, "the drag after another node's rebind did not end cleanly");
+
+        // A second node extracted while the first one's restore still runs
+        // captures its own resting values; each node returns to its own.
+        View art2 = new View();
+        MountedNode art2M = new MountedNode();
+        art2M.view = art2;
+        f.mountedById.put("art2", art2M);
+        art2.alpha = 0.6f; art2.scaleX = 1.2f; art2.scaleY = 1.1f;
+        View held2 = new View();
+        f.attachDragGesture(held2, new JSONObject("{\"payload\":\"tea2\",\"holdDelayMs\":200,\"extractFromId\":\"art2\"}"), null, null);
+        f.actions.clear();
+        f.lastDragEndMs = 0L;
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1090, 50, 50));
+        held.runPosted();
+        art.animator.finish();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1091, 350, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1092, 350, 50));
+        check(art.animator.running && art.animator.toA == 0.7f, "the first node's restore did not start");
+        art.animator.step(0.3f);
+        held2.touch.onTouch(held2, MotionEvent.single(MotionEvent.ACTION_DOWN, 1093, 50, 50));
+        held2.runPosted();
+        check(f.dragActive && art2.animator.running && Math.abs(art2.animator.toA - 0.6f * 0.26f) < 1e-4
+            && Math.abs(art2.animator.toX - 1.2f * 0.74f) < 1e-4 && Math.abs(art2.animator.toY - 1.1f * 0.74f) < 1e-4,
+            "the second node was pulled in from the first node's resting values: " + art2.animator.toA + " " + art2.animator.toX);
+        art2.animator.finish();
+        held2.touch.onTouch(held2, MotionEvent.single(MotionEvent.ACTION_MOVE, 1094, 350, 50));
+        held2.touch.onTouch(held2, MotionEvent.single(MotionEvent.ACTION_UP, 1095, 350, 50));
+        art.animator.finish();
+        art2.animator.finish();
+        check(art.alpha == 0.7f && art.scaleX == 0.9f && art.scaleY == 0.8f,
+            "the first node ended at " + art.alpha + " " + art.scaleX + " " + art.scaleY);
+        check(art2.alpha == 0.6f && art2.scaleX == 1.2f && art2.scaleY == 1.1f,
+            "the second node ended at " + art2.alpha + " " + art2.scaleX + " " + art2.scaleY);
     }
 `+strings.Join([]string{holdSec, activeDragSec, rootSec, cooldownSec, dragSec, swipeSec, dragHoldSec}, "\n")+"\n}")
 

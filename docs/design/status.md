@@ -236,9 +236,13 @@ simulator gesture, emulator, VoiceOver, and TalkBack runs are **NOT RUN**.
 during it, on UIKit and native Android; see `docs/view-authoring.md`. Go
 tests cover the 0 and 50–3000 ms bounds and the wire keys. The Android JVM
 fixture runs the real timer, slop, clamp, extract and restore code: a quick
-tap, movement past 14 dp, CANCEL, a rebind of the node's gestures and a
-rebuild each cancel the pending lift, and a drag that starts during the
-restore animation keeps the node's resting values. `clearLayout` and the
+tap, 15 dp of movement, CANCEL, a rebind of the node's gestures and a
+rebuild each cancel the pending lift, while 13 dp of movement, a second
+finger and a rebind of another node do not; a timer from a cancelled press
+cannot start the next press's drag; a CANCEL during the drag restores the
+node; a drag that starts during the restore animation keeps the node's
+resting values, and a second node extracted during it returns to its own.
+`clearLayout` and the
 gesture rebind are also checked by source contract. UIKit runtime checks in
 the macOS CI job read the hold recognizer's press duration and allowed
 movement, and begin, end and cancel a drag through the shared drag handler
