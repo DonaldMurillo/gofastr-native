@@ -1471,7 +1471,7 @@ class ViewSwipeDragFixture {
         View(int w, int h) { this.w = w; this.h = h; }
         int getWidth() { return w; }
         int getHeight() { return h; }
-        android.view.ViewParent getParent() { return parent; }
+        public android.view.ViewParent getParent() { return parent; }
     }
     static class ViewGroup extends View implements android.view.ViewParent {
         ViewGroup(int w, int h) { super(w, h); }
@@ -1705,5 +1705,379 @@ class DisplayRootSyncFixture {
 		if !strings.Contains(actSrc, want) {
 			t.Errorf("GofastrActivity.java is missing %q", want)
 		}
+	}
+}
+
+func TestAndroidViewScrollViewsAndOverlayFit(t *testing.T) {
+	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := string(body)
+	actBody, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actSource := string(actBody)
+
+	scrollSec := androidJavaSection(t, source, "    private static final class BoundedScrollView", "    private static final class SidewaysRotateFrame")
+	runAndroidJavaFixture(t, "ScrollViewsFixture", `import java.util.*;
+
+class ScrollViewsFixture {
+    static class android {
+        static class view {
+            interface ViewParent {
+                void requestDisallowInterceptTouchEvent(boolean disallow);
+                ViewParent getParent();
+            }
+        }
+    }
+    static class Context {}
+    static class MotionEvent {
+        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3, ACTION_POINTER_DOWN = 5;
+        final int action;
+        final float[] xs;
+        final float[] ys;
+        MotionEvent(int action, float x, float y) {
+            this.action = action;
+            this.xs = new float[] { x };
+            this.ys = new float[] { y };
+        }
+        MotionEvent(int action, float[] xs, float[] ys) {
+            this.action = action;
+            this.xs = xs;
+            this.ys = ys;
+        }
+        int getActionMasked() { return action; }
+        int getPointerCount() { return xs.length; }
+        float getX() { return xs[0]; }
+        float getY() { return ys[0]; }
+        float getX(int idx) { return xs[idx]; }
+        float getY(int idx) { return ys[idx]; }
+    }
+    static class ViewGroup extends View implements android.view.ViewParent {
+        static class LayoutParams {}
+        static class MarginLayoutParams extends LayoutParams {
+            int leftMargin, topMargin, rightMargin, bottomMargin;
+        }
+        final List<View> children = new ArrayList<>();
+        boolean disallowIntercept;
+        ViewGroup(Context c) { super(c); }
+        void addView(View v) { v.parent = this; children.add(v); }
+        int getChildCount() { return children.size(); }
+        View getChildAt(int i) { return children.get(i); }
+        @Override public void requestDisallowInterceptTouchEvent(boolean disallow) { disallowIntercept = disallow; }
+        public boolean onInterceptTouchEvent(MotionEvent ev) { return true; }
+    }
+    static class View {
+        static final int VISIBLE = 0, GONE = 8;
+        static class MeasureSpec {
+            static final int UNSPECIFIED = 0, EXACTLY = 1, AT_MOST = 2;
+            static int getSize(int spec) { return spec & 0x3fffffff; }
+            static int getMode(int spec) { return (spec >>> 30) & 3; }
+            static int makeMeasureSpec(int size, int mode) { return (size & 0x3fffffff) | (mode << 30); }
+        }
+        android.view.ViewParent parent;
+        int left, top, width, height, measuredWidth, measuredHeight;
+        int padLeft, padTop, padRight, padBottom;
+        int scrollX, scrollY;
+        float tx, ty;
+        int visibility = VISIBLE;
+        boolean enabled = true, clickable, longClickable;
+        ViewGroup.LayoutParams lp = new ViewGroup.LayoutParams();
+        View(Context c) {}
+        void setBounds(int l, int t, int w, int h) {
+            left = l; top = t; width = w; height = h;
+            measuredWidth = w; measuredHeight = h;
+        }
+        public android.view.ViewParent getParent() { return parent; }
+        int getVisibility() { return visibility; }
+        boolean isEnabled() { return enabled; }
+        boolean isClickable() { return clickable; }
+        boolean isLongClickable() { return longClickable; }
+        int getLeft() { return left; }
+        int getTop() { return top; }
+        int getWidth() { return width; }
+        int getHeight() { return height; }
+        int getMeasuredWidth() { return measuredWidth; }
+        int getMeasuredHeight() { return measuredHeight; }
+        int getPaddingLeft() { return padLeft; }
+        int getPaddingTop() { return padTop; }
+        int getPaddingRight() { return padRight; }
+        int getPaddingBottom() { return padBottom; }
+        int getScrollX() { return scrollX; }
+        int getScrollY() { return scrollY; }
+        float getTranslationX() { return tx; }
+        float getTranslationY() { return ty; }
+        ViewGroup.LayoutParams getLayoutParams() { return lp; }
+        void requestLayout() {}
+        void scrollTo(int x, int y) { scrollX = x; scrollY = y; }
+        protected void onMeasure(int wSpec, int hSpec) {}
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            left = l; top = t; width = r - l; height = b - t;
+        }
+        protected void onSizeChanged(int w, int h, int ow, int oh) { width = w; height = h; }
+        public boolean canScrollVertically(int direction) { return false; }
+        public boolean canScrollHorizontally(int direction) { return false; }
+        public boolean onTouchEvent(MotionEvent ev) { return true; }
+    }
+    static class ScrollView extends ViewGroup {
+        boolean superCanUp, superCanDown;
+        boolean superInterceptResult = true;
+        int superInterceptCalls;
+        int superTouchCalls;
+        int smoothScrollZeroCalls;
+        ScrollView(Context c) { super(c); }
+        void smoothScrollBy(int dx, int dy) { if (dx == 0 && dy == 0) smoothScrollZeroCalls++; }
+        @Override public boolean canScrollVertically(int dir) { return dir < 0 ? superCanUp : superCanDown; }
+        @Override public boolean onInterceptTouchEvent(MotionEvent ev) { superInterceptCalls++; return superInterceptResult; }
+        @Override public boolean onTouchEvent(MotionEvent ev) { superTouchCalls++; return true; }
+    }
+    static class HorizontalScrollView extends ViewGroup {
+        boolean superCanLeft, superCanRight;
+        boolean superInterceptResult = true;
+        int superInterceptCalls;
+        int superTouchCalls;
+        int smoothScrollZeroCalls;
+        HorizontalScrollView(Context c) { super(c); }
+        void smoothScrollBy(int dx, int dy) { if (dx == 0 && dy == 0) smoothScrollZeroCalls++; }
+        @Override public boolean canScrollHorizontally(int dir) { return dir < 0 ? superCanLeft : superCanRight; }
+        @Override public boolean onInterceptTouchEvent(MotionEvent ev) { superInterceptCalls++; return superInterceptResult; }
+        @Override public boolean onTouchEvent(MotionEvent ev) { superTouchCalls++; return true; }
+    }
+    static class DrawOverlayView extends View {
+        int minTouches = 1;
+        boolean multiFingerActive;
+        DrawOverlayView(Context c) { super(c); }
+        int getMinTouches() { return minTouches; }
+        boolean requiresMultiTouch() { return minTouches >= 2; }
+        boolean isMultiFingerActive() { return multiFingerActive; }
+    }
+    static class SeekBar extends View { SeekBar(Context c) { super(c); clickable = true; } }
+    static class Button extends View { Button(Context c) { super(c); clickable = true; } }
+    static class Switch extends View { Switch(Context c) { super(c); clickable = true; } }
+    static class EditText extends View { EditText(Context c) { super(c); clickable = true; } }
+    static class RadioButton extends View { RadioButton(Context c) { super(c); clickable = true; } }
+    static class Spinner extends View { Spinner(Context c) { super(c); clickable = true; } }
+`+scrollSec+`
+    static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
+
+    public static void main(String[] args) {
+        Context ctx = new Context();
+
+        check(newScreenScrollView(ctx) instanceof BoundedScrollView,
+            "screen scroll containers must use the protected scroll view");
+
+        // 1. Overflow threshold checks
+        check(!scrollOverflows(80, 0), "zero viewport must not overflow");
+        check(!scrollOverflows(120, 120), "equal extent must not overflow");
+        check(!scrollOverflows(121, 120), "1px tolerance must not overflow");
+        check(scrollOverflows(122, 120), "content past viewport + 1 must overflow");
+
+        // 2. Overlay outer scroll disables when fitting, enables on growth, resets scrollY on shrink
+        BoundedScrollView overlayScroll = new BoundedScrollView(ctx);
+        overlayScroll.setDisableScrollWhenFitting(true);
+        ViewGroup content = new ViewGroup(ctx);
+        content.setBounds(0, 0, 300, 80);
+        overlayScroll.addView(content);
+        overlayScroll.onLayout(true, 0, 0, 300, 120);
+        overlayScroll.superCanDown = true;
+        check(!overlayScroll.isScrollEnabled(), "fitting overlay scroll must disable scrolling");
+        check(!overlayScroll.canScrollVertically(1), "disabled overlay scroll must report cannot scroll");
+        check(!overlayScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 40)),
+            "disabled overlay scroll must not intercept touches");
+        check(!overlayScroll.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20)),
+            "disabled overlay scroll must not consume touch events");
+
+        content.setBounds(0, 0, 300, 400);
+        overlayScroll.onLayout(false, 0, 0, 300, 120);
+        check(overlayScroll.isScrollEnabled(), "overflowing overlay content must enable scrolling");
+        check(overlayScroll.canScrollVertically(1), "enabled overlay scroll must report scrollable");
+        overlayScroll.scrollTo(0, 50);
+        content.setBounds(0, 0, 300, 80);
+        overlayScroll.onLayout(false, 0, 0, 300, 120);
+        check(!overlayScroll.isScrollEnabled() && overlayScroll.getScrollY() == 0,
+            "shrinking overlay content back to fit must disable scrolling and restore scrollY=0");
+
+        // Viewport shrink without content size change
+        overlayScroll.onSizeChanged(300, 60, 300, 120);
+        check(overlayScroll.isScrollEnabled(), "shrinking viewport below content height must enable scrolling");
+
+        // 3. Controls vs SeekBar vs DrawOverlayView touch rules in vertical & horizontal scroll views
+        BoundedScrollView vScroll = new BoundedScrollView(ctx);
+        vScroll.setBounds(0, 0, 320, 400);
+        ViewGroup stack = new ViewGroup(ctx);
+        stack.setBounds(0, 0, 320, 600);
+        vScroll.addView(stack);
+
+        Button btn = new Button(ctx); btn.setBounds(0, 0, 320, 40); stack.addView(btn);
+        Switch sw = new Switch(ctx); sw.setBounds(0, 40, 320, 40); stack.addView(sw);
+        EditText ed = new EditText(ctx); ed.setBounds(0, 80, 320, 40); stack.addView(ed);
+        RadioButton seg = new RadioButton(ctx); seg.setBounds(0, 120, 320, 40); stack.addView(seg);
+        Spinner sp = new Spinner(ctx); sp.setBounds(0, 160, 320, 40); stack.addView(sp);
+        SeekBar slider = new SeekBar(ctx); slider.setBounds(0, 200, 320, 40); stack.addView(slider);
+        SeekBar disabledSlider = new SeekBar(ctx); disabledSlider.enabled = false; disabledSlider.setBounds(0, 240, 320, 40); stack.addView(disabledSlider);
+
+        ViewGroup drawBox = new ViewGroup(ctx);
+        drawBox.setBounds(0, 280, 320, 120);
+        DrawOverlayView draw = new DrawOverlayView(ctx);
+        draw.setBounds(0, 0, 320, 120);
+        drawBox.addView(draw);
+        Button floatingOverDraw = new Button(ctx);
+        floatingOverDraw.setBounds(240, 10, 70, 30);
+        drawBox.addView(floatingOverDraw);
+        stack.addView(drawBox);
+
+        for (float y : new float[] { 20, 60, 100, 140, 180, 260, 300 }) {
+            // Note: y=300 at x=260 hits floatingOverDraw above draw
+            float x = y == 300 ? 260 : 40;
+            vScroll.superInterceptCalls = 0;
+            check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, x, y)) && vScroll.superInterceptCalls == 1,
+                "scroll view must still allow intercepting drags over form controls at y=" + y);
+            vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, x, y));
+        }
+
+        // Enabled SeekBar yields on DOWN, stops active fling, and stays yielded even if MOVE drifts outside the slider band
+        vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 220)),
+            "scroll view must yield to enabled SeekBar on ACTION_DOWN");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding to SeekBar on ACTION_DOWN must stop any active scroll fling");
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 90, 10)),
+            "scroll view must keep yielding while SeekBar gesture drifts vertically");
+        check(vScroll.superInterceptCalls == 0, "super.onInterceptTouchEvent must not run while yielding to SeekBar");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 90, 10));
+
+        vScroll.scrollTo(0, 200);
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 20)),
+            "vertical scroll offset must map the visible touch to the enabled slider");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+        check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 60)),
+            "vertical scroll offset must map the next row to the disabled slider");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 60));
+        vScroll.scrollTo(0, 0);
+
+        // Enabled single-touch DrawOverlayView yields and stops active fling
+        vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 330)),
+            "scroll view must yield over enabled single-touch DrawOverlayView");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding to DrawOverlayView on ACTION_DOWN must stop any active scroll fling");
+        check(!vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 50, 20)),
+            "scroll view must keep yielding during active drawing stroke");
+        check(vScroll.superInterceptCalls == 0, "super.onInterceptTouchEvent must not run during single-touch draw");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 20));
+
+        // Disabled DrawOverlayView does not block scrolling
+        draw.enabled = false;
+        vScroll.superInterceptCalls = 0;
+        check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 330)) && vScroll.superInterceptCalls == 1,
+            "disabled DrawOverlayView must allow scrolling");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 330));
+
+        // Multi-touch DrawOverlayView (minTouches=2): 1 finger scrolls, 2 fingers yield
+        draw.enabled = true;
+        draw.minTouches = 2;
+        vScroll.superInterceptCalls = 0;
+        check(vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 330)) && vScroll.superInterceptCalls == 1,
+            "single finger over minTouches=2 DrawOverlayView must still allow scrolling");
+        vScroll.superInterceptCalls = 0;
+        vScroll.smoothScrollZeroCalls = 0;
+        MotionEvent twoFingers = new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, new float[] { 50, 80 }, new float[] { 330, 340 });
+        check(!vScroll.onInterceptTouchEvent(twoFingers) && vScroll.superInterceptCalls == 0,
+            "second finger over minTouches=2 DrawOverlayView must cause scroll view to yield");
+        check(vScroll.smoothScrollZeroCalls == 2,
+            "yielding on multi-finger DrawOverlayView activation must stop any active scroll fling");
+        vScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 50, 330));
+
+        // 4. Horizontal scroll view also yields to SeekBar and DrawOverlayView, stops fling, and supports disableScrollWhenFitting
+        BoundedHorizontalScrollView hScroll = new BoundedHorizontalScrollView(ctx);
+        hScroll.setDisableScrollWhenFitting(true);
+        ViewGroup hContent = new ViewGroup(ctx);
+        hContent.setBounds(0, 0, 200, 100);
+        SeekBar hSlider = new SeekBar(ctx);
+        hSlider.setBounds(10, 10, 180, 40);
+        hContent.addView(hSlider);
+        hScroll.addView(hContent);
+        hScroll.onLayout(true, 0, 0, 300, 100);
+        check(!hScroll.isScrollEnabled(), "fitting horizontal scroll must disable scrolling");
+        hContent.setBounds(0, 0, 500, 100);
+        hScroll.onLayout(false, 0, 0, 300, 100);
+        check(hScroll.isScrollEnabled(), "overflowing horizontal scroll must enable scrolling");
+        hScroll.superInterceptCalls = 0;
+        hScroll.smoothScrollZeroCalls = 0;
+        check(!hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 25)) && hScroll.superInterceptCalls == 0,
+            "horizontal scroll view must yield to SeekBar");
+        check(hScroll.smoothScrollZeroCalls == 2,
+            "horizontal scroll view must stop active fling before yielding to SeekBar");
+        hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 25));
+        hSlider.setBounds(210, 10, 180, 40);
+        hScroll.scrollTo(200, 0);
+        check(!hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 25)),
+            "horizontal scroll offset must map the visible touch to the enabled slider");
+        hScroll.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 25));
+
+        // 5. Nested vertical BoundedScrollView inside overflowing outer ScrollView
+        BoundedScrollView outer = new BoundedScrollView(ctx);
+        outer.setBounds(0, 0, 320, 400);
+        BoundedScrollView inner = new BoundedScrollView(ctx);
+        inner.setBounds(0, 0, 320, 200);
+        inner.superCanUp = false;
+        inner.superCanDown = true;
+        outer.addView(inner);
+        inner.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 100));
+        check(outer.disallowIntercept, "scrollable inner BoundedScrollView must claim vertical drags from outer ScrollView");
+        // Dragging up (dy < 0) scrolls down (canScrollVertically(1) == true): stays claimed
+        inner.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 80));
+        check(outer.disallowIntercept, "inner scroll view must keep claim while it can scroll in drag direction");
+        // Dragging down (dy > 0) at top edge (canScrollVertically(-1) == false): releases to outer
+        inner.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 110));
+        check(!outer.disallowIntercept, "inner scroll view must hand off to outer ScrollView at scroll boundary");
+
+        // After the inner view takes over the stream, Android sends the remaining
+        // drag through onTouchEvent. Reaching the bottom should release the outer view.
+        MotionEvent innerDown = new MotionEvent(MotionEvent.ACTION_DOWN, 40, 100);
+        inner.onInterceptTouchEvent(innerDown);
+        inner.onTouchEvent(innerDown);
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 80));
+        check(outer.disallowIntercept, "inner touch handler must keep the claim while it can scroll");
+        inner.superCanDown = false;
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 40, 60));
+        check(!outer.disallowIntercept, "inner touch handler must release the claim at the bottom edge");
+        inner.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 40, 60));
+
+        inner.superCanDown = true;
+        for (int endAction : new int[] { MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL }) {
+            inner.onInterceptTouchEvent(innerDown);
+            inner.onTouchEvent(innerDown);
+            check(outer.disallowIntercept, "new inner drag must claim the outer scroll view");
+            inner.onTouchEvent(new MotionEvent(endAction, 40, 100));
+            check(!outer.disallowIntercept, "ending the inner touch stream must release the outer scroll view");
+        }
+
+        // Nested vertical BoundedScrollView inside horizontal scroll view must NOT claim parent intercept
+        BoundedHorizontalScrollView hOuter = new BoundedHorizontalScrollView(ctx);
+        BoundedScrollView vInner = new BoundedScrollView(ctx);
+        vInner.superCanDown = true;
+        hOuter.addView(vInner);
+        vInner.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 40, 100));
+        check(!hOuter.disallowIntercept, "vertical scroll inside horizontal scroll must not block horizontal ancestor");
+    }
+}`)
+
+	for _, want := range []string{
+		`scroll = new BoundedScrollView(context);`,
+		`scroll.setDisableScrollWhenFitting(true);`,
+		`seekBar.getParent().requestDisallowInterceptTouchEvent(true);`,
+		`seekBar.getParent().requestDisallowInterceptTouchEvent(false);`,
+	} {
+		if !strings.Contains(source, want) {
+			t.Errorf("ViewTree.java is missing %q", want)
+		}
+	}
+	if !strings.Contains(actSource, `ViewTree.newScreenScrollView(GofastrActivity.this)`) {
+		t.Errorf("GofastrActivity.java must use ViewTree.newScreenScrollView for screen scroll containers")
 	}
 }

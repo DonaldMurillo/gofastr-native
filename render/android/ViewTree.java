@@ -1241,7 +1241,16 @@ final class ViewTree {
     private static final class BoundedScrollView extends ScrollView {
         int maxW;
         int maxH;
+        boolean disableScrollWhenFitting;
+        boolean scrollEnabled = true;
+        private boolean yieldTouchToChild;
+        private float nestedDownX;
+        private float nestedDownY;
+        private float nestedLastY;
+        private boolean nestedClaimed;
+
         BoundedScrollView(Context context) { super(context); }
+
         void setMaxBounds(int w, int h) {
             if (maxW != w || maxH != h) {
                 maxW = w;
@@ -1249,6 +1258,51 @@ final class ViewTree {
                 requestLayout();
             }
         }
+
+        void setDisableScrollWhenFitting(boolean disable) {
+            if (disableScrollWhenFitting != disable) {
+                disableScrollWhenFitting = disable;
+                updateScrollEnabledForFit();
+            }
+        }
+
+        boolean isScrollEnabled() {
+            return scrollEnabled;
+        }
+
+        void stopActiveScroll() {
+            // Two zero-delta smoothScrollBy calls hit ScrollView's rapid-call branch
+            // (<= ANIMATED_SCROLL_GAP) on the second call, aborting any active fling.
+            smoothScrollBy(0, 0);
+            smoothScrollBy(0, 0);
+        }
+
+        void updateScrollEnabledForFit() {
+            if (!disableScrollWhenFitting) {
+                scrollEnabled = true;
+                return;
+            }
+            int viewport = Math.max(0, getHeight() - getPaddingTop() - getPaddingBottom());
+            int content = 0;
+            if (getChildCount() > 0) {
+                View child = getChildAt(0);
+                content = Math.max(child.getMeasuredHeight(), child.getHeight());
+                ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp instanceof MarginLayoutParams) {
+                    MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                    content += mlp.topMargin + mlp.bottomMargin;
+                }
+            }
+            boolean overflows = scrollOverflows(content, viewport);
+            scrollEnabled = overflows;
+            if (!overflows) {
+                stopActiveScroll();
+                if (getScrollX() != 0 || getScrollY() != 0) {
+                    scrollTo(0, 0);
+                }
+            }
+        }
+
         @Override
         protected void onMeasure(int widthSpec, int heightSpec) {
             if (maxW > 0) {
@@ -1264,13 +1318,125 @@ final class ViewTree {
                         mode == MeasureSpec.EXACTLY ? MeasureSpec.EXACTLY : MeasureSpec.AT_MOST);
             }
             super.onMeasure(widthSpec, heightSpec);
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            updateScrollEnabledForFit();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            updateScrollEnabledForFit();
+        }
+
+        @Override
+        public boolean canScrollVertically(int direction) {
+            return scrollEnabled && super.canScrollVertically(direction);
+        }
+
+        private void releaseNestedClaim() {
+            if (nestedClaimed && getParent() != null) {
+                getParent().requestDisallowInterceptTouchEvent(false);
+            }
+            nestedClaimed = false;
+        }
+
+        private void updateNestedClaimOnMove(MotionEvent ev) {
+            if (!nestedClaimed) return;
+            float dx = ev.getX() - nestedDownX;
+            float dyTotal = ev.getY() - nestedDownY;
+            float dy = ev.getY() - nestedLastY;
+            nestedLastY = ev.getY();
+            if (Math.abs(dx) > Math.abs(dyTotal) && Math.abs(dx) > 0f) {
+                releaseNestedClaim();
+                return;
+            }
+            if (dy != 0f) {
+                boolean canScrollDir = (dy < 0f && canScrollVertically(1))
+                        || (dy > 0f && canScrollVertically(-1));
+                if (!canScrollDir) {
+                    releaseNestedClaim();
+                }
+            }
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (!scrollEnabled) {
+                yieldTouchToChild = false;
+                releaseNestedClaim();
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                yieldTouchToChild = hitsProtectedTouchTarget(this, ev);
+                nestedDownX = ev.getX();
+                nestedDownY = ev.getY();
+                nestedLastY = ev.getY();
+                nestedClaimed = false;
+                if (yieldTouchToChild) {
+                    stopActiveScroll();
+                    return false;
+                }
+                if (nearestScrollAncestor(this) instanceof ScrollView
+                        && (canScrollVertically(-1) || canScrollVertically(1))
+                        && getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                    nestedClaimed = true;
+                }
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (yieldTouchToChild || hitsProtectedTouchTarget(this, ev)) {
+                    if (!yieldTouchToChild) {
+                        stopActiveScroll();
+                    }
+                    yieldTouchToChild = true;
+                    releaseNestedClaim();
+                    return false;
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (yieldTouchToChild) {
+                    return false;
+                }
+                updateNestedClaimOnMove(ev);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                yieldTouchToChild = false;
+                releaseNestedClaim();
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!scrollEnabled) {
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                nestedDownX = ev.getX();
+                nestedDownY = ev.getY();
+                nestedLastY = ev.getY();
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                updateNestedClaimOnMove(ev);
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                yieldTouchToChild = false;
+                releaseNestedClaim();
+            }
+            return super.onTouchEvent(ev);
         }
     }
 
     private static final class BoundedHorizontalScrollView extends HorizontalScrollView {
         int maxW;
         int maxH;
+        boolean disableScrollWhenFitting;
+        boolean scrollEnabled = true;
+        private boolean yieldTouchToChild;
+
         BoundedHorizontalScrollView(Context context) { super(context); }
+
         void setMaxBounds(int w, int h) {
             if (maxW != w || maxH != h) {
                 maxW = w;
@@ -1278,6 +1444,51 @@ final class ViewTree {
                 requestLayout();
             }
         }
+
+        void setDisableScrollWhenFitting(boolean disable) {
+            if (disableScrollWhenFitting != disable) {
+                disableScrollWhenFitting = disable;
+                updateScrollEnabledForFit();
+            }
+        }
+
+        boolean isScrollEnabled() {
+            return scrollEnabled;
+        }
+
+        void stopActiveScroll() {
+            // Two zero-delta smoothScrollBy calls hit HorizontalScrollView's rapid-call branch
+            // (<= ANIMATED_SCROLL_GAP) on the second call, aborting any active fling.
+            smoothScrollBy(0, 0);
+            smoothScrollBy(0, 0);
+        }
+
+        void updateScrollEnabledForFit() {
+            if (!disableScrollWhenFitting) {
+                scrollEnabled = true;
+                return;
+            }
+            int viewport = Math.max(0, getWidth() - getPaddingLeft() - getPaddingRight());
+            int content = 0;
+            if (getChildCount() > 0) {
+                View child = getChildAt(0);
+                content = Math.max(child.getMeasuredWidth(), child.getWidth());
+                ViewGroup.LayoutParams lp = child.getLayoutParams();
+                if (lp instanceof MarginLayoutParams) {
+                    MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                    content += mlp.leftMargin + mlp.rightMargin;
+                }
+            }
+            boolean overflows = scrollOverflows(content, viewport);
+            scrollEnabled = overflows;
+            if (!overflows) {
+                stopActiveScroll();
+                if (getScrollX() != 0 || getScrollY() != 0) {
+                    scrollTo(0, 0);
+                }
+            }
+        }
+
         @Override
         protected void onMeasure(int widthSpec, int heightSpec) {
             if (maxW > 0) {
@@ -1294,6 +1505,138 @@ final class ViewTree {
             }
             super.onMeasure(widthSpec, heightSpec);
         }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            updateScrollEnabledForFit();
+        }
+
+        @Override
+        protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+            super.onSizeChanged(w, h, oldw, oldh);
+            updateScrollEnabledForFit();
+        }
+
+        @Override
+        public boolean canScrollHorizontally(int direction) {
+            return scrollEnabled && super.canScrollHorizontally(direction);
+        }
+
+        @Override
+        public boolean onInterceptTouchEvent(MotionEvent ev) {
+            if (!scrollEnabled) {
+                yieldTouchToChild = false;
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                yieldTouchToChild = hitsProtectedTouchTarget(this, ev);
+                if (yieldTouchToChild) {
+                    stopActiveScroll();
+                    return false;
+                }
+            } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                if (yieldTouchToChild || hitsProtectedTouchTarget(this, ev)) {
+                    if (!yieldTouchToChild) {
+                        stopActiveScroll();
+                    }
+                    yieldTouchToChild = true;
+                    return false;
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                if (yieldTouchToChild) {
+                    return false;
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                yieldTouchToChild = false;
+            }
+            return super.onInterceptTouchEvent(ev);
+        }
+
+        @Override
+        public boolean onTouchEvent(MotionEvent ev) {
+            if (!scrollEnabled) {
+                return false;
+            }
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                yieldTouchToChild = false;
+            }
+            return super.onTouchEvent(ev);
+        }
+    }
+
+    static boolean scrollOverflows(int contentExtent, int viewportExtent) {
+        return viewportExtent > 0 && contentExtent > viewportExtent + 1;
+    }
+
+    static View findDirectTouchTarget(ViewGroup root, float x, float y, int pointerCount) {
+        for (int i = root.getChildCount() - 1; i >= 0; i--) {
+            View child = root.getChildAt(i);
+            if (child.getVisibility() != View.VISIBLE) continue;
+            float cx = x + root.getScrollX() - child.getLeft() - child.getTranslationX();
+            float cy = y + root.getScrollY() - child.getTop() - child.getTranslationY();
+            if (cx < 0f || cx >= child.getWidth() || cy < 0f || cy >= child.getHeight()) continue;
+            if (child instanceof DrawOverlayView) {
+                DrawOverlayView draw = (DrawOverlayView) child;
+                if (draw.isEnabled() && (!draw.requiresMultiTouch()
+                        || draw.isMultiFingerActive()
+                        || pointerCount >= draw.getMinTouches())) {
+                    return draw;
+                }
+                continue;
+            }
+            if (child instanceof SeekBar) {
+                if (child.isEnabled()) {
+                    return child;
+                }
+                continue;
+            }
+            if (child instanceof ViewGroup) {
+                View nested = findDirectTouchTarget((ViewGroup) child, cx, cy, pointerCount);
+                if (nested != null) {
+                    return nested;
+                }
+            }
+            if (child.isEnabled() && (child.isClickable() || child.isLongClickable())) {
+                return child;
+            }
+        }
+        return null;
+    }
+
+    static boolean shouldYieldScrollTo(View target) {
+        return target instanceof DrawOverlayView || target instanceof SeekBar;
+    }
+
+    static boolean hitsProtectedTouchTarget(ViewGroup root, MotionEvent ev) {
+        int count = ev.getPointerCount();
+        if (count <= 0) {
+            return shouldYieldScrollTo(findDirectTouchTarget(root, ev.getX(), ev.getY(), 1));
+        }
+        if (shouldYieldScrollTo(findDirectTouchTarget(root, ev.getX(0), ev.getY(0), count))) {
+            return true;
+        }
+        for (int i = 1; i < count; i++) {
+            if (findDirectTouchTarget(root, ev.getX(i), ev.getY(i), count) instanceof DrawOverlayView) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static View nearestScrollAncestor(View view) {
+        for (android.view.ViewParent p = view.getParent(); p instanceof View; p = p.getParent()) {
+            if (p instanceof ScrollView || p instanceof HorizontalScrollView) {
+                return (View) p;
+            }
+        }
+        return null;
+    }
+
+    static ScrollView newScreenScrollView(Context context) {
+        return new BoundedScrollView(context);
     }
 
     private static final class SidewaysRotateFrame extends FrameLayout {
@@ -5120,11 +5463,17 @@ final class ViewTree {
         @Override
         public void onStartTrackingTouch(SeekBar seekBar) {
             tracking = true;
+            if (seekBar.getParent() != null) {
+                seekBar.getParent().requestDisallowInterceptTouchEvent(true);
+            }
         }
 
         @Override
         public void onStopTrackingTouch(SeekBar seekBar) {
             tracking = false;
+            if (seekBar.getParent() != null) {
+                seekBar.getParent().requestDisallowInterceptTouchEvent(false);
+            }
             commit();
         }
 
@@ -5505,7 +5854,7 @@ final class ViewTree {
         final View anchor;
         final View scrim;
         final PanelFrame panel;
-        final ScrollView scroll;
+        final BoundedScrollView scroll;
         final LinearLayout content;
         final String style;
         MountedNode mounted;
@@ -5530,7 +5879,8 @@ final class ViewTree {
             addView(scrim, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             panel = new PanelFrame(context);
             panel.setClickable(true);
-            scroll = new ScrollView(context);
+            scroll = new BoundedScrollView(context);
+            scroll.setDisableScrollWhenFitting(true);
             boolean isFullscreen = "fullscreen".equals(style);
             scroll.setFillViewport(isFullscreen);
             content = new LinearLayout(context);

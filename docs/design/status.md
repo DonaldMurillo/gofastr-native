@@ -211,11 +211,20 @@ The macOS CI job runs a Mac Catalyst fixture for stroke commits and overlay
 lifecycle. Interactive simulator, Android emulator, physical-device,
 VoiceOver, and TalkBack runs for drawing are **NOT RUN**.
 
-UIKit scroll nodes and overlay panels hand drags from controls such as
-buttons, switches, text fields, and segmented pickers to the scroll view.
-Sliders retain tracking, and the scroll pan yields when it starts over an
-interactive drawing surface. The outer overlay scroll view enables scrolling
-only while its content overflows the panel.
+UIKit and native Android scroll nodes and overlay panels hand drags from
+controls such as buttons, switches, text fields, and pickers to the scroll
+view while preserving slider tracking and yielding when a touch hits an
+interactive drawing surface (respecting `MinTouches` on Android). On Android,
+scroll views also abort any active fling before yielding to a slider or
+drawing surface or shrinking back to fit. On both platforms, the outer
+overlay scroll view enables scrolling only while its content overflows the
+panel and resets its scroll offset when shrinking back to fit; on Android,
+nested vertical scroll views inside an overflowing overlay also yield to the
+outer scroll view at their scroll boundaries. Android behavior is covered by
+a JVM fixture, Android SDK compilation, and a 13/13 `scripts/android_smoke.py
+--services` pass on an isolated Android 15 emulator; interactive emulator
+runs specifically exercising `view/v1` drawing/slider/nested-scroll gestures,
+physical-device runs, and TalkBack runs are **NOT RUN**.
 
 ## v0.6.0 renderer coverage
 
