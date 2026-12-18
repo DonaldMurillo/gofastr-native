@@ -2232,7 +2232,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
         }
         void build() {
-            scroll=new ScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
+            scroll=ViewTree.newScreenScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
             content=column();content.setPadding(dp(20),dp(12),dp(20),dp(28)); scroll.addView(content);
             if(screen.optBoolean("largeTitle")){TextView heading=text(screen.optString("title"),34);appearance.typography(heading,Appearance.Tone.HEADING);heading.setPadding(0,0,0,dp(4));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);content.addView(heading);}
             if(!screen.optString("prompt").isEmpty()){TextView prompt=text(screen.optString("prompt"),14);appearance.typography(prompt,Appearance.Tone.SECONDARY);prompt.setPadding(0,0,0,dp(20));content.addView(prompt);}
