@@ -1378,6 +1378,12 @@ class ViewSwipeDragFixture {
     final List<String> actions = new ArrayList<>();
     final List<Map<String, String>> actionValues = new ArrayList<>();
     int overlayUpdates = 0, overlayHides = 0;
+    Runnable pendingDragHold = null;
+    int pendingDragHoldDelayMs = 0;
+    String activeDragExtractId = "";
+    void scheduleDragHold(View v, Runnable r, int delayMs) { pendingDragHold = r; pendingDragHoldDelayMs = delayMs; }
+    void cancelDragHold(View v, Runnable r) { if (pendingDragHold == r) pendingDragHold = null; }
+    void beginDragExtract(String id) { activeDragExtractId = id; }
     BiConsumer<String, Map<String, String>> onAction = (a, v) -> { actions.add(a); actionValues.add(v); };
 
     float dpFloat(double v) { return (float) v; }
