@@ -325,8 +325,98 @@ enum ViewPrimitiveChecks {
         precondition(actions.count == 1, "disposed drawing host dispatched an action")
     }
 
+    static func checkScrollViews() {
+        let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        host.reconcile(node("""
+        {"id":"scroller","kind":"scroll","children":[
+          {"id":"canvas","kind":"box","style":{"height":96},
+           "gestures":{"onDraw":{"action":"draw"}}},
+          {"id":"content","kind":"box","style":{"height":300}}]}
+        """), components: [])
+        host.layoutIfNeeded()
+        guard let scroll = all(host).compactMap({ $0 as? MobileScrollView }).first,
+              let ink = all(scroll).compactMap({ $0 as? MobileDrawOverlayView }).first else {
+            fatalError("scroll view and drawing surface must mount")
+        }
+        scroll.layoutIfNeeded()
+        precondition(!scroll.delaysContentTouches && scroll.canCancelContentTouches && scroll.isScrollEnabled,
+                     "a scroll node must let a drag take over touches on controls")
+        let cancellableControls: [UIControl] = [UIButton(type: .system), UISwitch(), UITextField(),
+                                                UISegmentedControl(items: ["One", "Two"]), UIControl()]
+        for control in cancellableControls {
+            precondition(scroll.touchesShouldCancel(in: control), "drag cannot scroll over \(type(of: control))")
+        }
+        precondition(!scroll.touchesShouldCancel(in: UISlider()) && !scroll.touchesShouldCancel(in: ink),
+                     "scrolling must preserve slider tracking and direct drawing")
+        let drawingPoint = ink.convert(CGPoint(x: ink.bounds.midX, y: ink.bounds.midY), to: scroll)
+        precondition(scroll.hitsDrawingSurface(at: drawingPoint),
+                     "the scroll pan must yield over an interactive drawing surface")
+        precondition(!scroll.hitsDrawingSurface(at: CGPoint(x: scroll.bounds.minX - 1, y: scroll.bounds.minY)),
+                     "the drawing guard must only match hits on the drawing surface")
+        host.dispose()
+
+        let overlayHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        overlayHost.reducesMotion = { true }
+        func overlayTree(overflow: Bool) -> MobileViewNode {
+            let extra = overflow ? #",{"id":"extra","kind":"box","style":{"height":600}}"# : ""
+            return node("""
+            {"id":"root","kind":"vstack","children":[
+              {"id":"panel","kind":"overlay","overlayStyle":"center","open":true,
+               "children":[{"id":"brief","kind":"box","style":{"height":72}}\(extra)]}]}
+            """)
+        }
+        overlayHost.reconcile(overlayTree(overflow: false), components: [])
+        overlayHost.layoutIfNeeded()
+        guard let panelScroll = all(overlayHost).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("overlay scroll view must mount")
+        }
+        panelScroll.layoutIfNeeded()
+        precondition(panelScroll.bounds.height > 0 && !panelScroll.isScrollEnabled,
+                     "a fitting overlay must disable its outer scroll")
+        precondition(!panelScroll.delaysContentTouches && panelScroll.canCancelContentTouches,
+                     "the overlay scroll must let a drag take over touches on controls")
+        precondition(panelScroll.superview?.superview?.layer.shadowPath != nil,
+                     "the default center panel shadow must have a path")
+
+        overlayHost.reconcile(overlayTree(overflow: true), components: [])
+        overlayHost.layoutIfNeeded()
+        panelScroll.layoutIfNeeded()
+        precondition(panelScroll.contentSize.height > panelScroll.bounds.height && panelScroll.isScrollEnabled,
+                     "adding content past the panel height must enable the retained scroll view")
+        panelScroll.setContentOffset(CGPoint(x: 0, y: 50), animated: false)
+        overlayHost.reconcile(overlayTree(overflow: false), components: [])
+        overlayHost.layoutIfNeeded()
+        panelScroll.layoutIfNeeded()
+        precondition(!panelScroll.isScrollEnabled && panelScroll.contentOffset.y == -panelScroll.adjustedContentInset.top,
+                     "shrinking the overlay must restore the top and disable scrolling")
+        overlayHost.dispose()
+
+        // Supply the hit for the delegate check without synthesizing UIKit touches.
+        final class CanvasHitScrollView: MobileScrollView {
+            let canvas = MobileDrawOverlayView(frame: .zero)
+
+            override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+                canvas
+            }
+        }
+        let panProbe = CanvasHitScrollView(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        panProbe.contentSize = CGSize(width: 120, height: 240)
+        precondition(!panProbe.gestureRecognizerShouldBegin(panProbe.panGestureRecognizer),
+                     "the scroll pan must decline touches over the canvas")
+
+        let sizingScroll = MobileScrollView(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        sizingScroll.disableScrollWhenFitting = true
+        sizingScroll.contentSize = CGSize(width: 120, height: 80)
+        precondition(!sizingScroll.isScrollEnabled, "content size changes must update fit before layout")
+        sizingScroll.frame.size.height = 60
+        sizingScroll.setNeedsLayout()
+        sizingScroll.layoutIfNeeded()
+        precondition(sizingScroll.isScrollEnabled, "a smaller viewport must enable scrolling without a content size change")
+    }
+
     static func main() {
         checkDrawOverlay()
+        checkScrollViews()
         let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 1600))
         host.reducesMotion = { true }
         var sent: [(String, [String: String])] = []
