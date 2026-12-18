@@ -1256,6 +1256,7 @@ func TestAndroidViewTreeSwipeAndTapMultiply(t *testing.T) {
 	rootSec := strings.Replace(androidJavaSection(t, source, "    ViewTree(Context context) {", "    View view() {"), "ViewTree(Context context)", "ViewSwipeDragFixture(Context context)", 1)
 	holdSec := androidJavaSection(t, source, "    private static final class ActiveHold", "    private static final class MountedOneShotAnim")
 	cooldownSec := androidJavaSection(t, source, "    /** Monotonic millisecond clock", "    private View buildBadge(")
+	dragHoldSec := androidJavaSection(t, source, "    /** Movement in dp that cancels a pending hold-to-drag", "    private void removeDragOverlayViews() {")
 
 	runAndroidJavaFixture(t, "ViewSwipeDragFixture", `import java.util.*;
 import java.util.function.*;
@@ -1316,6 +1317,57 @@ class ViewSwipeDragFixture {
         void getLocationOnScreen(int[] out) { out[0] = left; out[1] = top; }
         Overlay getOverlay() { return overlay; }
         boolean performHapticFeedback(int f) { haptics++; return true; }
+        // The main-thread queue and ViewPropertyAnimator, run by hand.
+        final List<Runnable> posted = new ArrayList<>();
+        final List<Long> postedDelays = new ArrayList<>();
+        boolean postDelayed(Runnable r, long ms) { posted.add(r); postedDelays.add(ms); return true; }
+        boolean removeCallbacks(Runnable r) {
+            int i = posted.indexOf(r);
+            if (i >= 0) { posted.remove(i); postedDelays.remove(i); }
+            return true;
+        }
+        /** Runs every posted runnable once, as the handler would after their delays. */
+        void runPosted() {
+            List<Runnable> due = new ArrayList<>(posted);
+            posted.clear(); postedDelays.clear();
+            for (Runnable r : due) r.run();
+        }
+        float alpha = 1f, scaleX = 1f, scaleY = 1f;
+        float getAlpha() { return alpha; }
+        float getScaleX() { return scaleX; }
+        float getScaleY() { return scaleY; }
+        void setAlpha(float a) { alpha = a; }
+        void setScaleX(float x) { scaleX = x; }
+        void setScaleY(float y) { scaleY = y; }
+        final ViewPropertyAnimator animator = new ViewPropertyAnimator(this);
+        ViewPropertyAnimator animate() { return animator; }
+    }
+    static class ViewPropertyAnimator {
+        final View v;
+        float fromA, fromX, fromY, toA, toX, toY;
+        long duration;
+        Runnable endAction;
+        boolean running;
+        ViewPropertyAnimator(View v) { this.v = v; }
+        ViewPropertyAnimator alpha(float a) { toA = a; return this; }
+        ViewPropertyAnimator scaleX(float x) { toX = x; return this; }
+        ViewPropertyAnimator scaleY(float y) { toY = y; return this; }
+        ViewPropertyAnimator setDuration(long d) { duration = d; return this; }
+        ViewPropertyAnimator withEndAction(Runnable r) { endAction = r; return this; }
+        void start() { fromA = v.alpha; fromX = v.scaleX; fromY = v.scaleY; running = true; }
+        /** Cancels leave the properties where they are and skip the end action. */
+        void cancel() { running = false; endAction = null; }
+        void step(float t) {
+            v.alpha = fromA + (toA - fromA) * t; v.scaleX = fromX + (toX - fromX) * t; v.scaleY = fromY + (toY - fromY) * t;
+        }
+        void finish() {
+            if (!running) return;
+            step(1f);
+            running = false;
+            Runnable r = endAction;
+            endAction = null;
+            if (r != null) r.run();
+        }
     }
     static class FrameLayout extends View {
         int superDispatches = 0;
@@ -1331,6 +1383,7 @@ class ViewSwipeDragFixture {
     static class Button extends View {}
     static class MountedNode {
         boolean actionsDisabled = false;
+        View view;
     }
     static class MotionEvent {
         static final int ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3, ACTION_POINTER_DOWN=5, ACTION_POINTER_UP=6;
@@ -1378,12 +1431,7 @@ class ViewSwipeDragFixture {
     final List<String> actions = new ArrayList<>();
     final List<Map<String, String>> actionValues = new ArrayList<>();
     int overlayUpdates = 0, overlayHides = 0;
-    Runnable pendingDragHold = null;
-    int pendingDragHoldDelayMs = 0;
-    String activeDragExtractId = "";
-    void scheduleDragHold(View v, Runnable r, int delayMs) { pendingDragHold = r; pendingDragHoldDelayMs = delayMs; }
-    void cancelDragHold(View v, Runnable r) { if (pendingDragHold == r) pendingDragHold = null; }
-    void beginDragExtract(String id) { activeDragExtractId = id; }
+    final Map<String, MountedNode> mountedById = new HashMap<>();
     BiConsumer<String, Map<String, String>> onAction = (a, v) -> { actions.add(a); actionValues.add(v); };
 
     float dpFloat(double v) { return (float) v; }
@@ -1436,7 +1484,7 @@ class ViewSwipeDragFixture {
     void updateDragOverlay(float rx, float ry, String label, String tint, int count, boolean tapM, boolean swirl, boolean rem, String banner) {
         overlayUpdates++;
     }
-    void hideDragOverlay() { overlayHides++; }
+    void removeDragOverlayViews() { overlayHides++; }
     static void check(boolean ok, String msg) { if (!ok) throw new AssertionError(msg); }
 
     public static void main(String[] args) {
@@ -1743,8 +1791,159 @@ class ViewSwipeDragFixture {
         wide.touch.onTouch(wide, new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, 903, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 80}));
         wide.touch.onTouch(wide, MotionEvent.single(MotionEvent.ACTION_UP, 904, 50, 50));
         check(f.actions.equals(List.of("wide_multi")), "OnHold's DragCancelPt did not widen the multi-tap slop: " + f.actions);
+
+        // 6. HoldDelayMs: the drag starts on the timer, never on slop or touchdown.
+        f.actions.clear(); f.actionValues.clear();
+        f.dropZones.clear();
+        f.lastDragEndMs = 0L; f.lastSwipeEndMs = 0L; f.lastScrubEndMs = 0L;
+        View bin = new View(); bin.left = 300; bin.top = 0; bin.width = 100; bin.height = 100;
+        f.dropZones.add(new DropEntry("bin", bin, new JSONObject("{\"action\":\"drop_hold\"}"), false, "Bin"));
+        View art = new View();
+        MountedNode artM = new MountedNode();
+        artM.view = art;
+        f.mountedById.put("art", artM);
+        art.alpha = 0.5f; art.scaleX = 0.9f; art.scaleY = 0.8f;
+        View held = new View();
+        JSONObject heldDrag = new JSONObject("{\"payload\":\"tea\",\"holdDelayMs\":200,\"extractFromId\":\"art\"}");
+        JSONObject heldTap = new JSONObject("{\"action\":\"held_tap\"}");
+        f.attachDragGesture(held, heldDrag, heldTap, null);
+
+        // A quick tap fires OnTap and cancels the timer.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1000, 50, 50));
+        check(!f.dragActive && held.posted.size() == 1 && held.postedDelays.get(0) == 200L,
+            "hold-to-drag touchdown must post one 200ms timer and not drag: " + held.postedDelays);
+        Runnable liftedTimer = held.posted.get(0);
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1001, 51, 51));
+        check(f.actions.equals(List.of("held_tap")), "quick tap on a hold-to-drag node did not fire OnTap: " + f.actions);
+        check(held.posted.isEmpty(), "UP did not cancel the hold-to-drag timer");
+        liftedTimer.run();
+        check(!f.dragActive, "a timer that fires after lift started a drag");
+
+        // Movement under the 14dp hold slop keeps the timer, past the 10dp drag slop included.
+        f.actions.clear();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1010, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1011, 50, 62));
+        check(!f.dragActive && held.posted.size() == 1, "12dp of movement started a hold-to-drag on slop or cancelled its timer");
+        // Moving 20dp before the delay cancels the drag.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1012, 50, 70));
+        check(held.posted.isEmpty(), "20dp of movement did not cancel the hold-to-drag timer");
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1013, 50, 70));
+        check(!f.dragActive && f.actions.isEmpty(), "a cancelled hold-to-drag fired: " + f.actions);
+
+        // CANCEL drops the timer.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1020, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1021, 50, 50));
+        check(held.posted.isEmpty(), "CANCEL did not cancel the hold-to-drag timer");
+
+        // A second finger before the delay does not start a TapMultiply-style drag.
+        View heldMulti = new View();
+        f.attachDragGesture(heldMulti, new JSONObject("{\"payload\":\"m\",\"holdDelayMs\":200,\"tapMultiply\":true}"), null, null);
+        heldMulti.touch.onTouch(heldMulti, MotionEvent.single(MotionEvent.ACTION_DOWN, 1025, 50, 50));
+        heldMulti.touch.onTouch(heldMulti, new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, 1026, new int[]{0, 1}, new float[]{50, 60}, new float[]{50, 50}));
+        check(!f.dragActive, "a second finger started a hold-to-drag before its delay");
+        heldMulti.touch.onTouch(heldMulti, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1027, 50, 50));
+
+        // The timer begins the drag and pulls the extracted node in; the drop
+        // dispatches and the node animates back to its resting values.
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1030, 50, 50));
+        held.runPosted();
+        check(f.dragActive && f.activeDrag != null, "the hold-to-drag timer did not begin the drag");
+        check(art.animator.running && Math.abs(art.animator.toA - 0.13f) < 1e-4
+            && Math.abs(art.animator.toX - 0.666f) < 1e-4 && Math.abs(art.animator.toY - 0.592f) < 1e-4,
+            "beginning the drag did not pull the extracted node in: " + art.animator.toA + " " + art.animator.toX);
+        art.animator.finish();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_MOVE, 1031, 350, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1032, 350, 50));
+        check(!f.dragActive && f.actions.equals(List.of("drop_hold")), "hold-to-drag drop did not dispatch: " + f.actions);
+        check(art.animator.running && art.animator.toA == 0.5f && art.animator.toX == 0.9f && art.animator.toY == 0.8f,
+            "ending the drag did not animate the extracted node back to its resting values");
+
+        // A second drag that starts while the restore animation runs keeps the
+        // resting values, not the frame the animation was on.
+        art.animator.step(0.4f);
+        f.lastDragEndMs = 0L;
+        f.beginDragExtract("art");
+        check(Math.abs(art.animator.toA - 0.13f) < 1e-4, "a quick second drag dimmed from a mid-animation alpha: " + art.animator.toA);
+        f.hideDragOverlay();
+        art.animator.finish();
+        check(art.alpha == 0.5f && art.scaleX == 0.9f && art.scaleY == 0.8f,
+            "a quick second drag left the extracted node at " + art.alpha + " " + art.scaleX + " " + art.scaleY);
+        // Once the restore has finished, a new resting value is captured.
+        art.alpha = 0.7f;
+        f.beginDragExtract("art");
+        check(Math.abs(art.animator.toA - 0.7f * 0.26f) < 1e-4, "a finished restore kept stale resting values: " + art.animator.toA);
+        f.hideDragOverlay();
+        art.animator.finish();
+        check(art.alpha == 0.7f, "the restore after a new resting value ended at " + art.alpha);
+        // A missing ExtractFromID is a no-op.
+        f.beginDragExtract("missing");
+        f.hideDragOverlay();
+        check(art.alpha == 0.7f && !art.animator.running, "a missing ExtractFromID touched another node");
+        // Starting another extraction snaps the current one back at once and
+        // forgets its resting values, so a later style change is picked up.
+        f.beginDragExtract("art");
+        art.animator.step(1f);
+        f.beginDragExtract("missing");
+        check(art.alpha == 0.7f && art.scaleX == 0.9f && art.scaleY == 0.8f && !art.animator.running,
+            "a replaced extraction did not snap back to its resting values");
+        art.alpha = 0.4f;
+        f.beginDragExtract("art");
+        check(Math.abs(art.animator.toA - 0.4f * 0.26f) < 1e-4, "a snapped-back extraction kept stale resting values: " + art.animator.toA);
+        f.hideDragOverlay();
+        art.animator.finish();
+        art.alpha = 0.7f;
+
+        // A drag on another node blocks the timer; so does a scrub.
+        f.actions.clear();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1040, 50, 50));
+        f.dragActive = true;
+        int updatesBefore = f.overlayUpdates;
+        held.runPosted();
+        check(f.overlayUpdates == updatesBefore && f.activeDrag == null, "the hold-to-drag timer started a second drag");
+        f.dragActive = false;
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1041, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1042, 50, 50));
+        f.scrubActive = true;
+        held.runPosted();
+        check(!f.dragActive, "the hold-to-drag timer started a drag during a scrub");
+        f.scrubActive = false;
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1043, 50, 50));
+
+        // Delays outside 50..3000 ms are clamped.
+        View low = new View(), high = new View();
+        f.attachDragGesture(low, new JSONObject("{\"payload\":\"l\",\"holdDelayMs\":20}"), null, null);
+        f.attachDragGesture(high, new JSONObject("{\"payload\":\"h\",\"holdDelayMs\":5000}"), null, null);
+        low.touch.onTouch(low, MotionEvent.single(MotionEvent.ACTION_DOWN, 1050, 50, 50));
+        high.touch.onTouch(high, MotionEvent.single(MotionEvent.ACTION_DOWN, 1051, 50, 50));
+        check(low.postedDelays.equals(List.of(50L)) && high.postedDelays.equals(List.of(3000L)),
+            "hold delays were not clamped: " + low.postedDelays + " " + high.postedDelays);
+        low.touch.onTouch(low, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1052, 50, 50));
+        high.touch.onTouch(high, MotionEvent.single(MotionEvent.ACTION_CANCEL, 1053, 50, 50));
+
+        // A patch that rebinds the node during the hold cancels the old timer:
+        // it must not start a drag that no UP will end.
+        f.actions.clear();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1060, 50, 50));
+        Runnable staleTimer = held.posted.get(0);
+        f.attachDragGesture(held, heldDrag, heldTap, null);
+        check(held.posted.isEmpty(), "rebinding the node left its hold-to-drag timer posted");
+        staleTimer.run();
+        check(!f.dragActive && f.activeDrag == null, "a timer from the replaced listener started a drag");
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1061, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1062, 50, 50));
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_UP, 1063, 50, 50));
+        check(!f.dragActive && f.actions.equals(List.of("held_tap")), "a tap after the rebind did not fire: " + f.actions);
+
+        // clearLayout cancels every pending timer the same way.
+        f.actions.clear();
+        held.touch.onTouch(held, MotionEvent.single(MotionEvent.ACTION_DOWN, 1070, 50, 50));
+        staleTimer = held.posted.get(0);
+        f.cancelAllDragHolds();
+        check(held.posted.isEmpty(), "cancelAllDragHolds left a hold-to-drag timer posted");
+        staleTimer.run();
+        check(!f.dragActive, "a timer that outlived a rebuild started a drag");
     }
-`+strings.Join([]string{holdSec, activeDragSec, rootSec, cooldownSec, dragSec, swipeSec}, "\n")+"\n}")
+`+strings.Join([]string{holdSec, activeDragSec, rootSec, cooldownSec, dragSec, swipeSec, dragHoldSec}, "\n")+"\n}")
 
 	// Verify reconcileTree clears stale swipeEntries and clearLayout resets drag/scrub/overlay state
 	reconcileSec := androidJavaSection(t, source, "    private void reconcileTree(", "    // MARK: - Local state and sequences")
@@ -1758,10 +1957,18 @@ class ViewSwipeDragFixture {
 		"dragActive = false;",
 		"scrubActive = false;",
 		"hideDragOverlay();",
+		"cancelAllDragHolds();",
 	} {
 		if !strings.Contains(clearLayoutSec, want) {
 			t.Errorf("clearLayout is missing %q", want)
 		}
+	}
+	// A patch that rebinds a node's gestures cancels its pending hold-to-drag
+	// timer before it drops the old listener, even when the node stops being
+	// draggable (the fixture above covers the rebind through attachDragGesture).
+	applyGesturesSec := androidJavaSection(t, source, "            // Text fields, sliders and pickers keep their own touch, focus and key handling.\n", "        if (gestures == null) {\n")
+	if !strings.Contains(applyGesturesSec, "cancelPendingDragHold(view);") {
+		t.Error("applyGestures must cancel the node's pending hold-to-drag timer when it rebinds gestures")
 	}
 	// Verify syncContainerChildren preserves active ScrubGaugeOverlay
 	syncChildrenSec := androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView")

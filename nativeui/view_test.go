@@ -502,6 +502,9 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		{"remove banner", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", RemoveBanner: strings.Repeat("a", 65)}}), "invalid draggable removeBanner"},
 		{"excluded target", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExcludeTargetID: "in valid"}}), "invalid draggable excludeTargetId"},
 		{"hold delay too small", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 25}}), "invalid draggable holdDelayMs"},
+		{"hold delay below range", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 49}}), "invalid draggable holdDelayMs"},
+		{"hold delay above range", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 3001}}), "invalid draggable holdDelayMs"},
+		{"hold delay negative", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: -1}}), "invalid draggable holdDelayMs"},
 		{"hold delay too large", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 4000}}), "invalid draggable holdDelayMs"},
 		{"extract target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExtractFromID: "bad id"}}), "invalid draggable extractFromId"},
 		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
@@ -512,6 +515,32 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 				t.Errorf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestDragHoldDelayAndExtractBoundsAndWire accepts both ends of the
+// HoldDelayMs range and pins the wire keys UIKit and Android decode.
+func TestDragHoldDelayAndExtractBoundsAndWire(t *testing.T) {
+	actions := map[string]Handle{}
+	for _, ms := range []int{0, 50, 3000} {
+		v := Box().Draggable("item", DragHoldDelay(ms), DragExtractFrom("art"))
+		if err := validateViewTree(v, actions, nil); err != nil {
+			t.Errorf("HoldDelayMs %d: %v", ms, err)
+		}
+	}
+	raw, err := json.Marshal(DragSource{Payload: "item", HoldDelayMs: 220, ExtractFromID: "art"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(raw), `{"payload":"item","holdDelayMs":220,"extractFromId":"art"}`; got != want {
+		t.Errorf("wire = %s, want %s", got, want)
+	}
+	raw, err = json.Marshal(DragSource{Payload: "item"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "holdDelayMs") || strings.Contains(string(raw), "extractFromId") {
+		t.Errorf("unset fields must be omitted: %s", raw)
 	}
 }
 

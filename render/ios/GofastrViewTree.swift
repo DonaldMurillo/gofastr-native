@@ -151,6 +151,7 @@ final class MobileViewTreeHost: UIView {
     private weak var dragHiddenSourceView: UIView?
     private weak var dragExtractedView: UIView?
     private var dragExtractedOriginTransform: CGAffineTransform = .identity
+    private var dragExtractedOriginAlpha: CGFloat = 1
     private var dragHasExtractedImage = false
     private var activeDragSource: MobileViewDragSource?
     private var dragIsRemove = false
@@ -1647,10 +1648,11 @@ final class MobileViewTreeHost: UIView {
         }
         if let drag = gestures?.draggable {
             wrapper.hasDragRecognizer = true
-            if let holdMs = drag.holdDelayMs, holdMs > 0 {
+            if let press = Self.dragHoldPressDuration(drag.holdDelayMs) {
+                // A still press lifts the drag; moving past allowableMovement first fails the recognizer.
                 let lp = MobileDragSourceHoldRecognizer(source: drag, target: self, action: #selector(handleDragHold(_:)))
-                lp.minimumPressDuration = TimeInterval(max(50, min(3000, holdMs))) / 1000.0
-                lp.allowableMovement = 14
+                lp.minimumPressDuration = press
+                lp.allowableMovement = Self.dragHoldAllowableMovement
                 lp.cancelsTouchesInView = true
                 lp.delaysTouchesBegan = false
                 wrapper.addGestureRecognizer(lp)
@@ -2512,14 +2514,15 @@ final class MobileViewTreeHost: UIView {
         return max(1, swirlTracker.count)
     }
 
-    private func findMountedNode(id: String, in node: MountedNode?) -> MountedNode? {
-        guard let node else { return nil }
-        if node.key == id { return node }
-        for child in node.children {
-            if let found = findMountedNode(id: id, in: child) { return found }
-        }
-        return nil
+    /// The press duration DragSource.HoldDelayMs asks for, clamped to 50...3000 ms;
+    /// nil keeps pan-to-drag.
+    static func dragHoldPressDuration(_ holdDelayMs: Int?) -> TimeInterval? {
+        guard let ms = holdDelayMs, ms > 0 else { return nil }
+        return TimeInterval(max(50, min(3000, ms))) / 1000.0
     }
+
+    /// Movement in points that cancels a pending hold-to-drag before its delay.
+    static let dragHoldAllowableMovement: CGFloat = 14
 
     private static func firstImage(in view: UIView) -> UIImage? {
         if let imgView = view as? UIImageView, let img = imgView.image { return img }
@@ -2559,16 +2562,18 @@ final class MobileViewTreeHost: UIView {
     private func restoreExtractedView(animated: Bool) {
         guard let extracted = dragExtractedView else { return }
         let orig = dragExtractedOriginTransform
+        let origAlpha = dragExtractedOriginAlpha
         dragExtractedView = nil
         dragExtractedOriginTransform = .identity
+        dragExtractedOriginAlpha = 1
         if animated {
             animateMotion(0.24, damping: 0.76, velocity: 0.4) {
                 extracted.transform = orig
-                extracted.alpha = 1
+                extracted.alpha = origAlpha
             }
         } else {
             extracted.transform = orig
-            extracted.alpha = 1
+            extracted.alpha = origAlpha
         }
     }
 
@@ -2580,7 +2585,9 @@ final class MobileViewTreeHost: UIView {
         handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
     }
 
-    private func handleDragGesture(src: MobileViewDragSource, view srcView: UIView?, state: UIGestureRecognizer.State, pt: CGPoint, touches: Int) {
+    /// Drives a drag from either recognizer. Internal so runtime checks can
+    /// begin and end a drag without synthesizing UIKit touches.
+    func handleDragGesture(src: MobileViewDragSource, view srcView: UIView?, state: UIGestureRecognizer.State, pt: CGPoint, touches: Int) {
         let isHoldBubble = (src.holdDelayMs ?? 0) > 0 || !(src.extractFromId ?? "").isEmpty
         let puckOffsetY: CGFloat = isHoldBubble ? 26 : 22
         switch state {
@@ -2624,12 +2631,13 @@ final class MobileViewTreeHost: UIView {
                 var extractedImg: UIImage?
                 var startCenter = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
                 if let extractID = src.extractFromId, !extractID.isEmpty,
-                   let targetMounted = findMountedNode(id: extractID, in: rootMounted),
+                   let targetMounted = mountedByID[extractID],
                    let img = extractDragImage(from: targetMounted) {
                     extractedImg = img
                     let targetView = targetMounted.rootView
                     dragExtractedView = targetView
                     dragExtractedOriginTransform = targetView.transform
+                    dragExtractedOriginAlpha = targetView.alpha
                     let targetCenterInSelf = targetView.superview?.convert(targetView.center, to: self) ?? pt
                     startCenter = CGPoint(
                         x: pt.x + (targetCenterInSelf.x - pt.x) * 0.28,
@@ -2640,9 +2648,10 @@ final class MobileViewTreeHost: UIView {
                         let pullX = max(-26, min(26, (fingerInParent.x - targetView.center.x) * 0.22))
                         let pullY = max(-26, min(26, (fingerInParent.y - targetView.center.y) * 0.22))
                         let pulled = dragExtractedOriginTransform.translatedBy(x: pullX, y: pullY).scaledBy(x: 0.72, y: 0.72)
+                        let dimmed = dragExtractedOriginAlpha * 0.26
                         animateMotion(0.28, damping: 0.72, velocity: 0.6) {
                             targetView.transform = pulled
-                            targetView.alpha = 0.26
+                            targetView.alpha = dimmed
                         }
                     }
                 }
@@ -4123,7 +4132,7 @@ private final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer {
     }
 }
 
-private final class MobileDragSourceHoldRecognizer: UILongPressGestureRecognizer {
+final class MobileDragSourceHoldRecognizer: UILongPressGestureRecognizer {
     let source: MobileViewDragSource
     init(source: MobileViewDragSource, target: Any?, action: Selector?) {
         self.source = source

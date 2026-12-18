@@ -416,9 +416,90 @@ enum ViewPrimitiveChecks {
         precondition(sizingScroll.isScrollEnabled, "a smaller viewport must enable scrolling without a content size change")
     }
 
+    /// DragSource.HoldDelayMs swaps pan-to-drag for a long press, and
+    /// ExtractFromID dims and shrinks the named node during the drag and puts
+    /// back its own alpha and transform when the drag ends or is cancelled.
+    static func checkDragHoldAndExtract() {
+        precondition(MobileViewTreeHost.dragHoldPressDuration(nil) == nil && MobileViewTreeHost.dragHoldPressDuration(0) == nil &&
+                     MobileViewTreeHost.dragHoldPressDuration(-5) == nil, "no HoldDelayMs must keep pan-to-drag")
+        precondition(MobileViewTreeHost.dragHoldPressDuration(20) == 0.05 && MobileViewTreeHost.dragHoldPressDuration(50) == 0.05 &&
+                     MobileViewTreeHost.dragHoldPressDuration(400) == 0.4 && MobileViewTreeHost.dragHoldPressDuration(3000) == 3 &&
+                     MobileViewTreeHost.dragHoldPressDuration(5000) == 3, "HoldDelayMs must clamp to 50...3000 ms")
+
+        let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 480))
+        host.reducesMotion = { true }
+        var sent: [String] = []
+        host.onAction = { action, _ in sent.append(action) }
+        func dragTree(hold: Int?) -> MobileViewNode {
+            let holdJSON = hold.map { #","holdDelayMs":\#($0)"# } ?? ""
+            return node("""
+            {"kind":"vstack","children":[
+              {"id":"art","kind":"box","style":{"width":120,"height":120,"opacity":0.5,"background":{"solidHex":"#336699"}}},
+              {"id":"held","kind":"box","style":{"width":80,"height":80},
+               "gestures":{"draggable":{"payload":"tea","extractFromId":"art"\(holdJSON)}}},
+              {"id":"bin","kind":"box","style":{"width":80,"height":80},"gestures":{"dropTarget":{"action":"drop"}}}]}
+            """)
+        }
+        host.reconcile(dragTree(hold: 400), components: [])
+        host.layoutIfNeeded()
+        guard let held = all(host).first(where: { $0.accessibilityIdentifier == "held" }) else {
+            fatalError("the drag source must mount")
+        }
+        guard let press = held.gestureRecognizers?.compactMap({ $0 as? MobileDragSourceHoldRecognizer }).first else {
+            fatalError("HoldDelayMs must install the hold recognizer")
+        }
+        precondition(abs(press.minimumPressDuration - 0.4) < 1e-9, "minimumPressDuration = \(press.minimumPressDuration)")
+        // Moving 14 pt before the delay fails a long press; there is no pan to start the drag instead.
+        precondition(press.allowableMovement == 14 && press.cancelsTouchesInView && !press.delaysTouchesBegan,
+                     "hold recognizer movement = \(press.allowableMovement)")
+        precondition(!(held.gestureRecognizers ?? []).contains { $0 is UIPanGestureRecognizer },
+                     "a hold-to-drag source must not also drag on pan")
+        host.reconcile(dragTree(hold: nil), components: [])
+        host.layoutIfNeeded()
+        guard let plain = all(host).first(where: { $0.accessibilityIdentifier == "held" }) else {
+            fatalError("the drag source must stay mounted")
+        }
+        precondition(!(plain.gestureRecognizers ?? []).contains { $0 is MobileDragSourceHoldRecognizer } &&
+                     (plain.gestureRecognizers ?? []).contains { $0 is UIPanGestureRecognizer },
+                     "removing HoldDelayMs must restore pan-to-drag")
+        host.reconcile(dragTree(hold: 400), components: [])
+        host.layoutIfNeeded()
+
+        guard let art = all(host).first(where: { $0.accessibilityIdentifier == "art" }),
+              let source = all(host).first(where: { $0.accessibilityIdentifier == "held" }) else {
+            fatalError("the extracted node and drag source must mount")
+        }
+        let rest = CGAffineTransform(rotationAngle: 0.2)
+        art.transform = rest
+        precondition(abs(art.alpha - 0.5) < 0.001, "style opacity must set the wrapper alpha, got \(art.alpha)")
+        func dragSource(_ json: String) -> MobileViewDragSource {
+            try! JSONDecoder().decode(MobileViewDragSource.self, from: Data(json.utf8))
+        }
+        let src = dragSource(#"{"payload":"tea","holdDelayMs":400,"extractFromId":"art"}"#)
+        let finger = CGPoint(x: 40, y: 160)
+        for end in [UIGestureRecognizer.State.cancelled, .ended] {
+            host.handleDragGesture(src: src, view: source, state: .began, pt: finger, touches: 1)
+            precondition(abs(art.alpha - 0.13) < 0.001 && art.transform != rest,
+                         "beginning the drag must dim and pull in the extracted node, alpha \(art.alpha)")
+            host.handleDragGesture(src: src, view: source, state: end, pt: finger, touches: 1)
+            precondition(abs(art.alpha - 0.5) < 0.001 && art.transform == rest,
+                         "\(end == .ended ? "ending" : "cancelling") the drag must restore alpha 0.5 and the transform, got \(art.alpha)")
+        }
+        // A missing node is a no-op; SnapshotSource skips extraction on UIKit.
+        for json in [#"{"payload":"tea","extractFromId":"missing"}"#, #"{"payload":"tea","extractFromId":"art","snapshotSource":true}"#] {
+            let other = dragSource(json)
+            host.handleDragGesture(src: other, view: source, state: .began, pt: finger, touches: 1)
+            precondition(abs(art.alpha - 0.5) < 0.001 && art.transform == rest, "\(json) must not extract the node")
+            host.handleDragGesture(src: other, view: source, state: .cancelled, pt: finger, touches: 1)
+        }
+        precondition(sent.isEmpty, "no drag above dropped: \(sent)")
+        host.dispose()
+    }
+
     static func main() {
         checkDrawOverlay()
         checkScrollViews()
+        checkDragHoldAndExtract()
         let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 1600))
         host.reducesMotion = { true }
         var sent: [(String, [String: String])] = []
