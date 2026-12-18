@@ -285,6 +285,17 @@ enum ViewPrimitiveChecks {
         host.reconcile(drawTree(disabled: true), components: [])
         settle(0.2)
         precondition(!overlay.isUserInteractionEnabled && actions.count == 1, "disabled draw kept pending work")
+
+        // minTouches >= 2 leaves overlay passthrough for 1-finger touches and installs a multi-finger pan recognizer.
+        let twoFingerTree = node("""
+        {"id":"ink","kind":"box","style":{"width":200,"height":200},
+         "gestures":{"onDraw":{"action":"draw","commitDelayMs":100,"minTouches":2,"values":{"source":"ink"}}}}
+        """)
+        host.reconcile(twoFingerTree, components: [])
+        precondition(!overlay.isUserInteractionEnabled, "minTouches >= 2 overlay must stay passthrough for 1-finger touches")
+        let drawPans = all(host).flatMap { $0.gestureRecognizers ?? [] }.compactMap { $0 as? MobileDrawPanRecognizer }
+        precondition(drawPans.count == 1 && drawPans[0].minimumNumberOfTouches == 2, "minTouches: 2 must install a 2-finger draw pan recognizer")
+
         host.reconcile(drawTree(), components: [])
         stroke(overlay, y: 20)
         host.reconcile(node(#"{"id":"ink","kind":"box","style":{"width":200,"height":200}}"#), components: [])

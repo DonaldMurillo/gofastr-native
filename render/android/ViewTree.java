@@ -2975,8 +2975,9 @@ final class ViewTree {
         int glowColor = parseHexColor(draw.optString("glowColorHex", draw.optString("strokeColorHex", "#F59E0B")), strokeColor);
         float strokeWidthPx = dpFloat(Math.max(1.5, Math.min(32.0, draw.optDouble("strokeWidth", 5.5))));
         long commitDelayMs = Math.max(100L, Math.min(3000L, draw.optLong("commitDelayMs", 380L)));
+        int minTouches = Math.max(1, Math.min(5, draw.optInt("minTouches", 1)));
         overlay.setEnabled(!disabled);
-        overlay.configure(strokeColor, glowColor, strokeWidthPx, commitDelayMs, dpFloat(14.0), isReducedMotion(), (strokesJson, cx, cy) -> {
+        overlay.configure(strokeColor, glowColor, strokeWidthPx, commitDelayMs, minTouches, dpFloat(14.0), isReducedMotion(), (strokesJson, cx, cy) -> {
             if (mounted.node == null || mounted.node.optBoolean("disabled", false)) return;
             JSONObject curGestures = mounted.node.optJSONObject("gestures");
             JSONObject curDraw = curGestures == null ? null : curGestures.optJSONObject("onDraw");
@@ -3009,6 +3010,9 @@ final class ViewTree {
         private final Handler commitHandler = new Handler(Looper.getMainLooper());
         private final List<List<float[]>> strokes = new ArrayList<>();
         private final java.util.LinkedHashMap<Integer, List<float[]>> activeStrokes = new java.util.LinkedHashMap<>();
+        private final List<float[]> multiFingerStroke = new ArrayList<>();
+        private boolean multiFingerActive = false;
+        private int minTouches = 1;
         private long commitDelayMs = 380L;
         private float minLengthPx = 28f;
         private boolean reducedMotion = false;
@@ -3027,13 +3031,14 @@ final class ViewTree {
         }
 
         void configure(int strokeColor, int glowColor, float strokeWidthPx, long commitDelayMs,
-                       float minLengthPx, boolean reducedMotion, DrawCommitListener listener) {
+                       int minTouches, float minLengthPx, boolean reducedMotion, DrawCommitListener listener) {
             inkPaint.setColor(strokeColor);
             inkPaint.setStrokeWidth(strokeWidthPx);
             int glowWithAlpha = Color.argb(115, Color.red(glowColor), Color.green(glowColor), Color.blue(glowColor));
             glowPaint.setColor(glowWithAlpha);
             glowPaint.setStrokeWidth(strokeWidthPx * 2.4f);
             this.commitDelayMs = commitDelayMs;
+            this.minTouches = Math.max(1, Math.min(5, minTouches));
             this.minLengthPx = minLengthPx;
             this.reducedMotion = reducedMotion;
             this.commitListener = listener;
@@ -3045,6 +3050,8 @@ final class ViewTree {
             setAlpha(1f);
             strokes.clear();
             activeStrokes.clear();
+            multiFingerStroke.clear();
+            multiFingerActive = false;
             drawPath.reset();
             invalidate();
         }
@@ -3055,10 +3062,101 @@ final class ViewTree {
             cancelPending();
         }
 
+        private float[] pointerCentroid(MotionEvent event, int excludeIndex) {
+            float sx = 0f, sy = 0f;
+            int n = 0;
+            int count = event.getPointerCount();
+            for (int i = 0; i < count; i++) {
+                if (i == excludeIndex) continue;
+                sx += event.getX(i);
+                sy += event.getY(i);
+                n++;
+            }
+            if (n == 0) return new float[] { event.getX(), event.getY() };
+            return new float[] { sx / n, sy / n };
+        }
+
         @Override
         public boolean onTouchEvent(MotionEvent event) {
             if (!isEnabled()) return false;
             int action = event.getActionMasked();
+            if (minTouches >= 2) {
+                int count = event.getPointerCount();
+                if (!multiFingerActive && count < minTouches) {
+                    return false;
+                }
+                switch (action) {
+                    case MotionEvent.ACTION_DOWN:
+                    case MotionEvent.ACTION_POINTER_DOWN:
+                    case MotionEvent.ACTION_MOVE: {
+                        if (count < minTouches) {
+                            return multiFingerActive;
+                        }
+                        if (getParent() != null) {
+                            getParent().requestDisallowInterceptTouchEvent(true);
+                        }
+                        float[] c = pointerCentroid(event, -1);
+                        if (!multiFingerActive) {
+                            commitHandler.removeCallbacks(commitRunnable);
+                            animate().cancel();
+                            setAlpha(1f);
+                            multiFingerActive = true;
+                            multiFingerStroke.clear();
+                            multiFingerStroke.add(c);
+                            performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        } else if (multiFingerStroke.isEmpty()) {
+                            multiFingerStroke.add(c);
+                        } else {
+                            float[] last = multiFingerStroke.get(multiFingerStroke.size() - 1);
+                            if (Math.hypot(c[0] - last[0], c[1] - last[1]) >= 2.0) {
+                                multiFingerStroke.add(c);
+                            }
+                        }
+                        rebuildPath();
+                        invalidate();
+                        return true;
+                    }
+                    case MotionEvent.ACTION_POINTER_UP:
+                    case MotionEvent.ACTION_UP: {
+                        int remaining = (action == MotionEvent.ACTION_UP) ? 0 : (count - 1);
+                        if (multiFingerActive && remaining < minTouches) {
+                            float[] c = pointerCentroid(event, -1);
+                            if (!multiFingerStroke.isEmpty()) {
+                                float[] last = multiFingerStroke.get(multiFingerStroke.size() - 1);
+                                if (Math.hypot(c[0] - last[0], c[1] - last[1]) >= 1.0) {
+                                    multiFingerStroke.add(c);
+                                }
+                                while (strokes.size() >= 8) {
+                                    strokes.remove(0);
+                                }
+                                strokes.add(new ArrayList<>(multiFingerStroke));
+                            }
+                            multiFingerStroke.clear();
+                            multiFingerActive = false;
+                            rebuildPath();
+                            invalidate();
+                            if (!strokes.isEmpty()) {
+                                scheduleCommit();
+                            }
+                        }
+                        return true;
+                    }
+                    case MotionEvent.ACTION_CANCEL: {
+                        multiFingerStroke.clear();
+                        multiFingerActive = false;
+                        if (strokes.isEmpty()) {
+                            cancelPending();
+                        } else {
+                            rebuildPath();
+                            invalidate();
+                            scheduleCommit();
+                        }
+                        return true;
+                    }
+                    default:
+                        return multiFingerActive;
+                }
+            }
             switch (action) {
                 case MotionEvent.ACTION_DOWN:
                 case MotionEvent.ACTION_POINTER_DOWN: {
@@ -3150,6 +3248,9 @@ final class ViewTree {
                     all.add(active);
                 }
             }
+            if (!multiFingerStroke.isEmpty()) {
+                all.add(multiFingerStroke);
+            }
             for (List<float[]> s : all) {
                 if (s.isEmpty()) continue;
                 float[] first = s.get(0);
@@ -3190,6 +3291,8 @@ final class ViewTree {
             List<List<float[]>> captured = new ArrayList<>(strokes);
             strokes.clear();
             activeStrokes.clear();
+            multiFingerStroke.clear();
+            multiFingerActive = false;
 
             double totalLen = 0.0;
             float minX = Float.MAX_VALUE;
@@ -3215,7 +3318,7 @@ final class ViewTree {
                 invalidate();
             } else {
                 animate().alpha(0f).setDuration(180L).withEndAction(() -> {
-                    if (strokes.isEmpty() && activeStrokes.isEmpty()) {
+                    if (strokes.isEmpty() && activeStrokes.isEmpty() && multiFingerStroke.isEmpty()) {
                         drawPath.reset();
                         setAlpha(1f);
                         invalidate();
