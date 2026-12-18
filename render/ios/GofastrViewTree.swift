@@ -69,6 +69,7 @@ final class MobileViewTreeHost: UIView {
         var scrubPanRecognizer: MobileScrubPanRecognizer?
         var swipeRecognizers: [MobileSwipeGestureRecognizer] = []
         var drawOverlay: MobileDrawOverlayView?
+        var drawPanRecognizer: MobileDrawPanRecognizer?
         var motionTX: CGFloat = 0
         var motionTY: CGFloat = 0
         var motionBaseTX: CGFloat = 0
@@ -1776,8 +1777,14 @@ final class MobileViewTreeHost: UIView {
             }
         }
 
+        if let oldDrawPan = m.drawPanRecognizer {
+            wrapper.removeGestureRecognizer(oldDrawPan)
+            m.drawPanRecognizer = nil
+        }
+
         if let draw = gestures?.onDraw {
             let drawDisabled = m.node.disabled == true
+            let minTouches = max(1, min(5, draw.minTouches ?? 1))
             let overlay: MobileDrawOverlayView
             if let existing = m.drawOverlay {
                 overlay = existing
@@ -1794,7 +1801,9 @@ final class MobileViewTreeHost: UIView {
                 m.drawOverlay = overlay
             }
             wrapper.contentHolder.bringSubviewToFront(overlay)
-            overlay.isUserInteractionEnabled = !drawDisabled
+            // When minTouches >= 2, leave the visual ink overlay passthrough so 1-finger taps/holds/drags
+            // hit underlying controls with zero delay, and drive ink strokes via a multi-finger pan recognizer.
+            overlay.isUserInteractionEnabled = !drawDisabled && minTouches <= 1
             overlay.configure(
                 strokeColor: Self.color(hex: draw.strokeColorHex ?? "#F59E0B"),
                 glowColor: Self.color(hex: draw.glowColorHex ?? draw.strokeColorHex ?? "#F59E0B"),
@@ -1814,6 +1823,20 @@ final class MobileViewTreeHost: UIView {
                     self.onAction?(currentDraw.action, vals)
                 }
             )
+            if minTouches >= 2 && !drawDisabled {
+                let pan = MobileDrawPanRecognizer(target: self, action: #selector(handleDrawPan(_:)))
+                pan.minimumNumberOfTouches = minTouches
+                pan.maximumNumberOfTouches = 5
+                pan.cancelsTouchesInView = true
+                pan.delaysTouchesBegan = false
+                pan.mounted = m
+                pan.shouldBegin = { [weak self, weak m] in
+                    guard let self, let m else { return false }
+                    return self.active && self.activeDragSource == nil && self.activeScrub == nil && m.node.disabled != true
+                }
+                wrapper.addGestureRecognizer(pan)
+                m.drawPanRecognizer = pan
+            }
             if drawDisabled {
                 overlay.cancelPending()
             }
@@ -2054,6 +2077,31 @@ final class MobileViewTreeHost: UIView {
         runLocal(sw.localMutation)
         if !sw.action.isEmpty {
             onAction?(sw.action, sw.values ?? [:])
+        }
+    }
+
+    @objc private func handleDrawPan(_ gr: MobileDrawPanRecognizer) {
+        guard let m = gr.mounted as? MountedNode, let overlay = m.drawOverlay else { return }
+        if !active || m.node.disabled == true || activeDragSource != nil || activeScrub != nil {
+            if gr.state == .began || gr.state == .changed {
+                overlay.touchesCancelled([], with: nil)
+            }
+            return
+        }
+        let pt = gr.location(in: overlay)
+        switch gr.state {
+        case .began:
+            cancelAllHolds(recordCooldownIfFired: true)
+            interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+            overlay.beginStroke(at: pt)
+        case .changed:
+            overlay.appendStrokePoint(pt)
+        case .ended:
+            overlay.endStroke(at: pt)
+        case .cancelled, .failed:
+            overlay.touchesCancelled([], with: nil)
+        default:
+            break
         }
     }
 
@@ -4418,6 +4466,24 @@ private final class MobileViewOverlayLayer: UIView {
     @objc private func escapePressed() { dismiss() }
 
     override func accessibilityPerformEscape() -> Bool { dismiss() }
+}
+
+final class MobileDrawPanRecognizer: UIPanGestureRecognizer, UIGestureRecognizerDelegate {
+    weak var mounted: AnyObject?
+    var shouldBegin: (() -> Bool)?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        delegate = self
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        shouldBegin?() ?? true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        false
+    }
 }
 
 final class MobileDrawOverlayView: UIView {

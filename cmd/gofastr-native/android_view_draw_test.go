@@ -263,10 +263,26 @@ class ViewDrawFixture {
         cancelSubtreeMotionAndScrubs(surface);
         Handler.flush();
         check(sent.size() == 1, "subtree cancellation did not retire the commit");
+
+        // minTouches: 2 must ignore single-finger touch and commit a 2-finger centroid stroke.
+        JSONObject drawTwo = new JSONObject("{\"action\":\"draw\",\"minTouches\":2,\"values\":{\"source\":\"ink\"}}");
+        surface.node = new JSONObject().put("gestures", new JSONObject().put("onDraw", drawTwo));
+        attachDrawOverlay(surface, drawTwo);
+        check(!overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 40)),
+            "minTouches: 2 overlay must pass single-finger touches through");
+        check(overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new int[] { 1, 2 }, new float[] { 40, 60 }, new float[] { 40, 40 })),
+            "minTouches: 2 must retain 2-finger stroke");
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 0, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
+        Handler.flush();
+        check(sent.size() == 2, "minTouches: 2 did not commit centroid stroke");
+
+        surface.node = node;
+        attachDrawOverlay(surface, draw);
         stroke(overlay, 40, 150);
         detachDrawOverlay(surface);
         Handler.flush();
-        check(overlay.getParent() == null && sent.size() == 1, "removing drawing kept its overlay or commit");
+        check(overlay.getParent() == null && sent.size() == 2, "removing drawing kept its overlay or commit");
     }
     public static void main(String[] args) { new ViewDrawFixture().exercise(); }
 `+strings.Join(sections, "\n")+"\n}")

@@ -765,6 +765,8 @@ func TestViewOnDrawValidation(t *testing.T) {
 		{"oversized stroke width", Box().OnDraw(DrawAction{Action: "cast_rune", StrokeWidth: 50}), "invalid onDraw strokeWidth"},
 		{"negative commit delay", Box().OnDraw(DrawAction{Action: "cast_rune", CommitDelayMs: -1}), "invalid onDraw commitDelayMs"},
 		{"oversized commit delay", Box().OnDraw(DrawAction{Action: "cast_rune", CommitDelayMs: 4000}), "invalid onDraw commitDelayMs"},
+		{"negative minTouches", Box().OnDraw(DrawAction{Action: "cast_rune", MinTouches: -1}), "invalid onDraw minTouches"},
+		{"oversized minTouches", Box().OnDraw(DrawAction{Action: "cast_rune", MinTouches: 6}), "invalid onDraw minTouches"},
 		{"bad haptic", Box().OnDraw(DrawAction{Action: "cast_rune", Haptic: "buzz"}), "unsupported haptic"},
 		{"vector-only draw needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnDraw(DrawAction{Action: "cast_rune"}), "accessibilityLabel"},
 	} {

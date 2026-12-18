@@ -333,6 +333,7 @@ type DrawAction struct {
 	GlowColorHex   string            `json:"glowColorHex,omitempty"`
 	StrokeWidth    float64           `json:"strokeWidth,omitempty"`
 	CommitDelayMs  int               `json:"commitDelayMs,omitempty"`
+	MinTouches     int               `json:"minTouches,omitempty"`
 	Haptic         string            `json:"haptic,omitempty"`
 }
 
@@ -1380,6 +1381,9 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 		if dr.CommitDelayMs < 0 || dr.CommitDelayMs > 3000 {
 			return errors.New("nativeui: invalid onDraw commitDelayMs")
+		}
+		if dr.MinTouches < 0 || dr.MinTouches > 5 {
+			return errors.New("nativeui: invalid onDraw minTouches")
 		}
 		if err := validateHapticToken(dr.Haptic); err != nil {
 			return err
