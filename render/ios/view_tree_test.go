@@ -348,6 +348,7 @@ struct ExtensionWireRoundTripCheck {
 }
 
 func TestUIKitViewPatchAndMotionRoundTrip(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("Swift host checks require macOS")
 	}
@@ -609,6 +610,7 @@ func TestUIKitViewScrubSourceContracts(t *testing.T) {
 }
 
 func TestUIKitIAPJWSOverlayAndDynamicTypeContracts(t *testing.T) {
+	t.Parallel()
 	iapWire := readSource(t, Sources, "GofastrIAPWire.swift")
 	storeKit := readSource(t, Sources, "GofastrStoreKit.swift")
 	viewTree := readSource(t, Sources, "GofastrViewTree.swift")
@@ -720,6 +722,7 @@ struct IAPJWSWireRoundTripCheck {
 }
 
 func TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	dir := t.TempDir()
 	var sources []string

@@ -41,10 +41,6 @@ default:
     break
 }
 
-func expect(_ condition: Bool, _ message: String) {
-    if !condition { print("FAIL: " + message); exit(1) }
-}
-
 if CommandLine.arguments.count == 3, !CommandLine.arguments[1].hasPrefix("/") {
     _ = NSApplication.shared
     let dir = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
@@ -73,10 +69,6 @@ case "secure-navigation":
     exit(0)
 default:
     break
-}
-
-func response(_ json: String) throws -> MacResponse {
-    try decodeReply(#"{"version":1,"response":"# + json + "}").response!
 }
 
 let opened = try decodeReply(#"{"version":1,"instance":"i1","revision":0,"screen":{"route":"/notes","title":"Notes","tabs":[{"id":"notes","label":"Notes","route":"/","icon":"notes"},{"id":"settings","label":"Settings","route":"/settings","icon":"settings"}],"activeTab":"notes","actions":[{"id":"new","label":"New","icon":"compose"},{"id":"about","label":"About","icon":"info","leading":true},{"id":"archive","label":"Archive","commit":true},{"id":"save","label":"Save","primary":true}],"list":{"rows":[{"id":"1","title":"First","subtitle":"Body","destination":"/notes/1","trailingActions":[{"id":"trash","label":"Trash","role":"destructive"}]},{"id":"2","title":"Off","destination":"","disabled":true}],"empty":"No notes"},"unknownField":true}}"#)
@@ -255,7 +247,9 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + secondaryWindowChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecksRun + `
+try checkMediaWiring()
+
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -365,7 +359,7 @@ func (e *macSwiftError) Error() string {
 	return e.err.Error() + "\n" + e.out
 }
 
-func compileMacSwift(t *testing.T, mainSource string) string {
+func compileMacSwift(t *testing.T, mainSource string, extraLibraries ...string) string {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the AppKit renderer builds only on macOS")
@@ -378,6 +372,15 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 	main := filepath.Join(dir, "main.swift")
 	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
 		t.Fatal(err)
+	}
+	const sharedImports = "import AppKit\nimport PDFKit\nimport ImageIO\nimport UniformTypeIdentifiers\n"
+	libPaths := make([]string, 0, len(extraLibraries))
+	for i, src := range extraLibraries {
+		p := filepath.Join(dir, "checks-"+strconv.Itoa(i)+".swift")
+		if err := os.WriteFile(p, []byte(sharedImports+src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		libPaths = append(libPaths, p)
 	}
 	exe := filepath.Join(dir, "check")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -392,6 +395,12 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 	if err != nil {
 		t.Fatalf("swiftc: %v", err)
 	}
+	if len(libPaths) > 0 {
+		if err := pre.LinkExecutableSplit(ctx, dir, exe, main, libPaths...); err != nil {
+			t.Fatalf("swiftc: %v", err)
+		}
+		return exe
+	}
 	if err := pre.LinkExecutable(ctx, dir, exe, false, nil, main); err != nil {
 		t.Fatalf("swiftc: %v", err)
 	}
@@ -399,7 +408,21 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 }
 
 func TestRendererCompilesAndDecides(t *testing.T) {
-	exe := compileMacSwift(t, checkProgram)
+	const expectHelper = `
+let filesTemp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+func expect(_ condition: Bool, _ message: String) {
+    if !condition { print("FAIL: " + message); exit(1) }
+}
+func response(_ json: String) throws -> MacResponse {
+    try decodeReply(#"{"version":1,"response":"# + json + "}").response!
+}
+`
+	exe := compileMacSwift(t, checkProgram,
+		expectHelper,
+		fileChecks, streamFileChecks, mediaChecks, pdfChecks, serviceChecks, sharingChecks, menuChecks,
+		printChecks, secondaryWindowChecks, dropChecks, statusItemChecks,
+		sectionedListChecks, gridRichTextChecks, formControlChecks, tableChecks,
+	)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dir := filepath.Dir(exe)

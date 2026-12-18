@@ -7,6 +7,7 @@ import (
 )
 
 func TestStreamedFilePickerLifecycle(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	controller := readSource(t, Sources, "GofastrFileController.swift")
 	controller = strings.Replace(controller, "import UIKit", "import Foundation\nimport UniformTypeIdentifiers", 1)

@@ -435,6 +435,79 @@ func (p *Precompiled) LinkExecutable(ctx context.Context, workDir, exePath strin
 	if err != nil {
 		return err
 	}
+	return p.linkObjectsToExecutable(ctx, exePath, extraObjs)
+}
+
+// LinkExecutableSplit compiles libraryFiles (with -parse-as-library) and
+// mainFile (with top-level entry point) in parallel against p, then links them
+// with p's cached base object files into exePath.
+func (p *Precompiled) LinkExecutableSplit(ctx context.Context, workDir, exePath, mainFile string, libraryFiles ...string) error {
+	allExtra := make([]string, 0, len(libraryFiles)+1)
+	allExtra = append(allExtra, mainFile)
+	allExtra = append(allExtra, libraryFiles...)
+
+	objs := make([]string, len(allExtra))
+	sem := make(chan struct{}, Jobs())
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var firstErr error
+
+	for i, primary := range allExtra {
+		isLib := i > 0
+		objPath := filepath.Join(workDir, fmt.Sprintf("split-%d-%s.o", i, filepath.Base(primary)))
+		objs[i] = objPath
+		wg.Add(1)
+		go func(idx int, prim, outObj string, parseLib bool) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			errMu.Lock()
+			failed := firstErr != nil
+			errMu.Unlock()
+			if failed {
+				return
+			}
+
+			args := []string{"--sdk", p.SDK, "swift-frontend", "-c"}
+			if parseLib {
+				args = append(args, "-parse-as-library")
+			}
+			args = append(args, "-sdk", p.SDKPath, "-module-cache-path", p.ModCache, "-module-name", p.ModuleName)
+			if p.Target != "" {
+				args = append(args, "-target", p.Target)
+			}
+			args = append(args, p.Compile...)
+			args = append(args, "-primary-file", prim)
+			for j, other := range allExtra {
+				if j == idx {
+					continue
+				}
+				if parseLib && j == 0 {
+					continue // library files do not include top-level main.swift
+				}
+				args = append(args, other)
+			}
+			args = append(args, p.SrcPaths...)
+			args = append(args, "-o", outObj)
+
+			if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+				errMu.Lock()
+				if firstErr == nil {
+					firstErr = fmt.Errorf("compile Swift file %s: %w\n%s", filepath.Base(prim), err, out)
+				}
+				errMu.Unlock()
+			}
+		}(i, primary, objPath, isLib)
+	}
+	wg.Wait()
+	if firstErr != nil {
+		return firstErr
+	}
+	return p.linkObjectsToExecutable(ctx, exePath, objs)
+}
+
+func (p *Precompiled) linkObjectsToExecutable(ctx context.Context, exePath string, extraObjs []string) error {
 	args := []string{"--sdk", p.SDK, "swiftc", "-sdk", p.SDKPath}
 	if p.Target != "" {
 		args = append(args, "-target", p.Target)
