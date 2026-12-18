@@ -13,7 +13,7 @@ func TestAndroidViewDrawOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(body)
-	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && !isDirectDrawOverlayHost(mounted.view)", "        registerMounted(mounted);")
+	wrap := androidJavaSection(t, source, "        if (hasOnDraw(node) && (!isDirectDrawOverlayHost(mounted.view) || hasMultiTouchOnDraw(node))", "        registerMounted(mounted);")
 	sections := []string{
 		androidJavaSection(t, source, "    private static boolean hasOnDraw(", "    private LinearLayout dragOverlayPuck"),
 		androidJavaSection(t, source, "    private static boolean canPatchInPlace(", "    private void registerMounted("),
@@ -72,6 +72,7 @@ class ViewDrawFixture {
         }
         final List<View> children = new ArrayList<>();
         ViewGroup(Context context) { super(context); }
+        public boolean onInterceptTouchEvent(MotionEvent event) { return false; }
         int getChildCount() { return children.size(); }
         View getChildAt(int index) { return children.get(index); }
         int indexOfChild(View view) { return children.indexOf(view); }
@@ -264,18 +265,26 @@ class ViewDrawFixture {
         Handler.flush();
         check(sent.size() == 1, "subtree cancellation did not retire the commit");
 
-        // minTouches: 2 must ignore single-finger touch and commit a 2-finger centroid stroke.
+        // minTouches: 2 wraps even a FrameLayout in DrawHostFrameLayout so the parent intercepts 2-finger streams
+        // while single-finger ACTION_DOWN passes through unintercepted to child controls.
         JSONObject drawTwo = new JSONObject("{\"action\":\"draw\",\"minTouches\":2,\"values\":{\"source\":\"ink\"}}");
-        surface.node = new JSONObject().put("gestures", new JSONObject().put("onDraw", drawTwo));
-        attachDrawOverlay(surface, drawTwo);
-        check(!overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 40)),
-            "minTouches: 2 overlay must pass single-finger touches through");
-        check(overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new int[] { 1, 2 }, new float[] { 40, 60 }, new float[] { 40, 40 })),
-            "minTouches: 2 must retain 2-finger stroke");
-        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 0, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
-        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
+        JSONObject twoNode = new JSONObject().put("gestures", new JSONObject().put("onDraw", drawTwo));
+        check(!canPatchInPlace(node, twoNode), "switching minTouches must rebuild into DrawHostFrameLayout");
+        MountedNode twoSurface = new MountedNode(new FrameLayout(context), twoNode);
+        wrap(twoSurface);
+        attachDrawOverlay(twoSurface, drawTwo);
+        check(twoSurface.view instanceof DrawHostFrameLayout, "minTouches >= 2 must mount DrawHostFrameLayout");
+        DrawHostFrameLayout drawHost = (DrawHostFrameLayout) twoSurface.view;
+        check(!drawHost.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 50, 40)),
+            "minTouches: 2 parent must not intercept single-finger ACTION_DOWN");
+        check(drawHost.onInterceptTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new int[] { 1, 2 }, new float[] { 40, 60 }, new float[] { 40, 40 })),
+            "minTouches: 2 parent must intercept once second pointer arrives");
+        drawHost.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 0, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
+        drawHost.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new int[] { 1, 2 }, new float[] { 140, 160 }, new float[] { 40, 40 }));
         Handler.flush();
-        check(sent.size() == 2, "minTouches: 2 did not commit centroid stroke");
+        check(sent.size() == 2, "minTouches: 2 parent intercept did not commit centroid stroke");
+        detachDrawOverlay(twoSurface);
+        check(drawHost.drawOverlay == null, "detaching overlay must clear DrawHostFrameLayout reference");
 
         surface.node = node;
         attachDrawOverlay(surface, draw);
