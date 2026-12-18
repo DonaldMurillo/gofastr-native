@@ -1,6 +1,6 @@
 # Status
 
-## Unreleased
+## v0.7.0
 
 Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
 `ViewTextInput`, `ViewSlider`, `ViewPicker`, `ViewGrid` (fixed and adaptive
