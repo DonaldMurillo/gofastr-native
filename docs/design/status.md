@@ -231,6 +231,21 @@ activation, the style-patch multi-touch flag and its removal. The UIKit
 contract only, since the checks cannot create `UITouch` values. Live device,
 simulator gesture, emulator, VoiceOver, and TalkBack runs are **NOT RUN**.
 
+`DragSource.HoldDelayMs` and `DragSource.ExtractFromID` (`DragHoldDelay`,
+`DragExtractFrom`) lift a drag after a still press and dim the named node
+during it, on UIKit and native Android; see `docs/view-authoring.md`. Go
+tests cover the 0 and 50–3000 ms bounds and the wire keys. The Android JVM
+fixture runs the real timer, slop, clamp, extract and restore code: a quick
+tap, movement past 14 dp, CANCEL, a rebind of the node's gestures and a
+rebuild each cancel the pending lift, and a drag that starts during the
+restore animation keeps the node's resting values. `clearLayout` and the
+gesture rebind are also checked by source contract. UIKit runtime checks in
+the macOS CI job read the hold recognizer's press duration and allowed
+movement, and begin, end and cancel a drag through the shared drag handler
+to check the extracted node's alpha and transform. The checks cannot create
+`UITouch` values, so the long press itself is not driven. Simulator,
+emulator, device, VoiceOver, and TalkBack runs are **NOT RUN**.
+
 Go tests cover action validation and view-patch round-trips. The Android
 JVM fixture covers mounting, stroke limits, dispatch, and cancellation, and
 the renderer compiles against Android SDK 35.
@@ -347,7 +362,7 @@ sources whose content changed.
   | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Directional swipe with one to four fingers and a TalkBack custom action | Ignored |
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
-  | `DragSource.HoldDelayMs` / `ExtractFromID` | Press-and-hold drag lift (50–3000 ms) with circular extracted-image preview and source pull-in animation | Press-and-hold drag lift (50–3000 ms) with source pull-in animation | Ignored |
+  | `DragSource.HoldDelayMs` / `ExtractFromID` | Press-and-hold drag lift (50–3000 ms; 14 pt of movement first cancels it); the extracted node dims, shrinks and moves toward the finger, its image lifts into a circular preview, and its own opacity and transform return when the drag ends; skipped with `SnapshotSource` | Press-and-hold drag lift (50–3000 ms; 14 dp of movement first cancels it); the extracted node dims and shrinks in place, without an image preview, and returns to its resting opacity and scale; a pending lift is cancelled when the node's gestures are rebound or the layout is rebuilt | Ignored |
   | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
   | `ViewGestures.OnMultiTap` | Simultaneous 2–4 finger tap; a VoiceOver custom action beside `OnTap`/`OnHold`, default activation alone | Simultaneous 2–4 finger tap; a TalkBack custom action beside `OnTap`/`OnHold`, default activation alone | Ignored |
 
@@ -475,7 +490,7 @@ sources whose content changed.
   | `ViewMotion` | `x`, `y`, `both` and `press` drivers on the window thread, bounds, rubber-banding, velocity-projected spring snapping with `OnSnap`, and cross-node bindings to opacity, scale, rotation and offsets |
   | Animations | `spring`, `ease-out`, `fade-out`, `pulse`, `spin`, `flip-y` with duration, delay, repeat count and auto-reverse, plus chained `ViewAnimation.Sequence` with `OnComplete`, `OnCompleteAction`, `TriggerKey`, and system Reduce Motion handling (`render/desktop/view_sequence.go`); the window draws every frame only while one runs |
   | `view-patch/v1` | After an action and on a live update of a view screen, `refresh-view` patches the tree in the same screen instance. Nodes of the same kind retain scroll offsets, motion positions and started animations when they keep their ID or, for unkeyed nodes, their position under the same parent. A kind change starts with fresh state. A stale revision takes the runtime's full snapshot in place; a refused refresh opens the screen again. |
-  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `Tabular`, `AccessibilityID`, system Reduce Motion for single-shot view animations and `ViewMotion` springs (`ViewAnimation.Sequence` honors Reduce Motion) |
+  | Ignored | `SafeArea`, `MultiTouch`, haptics, `DropBanner`, `RemoveBanner`, `SnapshotSource`, `HoldDelayMs`, `ExtractFromID`, `Tabular`, `AccessibilityID`, system Reduce Motion for single-shot view animations and `ViewMotion` springs (`ViewAnimation.Sequence` honors Reduce Motion) |
 
   Drag and drop and `ViewMotion` gestures require a pointer. Controls with a
   tap or hold action also support keyboard and accessibility activation.
