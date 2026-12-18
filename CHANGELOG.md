@@ -7,6 +7,10 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.7.0 (2026-12-18)
+
+### Composable views, gestures, and runtime
+
 - UIKit and native Android scroll views allow drags to scroll over buttons,
   switches, text fields, and pickers while preserving slider tracking and
   direct drawing (including multi-finger `OnDraw` thresholds on Android).
@@ -132,14 +136,15 @@ This repository holds two Go modules, tagged separately:
   builder and `set-value` patch) and Android (input type and IME flag), and
   the image decode bounds on Android (byte cap and `inSampleSize`) and the
   desktop (header side and byte cap) are checked with oversized inputs.
-- Add UIKit-only `view/v1` gesture options for
+- Add `view/v1` gesture options for
   `ViewGestures.OnSwipe` (`SwipeAction` with directional and 1–4 finger touch
-  counts plus VoiceOver actions), `ScrubAction.InstantDrag` (immediate
+  counts plus VoiceOver and TalkBack actions), `ScrubAction.InstantDrag` (immediate
   touch-drag scrub that preserves quick `OnTap` and automatically hosts the
   floating gauge on a roomy ancestor for compact controls), and
   `DragSource.TapMultiply` (extra-finger taps while dragging increment the drop
-  count with live puck/banner badges). UIKit view-tree buttons suppress
-  activation during a drag or scrub and for 240 ms after a drag, scrub, or swipe.
+  count with live puck/banner badges) in UIKit and native Android. View-tree
+  buttons suppress activation during a drag or scrub and for 240 ms after a
+  drag, scrub, or swipe.
 - Fix `view/v1` controls that sent another control's action after a
   `LocalMutation` re-render. When a control's local change hid it, the
   WebView, native Android and UIKit renderers matched unkeyed children by
@@ -186,11 +191,10 @@ This repository holds two Go modules, tagged separately:
   clamped to optional `MinValue` / `MaxValue`, bounded to ±1,000,000,000) and
   dispatches a single Go action on release with `"value"` and `"delta"` (or
   `TapHoldAction` when released inside the center deadzone with `delta == 0`).
-  UIKit and WebView show a floating gauge and live delta readout; native Android
-  runs the UI-thread scrub loop with haptic ticks only (no visual gauge); the
-  desktop GPU and `nativeframe` renderers ignore `OnScrub`. VoiceOver, TalkBack,
-  and the WebView actions bar expose `±Step`, `±FastStep`, and exact-entry
-  custom actions.
+  UIKit, native Android, and WebView show a floating gauge and live delta
+  readout; the desktop GPU and `nativeframe` renderers ignore `OnScrub`.
+  VoiceOver, TalkBack, and the WebView actions bar expose `±Step`, `±FastStep`,
+  and exact-entry custom actions.
 - Fix UIKit `view/v1` style patches, scroll sizing, keyboard dismissal, and
   startup time zone: `MobileInteractiveNodeView.applyStyle` now re-syncs
   gradient, blur, and shadow layer frames on live patches without a bounds
@@ -391,7 +395,7 @@ job records. Read it with these corrections:
   of the v0.6.0 `view/v1` and canvas features remain **NOT RUN**, as
   `docs/design/status.md` said at v0.6.0.
 
-Known issues in v0.6.0 fixed on `main` since, to ship in the next release,
+Known issues in v0.6.0 fixed on `main` since and shipped in v0.7.0
 include the following. v0.6.0 itself does not have these fixes. Other fixes
 to v0.6.0 code are in the entries above. This list does not cover v0.6.0
 issues that are still open.
@@ -424,6 +428,34 @@ Not determined whether v0.6.0 is affected: the UIKit `MobileViewNode` decode
 stack overflow on arm64 iOS devices (#383). At v0.6.0 the struct had 27 stored
 fields; just before #383 it had 55. The 512 KB stack decode check from #383
 has not been run against v0.6.0 (**NOT RUN**).
+
+### Terminal apps (`tui/v0.7.0`)
+
+The terminal library API and behavior are unchanged since `tui/v0.5.0`.
+
+### Devices and verification
+
+- `go run ./internal/release check v0.7.0` checks `go mod tidy -diff`,
+  `gofmt -l`, `go vet`, `go test` across every module (`GOWORK=off`),
+  `internal/repocheck`, `node --test render/webview/*.test.cjs`, headless
+  Chromium `internal/simtest` WebView runs, and dependency license compliance.
+- macOS CI runs desktop GPU checks and the split `macOS UIKit (1/3..3/3)`
+  Swift compilation and contract/round-trip suites (including
+  `TestUIKitViewPrimitiveControls`, `TestUIKitViewLocalStateAndSequences`,
+  `TestUIKitViewPatchAndMotionRoundTrip`,
+  `TestUIKitIAPJWSOverlayAndDynamicTypeContracts`, and the `MobileScrollView`
+  and `OnDraw` Catalyst fixtures).
+- Native Android compiles against Android SDK 35
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`), runs the Android
+  JVM fixtures in `cmd/gofastr-native` and `render/android`, and passed a
+  13/13 `scripts/android_smoke.py --services` run on an isolated Android 15
+  emulator.
+- **NOT RUN** for v0.7.0 — physical Android phone acceptance, full Gallery and
+  Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
+  remain at **v0.4.0**), interactive iOS Simulator and Android emulator
+  walkthroughs specifically exercising `view/v1` `OnDraw`, `OnScrub`, `OnSwipe`,
+  `TapMultiply`, slider/nested-scroll gestures, `view/v1` primitives, and
+  `viewport/v1`, IME composition checks, and VoiceOver/TalkBack audits.
 
 ## v0.6.0 (2026-12-15)
 
