@@ -200,6 +200,152 @@ enum ViewAccessibilityChecks {
             fatalError("animated button must appear once visible without re-reconcile: \(String(describing: dragWrap.accessibilityElements))")
         }
         precondition(revealed[1] as AnyObject === revealBtn, "revealed button must follow the wrapper proxy")
+
+        // Multi-tap gesture enables multi-touch, exposes a VoiceOver custom action,
+        // and respects disabled state.
+        let mtHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+        var mtSent: [(String, [String: String])] = []
+        mtHost.onAction = { a, v in mtSent.append((a, v)) }
+        let mtJSON = #"""
+        {"kind":"vstack","children":[
+          {"id":"mt_custom","kind":"box","gestures":{
+            "onTap":{"action":"inc","values":{"delta":"1"}},
+            "onMultiTap":{"action":"dec","values":{"delta":"-1"},"touches":2,"accessibilityLabel":"Decrease by 1"}
+          },"children":[{"kind":"text","text":"Counter"}]},
+          {"id":"mt_default","kind":"box","gestures":{
+            "onTap":{"action":"inc"},
+            "onMultiTap":{"action":"dec3","touches":3}
+          },"children":[{"kind":"text","text":"Three"}]},
+          {"id":"mt_disabled","kind":"box","disabled":true,"gestures":{
+            "onTap":{"action":"inc"},
+            "onMultiTap":{"action":"dec","touches":2,"accessibilityLabel":"Decrease disabled"}
+          },"children":[{"kind":"text","text":"Locked"}]},
+          {"id":"mt_only","kind":"box","gestures":{
+            "onMultiTap":{"action":"only","touches":2,"accessibilityLabel":"Unused"}
+          },"children":[{"kind":"text","text":"Only"}]}
+        ]}
+        """#
+        mtHost.reconcile(node(mtJSON), components: [])
+        let mtCustom = find("mt_custom", in: mtHost)
+        precondition(mtCustom.isMultipleTouchEnabled, "onMultiTap must enable multi-touch on the wrapper")
+        precondition(names(mtCustom) == ["Decrease by 1"], "custom multi-tap label mismatch: \(names(mtCustom))")
+        let mtCustomAction = mtCustom.accessibilityCustomActions?.first
+        precondition(mtCustomAction?.actionHandler?(mtCustomAction!) == true, "custom multi-tap VoiceOver action did not fire")
+        precondition(mtSent.count == 1 && mtSent[0].0 == "dec" && mtSent[0].1["delta"] == "-1", "multi-tap VoiceOver action payload mismatch: \(mtSent)")
+        let mtDefault = find("mt_default", in: mtHost)
+        precondition(names(mtDefault) == ["3-finger tap"], "default multi-tap label mismatch: \(names(mtDefault))")
+        let mtDisabled = find("mt_disabled", in: mtHost)
+        precondition(names(mtDisabled).isEmpty, "disabled onMultiTap must not expose VoiceOver custom actions")
+
+        // OnMultiTap alone uses default activation: no custom action, and
+        // activating the element dispatches the multi-tap.
+        let mtOnly = find("mt_only", in: mtHost)
+        precondition(mtOnly.accessibilityTraits.contains(.button), "onMultiTap-only node must be a button")
+        precondition(names(mtOnly).isEmpty, "onMultiTap-only node must not add a custom action: \(names(mtOnly))")
+        mtSent.removeAll()
+        precondition(mtOnly.accessibilityActivate(), "onMultiTap-only activation was not handled")
+        precondition(mtSent.count == 1 && mtSent[0].0 == "only", "onMultiTap-only activation sent \(mtSent)")
+
+        // A style-only patch keeps multi-touch on the wrapper and every view
+        // between it and its content.
+        func multiTouchChain(_ wrapper: UIView) -> Bool {
+            guard wrapper.isMultipleTouchEnabled,
+                  let label = descendants(wrapper).first(where: { $0 is UILabel }) else { return false }
+            var cur: UIView? = label.superview
+            while let v = cur, v !== wrapper {
+                if !v.isMultipleTouchEnabled { return false }
+                cur = v.superview
+            }
+            return true
+        }
+        precondition(multiTouchChain(mtCustom), "onMultiTap must enable multi-touch from the wrapper to its content")
+        let mtStyled = mtJSON.replacingOccurrences(of: #"{"id":"mt_custom","kind":"box","gestures""#,
+                                                   with: #"{"id":"mt_custom","kind":"box","style":{"opacity":0.9},"gestures""#)
+        precondition(mtStyled != mtJSON, "style patch fixture did not change the tree")
+        mtHost.reconcile(node(mtStyled), components: [])
+        precondition(find("mt_custom", in: mtHost) === mtCustom, "a style patch must update the multi-tap wrapper in place")
+        precondition(multiTouchChain(mtCustom), "a style-only patch turned multi-touch off on a multi-tap node")
+
+        // The custom action re-checks the disabled state when it runs.
+        let staleAction = mtCustom.accessibilityCustomActions?.first
+        let mtLocked = mtStyled.replacingOccurrences(of: #"{"id":"mt_custom","kind":"box","style""#,
+                                                     with: #"{"id":"mt_custom","kind":"box","disabled":true,"style""#)
+        mtHost.reconcile(node(mtLocked), components: [])
+        precondition(find("mt_custom", in: mtHost) === mtCustom, "a disabled patch must update the multi-tap wrapper in place")
+        mtSent.removeAll()
+        precondition(staleAction?.actionHandler?(staleAction!) == false && mtSent.isEmpty,
+                     "a multi-tap custom action ran after its node was disabled: \(mtSent)")
+
+        // Removing OnMultiTap returns the wrapper to its style's single-touch flag.
+        let mtRemoved = mtStyled.replacingOccurrences(of: #""onMultiTap":{"action":"dec","values":{"delta":"-1"},"touches":2,"accessibilityLabel":"Decrease by 1"}"#,
+                                                      with: #""onHold":{"action":"held"}"#)
+        precondition(mtRemoved != mtStyled, "removal fixture did not change the tree")
+        mtHost.reconcile(node(mtRemoved), components: [])
+        precondition(find("mt_custom", in: mtHost) === mtCustom, "a gesture patch must update the wrapper in place")
+        precondition(!mtCustom.isMultipleTouchEnabled, "removing onMultiTap left multi-touch enabled on the wrapper")
+
+        // OnMultiTap touch decisions, driven with plain identifiers, points and times.
+        let fingers = (0..<4).map { _ in NSObject() }
+        let ids = fingers.map { ObjectIdentifier($0) }
+        func tap(_ count: Int, touches: Int?, held: CFTimeInterval = 0.1, multiTap: Bool = true,
+                 holdFired: Bool = false, ignored: Bool = false) -> Bool {
+            var tr = MobileMultiTapTracker()
+            for i in 0..<count {
+                tr.begin([(ids[i], CGPoint(x: 10 * i, y: 0))], at: 100, multiTap: multiTap)
+            }
+            for i in (1..<count).reversed() {
+                precondition(!tr.end([ids[i]]), "end reported no fingers left while finger 0 was down")
+            }
+            precondition(tr.end([ids[0]]), "end did not report the last finger lifting")
+            return tr.shouldFire(touches: touches, at: 100 + held, holdFired: holdFired, ignored: ignored)
+        }
+        precondition(tap(2, touches: nil), "a 2-finger tap must fire the default multi-tap")
+        precondition(!tap(1, touches: nil), "one finger must not fire a multi-tap")
+        precondition(!tap(2, touches: 3), "two fingers must not fire a 3-finger multi-tap")
+        precondition(tap(3, touches: 3), "three fingers must fire a 3-finger multi-tap")
+        precondition(!tap(3, touches: 9) && tap(4, touches: 9), "touches above 4 must clamp to 4")
+        precondition(tap(2, touches: 1), "touches below 2 must clamp to 2")
+        precondition(MobileMultiTapTracker.requiredTouches(nil) == 2 && MobileMultiTapTracker.requiredTouches(0) == 2,
+                     "the default multi-tap needs two fingers")
+        precondition(tap(2, touches: nil, held: 0.44) && !tap(2, touches: nil, held: 0.5), "the multi-tap window must be 0.45 s")
+        precondition(!tap(2, touches: nil, holdFired: true), "a hold that fired must suppress the multi-tap")
+        precondition(!tap(2, touches: nil, ignored: true), "a gesture cooldown must suppress the multi-tap")
+        precondition(!tap(2, touches: nil, multiTap: false), "without OnMultiTap a second finger must not be tracked")
+
+        var moved = MobileMultiTapTracker()
+        moved.begin([(ids[0], .zero), (ids[1], CGPoint(x: 40, y: 0))], at: 5, multiTap: true)
+        precondition(MobileMultiTapTracker.movementLimit(dragCancelPt: nil) == 24 && MobileMultiTapTracker.movementLimit(dragCancelPt: 40) == 40,
+                     "multi-tap slop must be max(24, dragCancelPt)")
+        moved.move([(ids[1], CGPoint(x: 60, y: 0))], limit: 24)
+        precondition(!moved.movedTooFar, "20 pt of movement must stay a multi-tap")
+        moved.move([(ids[1], CGPoint(x: 70, y: 0))], limit: 24)
+        precondition(moved.movedTooFar, "30 pt of movement must end the multi-tap")
+        _ = moved.end([ids[0], ids[1]])
+        precondition(!moved.shouldFire(touches: nil, at: 5.1, holdFired: false, ignored: false), "a moved touch fired the multi-tap")
+        // The next touch starts clean.
+        moved.begin([(ids[0], .zero), (ids[1], CGPoint(x: 40, y: 0))], at: 9, multiTap: true)
+        _ = moved.end([ids[0], ids[1]])
+        precondition(moved.shouldFire(touches: nil, at: 9.1, holdFired: false, ignored: false), "a new touch kept the last touch's movement")
+
+        var held = MobileMultiTapTracker()
+        held.begin([(ids[0], .zero)], at: 1, multiTap: true)
+        held.holdFired = true
+        held.begin([(ids[1], .zero)], at: 1.05, multiTap: true)
+        _ = held.end([ids[0], ids[1]])
+        precondition(!held.shouldFire(touches: nil, at: 1.1, holdFired: false, ignored: false), "a hold that fired before the second finger allowed the multi-tap")
+
+        var cancelled = MobileMultiTapTracker()
+        cancelled.begin([(ids[0], .zero), (ids[1], .zero)], at: 1, multiTap: true)
+        precondition(!cancelled.cancel([ids[1]]), "cancel reported no fingers left while one was down")
+        precondition(cancelled.end([ids[0]]), "the last lift after a cancel was not reported")
+        precondition(!cancelled.shouldFire(touches: nil, at: 1.1, holdFired: false, ignored: false), "a cancelled touch fired the multi-tap")
+
+        var dragged = MobileMultiTapTracker()
+        dragged.begin([(ids[0], .zero), (ids[1], .zero)], at: 1, multiTap: true)
+        dragged.abandon()
+        _ = dragged.end([ids[0], ids[1]])
+        precondition(!dragged.shouldFire(touches: nil, at: 1.1, holdFired: false, ignored: false), "a touch that started a drag fired the multi-tap")
+        withExtendedLifetime(fingers) {}
         print("PASS: view/v1 accessibility")
     }
 }
@@ -228,6 +374,18 @@ func TestUIKitViewAccessibilitySourceContracts(t *testing.T) {
 		"if node.disabled != true, let swipe = node.gestures?.onSwipe {",
 		"guard let self, self.active, let m, m.node.disabled != true,",
 		"m.node.gestures?.onSwipe == swipe else { return false }",
+	)
+	requireTokens(t, source, "OnMultiTap touch wiring (MobileMultiTapTracker's decisions are checked in TestUIKitViewAccessibilityContracts)",
+		"multiTracker.begin(tracked(touches), at: CACurrentMediaTime(), multiTap: multiTapAction != nil)",
+		"if multiTapAction != nil && multiTracker.maxTouches >= 2 {",
+		"if onCancelHold?() == true {\n                multiTracker.holdFired = true",
+		"if joining { return }",
+		"$0 is UIPanGestureRecognizer && ($0.state == .began || $0.state == .changed) }) {\n            // A touch that has started a drag or motion pan is not a multi-tap.\n            multiTracker.abandon()",
+		"multiTracker.move(tracked(touches), limit: MobileMultiTapTracker.movementLimit(dragCancelPt: holdAction?.dragCancelPt))",
+		"guard multiTracker.end(lifted) else {",
+		"let fireMulti = multiTap != nil && multiTracker.shouldFire(touches: multiTap?.touches, at: CACurrentMediaTime(), holdFired: holdHadFired, ignored: ignored)",
+		"if multiTracker.cancel(cancelled) {",
+		"} else if m.drawPanRecognizer != nil || next.gestures?.onMultiTap != nil {",
 	)
 	requireTokens(t, strings.Join(strings.Fields(source), " "), "view tree Reduce Motion paths",
 		"m.motionPressActive = pressed let dur = self.reducesMotion() ? 0.0",

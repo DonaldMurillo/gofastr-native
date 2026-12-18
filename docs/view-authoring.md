@@ -163,6 +163,48 @@ Android have no VoiceOver or TalkBack action for freehand drawing. Provide a
 separate accessible control when drawing is the only way to invoke an
 operation.
 
+### Multi-finger tap (`OnMultiTap`)
+
+Use `view.OnMultiTap(nativeui.MultiTapAction{Action: "undo", Touches: 2})`
+and register the action on its route. The fields are:
+
+- `Action` and `Values`: the route action and its values. `Action` may be
+  empty when `LocalMutation` is set.
+- `Touches`: the finger count, 2–4. 0 means 2. Go rejects other values.
+- `Haptic`: played by UIKit. Android plays its standard key-press feedback,
+  as it does for `OnTap`.
+- `FlashHex`: a press wash shown when the multi-tap fires.
+- `AccessibilityLabel`: the name of the screen-reader action (see below), at
+  most 120 bytes.
+- `LocalMutation`: a client-side local-state change, validated against the
+  declared local state like `OnTap`'s.
+
+UIKit and native Android fire the action when the last finger lifts, if at
+least `Touches` fingers landed, the touch lasted at most 450 ms, and no
+finger moved more than 24 points (or `OnHold`'s `DragCancelPt` when that is
+larger). A second finger cancels any pending `OnTap` or `OnHold` on the same
+node, so one touch never triggers both. If the hold fired before the second
+finger landed, the multi-tap does not fire. A touch during a gesture
+cooldown does not fire. Single-finger taps keep their timing: `OnTap` fires
+on lift as before.
+
+With `Draggable` or `Motion`, fingers that land and lift without dragging
+make a multi-tap, and a touch that has started a drag never does. On Android
+a second finger that lands before the drag starts makes the touch a
+multi-tap, so a drag that uses `TapMultiply` or `MultiTouchRemove` must start
+with one finger on a node that also has `OnMultiTap`. On Android a second
+finger also ends a pending `OnScrub`.
+
+Beside `OnTap` or `OnHold`, the multi-tap is a VoiceOver or TalkBack custom
+action named `AccessibilityLabel`, or `<N>-finger tap` when that is empty.
+Without `OnTap` and `OnHold` there is no custom action: VoiceOver
+activation, TalkBack, keyboard and Switch Access activation dispatch the
+multi-tap, and `AccessibilityLabel` is unused. A disabled node offers
+neither.
+
+WebView, desktop GPU, and `nativeframe` ignore `OnMultiTap`. See
+`docs/design/status.md` for what has been verified.
+
 ## Conditions and lists
 
 `When(cond, view)` returns a zero `View` when `cond` is false. A zero view is

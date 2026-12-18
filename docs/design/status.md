@@ -204,6 +204,33 @@ WebView, desktop GPU, and `nativeframe` ignore the gesture. UIKit and Android
 provide no screen-reader action for it, so applications need a separate
 accessible control for any operation that would otherwise require drawing.
 
+`ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
+an action or local mutation on a simultaneous 2–4 finger tap (default 2) on
+UIKit and native Android without adding delay to single-finger `OnTap`. It
+fires on the last lift within 450 ms when no finger moved past the slop and
+no hold fired. A second finger cancels any pending single-finger tap or hold
+on the same node. It works beside `Draggable`, `Motion` and `OnScrub`: a
+touch that has started a drag is never a multi-tap, and on Android a second
+finger that lands before a drag or scrub starts makes the touch a multi-tap.
+Beside `OnTap` or `OnHold`, enabled nodes expose a VoiceOver or TalkBack
+custom action named `AccessibilityLabel`, or `<N>-finger tap`. A node with
+only `OnMultiTap` has no custom action; default activation dispatches it.
+Android ignores `Haptic` and plays its key-press feedback. WebView, desktop
+GPU, and `nativeframe` ignore the field.
+
+Verification of `OnMultiTap`: Go tests cover validation (including
+`LocalMutation` keys and ops), patches and copies. Android JVM fixtures
+drive the tap and hold, scrub, drag and wrapped-listener touch paths (finger
+count, clamp, 450 ms window, slop, hold-fired, cooldown, click activation)
+and the TalkBack actions, `hasPrimaryGesture` and local-mutation scoping.
+The Motion wiring is checked by source contract only. UIKit runtime checks
+in the macOS CI job drive `MobileMultiTapTracker` with plain identifiers,
+points and times, and mount real views for the VoiceOver actions, default
+activation, the style-patch multi-touch flag and its removal. The UIKit
+`touchesBegan`/`touchesEnded` wiring around the tracker is checked by source
+contract only, since the checks cannot create `UITouch` values. Live device,
+simulator gesture, emulator, VoiceOver, and TalkBack runs are **NOT RUN**.
+
 Go tests cover action validation and view-patch round-trips. The Android
 JVM fixture covers mounting, stroke limits, dispatch, and cancellation, and
 the renderer compiles against Android SDK 35.
@@ -321,6 +348,7 @@ sources whose content changed.
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
   | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
+  | `ViewGestures.OnMultiTap` | Simultaneous 2–4 finger tap; a VoiceOver custom action beside `OnTap`/`OnHold`, default activation alone | Simultaneous 2–4 finger tap; a TalkBack custom action beside `OnTap`/`OnHold`, default activation alone | Ignored |
 
   UIKit and native Android also implement `ScreenTheme`, full-bleed screens, and responsive
   `"center"` overlay max-width caps (620pt/dp in wide/regular layouts, 420pt/dp in compact).

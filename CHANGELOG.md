@@ -7,6 +7,19 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Composable views, gestures, and runtime
+
+- Add `ViewGestures.OnMultiTap`, `MultiTapAction`, and `View.OnMultiTap` for
+  simultaneous multi-finger taps (2–4 fingers, defaulting to 2) in UIKit and
+  native Android. Multi-finger touchdowns cancel any pending single-finger
+  tap or hold without adding latency to ordinary single-finger taps. Beside
+  `OnTap` or `OnHold`, enabled nodes expose a VoiceOver or TalkBack custom
+  action; a node with only `OnMultiTap` uses default activation instead.
+  It also works on `Draggable`, `Motion` and `OnScrub` nodes. Go validates
+  `MultiTapAction.LocalMutation` against declared local state. Android plays
+  its key-press haptic and ignores `Haptic`. WebView, desktop GPU, and
+  `nativeframe` ignore it.
+
 ## v0.7.0 (2026-12-18)
 
 ### Composable views, gestures, and runtime

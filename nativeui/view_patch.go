@@ -695,6 +695,12 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 		}
 		out.OnTap = &cp
 	}
+	if g.OnMultiTap != nil {
+		cp := *g.OnMultiTap
+		cp.Values = maps.Clone(g.OnMultiTap.Values)
+		cp.LocalMutation = cloneLocalMutation(g.OnMultiTap.LocalMutation)
+		out.OnMultiTap = &cp
+	}
 	if g.OnHold != nil {
 		cp := *g.OnHold
 		cp.Values = maps.Clone(g.OnHold.Values)
