@@ -34,9 +34,11 @@ jobs:
     outputs:
       all: ${{ steps.list.outputs.all }}
       cli: ${{ steps.list.outputs.cli }}
+      extensions: ${{ steps.list.outputs.extensions }}
       simtest: ${{ steps.list.outputs.simtest }}
       macos_desktop: ${{ steps.list.outputs.macos_desktop }}
       macos_uikit: ${{ steps.list.outputs.macos_uikit }}
+      macos_canvas: ${{ steps.list.outputs.macos_canvas }}
       macos_extensions: ${{ steps.list.outputs.macos_extensions }}
     steps:
       - uses: actions/checkout@v7
@@ -59,9 +61,11 @@ jobs:
             {
               echo "all=true"
               echo "cli=true"
+              echo "extensions=true"
               echo "simtest=true"
               echo "macos_desktop=true"
               echo "macos_uikit=true"
+              echo "macos_canvas=true"
               echo "macos_extensions=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
@@ -76,20 +80,24 @@ jobs:
           }
 
           cli=$(has_match 'gofastr-native/cmd/gofastr-native$')
+          extensions=$(has_match 'gofastr-native/extension(/|$)')
           simtest=$(has_match 'gofastr-native/internal/simtest$')
           macos_desktop=$(has_match 'gofastr-native/render/(desktop|macos)(/.*)?$')
           macos_uikit=$(has_match 'gofastr-native/render/ios$')
-          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car|canvas))$')
+          macos_canvas=$(has_match 'gofastr-native/extension/canvas$')
+          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car))$')
 
           {
             echo "all=false"
             echo "cli=$cli"
+            echo "extensions=$extensions"
             echo "simtest=$simtest"
             echo "macos_desktop=$macos_desktop"
             echo "macos_uikit=$macos_uikit"
+            echo "macos_canvas=$macos_canvas"
             echo "macos_extensions=$macos_extensions"
           } >> "$GITHUB_OUTPUT"
-          echo "affected: $(printf '%s\n' "$all_pkgs" | grep -c . || true) pkg(s) (cli=$cli simtest=$simtest macos_desktop=$macos_desktop macos_uikit=$macos_uikit macos_extensions=$macos_extensions)"
+          echo "affected: $(printf '%s\n' "$all_pkgs" | grep -c . || true) pkg(s) (cli=$cli ext=$extensions simtest=$simtest mac_desktop=$macos_desktop mac_uikit=$macos_uikit mac_canvas=$macos_canvas mac_ext=$macos_extensions)"
 
   lint:
     name: lint · vet · submodules
@@ -235,9 +243,9 @@ jobs:
           key: go-crossvet-${{ runner.os }}-${{ github.sha }}
 
   test:
-    name: test · race (linux)
+    name: test · core & race (linux)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     env:
       GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
@@ -273,13 +281,14 @@ jobs:
         run: scripts/content-mtimes.sh
 
       # Runs every affected package except cmd/gofastr-native (sharded in
-      # test-cli), internal/simtest (isolated in simtest), and
-      # internal/repocheck (run in lint). Intentionally omits -count=1 so
-      # unchanged packages replay from Go's content-addressed test cache.
-      - name: go test (affected packages)
+      # test-cli), extension/... (parallel in test-extensions),
+      # internal/simtest (isolated in simtest), and internal/repocheck (lint).
+      # Intentionally omits -count=1 so unchanged packages replay from Go's
+      # content-addressed test cache.
+      - name: go test (core affected packages)
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
-          "$RUNNER_TEMP/affected" -exclude 'gofastr-native/(cmd/gofastr-native|internal/simtest|internal/repocheck)$' -- go test -timeout=15m
+          "$RUNNER_TEMP/affected" -exclude 'gofastr-native/(cmd/gofastr-native$|extension(/|$)|internal/simtest$|internal/repocheck$)' -- go test -timeout=12m
 
       # The mixer's locks are checked by tests that need the race detector.
       - name: go test -race (audio)
@@ -299,9 +308,91 @@ jobs:
             ~/.cache/go-build
           key: go-test-${{ runner.os }}-${{ github.sha }}
 
+  test-extensions:
+    # Runs all extension/* Go + Android JVM suites in parallel with core tests.
+    name: test · extensions (linux)
+    needs: scope
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
+      GOFASTR_AFFECTED_DIFF_BASE: "1"
+    steps:
+      - name: Check scope
+        id: gate
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN: ${{ needs.scope.outputs.extensions }}
+        run: |
+          if [ "$SCOPE" != success ]; then
+            echo "::error::scope job did not succeed ($SCOPE)"
+            exit 1
+          fi
+          if [ "$RUN" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::extension/... packages are outside this change's import-graph closure; skipped (runs on main)."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Fetch pull request base
+        if: steps.gate.outputs.run == 'true' && github.event_name == 'pull_request'
+        run: git fetch --no-tags --depth=1 origin "$GOFASTR_AFFECTED_BASE"
+
+      - name: Go cache (restore)
+        id: go-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-ext-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            go-ext-${{ runner.os }}-
+            go-test-${{ runner.os }}-
+
+      - name: Age restored Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        run: scripts/go-cache-prune.sh age ~/.cache/go-build
+
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Content-derived mtimes (test cache keys)
+        if: steps.gate.outputs.run == 'true'
+        run: scripts/content-mtimes.sh
+
+      - name: go test (extension/...)
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
+          "$RUNNER_TEMP/affected" -match 'gofastr-native/extension(/|$)' -- go test -timeout=12m
+
+      - name: Prune Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        run: scripts/go-cache-prune.sh prune ~/.cache/go-build
+
+      - name: Save Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-ext-${{ runner.os }}-${{ github.sha }}
+
   test-cli:
-    # cmd/gofastr-native carries ~200 JVM/codegen tests; sharding it 3 ways
-    # keeps Linux wall clock under ~2.5 minutes even on a cold cache.
+    # cmd/gofastr-native carries ~500 tests (~200 JVM/codegen); sharding it 3
+    # ways keeps Linux wall clock under ~2.2 minutes even on a cold cache.
     name: test · cli (${{ matrix.shard }}/3)
     needs: scope
     if: ${{ !cancelled() }}
@@ -348,6 +439,10 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
+
+      - name: Ensure module cache is populated for offline scaffold/overlay tests
+        if: steps.gate.outputs.run == 'true'
+        run: go mod download
 
       - name: Content-derived mtimes (test cache keys)
         if: steps.gate.outputs.run == 'true'
@@ -467,9 +562,9 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: go vet (macOS packages)
+      - name: go vet (macOS desktop packages)
         if: steps.gate.outputs.run == 'true'
-        run: go vet ./render/desktop/... ./render/macos/... ./render/ios/... ./device/audio/...
+        run: go vet ./render/desktop/... ./render/macos/...
 
       - name: Desktop and AppKit renderer tests
         if: steps.gate.outputs.run == 'true'
@@ -497,7 +592,7 @@ jobs:
 
   macos-uikit-opt:
     # Runs the two full -O / -whole-module-optimization UIKit simulator compile
-    # checks in parallel with the runtime/extension UIKit job.
+    # checks in parallel with the runtime and extension macOS jobs.
     name: macOS UIKit (optimized)
     needs: scope
     if: ${{ !cancelled() }}
@@ -548,9 +643,9 @@ jobs:
 
   macos-uikit:
     # Runs all 21 render/ios runtime/contract checks (parallelized via
-    # t.Parallel and the shared Swift object cache) alongside the 8 extension
-    # and independent-component UIKit checks.
-    name: macOS UIKit & extensions
+    # t.Parallel and the shared Swift object cache) plus canvas accessibility
+    # (which reuses the same Mac Catalyst base object cache).
+    name: macOS UIKit
     needs: scope
     if: ${{ !cancelled() }}
     runs-on: macos-latest
@@ -561,22 +656,22 @@ jobs:
         env:
           SCOPE: ${{ needs.scope.result }}
           RUN_UIKIT: ${{ needs.scope.outputs.macos_uikit }}
-          RUN_EXT: ${{ needs.scope.outputs.macos_extensions }}
+          RUN_CANVAS: ${{ needs.scope.outputs.macos_canvas }}
         run: |
           if [ "$SCOPE" != success ]; then
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          if [ "$RUN_UIKIT" = true ] || [ "$RUN_EXT" = true ]; then
+          if [ "$RUN_UIKIT" = true ] || [ "$RUN_CANVAS" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "run_uikit=$RUN_UIKIT" >> "$GITHUB_OUTPUT"
-            echo "run_ext=$RUN_EXT" >> "$GITHUB_OUTPUT"
+            echo "run_canvas=$RUN_CANVAS" >> "$GITHUB_OUTPUT"
             echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "run_uikit=false" >> "$GITHUB_OUTPUT"
-            echo "run_ext=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::render/ios and iOS extension packages are outside this change's closure; skipped (runs on main)."
+            echo "run_canvas=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::render/ios and extension/canvas are outside this change's closure; skipped (runs on main)."
           fi
 
       - uses: actions/checkout@v7
@@ -600,7 +695,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-ios-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-uikit-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -618,20 +713,9 @@ jobs:
           go test -v -count=1 -timeout=15m ./render/ios
           -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip)$'
 
-      - name: Extension and independent-component UIKit checks
-        if: steps.gate.outputs.run_ext == 'true'
-        run: |
-          go test -v -count=1 \
-            ./extension/camera \
-            ./extension/medialibrary \
-            ./extension/wallet \
-            ./extension/transfers \
-            ./extension/health \
-            ./extension/watch \
-            ./extension/car \
-            ./extension/canvas \
-            -run '^Test(IOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car)|Canvas(UIKitAccessibility|AccessibilitySourceContracts)$)'
-          go test -v -count=1 ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
+      - name: Canvas accessibility with UIKit
+        if: steps.gate.outputs.run_canvas == 'true'
+        run: go test -v -count=1 ./extension/canvas -run '^TestCanvas(UIKitAccessibility|AccessibilitySourceContracts)$'
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -651,4 +735,99 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-ios-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-uikit-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+
+  macos-extensions:
+    # Runs the 7 iOS extension and independent-component UIKit checks in
+    # parallel using the shared iphoneos/iphonesimulator Swift object cache.
+    name: macOS iOS extensions
+    needs: scope
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check scope
+        id: gate
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN: ${{ needs.scope.outputs.macos_extensions }}
+        run: |
+          if [ "$SCOPE" != success ]; then
+            echo "::error::scope job did not succeed ($SCOPE)"
+            exit 1
+          fi
+          if [ "$RUN" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::iOS extension packages are outside this change's closure; skipped (runs on main)."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Go cache (restore)
+        id: go-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            go-macos-ext-${{ runner.os }}-
+            go-macos-uikit-${{ runner.os }}-
+
+      - name: Swift object cache (restore)
+        id: swift-cache
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/objects
+          key: swift-obj-ext-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+
+      - name: Age restored Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
+        run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
+
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Extension and independent-component UIKit checks
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          go test -v -count=1 \
+            ./extension/camera \
+            ./extension/medialibrary \
+            ./extension/wallet \
+            ./extension/transfers \
+            ./extension/health \
+            ./extension/watch \
+            ./extension/car \
+            -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car)'
+          go test -v -count=1 ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
+
+      - name: Prune Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        run: scripts/go-cache-prune.sh prune ~/Library/Caches/go-build
+
+      - name: Save Go cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
+
+      - name: Save Swift object cache (main only)
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/objects
+          key: swift-obj-ext-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
