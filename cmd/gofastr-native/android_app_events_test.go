@@ -11,6 +11,7 @@ import (
 )
 
 func TestAndroidAppEventWiring(t *testing.T) {
+	t.Parallel()
 	source, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +137,7 @@ const androidConnectCapabilities = androidConnectPeers + `
 `
 
 func TestAndroidAppEventHelloWithOlderBindings(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -210,6 +212,7 @@ class AppEventHelloChecks {
 }
 
 func TestAndroidAppEventRelayWithFakeConnectivityManager(t *testing.T) {
+	t.Parallel()
 	runAndroidAppEventChecks(t, "AppEventChecks", []string{"NetworkStatus.java"}, map[string]string{
 		"Context.java": `package android.content;
 public class Context {

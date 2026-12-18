@@ -15,6 +15,7 @@ import (
 // every viewport it puts on the wire decodes as a nativeui command and is
 // already normalized the way the Go runtime would normalize it.
 func TestViewportSwiftContract(t *testing.T) {
+	t.Parallel()
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
 			`"viewport/v1": "available"`,

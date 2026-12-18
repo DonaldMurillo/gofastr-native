@@ -3,16 +3,18 @@ package macos
 import (
 	"context"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -37,10 +39,6 @@ case "stale-move-menu":
     exit(0)
 default:
     break
-}
-
-func expect(_ condition: Bool, _ message: String) {
-    if !condition { print("FAIL: " + message); exit(1) }
 }
 
 if CommandLine.arguments.count == 3, !CommandLine.arguments[1].hasPrefix("/") {
@@ -71,10 +69,6 @@ case "secure-navigation":
     exit(0)
 default:
     break
-}
-
-func response(_ json: String) throws -> MacResponse {
-    try decodeReply(#"{"version":1,"response":"# + json + "}").response!
 }
 
 let opened = try decodeReply(#"{"version":1,"instance":"i1","revision":0,"screen":{"route":"/notes","title":"Notes","tabs":[{"id":"notes","label":"Notes","route":"/","icon":"notes"},{"id":"settings","label":"Settings","route":"/settings","icon":"settings"}],"activeTab":"notes","actions":[{"id":"new","label":"New","icon":"compose"},{"id":"about","label":"About","icon":"info","leading":true},{"id":"archive","label":"Archive","commit":true},{"id":"save","label":"Save","primary":true}],"list":{"rows":[{"id":"1","title":"First","subtitle":"Body","destination":"/notes/1","trailingActions":[{"id":"trash","label":"Trash","role":"destructive"}]},{"id":"2","title":"Off","destination":"","disabled":true}],"empty":"No notes"},"unknownField":true}}"#)
@@ -253,7 +247,9 @@ date.value = ""
 expect(date.value == "", "an optional date clears")
 let time = MacDateField(kind: "time", optional: false, label: "Time")
 expect(macParseDate(time.value, kind: "time") != nil, "a required time always has a value")
-` + fileChecks + streamFileChecks + mediaChecks + pdfChecks + serviceChecks + sharingChecks + menuChecks + printChecks + secondaryWindowChecks + dropChecks + statusItemChecks + sectionedListChecks + gridRichTextChecks + formControlChecks + tableChecks + `
+` + fileChecksRun + `
+try checkMediaWiring()
+
 checkPDFWorkerPendingPayload()
 try checkPDFBoundsAndRasterizer()
 try checkPDFWiring()
@@ -306,7 +302,73 @@ let printResults = try checkPrintWiring(in: filesTemp)
 print(String(decoding: printResults, as: UTF8.self))
 `
 
-func compileMacSwift(t *testing.T, mainSource string) string {
+var (
+	macZeroWarnOnce sync.Once
+	macZeroWarnErr  error
+)
+
+func requireMacSwiftZeroWarnings(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("the AppKit renderer builds only on macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("the Swift toolchain is not installed")
+	}
+	macZeroWarnOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "gofastr-mac-warn-")
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
+		defer os.RemoveAll(dir)
+		sources, err := swiftcheck.ReadSourcesFromFS(Sources)
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
+		modCache, err := swiftcheck.ModuleCacheDir("macosx")
+		if err != nil {
+			macZeroWarnErr = err
+			return
+		}
+		swiftFiles := make([]string, 0, len(sources))
+		for _, src := range sources {
+			path := filepath.Join(dir, src.Name)
+			if err := os.WriteFile(path, src.Data, 0o600); err != nil {
+				macZeroWarnErr = err
+				return
+			}
+			swiftFiles = append(swiftFiles, path)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		args := append([]string{
+			"--sdk", "macosx", "swiftc",
+			"-parse-as-library", "-typecheck", "-warnings-as-errors",
+			"-j", strconv.Itoa(swiftcheck.Jobs()),
+			"-module-cache-path", modCache,
+			"-target", targetTriple() + "-apple-macos14",
+		}, swiftFiles...)
+		if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+			macZeroWarnErr = &macSwiftError{err: err, out: string(out)}
+		}
+	})
+	if macZeroWarnErr != nil {
+		t.Fatalf("swiftc -warnings-as-errors failed: %v", macZeroWarnErr)
+	}
+}
+
+type macSwiftError struct {
+	err error
+	out string
+}
+
+func (e *macSwiftError) Error() string {
+	return e.err.Error() + "\n" + e.out
+}
+
+func compileMacSwift(t *testing.T, mainSource string, extraLibraries ...string) string {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
 		t.Skip("the AppKit renderer builds only on macOS")
@@ -315,39 +377,61 @@ func compileMacSwift(t *testing.T, mainSource string) string {
 		t.Skip("the Swift toolchain is not installed")
 	}
 	dir := t.TempDir()
-	entries, err := fs.ReadDir(Sources, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, entry := range entries {
-		content, err := Sources.ReadFile(entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(dir, entry.Name())
-		if err := os.WriteFile(path, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, path)
-	}
 	writeTableFixtures(t, dir)
 	main := filepath.Join(dir, "main.swift")
 	if err := os.WriteFile(main, []byte(mainSource), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const sharedImports = "import AppKit\nimport PDFKit\nimport ImageIO\nimport UniformTypeIdentifiers\n"
+	libPaths := make([]string, 0, len(extraLibraries))
+	for i, src := range extraLibraries {
+		p := filepath.Join(dir, "checks-"+strconv.Itoa(i)+".swift")
+		if err := os.WriteFile(p, []byte(sharedImports+src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		libPaths = append(libPaths, p)
+	}
 	exe := filepath.Join(dir, "check")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	args := append([]string{"--sdk", "macosx", "swiftc", "-target", targetTriple() + "-apple-macos14", "-o", exe}, append(files, main)...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("swiftc: %v\n%s", err, out)
+	pre, err := swiftcheck.Prepare(ctx, t, swiftcheck.BaseSpec{
+		SDK:        "macosx",
+		Partition:  "macosx",
+		Target:     targetTriple() + "-apple-macos14",
+		ModuleName: "GofastrMacChecks",
+		Sources:    swiftcheck.SourcesFromFS(t, Sources),
+	})
+	if err != nil {
+		t.Fatalf("swiftc: %v", err)
+	}
+	if len(libPaths) > 0 {
+		if err := pre.LinkExecutableSplit(ctx, dir, exe, main, libPaths...); err != nil {
+			t.Fatalf("swiftc: %v", err)
+		}
+		return exe
+	}
+	if err := pre.LinkExecutable(ctx, dir, exe, false, nil, main); err != nil {
+		t.Fatalf("swiftc: %v", err)
 	}
 	return exe
 }
 
 func TestRendererCompilesAndDecides(t *testing.T) {
-	exe := compileMacSwift(t, checkProgram)
+	const expectHelper = `
+let filesTemp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+func expect(_ condition: Bool, _ message: String) {
+    if !condition { print("FAIL: " + message); exit(1) }
+}
+func response(_ json: String) throws -> MacResponse {
+    try decodeReply(#"{"version":1,"response":"# + json + "}").response!
+}
+`
+	exe := compileMacSwift(t, checkProgram,
+		expectHelper,
+		fileChecks, streamFileChecks, mediaChecks, pdfChecks, serviceChecks, sharingChecks, menuChecks,
+		printChecks, secondaryWindowChecks, dropChecks, statusItemChecks,
+		sectionedListChecks, gridRichTextChecks, formControlChecks, tableChecks,
+	)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	dir := filepath.Dir(exe)

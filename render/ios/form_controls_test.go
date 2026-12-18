@@ -15,6 +15,7 @@ import (
 )
 
 func TestFormAndProgressControlsSwiftContracts(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	ctx := context.Background()
 	app, err := gallery.New()
@@ -589,6 +590,7 @@ enum FormControlsChecks {
 `
 
 func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
+	t.Parallel()
 	runUIKitCatalystChecks(t, `
 import UIKit
 

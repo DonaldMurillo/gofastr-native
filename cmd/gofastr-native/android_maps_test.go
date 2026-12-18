@@ -19,6 +19,7 @@ import (
 const testMapProvider = `{"tiles":"https://tiles.example.org/{z}/{x}/{y}.png","maxZoom":20,"attribution":"Example tiles","attributionURL":"https://tiles.example.org/credits"}`
 
 func TestAndroidMapProviderConfig(t *testing.T) {
+	t.Parallel()
 	if _, err := parseAndroidTileProvider([]byte(testMapProvider)); err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,7 @@ func TestAndroidMapProviderConfig(t *testing.T) {
 }
 
 func TestAndroidMapRouteOverlayOperation(t *testing.T) {
+	t.Parallel()
 	source, err := fs.ReadFile(maps.Definition().Assets, "GofastrMaps.java")
 	if err != nil {
 		t.Fatal(err)
@@ -61,6 +63,7 @@ func TestAndroidMapRouteOverlayOperation(t *testing.T) {
 }
 
 func TestAndroidMapComponentOperations(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -99,6 +102,7 @@ func TestAndroidMapComponentOperations(t *testing.T) {
 }
 
 func TestAndroidMapsCompileAgainstSDKAndGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)

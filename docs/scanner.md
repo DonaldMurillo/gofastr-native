@@ -143,7 +143,7 @@ admitted-action wiring on any OS: the admission the screen computes for a
 reply, the `admittedAction` argument it passes to the foreground coordinator,
 and the foreground check the runner repeats when it executes.
 `TestUIKitScanARAdmissionGate` runs the UIKit service runner with Mac Catalyst
-in the `macOS UIKit (2/3)` CI job: it checks that no scan presents UI without
+in the `macOS UIKit` CI job: it checks that no scan presents UI without
 an admitted foreground action. It also drives AR placement replies from the Go
 runtime through the screen controller and the foreground coordinator: a
 continuation, an app that leaves the foreground between the reply and

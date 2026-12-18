@@ -46,6 +46,7 @@ func parseClipboardJavaInt(t *testing.T, source, name string) int {
 }
 
 func TestAndroidClipboardFileBoundsMatchSharedGoPolicy(t *testing.T) {
+	t.Parallel()
 	src, err := renderandroid.Sources.ReadFile("ClipboardAccess.java")
 	if err != nil {
 		t.Fatal(err)
@@ -64,6 +65,7 @@ func TestAndroidClipboardFileBoundsMatchSharedGoPolicy(t *testing.T) {
 }
 
 func TestAndroidClipboardFilesHelloDowngrade(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -230,6 +232,7 @@ public class ClipboardHelloDowngradeCheck {
 }
 
 func TestAndroidClipboardFilesOnJVMAndGoWireRoundTrip(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

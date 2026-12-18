@@ -322,8 +322,9 @@ func checkFileTransferBlocksNavigation(in dir: URL) {
     expect(content.screen?.route == "/" && log.matching("open").compactMap { $0["route"] as? String } == ["/", "/imported"],
         "settling the file does not replay the rejected tab switch")
 }
+`
 
-let filesTemp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+const fileChecksRun = `
 try FileManager.default.createDirectory(at: filesTemp, withIntermediateDirectories: false)
 defer { try? FileManager.default.removeItem(at: filesTemp) }
 try checkFilePolicy(in: filesTemp)

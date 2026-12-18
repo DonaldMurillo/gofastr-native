@@ -17,6 +17,7 @@ import (
 )
 
 func TestAndroidTableWiring(t *testing.T) {
+	t.Parallel()
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +59,7 @@ func TestAndroidTableWiring(t *testing.T) {
 }
 
 func TestAndroidTableHelloLegacyFallback(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +134,7 @@ class TableHelloFallbackChecks {
 }
 
 func TestAndroidTableFixtureFromRealGoScreenJSON(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

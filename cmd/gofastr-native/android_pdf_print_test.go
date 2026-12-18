@@ -11,6 +11,7 @@ import (
 )
 
 func TestAndroidPdfPreviewAndPrintHostWiring(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +60,7 @@ func TestAndroidPdfPreviewAndPrintHostWiring(t *testing.T) {
 }
 
 func TestAndroidPdfPreviewAndPrintLegacyHello(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -185,6 +187,7 @@ public class AndroidPdfPrintHelloChecks {
 }
 
 func TestAndroidPdfPreviewAndPrintBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

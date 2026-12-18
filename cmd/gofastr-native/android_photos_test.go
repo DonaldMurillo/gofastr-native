@@ -16,6 +16,7 @@ import (
 )
 
 func TestAndroidPhotoSaveWiringAndManifest(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		t.Helper()
 		source, err := renderandroid.Sources.ReadFile(name)
@@ -74,6 +75,7 @@ func TestAndroidPhotoSaveWiringAndManifest(t *testing.T) {
 }
 
 func TestAndroidPhotoSaveMediaStoreAndDispatch(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -303,6 +305,7 @@ public class Services {
 }
 
 func TestAndroidPhotoSaveConnectLegacyHello(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)

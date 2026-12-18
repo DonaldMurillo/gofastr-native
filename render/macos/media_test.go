@@ -233,6 +233,4 @@ func checkMediaWiring() throws {
     button("Close", in: parent.contentView!)!.performClick(nil)
     awaitUI("the app sheet can close independently") { host.attachedSheet == nil }
 }
-
-try checkMediaWiring()
 `

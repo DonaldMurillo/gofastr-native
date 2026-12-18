@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/jpeg"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
@@ -119,6 +121,7 @@ func TestClipboardImageSwiftContractsAndSourceWiring(t *testing.T) {
 }
 
 func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	directory := t.TempDir()
 	sources := swiftSources(t, directory, Sources, rendererSourceFiles...)
@@ -219,9 +222,9 @@ func TestClipboardImageSwiftExecutableFixtures(t *testing.T) {
 // with a controlled command backend and pasteboard. Mac Catalyst provides UIKit
 // without a simulator or a system pasteboard permission prompt.
 func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	directory := t.TempDir()
-	sources := swiftDirectorySources(t, directory, Sources)
 	fixture, err := json.Marshal(map[string]nativeui.ServiceRequest{
 		"read": {ID: "read", Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadImage}},
 		"write": {ID: "write", Clipboard: &sharing.Clipboard{
@@ -247,32 +250,27 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const info = `<?xml version="1.0" encoding="UTF-8"?>
+	info := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>dev.gofastr.clipboard-checks</string>
+<key>CFBundleIdentifier</key><string>%s</string>
 <key>CFBundleExecutable</key><string>ClipboardChecks</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
-</dict></plist>`
+</dict></plist>`, catalystBundleID("dev.gofastr.clipboard-checks", directory))
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
-	if err != nil {
-		t.Fatalf("find Mac Catalyst SDK: %v", err)
-	}
-	sdk := strings.TrimSpace(string(sdkOutput))
 	executable := filepath.Join(contents, "MacOS", "ClipboardChecks")
-	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
-		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
-		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", sharedSwiftModuleCache(t, "maccatalyst", directory)}
-	args = append(args, sources...)
-	args = append(args, filepath.Join("testdata", "clipboard_renderer.swift"), "-o", executable)
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	pre, err := swiftcheck.Prepare(prepCtx, t, uikitCatalystBaseSpec(t))
+	prepCancel()
+	if err != nil {
+		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile UIKit clipboard lifecycle check: %v\n%s", err, output)
+	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, filepath.Join("testdata", "clipboard_renderer.swift")); err != nil {
+		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
 	}
 	run, stop := context.WithTimeout(context.Background(), time.Minute)
 	defer stop()

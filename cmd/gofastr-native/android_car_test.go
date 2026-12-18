@@ -17,6 +17,7 @@ import (
 )
 
 func TestAndroidCarCatalogLifecycle(t *testing.T) {
+	t.Parallel()
 	sdk, _ := findAndroidSDK(true)
 	if _, err := os.Stat(sdk.androidJar); err != nil {
 		t.Skip("Android SDK android.jar unavailable")

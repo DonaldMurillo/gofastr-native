@@ -17,6 +17,7 @@ import (
 )
 
 func TestAndroidVideoPictureInPictureBuildGatingAndManifest(t *testing.T) {
+	t.Parallel()
 	const (
 		pipAttr = `android:supportsPictureInPicture="true"`
 		pipHook = `protected boolean pictureInPictureEnabled() { return true; }`
@@ -95,6 +96,7 @@ func TestAndroidVideoPictureInPictureBuildGatingAndManifest(t *testing.T) {
 }
 
 func TestAndroidVideoLifecycleWiring(t *testing.T) {
+	t.Parallel()
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +130,7 @@ func TestAndroidVideoLifecycleWiring(t *testing.T) {
 }
 
 func TestAndroidVideoHelloLegacyDowngrade(t *testing.T) {
+	t.Parallel()
 	raw, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -215,6 +218,7 @@ class AndroidVideoHelloChecks {
 }
 
 func TestAndroidVideoPlayerFixture(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -407,6 +411,7 @@ func androidVideoRefreshConfigs(t *testing.T) (opened, refreshed, muted string) 
 }
 
 func TestAndroidVideoActivityMountVisibility(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
