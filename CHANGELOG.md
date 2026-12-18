@@ -7,10 +7,12 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
-- UIKit scroll views can begin scrolling over buttons, switches, text fields,
-  and segmented pickers while preserving slider tracking and direct drawing.
-  Overlay panels scroll only when their content overflows, and center and
-  popover panels use a shape-based path for their default shadow.
+- UIKit and native Android scroll views allow drags to scroll over buttons,
+  switches, text fields, and pickers while preserving slider tracking and
+  direct drawing (including multi-finger `OnDraw` thresholds on Android).
+  Overlay panels enable outer scrolling only when their content overflows and
+  reset their scroll offset when shrinking back to fit. On UIKit, center and
+  popover panels also use a shape-based path for their default shadow.
 
 - Add `ViewGestures.OnDraw`, `DrawAction`, and `View.OnDraw` for
   multi-stroke drawing in UIKit and native Android. Each finger can draw
