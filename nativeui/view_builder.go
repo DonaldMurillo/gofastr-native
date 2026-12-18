@@ -568,6 +568,15 @@ func (v View) OnHold(action string, opts ...HoldOption) View {
 	return v.editGestures(func(g *ViewGestures) { g.OnHold = &hold })
 }
 
+// OnMultiTap returns a copy of v that runs an action on a simultaneous
+// multi-finger tap (2..4 fingers; 0 defaults to 2).
+func (v View) OnMultiTap(mt MultiTapAction) View {
+	cp := mt
+	cp.Values = maps.Clone(mt.Values)
+	cp.LocalMutation = cloneLocalMutation(mt.LocalMutation)
+	return v.editGestures(func(g *ViewGestures) { g.OnMultiTap = &cp })
+}
+
 // OnSwipe returns a copy of v that runs a directional single- or multi-finger swipe action.
 func (v View) OnSwipe(swipe SwipeAction) View {
 	cp := swipe

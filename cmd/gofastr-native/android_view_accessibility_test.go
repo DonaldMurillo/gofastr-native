@@ -22,6 +22,7 @@ func TestAndroidViewTreeAccessibilityActions(t *testing.T) {
 	snap := androidJavaSection(t, source, "    /** Sends OnSnap with the values", "    private static TimeInterpolator springInterpolator(")
 	spoken := androidJavaSection(t, source, "    static String spokenName(", "    /** One TalkBack, Switch Access")
 	actions := androidJavaSection(t, source, "    private List<NodeAction> accessibilityActions(", "    // MARK: - Reduce Motion")
+	primary := androidJavaSection(t, source, "    private static boolean hasPrimaryGesture(", "    static String spokenName(")
 
 	node := func(v map[string]any) string {
 		raw, err := json.Marshal(v)
@@ -86,6 +87,22 @@ func TestAndroidViewTreeAccessibilityActions(t *testing.T) {
 	disabledButtonSwipeNode := node(map[string]any{"id": "btn1", "kind": "button", "disabled": true, "gestures": map[string]any{
 		"onSwipe": map[string]any{"action": "toggle_drawer"},
 	}})
+	multiTapNode := node(map[string]any{"id": "counter", "kind": "box", "gestures": map[string]any{
+		"onTap":      map[string]any{"action": "inc"},
+		"onMultiTap": map[string]any{"action": "dec", "values": map[string]string{"delta": "-1"}, "touches": 3, "accessibilityLabel": " Decrease by 1 "},
+	}})
+	multiTapHoldNode := node(map[string]any{"id": "counter4", "kind": "box", "gestures": map[string]any{
+		"onHold":     map[string]any{"action": "hold"},
+		"onMultiTap": map[string]any{"action": "dec4", "touches": 9},
+	}})
+	multiTapLowNode := node(map[string]any{"id": "counter2", "kind": "box", "gestures": map[string]any{
+		"onTap":      map[string]any{"action": "inc"},
+		"onMultiTap": map[string]any{"action": "dec2", "touches": 1},
+	}})
+	multiTapOnlyNode := node(map[string]any{"id": "counterOnly", "kind": "vector", "gestures": map[string]any{
+		"onMultiTap": map[string]any{"action": "dec", "accessibilityLabel": "Unused"},
+	}})
+	plainVectorNode := node(map[string]any{"id": "icon", "kind": "vector"})
 	seatA := node(zone("seat", map[string]string{"table": "1"}, "Seat A"))
 	seatB := node(zone("seat", nil, ""))
 	seatC := node(zone("seat", nil, ""))
@@ -257,8 +274,33 @@ class ViewAccessibilityFixture {
         disabledBtnSwipe.actionsDisabled = false; // simulates ownsControl where node.disabled is true
         check(tree.accessibilityActions(disabledBtnSwipe).isEmpty(),
             "disabled control with onSwipe offered TalkBack actions");
+
+        // OnMultiTap beside OnTap or OnHold is a custom action named by its
+        // trimmed label or "<N>-finger tap" with N clamped to 2..4. Alone it
+        // uses default activation, so it adds no custom action.
+        tree.sent.clear();
+        tree.sentValues.clear();
+        MountedNode multiCard = new MountedNode(`+multiTapNode+`);
+        List<NodeAction> multi = tree.accessibilityActions(multiCard);
+        check(titles(multi).equals(List.of("Decrease by 1")), "multi-tap action titles: " + titles(multi));
+        multi.get(0).run.run();
+        check(tree.sent.equals(List.of("dec")) && tree.sentValues.get(0).equals(Map.of("delta", "-1")),
+            "multi-tap TalkBack action sent: " + tree.sent + " " + tree.sentValues);
+        tree.sent.clear();
+        multiCard.actionsDisabled = true;
+        multi.get(0).run.run();
+        check(tree.sent.isEmpty(), "disabled multi-tap TalkBack action still ran: " + tree.sent);
+        check(tree.accessibilityActions(multiCard).isEmpty(), "disabled multi-tap node offered TalkBack actions");
+        check(titles(tree.accessibilityActions(new MountedNode(`+multiTapHoldNode+`))).equals(List.of("4-finger tap")),
+            "multi-tap beside hold did not clamp to 4 fingers");
+        check(titles(tree.accessibilityActions(new MountedNode(`+multiTapLowNode+`))).equals(List.of("2-finger tap")),
+            "multi-tap did not clamp to 2 fingers");
+        check(tree.accessibilityActions(new MountedNode(`+multiTapOnlyNode+`)).isEmpty(),
+            "multi-tap alone offered a custom action instead of default activation");
+        check(hasPrimaryGesture(new JSONObject(`+multiTapOnlyNode+`)), "onMultiTap alone is not a primary gesture");
+        check(!hasPrimaryGesture(new JSONObject(`+plainVectorNode+`)), "a vector without gestures is a primary gesture");
     }
-`+strings.Join([]string{dispatch, snap, spoken, actions}, "\n")+"\n}")
+`+strings.Join([]string{dispatch, snap, primary, spoken, actions}, "\n")+"\n}")
 }
 
 // TestAndroidViewTreeAccessibilitySourceContracts pins the TalkBack, keyboard
@@ -290,21 +332,29 @@ func TestAndroidViewTreeAccessibilitySourceContracts(t *testing.T) {
 			"sw.setContentDescription(name.isEmpty() ? null : name)",
 		}},
 		{"gestures", gestures, []string{
-			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);",
+			"mounted.actionsDisabled = !ownsControl && node.optBoolean(\"disabled\", false)\n                && (tap != null || hold != null || multiTap != null || swipe != null || scrub != null || drag != null || motion != null || draw != null);",
 			"if (drag != null) {\n                wantsFocus = true;",
-			"wantsFocus = tap != null || hold != null || swipe != null || offersSnaps;",
-			"else if (tap != null || hold != null || swipe != null) {\n                wantsFocus = true;",
+			"wantsFocus = tap != null || hold != null || multiTap != null || swipe != null || offersSnaps;",
+			"else if (tap != null || hold != null || multiTap != null || swipe != null) {\n                wantsFocus = true;",
+			"} else if (tap != null || hold != null || multiTap != null) {\n            attachTapHoldGesture(view, tap, hold, multiTap);",
+			"attachMotionGesture(mounted, motion, tap, hold, multiTap);",
+			"attachScrubGesture(mounted, view, scrub, tap, hold, multiTap);",
 			"else if (scrub != null) {\n                wantsFocus = true;",
 			"cancelScrub(mounted);",
 			"if (!\"scroll\".equals(mounted.kind) && !wantsFocus) {\n                view.setFocusable(false);",
 			"view.setEnabled(!mounted.actionsDisabled);",
 			"view.setEnabled(false);\n            view.setClickable(true);",
-			"attachDragGesture(view, drag, tap, hold);\n            if (!(view instanceof Button)) {\n                // Keyboard and TalkBack reach the \"Drop on\" actions from here.\n                view.setFocusable(true);",
+			"attachDragGesture(view, drag, tap, hold, multiTap);\n            if (!(view instanceof Button)) {\n                // Keyboard and TalkBack reach the \"Drop on\" actions from here.\n                view.setFocusable(true);",
 		}},
 		{"motion", motion, []string{
-			"view.setFocusable(tap != null || hold != null || offersSnaps);",
-			"view.setOnClickListener(v -> {\n                    if (!v.isEnabled()) return;\n                    fireAction(tap != null ? tap : hold);",
+			"view.setFocusable(tap != null || hold != null || multiTap != null || offersSnaps);",
+			"view.setOnClickListener(v -> {\n                    if (!v.isEnabled()) return;\n                    fireAction(tap != null ? tap : (hold != null ? hold : multiTap));",
 			"view.setOnLongClickListener(v -> v.isEnabled() && fireAction(hold));",
+			// A second finger is a multi-tap until the motion pan starts dragging.
+			"view.setOnTouchListener(withMultiTap(new View.OnTouchListener() {",
+			"dragging = true;\n                                mounted.motionDragging = true;",
+			"dragging = false;\n                        mounted.motionDragging = false;\n                        active = false;",
+			"}, multiTap, hold, () -> mounted.motionDragging));",
 		}},
 		{"drag", drag, []string{
 			`drag.optString("excludeTargetId", "")`,

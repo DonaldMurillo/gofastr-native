@@ -779,3 +779,118 @@ func TestViewOnDrawValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	actions := map[string]Handle{
+		"increment": noop,
+		"decrement": noop,
+	}
+	tile := Box(TextNode("Counter", nil)).WithID("counter-tile").WithGestures(ViewGestures{
+		OnTap: &ViewAction{Action: "increment", Values: map[string]string{"delta": "1"}},
+	}).OnMultiTap(MultiTapAction{
+		Action:             "decrement",
+		Values:             map[string]string{"delta": "-1"},
+		Touches:            2,
+		Haptic:             "light",
+		FlashHex:           "#FFFFFF30",
+		AccessibilityLabel: "Decrease counter by 1",
+	})
+	if err := validateViewTree(tile, actions, nil); err != nil {
+		t.Fatalf("valid OnMultiTap rejected: %v", err)
+	}
+	if !viewHasAction(tile, "decrement") {
+		t.Fatalf("viewHasAction missed OnMultiTap action")
+	}
+
+	prev := Box(TextNode("Counter", nil)).WithID("counter-tile")
+	patch, ok := DiffView(&prev, &tile)
+	if !ok {
+		t.Fatalf("DiffView failed for OnMultiTap change")
+	}
+	applied, err := ApplyViewPatch(&prev, patch)
+	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnMultiTap == nil {
+		t.Fatalf("ApplyViewPatch lost OnMultiTap: err=%v applied=%+v", err, applied)
+	}
+	mt := applied.Gestures.OnMultiTap
+	if mt.Action != "decrement" || mt.Touches != 2 || mt.FlashHex != "#FFFFFF30" || mt.AccessibilityLabel != "Decrease counter by 1" {
+		t.Fatalf("ApplyViewPatch corrupted OnMultiTap: %+v", mt)
+	}
+	mt.Values["delta"] = "patched"
+	if tile.Gestures.OnMultiTap.Values["delta"] != "-1" {
+		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.Values")
+	}
+
+	// cloneViewGestures deep-copies LocalMutation, and the builder copies
+	// Values and LocalMutation rather than aliasing the caller's map.
+	srcValues := map[string]string{"delta": "-1"}
+	src := MultiTapAction{Values: srcValues, LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1}}
+	built := Box(TextNode("Tile", nil)).OnMultiTap(src)
+	srcValues["delta"] = "aliased"
+	src.LocalMutation.Number = 9
+	if got := built.Gestures.OnMultiTap; got.Values["delta"] != "-1" || got.LocalMutation.Number != 1 {
+		t.Fatalf("View.OnMultiTap aliased its argument: %+v", got)
+	}
+	cloned := cloneViewGestures(*built.Gestures)
+	cloned.OnMultiTap.LocalMutation.Number = 7
+	if built.Gestures.OnMultiTap.LocalMutation.Number != 1 {
+		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.LocalMutation")
+	}
+
+	// Four fingers is the upper bound and is accepted.
+	four := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 4})
+	if err := validateViewTree(four, actions, nil); err != nil {
+		t.Fatalf("Touches == 4 rejected: %v", err)
+	}
+
+	// A LocalMutation-only multi-tap needs no Action, and its LocalMutation is
+	// validated against declared local state like OnTap's.
+	localOnly := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{
+		LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1},
+	})).WithLocalState("n", LocalNumber(0))
+	if err := validateViewTree(localOnly, actions, nil); err != nil {
+		t.Fatalf("LocalMutation-only OnMultiTap rejected: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		mut  LocalMutation
+		want string
+	}{
+		{"undeclared key", LocalMutation{Key: "undeclared", Op: "increment"}, "undeclared local-state key"},
+		{"unknown op", LocalMutation{Key: "n", Op: "explode"}, "localMutation on \"n\""},
+	} {
+		bad := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &tc.mut})).
+			WithLocalState("n", LocalNumber(0))
+		if err := validateViewTree(bad, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("OnMultiTap LocalMutation %s: got %v, want %q", tc.name, err, tc.want)
+		}
+	}
+
+	// Default Touches == 0 is valid (2-finger tap).
+	defaultTouches := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement"})
+	if err := validateViewTree(defaultTouches, actions, nil); err != nil {
+		t.Fatalf("default Touches == 0 rejected: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		view View
+		want string
+	}{
+		{"undeclared action", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "missing", Touches: 2}), "undeclared onMultiTap action"},
+		{"empty action", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Touches: 2}), "undeclared onMultiTap action"},
+		{"touches 1 rejected", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 1}), "invalid onMultiTap touches"},
+		{"touches 5 rejected", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 5}), "invalid onMultiTap touches"},
+		{"bad values key", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
+		{"bad flash color", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", FlashHex: "red"}), "invalid onMultiTap flash color"},
+		{"bad haptic", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Haptic: "buzz"}), "unsupported haptic"},
+		{"oversized a11y label", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", AccessibilityLabel: strings.Repeat("a", 121)}), "onMultiTap accessibilityLabel too long"},
+		{"vector-only needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnMultiTap(MultiTapAction{Action: "decrement"}), "accessibilityLabel"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
