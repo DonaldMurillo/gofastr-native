@@ -2095,9 +2095,16 @@ final class MobileViewTreeHost: UIView {
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
             overlay.beginStroke(at: pt)
         case .changed:
+            // When one finger begins lifting before the rest, UIKit drops numberOfTouches
+            // below minimumNumberOfTouches and jumps location(in:) to the remaining finger.
+            // Ignore that trailing single-finger jump so runes and swipes stay clean.
+            if gr.numberOfTouches < gr.minimumNumberOfTouches {
+                return
+            }
             overlay.appendStrokePoint(pt)
         case .ended:
-            overlay.endStroke(at: pt)
+            // End at the last clean multi-finger centroid instead of a final single-finger lift point.
+            overlay.endStroke(at: gr.numberOfTouches >= gr.minimumNumberOfTouches ? pt : nil)
         case .cancelled, .failed:
             overlay.touchesCancelled([], with: nil)
         default:
