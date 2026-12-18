@@ -133,8 +133,6 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 		t.Fatal(err)
 	}
 	executable := filepath.Join(directory, name)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
 
 	// When pre includes the full rendererSourceFiles base, reuse precompiled
 	// object files from the shared Swift object cache instead of recompiling
@@ -162,26 +160,37 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 		}
 	}
 	if len(matchedBase) == len(rendererSourceFiles) && slices.Equal(matchedBase, rendererSourceFiles) {
-		precompiled, err := swiftcheck.Prepare(ctx, t, swiftcheck.BaseSpec{
+		prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		precompiled, err := swiftcheck.Prepare(prepCtx, t, swiftcheck.BaseSpec{
 			SDK:         "macosx",
 			Partition:   "macosx",
 			ModuleName:  "GofastrFoundationChecks",
 			CompileArgs: flags,
 			Sources:     swiftcheck.SourcesFromFS(t, Sources, rendererSourceFiles...),
 		})
+		prepCancel()
 		if err != nil {
 			t.Fatalf("%s: %v", compileErr, err)
 		}
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		defer cancel()
 		allExtras := append(extraSwift, checksPath)
 		if err := precompiled.LinkExecutable(ctx, directory, executable, true, nil, allExtras...); err != nil {
 			t.Fatalf("%s: %v", compileErr, err)
 		}
-	} else {
-		arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-j", strconv.Itoa(swiftcheck.Jobs()), "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
-		arguments = append(arguments, checksPath, "-o", executable)
-		if output, err := exec.CommandContext(ctx, "xcrun", arguments...).CombinedOutput(); err != nil {
-			t.Fatalf("%s: %v\n%s", compileErr, err, output)
+		if runErr != "" {
+			if output, err := exec.CommandContext(ctx, executable, post...).CombinedOutput(); err != nil {
+				t.Fatalf("%s: %v\n%s", runErr, err, output)
+			}
 		}
+		return executable
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
+	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-j", strconv.Itoa(swiftcheck.Jobs()), "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
+	arguments = append(arguments, checksPath, "-o", executable)
+	if output, err := exec.CommandContext(ctx, "xcrun", arguments...).CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", compileErr, err, output)
 	}
 	if runErr != "" {
 		if output, err := exec.CommandContext(ctx, executable, post...).CombinedOutput(); err != nil {
@@ -250,6 +259,22 @@ func runUIKitCatalystChecks(t *testing.T, program string) {
 	runUIKitCatalystCommandChecks(t, program, nil)
 }
 
+func catalystBundleID(prefix, directory string) string {
+	// Derive an isolated CFBundleIdentifier per test TempDir so parallel
+	// Catalyst processes do not share a UserDefaults domain or Application
+	// Support directory.
+	var suffix strings.Builder
+	for _, r := range filepath.Base(filepath.Dir(directory)) + "-" + filepath.Base(directory) {
+		switch {
+		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-':
+			suffix.WriteRune(r)
+		default:
+			suffix.WriteByte('-')
+		}
+	}
+	return prefix + "." + strings.Trim(suffix.String(), "-")
+}
+
 func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(string) (string, error), arguments ...string) {
 	t.Helper()
 	requireSwift(t)
@@ -258,13 +283,13 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	const info = `<?xml version="1.0" encoding="UTF-8"?>
+	info := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>dev.gofastr.uikit-checks</string>
+<key>CFBundleIdentifier</key><string>%s</string>
 <key>CFBundleExecutable</key><string>UIKitChecks</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
-</dict></plist>`
+</dict></plist>`, catalystBundleID("dev.gofastr.uikit-checks", directory))
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -273,12 +298,14 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 		t.Fatal(err)
 	}
 	executable := filepath.Join(contents, "MacOS", "UIKitChecks")
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
-	defer cancel()
-	pre, err := swiftcheck.Prepare(ctx, t, uikitCatalystBaseSpec(t))
+	prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
+	pre, err := swiftcheck.Prepare(prepCtx, t, uikitCatalystBaseSpec(t))
+	prepCancel()
 	if err != nil {
 		t.Fatalf("compile UIKit check: %v", err)
 	}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	defer cancel()
 	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, fixture); err != nil {
 		t.Fatalf("compile UIKit check: %v", err)
 	}

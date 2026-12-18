@@ -117,7 +117,7 @@ func TestIndependentComponent(t *testing.T) {
 						extras = append(extras, p)
 					}
 					if matched == len(baseSources) && len(extras) > 0 {
-						pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(baseSources))
+						pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpecWithMinIOS(minIOS, baseSources))
 						if err != nil {
 							t.Fatalf("compile UIKit renderer, catalog and chart: %v", err)
 						}

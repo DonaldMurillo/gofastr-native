@@ -52,7 +52,7 @@ func TestAffectedSelectionRepo(t *testing.T) {
 
 	// Editing a render/ios Swift file must select render/ios, extension/camera,
 	// extension/canvas, extension/medialibrary, cmd/gofastr-native, and internal/repocheck.
-	pkgs, _, err := compute(options{
+	pkgs, err := compute(options{
 		root:   root,
 		files:  []string{"render/ios/GofastrNative.swift"},
 		format: "dir",
@@ -78,8 +78,40 @@ func TestAffectedSelectionRepo(t *testing.T) {
 		t.Errorf("did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
 	}
 
+	// Editing ViewTree.java / GofastrViewTreeControls.swift / webview.js must select nativeui.
+	for _, f := range []string{
+		"render/android/ViewTree.java",
+		"render/ios/GofastrViewTreeControls.swift",
+		"render/webview/webview.js",
+	} {
+		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(got, "./nativeui") {
+			t.Errorf("expected ./nativeui to be affected by %s; got %v", f, got)
+		}
+		if !slices.Contains(got, "./cmd/gofastr-native") {
+			t.Errorf("expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
+		}
+	}
+
+	// Editing ocr.png must select render/desktop (and render/windows on windows).
+	ocrPkgs, err := compute(options{
+		root:   root,
+		files:  []string{"examples/gallery/gallery/testdata/ocr.png"},
+		format: "dir",
+		stderr: &stderr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(ocrPkgs, "./render/desktop") {
+		t.Errorf("expected ./render/desktop to be affected by ocr.png; got %v", ocrPkgs)
+	}
+
 	// Editing a docs-only file must still select internal/repocheck, and not render/ios.
-	docPkgs, _, err := compute(options{
+	docPkgs, err := compute(options{
 		root:   root,
 		files:  []string{"docs/README.md"},
 		format: "dir",

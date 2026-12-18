@@ -82,7 +82,7 @@ jobs:
           cli=$(has_match 'gofastr-native/cmd/gofastr-native$')
           extensions=$(has_match 'gofastr-native/extension(/|$)')
           simtest=$(has_match 'gofastr-native/internal/simtest$')
-          macos_desktop=$(has_match 'gofastr-native/render/(desktop|macos)(/.*)?$')
+          macos_desktop=$(has_match 'gofastr-native/(internal/swiftcheck|render/(desktop|macos)(/.*)?)$')
           macos_uikit=$(has_match 'gofastr-native/render/ios$')
           macos_canvas=$(has_match 'gofastr-native/extension/canvas$')
           macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car))$')
@@ -277,23 +277,20 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Content-derived mtimes (test cache keys)
-        run: scripts/content-mtimes.sh
-
       # Runs every affected package except cmd/gofastr-native (sharded in
       # test-cli), extension/... (parallel in test-extensions),
       # internal/simtest (isolated in simtest), and internal/repocheck (lint).
-      # Intentionally omits -count=1 so unchanged packages replay from Go's
-      # content-addressed test cache.
+      # Uses -count=1 so subprocess-only inputs (testdata/*.java, JDK updates)
+      # never replay stale passes while GOCACHE still caches compiled packages.
       - name: go test (core affected packages)
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
-          "$RUNNER_TEMP/affected" -exclude 'gofastr-native/(cmd/gofastr-native$|extension(/|$)|internal/simtest$|internal/repocheck$)' -- go test -timeout=12m
+          "$RUNNER_TEMP/affected" -exclude 'gofastr-native/(cmd/gofastr-native$|extension(/|$)|internal/simtest$|internal/repocheck$)' -- go test -count=1 -timeout=12m
 
       # The mixer's locks are checked by tests that need the race detector.
       - name: go test -race (audio)
         run: |
-          "$RUNNER_TEMP/affected" -match 'gofastr-native/device/audio(/|$)' -- go test -race -timeout=10m
+          "$RUNNER_TEMP/affected" -match 'gofastr-native/device/audio(/|$)' -- go test -race -count=1 -timeout=10m
 
       - name: Prune Go cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -367,15 +364,11 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: Content-derived mtimes (test cache keys)
-        if: steps.gate.outputs.run == 'true'
-        run: scripts/content-mtimes.sh
-
       - name: go test (extension/...)
         if: steps.gate.outputs.run == 'true'
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
-          "$RUNNER_TEMP/affected" -match 'gofastr-native/extension(/|$)' -- go test -timeout=12m
+          "$RUNNER_TEMP/affected" -match 'gofastr-native/extension(/|$)' -- go test -count=1 -timeout=12m
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -444,13 +437,9 @@ jobs:
         if: steps.gate.outputs.run == 'true'
         run: go mod download
 
-      - name: Content-derived mtimes (test cache keys)
-        if: steps.gate.outputs.run == 'true'
-        run: scripts/content-mtimes.sh
-
       - name: go test shard (cmd/gofastr-native)
         if: steps.gate.outputs.run == 'true'
-        run: scripts/go-test-shard.sh "${{ matrix.shard }}/3" ./cmd/gofastr-native -timeout=12m
+        run: scripts/go-test-shard.sh "${{ matrix.shard }}/3" ./cmd/gofastr-native -count=1 -timeout=12m
 
   simtest:
     # Chromium phone-simulator tests run isolated on their own Linux runner in
@@ -544,13 +533,20 @@ jobs:
           restore-keys: |
             go-macos-desktop-${{ runner.os }}-
 
+      - name: Swift toolchain version
+        id: swift-ver
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-macos-v1-${{ runner.os }}-${{ hashFiles('render/macos/*.swift') }}
+          key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -564,11 +560,11 @@ jobs:
 
       - name: go vet (macOS desktop packages)
         if: steps.gate.outputs.run == 'true'
-        run: go vet ./render/desktop/... ./render/macos/...
+        run: go vet ./internal/swiftcheck/... ./render/desktop/... ./render/macos/...
 
       - name: Desktop and AppKit renderer tests
         if: steps.gate.outputs.run == 'true'
-        run: go test -count=1 ./render/desktop/... ./render/macos/...
+        run: go test -count=1 ./internal/swiftcheck ./render/desktop/... ./render/macos/...
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -583,12 +579,16 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-desktop-${{ runner.os }}-${{ github.sha }}
 
+      - name: Clean temporary Swift cache directories
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-macos-v1-${{ runner.os }}-${{ hashFiles('render/macos/*.swift') }}
+          key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
 
   macos-uikit-opt:
     # Runs the optimized UIKit simulator dylib + public module check in
@@ -689,13 +689,20 @@ jobs:
           restore-keys: |
             go-macos-uikit-${{ runner.os }}-
 
+      - name: Swift toolchain version
+        id: swift-ver
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-uikit-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -730,12 +737,16 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
 
+      - name: Clean temporary Swift cache directories
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-uikit-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
 
   macos-extensions:
     # Runs the 7 iOS extension and independent-component UIKit checks plus the
@@ -786,13 +797,20 @@ jobs:
             go-macos-ext-${{ runner.os }}-
             go-macos-uikit-${{ runner.os }}-
 
+      - name: Swift toolchain version
+        id: swift-ver
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          ver=$( (xcrun swiftc --version; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-ext-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -835,9 +853,13 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
 
+      - name: Clean temporary Swift cache directories
+        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+
       - name: Save Swift object cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-ext-v1-${{ runner.os }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
