@@ -3191,7 +3191,24 @@ private final class MobileScrollView: UIScrollView {
         }
     }
 
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer {
+            let loc = gestureRecognizer.location(in: self)
+            var cur = hitTest(loc, with: nil)
+            while let v = cur, v !== self {
+                if v is MobileDrawOverlayView {
+                    return false
+                }
+                cur = v.superview
+            }
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
     override func touchesShouldCancel(in view: UIView) -> Bool {
+        if view is MobileDrawOverlayView {
+            return false
+        }
         if view is UIButton || view is UISwitch {
             return true
         }
