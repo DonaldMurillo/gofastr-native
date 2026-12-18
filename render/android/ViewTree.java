@@ -3008,7 +3008,7 @@ final class ViewTree {
         private final Path drawPath = new Path();
         private final Handler commitHandler = new Handler(Looper.getMainLooper());
         private final List<List<float[]>> strokes = new ArrayList<>();
-        private List<float[]> activeStroke = new ArrayList<>();
+        private final java.util.LinkedHashMap<Integer, List<float[]>> activeStrokes = new java.util.LinkedHashMap<>();
         private long commitDelayMs = 380L;
         private float minLengthPx = 28f;
         private boolean reducedMotion = false;
@@ -3044,7 +3044,7 @@ final class ViewTree {
             animate().cancel();
             setAlpha(1f);
             strokes.clear();
-            activeStroke.clear();
+            activeStrokes.clear();
             drawPath.reset();
             invalidate();
         }
@@ -3059,55 +3059,75 @@ final class ViewTree {
         public boolean onTouchEvent(MotionEvent event) {
             if (!isEnabled()) return false;
             int action = event.getActionMasked();
-            float x = event.getX();
-            float y = event.getY();
             switch (action) {
-                case MotionEvent.ACTION_DOWN: {
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_POINTER_DOWN: {
                     if (getParent() != null) {
                         getParent().requestDisallowInterceptTouchEvent(true);
                     }
                     commitHandler.removeCallbacks(commitRunnable);
                     animate().cancel();
                     setAlpha(1f);
-                    if (strokes.size() >= 8) {
-                        strokes.remove(0);
-                    }
-                    activeStroke = new ArrayList<>();
-                    activeStroke.add(new float[] { x, y });
+                    int idx = event.getActionIndex();
+                    int pid = event.getPointerId(idx);
+                    List<float[]> pts = new ArrayList<>();
+                    pts.add(new float[] { event.getX(idx), event.getY(idx) });
+                    activeStrokes.put(pid, pts);
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
                     rebuildPath();
                     invalidate();
                     return true;
                 }
                 case MotionEvent.ACTION_MOVE: {
-                    if (activeStroke.isEmpty()) {
-                        activeStroke.add(new float[] { x, y });
-                    } else {
-                        float[] last = activeStroke.get(activeStroke.size() - 1);
-                        if (Math.hypot(x - last[0], y - last[1]) >= 2.0) {
-                            activeStroke.add(new float[] { x, y });
+                    int count = event.getPointerCount();
+                    for (int i = 0; i < count; i++) {
+                        int pid = event.getPointerId(i);
+                        float x = event.getX(i);
+                        float y = event.getY(i);
+                        List<float[]> pts = activeStrokes.get(pid);
+                        if (pts == null) {
+                            pts = new ArrayList<>();
+                            pts.add(new float[] { x, y });
+                            activeStrokes.put(pid, pts);
+                        } else if (pts.isEmpty()) {
+                            pts.add(new float[] { x, y });
+                        } else {
+                            float[] last = pts.get(pts.size() - 1);
+                            if (Math.hypot(x - last[0], y - last[1]) >= 2.0) {
+                                pts.add(new float[] { x, y });
+                            }
                         }
                     }
                     rebuildPath();
                     invalidate();
                     return true;
                 }
+                case MotionEvent.ACTION_POINTER_UP:
                 case MotionEvent.ACTION_UP: {
-                    if (!activeStroke.isEmpty()) {
-                        float[] last = activeStroke.get(activeStroke.size() - 1);
+                    int idx = event.getActionIndex();
+                    int pid = event.getPointerId(idx);
+                    float x = event.getX(idx);
+                    float y = event.getY(idx);
+                    List<float[]> pts = activeStrokes.remove(pid);
+                    if (pts != null && !pts.isEmpty()) {
+                        float[] last = pts.get(pts.size() - 1);
                         if (Math.hypot(x - last[0], y - last[1]) >= 1.0) {
-                            activeStroke.add(new float[] { x, y });
+                            pts.add(new float[] { x, y });
                         }
-                        strokes.add(activeStroke);
-                        activeStroke = new ArrayList<>();
+                        while (strokes.size() >= 8) {
+                            strokes.remove(0);
+                        }
+                        strokes.add(pts);
                     }
                     rebuildPath();
                     invalidate();
-                    scheduleCommit();
+                    if (activeStrokes.isEmpty() && !strokes.isEmpty()) {
+                        scheduleCommit();
+                    }
                     return true;
                 }
                 case MotionEvent.ACTION_CANCEL: {
-                    activeStroke = new ArrayList<>();
+                    activeStrokes.clear();
                     if (strokes.isEmpty()) {
                         cancelPending();
                     } else {
@@ -3125,8 +3145,10 @@ final class ViewTree {
         private void rebuildPath() {
             drawPath.reset();
             List<List<float[]>> all = new ArrayList<>(strokes);
-            if (!activeStroke.isEmpty()) {
-                all.add(activeStroke);
+            for (List<float[]> active : activeStrokes.values()) {
+                if (!active.isEmpty()) {
+                    all.add(active);
+                }
             }
             for (List<float[]> s : all) {
                 if (s.isEmpty()) continue;
@@ -3167,7 +3189,7 @@ final class ViewTree {
         private void commitNow() {
             List<List<float[]>> captured = new ArrayList<>(strokes);
             strokes.clear();
-            activeStroke.clear();
+            activeStrokes.clear();
 
             double totalLen = 0.0;
             float minX = Float.MAX_VALUE;
@@ -3193,7 +3215,7 @@ final class ViewTree {
                 invalidate();
             } else {
                 animate().alpha(0f).setDuration(180L).withEndAction(() -> {
-                    if (strokes.isEmpty() && activeStroke.isEmpty()) {
+                    if (strokes.isEmpty() && activeStrokes.isEmpty()) {
                         drawPath.reset();
                         setAlpha(1f);
                         invalidate();

@@ -102,13 +102,29 @@ class ViewDrawFixture {
     static class HorizontalScrollView extends ScrollView { HorizontalScrollView(Context context) { super(context); } }
     static class ScrubGaugeOverlay extends View { ScrubGaugeOverlay(Context context) { super(context); } }
     static class MotionEvent {
-        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3;
+        static final int ACTION_DOWN = 0, ACTION_UP = 1, ACTION_MOVE = 2, ACTION_CANCEL = 3, ACTION_POINTER_DOWN = 5, ACTION_POINTER_UP = 6;
         final int action;
-        final float x, y;
-        MotionEvent(int action, float x, float y) { this.action = action; this.x = x; this.y = y; }
+        final int actionIndex;
+        final int[] ids;
+        final float[] xs, ys;
+        MotionEvent(int action, float x, float y) {
+            this(action, 0, new int[] { 0 }, new float[] { x }, new float[] { y });
+        }
+        MotionEvent(int action, int actionIndex, int[] ids, float[] xs, float[] ys) {
+            this.action = action;
+            this.actionIndex = actionIndex;
+            this.ids = ids;
+            this.xs = xs;
+            this.ys = ys;
+        }
         int getActionMasked() { return action; }
-        float getX() { return x; }
-        float getY() { return y; }
+        int getActionIndex() { return actionIndex; }
+        int getPointerCount() { return ids.length; }
+        int getPointerId(int i) { return ids[i]; }
+        float getX() { return xs[0]; }
+        float getY() { return ys[0]; }
+        float getX(int i) { return xs[i]; }
+        float getY(int i) { return ys[i]; }
     }
     static class HapticFeedbackConstants { static final int CLOCK_TICK = 1, VIRTUAL_KEY = 2; }
     static class Color {
@@ -204,6 +220,20 @@ class ViewDrawFixture {
         View child = new View(context);
         syncContainerChildren(box, List.of(new MountedNode(child, new JSONObject())), index -> null);
         check(overlay.getParent() == box && child.getParent() == box, "reconciliation removed the overlay");
+
+        // Simultaneous two-finger drawing must wait until both pointers lift and emit both strokes.
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_DOWN, 0, new int[] { 1 }, new float[] { 40 }, new float[] { 40 }));
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_DOWN, 1, new int[] { 1, 2 }, new float[] { 40, 160 }, new float[] { 40, 40 }));
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_MOVE, 0, new int[] { 1, 2 }, new float[] { 40, 160 }, new float[] { 140, 140 }));
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_POINTER_UP, 1, new int[] { 1, 2 }, new float[] { 40, 160 }, new float[] { 140, 160 }));
+        Handler.flush();
+        check(sent.isEmpty(), "drawing committed while second finger remained down");
+        overlay.onTouchEvent(new MotionEvent(MotionEvent.ACTION_UP, 0, new int[] { 1 }, new float[] { 40 }, new float[] { 160 }));
+        Handler.flush();
+        check(sent.size() == 1, "two-finger draw did not commit after both pointers lifted");
+        JSONArray dualStrokes = (JSONArray)parseValue(sent.get(0).get("strokes"), new int[]{0});
+        check(dualStrokes.length() == 2, "two-finger draw must emit both strokes");
+        sent.clear();
 
         for (int i = 1; i <= 9; i++) stroke(overlay, i * 10, 150);
         check(sent.isEmpty(), "drawing committed before the quiet period");
