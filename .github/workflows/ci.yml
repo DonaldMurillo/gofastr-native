@@ -296,8 +296,6 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 25
-    env:
-      GOFASTR_SWIFT_CACHE: ${{ runner.temp }}/gofastr-swift
     steps:
       - name: Check scope
         id: gate
@@ -311,6 +309,7 @@ jobs:
           fi
           if [ "$RUN" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "::notice::macOS desktop and iOS extension packages are outside this change's closure; skipped (runs on main)."
@@ -400,8 +399,6 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: macos-latest
     timeout-minutes: 25
-    env:
-      GOFASTR_SWIFT_CACHE: ${{ runner.temp }}/gofastr-swift
     steps:
       - name: Check scope
         id: gate
@@ -415,6 +412,7 @@ jobs:
           fi
           if [ "$RUN" = true ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "::notice::render/ios is outside this change's import-graph closure; skipped (runs on main)."
