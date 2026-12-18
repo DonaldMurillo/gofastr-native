@@ -1416,6 +1416,9 @@ final class MobileViewTreeHost: UIView {
         }
         if prev.gestures != next.gestures || prev.disabled != next.disabled {
             applyWrapperGestures(m, wrapper: wrapper, nodeKey: nodeKey, style: next.style, gestures: next.gestures, isMount: false)
+        } else if m.drawPanRecognizer != nil {
+            // A style or child patch can reset the flags or mount new content.
+            Self.enableMultiTouchSubtree(wrapper)
         }
     }
 
@@ -1801,8 +1804,7 @@ final class MobileViewTreeHost: UIView {
                 m.drawOverlay = overlay
             }
             wrapper.contentHolder.bringSubviewToFront(overlay)
-            // When minTouches >= 2, leave the visual ink overlay passthrough so 1-finger taps/holds/drags
-            // hit underlying controls with zero delay, and drive ink strokes via a multi-finger pan recognizer.
+            // A multi-finger pan draws above the content while the content receives single-finger input.
             overlay.isUserInteractionEnabled = !drawDisabled && minTouches <= 1
             overlay.configure(
                 strokeColor: Self.color(hex: draw.strokeColorHex ?? "#F59E0B"),
@@ -1824,11 +1826,13 @@ final class MobileViewTreeHost: UIView {
                 }
             )
             if minTouches >= 2 && !drawDisabled {
+                Self.enableMultiTouchSubtree(wrapper)
                 let pan = MobileDrawPanRecognizer(target: self, action: #selector(handleDrawPan(_:)))
                 pan.minimumNumberOfTouches = minTouches
                 pan.maximumNumberOfTouches = 5
                 pan.cancelsTouchesInView = true
                 pan.delaysTouchesBegan = false
+                pan.delaysTouchesEnded = false
                 pan.mounted = m
                 pan.shouldBegin = { [weak self, weak m] in
                     guard let self, let m else { return false }

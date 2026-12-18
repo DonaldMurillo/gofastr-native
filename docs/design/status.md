@@ -197,6 +197,9 @@ VoiceOver, and TalkBack runs for these gestures are **NOT RUN**.
 `ViewGestures.OnDraw` (`DrawAction`, `View.OnDraw`) collects freehand
 strokes on UIKit and native Android and sends normalized points and a
 bounding-box center to the registered action after the commit delay.
+`DrawAction.MinTouches` accepts 0–5. With 0 or 1, simultaneous fingers
+draw separate strokes. Values of 2–5 preserve single-finger input for the
+content and track a single multi-finger centroid stroke per gesture.
 WebView, desktop GPU, and `nativeframe` ignore the gesture. UIKit and Android
 provide no screen-reader action for it, so applications need a separate
 accessible control for any operation that would otherwise require drawing.

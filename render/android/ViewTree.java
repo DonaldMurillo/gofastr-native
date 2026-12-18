@@ -3019,7 +3019,7 @@ final class ViewTree {
         void onCommit(String strokesJson, int cx, int cy);
     }
 
-    private static final class DrawHostFrameLayout extends FrameLayout {
+    private static class DrawHostFrameLayout extends FrameLayout {
         DrawOverlayView drawOverlay;
 
         DrawHostFrameLayout(Context context) {
@@ -3045,6 +3045,11 @@ final class ViewTree {
             if (drawOverlay != null && drawOverlay.isEnabled() && drawOverlay.requiresMultiTouch()) {
                 if (drawOverlay.isMultiFingerActive() || event.getPointerCount() >= drawOverlay.getMinTouches()) {
                     return drawOverlay.onTouchEvent(event);
+                }
+                // A child control gets first refusal. Retain the stream when none
+                // handles the initial down so later pointers can start drawing.
+                if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    return true;
                 }
             }
             return super.onTouchEvent(event);
@@ -5463,7 +5468,7 @@ final class ViewTree {
     }
 
     /** An overlay panel's size: a width cap, a share of the height, or the whole layer. */
-    private static final class PanelFrame extends FrameLayout {
+    private static final class PanelFrame extends DrawHostFrameLayout {
         int widthCap = Integer.MAX_VALUE;
         int wideWidthCap = 0;
         int wideThreshold = 0;

@@ -314,9 +314,15 @@ type ViewGestures struct {
 }
 
 // DrawAction attaches a freehand ink-stroke drawing surface to a View node.
-// Touching and dragging on the node renders a smooth glowing stroke trail
-// natively (UIKit and Android). After CommitDelayMs of inactivity following
-// finger-up (supporting multi-stroke glyphs), the client clears the trail and
+// UIKit and Android render a glowing stroke trail. MinTouches accepts 0..5.
+// With 0 or 1, each finger draws its own stroke and the commit delay starts
+// once all fingers lift. With 2..5, single-finger touches pass through and
+// each recognized drawing gesture traces one stroke along the fingers'
+// centroid. Points before the threshold is reached are skipped. Android
+// begins drawing on the threshold finger-down and ends the stroke when the
+// count drops below the threshold. UIKit begins after the pan recognizes
+// movement and ignores points below the threshold while the pan is active.
+// After CommitDelayMs of inactivity, the client clears the trail and
 // dispatches Action with Values merged with:
 //   - "strokes": JSON array of strokes [[[x,y], ...], ...] normalized to 0..1000
 //     within the node's bounds (at most 8 strokes, up to 32 sampled points each)

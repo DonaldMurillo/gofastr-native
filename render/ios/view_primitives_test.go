@@ -258,7 +258,9 @@ enum ViewPrimitiveChecks {
         precondition(actions.count == 1, "two-finger simultaneous draw did not commit once both lifted")
         let dualData = Data((actions[0]["strokes"] ?? "").utf8)
         let dualStrokes = try! JSONDecoder().decode([[[Int]]].self, from: dualData)
-        precondition(dualStrokes.count == 2, "two-finger draw must emit both strokes")
+        precondition(dualStrokes == [[[200, 200], [200, 700], [200, 800]],
+                                    [[800, 200], [800, 700], [800, 800]]],
+                     "drawing must preserve per-finger points in lift order")
         actions.removeAll()
         for y in 1...9 { stroke(overlay, y: CGFloat(y * 10)) }
         precondition(actions.isEmpty, "draw committed before the quiet period")
@@ -287,14 +289,24 @@ enum ViewPrimitiveChecks {
         precondition(!overlay.isUserInteractionEnabled && actions.count == 1, "disabled draw kept pending work")
 
         // minTouches >= 2 leaves overlay passthrough for 1-finger touches and installs a multi-finger pan recognizer.
-        let twoFingerTree = node("""
-        {"id":"ink","kind":"box","style":{"width":200,"height":200},
-         "gestures":{"onDraw":{"action":"draw","commitDelayMs":100,"minTouches":2,"values":{"source":"ink"}}}}
-        """)
-        host.reconcile(twoFingerTree, components: [])
+        func twoFingerTree(width: Int) -> MobileViewNode {
+            node("""
+            {"id":"ink","kind":"box","style":{"width":\(width),"height":200},
+             "gestures":{"onDraw":{"action":"draw","commitDelayMs":100,"minTouches":2,"values":{"source":"ink"}}}}
+            """)
+        }
+        host.reconcile(twoFingerTree(width: 200), components: [])
         precondition(!overlay.isUserInteractionEnabled, "minTouches >= 2 overlay must stay passthrough for 1-finger touches")
         let drawPans = all(host).flatMap { $0.gestureRecognizers ?? [] }.compactMap { $0 as? MobileDrawPanRecognizer }
         precondition(drawPans.count == 1 && drawPans[0].minimumNumberOfTouches == 2, "minTouches: 2 must install a 2-finger draw pan recognizer")
+        guard let drawHost = drawPans[0].view else { fatalError("draw pan has no view") }
+        precondition(drawHost.isMultipleTouchEnabled && all(drawHost).allSatisfy { $0.isMultipleTouchEnabled },
+                     "the draw pan host and its content must accept multiple touches")
+        precondition(!drawPans[0].delaysTouchesBegan && !drawPans[0].delaysTouchesEnded,
+                     "the draw pan must allow single-finger touches to reach content without delay")
+        host.reconcile(twoFingerTree(width: 190), components: [])
+        precondition(drawHost.isMultipleTouchEnabled && all(drawHost).allSatisfy { $0.isMultipleTouchEnabled },
+                     "style patches must preserve multi-touch input")
 
         host.reconcile(drawTree(), components: [])
         stroke(overlay, y: 20)
