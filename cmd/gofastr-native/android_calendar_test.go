@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidCalendarProvider(t *testing.T) {
+	t.Parallel()
 	cal, err := renderandroid.Sources.ReadFile("CalendarEvents.java")
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +37,7 @@ func TestAndroidCalendarProvider(t *testing.T) {
 }
 
 func TestAndroidCalendarProviderBuildGating(t *testing.T) {
+	t.Parallel()
 	for _, enabled := range []bool{false, true} {
 		a := nativeApp(t).forAndroid(34)
 		a.Calendar = enabled
@@ -62,6 +64,7 @@ func TestAndroidCalendarProviderBuildGating(t *testing.T) {
 // TestAndroidCalendarTimeMatchesGo runs the renderer's RFC 3339 parser on
 // times Go marshals, so the editor receives the instant Go validated.
 func TestAndroidCalendarTimeMatchesGo(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

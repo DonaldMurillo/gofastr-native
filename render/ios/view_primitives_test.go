@@ -23,6 +23,7 @@ import (
 // that the set-image, set-value, set-slider, set-picker and set-open ops
 // DiffView sends turn the old tree into the new one.
 func TestUIKitViewPrimitivePatchRoundTrip(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("Swift host checks require macOS")
 	}
@@ -157,6 +158,7 @@ print("PASS: view/v1 primitive patches")
 // header's pixel size before decoding, HTTPS downloads as they stream, and
 // text inputs by nativeui's shared fitting cases.
 func TestUIKitViewPrimitiveControls(t *testing.T) {
+	t.Parallel()
 	images := uikitImageFixtures(t)
 	program := strings.NewReplacer("// TEXT-FIT-CASES", swiftTextFitCases(t), "IMAGE-DIR", images).Replace(`
 import UIKit

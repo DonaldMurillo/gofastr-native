@@ -11,6 +11,7 @@ import (
 )
 
 func TestAndroidIntentCameraPermission(t *testing.T) {
+	t.Parallel()
 	source, err := renderandroid.Sources.ReadFile("Services.java")
 	if err != nil {
 		t.Fatal(err)

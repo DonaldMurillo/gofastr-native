@@ -15,6 +15,7 @@ import (
 )
 
 func TestAndroidFormControlsWiring(t *testing.T) {
+	t.Parallel()
 	source, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -51,6 +52,7 @@ func TestAndroidFormControlsWiring(t *testing.T) {
 }
 
 func TestAndroidFormControlsFixture(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -280,6 +282,7 @@ func TestAndroidFormControlsFixture(t *testing.T) {
 }
 
 func TestAndroidFormControlsHelloDowngrade(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)

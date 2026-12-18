@@ -14,6 +14,7 @@ import (
 )
 
 func TestWatchCompanionPolicyJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -39,6 +40,7 @@ func TestWatchCompanionPolicyJVM(t *testing.T) {
 }
 
 func TestAndroidWatchAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")
@@ -89,6 +91,7 @@ func TestAndroidWatchAdapterCompilesAgainstSDK(t *testing.T) {
 }
 
 func TestAndroidWatchAdapterJVM(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK javac unavailable")

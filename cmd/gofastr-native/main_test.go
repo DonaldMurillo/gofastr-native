@@ -1,3 +1,5 @@
+//gofastr:test-reads render/ extension/ examples/ cmd/gofastr-devices/ nativeui/nativeuitest/ browsersim/ mobilehost/
+
 package main
 
 import (
@@ -58,6 +60,9 @@ func gobindPackageOut(t *testing.T, packages ...string) string {
 	dir := t.TempDir()
 	bin := filepath.Join(dir, executableName("gobind"))
 	if out, err := exec.Command("go", "build", "-o", bin, "golang.org/x/mobile/cmd/gobind").CombinedOutput(); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("cannot build gobind in CI: %v\n%s", err, out)
+		}
 		t.Skipf("cannot build gobind (offline module cache?): %v\n%s", err, out)
 	}
 	out := filepath.Join(dir, "out")

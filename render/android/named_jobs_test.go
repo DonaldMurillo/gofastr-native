@@ -1,3 +1,5 @@
+//gofastr:test-reads cmd/gofastr-native/testdata/named_jobs_android.txt
+
 package android
 
 import (
@@ -15,6 +17,7 @@ import (
 )
 
 func TestNamedJobsAcrossProcesses(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"javac", "java"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("missing %s", tool)

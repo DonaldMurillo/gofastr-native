@@ -1,7 +1,6 @@
 package camera_test
 
 import (
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/camera"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
@@ -78,36 +78,28 @@ func TestIOSCameraCompilesAgainstSDK(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("UIKit compilation requires macOS and Xcode")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphoneos", "--show-sdk-path").Output()
-	if err != nil || len(strings.TrimSpace(string(sdk))) == 0 {
+	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
 		t.Skip("iOS SDK unavailable")
 	}
 	dir := t.TempDir()
-	args := []string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-emit-library", "-module-name", "CameraChecks",
-		"-target", "arm64-apple-ios16.0", "-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache"), "-o", filepath.Join(dir, "libCameraChecks.dylib")}
-	add := func(assets fs.ReadFileFS, names []string) {
-		t.Helper()
-		for _, name := range names {
-			data, err := assets.ReadFile(name)
-			if err != nil {
-				t.Fatal(err)
-			}
-			path := filepath.Join(dir, name)
-			if err := os.WriteFile(path, data, 0600); err != nil {
-				t.Fatal(err)
-			}
-			args = append(args, path)
-		}
-	}
-	sources, err := fs.Glob(renderios.Sources, "*.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
-	add(renderios.Sources, sources)
 	def := camera.Definition()
-	add(def.Assets, def.Manifest.IOS.Sources)
-	if out, err := exec.CommandContext(t.Context(), "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile and link UIKit renderer with camera adapter: %v\n%s", err, out)
+	extraFiles := make([]string, 0, len(def.Manifest.IOS.Sources))
+	for _, name := range def.Manifest.IOS.Sources {
+		data, err := def.Assets.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		extraFiles = append(extraFiles, path)
+	}
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("compile and link UIKit renderer with camera adapter: %v", err)
+	}
+	if err := pre.LinkLibrary(t.Context(), dir, filepath.Join(dir, "libCameraChecks.dylib"), nil, nil, extraFiles...); err != nil {
+		t.Fatalf("compile and link UIKit renderer with camera adapter: %v", err)
 	}
 }

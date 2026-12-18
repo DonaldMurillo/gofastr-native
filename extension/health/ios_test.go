@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/health"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
@@ -55,22 +56,17 @@ func TestIOSHealthCompilesWithUIKit(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("HealthKit compilation requires Xcode on macOS")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphoneos", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
 		t.Skipf("iOS SDK unavailable: %v", err)
 	}
 	dir := t.TempDir()
-	host, err := fs.Glob(renderios.Sources, "*.swift")
+	extras := healthSwiftSources(t, dir, nil)
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("compile HealthKit adapter with UIKit: %v", err)
 	}
-	args := []string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-whole-module-optimization", "-emit-object",
-		"-module-name", "HealthChecks", "-o", filepath.Join(dir, "HealthChecks.o"),
-		"-target", "arm64-apple-ios16.0", "-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache")}
-	args = append(args, healthSwiftSources(t, dir, host)...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile HealthKit adapter with UIKit: %v\n%s", err, output)
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
+		t.Fatalf("compile HealthKit adapter with UIKit: %v", err)
 	}
 }
 

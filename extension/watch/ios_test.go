@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/watch"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func TestIOSWatchManifestAndAssets(t *testing.T) {
@@ -163,17 +165,8 @@ func TestIOSWatchCompileAgainstSDK(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires Xcode on macOS")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
 		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	arch := runtime.GOARCH
-	if arch == "amd64" {
-		arch = "x86_64"
-	}
-	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	dir := t.TempDir()
 	def := watch.Definition()
@@ -186,21 +179,12 @@ func TestIOSWatchCompileAgainstSDK(t *testing.T) {
 		"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{
-		"--sdk", "iphonesimulator", "swiftc",
-		"-parse-as-library",
-		"-whole-module-optimization",
-		"-emit-module",
-		"-module-name", "GofastrWatchHost",
-		"-emit-module-path", filepath.Join(dir, "GofastrWatchHost.swiftmodule"),
-		"-target", arch + "-apple-ios16.0-simulator",
-		"-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache"),
-		catalog,
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("compile WatchConnectivity adapter with UIKit host: %v", err)
 	}
-	args = append(args, host...)
-	args = append(args, def.Manifest.IOS.Sources...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile WatchConnectivity adapter with UIKit host: %v\n%s", err, output)
+	extras := append([]string{catalog}, def.Manifest.IOS.Sources...)
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
+		t.Fatalf("compile WatchConnectivity adapter with UIKit host: %v", err)
 	}
 }

@@ -18,6 +18,7 @@ import (
 // set-slider, set-picker and set-open ops DiffView sends must turn the old
 // tree into the new one, and slider values must snap and print as Go does.
 func TestAndroidViewPrimitivePatchOps(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")

@@ -9,6 +9,7 @@ import (
 )
 
 func TestSpeechProviderPolicy(t *testing.T) {
+	t.Parallel()
 	for _, tool := range []string{"javac", "java"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("missing %s", tool)

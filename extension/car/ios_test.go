@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/car"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 const sentinelAckEventID = "carevt-00000000000000000000000000000000"
@@ -217,17 +219,8 @@ func TestIOSCarCompileAgainstSDK(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires Xcode on macOS")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
 		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	arch := runtime.GOARCH
-	if arch == "amd64" {
-		arch = "x86_64"
-	}
-	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	dir := t.TempDir()
 	def := car.Definition()
@@ -248,26 +241,16 @@ func TestIOSCarCompileAgainstSDK(t *testing.T) {
 		"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{
-		"--sdk", "iphonesimulator", "swiftc",
-		"-parse-as-library",
-		"-whole-module-optimization",
-		"-emit-module",
-		"-module-name", "GofastrCarHost",
-		"-emit-module-path", filepath.Join(dir, "GofastrCarHost.swiftmodule"),
-		"-target", arch + "-apple-ios16.0-simulator",
-		"-sdk", strings.TrimSpace(string(sdk)),
-		"-framework", "CarPlay",
-		"-module-cache-path", filepath.Join(dir, "module-cache"),
-		catalog,
-	}
-	args = append(args, host...)
-	args = append(args, def.Manifest.IOS.Sources...)
-	output, err := exec.Command("xcrun", args...).CombinedOutput()
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
 	if err != nil {
-		t.Fatalf("compile CarPlay adapter with UIKit host: %v\n%s", err, output)
+		t.Fatalf("compile CarPlay adapter with UIKit host: %v", err)
 	}
-	for _, line := range strings.Split(string(output), "\n") {
+	extras := append([]string{catalog}, def.Manifest.IOS.Sources...)
+	_, output, err := pre.CompileExtrasOutput(t.Context(), dir, true, nil, extras...)
+	if err != nil {
+		t.Fatalf("compile CarPlay adapter with UIKit host: %v", err)
+	}
+	for _, line := range strings.Split(output, "\n") {
 		if !strings.Contains(line, "warning:") {
 			continue
 		}

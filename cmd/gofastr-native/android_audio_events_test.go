@@ -14,6 +14,7 @@ import (
 )
 
 func TestAndroidAudioWiringAndManifest(t *testing.T) {
+	t.Parallel()
 	source, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +97,7 @@ func TestAndroidAudioWiringAndManifest(t *testing.T) {
 }
 
 func TestAndroidAudioHelloDowngradeWithOlderBindings(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -183,6 +185,7 @@ class AudioHelloDowngradeChecks {
 }
 
 func TestAndroidAudioObserverWithFakeAudioManager(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -770,6 +773,7 @@ public class AudioEventChecks {
 `
 
 func TestAndroidAudioRouteSelectionWithFakeMediaRouter(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

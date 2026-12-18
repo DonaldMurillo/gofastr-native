@@ -10,6 +10,7 @@ import (
 // labels, traits, custom actions and the actions they dispatch. It does not
 // run VoiceOver itself.
 func TestUIKitViewAccessibilityContracts(t *testing.T) {
+	t.Parallel()
 	runUIKitCatalystChecks(t, `
 import UIKit
 

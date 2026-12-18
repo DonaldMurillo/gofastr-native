@@ -80,6 +80,7 @@ func TestPushInboxCallbackWiring(t *testing.T) {
 }
 
 func TestPushInboxSwiftCallbacks(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	dir := t.TempDir()
 	resultFile := filepath.Join(dir, "result.json")

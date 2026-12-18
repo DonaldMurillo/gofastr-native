@@ -12,6 +12,7 @@ import (
 )
 
 func TestAndroidKeepAwakeWiring(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		t.Helper()
 		source, err := renderandroid.Sources.ReadFile(name)
@@ -67,6 +68,7 @@ func TestAndroidKeepAwakeWiring(t *testing.T) {
 }
 
 func TestAndroidKeepAwakeWindowFlags(t *testing.T) {
+	t.Parallel()
 	javac, java := jdkTool("javac"), jdkTool("java")
 	if javac == "" || java == "" {
 		t.Skip("JDK unavailable")
