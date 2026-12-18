@@ -30,7 +30,16 @@ const (
 	CacheDirEnv = "GOFASTR_SWIFT_CACHE"
 
 	defaultPrepareTimeout = 5 * time.Minute
+	commandWaitDelay      = 5 * time.Second
 )
+
+func xcrunCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "xcrun", args...)
+	// Ensure a cancelled or timed-out driver cannot block CombinedOutput
+	// indefinitely if child swift-frontend processes keep stdout/stderr open.
+	cmd.WaitDelay = commandWaitDelay
+	return cmd
+}
 
 var (
 	sdkMu          sync.Mutex
@@ -445,6 +454,16 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	}
 	sdkMu.Unlock()
 
+	// Clean up any leftover temp or stale directories for this key from a
+	// previously killed process (safe because we hold the per-key lock).
+	for _, pattern := range []string{key + ".tmp.*", key + ".stale.*"} {
+		if matches, _ := filepath.Glob(filepath.Join(objectsRoot, pattern)); len(matches) > 0 {
+			for _, m := range matches {
+				_ = os.RemoveAll(m)
+			}
+		}
+	}
+
 	tmpDir, err := os.MkdirTemp(objectsRoot, key+".tmp.")
 	if err != nil {
 		return nil, err
@@ -491,7 +510,7 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	args = append(args, "-output-file-map", ofmPath)
 	args = append(args, tmpSrcs...)
 
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+	if out, err := xcrunCommand(ctx, args...).CombinedOutput(); err != nil {
 		prepErr := fmt.Errorf("precompile Swift base %s: %w\n%s", spec.ModuleName, err, out)
 		if ctx.Err() == nil {
 			sdkMu.Lock()
@@ -566,7 +585,7 @@ func (p *Precompiled) CompileExtrasOutput(ctx context.Context, outDir string, pa
 	for _, o := range extraObjs {
 		args = append(args, "-o", o)
 	}
-	out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput()
+	out, err := xcrunCommand(ctx, args...).CombinedOutput()
 	if err != nil {
 		return nil, string(out), fmt.Errorf("compile Swift files: %w\n%s", err, out)
 	}
@@ -644,7 +663,7 @@ func (p *Precompiled) LinkExecutableSplit(ctx context.Context, workDir, exePath,
 			args = append(args, p.SrcPaths...)
 			args = append(args, "-o", outObj)
 
-			if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+			if out, err := xcrunCommand(ctx, args...).CombinedOutput(); err != nil {
 				errMu.Lock()
 				if firstErr == nil {
 					firstErr = fmt.Errorf("compile Swift file %s: %w\n%s", filepath.Base(prim), err, out)
@@ -669,7 +688,7 @@ func (p *Precompiled) linkObjectsToExecutable(ctx context.Context, exePath strin
 	args = append(args, "-o", exePath)
 	args = append(args, extraObjs...)
 	args = append(args, p.ObjPaths...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+	if out, err := xcrunCommand(ctx, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("link Swift executable: %w\n%s", err, out)
 	}
 	return nil
@@ -691,7 +710,7 @@ func (p *Precompiled) LinkLibrary(ctx context.Context, workDir, libPath string, 
 	args = append(args, "-o", libPath)
 	args = append(args, extraObjs...)
 	args = append(args, p.ObjPaths...)
-	if out, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
+	if out, err := xcrunCommand(ctx, args...).CombinedOutput(); err != nil {
 		return fmt.Errorf("link Swift library: %w\n%s", err, out)
 	}
 	return nil

@@ -114,6 +114,7 @@ func TestAffectedSelectionRepo(t *testing.T) {
 	for _, f := range []string{
 		"nativeui/nativeuitest/session.go",
 		"browsersim/sim.go",
+		"mobilehost/host.go",
 	} {
 		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
 		if err != nil {
