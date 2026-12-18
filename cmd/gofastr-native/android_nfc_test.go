@@ -18,6 +18,7 @@ import (
 )
 
 func TestAndroidNFCBuildGating(t *testing.T) {
+	t.Parallel()
 	const (
 		permission = `<uses-permission android:name="android.permission.NFC" />`
 		feature    = `<uses-feature android:name="android.hardware.nfc" android:required="false" />`
@@ -74,6 +75,7 @@ func TestAndroidNFCBuildGating(t *testing.T) {
 }
 
 func TestAndroidNFCHostOwnership(t *testing.T) {
+	t.Parallel()
 	services, err := renderandroid.Sources.ReadFile("Services.java")
 	if err != nil {
 		t.Fatal(err)
@@ -108,6 +110,7 @@ func TestAndroidNFCHostOwnership(t *testing.T) {
 }
 
 func TestAndroidNFCLegacyHello(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -232,6 +235,7 @@ class NfcLegacyHelloChecks {
 }
 
 func TestAndroidNFCHelloOperationAdvertisement(t *testing.T) {
+	t.Parallel()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")
@@ -509,6 +513,7 @@ class NfcHelloAdvertisementChecks {
 }
 
 func TestAndroidNFCProvider(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("testdata/NfcReaderFixture.java")
 	if err != nil {
 		t.Fatal(err)

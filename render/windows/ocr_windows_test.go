@@ -1,3 +1,5 @@
+//gofastr:test-reads examples/gallery/gallery/testdata/ocr.png
+
 package windows
 
 import (

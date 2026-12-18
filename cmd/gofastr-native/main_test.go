@@ -1,3 +1,5 @@
+//gofastr:test-reads render/android/ render/ios/ extension/ examples/notes/ examples/gallery/ examples/starter/ examples/customcomponent/ cmd/gofastr-devices/
+
 package main
 
 import (

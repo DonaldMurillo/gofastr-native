@@ -13,6 +13,8 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/wallet"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func TestIOSWalletAssetsAndCodes(t *testing.T) {
@@ -162,31 +164,22 @@ func TestIOSWalletSDKCompilation(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires macOS")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
 		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	arch := runtime.GOARCH
-	if arch == "amd64" {
-		arch = "x86_64"
-	}
-	host, err := filepath.Glob("../../render/ios/*.swift")
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	dir := t.TempDir()
 	catalog := filepath.Join(dir, "WalletCatalog.swift")
 	def := mustDefinition(t, validConfig())
 	if err := os.WriteFile(catalog, []byte("func installWallet() { MobileServiceExtensions.install(["+
-		def.Manifest.IOS.Factory+".self]) }\n"), 0600); err != nil {
+		def.Manifest.IOS.Factory+".self]) }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := []string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-emit-module",
-		"-module-name", "GofastrHost", "-emit-module-path", filepath.Join(dir, "GofastrHost.swiftmodule"),
-		"-target", arch + "-apple-ios16.0-simulator", "-sdk", strings.TrimSpace(string(sdk)), catalog}
-	args = append(args, host...)
-	args = append(args, def.Manifest.IOS.Sources...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile wallet with UIKit host: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("compile wallet with UIKit host: %v", err)
+	}
+	extras := append([]string{catalog}, def.Manifest.IOS.Sources...)
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
+		t.Fatalf("compile wallet with UIKit host: %v", err)
 	}
 }

@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidCameraControlState(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -36,6 +37,7 @@ func TestAndroidCameraControlState(t *testing.T) {
 }
 
 func TestAndroidCameraAdapter(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -84,6 +86,7 @@ func TestAndroidCameraAdapter(t *testing.T) {
 }
 
 func TestAndroidCameraCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

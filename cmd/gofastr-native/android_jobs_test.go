@@ -15,6 +15,7 @@ import (
 )
 
 func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
+	t.Parallel()
 	a := nativeApp(t)
 	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
 	if err != nil {
@@ -94,6 +95,7 @@ func TestAndroidNamedBackgroundJobsManifestAndHost(t *testing.T) {
 }
 
 func TestAndroidNamedBackgroundJobIDs(t *testing.T) {
+	t.Parallel()
 	first, err := parseAndroidBackgroundJobs("sync, upload")
 	if err != nil {
 		t.Fatal(err)
@@ -123,6 +125,7 @@ func TestAndroidNamedBackgroundJobIDs(t *testing.T) {
 }
 
 func TestAndroidNamedBackgroundJobsCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)
@@ -146,6 +149,7 @@ func TestAndroidNamedBackgroundJobsCompileAgainstSDK(t *testing.T) {
 }
 
 func TestAndroidNamedBackgroundJobsScheduler(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil || exec.Command(javac, "-version").Run() != nil {
 		t.Skip("JDK unavailable")

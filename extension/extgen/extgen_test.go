@@ -1,3 +1,5 @@
+//gofastr:test-reads render/ios/
+
 package extgen
 
 import (

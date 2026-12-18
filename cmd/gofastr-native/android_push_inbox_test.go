@@ -21,6 +21,7 @@ import (
 // Go accepts. Run the real helpers from Push.java and check their output with
 // the Go rules.
 func TestAndroidPushInboxValuesPassGoValidation(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")

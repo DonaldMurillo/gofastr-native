@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidMultiImportBehavior(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("JDK unavailable")
@@ -77,6 +78,7 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 }
 
 func TestAndroidMultiImportLegacyHelloDowngrade(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -186,6 +188,7 @@ class AndroidMultiImportHelloDowngrade {
 }
 
 func TestAndroidMultiImportWiringAndManifest(t *testing.T) {
+	t.Parallel()
 	activity, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)

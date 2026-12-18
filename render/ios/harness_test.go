@@ -1,3 +1,5 @@
+//gofastr:test-reads extension/arkit/GofastrAR.swift extension/maps/GofastrMaps.swift extension/media/GofastrMedia.swift nativeui/testdata/text_input_fit.json cmd/gofastr-native/templates/ios/App.swift.tmpl render/webview/
+
 package ios
 
 import (
@@ -10,45 +12,40 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 )
 
-var (
-	swiftModuleCacheMu  sync.Mutex
-	swiftModuleCacheDir string
-)
-
-func TestMain(m *testing.M) {
-	dir, err := os.MkdirTemp("", "gofastr-ios-module-cache-")
-	if err == nil {
-		swiftModuleCacheDir = dir
-	}
-	code := m.Run()
-	if dir != "" {
-		_ = os.RemoveAll(dir)
-	}
-	os.Exit(code)
+// sharedSwiftModuleCache returns a process- and cross-package-shared
+// Clang/Swift module cache directory partitioned by target kind ("macosx",
+// "iphonesimulator", "maccatalyst") so repeated swiftc invocations reuse
+// compiled SDK modules.
+func sharedSwiftModuleCache(t *testing.T, target, _ string) string {
+	t.Helper()
+	return swiftcheck.ModuleCache(t, target)
 }
 
-// sharedSwiftModuleCache returns a process-shared Clang/Swift module cache
-// directory partitioned by target kind ("macosx", "iphonesimulator", "maccatalyst")
-// so repeated swiftc invocations in one go test run reuse compiled SDK modules.
-func sharedSwiftModuleCache(t *testing.T, target, fallbackDir string) string {
+func uikitCatalystBaseSpec(t *testing.T) swiftcheck.BaseSpec {
 	t.Helper()
-	swiftModuleCacheMu.Lock()
-	base := swiftModuleCacheDir
-	swiftModuleCacheMu.Unlock()
-	if base == "" {
-		return filepath.Join(fallbackDir, "module-cache")
+	sdk, err := swiftcheck.SDKPath("macosx")
+	if err != nil {
+		t.Fatalf("find Mac Catalyst SDK: %v", err)
 	}
-	path := filepath.Join(base, target)
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatal(err)
+	frameworks := filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks")
+	return swiftcheck.BaseSpec{
+		SDK:         "macosx",
+		Partition:   "maccatalyst",
+		Target:      simulatorArchitecture() + "-apple-ios16.0-macabi",
+		ModuleName:  "UIKitChecks",
+		CompileArgs: []string{"-F", frameworks},
+		LinkArgs:    []string{"-F", frameworks},
+		Sources:     swiftcheck.SourcesFromFS(t, Sources),
 	}
-	return path
 }
 
 // requireSwift skips executable Swift checks unless the macOS toolchain is present.
@@ -135,13 +132,56 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	if err := os.WriteFile(checksPath, []byte(checks), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
 	executable := filepath.Join(directory, name)
-	arguments = append(arguments, checksPath, "-o", executable)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "xcrun", arguments...).CombinedOutput(); err != nil {
-		t.Fatalf("%s: %v\n%s", compileErr, err, output)
+
+	// When pre includes the full rendererSourceFiles base, reuse precompiled
+	// object files from the shared Swift object cache instead of recompiling
+	// all 35 Foundation sources per test.
+	var flags, swiftFiles []string
+	for _, arg := range pre {
+		if strings.HasSuffix(arg, ".swift") && !strings.HasPrefix(arg, "-") {
+			swiftFiles = append(swiftFiles, arg)
+		} else {
+			flags = append(flags, arg)
+		}
+	}
+	baseSet := make(map[string]bool, len(rendererSourceFiles))
+	for _, n := range rendererSourceFiles {
+		baseSet[n] = true
+	}
+	var matchedBase []string
+	var extraSwift []string
+	for _, f := range swiftFiles {
+		bn := filepath.Base(f)
+		if baseSet[bn] && filepath.Dir(f) == directory {
+			matchedBase = append(matchedBase, bn)
+		} else {
+			extraSwift = append(extraSwift, f)
+		}
+	}
+	if len(matchedBase) == len(rendererSourceFiles) && slices.Equal(matchedBase, rendererSourceFiles) {
+		precompiled, err := swiftcheck.Prepare(ctx, t, swiftcheck.BaseSpec{
+			SDK:         "macosx",
+			Partition:   "macosx",
+			ModuleName:  "GofastrFoundationChecks",
+			CompileArgs: flags,
+			Sources:     swiftcheck.SourcesFromFS(t, Sources, rendererSourceFiles...),
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", compileErr, err)
+		}
+		allExtras := append(extraSwift, checksPath)
+		if err := precompiled.LinkExecutable(ctx, directory, executable, true, nil, allExtras...); err != nil {
+			t.Fatalf("%s: %v", compileErr, err)
+		}
+	} else {
+		arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-j", strconv.Itoa(swiftcheck.Jobs()), "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
+		arguments = append(arguments, checksPath, "-o", executable)
+		if output, err := exec.CommandContext(ctx, "xcrun", arguments...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", compileErr, err, output)
+		}
 	}
 	if runErr != "" {
 		if output, err := exec.CommandContext(ctx, executable, post...).CombinedOutput(); err != nil {
@@ -214,7 +254,6 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	t.Helper()
 	requireSwift(t)
 	directory := t.TempDir()
-	sources := swiftDirectorySources(t, directory, Sources)
 	contents := filepath.Join(directory, "UIKitChecks.app", "Contents")
 	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
 		t.Fatal(err)
@@ -233,22 +272,15 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	if err := os.WriteFile(fixture, []byte(program), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sdkOutput, err := exec.Command("xcrun", "--sdk", "macosx", "--show-sdk-path").Output()
-	if err != nil {
-		t.Fatalf("find Mac Catalyst SDK: %v", err)
-	}
-	sdk := strings.TrimSpace(string(sdkOutput))
 	executable := filepath.Join(contents, "MacOS", "UIKitChecks")
-	args := []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-sdk", sdk,
-		"-target", simulatorArchitecture() + "-apple-ios16.0-macabi",
-		"-F", filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks"),
-		"-module-cache-path", sharedSwiftModuleCache(t, "maccatalyst", directory)}
-	args = append(args, sources...)
-	args = append(args, fixture, "-o", executable)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, "xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("compile UIKit check: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(ctx, t, uikitCatalystBaseSpec(t))
+	if err != nil {
+		t.Fatalf("compile UIKit check: %v", err)
+	}
+	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, fixture); err != nil {
+		t.Fatalf("compile UIKit check: %v", err)
 	}
 	run, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
