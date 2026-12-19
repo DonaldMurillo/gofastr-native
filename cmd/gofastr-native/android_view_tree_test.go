@@ -2263,6 +2263,7 @@ class DisplayRootSyncFixture {
     int background() { return 0xFFFFFFFF; }
     int themeBackgroundColor(JSONObject theme, int fb) { return theme != null ? theme.bgColor : fb; }
     void applyScreenTheme(Frame f) { themeApplied++; }
+    void applyModalScreenTheme(Frame frame) { if (frame != null && frame.modalBody != null) frame.modalBody.setBackgroundColor(themeBackgroundColor(frame.screen == null ? null : frame.screen.optJSONObject("theme"), background())); }
     LinearLayout column() { return new LinearLayout(); }
     LinearLayout row() { return new LinearLayout(); }
     Window getWindow() { return new Window(); }
