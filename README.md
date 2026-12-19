@@ -88,7 +88,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `nativeui/` | Screens and actions defined in Go, routing, and the runtime that coordinates drafts and actions. |
 | `behavior/` | Editor checkpoints and draft storage that do not depend on a renderer. |
 | `device/` | Typed services including files, contacts, audio and video, calendars, notifications, jobs, motion, location, Bluetooth LE, NFC, passkeys, purchases and widgets. See the [service guides](docs/README.md#device-services). |
-| `extension/` | File, component and service APIs, with `arkit`, `barcode`, `blockeditor`, `camera`, `canvas`, `capture`, `car`, `geocoding`, `haptics`, `health`, `maps`, `media`, `medialibrary`, `nearby`, `offlinemaps`, `photos`, `qr`, `transfers`, `usb`, `wallet` and `watch`. See the [extension guides](docs/README.md#extensions-and-plugins) for platform limits. |
+| `extension/` | File, component and service APIs, with `arkit`, `barcode`, `blockeditor`, `camera`, `canvas`, `capture`, `car`, `geocoding`, `haptics`, `health`, `maps`, `media`, `medialibrary`, `nearby`, `offlinemaps`, `photos`, `qr`, `rtc`, `transfers`, `usb`, `wallet` and `watch`. See the [extension guides](docs/README.md#extensions-and-plugins) for platform limits. |
 | `render/ios/`, `render/android/` | UIKit (Swift) and Android views (Java), compiled into the app without an Xcode project or Gradle. |
 | `render/webview/` | The WebView renderer for the same definitions, with its component styles in `render/webview/mobileui`. |
 | `render/desktop/` | A GoFastr desktop host for Windows, macOS and Linux with composable Go views, custom GPU drawing, and optional Windows controls. |
