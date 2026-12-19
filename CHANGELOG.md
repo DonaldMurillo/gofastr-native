@@ -7,6 +7,33 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Added
+
+- Add `Screen.Composer` (`nativeui.Composer`), an inline text composer pinned
+  to the bottom of a screen that sends trimmed text to a declared route action
+  under `ValueKey` (default `"body"`) without navigating away. UIKit, native
+  Android and WebView draw it; Desktop GPU, AppKit, Linux GTK, Win32,
+  `nativeframe` and the TUI ignore it, so its action is unreachable there.
+  `MaxLength` (default `nativeui.DefaultComposerMaxLength`, 2000 code points;
+  at most `nativeui.MaxComposerLength`, 8192) is enforced by Go before the
+  handler runs and by each renderer's input. Composer actions are committing
+  actions. Text is cleared only after Go confirms the send and is kept when the
+  handler rejects it. `AutoScroll` follows new content without pulling a
+  reader out of history. See `docs/composer.md`.
+
+### Changed
+
+- UIKit: a pop or dismiss returned by a committing action (`commit: true` or a
+  composer send) now makes revealed lists, tables, rich text and view trees
+  re-read, including lists that skip their appear refresh. Non-committing
+  pops and dismissals, such as Cancel, do not. Plain text screens with images,
+  attachments, progress or components now re-read the whole screen with
+  `render-screen` on re-appear or resume after such a mutation, so their
+  title, prompt, actions and text update too; without a mutation they keep the
+  image-only refresh, and file preview screens always do.
+- UIKit: navigation titles and tab placeholder titles are set when the
+  controller is created, so bar titles appear without a flash after layout.
+
 ## v0.8.0 (2026-12-18)
 
 ### Composable views, gestures, and runtime

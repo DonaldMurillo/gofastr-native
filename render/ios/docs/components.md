@@ -263,6 +263,33 @@ list of 129 rows and that tapping the last row pushes its destination.
 Interactive iOS Simulator runs, physical iOS devices, VoiceOver, and Dynamic
 Type visual checks are **NOT RUN**.
 
+## Inline composer and revealed-screen refresh
+
+`MobileComposerBar` draws `Screen.Composer` above `view.keyboardLayoutGuide`
+on every screen kind. Authoring rules are in
+[inline text composer](../../../docs/composer.md). The bar stops input at
+`maxLength` UTF-16 units, sends trimmed text through `perform` as a
+committing action, and clears the field only when `complete` confirms the
+send; a handler validation error keeps the text.
+
+Screens without a list, table, form, view, rich text or file preview, but with
+component views (plain text screens with images, attachments, progress or
+components), re-read the whole screen with v1 `render-screen` instead of
+`render-media`, so their title, prompt, actions, text and composer update too.
+They do this only when `host.mutationRevision` has moved since they rendered:
+on re-appear, on `resumeVisibleReads()`, and after their own inline action.
+Without a mutation they keep the old `render-media` image refresh. File
+preview screens always keep `render-media`, so their PDF preview resumes.
+
+`host.mutationRevision` moves after an inline action with no navigation (as
+before) and after a pop or dismiss returned by a committing action: an
+`Action` with `commit: true` or a composer send. A pop or dismiss from a
+non-committing action, such as Cancel, does not move it, so revealed lists
+(including `skipRefreshOnAppear` lists), tables, rich text and view trees do
+not reload for it. `MobileRevealRefresh` holds both decisions, and
+`TestUIKitComposerRuntime` runs them on Mac Catalyst together with send
+enabling, accessibility labels, the length limit and clear-on-success.
+
 ## Verification and next-time notes
 
 Executable optimized Foundation checks cover real old/new DTO decoding, disabled

@@ -698,6 +698,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (entering) {
             if (bar != null) bar.setVisibility(View.GONE);
             if (tabs != null) tabs.setVisibility(View.GONE);
+            if (current != null && current.composerBar != null) current.composerBar.setVisibility(View.GONE);
             VideoPlayer target = pipOwner != null ? pipOwner : (current != null ? current.video : null);
             if (isFrameVideoEligibleForPictureInPicture(current, target)) {
                 if (pipFrame != null && pipFrame != current) {
@@ -737,6 +738,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 current.video.setPictureInPictureMode(false);
             }
             if (bar != null) bar.setVisibility(View.VISIBLE);
+            if (current != null && current.composerBar != null) current.composerBar.setVisibility(View.VISIBLE);
             toolbar();
         }
     }
@@ -1424,14 +1426,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             services.brightness.invalidate();
             services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
-            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
+            View tokenHost=current.displayRoot()!=null?current.displayRoot():current.scroll;
+            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(tokenHost.getWindowToken(),0);
         }
         // An in-place refresh keeps the live scroll position and control focus.
         boolean changingFrame=current!=frame;
         current=frame;
         Runnable restoreViewState=()->{
             if(frame!=current)return;
-            frame.scroll.scrollTo(0,frame.scrollY);
+            if(frame.consumeInitialComposerAutoScroll()) {
+                frame.scrollContentToBottom();
+            } else if(frame.fullBleedHost==null) {
+                frame.scroll.scrollTo(0,frame.scrollY);
+            }
             frame.restoreFocus();
         };
         for(ArrayList<Frame> stack:stacks.values())for(Frame retained:stack)if(retained!=frame && retained.routeDialog!=null)retained.routeDialog.hide();
@@ -1456,7 +1463,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             frame.routeDialog.show();if(window!=null){window.setGravity(Gravity.BOTTOM);window.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
             if(foreground)frame.resumeComponents();
             toolbar();
-            if(changingFrame)frame.scroll.post(restoreViewState);
+            if(changingFrame){View postTarget=frame.displayRoot();(postTarget!=null?postTarget:frame.scroll).post(restoreViewState);}
             return;
         }
         keepAwake.show(frame,getWindow());
@@ -1464,12 +1471,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // detaching them would destroy a camera or video surface every update.
         syncDisplayRoot(frame);
         if(foreground)frame.resumeComponents();
-        if(changingFrame)frame.scroll.post(restoreViewState);
+        if(changingFrame){View postTarget=frame.displayRoot();(postTarget!=null?postTarget:frame.scroll).post(restoreViewState);}
         toolbar(); if(foreground && !frame.busy) watch(frame);
     }
     private void toolbar() {
         if(current==null) return;
-        Frame f=current;f.syncSliderInteractivity();f.listRenderer.setInteractive(canAct(f));LinearLayout bar=f.modal && f.modalBar!=null?f.modalBar:this.bar;bar.removeAllViews();if(!f.modal)tabs.removeAllViews();
+        Frame f=current;f.syncSliderInteractivity();f.updateComposerSendState();f.listRenderer.setInteractive(canAct(f));LinearLayout bar=f.modal && f.modalBar!=null?f.modalBar:this.bar;bar.removeAllViews();if(!f.modal)tabs.removeAllViews();
         JSONObject theme = f.screen.optJSONObject("theme");
         int barBg = themeBackgroundColor(theme, background());
         bar.setPadding(dp(8),dp(6),dp(12),dp(6));bar.setMinimumHeight(dp(64));bar.setBackgroundColor(barBg);
@@ -1499,6 +1506,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             Button overflow=iconButton("More actions","more","native.more",v->showActionMenu(v,more,()->!f.busy,a->action(f,a.optString("id"),null))); overflow.setContentDescription("More actions");overflow.setEnabled(!f.busy && !f.uncertain); bar.addView(overflow);
         }
         if (f.tableView != null) f.tableView.syncInteractive();
+        if (f.composerBar != null) f.composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
         JSONArray models=JSON.array(f.screen,"tabs");
         bar.setVisibility(inPictureInPictureMode || isFullBleed(f.screen) ? View.GONE : View.VISIBLE);
         if(f.modal)return;
@@ -1692,6 +1700,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         mutate(f,kind,extras,extra,accepted,rejected,brightnessReceipt,null);
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {
+        mutate(f,kind,extras,extra,accepted,rejected,brightnessReceipt,orientationReceipt,null);
+    }
+    // settledAccepted runs only once the read-only complete reply confirms the
+    // action without an error. accepted runs as soon as Go admits the action,
+    // which is too early for anything the handler may still reject.
+    private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
         // A pause or screen change ends the action's foreground authority.
         boolean activeWindow = foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
@@ -1723,7 +1737,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -1738,6 +1752,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(f.retired)return;
                     f.busy=false;f.settling=false; f.adoptEditor(settled,revision); toolbar();
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
+                    if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
                     if(response!=null) applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);
@@ -2077,14 +2092,66 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void failure(String message,Exception e) { if(e!=null)Log.e("gofastr-native",message,e); if(destroyed)return; if(current!=null)current.status(message); else { viewport.removeAllViews(); viewport.addView(text(message,18)); } }
     static void put(JSONObject object,String key,Object value) { try { object.put(key,value); }catch(Exception e){throw new IllegalArgumentException(e);} }
 
+    static String composerValueKey(JSONObject composer) {
+        String key = composer == null ? "" : composer.optString("valueKey", "");
+        return key.isEmpty() ? "body" : key;
+    }
+    static String composerSendLabel(JSONObject composer) {
+        String label = composer == null ? "" : composer.optString("sendLabel", "").trim();
+        return label.isEmpty() ? "Send" : label;
+    }
+    static int composerMaxLength(JSONObject composer) {
+        int max = composer == null ? 0 : composer.optInt("maxLength", 0);
+        return max <= 0 ? 2000 : Math.min(max, 8192);
+    }
+    static String composerInputDescription(JSONObject composer) {
+        String placeholder = composer == null ? "" : composer.optString("placeholder", "");
+        return placeholder.isEmpty() ? "Message" : placeholder;
+    }
+    static boolean composerEditorActionSubmits(int actionId, int sendActionId, boolean enterKeyDown) {
+        return actionId == sendActionId || enterKeyDown;
+    }
+    // The runtime's reply to a rejected action carries both response and
+    // error, so only a reply with a response and no error confirms a send.
+    static boolean composerSettledAccepted(JSONObject settled) {
+        return settled != null && settled.has("response") && settled.optJSONObject("error") == null;
+    }
+    static String composerTrimmedPayload(String raw) {
+        return raw == null ? "" : raw.trim();
+    }
+    static boolean composerCanSubmit(JSONObject composer, String raw, boolean canAct, boolean sending) {
+        return composer != null
+                && !composer.optBoolean("disabled", false)
+                && !composer.optString("action", "").isEmpty()
+                && canAct
+                && !sending
+                && !composerTrimmedPayload(raw).isEmpty();
+    }
+    static Map<String, String> composerActionValues(JSONObject composer, String raw) {
+        return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
+    }
+    static boolean composerIsNearBottom(int contentBottom, int scrollHeight, int paddingBottom, int scrollY, int thresholdPx) {
+        int maxY = Math.max(0, contentBottom - scrollHeight + paddingBottom);
+        return (maxY - scrollY) <= thresholdPx;
+    }
+    static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
+        if (composer == null || !composer.optBoolean("autoScroll", false)) return false;
+        if (pendingSendScroll || !didInitialAutoScroll) return true;
+        return nearBottom;
+    }
+
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout content,rows,media,detailsPanel; TextView status,richTextView;Button detailsToggle;
-        View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
+        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
+        boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
+        View displayRoot() {
+            if (composerHost != null) return composerHost;
+            return fullBleedHost != null ? fullBleedHost : scroll;
+        }
         final RichText richText=new RichText();
         ViewTree viewTree;
         final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
@@ -2111,7 +2178,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         View retainedFocus;String retainedFocusTag="";int caretStart,caretEnd;boolean retainedKeyboard;
         final Runnable checkpointTask=()->checkpoint(this,null);
         Runnable searchTask;
-        void rememberFocus(){retainedFocus=scroll.findFocus();retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();scroll.getWindowVisibleDisplayFrame(visible);retainedKeyboard=scroll.getRootView().getHeight()-visible.bottom>dp(180);if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
+        void rememberFocus(){View root=displayRoot();retainedFocus=root!=null?root.findFocus():null;retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();View anchor=root!=null?root:scroll;if(anchor!=null){anchor.getWindowVisibleDisplayFrame(visible);retainedKeyboard=anchor.getRootView().getHeight()-visible.bottom>dp(180);}else{retainedKeyboard=false;}if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
         void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
         void status(String message) {
             if (status != null) {
@@ -2594,11 +2661,172 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 fullBleedHost = null;
                 viewTree=null;
             }
+            syncComposerBar(screen.optJSONObject("composer"));
             syncPictureInPictureLayout();
             if (this == current) {
                 syncDisplayRoot(this);
             }
+            if (shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))) {
+                scrollContentToBottom();
+            }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
+        }
+        boolean consumeInitialComposerAutoScroll() {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            if (!didInitialAutoScroll && composer != null && composer.optBoolean("autoScroll", false)) {
+                didInitialAutoScroll = true;
+                return true;
+            }
+            return false;
+        }
+        boolean isScrollNearBottom() {
+            if (scroll == null || fullBleedHost != null) return false;
+            View child = scroll.getChildAt(0);
+            if (child == null) return true;
+            return composerIsNearBottom(child.getBottom(), scroll.getHeight(), scroll.getPaddingBottom(), scroll.getScrollY(), dp(80));
+        }
+        boolean shouldAutoScrollOnRefresh(JSONObject composer) {
+            if (composer == null || !composer.optBoolean("autoScroll", false)) {
+                composerAutoScrollPending = false;
+                return false;
+            }
+            if (this != current && !didInitialAutoScroll) return false;
+            boolean pending = composerAutoScrollPending;
+            boolean should = composerShouldAutoScrollOnRefresh(composer, didInitialAutoScroll, pending, isScrollNearBottom());
+            if (should) {
+                composerAutoScrollPending = false;
+                didInitialAutoScroll = true;
+            }
+            return should;
+        }
+        void scrollContentToBottom() {
+            if (scroll == null || fullBleedHost != null) return;
+            scroll.post(() -> {
+                if (!retired && scroll != null && fullBleedHost == null) {
+                    View child = scroll.getChildAt(0);
+                    if (child != null) {
+                        scroll.scrollTo(0, Math.max(0, child.getBottom() - scroll.getHeight() + scroll.getPaddingBottom()));
+                    }
+                }
+            });
+        }
+        void updateComposerSendState() {
+            if (composerInput == null || composerSend == null) return;
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            boolean disabled = composer == null || composer.optBoolean("disabled", false);
+            composerInput.setEnabled(!disabled && !composerSending);
+            String currentText = composerInput.getText() == null ? "" : composerInput.getText().toString();
+            composerSend.setEnabled(composerCanSubmit(composer, currentText, canAct(this), composerSending));
+        }
+        void submitComposer() {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            String raw = composerInput == null || composerInput.getText() == null ? "" : composerInput.getText().toString();
+            if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
+            composerSending = true;
+            updateComposerSendState();
+            // Keep the text until complete confirms the send: a handler
+            // validation error must leave the message for the user to fix.
+            mutate(this, "action", JSON.object("action", composer.optString("action")),
+                    composerActionValues(composer, raw),
+                    null,
+                    () -> {
+                        composerSending = false;
+                        updateComposerSendState();
+                    },
+                    null, null,
+                    () -> {
+                        composerSending = false;
+                        if (composerInput != null) composerInput.setText("");
+                        JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
+                        if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                            composerAutoScrollPending = true;
+                        }
+                        updateComposerSendState();
+                    });
+        }
+        void syncComposerBar(JSONObject composer) {
+            View primary = fullBleedHost != null ? fullBleedHost : scroll;
+            if (composer == null) {
+                composerAutoScrollPending = false;
+                if (composerHost != null) {
+                    composerHost.removeAllViews();
+                    composerHost = null;
+                    composerBar = null;
+                    composerInput = null;
+                    composerSend = null;
+                    composerSending = false;
+                }
+                return;
+            }
+            if (composerHost == null) {
+                composerHost = column();
+                composerBar = column();
+                composerBar.setBackgroundColor(appearance.surface());
+                View divider = new View(GofastrActivity.this);
+                divider.setBackgroundColor(appearance.border());
+                composerBar.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+                LinearLayout row = row();
+                row.setPadding(dp(12), dp(8), dp(12), dp(8));
+                composerInput = new EditText(GofastrActivity.this);
+                composerInput.setSingleLine(true);
+                composerInput.setTextSize(16);
+                composerInput.setTextColor(ink());
+                composerInput.setHintTextColor(muted());
+                composerInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                composerInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+                if (screen.has("protection")) {
+                    composerInput.setInputType(composerInput.getInputType() | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+                    composerInput.setSaveEnabled(false);
+                    if (android.os.Build.VERSION.SDK_INT >= 26) {
+                        composerInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+                        composerInput.setImeOptions(composerInput.getImeOptions() | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+                    }
+                }
+                appearance.apply(composerInput, Appearance.Tone.INPUT);
+                composerInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+                identify(composerInput, "native.composer.input");
+                composerInput.addTextChangedListener(watcher(next -> updateComposerSendState()));
+                composerInput.setOnEditorActionListener((v, actionId, event) -> {
+                    if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
+                            event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                                && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                        submitComposer();
+                        return true;
+                    }
+                    return false;
+                });
+                composerInput.setOnFocusChangeListener((v, hasFocus) -> {
+                    JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
+                    if (hasFocus && currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                        scrollContentToBottom();
+                    }
+                });
+                LinearLayout.LayoutParams inputLayout = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                inputLayout.rightMargin = dp(8);
+                row.addView(composerInput, inputLayout);
+                composerSend = button(composerSendLabel(composer), "native.composer.send", v -> submitComposer());
+                appearance.apply(composerSend, Appearance.Tone.PRIMARY);
+                composerSend.setPadding(dp(16), dp(10), dp(16), dp(10));
+                row.addView(composerSend, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                composerBar.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            if (primary != null && (composerHost.getChildCount() != 2 || composerHost.getChildAt(0) != primary || composerHost.getChildAt(1) != composerBar)) {
+                composerHost.removeAllViews();
+                if (primary.getParent() instanceof ViewGroup) ((ViewGroup) primary.getParent()).removeView(primary);
+                if (composerBar.getParent() instanceof ViewGroup) ((ViewGroup) composerBar.getParent()).removeView(composerBar);
+                composerHost.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+                composerHost.addView(composerBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            String placeholder = composer.optString("placeholder", "");
+            composerInput.setHint(placeholder);
+            composerInput.setContentDescription(composerInputDescription(composer));
+            // LengthFilter counts UTF-16 units, never more code points than Go allows.
+            composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});
+            String sendLabel = composerSendLabel(composer);
+            composerSend.setText(sendLabel);
+            composerSend.setContentDescription(sendLabel);
+            composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
+            updateComposerSendState();
         }
         private boolean componentsVisible;
         void reconcileComponents() {
@@ -2656,7 +2884,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

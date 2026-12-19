@@ -218,6 +218,7 @@ public class VideoPipHarness extends Activity {
         boolean componentsVisible = true;
         ScrollView scroll = new ScrollView(VideoPipHarness.this);
         LinearLayout content = new LinearLayout(VideoPipHarness.this);
+        LinearLayout composerBar;
         LinearLayout rows = new LinearLayout(VideoPipHarness.this);
         LinearLayout media = new LinearLayout(VideoPipHarness.this);
         Legacy legacy;
@@ -344,6 +345,7 @@ public class VideoPipHarness extends Activity {
         host.enterPipException = null;
 
         // Enter PiP: verify clamped Rational(239, 100), chrome hidden, PlaybackEvent emitted with pictureInPicture:true.
+        frame.composerBar = new LinearLayout(host);
         check(player.enterPictureInPicture(), "enterPictureInPicture failed");
         check(host.lastPipParams != null
                 && host.lastPipParams.aspectRatio.getNumerator() == 239
@@ -353,6 +355,7 @@ public class VideoPipHarness extends Activity {
         check(host.inPictureInPictureMode && host.pipOwner == player && player.isInPictureInPictureMode(),
                 "PiP mode not active after onPictureInPictureModeChanged(true)");
         check(host.bar.visibility == View.GONE && host.tabs.visibility == View.GONE
+                && frame.composerBar.visibility == View.GONE
                 && player.titleView().visibility == View.GONE && player.controlsBar().visibility == View.GONE
                 && player.seekBar().visibility == View.GONE,
                 "activity/player chrome not hidden during PiP");
@@ -372,6 +375,7 @@ public class VideoPipHarness extends Activity {
         check(!host.inPictureInPictureMode && host.pipOwner == null && !player.isInPictureInPictureMode(),
                 "PiP exit did not clear mode/owner");
         check(host.bar.visibility == View.VISIBLE && host.tabs.visibility == View.VISIBLE
+                && frame.composerBar.visibility == View.VISIBLE
                 && player.titleView().visibility == View.VISIBLE && player.controlsBar().visibility == View.VISIBLE
                 && player.seekBar().visibility == View.VISIBLE,
                 "PiP exit did not restore chrome");
