@@ -11,6 +11,7 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
 func validateFields(fields []Field, keys map[string]bool, form bool) error {
@@ -22,8 +23,8 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 			return errors.New("nativeui: invalid or duplicate field")
 		}
 		keys[field.Key] = true
-		if field.Kind != "select" && len(field.Options) != 0 {
-			return errors.New("nativeui: only select fields accept options")
+		if field.Kind != "select" && field.Kind != FieldCombobox && len(field.Options) != 0 {
+			return errors.New("nativeui: only select and combobox fields accept options")
 		}
 		if field.Kind != "number" && field.Number != nil {
 			return errors.New("nativeui: only number fields accept numeric bounds")
@@ -54,14 +55,22 @@ func validateFields(fields []Field, keys map[string]bool, form bool) error {
 			if field.Style == "title" {
 				return errors.New("nativeui: a slider cannot be a document title")
 			}
-		case "select":
-			if len(field.Options) == 0 || len(field.Options) > 256 {
-				return errors.New("nativeui: select requires bounded options")
+		case "select", FieldCombobox:
+			maxOptions := 256
+			if field.Kind == FieldCombobox {
+				maxOptions = MaxComboboxOptions
+				if !uitext.Plain(field.Label, 256) || (field.Placeholder != "" && !uitext.Plain(field.Placeholder, 256)) {
+					return errors.New("nativeui: combobox label and placeholder must be bounded plain text")
+				}
 			}
-			seen := make(map[string]bool)
+			if len(field.Options) == 0 || len(field.Options) > maxOptions {
+				return fmt.Errorf("nativeui: %s requires bounded options", field.Kind)
+			}
+			seen := make(map[string]bool, len(field.Options))
 			for _, option := range field.Options {
-				if option.Value != "" && !behavior.SafeToken(option.Value) || seen[option.Value] || strings.TrimSpace(option.Label) == "" {
-					return errors.New("nativeui: invalid or duplicate select option")
+				if option.Value != "" && !behavior.SafeToken(option.Value) || seen[option.Value] || strings.TrimSpace(option.Label) == "" ||
+					(field.Kind == FieldCombobox && !uitext.Plain(option.Label, 256)) {
+					return fmt.Errorf("nativeui: invalid or duplicate %s option", field.Kind)
 				}
 				seen[option.Value] = true
 			}
@@ -86,6 +95,13 @@ func fieldValueError(field Field, value string, required bool) string {
 	}
 	if value == "" {
 		if required && field.Required {
+			if field.Kind == FieldCombobox {
+				for _, option := range field.Options {
+					if option.Value == "" && (!option.Disabled || field.Disabled && field.Value == "") {
+						return ""
+					}
+				}
+			}
 			return "Required."
 		}
 		return ""
@@ -106,7 +122,7 @@ func fieldValueError(field Field, value string, required bool) string {
 		if value != "true" && value != "false" {
 			return "Choose true or false."
 		}
-	case "select":
+	case "select", FieldCombobox:
 		for _, option := range field.Options {
 			if option.Value == value && (!option.Disabled || field.Disabled && field.Value == value) {
 				return ""

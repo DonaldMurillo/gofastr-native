@@ -513,10 +513,10 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 		"--gfw-screen-bg":        "#0b0e14",
 		"--color-bg":             "#0b0e14",
 		"--gfm-bg":               "#0b0e14",
-		"--gfw-input-surface":    "#1a1c22",
-		"--color-surface":        "#1a1c22",
-		"--gfw-input-border":     "#595b5f",
-		"--color-border":         "#595b5f",
+		"--gfw-input-surface":    "#1f2127",
+		"--color-surface":        "#1f2127",
+		"--gfw-input-border":     "#32353a",
+		"--color-border":         "#32353a",
 		"--gfw-accent":           "#6366f1",
 		"--color-primary":        "#6366f1",
 		"--gfm-accent":           "#6366f1",
@@ -543,8 +543,8 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if lightStyle["--gfw-input-surface"] != "#f7f7f7" {
 		t.Errorf("light --gfw-input-surface = %q, want #f7f7f7", lightStyle["--gfw-input-surface"])
 	}
-	if lightStyle["--gfw-input-border"] != "#a3a3a3" {
-		t.Errorf("light --gfw-input-border = %q, want #a3a3a3", lightStyle["--gfw-input-border"])
+	if lightStyle["--gfw-input-border"] != "#d1d1d1" {
+		t.Errorf("light --gfw-input-border = %q, want #d1d1d1", lightStyle["--gfw-input-border"])
 	}
 	if lightStyle["--gfw-composer-send-fg"] != "#111827" {
 		t.Errorf("#0a84ff --gfw-composer-send-fg = %q, want #111827", lightStyle["--gfw-composer-send-fg"])
@@ -578,7 +578,7 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if overrideAttrs["data-gfw-appearance"] != "light" {
 		t.Errorf("explicit light appearance on dark hex = %q, want light", overrideAttrs["data-gfw-appearance"])
 	}
-	if overrideStyle["--gfw-input-surface"] != "#0b0e13" || overrideStyle["--gfw-input-border"] != "#07090d" {
+	if overrideStyle["--gfw-input-surface"] != "#0b0e13" || overrideStyle["--gfw-input-border"] != "#090b10" {
 		t.Errorf("explicit light appearance deltas = %v", overrideStyle)
 	}
 
@@ -601,7 +601,7 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if rgbaStyle["--color-bg"] != "#0b0e14cc" {
 		t.Errorf("8-digit --color-bg = %q, want #0b0e14cc", rgbaStyle["--color-bg"])
 	}
-	if rgbaStyle["--gfw-input-surface"] != "#1a1c22" || rgbaStyle["--gfw-input-border"] != "#595b5f" {
+	if rgbaStyle["--gfw-input-surface"] != "#1f2127" || rgbaStyle["--gfw-input-border"] != "#32353a" {
 		t.Errorf("8-digit derived surface/border = %v", rgbaStyle)
 	}
 	if rgbaStyle["--gfw-composer-send-fg"] != "#ffffff" {
@@ -617,9 +617,117 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 		`[data-gfw-screen].gfw-input:focus-visible`,
 		`[data-gfw-screen].gfw-input::placeholder`,
 		`color:var(--gfw-composer-send-fg,#fff)`,
+		`[data-gfw-screen].gfw-combobox-listbox`,
 	} {
 		if !strings.Contains(compactCSS, rule) {
 			t.Errorf("served webview.css missing %q", rule)
 		}
+	}
+}
+
+func TestComboboxSSRMarkupAndSubmission(t *testing.T) {
+	var savedProject string
+	app, err := nativeui.New("/issue", nativeui.Route{
+		Path: "/issue",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title:   "Edit Issue",
+				Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+				Form: &nativeui.Form{
+					Fields: []nativeui.Field{
+						{
+							Key:         "project",
+							Label:       "Project",
+							Placeholder: "Search projects…",
+							Kind:        nativeui.FieldCombobox,
+							Value:       "alpha",
+							Options: []nativeui.Option{
+								{Value: "alpha", Label: "Alpha <Core>"},
+								{Value: "beta", Label: "Beta Launch"},
+								{Value: "old", Label: "Archived", Disabled: true},
+							},
+						},
+						{
+							Key:      "owner",
+							Label:    "Owner",
+							Kind:     nativeui.FieldCombobox,
+							Required: true,
+							Value:    "alice",
+							Options: []nativeui.Option{
+								{Value: "alice", Label: "Alice"},
+								{Value: "bob", Label: "Bob"},
+							},
+						},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"save": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				savedProject = req.Values["project"]
+				return nativeui.Result{Announcement: "Saved " + savedProject}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(webview.ActionPath, renderer.Actions())
+	mux.Handle("/", renderer.UIHost())
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/issue", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /issue status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`role="combobox"`,
+		`aria-autocomplete="list"`,
+		`aria-expanded="false"`,
+		`aria-controls="gfw-field-0-listbox"`,
+		`data-gfw-combobox="project"`,
+		`data-gfw-combobox-value="true"`,
+		`name="project"`,
+		`value="alpha"`,
+		`data-gfw-combobox-clear="project"`,
+		`role="listbox"`,
+		`role="option"`,
+		`Alpha &lt;Core&gt;`,
+		`aria-selected="true"`,
+		`aria-disabled="true"`,
+		`No matches`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("combobox SSR markup missing %q", want)
+		}
+	}
+	if strings.Contains(body, `data-gfw-combobox-clear="owner"`) {
+		t.Errorf("required combobox must not render a clear button")
+	}
+
+	// Standard form POST (no-JS fallback) accepts valid combobox value.
+	form := url.Values{"project": {"beta"}, "owner": {"bob"}}
+	postReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, postReq)
+	if postRec.Code != 200 || savedProject != "beta" {
+		t.Fatalf("valid combobox POST failed: status=%d saved=%q", postRec.Code, savedProject)
+	}
+
+	// Invalid combobox value is rejected with validation error on the field.
+	badForm := url.Values{"project": {"bogus"}, "owner": {"bob"}}
+	badReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(badForm.Encode()))
+	badReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badReq)
+	if badRec.Code != 422 || !strings.Contains(badRec.Body.String(), "Choose an available option.") {
+		t.Fatalf("invalid combobox POST = %d, body missing validation error", badRec.Code)
 	}
 }

@@ -242,6 +242,14 @@ type Form struct {
 // be empty. Only an explicit action receives what the user enters.
 const FieldSecureText = "secure-text"
 
+// FieldCombobox is a searchable single-selection picker backed by bounded
+// Options (up to MaxComboboxOptions). UIKit, native Android, and WebView
+// render it as a searchable picker.
+const FieldCombobox = "combobox"
+
+// MaxComboboxOptions is the maximum number of options permitted on a combobox field.
+const MaxComboboxOptions = 500
+
 // Field describes a form or filter control. Values and labels are always plain text.
 type Field struct {
 	Key         string `json:"key"`

@@ -2,65 +2,95 @@
 
 ## Unreleased
 
-Theme-aware form controls and chrome propagation (`Screen.Theme`) across UIKit,
-native Android, and WebView:
+Searchable `combobox` fields (`nativeui.FieldCombobox`, `Kind: "combobox"`) and
+refined form chrome across UIKit, native Android, and WebView:
+- **Go (`nativeui/screen.go`, `nativeui/components.go`)**: accepts
+  `Kind: "combobox"` on form and filter fields with up to
+  `nativeui.MaxComboboxOptions` (500) options (`select` keeps its 256 limit),
+  plain-text bounds (256 bytes, no control characters) on field labels,
+  placeholders, and option labels, safe-token option values, disabled-option
+  protection, and optional empty values (or required empty values when an
+  enabled empty-value option is declared). `nativeui.Outline` reports the field
+  kind and option count.
 - **UIKit (`render/ios/GofastrNative.swift`, `GofastrFieldControl.swift`,
-  `GofastrFormControls.swift`, `GofastrViewTreeControls.swift`,
-  `GofastrViewTree.swift`, `GofastrNavigation.swift`)**: `MobileFormChrome`
-  derives input surfaces (`+6%` dark / `-3%` light) and 1pt borders (`+32%`
-  dark / `-36%` light) from `Screen.Theme.Background.SolidHex`, inferring
-  `.dark`/`.light` `interfaceStyle` and `keyboardAppearance` from `solidHex`
-  luminance when `appearance` is omitted, and falling back to
-  `.secondarySystemBackground` and `.separator` (re-resolving
-  `layer.borderColor` in `traitCollectionDidChange`). Non-document form inputs
-  (`UITextField`, `MobileNumberTextField`, `MobileSecureInputField`,
-  `MobileMultilineTextView` with `frameLayoutGuide`-pinned placeholder label
-  and VoiceOver `accessibilityHint`, and `MobileTypedControl` `select` with
-  trailing `chevron.up.chevron.down` indicator), `MobileViewTextInput`, and
-  `MobileComposerBar` render with rounded surfaces, borders, dynamic `.label`/
-  `.placeholderText` ink, and matching `keyboardAppearance`; document-style
-  forms (`form.style == "document"`) retain borderless prose styling.
-  `applyTheme()` scopes shared `navigationController`, `tabBarController`, and
-  `view.window` updates to the active, visible, non-modal top controller, avoids
-  clobbering a host app's pre-existing container `overrideUserInterfaceStyle`,
-  and resets control `tintColor` to `nil` when `accentHex` is absent.
+  `GofastrFormControls.swift`, `GofastrComponents.swift`,
+  `GofastrViewTreeControls.swift`, `GofastrViewTree.swift`,
+  `GofastrNavigation.swift`)**: `MobileFormChrome` derives elevated input
+  surfaces (`+8%` dark / `-3%` light, `#1f2127` on `#0b0e14`, `#f7f7f7` on
+  `#ffffff`), `0.75pt` hairline borders (`+16%` dark / `-18%` light, `#32353a`
+  on `#0b0e14`, `#d1d1d1` on `#ffffff`), `12pt` continuous corners, and `1.5pt`
+  accent focus borders on focused inputs, inferring `.dark`/`.light`
+  `interfaceStyle` and `keyboardAppearance` from `solidHex` luminance when
+  `appearance` is omitted and falling back to `.secondarySystemBackground` and
+  `.separator`. `MobileTypedControl` sets `UIButton.Configuration.cornerStyle = .fixed`
+  so iOS 26 does not render picker buttons as capsules. Non-document forms
+  group consecutive compact controls (`select`, `combobox`, `toggle`, `date`,
+  `time`) into a `MobileGroupedCardView` (`12pt` radius, `0.5pt` inset
+  dividers, leading `.subheadline` label, trailing value + chevron, `48pt` min
+  row height, press highlight); `combobox` taps present a
+  `MobileComboboxPickerController` sheet (`.medium()`/`.large()` detents with
+  grabber, `UISearchTextField`, themed `.insetGrouped` `UITableView`, accent
+  checkmark, `"No matching options"` empty state, selection haptic, and optional
+  `Clear`). Draft-recovery unavailable notices appear only when the form
+  declares a `Draft`. Document-style forms (`form.style == "document"`) retain
+  borderless prose styling. `applyTheme()` scopes shared `navigationController`,
+  `tabBarController`, and `view.window` updates to the active, visible,
+  non-modal top controller, avoids clobbering a host app's pre-existing
+  container `overrideUserInterfaceStyle`, and resets control `tintColor` to
+  `nil` when `accentHex` is absent.
 - **Native Android (`render/android/Appearance.java`, `GofastrActivity.java`,
   `ViewTree.java`)**: `Appearance`, `GofastrActivity`, and `ViewTree`
-  `TextInputControl` resolve `Screen.Theme` (`appearance`, `background`,
-  `accentHex`) for form inputs (single-line, multiline, number, secure, and
-  `select` with RTL-safe trailing dropdown chevron), composable `text-input`
-  nodes (persisting themed chrome across mount, patch, and theme or night-mode
-  updates), composer bars, and theme-derived selected tab pills. `onAccent()`
-  picks white or dark ink by comparing WCAG 2.1 relative-luminance contrast
-  ratios, modal sheets refresh only their own subtree without bleeding onto
-  underlying screens, and borderless prose fields (`title`/`body`/`multiline`)
-  are used only when `form.style == "document"` (matching UIKit).
-- **WebView (`render/webview/webview.go`, `webview.css`, `webview.js`)**: emits
-  `data-gfw-themed`, `data-gfw-appearance`, and CSP-safe `data-gfw-vstyle`
-  custom properties (`--gfw-screen-bg`, `--gfw-input-surface`,
-  `--gfw-input-border`, `--gfw-accent`, `--color-primary`, `--gfm-accent`, and
-  WCAG-derived `--gfw-composer-send-fg`) on `[data-gfw-screen]`, adds dark
-  `--color-danger`, and synchronizes screen theme attributes and inline custom
-  properties across `state.live.refresh`.
-- **Contrast and renderer gaps**: derived borders (`+32%` dark / `-36%` light)
-  reach roughly 2.5:1–2.8:1 against typical dark (`#0b0e14`) and light
-  (`#ffffff`) canvases and ~2.35:1–2.5:1 against input surfaces. Placeholder ink
-  uses platform muted defaults: WebView and Android reach ~6.7:1–6.9:1 on dark
-  (`#0b0e14`) and ~5.35:1 on light (`#ffffff`), while UIKit `.placeholderText`
-  (30% alpha) comes out at ~2.48:1 dark (`#1a1c22`) and ~1.71:1 light
-  (`#f7f7f7`); mid-tone canvases (luma ~0.4–0.6) can drop both input text
-  (~3.5:1–4.2:1) and placeholders (~1.3:1–1.7:1) below 4.5:1. High-contrast
-  preferences (`prefers-contrast: more`, iOS Increase Contrast, and Windows
-  `forced-colors`) are not yet handled. Twin renderers — Desktop GPU form
-  fields, AppKit, Win32, Linux GTK, `nativeframe`, and the TUI — do not apply
-  `Screen.Theme` to form inputs.
-- **Verification**: `gofmt`, `go vet`, `internal/repocheck`, `render/webview`
-  Go and Node DOM tests, `render/android` Go and JVM unit tests, and
-  `render/ios` source-contract, wire, `-O` UIKit simulator compile/link, and
-  Mac Catalyst UIKit runtime checks (`TestUIKitFormAndProgressRuntime` and
-  `TestUIKitComposerRuntime`). Android emulator/device runs, TalkBack,
-  VoiceOver, Dynamic Type at accessibility sizes, RTL layout, IME behavior, and
-  live browser visual checks are **NOT RUN**.
+  `TextInputControl` derive elevated surfaces (`+8%` dark / `-3%` light) and
+  refined borders (`+16%` dark / `-18%` light) with `12dp` radius for form
+  inputs, composable `text-input` nodes (persisting themed chrome across mount,
+  patch, and theme or night-mode updates), composer bars, and theme-derived
+  selected tab pills. `Kind: "combobox"` renders a clickable picker row with
+  RTL-safe trailing chevron that opens a themed bottom-sheet modal `Dialog`
+  with live search `EditText` + clear button, case-insensitive label/value
+  filtering, accent checkmark on the selected option, optional `"Clear
+  selection"` row, and `"No matches"` empty state. `onAccent()` compares WCAG
+  2.1 relative-luminance contrast ratios, modal sheets refresh only their own
+  subtree, and borderless prose fields (`title`/`body`/`multiline`) apply only
+  when `form.style == "document"`.
+- **WebView (`render/webview/webview.go`, `components.go`, `components.js`,
+  `webview.css`, `webview.js`)**: emits `data-gfw-themed`,
+  `data-gfw-appearance`, and CSP-safe `data-gfw-vstyle` custom properties
+  (`--gfw-screen-bg`, `--gfw-input-surface` at `+8%`/`-3%`,
+  `--gfw-input-border` at `+16%`/`-18%`, `--gfw-accent`, `--color-primary`,
+  `--gfm-accent`, and WCAG-derived `--gfw-composer-send-fg`) on
+  `[data-gfw-screen]`, adds dark `--color-danger`, and synchronizes screen theme
+  attributes and custom properties across `state.live.refresh`.
+  `Kind: "combobox"` renders an accessible `role="combobox"` search input paired
+  with a `role="listbox"` dropdown, live case-insensitive filtering,
+  `ArrowUp`/`ArrowDown`/`Enter`/`Escape` keyboard selection, optional clear
+  button (`×`), `"No matches"` empty state, and a hidden `<input>` carrying the
+  committed option value for progressive-enhancement form POST and draft/editor
+  serialization.
+- **Contrast and renderer gaps**: derived hairline borders (`+16%` dark
+  `#32353a` / `-18%` light `#d1d1d1`) measure ~1.57:1 (dark) and ~1.53:1
+  (light) against `#0b0e14`/`#ffffff` canvases and ~1.31:1–1.43:1 against
+  `#1f2127`/`#f7f7f7` input surfaces (below WCAG 3:1 non-text UI boundary
+  guidance, trading passive outline prominence for elevated surface contrast
+  plus accent focus borders). Placeholder ink uses platform muted defaults:
+  WebView (`#9ca3af`) and Android (`#a8a49c`) reach 6.34:1 and 6.48:1 on
+  `#1f2127` dark surfaces and 5.35:1 on `#f7f7f7` light surfaces, while UIKit
+  `.placeholderText` (30% alpha) measures ~2.49:1 on `#1f2127` dark and ~1.71:1
+  on `#f7f7f7` light; mid-tone canvases (luma ~0.4–0.6) can drop both input
+  text (~3.5:1–4.2:1) and placeholders (~1.3:1–1.7:1) below 4.5:1.
+  High-contrast preferences (`prefers-contrast: more`, iOS Increase Contrast,
+  and Windows `forced-colors`) are not yet handled. Twin renderers — Desktop
+  GPU, AppKit, Win32, Linux GTK, `nativeframe`, and the TUI — do not yet render
+  `Kind: "combobox"`, inset-grouped form styling, or `Screen.Theme` form chrome.
+- **Verification**: `gofmt`, `go mod tidy -diff`, `go vet`,
+  `internal/repocheck`, `nativeui` Go tests, `render/webview` Go and Node DOM
+  tests, `render/android` Go/JVM unit tests and Android SDK compilation
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,
+  `TestAndroidViewTreeSwipeAndTapMultiply`), and `render/ios` source-contract,
+  Foundation wire, `-O` UIKit simulator compile/link, and Mac Catalyst UIKit
+  runtime checks (`TestUIKitFormAndProgressRuntime` and
+  `TestUIKitComposerRuntime`). Physical iOS/Android device runs, Android
+  emulator runs, TalkBack, VoiceOver, Dynamic Type at accessibility sizes, RTL
+  layout, IME behavior, and live browser visual checks are **NOT RUN**.
 
 `Screen.Composer` (`nativeui.Composer`) pins an inline text composer bar to the
 bottom of a screen so users can submit text to a declared route action without

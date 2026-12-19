@@ -932,6 +932,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
     private var fieldErrors: [String: UILabel] = [:]
+    private var groupedCards: [MobileGroupedCardView] = []
+    private static let groupedControlKinds: Set<String> = ["select", "combobox", "toggle", "date", "time"]
     private var detailsGroup: MobileDisclosureGroup?
     private var renderedChromeActions: [MobileAction]?
     private var renderedChromeSelectionMode: Bool?
@@ -1546,6 +1548,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func applyFormChromeToInputs() {
         let chrome = MobileFormChrome(theme: screen.theme)
+        for card in groupedCards {
+            card.applyChrome(chrome)
+        }
         let isDocumentForm = screen.form?.style == "document"
         for field in fields {
             guard let input = inputs[field.key] else { continue }
@@ -2701,8 +2706,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                       self.checkpointFence.accepts(ticket, revision: self.bufferRevision, replyRevision: reply.revision),
                       let editor = reply.editor else { completion(false); return }
                 self.editor = editor
-                if !self.busy && self.dirty {
-                    self.status.text = editor.draftStored ? self.screen.form?.draft?.changed : "Draft recovery is unavailable. Save before leaving."
+                if !self.busy && self.dirty, let draft = self.screen.form?.draft {
+                    self.status.text = editor.draftStored ? draft.changed : "Draft recovery is unavailable. Save before leaving."
                 }
                 self.updateBack()
                 completion(!self.hasUncertainEditor && (!editor.dirty || editor.draftStored))
@@ -2759,10 +2764,29 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let stack = contentStack()
         addProgress(to: stack)
         secureStore.register(fields: form.fields)
+        groupedCards.removeAll()
         let document = form.style == "document"
-        for field in form.fields where !document || field.style != "detail" {
-            if !field.isSecureText { baseline[field.key] = field.value }
-            addField(field, to: stack)
+        let chrome = MobileFormChrome(theme: screen.theme)
+        let primaryFields = form.fields.filter { !document || $0.style != "detail" }
+        var index = 0
+        while index < primaryFields.count {
+            let field = primaryFields[index]
+            if !document && Self.groupedControlKinds.contains(field.kind) {
+                let card = MobileGroupedCardView()
+                card.applyChrome(chrome)
+                while index < primaryFields.count && Self.groupedControlKinds.contains(primaryFields[index].kind) {
+                    let groupedField = primaryFields[index]
+                    if !groupedField.isSecureText { baseline[groupedField.key] = groupedField.value }
+                    addGroupedField(groupedField, to: card, chrome: chrome)
+                    index += 1
+                }
+                groupedCards.append(card)
+                stack.addArrangedSubview(card)
+            } else {
+                if !field.isSecureText { baseline[field.key] = field.value }
+                addField(field, to: stack)
+                index += 1
+            }
         }
         addImages(to: stack)
         let details = form.fields.filter { $0.style == "detail" }
@@ -2797,26 +2821,74 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private var fields: [MobileField] { screen.form?.fields ?? screen.list?.filters ?? [] }
 
+    private func addGroupedField(_ field: MobileField, to card: MobileGroupedCardView, chrome: MobileFormChrome) {
+        let typed = MobileTypedControl(field, groupedRow: true)
+        typed.applyChrome(chrome)
+        typed.changed = { [weak self] in self?.changed() }
+        typed.onPresent = { [weak self] vc in self?.present(vc, animated: true) }
+        inputs[field.key] = typed
+
+        let rowView: UIView
+        if field.kind == "select" || field.kind == "combobox" {
+            rowView = typed
+        } else {
+            let label = UILabel()
+            label.text = field.label + (field.required == true ? " (required)" : "")
+            label.font = .preferredFont(forTextStyle: .subheadline)
+            label.adjustsFontForContentSizeCategory = true
+            label.textColor = chrome.textColor
+            label.numberOfLines = 0
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            typed.setContentHuggingPriority(.required, for: .horizontal)
+
+            let row = UIStackView(arrangedSubviews: [label, typed])
+            row.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
+            row.alignment = row.axis == .vertical ? .fill : .center
+            row.spacing = 12
+            row.isLayoutMarginsRelativeArrangement = true
+            row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 14)
+            row.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            rowView = row
+        }
+
+        let error = MobileInsetErrorLabel()
+        error.font = .preferredFont(forTextStyle: .footnote)
+        error.adjustsFontForContentSizeCategory = true
+        error.textColor = .systemRed
+        error.numberOfLines = 0
+        error.isHidden = true
+        error.accessibilityIdentifier = "native.field.\(field.key).error"
+        fieldErrors[field.key] = error
+        card.addRow(rowView, errorLabel: error)
+    }
+
     private func addField(_ field: MobileField, to stack: UIStackView, filter: Bool = false) {
         let documentField = screen.form?.style == "document" && field.style != "detail"
         let compact = filter || field.style == "detail"
         let chrome = MobileFormChrome(theme: screen.theme)
+        let accessibilityTitle = field.label + (field.required == true ? " (required)" : "")
         let label = UILabel()
-        label.text = field.label + (field.required == true ? " (required)" : "")
-        label.font = .preferredFont(forTextStyle: .caption1)
+        label.text = compact ? accessibilityTitle : accessibilityTitle.uppercased()
+        let captionBase = UIFont.preferredFont(forTextStyle: .caption1).fontDescriptor
+        label.font = UIFont(descriptor: captionBase.withSymbolicTraits(.traitBold) ?? captionBase, size: 0)
         label.adjustsFontForContentSizeCategory = true
         label.textColor = .secondaryLabel
         label.numberOfLines = 0
         label.setContentHuggingPriority(.required, for: .vertical)
         if compact { label.font = .preferredFont(forTextStyle: .body); label.textColor = .label }
-        if !documentField && !compact { stack.addArrangedSubview(label) }
+        if !documentField && !compact {
+            stack.addArrangedSubview(label)
+            stack.setCustomSpacing(6, after: label)
+        }
         let input: UIView
-        if ["toggle", "select", "date", "time"].contains(field.kind) {
+        if ["toggle", "select", "combobox", "date", "time"].contains(field.kind) {
             let typed = MobileTypedControl(field)
             typed.applyChrome(chrome)
             typed.changed = { [weak self] in
                 if filter { self?.queryChanged() } else { self?.changed() }
             }
+            typed.onPresent = { [weak self] vc in self?.present(vc, animated: true) }
             input = typed
         } else if field.kind == "number" {
             let number = MobileNumberTextField(field, documentTitle: documentField)
@@ -2857,7 +2929,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             text.isEditable = field.disabled != true
             text.delegate = self
             text.setContentHuggingPriority(.defaultLow, for: .vertical)
-            text.heightAnchor.constraint(greaterThanOrEqualToConstant: documentField ? 160 : 120).isActive = true
+            text.heightAnchor.constraint(greaterThanOrEqualToConstant: documentField ? 160 : 100).isActive = true
             input = text
         } else {
             let text = UITextField()
@@ -2884,7 +2956,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             input = text
         }
         if !(input is MobileTypedControl) && !(input is MobileSecureTextControl) && !(input is MobileSliderControl) {
-            input.accessibilityLabel = label.text
+            input.accessibilityLabel = accessibilityTitle
             input.accessibilityIdentifier = "native.field.\(field.key)"
         }
         input.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -3450,6 +3522,22 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return true
     }
 
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        updatePlainTextFieldFocus(textField, focused: true)
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        updatePlainTextFieldFocus(textField, focused: false)
+    }
+
+    private func updatePlainTextFieldFocus(_ textField: UITextField, focused: Bool) {
+        if textField is MobileNumberTextField || textField is MobileSecureInputField { return }
+        guard let field = fields.first(where: { inputs[$0.key] === textField }) else { return }
+        let documentField = screen.form?.style == "document" && field.style != "detail"
+        let chrome = MobileFormChrome(theme: screen.theme)
+        MobileFormChrome.applyFocusBorder(to: textField, focused: focused, chrome: chrome, documentField: documentField, traits: traitCollection)
+    }
+
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         guard let index = fields.firstIndex(where: { inputs[$0.key] === textField || (inputs[$0.key] as? MobileSecureTextControl)?.owns(textField) == true }) else { return false }
         if let next = fields.dropFirst(index + 1).first(where: { $0.disabled != true && inputs[$0.key]?.canBecomeFirstResponder == true }) { inputs[next.key]?.becomeFirstResponder() }
@@ -3471,7 +3559,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         showFieldErrors([:])
         bufferRevision += 1
         if instance != nil {
-            status.text = dirty ? "Unsaved changes · checkpointing draft…" : screen.form?.status
+            if screen.form?.draft != nil {
+                status.text = dirty ? "Unsaved changes · checkpointing draft…" : screen.form?.status
+            } else if !dirty {
+                status.text = screen.form?.status
+            }
             pendingCheckpoint?.cancel()
             let task = DispatchWorkItem { [weak self] in
                 guard let self else { return }

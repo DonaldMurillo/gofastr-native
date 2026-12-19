@@ -1,12 +1,15 @@
 import UIKit
 
 struct MobileFormChrome {
-    static let cornerRadius: CGFloat = 11
-    static let borderWidth: CGFloat = 1
+    static let cornerRadius: CGFloat = 12
+    static let borderWidth: CGFloat = 0.75
+    static let focusBorderWidth: CGFloat = 1.5
     static let horizontalInset: CGFloat = 12
 
+    let canvas: UIColor?
     let surface: UIColor
     let border: UIColor
+    let divider: UIColor
     let textColor: UIColor
     let placeholderColor: UIColor
     let secondaryTextColor: UIColor
@@ -34,8 +37,9 @@ struct MobileFormChrome {
         secondaryTextColor = .secondaryLabel
         let explicitAppearance = theme?.appearance ?? ""
         if let hex = theme?.background?.solidHex, !hex.isEmpty {
-            let canvas = MobileViewTreeHost.color(hex: hex)
-            let dark = Self.isDarkColor(canvas, appearance: explicitAppearance.isEmpty ? nil : explicitAppearance)
+            let canvasColor = MobileViewTreeHost.color(hex: hex)
+            canvas = canvasColor
+            let dark = Self.isDarkColor(canvasColor, appearance: explicitAppearance.isEmpty ? nil : explicitAppearance)
             if explicitAppearance == "dark" || (explicitAppearance.isEmpty && dark) {
                 interfaceStyle = .dark
                 keyboardAppearance = .dark
@@ -46,9 +50,11 @@ struct MobileFormChrome {
                 interfaceStyle = .unspecified
                 keyboardAppearance = .default
             }
-            surface = Self.adjustBrightness(canvas, delta: dark ? 0.06 : -0.03)
-            border = Self.adjustBrightness(canvas, delta: dark ? 0.32 : -0.36)
+            surface = Self.adjustBrightness(canvasColor, delta: dark ? 0.08 : -0.03)
+            border = Self.adjustBrightness(canvasColor, delta: dark ? 0.16 : -0.18)
+            divider = Self.adjustBrightness(canvasColor, delta: dark ? 0.13 : -0.13)
         } else {
+            canvas = nil
             switch explicitAppearance {
             case "dark":
                 interfaceStyle = .dark
@@ -62,6 +68,7 @@ struct MobileFormChrome {
             }
             surface = .secondarySystemBackground
             border = .separator
+            divider = .separator
         }
     }
 
@@ -105,6 +112,19 @@ struct MobileFormChrome {
         }
     }
 
+    static func applyFocusBorder(
+        to view: UIView,
+        focused: Bool,
+        chrome: MobileFormChrome,
+        documentField: Bool,
+        traits: UITraitCollection
+    ) {
+        guard !documentField else { return }
+        let color = focused ? (chrome.accentColor ?? view.tintColor ?? .tintColor) : chrome.border
+        view.layer.borderWidth = focused ? focusBorderWidth : borderWidth
+        view.layer.borderColor = color.resolvedColor(with: traits).cgColor
+    }
+
     static func applyToTextField(
         _ textField: UITextField,
         placeholder: String?,
@@ -135,8 +155,7 @@ struct MobileFormChrome {
         textField.backgroundColor = chrome.surface
         textField.layer.cornerRadius = cornerRadius
         textField.layer.cornerCurve = .continuous
-        textField.layer.borderWidth = borderWidth
-        textField.layer.borderColor = chrome.border.resolvedColor(with: traits).cgColor
+        applyFocusBorder(to: textField, focused: textField.isFirstResponder, chrome: chrome, documentField: false, traits: traits)
         if textField.leftView == nil {
             let spacer = UIView(frame: CGRect(x: 0, y: 0, width: horizontalInset, height: 1))
             spacer.isUserInteractionEnabled = false
@@ -162,6 +181,8 @@ final class MobileMultilineTextView: UITextView {
     private var currentChrome = MobileFormChrome(theme: nil)
     private var isDocumentField = false
     private var textChangeObserver: NSObjectProtocol?
+    private var beginEditingObserver: NSObjectProtocol?
+    private var endEditingObserver: NSObjectProtocol?
 
     var placeholder: String? {
         didSet {
@@ -207,6 +228,22 @@ final class MobileMultilineTextView: UITextView {
         ) { [weak self] _ in
             self?.updatePlaceholderVisibility()
         }
+        beginEditingObserver = NotificationCenter.default.addObserver(
+            forName: UITextView.textDidBeginEditingNotification,
+            object: self,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            MobileFormChrome.applyFocusBorder(to: self, focused: true, chrome: self.currentChrome, documentField: self.isDocumentField, traits: self.traitCollection)
+        }
+        endEditingObserver = NotificationCenter.default.addObserver(
+            forName: UITextView.textDidEndEditingNotification,
+            object: self,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self else { return }
+            MobileFormChrome.applyFocusBorder(to: self, focused: false, chrome: self.currentChrome, documentField: self.isDocumentField, traits: self.traitCollection)
+        }
         self.placeholder = placeholder
         applyChrome(currentChrome, documentField: documentField)
     }
@@ -215,6 +252,12 @@ final class MobileMultilineTextView: UITextView {
 
     deinit {
         if let observer = textChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = beginEditingObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = endEditingObserver {
             NotificationCenter.default.removeObserver(observer)
         }
     }
@@ -241,8 +284,7 @@ final class MobileMultilineTextView: UITextView {
             backgroundColor = chrome.surface
             layer.cornerRadius = MobileFormChrome.cornerRadius
             layer.cornerCurve = .continuous
-            layer.borderWidth = MobileFormChrome.borderWidth
-            layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+            MobileFormChrome.applyFocusBorder(to: self, focused: isFirstResponder, chrome: chrome, documentField: false, traits: traitCollection)
             textContainerInset = UIEdgeInsets(top: 11, left: 11, bottom: 11, right: 11)
             topConstraint?.constant = 11
             leadingConstraint?.constant = 11
@@ -263,7 +305,7 @@ final class MobileMultilineTextView: UITextView {
         super.traitCollectionDidChange(previousTraitCollection)
         guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
         if !isDocumentField {
-            layer.borderColor = currentChrome.border.resolvedColor(with: traitCollection).cgColor
+            MobileFormChrome.applyFocusBorder(to: self, focused: isFirstResponder, chrome: currentChrome, documentField: false, traits: traitCollection)
         }
         keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(currentChrome, traits: traitCollection)
     }
@@ -300,8 +342,13 @@ final class MobileNumberTextField: UITextField {
         smartInsertDeleteType = .no
         returnKeyType = .next
         setContentHuggingPriority(.required, for: .vertical)
+        addTarget(self, action: #selector(focusBorderChanged), for: [.editingDidBegin, .editingDidEnd])
         applyConfiguration(enabled: true)
         applyChrome(currentChrome, documentField: documentTitle)
+    }
+
+    @objc private func focusBorderChanged() {
+        MobileFormChrome.applyFocusBorder(to: self, focused: isFirstResponder, chrome: currentChrome, documentField: isDocumentField, traits: traitCollection)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -422,6 +469,7 @@ final class MobileSecureTextControl: UIStackView {
         inputField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         inputField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         inputField.addTarget(self, action: #selector(editingChanged), for: .editingChanged)
+        inputField.addTarget(self, action: #selector(focusBorderChanged), for: [.editingDidBegin, .editingDidEnd])
         inputField.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         addArrangedSubview(inputField)
 
@@ -517,6 +565,10 @@ final class MobileSecureTextControl: UIStackView {
             return
         }
         changed?(inputField.text ?? "")
+    }
+
+    @objc private func focusBorderChanged() {
+        MobileFormChrome.applyFocusBorder(to: inputField, focused: inputField.isFirstResponder, chrome: currentChrome, documentField: false, traits: traitCollection)
     }
 
     private func setMasked(_ shouldMask: Bool, notify: Bool) {
@@ -767,5 +819,91 @@ final class MobileProgressView: UIStackView {
         accessibilityLabel = progress.label
         accessibilityValue = progress.accessibilityValueText
         progressBar.setProgress(progress.clampedFraction, animated: animated)
+    }
+}
+
+final class MobileInsetErrorLabel: UILabel {
+    var textInsets = UIEdgeInsets(top: 0, left: 16, bottom: 8, right: 16)
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: rect.inset(by: textInsets))
+    }
+
+    override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines numberOfLines: Int) -> CGRect {
+        let inset = bounds.inset(by: textInsets)
+        let rect = super.textRect(forBounds: inset, limitedToNumberOfLines: numberOfLines)
+        return CGRect(
+            x: rect.origin.x - textInsets.left,
+            y: rect.origin.y - textInsets.top,
+            width: rect.width + textInsets.left + textInsets.right,
+            height: rect.height + textInsets.top + textInsets.bottom
+        )
+    }
+}
+
+final class MobileGroupedCardView: UIView {
+    let stack = UIStackView()
+    private var dividers: [UIView] = []
+    private var currentChrome = MobileFormChrome(theme: nil)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        clipsToBounds = true
+        layer.cornerRadius = MobileFormChrome.cornerRadius
+        layer.cornerCurve = .continuous
+        layer.borderWidth = MobileFormChrome.borderWidth
+        stack.axis = .vertical
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+        applyChrome(currentChrome)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func addRow(_ row: UIView, errorLabel: UILabel? = nil) {
+        if !stack.arrangedSubviews.isEmpty {
+            let holder = UIView()
+            holder.isUserInteractionEnabled = false
+            holder.isAccessibilityElement = false
+            let line = UIView()
+            line.backgroundColor = currentChrome.divider
+            line.translatesAutoresizingMaskIntoConstraints = false
+            holder.addSubview(line)
+            NSLayoutConstraint.activate([
+                line.heightAnchor.constraint(equalToConstant: 0.5),
+                line.topAnchor.constraint(equalTo: holder.topAnchor),
+                line.bottomAnchor.constraint(equalTo: holder.bottomAnchor),
+                line.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 16),
+                line.trailingAnchor.constraint(equalTo: holder.trailingAnchor),
+            ])
+            dividers.append(line)
+            stack.addArrangedSubview(holder)
+        }
+        stack.addArrangedSubview(row)
+        if let errorLabel {
+            stack.addArrangedSubview(errorLabel)
+        }
+    }
+
+    func applyChrome(_ chrome: MobileFormChrome) {
+        currentChrome = chrome
+        backgroundColor = chrome.surface
+        layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        for divider in dividers {
+            divider.backgroundColor = chrome.divider
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyChrome(currentChrome)
     }
 }

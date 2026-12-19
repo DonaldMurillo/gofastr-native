@@ -31,7 +31,7 @@ final class Appearance {
 
     int surface() {
         if (host.hasThemeSolidBackground()) {
-            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.06f : -0.03f);
+            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.08f : -0.03f);
         }
         return host.effectiveDark() ? 0xff262522 : 0xffffffff;
     }
@@ -43,7 +43,7 @@ final class Appearance {
     }
     int border() {
         if (host.hasThemeSolidBackground()) {
-            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.32f : -0.36f);
+            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.16f : -0.18f);
         }
         return host.effectiveDark() ? 0xff5a554c : 0xffb3afa6;
     }
@@ -190,6 +190,8 @@ final class Appearance {
                 case "back": line(canvas, 15,5, 8,12, 15,19); break;
                 case "chevron": line(canvas, 9,6, 15,12, 9,18); break;
                 case "down": line(canvas, 6,9, 12,15, 18,9); break;
+                case "check": line(canvas, 5,12.5f, 10,17.5f, 19,7); break;
+                case "close": line(canvas, 6,6, 18,18); line(canvas, 18,6, 6,18); break;
                 case "compose":
                     line(canvas, 14,4, 4,4, 4,20, 20,20, 20,10);
                     line(canvas, 10,14, 11,10, 19,2, 22,5, 14,13, 10,14); break;
