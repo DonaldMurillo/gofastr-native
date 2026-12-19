@@ -590,6 +590,16 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		table.Rows = []TableRow{}
 		screen.Table = &table
 	}
+	if screen.Composer != nil {
+		composer := *screen.Composer
+		if composer.ValueKey == "" {
+			composer.ValueKey = "body"
+		}
+		if strings.TrimSpace(composer.SendLabel) == "" {
+			composer.SendLabel = "Send"
+		}
+		screen.Composer = &composer
+	}
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
@@ -925,6 +935,23 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	}
 	if err := validateNotificationAreaMenu(screen.NotificationAreaMenu, seen); err != nil {
 		return definitionPart("notification-area-menu", err)
+	}
+	if composer := screen.Composer; composer != nil {
+		if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
+			return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
+		}
+		if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" {
+			return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
+		}
+		if strings.TrimSpace(composer.SendLabel) == "" || !uitext.Plain(composer.SendLabel, 64) {
+			return definitionPart("composer", errors.New("nativeui: invalid composer send label"))
+		}
+		if composer.Placeholder != "" && !uitext.Plain(composer.Placeholder, 256) {
+			return definitionPart("composer", errors.New("nativeui: invalid composer placeholder"))
+		}
+		if screen.List != nil && composer.Action == screen.List.ReorderAction {
+			return definitionPart("composer", errors.New("nativeui: composer action cannot be the list reorder action"))
+		}
 	}
 	return nil
 }

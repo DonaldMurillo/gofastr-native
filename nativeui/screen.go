@@ -34,6 +34,7 @@ type Screen struct {
 	ActiveTab   string                `json:"activeTab,omitempty"`
 	AppMenu     []MenuGroup           `json:"appMenu,omitempty"`
 	Live        *Live                 `json:"live,omitempty"`
+	Composer    *Composer             `json:"composer,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`
 	// FileDropAction opts the pane into single-file drops on renderers with
@@ -53,6 +54,18 @@ type Progress struct {
 	Label string `json:"label"`
 	Value int32  `json:"value"`
 	Max   int32  `json:"max"`
+}
+
+// Composer pins an inline text composer bar to the bottom of the screen,
+// tracking the software keyboard and dispatching Action directly to Go
+// without navigating away.
+type Composer struct {
+	Action      string `json:"action"`
+	ValueKey    string `json:"valueKey,omitempty"` // defaults to "body"
+	Placeholder string `json:"placeholder,omitempty"`
+	SendLabel   string `json:"sendLabel,omitempty"` // defaults to "Send"
+	Disabled    bool   `json:"disabled,omitempty"`
+	AutoScroll  bool   `json:"autoScroll,omitempty"` // scroll content to bottom on open & new updates
 }
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app

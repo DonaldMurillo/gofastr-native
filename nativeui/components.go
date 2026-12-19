@@ -519,6 +519,13 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 			return definition, nil
 		}
 	}
+	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
+		label := composer.SendLabel
+		if label == "" {
+			label = "Send"
+		}
+		return Action{ID: action, Label: label, Commit: true}, nil
+	}
 	if screen.View != nil && viewHasAction(*screen.View, action) {
 		return Action{ID: action, Label: action}, nil
 	}

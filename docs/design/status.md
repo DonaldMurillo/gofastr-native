@@ -1,5 +1,46 @@
 # Status
 
+## Unreleased
+
+`Screen.Composer` (`nativeui.Composer`) pins an inline text composer bar to the
+bottom of a screen so users can submit text to a declared route action without
+navigating away:
+- Go defaults `ValueKey` to `"body"` and `SendLabel` to `"Send"`, validates
+  token syntax, plain-text bounds, and conflicts with `List.ReorderAction`, and
+  admits non-disabled composer actions as committing actions in `availableAction`.
+- **UIKit (`render/ios/GofastrNative.swift`, `render/ios/GofastrNavigation.swift`)**:
+  renders `MobileComposerBar` anchored to `view.keyboardLayoutGuide.topAnchor`
+  with accessibility IDs `native.composer.input` and `native.composer.send`,
+  dispatches `{valueKey: trimmedText}` through `perform`, clears text only on
+  confirmed success, supports `AutoScroll` on initial display, focus, and
+  refresh, refreshes component-backed screens in place via `refreshComponents()`
+  on appear/resume/inline mutation and after `pop`/`dismiss` mutation-revision
+  bumps, and sets initial navigation and tab placeholder titles during init so
+  bar titles appear without a post-layout flash.
+- **Native Android (`render/android/GofastrActivity.java`)**: renders a
+  bottom-pinned composer bar (`EditText` `native.composer.input` with
+  `IME_ACTION_SEND` and `Button` `native.composer.send`) inside the frame root
+  while preserving live input text and focus across in-place `update()` refreshes,
+  dispatches `{valueKey: trimmedText}` via `mutate`, clears on accepted
+  submission, keeps text on failure, hides the bar in Picture-in-Picture
+  isolation, and supports `AutoScroll`.
+- **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
+  renders a sticky bottom `<form data-gfw-composer>` with progressive-enhancement
+  POST support and in-place protocol submission that preserves the live input
+  node and runtime instance across refreshes, clears input on success, retains
+  input on validation error, and supports `AutoScroll`.
+- **Desktop GPU (`render/desktop`), AppKit (`render/macos`), Linux GTK
+  (`render/linux`), and `nativeframe`**: `Screen.Composer` is not yet rendered
+  there.
+- **Verification**: Go unit and runtime round-trip tests (`nativeui`), UIKit
+  wire-decode, source-contract, and `-O` simulator compilation checks
+  (`render/ios`), Android source-contract, JVM static-helper fixture
+  (`render/android`), and Android SDK `javac` compilation against generated
+  bindings (`cmd/gofastr-native`), plus WebView SSR/protocol Go tests, Node DOM
+  tests, and a headless Chromium `browsersim` inline-submit test
+  (`render/webview`). Live iOS Simulator, Android emulator, hardware device,
+  keyboard/IME composition, VoiceOver, and TalkBack runs are **NOT RUN**.
+
 ## v0.8.0
 
 `ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
