@@ -122,6 +122,71 @@ generation, and `TestAndroidAdapterCompilesAgainstSDK` compiles
 Android emulator, physical device, keyboard/IME composition, VoiceOver, and
 TalkBack runs are **NOT RUN**.
 
+Compiled WebRTC voice/video call and multi-party huddle stage (`extension/rtc`,
+`gofastr.rtc/v1`) provides a generic call stage component across UIKit, native
+Android, and mobile WebView speaking GoFastr's `battery/rtc` `/rtc/signal`
+WebSocket wire protocol (`snapshot`, `roster`, `join`, `leave`, `signal`
+`offer`/`answer`/`ice`, `status`, `iceServers`). Go provides `Session`,
+`Participant`, `BuildSignalWSURL`, `Validate`, `Block`, `RegisterSignaling`,
+`Connect`, `Send`, `Poll`, `Close`, and `WebViewHandler` (`/_rtc/signal`),
+backed by a standard-library RFC 6455 WebSocket client (`wsclient.go`) with zero
+external dependencies. Component payloads and WebSocket URLs carry zero bearer
+tokens or credential query parameters; `RegisterSignaling` refuses cleartext
+`ws://` whenever an `AuthToken` is set and sends `Authorization: Bearer` in the
+upgrade header from Go process memory behind an opaque `rtc-<hex>` token
+(`rtcbind` on native iOS/Android via `IOSRTCBinding` / `rtcbind.Rtcbind`, and
+same-origin `POST /_rtc/signal` on WebView). All three adapters require an
+explicit user **Answer** / **Answer Video** / **Join Call** / **Join Huddle**
+action before calling `getUserMedia` or connecting signaling, enforce bounded
+queues/messages/peers/retries (resetting retries only after receiving a valid
+server message and stopping immediately on terminal close codes `1000`, `4003`,
+`4401`, `4403`, `4404`, `4409`, `4410`), and expose platform accessibility
+labels, live status/notice announcements, and `accessibilityViewIsModal = true`
+on UIKit's full-screen overlay. Both native adapters isolate their hidden WebRTC
+engine WebView on the opaque `https://rtc.gofastr.local/` origin (never
+`serverUrl`), preserve pre-load mute taps into engine `CFG`, and release all
+media tracks, peer connections, signaling, and audio routing on suspend/background
+and `dispose`. WebView omits the Speaker/Earpiece control because browser
+WebViews do not expose native audio route switching. Desktop GPU
+(`render/desktop`), AppKit (`render/macos`), Linux GTK (`render/linux`), Win32
+(`render/windows`), `nativeframe`, and the TUI (`render/tui` and the `tui`
+module) do not render `gofastr.rtc/v1` and treat it as unsupported with no
+silent fallback. See [WebRTC call and huddle stage](../rtc.md).
+
+Verification of `extension/rtc`: Linux CI (`test-extensions`) runs Go unit and
+race tests (`BuildSignalWSURL` scheme/host-hijack/fragment/credential-param
+checks, `Block` and `Validate` bounds and destination allowlists,
+`RegisterSignaling` / `wsclient` TLS `wss://` with `Authorization: Bearer` and
+ping/pong/close/terminal-code/retry-cap tests against local test servers,
+`WebViewHandler` 405/400/413/404/200 and relay flow, `extensionlint.Static`, and
+`extensiontest.Check`), Node WebView adapter tests (`TestWebViewAdapterRuns`:
+explicit Answer/Join gate, zero auto-capture on mount, same-origin `/_rtc/signal`
+relay and `keepalive` close, direct credential-free `wsUrl` offer/answer/ICE,
+late-stream and fallback `stopStream`, camera-off `old.stop()`, same-session
+`ended` teardown, mute track enable, signal generation and `camOpSeq` fences,
+peer cap, terminal close codes, bounded retries, destination check before
+`open`, negative timestamp rejection, `audioEl.remove()`, `aria-live="polite"`,
+and no Speaker button), embedded engine JS syntax checks
+(`TestEmbeddedEngineJSSyntax`), and host JVM tests (`TestAndroidCoreOnJVM`:
+`RTCCore` opaque-origin check, `RECORD_AUDIO`/`CAMERA` permission list,
+explicit Join/Answer gate, `suspend()` releasing media and calling
+`bridge.close(session)`, pre-load mute preserved, payload/URL/credential-param
+validation, and mock `RTCCore.Bridge` signaling relay). macOS CI
+(`macos-extensions`) runs `TestIOSAdapterCompilesAgainstSDK` (typechecking
+`GofastrRTC.swift` and `IOSRTCBridge` wiring against the iOS Simulator SDK and
+`render/ios`) and `TestIOSFoundationDecodeAndHelpers` (running Swift Foundation
+decode, opaque-origin and `hasPurpose` permission gate checks,
+`awaitingSystemPermission` lifecycle, explicit Join/Answer gate, pre-load mute
+in `CFG`, and mock `IOSRTCBridge` connect/send/poll/close tests).
+`cmd/gofastr-native` tests (`TestIOSRTCExtensionPackaging`) verify
+`IOSRTCBinding` discovery and `NativeApp.swift.tmpl` bridge generation, and
+`TestAndroidAdapterCompilesAgainstSDK` compiles `RTCCore.java` and
+`GofastrRTC.java` with `javac --release 11 -Xlint:all -Werror` against the
+Android SDK, `rtcbind` stub, and `render/android` API 2 seams when
+`android.jar` is present. Live iOS Simulator, Android emulator, physical device,
+camera/microphone prompts, live WebRTC media, VoiceOver, and TalkBack runs are
+**NOT RUN**.
+
 ## v0.8.0
 
 `ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
