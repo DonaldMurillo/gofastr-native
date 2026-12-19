@@ -95,8 +95,11 @@ const (
 var forbiddenCredentialQueryKeys = map[string]struct{}{
 	"token":        {},
 	"access_token": {},
+	"auth_token":   {},
 	"auth":         {},
 	"key":          {},
+	"apikey":       {},
+	"api_key":      {},
 	"secret":       {},
 	"password":     {},
 	"jwt":          {},

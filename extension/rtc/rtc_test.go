@@ -3,6 +3,7 @@ package rtc_test
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"crypto/tls"
 	"encoding/base64"
@@ -10,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -316,6 +318,36 @@ func TestBuildSignalWSURL(t *testing.T) {
 			signalPath: "/rtc/signal?room=r1;token=abc",
 			want:       "",
 		},
+		{
+			name:       "semicolon credential query foo=1;token=secret rejected",
+			serverURL:  "https://example.com",
+			signalPath: "/rtc/signal?foo=1;token=secret",
+			want:       "",
+		},
+		{
+			name:       "credential query auth_token rejected",
+			serverURL:  "https://rtc.example.com",
+			signalPath: "/rtc/signal?auth_token=abc",
+			want:       "",
+		},
+		{
+			name:       "credential query apikey rejected",
+			serverURL:  "https://rtc.example.com",
+			signalPath: "/rtc/signal?apikey=abc",
+			want:       "",
+		},
+		{
+			name:       "credential query api_key rejected",
+			serverURL:  "https://rtc.example.com",
+			signalPath: "/rtc/signal?api_key=abc",
+			want:       "",
+		},
+		{
+			name:       "clean multi-param non-credential query accepted",
+			serverURL:  "https://example.com",
+			signalPath: "/rtc/signal?room=call-1&region=us",
+			want:       "wss://example.com/rtc/signal?room=call-1&region=us",
+		},
 	}
 
 	for _, tc := range cases {
@@ -509,6 +541,68 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	}
 }
 
+func TestValidateComponentSessionPayloads(t *testing.T) {
+	validate := rtc.Definition().ValidateComponent
+	marshalPayload := func(s rtc.Session) string {
+		data, err := json.Marshal(s)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return string(data)
+	}
+
+	tooMany := make([]rtc.Participant, rtc.MaxParticipants+1)
+	for i := range tooMany {
+		tooMany[i] = rtc.Participant{ID: fmt.Sprintf("u-%d", i), Name: "Member"}
+	}
+
+	cases := map[string]extension.Component{
+		"empty session id": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: ""}),
+		},
+		"traversal session id": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "../bad"}),
+		},
+		"remote plaintext wsUrl": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "call-1", WSURL: "ws://remote.example.com/rtc/signal"}),
+		},
+		"credential query wsUrl": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "call-1", WSURL: "wss://example.com/rtc/signal?foo=1;token=secret"}),
+		},
+		"oversized participants": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "call-1", Participants: tooMany}),
+		},
+		"remote plaintext serverUrl": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "call-1", ServerURL: "http://remote.example.com"}),
+		},
+		"bad signalingSession": {
+			ID:      "call_stage",
+			Name:    rtc.Name,
+			Payload: marshalPayload(rtc.Session{ID: "call-1", SignalingSession: "bad-session"}),
+		},
+	}
+
+	for name, comp := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := validate(comp); err == nil {
+				t.Fatalf("ValidateComponent accepted %s", name)
+			}
+		})
+	}
+}
+
 func TestValidationSecurityAndBounds(t *testing.T) {
 	base := func() rtc.Session {
 		return rtc.Session{
@@ -597,6 +691,11 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 		"wsUrl jwt param":             func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?jwt=secret" },
 		"wsUrl session param":         func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?session=secret" },
 		"wsUrl bearer param":          func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?bearer=secret" },
+		"wsUrl auth_token param":      func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?auth_token=secret" },
+		"wsUrl apikey param":          func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?apikey=secret" },
+		"wsUrl api_key param":         func(s *rtc.Session) { s.WSURL = "wss://a.example/rtc/signal?API_KEY=secret" },
+		"wsUrl semicolon cred query":  func(s *rtc.Session) { s.WSURL = "wss://example.com/rtc/signal?foo=1;token=secret" },
+		"serverUrl semicolon cred":    func(s *rtc.Session) { s.ServerURL = "https://example.com/rtc?foo=1;api_key=secret" },
 		"signalingSession bad prefix": func(s *rtc.Session) { s.SignalingSession = "sig-1234" },
 		"signalingSession bare":       func(s *rtc.Session) { s.SignalingSession = "rtc-" },
 		"signalingSession unsafe":     func(s *rtc.Session) { s.SignalingSession = "rtc-../bad" },
@@ -642,6 +741,7 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 		{"http://localhost:3000", "ws://localhost:3000/rtc/signal"},
 		{"http://[::1]:8080", "ws://[::1]:8080/rtc/signal"},
 		{"https://rtc.example.com", "wss://rtc.example.com/rtc/signal?room=r1"},
+		{"https://example.com", "wss://example.com/rtc/signal?room=call-1&region=us"},
 	} {
 		s := base()
 		s.ServerURL = pair[0]
@@ -1023,6 +1123,657 @@ func TestSignalingAndWSClient(t *testing.T) {
 	}
 }
 
+func startRawTCPServer(t *testing.T, handler func(conn net.Conn)) (string, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(conn net.Conn) {
+				defer wg.Done()
+				defer conn.Close()
+				handler(conn)
+			}(c)
+		}
+	}()
+	return "ws://" + ln.Addr().String() + "/rtc/signal", func() {
+		_ = ln.Close()
+		wg.Wait()
+	}
+}
+
+func computeTestAccept(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}
+
+func upgradeRawTCP(conn net.Conn) (*testWSConn, error) {
+	br := bufio.NewReader(conn)
+	req, err := http.ReadRequest(br)
+	if err != nil {
+		return nil, err
+	}
+	_ = req.Body.Close()
+	accept := computeTestAccept(req.Header.Get("Sec-WebSocket-Key"))
+	rw := bufio.NewReadWriter(br, bufio.NewWriter(conn))
+	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+	if err := rw.Flush(); err != nil {
+		return nil, err
+	}
+	return &testWSConn{rw: rw, c: conn}, nil
+}
+
+func TestWSClientFramingAndHandshakeBounds(t *testing.T) {
+	// 1. ws-accept: wrong Sec-WebSocket-Accept fails handshake.
+	t.Run("ws-accept", func(t *testing.T) {
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			br := bufio.NewReader(conn)
+			req, err := http.ReadRequest(br)
+			if err != nil {
+				return
+			}
+			_ = req.Body.Close()
+			_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong-accept==\r\n\r\n")
+		})
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+		if err == nil {
+			c.CloseImmediate()
+			t.Fatal("expected handshake failure for wrong Sec-WebSocket-Accept")
+		}
+	})
+
+	// 2. ws-upgrade: missing Upgrade: websocket or Connection: Upgrade fails handshake.
+	for _, tc := range []struct {
+		name    string
+		headers string
+	}{
+		{"missing Upgrade", "Connection: Upgrade\r\n"},
+		{"missing Connection", "Upgrade: websocket\r\n"},
+	} {
+		t.Run("ws-upgrade/"+tc.name, func(t *testing.T) {
+			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+				br := bufio.NewReader(conn)
+				req, err := http.ReadRequest(br)
+				if err != nil {
+					return
+				}
+				_ = req.Body.Close()
+				accept := computeTestAccept(req.Header.Get("Sec-WebSocket-Key"))
+				fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\n%sSec-WebSocket-Accept: %s\r\n\r\n", tc.headers, accept)
+			})
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+			if err == nil {
+				c.CloseImmediate()
+				t.Fatalf("expected handshake failure for %s", tc.name)
+			}
+		})
+	}
+
+	// 3. ws-maxframe: frame header claiming payload > 64 KiB (and huge 64-bit length)
+	//    is rejected immediately with 1009 without panic/allocation.
+	for _, tc := range []struct {
+		name   string
+		length uint64
+	}{
+		{"64KiB+1", uint64(rtc.MaxSignalingMessageBytes + 1)},
+		{"huge-64bit", uint64(1) << 40},
+	} {
+		t.Run("ws-maxframe/"+tc.name, func(t *testing.T) {
+			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+				ws, err := upgradeRawTCP(conn)
+				if err != nil {
+					return
+				}
+				var hdr [10]byte
+				hdr[0] = 0x81 // FIN + Text
+				hdr[1] = 127  // 64-bit extended payload length
+				binary.BigEndian.PutUint64(hdr[2:], tc.length)
+				_, _ = ws.rw.Write(hdr[:])
+				_ = ws.rw.Flush()
+				_, _, _ = ws.readMaskedFrame()
+			})
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+			if err != nil {
+				t.Fatalf("DialTestWS: %v", err)
+			}
+			defer c.CloseImmediate()
+
+			_, code, err := c.ReadTextMessage()
+			if err == nil || code != 1009 {
+				t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1009 + error", code, err)
+			}
+		})
+	}
+
+	// 4. ws-frag-total: fragmented text frames whose combined length exceeds 64 KiB are rejected with 1009.
+	t.Run("ws-frag-total", func(t *testing.T) {
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			ws, err := upgradeRawTCP(conn)
+			if err != nil {
+				return
+			}
+			_ = ws.writeFrame(false, 0x1, bytes.Repeat([]byte("a"), 40*1024))
+			_ = ws.writeFrame(true, 0x0, bytes.Repeat([]byte("b"), 30*1024))
+			_, _, _ = ws.readMaskedFrame()
+		})
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+		if err != nil {
+			t.Fatalf("DialTestWS: %v", err)
+		}
+		defer c.CloseImmediate()
+
+		_, code, err := c.ReadTextMessage()
+		if err == nil || code != 1009 {
+			t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1009 + error", code, err)
+		}
+	})
+
+	// 5. ws-ctrl-len: ping and close control frames with payload > 125 bytes are rejected with 1002.
+	for _, tc := range []struct {
+		name   string
+		opcode byte
+	}{
+		{"ping-126", 0x9},
+		{"close-126", 0x8},
+	} {
+		t.Run("ws-ctrl-len/"+tc.name, func(t *testing.T) {
+			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+				ws, err := upgradeRawTCP(conn)
+				if err != nil {
+					return
+				}
+				_ = ws.writeFrame(true, tc.opcode, bytes.Repeat([]byte("c"), 126))
+				_, _, _ = ws.readMaskedFrame()
+			})
+			defer cleanup()
+
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+			if err != nil {
+				t.Fatalf("DialTestWS: %v", err)
+			}
+			defer c.CloseImmediate()
+
+			_, code, err := c.ReadTextMessage()
+			if err == nil || code != 1002 {
+				t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1002 + error", code, err)
+			}
+		})
+	}
+
+	// 6. ws-binary: binary frame (opcode 2) is rejected with 1003.
+	t.Run("ws-binary", func(t *testing.T) {
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			ws, err := upgradeRawTCP(conn)
+			if err != nil {
+				return
+			}
+			_ = ws.writeFrame(true, 0x2, []byte{0x01, 0x02, 0x03})
+			_, _, _ = ws.readMaskedFrame()
+		})
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+		if err != nil {
+			t.Fatalf("DialTestWS: %v", err)
+		}
+		defer c.CloseImmediate()
+
+		_, code, err := c.ReadTextMessage()
+		if err == nil || code != 1003 {
+			t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1003 + error", code, err)
+		}
+	})
+
+	// 7. ws-outlimit: WriteText rejects > 64 KiB and accepts exact 64 KiB boundary.
+	t.Run("ws-outlimit", func(t *testing.T) {
+		gotExact := make(chan int, 1)
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			ws, err := upgradeRawTCP(conn)
+			if err != nil {
+				return
+			}
+			op, payload, err := ws.readMaskedFrame()
+			if err == nil && op == 0x1 {
+				gotExact <- len(payload)
+			}
+		})
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+		if err != nil {
+			t.Fatalf("DialTestWS: %v", err)
+		}
+		defer c.CloseImmediate()
+
+		if err := c.WriteText(strings.Repeat("x", rtc.MaxSignalingMessageBytes+1)); err == nil {
+			t.Fatal("WriteText accepted message > 64 KiB")
+		}
+		if err := c.WriteText(strings.Repeat("x", rtc.MaxSignalingMessageBytes)); err != nil {
+			t.Fatalf("WriteText rejected exact 64 KiB message: %v", err)
+		}
+		select {
+		case n := <-gotExact:
+			if n != rtc.MaxSignalingMessageBytes {
+				t.Fatalf("server read %d bytes, want %d", n, rtc.MaxSignalingMessageBytes)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("server did not receive exact 64 KiB frame")
+		}
+	})
+
+	// 8. RFC 6455 close code 1006 must NEVER be sent in an outgoing close frame.
+	t.Run("ws-no-wire-1006", func(t *testing.T) {
+		wireBytes := make(chan []byte, 1)
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			ws, err := upgradeRawTCP(conn)
+			if err != nil {
+				return
+			}
+			raw, _ := io.ReadAll(ws.rw)
+			wireBytes <- raw
+		})
+		defer cleanup()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
+		if err != nil {
+			t.Fatalf("DialTestWS: %v", err)
+		}
+		c.CloseWithCode(1006, "write error")
+
+		select {
+		case raw := <-wireBytes:
+			if len(raw) != 0 {
+				t.Fatalf("client sent %d wire bytes on close code 1006, want 0", len(raw))
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("server did not observe EOF after CloseWithCode(1006)")
+		}
+	})
+}
+
+func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
+	// 1. backoff: verify exponential growth and 8s cap at default 600ms base delay.
+	t.Run("backoff", func(t *testing.T) {
+		want := []struct {
+			attempt int
+			delay   time.Duration
+		}{
+			{-1, 600 * time.Millisecond},
+			{0, 600 * time.Millisecond},
+			{1, 1200 * time.Millisecond},
+			{2, 2400 * time.Millisecond},
+			{3, 4800 * time.Millisecond},
+			{4, 8 * time.Second},
+			{5, 8 * time.Second},
+			{10, 8 * time.Second},
+		}
+		for _, tc := range want {
+			if got := rtc.BackoffDelay(tc.attempt); got != tc.delay {
+				t.Fatalf("BackoffDelay(%d) = %v, want %v", tc.attempt, got, tc.delay)
+			}
+		}
+	})
+
+	restoreDelay := rtc.SetTestReconnectDelay(5 * time.Millisecond)
+	defer restoreDelay()
+
+	// 2. send-queuefull: fill outbound queue (64) without draining -> 65th Send errors immediately without hanging.
+	t.Run("send-queuefull", func(t *testing.T) {
+		accepted := make(chan struct{}, 1)
+		release := make(chan struct{})
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			select {
+			case accepted <- struct{}{}:
+			default:
+			}
+			// Hold handshake open so writer goroutine never starts draining outbound.
+			<-release
+		})
+		defer func() {
+			close(release)
+			cleanup()
+		}()
+
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		if res := rtc.Connect(sigID); !strings.Contains(res, `"ok":true`) {
+			t.Fatalf("Connect = %s", res)
+		}
+		<-accepted
+
+		for i := 0; i < rtc.MaxSignalingQueue; i++ {
+			res := rtc.Send(sigID, fmt.Sprintf(`{"seq":%d}`, i))
+			if !strings.Contains(res, `"ok":true`) {
+				t.Fatalf("Send %d = %s, want ok:true", i, res)
+			}
+		}
+
+		done65 := make(chan string, 1)
+		go func() {
+			done65 <- rtc.Send(sigID, `{"seq":64}`)
+		}()
+		select {
+		case res65 := <-done65:
+			if !strings.Contains(res65, `"ok":false`) || !strings.Contains(res65, "queue full") {
+				t.Fatalf("65th Send = %s, want queue full error", res65)
+			}
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("65th Send blocked instead of failing immediately")
+		}
+	})
+
+	// 3. inbound-cap: deliver > 64 inbound messages before Poll -> capped at 64, oldest dropped.
+	t.Run("inbound-cap", func(t *testing.T) {
+		pongReceived := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ws, err := upgradeTestWS(w, r)
+			if err != nil {
+				return
+			}
+			defer ws.c.Close()
+
+			const total = rtc.MaxSignalingQueue + 6
+			for i := 0; i < total; i++ {
+				if err := ws.writeFrame(true, 0x1, []byte(fmt.Sprintf(`{"seq":%d}`, i))); err != nil {
+					return
+				}
+			}
+			// Send Ping after all 70 frames; client's Pong proves all 70 were enqueued.
+			if err := ws.writeFrame(true, 0x9, []byte("cap-sync")); err != nil {
+				return
+			}
+			for {
+				op, payload, err := ws.readMaskedFrame()
+				if err != nil {
+					return
+				}
+				if op == 0xA && string(payload) == "cap-sync" {
+					select {
+					case pongReceived <- struct{}{}:
+					default:
+					}
+					continue
+				}
+				if op == 0x8 {
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		rtc.Connect(sigID)
+		select {
+		case <-pongReceived:
+		case <-time.After(3 * time.Second):
+			t.Fatal("client did not reply to cap-sync Ping")
+		}
+
+		var p struct {
+			OK       bool     `json:"ok"`
+			Messages []string `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(rtc.Poll(sigID)), &p); err != nil || !p.OK {
+			t.Fatalf("Poll failed: %v %+v", err, p)
+		}
+		if len(p.Messages) != rtc.MaxSignalingQueue {
+			t.Fatalf("len(Messages) = %d, want %d", len(p.Messages), rtc.MaxSignalingQueue)
+		}
+		if p.Messages[0] != `{"seq":6}` {
+			t.Fatalf("Messages[0] = %q, want oldest 6 dropped ({\"seq\":6})", p.Messages[0])
+		}
+		if p.Messages[len(p.Messages)-1] != `{"seq":69}` {
+			t.Fatalf("Messages[last] = %q, want {\"seq\":69}", p.Messages[len(p.Messages)-1])
+		}
+	})
+
+	// 4. retry-cap1: repeated HTTP 500 handshake rejections stop after MaxSignalingRetries (5 retries = 6 attempts).
+	t.Run("retry-cap1", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			http.Error(w, "unavailable", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		rtc.Connect(sigID)
+		deadline := time.Now().Add(4 * time.Second)
+		var state string
+		for time.Now().Before(deadline) {
+			var p struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal([]byte(rtc.Poll(sigID)), &p)
+			if p.State == "closed" {
+				state = p.State
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if state != "closed" {
+			t.Fatalf("state = %q, want closed", state)
+		}
+		if got := hits.Load(); got != int32(rtc.MaxSignalingRetries+1) {
+			t.Fatalf("HTTP 500 handshake attempts = %d, want %d", got, rtc.MaxSignalingRetries+1)
+		}
+	})
+
+	// 5. terminal-hs: HTTP 401 and 403 on handshake are terminal (exactly 1 attempt, 0 retries).
+	for _, tc := range []struct {
+		httpCode int
+		wsCode   int
+	}{
+		{http.StatusUnauthorized, 4401},
+		{http.StatusForbidden, 4403},
+	} {
+		t.Run(fmt.Sprintf("terminal-hs/%d", tc.httpCode), func(t *testing.T) {
+			var hits atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				hits.Add(1)
+				http.Error(w, "refused", tc.httpCode)
+			}))
+			defer srv.Close()
+
+			wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
+			sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeSig()
+
+			rtc.Connect(sigID)
+			deadline := time.Now().Add(2 * time.Second)
+			var state string
+			var code int
+			for time.Now().Before(deadline) {
+				var p struct {
+					State     string `json:"state"`
+					CloseCode int    `json:"closeCode"`
+				}
+				_ = json.Unmarshal([]byte(rtc.Poll(sigID)), &p)
+				if p.State == "closed" {
+					state = p.State
+					code = p.CloseCode
+					break
+				}
+				time.Sleep(15 * time.Millisecond)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if state != "closed" || code != tc.wsCode || hits.Load() != 1 {
+				t.Fatalf("terminal HTTP %d = (state=%q code=%d hits=%d), want (closed, %d, 1)", tc.httpCode, state, code, hits.Load(), tc.wsCode)
+			}
+		})
+	}
+
+	// 6. retry-reset-json: non-JSON does NOT reset retry counter; valid JSON DOES reset retry counter.
+	t.Run("retry-reset-json/non-json", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			ws, err := upgradeTestWS(w, r)
+			if err != nil {
+				return
+			}
+			_ = ws.writeFrame(true, 0x1, []byte("not-valid-json"))
+			_ = ws.writeClose(1011)
+			_ = ws.c.Close()
+		}))
+		defer srv.Close()
+
+		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		rtc.Connect(sigID)
+		deadline := time.Now().Add(4 * time.Second)
+		var state string
+		for time.Now().Before(deadline) {
+			var p struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal([]byte(rtc.Poll(sigID)), &p)
+			if p.State == "closed" {
+				state = p.State
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if state != "closed" || hits.Load() != int32(rtc.MaxSignalingRetries+1) {
+			t.Fatalf("non-JSON retry = (state=%q hits=%d), want (closed, %d)", state, hits.Load(), rtc.MaxSignalingRetries+1)
+		}
+	})
+
+	t.Run("retry-reset-json/valid-json", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			ws, err := upgradeTestWS(w, r)
+			if err != nil {
+				return
+			}
+			if n == 5 {
+				// Valid JSON on attempt 5 resets retries back to 0 before the 1011 close.
+				_ = ws.writeFrame(true, 0x1, []byte(`{"type":"snapshot","payload":{}}`))
+			}
+			_ = ws.writeClose(1011)
+			_ = ws.c.Close()
+		}))
+		defer srv.Close()
+
+		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		rtc.Connect(sigID)
+		deadline := time.Now().Add(4 * time.Second)
+		var state string
+		for time.Now().Before(deadline) {
+			var p struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal([]byte(rtc.Poll(sigID)), &p)
+			if p.State == "closed" {
+				state = p.State
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		// Attempts 1..4 -> retries 1..4; attempt 5 -> JSON resets retries=0, then close sets retries=1;
+		// attempts 6..10 -> retries 2..6 (closed on attempt 10). Total = 10 > 6.
+		const wantHits = 10
+		if state != "closed" || hits.Load() != wantHits {
+			t.Fatalf("valid-JSON reset = (state=%q hits=%d), want (closed, %d)", state, hits.Load(), wantHits)
+		}
+	})
+
+	// 7. stale-gen-enqueue: stale reader goroutine from an earlier generation does NOT enqueue into a newer generation.
+	t.Run("stale-gen-enqueue", func(t *testing.T) {
+		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "wss://rtc.example.com/rtc/signal"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeSig()
+
+		// Bump generation once via Close (gen becomes 1) so gen-1=0 is a distinct prior generation.
+		rtc.Close(sigID)
+		if !rtc.EnqueueInboundAtGenDeltaForTest(sigID, -1, `{"stale":true}`) {
+			t.Fatal("session lookup failed")
+		}
+		if !rtc.EnqueueInboundAtGenDeltaForTest(sigID, 0, `{"fresh":true}`) {
+			t.Fatal("session lookup failed")
+		}
+
+		var p struct {
+			OK       bool     `json:"ok"`
+			Messages []string `json:"messages"`
+		}
+		if err := json.Unmarshal([]byte(rtc.Poll(sigID)), &p); err != nil || !p.OK {
+			t.Fatalf("Poll failed: %v %+v", err, p)
+		}
+		if !slices.Equal(p.Messages, []string{`{"fresh":true}`}) {
+			t.Fatalf("Messages = %v, want only [{\"fresh\":true}]", p.Messages)
+		}
+	})
+}
+
 func TestWebViewHandler(t *testing.T) {
 	handler := rtc.WebViewHandler()
 
@@ -1309,6 +2060,7 @@ const navigator = {
 
 const fetchCalls = [];
 let pollMessagesQueue = [];
+let pollOverride = null;
 const fetch = (url, opts) => {
   fetchCalls.push({ url, opts });
   const body = JSON.parse(opts.body);
@@ -1316,6 +2068,7 @@ const fetch = (url, opts) => {
     return Promise.resolve({ ok: true, type: 'basic', json: async () => ({ ok: true, state: 'open' }) });
   }
   if (body.op === 'poll') {
+    if (pollOverride) return pollOverride(body);
     const msgs = pollMessagesQueue.splice(0);
     return Promise.resolve({ ok: true, type: 'basic', json: async () => ({ ok: true, state: 'open', messages: msgs }) });
   }
@@ -1662,11 +2415,16 @@ await new Promise(r => setImmediate(r));
 assert.equal(lateFallbackTrack.stopped, true, 'late audio-only fallback stream after dispose must be stopped');
 gumOverride = null;
 
-// 4. Terminal close code (4409) and bounded retries (NOT reset blindly on onopen!).
+// 4. Terminal close code (4409), bounded retries (NOT reset blindly on onopen!), and exponential backoff cap (js-backoff).
 const cRetry = new MockNode('div');
 const origSetTimeout = context.setTimeout;
 let queuedTimers = [];
-context.setTimeout = (fn) => { queuedTimers.push(fn); return queuedTimers.length; };
+let recordedDelays = [];
+context.setTimeout = (fn, delay) => {
+  queuedTimers.push(fn);
+  recordedDelays.push(delay);
+  return queuedTimers.length;
+};
 const instRetry = defs[0].mount(cRetry, {
   id: 'retry', name: 'gofastr.rtc/v1',
   payload: JSON.stringify({ id: 'retry-1', state: 'active', wsUrl: 'wss://rtc.example.com/rtc/signal' }),
@@ -1686,12 +2444,14 @@ for (let i = 0; i < 6; i++) {
   }
 }
 assert.equal(createdWS.length - wsStartIdx, 6, 'must cap reconnects at 5 retries even if onopen fired');
+assert.deepEqual(recordedDelays, [600, 1200, 2400, 4800, 8000], 'backoff must grow exponentially and cap at 8000ms');
 const retryStatus = cRetry.findAll(n => 'data-gfw-rtc-status-text' in n.attributes)[0];
 assert.equal(retryStatus.textContent, 'Disconnected');
 instRetry.dispose();
 
 // Terminal code 4409 stops immediately with 0 retries.
 queuedTimers = [];
+recordedDelays = [];
 const cTerm = new MockNode('div');
 const instTerm = defs[0].mount(cTerm, {
   id: 'term', name: 'gofastr.rtc/v1',
@@ -1705,7 +2465,197 @@ assert.equal(queuedTimers.length, 0, 'terminal close code 4409 must not schedule
 instTerm.dispose();
 context.setTimeout = origSetTimeout;
 
-// 5. Security & bounds rejections in parsePayload (including credential query params & negative startedAt).
+// 5. JS signaling bounds & generation fences (js-inbound-size, js-signal-depth, js-pending-ice, js-signal-gen, js-poll-gen).
+// 5a. js-inbound-size: direct wsUrl ignores inbound WS messages > 64 KiB.
+const cBounds = new MockNode('div');
+const instBounds = defs[0].mount(cBounds, {
+  id: 'bounds', name: 'gofastr.rtc/v1',
+  payload: JSON.stringify({ id: 'bounds-1', state: 'active', wsUrl: 'wss://rtc.example.com/rtc/signal' }),
+  destinations: {},
+}, { open: () => {} });
+cBounds.findAll(n => 'data-gfw-rtc-join' in n.attributes)[0].dispatch('click');
+await new Promise(r => setImmediate(r));
+const wsBounds = createdWS[createdWS.length - 1];
+const pcsBeforeOversized = createdPCs.length;
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'join',
+  payload: { id: 'p-oversized', name: 'x'.repeat(65600), order: 99 },
+}) });
+assert.equal(createdPCs.length, pcsBeforeOversized, 'inbound WS message > 64 KiB must be ignored');
+
+// 5b. js-signal-depth: flooding > 64 signals for one peer bounds signalChain depth at 64.
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'snapshot',
+  payload: { self: { id: 'me-b', order: 1 }, peers: [{ id: 'p-depth', name: 'Depth', order: 2 }] },
+}) });
+const pcDepth = createdPCs[createdPCs.length - 1];
+// Set remoteDescription first so ICE signals go directly to addIceCandidate (isolating signalDepth from pendingIce).
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'signal',
+  payload: { from: 'p-depth', type: 'offer', data: { sdp: { type: 'offer', sdp: 'v=0' } } },
+}) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.ok(pcDepth.remoteDescription, 'expected remoteDescription before depth flood');
+
+let releaseFirstIce;
+let firstIceIntercepted = false;
+const origAddIce = pcDepth.addIceCandidate.bind(pcDepth);
+pcDepth.addIceCandidate = async cand => {
+  if (!firstIceIntercepted) {
+    firstIceIntercepted = true;
+    await new Promise(res => { releaseFirstIce = res; });
+  }
+  return origAddIce(cand);
+};
+for (let i = 0; i < 80; i++) {
+  wsBounds.onmessage({ data: JSON.stringify({
+    type: 'signal',
+    payload: { from: 'p-depth', type: 'ice', data: { candidate: { candidate: 'depth-' + i } } },
+  }) });
+}
+await new Promise(r => setImmediate(r));
+assert.equal(typeof releaseFirstIce, 'function', 'first ICE signal must be awaiting inside signalChain');
+releaseFirstIce();
+for (let i = 0; i < 85; i++) await new Promise(r => setImmediate(r));
+assert.equal(pcDepth.iceCandidates.length, 64, 'signalDepth must cap queued signals per peer at 64');
+
+// 5c. js-pending-ice: flooding > 64 ICE candidates before remoteDescription caps pendingIce at 64.
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'join',
+  payload: { id: 'p-icecap', name: 'IceCap', order: 3 },
+}) });
+const pcIce = createdPCs[createdPCs.length - 1];
+assert.equal(pcIce.remoteDescription, null);
+// Send in two batches of 40 (draining signalChain in between) so only MAX_PENDING_ICE=64 caps them.
+for (let i = 0; i < 40; i++) {
+  wsBounds.onmessage({ data: JSON.stringify({
+    type: 'signal',
+    payload: { from: 'p-icecap', type: 'ice', data: { candidate: { candidate: 'pre-a-' + i } } },
+  }) });
+}
+for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r));
+for (let i = 0; i < 40; i++) {
+  wsBounds.onmessage({ data: JSON.stringify({
+    type: 'signal',
+    payload: { from: 'p-icecap', type: 'ice', data: { candidate: { candidate: 'pre-b-' + i } } },
+  }) });
+}
+for (let i = 0; i < 50; i++) await new Promise(r => setImmediate(r));
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'signal',
+  payload: { from: 'p-icecap', type: 'offer', data: { sdp: { type: 'offer', sdp: 'v=0' } } },
+}) });
+for (let i = 0; i < 80; i++) await new Promise(r => setImmediate(r));
+assert.equal(pcIce.iceCandidates.length, 64, 'pendingIce must be capped at 64 before remoteDescription');
+
+// 5d. js-signal-gen: stale signal queued from generation 1 is ignored by handleSignal entry fence even when same peer ID exists in generation 2.
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'join',
+  payload: { id: 'p-gen', name: 'GenPeer', order: 4 },
+}) });
+const pcGen1 = createdPCs[createdPCs.length - 1];
+let releaseGen1Offer;
+pcGen1.setRemoteDescription = () => new Promise(res => { releaseGen1Offer = res; });
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'signal',
+  payload: { from: 'p-gen', type: 'offer', data: { sdp: { type: 'offer', sdp: 'v=0' } } },
+}) });
+// Queue a second signal behind the stalled gen-1 offer so handleSignal(p, gen1) runs AFTER gen 2 starts.
+wsBounds.onmessage({ data: JSON.stringify({
+  type: 'signal',
+  payload: { from: 'p-gen', type: 'ice', data: { candidate: { candidate: 'stale-gen1-ice' } } },
+}) });
+await new Promise(r => setImmediate(r));
+assert.equal(typeof releaseGen1Offer, 'function');
+
+// Bump generation by switching session ID, rejoin, and re-add the SAME peer ID 'p-gen' in gen 2!
+instBounds.update({
+  id: 'bounds', name: 'gofastr.rtc/v1',
+  payload: JSON.stringify({ id: 'bounds-2', state: 'active', wsUrl: 'wss://rtc.example.com/rtc/signal' }),
+  destinations: {},
+});
+cBounds.findAll(n => 'data-gfw-rtc-join' in n.attributes)[0].dispatch('click');
+await new Promise(r => setImmediate(r));
+const wsBoundsGen2 = createdWS[createdWS.length - 1];
+wsBoundsGen2.onmessage({ data: JSON.stringify({
+  type: 'snapshot',
+  payload: { self: { id: 'me-b2', order: 1 }, peers: [{ id: 'p-gen', name: 'GenPeer2', order: 4 }] },
+}) });
+const pcGen2 = createdPCs[createdPCs.length - 1];
+wsBoundsGen2.onmessage({ data: JSON.stringify({
+  type: 'signal',
+  payload: { from: 'p-gen', type: 'offer', data: { sdp: { type: 'offer', sdp: 'v=0' } } },
+}) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(pcGen2.iceCandidates.length, 0);
+
+// Now unblock gen-1 signal chain -> queued gen-1 ICE signal enters handleSignal(p, gen1) and MUST be ignored!
+releaseGen1Offer();
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(pcGen2.iceCandidates.length, 0, 'stale gen-1 signal must not touch gen-2 peer with same ID');
+instBounds.dispose();
+
+// 5e. js-poll-gen: stale /_rtc/signal poll response resolving after generation bump is ignored even for same signalingSession.
+let resolveStalePoll;
+let interceptFirstPoll = true;
+pollOverride = () => {
+  if (interceptFirstPoll) {
+    interceptFirstPoll = false;
+    return new Promise(res => { resolveStalePoll = res; });
+  }
+  return Promise.resolve({ ok: true, type: 'basic', json: async () => ({ ok: true, state: 'open', messages: [] }) });
+};
+const cPollGen = new MockNode('div');
+const instPollGen = defs[0].mount(cPollGen, {
+  id: 'pollgen', name: 'gofastr.rtc/v1',
+  payload: JSON.stringify({ id: 'poll-gen-1', state: 'active', signalingSession: 'rtc-pollgen00001' }),
+  destinations: {},
+}, { open: () => {} });
+cPollGen.findAll(n => 'data-gfw-rtc-join' in n.attributes)[0].dispatch('click');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(typeof resolveStalePoll, 'function', 'expected pending gen-1 poll fetch');
+
+// Switch session ID while keeping the SAME signalingSession, then rejoin so S.relaySession matches but S.generation bumped!
+instPollGen.update({
+  id: 'pollgen', name: 'gofastr.rtc/v1',
+  payload: JSON.stringify({ id: 'poll-gen-2', state: 'active', signalingSession: 'rtc-pollgen00001' }),
+  destinations: {},
+});
+cPollGen.findAll(n => 'data-gfw-rtc-join' in n.attributes)[0].dispatch('click');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+const pcsBeforeStalePoll = createdPCs.length;
+
+// Resolve stale gen-1 poll with terminal closed state + peer join -> MUST be ignored by gen fence!
+resolveStalePoll({
+  ok: true,
+  type: 'basic',
+  json: async () => ({
+    ok: true,
+    state: 'closed',
+    closeCode: 4401,
+    error: 'stale-poll-error',
+    messages: [JSON.stringify({ type: 'join', payload: { id: 'stale-poll-peer', name: 'Stale', order: 9 } })],
+  }),
+});
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+const pollGenStatus = cPollGen.findAll(n => 'data-gfw-rtc-status-text' in n.attributes)[0];
+const pollGenNotice = cPollGen.findAll(n => 'data-gfw-rtc-notice' in n.attributes)[0];
+assert.notEqual(pollGenStatus.textContent, 'Disconnected', 'stale poll must not disconnect newer generation');
+assert.notEqual(pollGenNotice.textContent, 'stale-poll-error', 'stale poll must not overwrite notice');
+assert.equal(createdPCs.length, pcsBeforeStalePoll, 'stale poll messages must not add peers');
+pollOverride = null;
+instPollGen.dispose();
+
+// 6. Security & bounds rejections in parsePayload (including credential query params & negative startedAt).
 const badPayloads = [
   { id: '' },
   { id: '../bad' },
@@ -1722,6 +2672,10 @@ const badPayloads = [
   { id: 'c1', wsUrl: 'ws://rtc.example.com/rtc/signal' },
   { id: 'c1', wsUrl: 'wss://user:pass@rtc.example.com/rtc/signal' },
   { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal?token=secret' },
+  { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal?auth_token=secret' },
+  { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal?apikey=secret' },
+  { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal?api_key=secret' },
+  { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal?foo=1;token=secret' },
   { id: 'c1', wsUrl: 'ws://localhost:8080/rtc/signal?token=secret' },
   { id: 'c1', wsUrl: 'wss://rtc.example.com/rtc/signal#frag' },
   { id: 'c1', wsUrl: 'https://rtc.example.com/rtc/signal' },

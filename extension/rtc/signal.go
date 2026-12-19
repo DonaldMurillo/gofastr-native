@@ -325,7 +325,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 					return
 				case msg := <-outbound:
 					if err := conn.writeText(msg); err != nil {
-						conn.closeWithCode(1006, "write error")
+						conn.closeImmediate()
 						return
 					}
 				}
@@ -416,7 +416,7 @@ func (e *signalSessionEntry) setClosed(gen uint64, code int, msg string) {
 	e.lastError = sanitizeSignalError(msg)
 }
 
-func waitBackoff(ctx context.Context, attempt int) bool {
+func backoffDelay(attempt int) time.Duration {
 	if attempt < 0 {
 		attempt = 0
 	}
@@ -427,7 +427,11 @@ func waitBackoff(ctx context.Context, attempt int) bool {
 	if maxDelay := 8 * time.Second; delay > maxDelay {
 		delay = maxDelay
 	}
-	timer := time.NewTimer(delay)
+	return delay
+}
+
+func waitBackoff(ctx context.Context, attempt int) bool {
+	timer := time.NewTimer(backoffDelay(attempt))
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():

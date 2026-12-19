@@ -21,7 +21,7 @@
   const VALID_STATES = new Set(['', 'ringing', 'active', 'connecting', 'ended']);
   const TERMINAL_WS_CODES = new Set([1000, 4003, 4401, 4403, 4404, 4409, 4410]);
   const FORBIDDEN_CRED_KEYS = new Set([
-    'token', 'access_token', 'auth', 'key', 'secret', 'password', 'jwt', 'session', 'bearer',
+    'token', 'access_token', 'auth_token', 'auth', 'key', 'apikey', 'api_key', 'secret', 'password', 'jwt', 'session', 'bearer',
   ]);
 
   const stylesheet = `

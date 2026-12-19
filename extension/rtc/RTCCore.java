@@ -36,7 +36,7 @@ final class RTCCore {
     static final int MAX_SIGNAL_MSG_BYTES = 65536;
 
     private static final Set<String> FORBIDDEN_CRED_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-            "token", "access_token", "auth", "key", "secret", "password", "jwt", "session", "bearer")));
+            "token", "access_token", "auth_token", "auth", "key", "apikey", "api_key", "secret", "password", "jwt", "session", "bearer")));
 
     private RTCCore() {}
 
