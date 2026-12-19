@@ -52,6 +52,10 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             path: { CapturebindIOSRecordingPath($0) },
             event: { CapturebindIOSEvent($0, $1, $2) }
         )
+{{end}}{{if .IOSBlockEditorBinding}}        GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
+            save: { BlockeditorbindSave($0, $1, $2) },
+            cancel: { BlockeditorbindCancel($0) }
+        )
 {{end}}        GofastrCompiledExtensions.install()
         // Here, not in the scene delegate: a background launch connects no scene.
         renderer.start()
