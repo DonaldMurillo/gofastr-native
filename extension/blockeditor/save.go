@@ -49,6 +49,7 @@ type saveSessionEntry struct {
 	status     SaveStatus
 	gen        uint64
 	cancel     context.CancelFunc
+	done       chan struct{}
 }
 
 type saveResult struct {
@@ -145,11 +146,59 @@ func Save(session, title, markdown string) string {
 	myGen := entry.gen
 	entry.cancel = cancel
 	entry.status = SaveStatus{State: SaveInFlight}
+	prevDone := entry.done
 	docID := entry.documentID
 	handler := entry.handler
+	myDone := make(chan struct{})
+	if prevDone == nil {
+		entry.done = myDone
+	}
 	saveRegistry.mu.Unlock()
 
 	defer cancel()
+
+	if prevDone != nil {
+		select {
+		case <-prevDone:
+		case <-ctx.Done():
+			saveRegistry.mu.Lock()
+			if current, exists := saveRegistry.sessions[session]; exists && current == entry && current.gen == myGen {
+				current.cancel = nil
+				current.status = SaveStatus{State: SaveCancelled}
+			}
+			saveRegistry.mu.Unlock()
+			return encodeSaveResult(false, "save cancelled")
+		}
+
+		saveRegistry.mu.Lock()
+		current, exists := saveRegistry.sessions[session]
+		if !exists || current != entry || current.gen != myGen || ctx.Err() != nil {
+			if exists && current == entry && current.gen == myGen {
+				current.cancel = nil
+				current.status = SaveStatus{State: SaveCancelled}
+			}
+			saveRegistry.mu.Unlock()
+			return encodeSaveResult(false, "save cancelled")
+		}
+		entry.done = myDone
+		saveRegistry.mu.Unlock()
+	}
+
+	finished := false
+	defer func() {
+		if !finished {
+			saveRegistry.mu.Lock()
+			if entry.done == myDone {
+				entry.done = nil
+			}
+			if current, exists := saveRegistry.sessions[session]; exists && current == entry && current.gen == myGen {
+				current.cancel = nil
+				current.status = SaveStatus{State: SaveFailed, Error: "save failed"}
+			}
+			saveRegistry.mu.Unlock()
+			close(myDone)
+		}
+	}()
 
 	err := handler(ctx, SaveRequest{
 		Session:    session,
@@ -159,28 +208,33 @@ func Save(session, title, markdown string) string {
 	})
 
 	saveRegistry.mu.Lock()
+	if entry.done == myDone {
+		entry.done = nil
+	}
 	current, exists := saveRegistry.sessions[session]
 	stillCurrent := exists && current == entry && current.gen == myGen
 	if stillCurrent {
 		current.cancel = nil
 	}
 	cancelled := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+	var res string
 	if !stillCurrent || cancelled {
 		if stillCurrent {
 			current.status = SaveStatus{State: SaveCancelled}
 		}
-		saveRegistry.mu.Unlock()
-		return encodeSaveResult(false, "save cancelled")
-	}
-	if err != nil {
+		res = encodeSaveResult(false, "save cancelled")
+	} else if err != nil {
 		msg := sanitizeSaveError(err.Error())
 		current.status = SaveStatus{State: SaveFailed, Error: msg}
-		saveRegistry.mu.Unlock()
-		return encodeSaveResult(false, msg)
+		res = encodeSaveResult(false, msg)
+	} else {
+		current.status = SaveStatus{State: SaveSaved}
+		res = encodeSaveResult(true, "")
 	}
-	current.status = SaveStatus{State: SaveSaved}
 	saveRegistry.mu.Unlock()
-	return encodeSaveResult(true, "")
+	finished = true
+	close(myDone)
+	return res
 }
 
 // Cancel cancels any in-flight save for session and records SaveCancelled.

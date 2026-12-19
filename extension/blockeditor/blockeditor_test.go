@@ -13,6 +13,8 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,6 +240,64 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	minimal := blockeditor.Document{ID: "doc-min", ReadOnly: true, Markdown: "Hello"}
 	if _, err := blockeditor.Block("readonly", minimal, nil); err != nil {
 		t.Fatalf("minimal Block: %v", err)
+	}
+}
+
+func TestValidateComponentDocumentPayloads(t *testing.T) {
+	validate := blockeditor.Definition().ValidateComponent
+	marshalPayload := func(doc blockeditor.Document) string {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return string(data)
+	}
+
+	cases := map[string]extension.Component{
+		"empty document id": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: ""}),
+		},
+		"traversal document id": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "../bad"}),
+		},
+		"too many blocks": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("- item\n", blockeditor.MaxBlocks+1)}),
+		},
+		"oversized markdown": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("a", blockeditor.MaxMarkdownBytes+1)}),
+		},
+		"oversized title": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Title: strings.Repeat("t", blockeditor.MaxTitleBytes+1)}),
+		},
+		"invalid saveSession": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", SaveSession: "https://example.com/save"}),
+		},
+		"invalid destination": {
+			ID:           "editor",
+			Name:         blockeditor.Name,
+			Payload:      marshalPayload(blockeditor.Document{ID: "doc-1"}),
+			Destinations: map[string]string{"../bad": "/ok"},
+		},
+	}
+
+	for name, comp := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := validate(comp); err == nil {
+				t.Fatalf("ValidateComponent accepted %s", name)
+			}
+		})
 	}
 }
 
@@ -518,6 +578,131 @@ func TestSaveSessionLifecycleAndBounds(t *testing.T) {
 	}
 	if _, ok := blockeditor.Status("blk-00000000000000000000000000000000"); ok {
 		t.Fatal("unknown session returned status")
+	}
+}
+
+func TestSaveSerializationAcrossCancelAndClose(t *testing.T) {
+	// 1. Overlapping save after Cancel waits for a ctx-ignoring handler to return
+	//    before starting the next save, so handlers never run concurrently and the
+	//    newer Markdown always writes last.
+	save1Started := make(chan struct{})
+	releaseSave1 := make(chan struct{})
+	save2Started := make(chan struct{})
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var writesMu sync.Mutex
+	var writes []string
+
+	session, closeSession, err := blockeditor.RegisterSave("doc-serial", func(_ context.Context, req blockeditor.SaveRequest) error {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		if req.Markdown == "older" {
+			close(save1Started)
+			<-releaseSave1
+		} else if req.Markdown == "newer" {
+			close(save2Started)
+		}
+		writesMu.Lock()
+		writes = append(writes, req.Markdown)
+		writesMu.Unlock()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave: %v", err)
+	}
+	defer closeSession()
+
+	res1Ch := make(chan string, 1)
+	go func() {
+		res1Ch <- blockeditor.Save(session, "T1", "older")
+	}()
+	<-save1Started
+
+	blockeditor.Cancel(session)
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveCancelled {
+		t.Fatalf("status after Cancel = (%+v, %v), want cancelled", st, ok)
+	}
+
+	res2Ch := make(chan string, 1)
+	go func() {
+		res2Ch <- blockeditor.Save(session, "T2", "newer")
+	}()
+
+	// Save #2 must NOT start its handler while Save #1 is still running.
+	select {
+	case <-save2Started:
+		t.Fatal("Save #2 started concurrently with cancelled Save #1")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseSave1)
+
+	select {
+	case <-save2Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Save #2 did not start after Save #1 returned")
+	}
+
+	res1 := <-res1Ch
+	res2 := <-res2Ch
+	if !strings.Contains(res1, `"ok":false`) {
+		t.Fatalf("cancelled Save #1 = %s, want ok:false", res1)
+	}
+	if res2 != `{"ok":true}` {
+		t.Fatalf("Save #2 = %s, want ok:true", res2)
+	}
+	if maxActive.Load() != 1 {
+		t.Fatalf("max concurrent handlers = %d, want 1", maxActive.Load())
+	}
+	writesMu.Lock()
+	gotWrites := slices.Clone(writes)
+	writesMu.Unlock()
+	if !slices.Equal(gotWrites, []string{"older", "newer"}) {
+		t.Fatalf("write order = %v, want [older newer]", gotWrites)
+	}
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveSaved {
+		t.Fatalf("final status = (%+v, %v), want saved", st, ok)
+	}
+
+	// 2. close-cancel: calling the close func returned by RegisterSave cancels an
+	//    in-flight handler's context and unregisters the session.
+	closeStarted := make(chan struct{})
+	closeCancelled := make(chan struct{})
+	closeSess, closeFn, err := blockeditor.RegisterSave("doc-close-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
+		close(closeStarted)
+		<-ctx.Done()
+		close(closeCancelled)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave close-cancel: %v", err)
+	}
+
+	closeResCh := make(chan string, 1)
+	go func() {
+		closeResCh <- blockeditor.Save(closeSess, "T", "M")
+	}()
+	<-closeStarted
+
+	closeFn()
+	select {
+	case <-closeCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close() did not cancel in-flight handler context")
+	}
+	if res := <-closeResCh; !strings.Contains(res, `"ok":false`) {
+		t.Fatalf("closed Save response = %s, want ok:false", res)
+	}
+	if _, ok := blockeditor.Status(closeSess); ok {
+		t.Fatal("closed session still present in status registry")
 	}
 }
 
@@ -1011,7 +1196,100 @@ for (const bad of badPayloads) {
   }, { open: () => {} }), 'expected reject: ' + JSON.stringify(bad));
 }
 
-// 9. Dispose while saving reports cancel to Go.
+// 9. js-sessionchanged: changing saveSession during an active save while dirty/focused
+//    cancels the prior save, preserves edits, and lets the new session save cleanly.
+let resolveOldSessionSave;
+nextFetchHandler = () => new Promise(res => { resolveOldSessionSave = res; });
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-session-swap',
+    title: 'Session Swap',
+    markdown: 'Initial body',
+    saveSession: 'blk-sessionold0001',
+  }),
+  destinations: {},
+});
+titleInput.focus();
+titleInput.value = 'Session Swap Dirty';
+titleInput.dispatch('input');
+assert.equal(statusEl.textContent, 'Unsaved changes');
+const beforeSessionSwap = fetchCalls.length;
+saveBtn.dispatch('click');
+assert.equal(fetchCalls.length, beforeSessionSwap + 1);
+const oldSessionSignal = fetchCalls[fetchCalls.length - 1].opts.signal;
+assert.equal(saveBtn.disabled, true);
+assert.equal(oldSessionSignal.aborted, false);
+
+// Same document ID while dirty & focused, but rotated saveSession -> must cancel old save & preserve edits.
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-session-swap',
+    title: 'Session Swap',
+    markdown: 'Initial body',
+    saveSession: 'blk-sessionnew0002',
+  }),
+  destinations: {},
+});
+assert.equal(oldSessionSignal.aborted, true);
+const swapCancel = fetchCalls[fetchCalls.length - 1];
+assert.deepEqual(JSON.parse(swapCancel.opts.body), { session: 'blk-sessionold0001', cancel: true });
+assert.equal(titleInput.value, 'Session Swap Dirty');
+assert.equal(saveBtn.disabled, false);
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// Stale resolution from old session must be ignored.
+resolveOldSessionSave({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// Saving now uses the new saveSession cleanly.
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+saveBtn.dispatch('click');
+assert.equal(JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body).session, 'blk-sessionnew0002');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Saved');
+
+// 10. js-fence-json: switching documents while resp.json() is pending (after fetch resolved)
+//     ignores the stale JSON resolution without overwriting status.
+let resolveStaleJson;
+nextFetchHandler = async () => ({
+  ok: true,
+  status: 200,
+  type: 'basic',
+  json: () => new Promise(res => { resolveStaleJson = res; }),
+});
+saveBtn.dispatch('click');
+// Advance past await fetch(...) so triggerSave is now suspended at await resp.json().
+await new Promise(r => setImmediate(r));
+assert.equal(typeof resolveStaleJson, 'function');
+
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-after-json-fence',
+    title: 'Fresh Doc',
+    markdown: 'Body',
+    saveSession: 'blk-jsonfence0003',
+  }),
+  destinations: {},
+});
+titleInput.value = 'Dirty Fresh Doc';
+titleInput.dispatch('input');
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+resolveStaleJson({ ok: true });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// 11. Dispose while saving reports cancel to Go.
 let resolveDisposeSave;
 nextFetchHandler = () => new Promise(res => { resolveDisposeSave = res; });
 instance.update({
