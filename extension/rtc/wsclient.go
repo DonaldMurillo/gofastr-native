@@ -246,6 +246,24 @@ func (c *wsConn) writeText(text string) error {
 	return c.writeFrame(wsOpText, []byte(text))
 }
 
+func isWireValidCloseCode(code uint16) bool {
+	if code < 1000 || code == 1005 || code == 1006 || code == 1015 {
+		return false
+	}
+	return true
+}
+
+func (c *wsConn) closeImmediate() {
+	c.closedMu.Lock()
+	if c.closed {
+		c.closedMu.Unlock()
+		return
+	}
+	c.closed = true
+	c.closedMu.Unlock()
+	_ = c.conn.Close()
+}
+
 func (c *wsConn) closeWithCode(code uint16, reason string) {
 	c.closedMu.Lock()
 	if c.closed {
@@ -254,6 +272,11 @@ func (c *wsConn) closeWithCode(code uint16, reason string) {
 	}
 	c.closed = true
 	c.closedMu.Unlock()
+
+	if !isWireValidCloseCode(code) {
+		_ = c.conn.Close()
+		return
+	}
 
 	if len(reason) > 123 {
 		reason = reason[:123]

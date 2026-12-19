@@ -85,7 +85,7 @@ struct GofastrRTCSession: Decodable, Equatable {
     static let maximumSignalMessageBytes = 65536
 
     private static let forbiddenCredentialKeys: Set<String> = [
-        "token", "access_token", "auth", "key", "secret", "password", "jwt", "session", "bearer"
+        "token", "access_token", "auth_token", "auth", "key", "apikey", "api_key", "secret", "password", "jwt", "session", "bearer"
     ]
 
     let id: String
