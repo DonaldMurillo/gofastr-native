@@ -1,0 +1,646 @@
+package dev.gofastr.rtc;
+
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Pure-Java validation, opaque-origin enforcement, pre-join gate, suspend
+ * release state machine, and Go signaling coordinator for {@code gofastr.rtc/v1}.
+ *
+ * <p>Contains zero Android framework dependencies so it compiles and executes
+ * directly on the host JVM as well as against the Android SDK.
+ */
+final class RTCCore {
+    static final String CAPABILITY = "gofastr.rtc/v1";
+    static final String ENGINE_ORIGIN = "https://rtc.gofastr.local/";
+    static final String ENGINE_HOST = "rtc.gofastr.local";
+    static final String RECORD_AUDIO_PERMISSION = "android.permission.RECORD_AUDIO";
+    static final String CAMERA_PERMISSION = "android.permission.CAMERA";
+
+    static final int MAX_PARTICIPANTS = 32;
+    static final int MAX_PEERS = 16;
+    static final int MAX_ID_BYTES = 128;
+    static final int MAX_ROOM_BYTES = 256;
+    static final int MAX_TITLE_BYTES = 256;
+    static final int MAX_NAME_BYTES = 128;
+    static final int MAX_LABEL_BYTES = 128;
+    static final int MAX_URL_BYTES = 4096;
+    static final int MAX_SIGNAL_MSG_BYTES = 65536;
+
+    private static final Set<String> FORBIDDEN_CRED_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "token", "access_token", "auth", "key", "secret", "password", "jwt", "session", "bearer")));
+
+    private RTCCore() {}
+
+    interface Bridge {
+        String connect(String session);
+        String send(String session, String message);
+        String poll(String session);
+        void close(String session);
+    }
+
+    static boolean isSafeToken(String token) {
+        if (token == null || token.isEmpty()
+                || token.getBytes(StandardCharsets.UTF_8).length > MAX_ID_BYTES
+                || ".".equals(token) || "..".equals(token)) {
+            return false;
+        }
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static boolean isValidSignalingSession(String session) {
+        return session != null && session.startsWith("rtc-") && session.length() > 4 && isSafeToken(session);
+    }
+
+    static boolean isPlainLine(String value, int maxBytes) {
+        if (value == null) {
+            return false;
+        }
+        if (value.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            return false;
+        }
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            if (Character.isISOControl(cp)) {
+                return false;
+            }
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    static boolean hasForbiddenURLChars(String raw) {
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\\' || Character.isWhitespace(c) || Character.isISOControl(c)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean hasCredentialQueryParam(String rawQuery) {
+        if (rawQuery == null || rawQuery.isEmpty()) {
+            return false;
+        }
+        if (rawQuery.indexOf(';') >= 0) {
+            return true;
+        }
+        String[] parts = rawQuery.split("&", -1);
+        for (String part : parts) {
+            int eq = part.indexOf('=');
+            String key = eq >= 0 ? part.substring(0, eq) : part;
+            try {
+                key = URLDecoder.decode(key, StandardCharsets.UTF_8.name());
+            } catch (Exception invalid) {
+                return true;
+            }
+            if (FORBIDDEN_CRED_KEYS.contains(key.trim().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean isLoopbackHost(String host) {
+        if (host == null || host.isEmpty()) {
+            return false;
+        }
+        String trimmed = host;
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed = trimmed.substring(1, trimmed.length() - 1);
+        }
+        String lower = trimmed.toLowerCase(Locale.ROOT);
+        return "localhost".equals(lower) || "127.0.0.1".equals(lower) || "::1".equals(lower);
+    }
+
+    static int normalizedPort(String scheme, int port) {
+        if (port >= 1 && port <= 65535) {
+            return port;
+        }
+        if (port != -1 && port != 0) {
+            return -1;
+        }
+        if (scheme == null) {
+            return -1;
+        }
+        String lower = scheme.toLowerCase(Locale.ROOT);
+        if ("https".equals(lower) || "wss".equals(lower)) {
+            return 443;
+        }
+        if ("http".equals(lower) || "ws".equals(lower)) {
+            return 80;
+        }
+        return -1;
+    }
+
+    static String normalizedHost(String host) {
+        if (host == null) {
+            return "";
+        }
+        String trimmed = host;
+        if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed = trimmed.substring(1, trimmed.length() - 1);
+        }
+        return trimmed.toLowerCase(Locale.ROOT);
+    }
+
+    /**
+     * Checks that an origin matches ONLY the opaque local WebRTC engine origin
+     * {@code https://rtc.gofastr.local} (never an external serverUrl).
+     */
+    static boolean isOpaqueEngineOrigin(String scheme, String host, int port, String userInfo) {
+        if (scheme == null || host == null || host.isEmpty() || userInfo != null) {
+            return false;
+        }
+        if (!"https".equalsIgnoreCase(scheme)) {
+            return false;
+        }
+        if (!ENGINE_HOST.equals(normalizedHost(host))) {
+            return false;
+        }
+        return normalizedPort(scheme, port) == 443;
+    }
+
+    static List<String> requiredAndroidPermissions(boolean wantAudio, boolean wantVideo) {
+        List<String> perms = new ArrayList<>(2);
+        if (wantAudio) {
+            perms.add(RECORD_AUDIO_PERMISSION);
+        }
+        if (wantVideo) {
+            perms.add(CAMERA_PERMISSION);
+        }
+        return perms;
+    }
+
+    static boolean isValidServerURL(String raw) {
+        return isValidAbsoluteURL(raw, "https", "http", false);
+    }
+
+    static boolean isValidWSURL(String raw) {
+        return isValidAbsoluteURL(raw, "wss", "ws", true);
+    }
+
+    private static boolean isValidAbsoluteURL(String raw, String secureScheme, String plainScheme, boolean forbidFragment) {
+        if (raw == null || raw.isEmpty()
+                || raw.getBytes(StandardCharsets.UTF_8).length > MAX_URL_BYTES
+                || hasForbiddenURLChars(raw)) {
+            return false;
+        }
+        String lowerRaw = raw.toLowerCase(Locale.ROOT);
+        if (!lowerRaw.startsWith(secureScheme + "://") && !lowerRaw.startsWith(plainScheme + "://")) {
+            return false;
+        }
+        try {
+            URI uri = new URI(raw);
+            if (uri.isOpaque() || uri.getRawUserInfo() != null) {
+                return false;
+            }
+            if (forbidFragment && uri.getRawFragment() != null) {
+                return false;
+            }
+            if (hasCredentialQueryParam(uri.getRawQuery())) {
+                return false;
+            }
+            String scheme = uri.getScheme();
+            String host = uri.getHost();
+            String authority = uri.getRawAuthority();
+            if (scheme == null || host == null || host.isEmpty()
+                    || (authority != null && authority.contains("@"))) {
+                return false;
+            }
+            int port = uri.getPort();
+            if (port != -1 && (port < 1 || port > 65535)) {
+                return false;
+            }
+            String lowerScheme = scheme.toLowerCase(Locale.ROOT);
+            if (secureScheme.equals(lowerScheme)) {
+                return true;
+            }
+            return plainScheme.equals(lowerScheme) && isLoopbackHost(host);
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    static String initials(String name) {
+        if (name == null) {
+            return "?";
+        }
+        String trimmed = name.trim();
+        if (trimmed.isEmpty()) {
+            return "?";
+        }
+        String[] parts = trimmed.split("\\s+");
+        if (parts.length >= 2) {
+            return (parts[0].substring(0, 1) + parts[parts.length - 1].substring(0, 1)).toUpperCase(Locale.ROOT);
+        }
+        return trimmed.substring(0, Math.min(2, trimmed.length())).toUpperCase(Locale.ROOT);
+    }
+
+    static String formatDuration(long totalSeconds) {
+        long clamped = Math.max(0L, totalSeconds);
+        long h = clamped / 3600L;
+        long m = (clamped % 3600L) / 60L;
+        long s = clamped % 60L;
+        if (h > 0) {
+            return String.format(Locale.ROOT, "%d:%02d:%02d", h, m, s);
+        }
+        return String.format(Locale.ROOT, "%02d:%02d", m, s);
+    }
+
+    static String escapeJSONForScript(String json) {
+        return json
+                .replace("&", "\\u0026")
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e")
+                .replace("\u2028", "\\u2028")
+                .replace("\u2029", "\\u2029");
+    }
+
+    static final class ParticipantData {
+        final String id;
+        final String name;
+        final long joinedAt;
+
+        ParticipantData(String id, String name, long joinedAt) {
+            if (!isSafeToken(id)) {
+                throw new IllegalArgumentException("rtc: invalid participant id");
+            }
+            String n = name == null ? "" : name;
+            if (!isPlainLine(n, MAX_NAME_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid participant name");
+            }
+            if (joinedAt < 0L) {
+                throw new IllegalArgumentException("rtc: negative joinedAt");
+            }
+            this.id = id;
+            this.name = n;
+            this.joinedAt = joinedAt;
+        }
+    }
+
+    static final class SessionData {
+        final String id;
+        final String room;
+        final String title;
+        final String mode;
+        final String kind;
+        final String state;
+        final long startedAt;
+        final long answeredAt;
+        final String viewerId;
+        final String viewerName;
+        final boolean canEndAll;
+        final boolean offlineMode;
+        final String connectionLabel;
+        final String serverUrl;
+        final String wsUrl;
+        final String signalingSession;
+        final boolean startVideo;
+        final String leaveEvent;
+        final String endAllEvent;
+        final List<ParticipantData> participants;
+
+        SessionData(
+                String id, String room, String title, String mode, String kind, String state,
+                long startedAt, long answeredAt, String viewerId, String viewerName,
+                boolean canEndAll, boolean offlineMode, String connectionLabel,
+                String serverUrl, String wsUrl, String signalingSession, boolean startVideo,
+                String leaveEvent, String endAllEvent,
+                List<ParticipantData> participants) {
+            if (!isSafeToken(id)) {
+                throw new IllegalArgumentException("rtc: invalid session id");
+            }
+            String r = room == null ? "" : room;
+            if (!isPlainLine(r, MAX_ROOM_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid room");
+            }
+            String t = title == null ? "" : title;
+            if (!isPlainLine(t, MAX_TITLE_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid title");
+            }
+            String m = mode == null ? "" : mode;
+            if (m.isEmpty()) {
+                m = "direct";
+            } else if (!"direct".equals(m) && !"huddle".equals(m)) {
+                throw new IllegalArgumentException("rtc: unsupported mode");
+            }
+            String k = kind == null ? "" : kind;
+            if (k.isEmpty()) {
+                k = "audio";
+            } else if (!"audio".equals(k) && !"video".equals(k)) {
+                throw new IllegalArgumentException("rtc: unsupported kind");
+            }
+            String st = state == null ? "" : state;
+            if (!st.isEmpty() && !"ringing".equals(st) && !"active".equals(st)
+                    && !"connecting".equals(st) && !"ended".equals(st)) {
+                throw new IllegalArgumentException("rtc: unsupported state");
+            }
+            if (startedAt < 0L || answeredAt < 0L) {
+                throw new IllegalArgumentException("rtc: negative timestamp");
+            }
+            String vid = viewerId == null ? "" : viewerId;
+            if (!isPlainLine(vid, MAX_ID_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid viewerId");
+            }
+            String vname = viewerName == null ? "" : viewerName;
+            if (!isPlainLine(vname, MAX_NAME_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid viewerName");
+            }
+            String label = connectionLabel == null ? "" : connectionLabel;
+            if (!isPlainLine(label, MAX_LABEL_BYTES)) {
+                throw new IllegalArgumentException("rtc: invalid connectionLabel");
+            }
+            String srv = serverUrl == null ? "" : serverUrl;
+            if (!srv.isEmpty() && !isValidServerURL(srv)) {
+                throw new IllegalArgumentException("rtc: invalid serverUrl");
+            }
+            String ws = wsUrl == null ? "" : wsUrl;
+            if (!ws.isEmpty() && !isValidWSURL(ws)) {
+                throw new IllegalArgumentException("rtc: invalid wsUrl");
+            }
+            String sig = signalingSession == null ? "" : signalingSession;
+            if (!sig.isEmpty() && !isValidSignalingSession(sig)) {
+                throw new IllegalArgumentException("rtc: invalid signalingSession");
+            }
+            String leave = leaveEvent == null ? "" : leaveEvent;
+            if (!leave.isEmpty() && !isSafeToken(leave)) {
+                throw new IllegalArgumentException("rtc: invalid leaveEvent");
+            }
+            String endAll = endAllEvent == null ? "" : endAllEvent;
+            if (!endAll.isEmpty() && !isSafeToken(endAll)) {
+                throw new IllegalArgumentException("rtc: invalid endAllEvent");
+            }
+            List<ParticipantData> list = new ArrayList<>();
+            if (participants != null) {
+                if (participants.size() > MAX_PARTICIPANTS) {
+                    throw new IllegalArgumentException("rtc: too many participants");
+                }
+                Set<String> seen = new HashSet<>();
+                for (ParticipantData p : participants) {
+                    if (p == null || !seen.add(p.id)) {
+                        throw new IllegalArgumentException("rtc: invalid or duplicate participant");
+                    }
+                    list.add(p);
+                }
+            }
+            this.id = id;
+            this.room = r;
+            this.title = t;
+            this.mode = m;
+            this.kind = k;
+            this.state = st;
+            this.startedAt = startedAt;
+            this.answeredAt = answeredAt;
+            this.viewerId = vid;
+            this.viewerName = vname;
+            this.canEndAll = canEndAll;
+            this.offlineMode = offlineMode;
+            this.connectionLabel = label;
+            this.serverUrl = srv;
+            this.wsUrl = ws;
+            this.signalingSession = sig;
+            this.startVideo = startVideo;
+            this.leaveEvent = leave;
+            this.endAllEvent = endAll;
+            this.participants = Collections.unmodifiableList(list);
+        }
+
+        boolean isHuddle() {
+            return "huddle".equals(mode);
+        }
+
+        boolean isVideo() {
+            return startVideo || "video".equals(kind);
+        }
+
+        boolean hasSignalingTarget() {
+            return isValidSignalingSession(signalingSession) || isValidWSURL(wsUrl);
+        }
+    }
+
+    /**
+     * Pure-Java lifecycle, explicit-join gate, pre-load mute, suspend release,
+     * and Go signaling bridge state machine shared by {@link GofastrRTC} and
+     * JVM tests.
+     */
+    static final class StageState {
+        private SessionData session;
+        private boolean joined;
+        private boolean suspended;
+        private boolean muted;
+        private boolean cameraOn;
+        private boolean speakerOn;
+        private String phase = "ready";
+        private String noticeText = "";
+        private int generation;
+        private String activeRelaySession = "";
+        private boolean disposed;
+
+        SessionData session() { return session; }
+        boolean isJoined() { return joined; }
+        boolean isSuspended() { return suspended; }
+        boolean isMuted() { return muted; }
+        boolean isCameraOn() { return cameraOn; }
+        boolean isSpeakerOn() { return speakerOn; }
+        String phase() { return phase; }
+        String noticeText() { return noticeText; }
+        int generation() { return generation; }
+        String activeRelaySession() { return activeRelaySession; }
+        boolean isDisposed() { return disposed; }
+
+        void setMuted(boolean value) { this.muted = value; }
+        void setCameraOn(boolean value) { this.cameraOn = value; }
+        void setSpeakerOn(boolean value) { this.speakerOn = value; }
+        void setPhase(String value) { this.phase = value; }
+        void setNoticeText(String value) { this.noticeText = value; }
+
+        /**
+         * Applies a session snapshot. Returns {@code true} when a new session
+         * was started (never auto-joining media or signaling).
+         */
+        boolean applySession(SessionData next, Bridge bridge) {
+            if (disposed || next == null) {
+                return false;
+            }
+            boolean sameSession = session != null
+                    && session.id.equals(next.id)
+                    && session.wsUrl.equals(next.wsUrl)
+                    && session.signalingSession.equals(next.signalingSession)
+                    && session.offlineMode == next.offlineMode
+                    && !("ended".equals(phase) && !"ended".equals(next.state));
+            session = next;
+
+            if (sameSession) {
+                if ("ended".equals(next.state)) {
+                    phase = "ended";
+                    noticeText = "Call ended";
+                    releaseMediaAndSignaling(bridge);
+                } else if (!joined && !next.offlineMode && next.hasSignalingTarget()) {
+                    phase = "ringing".equals(next.state) ? "ringing" : "ready";
+                }
+                return false;
+            }
+
+            releaseMediaAndSignaling(bridge);
+            muted = false;
+            cameraOn = false;
+            speakerOn = next.isVideo() || next.isHuddle();
+            prepareGateForSession(next);
+            return true;
+        }
+
+        private void prepareGateForSession(SessionData s) {
+            joined = false;
+            if ("ended".equals(s.state)) {
+                phase = "ended";
+                noticeText = "Call ended";
+            } else if (s.offlineMode) {
+                phase = "offline";
+                noticeText = "Offline mode — connect to a signaling server for live audio and video";
+            } else if (!s.hasSignalingTarget()) {
+                phase = "disconnected";
+                noticeText = "Signaling unavailable — reconnect to join this call";
+            } else if ("ringing".equals(s.state)) {
+                phase = "ringing";
+                noticeText = "Tap Answer to connect your microphone and join this call";
+            } else {
+                phase = "ready";
+                noticeText = s.isHuddle()
+                        ? "Tap Join Huddle to connect your microphone"
+                        : "Tap Join Call to connect your microphone";
+            }
+        }
+
+        /**
+         * Explicit user Join/Answer action. Starts Go signaling when
+         * {@code signalingSession} is configured.
+         */
+        boolean requestJoin(boolean wantVideo, Bridge bridge) {
+            if (disposed || suspended || joined || session == null
+                    || "ended".equals(phase) || session.offlineMode || !session.hasSignalingTarget()) {
+                return false;
+            }
+            joined = true;
+            cameraOn = wantVideo;
+            speakerOn = wantVideo || session.isHuddle() || speakerOn;
+            phase = "connecting";
+            noticeText = "";
+            if (!session.signalingSession.isEmpty() && bridge != null) {
+                activeRelaySession = session.signalingSession;
+                bridge.connect(activeRelaySession);
+            }
+            return true;
+        }
+
+        boolean canGrantWebPermission(
+                String scheme,
+                String host,
+                int port,
+                String userInfo,
+                boolean wantAudio,
+                boolean wantVideo,
+                boolean audioGranted,
+                boolean videoGranted) {
+            if (disposed || suspended || !joined) {
+                return false;
+            }
+            if (!isOpaqueEngineOrigin(scheme, host, port, userInfo)) {
+                return false;
+            }
+            if (!wantAudio && !wantVideo) {
+                return false;
+            }
+            if (wantAudio && !audioGranted) {
+                return false;
+            }
+            if (wantVideo && !videoGranted) {
+                return false;
+            }
+            return true;
+        }
+
+        /**
+         * Releases media, closes signaling via Go bridge, and marks suspended so
+         * even an in-flight engine load cannot capture media in the background.
+         */
+        void suspend(Bridge bridge) {
+            boolean wasJoined = joined;
+            suspended = true;
+            releaseMediaAndSignaling(bridge);
+            if (wasJoined && !"ended".equals(phase)) {
+                phase = (session != null && "ringing".equals(session.state)) ? "ringing" : "ready";
+                noticeText = "Call paused in background — tap Join to reconnect";
+            }
+        }
+
+        void resume() {
+            if (disposed) {
+                return;
+            }
+            suspended = false;
+        }
+
+        void markEnded(Bridge bridge) {
+            phase = "ended";
+            noticeText = "Call ended";
+            releaseMediaAndSignaling(bridge);
+        }
+
+        void releaseMediaAndSignaling(Bridge bridge) {
+            generation++;
+            joined = false;
+            if (!activeRelaySession.isEmpty()) {
+                String toClose = activeRelaySession;
+                activeRelaySession = "";
+                if (bridge != null) {
+                    bridge.close(toClose);
+                }
+            }
+        }
+
+        boolean sendSignaling(String message, Bridge bridge) {
+            if (disposed || suspended || !joined || activeRelaySession.isEmpty() || bridge == null) {
+                return false;
+            }
+            if (message == null || message.isEmpty()
+                    || message.getBytes(StandardCharsets.UTF_8).length > MAX_SIGNAL_MSG_BYTES) {
+                return false;
+            }
+            bridge.send(activeRelaySession, message);
+            return true;
+        }
+
+        String pollSignaling(Bridge bridge) {
+            if (disposed || suspended || !joined || activeRelaySession.isEmpty() || bridge == null) {
+                return "";
+            }
+            return bridge.poll(activeRelaySession);
+        }
+
+        void dispose(Bridge bridge) {
+            if (disposed) {
+                return;
+            }
+            disposed = true;
+            releaseMediaAndSignaling(bridge);
+        }
+    }
+}

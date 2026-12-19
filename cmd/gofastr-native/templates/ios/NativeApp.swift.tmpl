@@ -56,6 +56,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             save: { BlockeditorbindSave($0, $1, $2) },
             cancel: { BlockeditorbindCancel($0) }
         )
+{{end}}{{if .IOSRTCBinding}}        GofastrRTCComponent.bridge = IOSRTCBridge(
+            connect: { RtcbindConnect($0) },
+            send: { RtcbindSend($0, $1) },
+            poll: { RtcbindPoll($0) },
+            close: { RtcbindClose($0) }
+        )
 {{end}}        GofastrCompiledExtensions.install()
         // Here, not in the scene delegate: a background launch connects no scene.
         renderer.start()

@@ -9,6 +9,19 @@ This repository holds two Go modules, tagged separately:
 
 ### Added
 
+- Add `extension/rtc` (`gofastr.rtc/v1`), a compiled WebRTC voice/video call and
+  multi-party huddle stage component across UIKit, native Android, and mobile
+  WebView speaking GoFastr's `/rtc/signal` protocol. All adapters require an
+  explicit user **Answer** or **Join** action before acquiring media or opening
+  signaling, keep bearer tokens in Go memory behind opaque `SignalingSession`
+  tokens (`RegisterSignaling`, `rtcbind` on native iOS/Android, and
+  `WebViewHandler` at `/_rtc/signal` on WebView) with a stdlib RFC 6455
+  WebSocket client, isolate native hidden WebRTC engines on the opaque
+  `https://rtc.gofastr.local/` origin, release media and signaling fully on
+  suspend/background/dispose, enforce bounded queues and reconnects, and expose
+  platform accessibility labels and live announcements. Desktop GPU, AppKit,
+  Linux GTK, Win32, `nativeframe`, and the TUI do not render it and treat it as
+  unsupported with no silent fallback. See `docs/rtc.md`.
 - Add `extension/blockeditor` (`gofastr.blockeditor/v1`), a compiled
   Notion-style block rich-text editor component with Markdown round-tripping
   across UIKit, native Android, and mobile WebView. Documents support 11 block
