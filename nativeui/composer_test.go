@@ -296,3 +296,99 @@ func TestComposerValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestComposerMaxLength(t *testing.T) {
+	var received []string
+	newApp := func(maxLength int) *App {
+		app, err := New("/chat", Route{
+			Path: "/chat",
+			Screen: func(context.Context, Request) (Screen, error) {
+				return Screen{Title: "Chat", Text: "Messages", Composer: &Composer{Action: "send", MaxLength: maxLength}}, nil
+			},
+			Actions: map[string]Handle{
+				"send": func(_ context.Context, req Request) (Result, error) {
+					received = append(received, req.Values["body"])
+					return Result{}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+	ctx := context.Background()
+
+	screen, err := newApp(0).Render(ctx, "/chat", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if screen.Composer.MaxLength != DefaultComposerMaxLength {
+		t.Fatalf("default MaxLength = %d, want %d", screen.Composer.MaxLength, DefaultComposerMaxLength)
+	}
+	if _, err := newApp(0).Dispatch(ctx, "/chat", "send", map[string]string{"body": strings.Repeat("a", DefaultComposerMaxLength+1)}); err == nil {
+		t.Fatal("text over the default MaxLength must be rejected")
+	}
+	if _, err := newApp(MaxComposerLength).Render(ctx, "/chat", nil); err != nil {
+		t.Fatalf("MaxLength at the hard cap must be valid: %v", err)
+	}
+	for _, invalid := range []int{-1, MaxComposerLength + 1} {
+		if _, err := newApp(invalid).Render(ctx, "/chat", nil); err == nil || !strings.Contains(err.Error(), "maxLength") {
+			t.Fatalf("MaxLength %d must fail validation, got %v", invalid, err)
+		}
+	}
+
+	app := newApp(5)
+	_, err = app.Dispatch(ctx, "/chat", "send", map[string]string{"body": "123456"})
+	var failure *ActionError
+	if !errors.As(err, &failure) || failure.Code != "validation" || failure.Fields["body"] == "" {
+		t.Fatalf("over-long text must be a validation error on the value key, got %v", err)
+	}
+	if _, err := app.Dispatch(ctx, "/chat", "send", map[string]string{"body": "\xff"}); err == nil {
+		t.Fatal("invalid UTF-8 must be rejected")
+	}
+	for _, accepted := range []string{"12345", "ééééé"} {
+		if _, err := app.Dispatch(ctx, "/chat", "send", map[string]string{"body": accepted}); err != nil {
+			t.Fatalf("%q fits MaxLength 5 in code points: %v", accepted, err)
+		}
+	}
+	if strings.Join(received, ",") != "12345,ééééé" {
+		t.Fatalf("handler must run only for text within MaxLength, got %q", received)
+	}
+}
+
+// TestComposerActionCommits pins that composer actions are committing: an
+// unexpected handler failure is reported as an unknown outcome that is never
+// retried, rather than an ordinary internal error.
+func TestComposerActionCommits(t *testing.T) {
+	app, err := New("/chat", Route{
+		Path: "/chat",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Chat", Text: "Messages", Composer: &Composer{Action: "send"}}, nil
+		},
+		Actions: map[string]Handle{
+			"send": func(context.Context, Request) (Result, error) {
+				return Result{}, errors.New("store unavailable")
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hello := rt.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable}}})
+	opened := rt.Handle(ctx, Command{Version: 1, Connection: hello.Connection, Kind: "open", Route: "/chat"})
+	if opened.Error != nil {
+		t.Fatalf("open failed: %+v", opened.Error)
+	}
+	acted := rt.Handle(ctx, Command{Version: 1, Connection: hello.Connection, Instance: opened.Instance, Revision: opened.Revision,
+		Kind: "action", RequestID: "req-1", Action: "send", Values: map[string]string{"body": "Hello"}})
+	if acted.Error == nil || acted.Error.Code != "unknown" {
+		t.Fatalf("a failed composer send must have an unknown outcome, got %+v", acted.Error)
+	}
+}

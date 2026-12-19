@@ -493,6 +493,12 @@ func checkSubmittedSelection(selection *Selection, available map[string]bool, va
 }
 
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
+	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
+		// Render has already applied the ValueKey and MaxLength defaults.
+		if text, ok := values[composer.ValueKey]; ok && (!utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength) {
+			return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})
+		}
+	}
 	if screen.isReorderAction(action) {
 		return screen.List.moveAction(values)
 	}

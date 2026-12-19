@@ -26,6 +26,10 @@ or plain text; actions can request navigation, share text, haptics, an
 announcement, and draft cleanup. The complete runnable example is
 `examples/notes/notesscreens/screens.go`.
 
+A screen can also pin an inline text composer to its bottom edge with
+`Screen.Composer`; see [inline text composer](composer.md) for its fields,
+limits and which renderers draw it.
+
 Actions also return typed Go presentations with Go continuations. Notes'
 **Behaviors** screen demonstrates every implemented presentation/selection family
 alongside the editor. See [presentation behaviors](presentation-behaviors.md).
