@@ -11,7 +11,7 @@ func TestUIKitComposerRuntime(t *testing.T) {
 	runUIKitCatalystChecks(t, `
 import UIKit
 
-private final class ComposerBackend {
+final class ComposerBackend {
     private let lock = NSLock()
     private var sent: [String] = []
     private var kinds: [String] = []
