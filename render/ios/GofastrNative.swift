@@ -1026,7 +1026,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidLoad()
         view.tintColor = MobileAppearance.accent
         view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
-        applyTheme()
+        applyTheme(allowSharedChrome: false)
         applyChrome()
         if let viewNode = screen.view { buildViewTree(viewNode) }
         else if let list = screen.list { buildListContent(list) }
@@ -1040,6 +1040,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        applyTheme(allowSharedChrome: true)
         liveReadRecovery.reset()
         progressView?.update(screen.progress, animated: false)
         if host.active {
@@ -1062,6 +1063,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        applyTheme(allowSharedChrome: true)
         liveVisible = true
         if !didInitialAutoScroll, screen.composer?.autoScroll == true {
             didInitialAutoScroll = true
@@ -1484,18 +1486,89 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
-    private func applyTheme() {
-        guard let theme = screen.theme else { return }
-        switch theme.appearance {
-        case "dark": overrideUserInterfaceStyle = .dark
-        case "light": overrideUserInterfaceStyle = .light
-        default: overrideUserInterfaceStyle = .unspecified
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyFormChromeToInputs()
+        composerBar?.applyTheme(screen.theme)
+    }
+
+    private var isModalPresentation: Bool {
+        presentingViewController != nil || navigationController?.presentingViewController != nil
+    }
+
+    private var isActiveSharedChromeOwner: Bool {
+        guard presentedViewController == nil else { return false }
+        if let nav = navigationController, nav.topViewController !== self {
+            return false
         }
-        if let hex = theme.accentHex {
-            view.tintColor = MobileViewTreeHost.color(hex: hex)
+        if let tab = tabBarController, let selected = tab.selectedViewController,
+           selected !== self, selected !== navigationController {
+            return false
         }
-        if let hex = theme.background?.solidHex {
+        return true
+    }
+
+    func applyTheme(allowSharedChrome: Bool = true) {
+        let theme = screen.theme
+        let chrome = MobileFormChrome(theme: theme)
+        overrideUserInterfaceStyle = chrome.interfaceStyle
+
+        let accent = chrome.accentColor ?? MobileAppearance.accent
+        view.tintColor = accent
+
+        if allowSharedChrome && isActiveSharedChromeOwner {
+            let modal = isModalPresentation
+            if let nav = navigationController {
+                MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: nav)
+                nav.navigationBar.tintColor = accent
+            }
+            if !modal {
+                if let tab = tabBarController {
+                    MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: tab)
+                    tab.tabBar.tintColor = accent
+                }
+                if let window = view.window {
+                    window.tintColor = accent
+                }
+            }
+        }
+
+        if let hex = theme?.background?.solidHex, !hex.isEmpty {
             view.backgroundColor = MobileViewTreeHost.color(hex: hex)
+        } else {
+            view.backgroundColor = (screen.list == nil && screen.table == nil) ? .systemBackground : .systemGroupedBackground
+        }
+        viewTreeHost?.applyTheme(theme)
+        applyFormChromeToInputs()
+        composerBar?.applyTheme(theme)
+    }
+
+    private func applyFormChromeToInputs() {
+        let chrome = MobileFormChrome(theme: screen.theme)
+        let isDocumentForm = screen.form?.style == "document"
+        for field in fields {
+            guard let input = inputs[field.key] else { continue }
+            let documentField = isDocumentForm && field.style != "detail"
+            if let typed = input as? MobileTypedControl {
+                typed.applyChrome(chrome)
+            } else if let number = input as? MobileNumberTextField {
+                number.applyChrome(chrome, documentField: documentField)
+            } else if let secure = input as? MobileSecureTextControl {
+                secure.applyChrome(chrome)
+            } else if let slider = input as? MobileSliderControl {
+                slider.applyChrome(chrome)
+            } else if let multiline = input as? MobileMultilineTextView {
+                multiline.applyChrome(chrome, documentField: documentField)
+            } else if let textField = input as? UITextField {
+                MobileFormChrome.applyToTextField(
+                    textField,
+                    placeholder: field.placeholder,
+                    chrome: chrome,
+                    documentField: documentField,
+                    traits: traitCollection
+                )
+            }
         }
     }
 
@@ -1531,6 +1604,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 hostView.bottomAnchor.constraint(equalTo: bottomAnchor),
             ])
         }
+        hostView.applyTheme(screen.theme)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
     }
@@ -1591,7 +1665,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.screen = model
                         self.liveReadRecovery.reset()
                         self.renderedMutationRevision = self.host.mutationRevision
-                        self.applyTheme()
+                        self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                         self.applyChrome()
                         self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
@@ -1634,7 +1708,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.screen = model
             self.liveReadRecovery.reset()
             self.renderedMutationRevision = self.host.mutationRevision
-            self.applyTheme()
+            self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
             self.applyChrome()
             self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
@@ -1647,7 +1721,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.viewRevision = 0
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
-                self.applyTheme()
+                self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
@@ -2726,6 +2800,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func addField(_ field: MobileField, to stack: UIStackView, filter: Bool = false) {
         let documentField = screen.form?.style == "document" && field.style != "detail"
         let compact = filter || field.style == "detail"
+        let chrome = MobileFormChrome(theme: screen.theme)
         let label = UILabel()
         label.text = field.label + (field.required == true ? " (required)" : "")
         label.font = .preferredFont(forTextStyle: .caption1)
@@ -2738,6 +2813,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let input: UIView
         if ["toggle", "select", "date", "time"].contains(field.kind) {
             let typed = MobileTypedControl(field)
+            typed.applyChrome(chrome)
             typed.changed = { [weak self] in
                 if filter { self?.queryChanged() } else { self?.changed() }
             }
@@ -2745,11 +2821,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         } else if field.kind == "number" {
             let number = MobileNumberTextField(field, documentTitle: documentField)
             if protectionReturnRoute != nil { number.textContentType = nil }
+            number.applyChrome(chrome, documentField: documentField)
             number.delegate = self
             number.addTarget(self, action: filter ? #selector(filterChanged) : #selector(changed), for: .editingChanged)
             input = number
         } else if field.isSecureText {
             let secure = MobileSecureTextControl(field)
+            secure.applyChrome(chrome)
             secure.setDelegate(self)
             secure.changed = { [weak self] text in
                 self?.secureChanged(field.key, value: text)
@@ -2763,19 +2841,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             input = secure
         } else if field.kind == "slider" {
             let slider = MobileSliderControl(field)
+            slider.applyChrome(chrome)
             slider.changed = { [weak self] in
                 if filter { self?.queryChanged() } else { self?.changed() }
             }
             input = slider
         } else if field.kind == "multiline" {
-            let text = UITextView()
+            let text = MobileMultilineTextView(placeholder: field.placeholder, documentField: documentField)
             if protectionReturnRoute != nil { text.autocorrectionType = .no; text.spellCheckingType = .no }
             text.text = field.value
             text.font = .preferredFont(forTextStyle: field.style == "title" ? .title1 : .body)
-            text.backgroundColor = .clear
             text.adjustsFontForContentSizeCategory = true
-            text.textContainerInset = .zero
-            text.textContainer.lineFragmentPadding = 0
+            text.applyChrome(chrome, documentField: documentField)
             text.isScrollEnabled = false
             text.isEditable = field.disabled != true
             text.delegate = self
@@ -2794,6 +2871,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             text.adjustsFontForContentSizeCategory = true
             text.returnKeyType = .next
             text.isEnabled = field.disabled != true
+            MobileFormChrome.applyToTextField(
+                text,
+                placeholder: field.placeholder,
+                chrome: chrome,
+                documentField: documentField,
+                traits: traitCollection
+            )
             text.delegate = self
             text.addTarget(self, action: filter ? #selector(filterChanged) : #selector(changed), for: .editingChanged)
             text.setContentHuggingPriority(.required, for: .vertical)
@@ -3105,6 +3189,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             return existing.topAnchor
         }
         let bar = MobileComposerBar(composer, protected: protectionReturnRoute != nil)
+        bar.applyTheme(screen.theme)
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.onSend = { [weak self] text in
             self?.sendComposerText(text)
@@ -3373,6 +3458,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        (textView as? MobileMultilineTextView)?.updatePlaceholderVisibility()
         if screen.list != nil { queryChanged() } else { changed() }
         view.layoutIfNeeded()
         if let scroll = contentScroll, let selection = textView.selectedTextRange {
@@ -4138,6 +4224,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     private var isDisabled = false
     private var isBusy = false
     private var maxLength = 2000
+    private var currentTheme: MobileScreenTheme?
+    private var currentPlaceholder: String?
 
     init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
@@ -4230,7 +4318,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        pill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+        let chrome = MobileFormChrome(theme: currentTheme)
+        pill.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyTheme(currentTheme)
     }
 
     override func tintColorDidChange() {
@@ -4238,10 +4333,32 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         updateSendButtonState()
     }
 
+    func applyTheme(_ theme: MobileScreenTheme?) {
+        currentTheme = theme
+        let chrome = MobileFormChrome(theme: theme)
+        if let hex = theme?.background?.solidHex, !hex.isEmpty {
+            backgroundColor = MobileViewTreeHost.color(hex: hex)
+        } else {
+            backgroundColor = .systemBackground
+        }
+        hairline.backgroundColor = chrome.border
+        pill.backgroundColor = chrome.surface
+        pill.layer.borderWidth = MobileFormChrome.borderWidth
+        pill.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        textField.textColor = chrome.textColor
+        textField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        MobileFormChrome.setPlaceholder(textField, text: currentPlaceholder, color: chrome.placeholderColor)
+        tintColor = chrome.accentColor
+        textField.tintColor = chrome.accentColor
+        updateSendButtonState()
+    }
+
     func update(_ model: MobileComposer) {
         isDisabled = model.disabled == true
         maxLength = model.resolvedMaxLength
-        textField.placeholder = model.placeholder
+        currentPlaceholder = model.placeholder
+        let chrome = MobileFormChrome(theme: currentTheme)
+        MobileFormChrome.setPlaceholder(textField, text: model.placeholder, color: chrome.placeholderColor)
         textField.accessibilityLabel = model.placeholder ?? "Message"
         textField.isEnabled = !isDisabled
         let label = model.sendLabel?.isEmpty == false ? model.sendLabel! : "Send"

@@ -1,7 +1,278 @@
 import UIKit
 
+struct MobileFormChrome {
+    static let cornerRadius: CGFloat = 11
+    static let borderWidth: CGFloat = 1
+    static let horizontalInset: CGFloat = 12
+
+    let surface: UIColor
+    let border: UIColor
+    let textColor: UIColor
+    let placeholderColor: UIColor
+    let secondaryTextColor: UIColor
+    let accentColor: UIColor?
+    let interfaceStyle: UIUserInterfaceStyle
+    let keyboardAppearance: UIKeyboardAppearance
+
+    private static let themedContainers = NSHashTable<UIViewController>.weakObjects()
+
+    static func applyContainerInterfaceStyle(_ style: UIUserInterfaceStyle, to container: UIViewController?) {
+        guard let container else { return }
+        if style != .unspecified {
+            container.overrideUserInterfaceStyle = style
+            themedContainers.add(container)
+        } else if themedContainers.contains(container) {
+            container.overrideUserInterfaceStyle = .unspecified
+            themedContainers.remove(container)
+        }
+    }
+
+    init(theme: MobileScreenTheme?) {
+        accentColor = theme?.accentHex.flatMap { $0.isEmpty ? nil : MobileViewTreeHost.color(hex: $0) }
+        textColor = .label
+        placeholderColor = .placeholderText
+        secondaryTextColor = .secondaryLabel
+        let explicitAppearance = theme?.appearance ?? ""
+        if let hex = theme?.background?.solidHex, !hex.isEmpty {
+            let canvas = MobileViewTreeHost.color(hex: hex)
+            let dark = Self.isDarkColor(canvas, appearance: explicitAppearance.isEmpty ? nil : explicitAppearance)
+            if explicitAppearance == "dark" || (explicitAppearance.isEmpty && dark) {
+                interfaceStyle = .dark
+                keyboardAppearance = .dark
+            } else if explicitAppearance == "light" || (explicitAppearance.isEmpty && !dark) {
+                interfaceStyle = .light
+                keyboardAppearance = .light
+            } else {
+                interfaceStyle = .unspecified
+                keyboardAppearance = .default
+            }
+            surface = Self.adjustBrightness(canvas, delta: dark ? 0.06 : -0.03)
+            border = Self.adjustBrightness(canvas, delta: dark ? 0.32 : -0.36)
+        } else {
+            switch explicitAppearance {
+            case "dark":
+                interfaceStyle = .dark
+                keyboardAppearance = .dark
+            case "light":
+                interfaceStyle = .light
+                keyboardAppearance = .light
+            default:
+                interfaceStyle = .unspecified
+                keyboardAppearance = .default
+            }
+            surface = .secondarySystemBackground
+            border = .separator
+        }
+    }
+
+    static func isDarkColor(_ color: UIColor, appearance: String?) -> Bool {
+        if appearance == "dark" { return true }
+        if appearance == "light" { return false }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5
+        }
+        return false
+    }
+
+    static func adjustBrightness(_ color: UIColor, delta: CGFloat) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        guard color.getRed(&r, green: &g, blue: &b, alpha: &a) else { return color }
+        if delta >= 0 {
+            let t = min(1, delta)
+            return UIColor(red: r + (1 - r) * t, green: g + (1 - g) * t, blue: b + (1 - b) * t, alpha: a)
+        } else {
+            let factor = max(0, 1 + delta)
+            return UIColor(red: r * factor, green: g * factor, blue: b * factor, alpha: a)
+        }
+    }
+
+    static func resolvedKeyboardAppearance(_ chrome: MobileFormChrome, traits: UITraitCollection) -> UIKeyboardAppearance {
+        if chrome.keyboardAppearance != .default { return chrome.keyboardAppearance }
+        switch traits.userInterfaceStyle {
+        case .dark: return .dark
+        case .light: return .light
+        default: return .default
+        }
+    }
+
+    static func setPlaceholder(_ textField: UITextField, text: String?, color: UIColor) {
+        if let text, !text.isEmpty {
+            textField.attributedPlaceholder = NSAttributedString(string: text, attributes: [.foregroundColor: color])
+        } else {
+            textField.attributedPlaceholder = nil
+            textField.placeholder = nil
+        }
+    }
+
+    static func applyToTextField(
+        _ textField: UITextField,
+        placeholder: String?,
+        chrome: MobileFormChrome,
+        documentField: Bool,
+        traits: UITraitCollection,
+        preserveRightView: Bool = false
+    ) {
+        textField.textColor = chrome.textColor
+        textField.tintColor = chrome.accentColor
+        textField.keyboardAppearance = resolvedKeyboardAppearance(chrome, traits: traits)
+        setPlaceholder(textField, text: placeholder, color: chrome.placeholderColor)
+        if documentField {
+            textField.borderStyle = .none
+            textField.backgroundColor = .clear
+            textField.layer.cornerRadius = 0
+            textField.layer.borderWidth = 0
+            textField.layer.borderColor = nil
+            textField.leftView = nil
+            textField.leftViewMode = .never
+            if !preserveRightView {
+                textField.rightView = nil
+                textField.rightViewMode = .never
+            }
+            return
+        }
+        textField.borderStyle = .none
+        textField.backgroundColor = chrome.surface
+        textField.layer.cornerRadius = cornerRadius
+        textField.layer.cornerCurve = .continuous
+        textField.layer.borderWidth = borderWidth
+        textField.layer.borderColor = chrome.border.resolvedColor(with: traits).cgColor
+        if textField.leftView == nil {
+            let spacer = UIView(frame: CGRect(x: 0, y: 0, width: horizontalInset, height: 1))
+            spacer.isUserInteractionEnabled = false
+            textField.leftView = spacer
+        }
+        textField.leftViewMode = .always
+        if !preserveRightView {
+            if textField.rightView == nil {
+                let spacer = UIView(frame: CGRect(x: 0, y: 0, width: horizontalInset, height: 1))
+                spacer.isUserInteractionEnabled = false
+                textField.rightView = spacer
+            }
+            textField.rightViewMode = .always
+        }
+    }
+}
+
+final class MobileMultilineTextView: UITextView {
+    let placeholderLabel = UILabel()
+    private var topConstraint: NSLayoutConstraint?
+    private var leadingConstraint: NSLayoutConstraint?
+    private var widthConstraint: NSLayoutConstraint?
+    private var currentChrome = MobileFormChrome(theme: nil)
+    private var isDocumentField = false
+    private var textChangeObserver: NSObjectProtocol?
+
+    var placeholder: String? {
+        didSet {
+            placeholderLabel.text = placeholder
+            updatePlaceholderVisibility()
+        }
+    }
+
+    override var text: String! {
+        didSet { updatePlaceholderVisibility() }
+    }
+
+    override var attributedText: NSAttributedString! {
+        didSet { updatePlaceholderVisibility() }
+    }
+
+    override var font: UIFont? {
+        didSet { placeholderLabel.font = font }
+    }
+
+    init(placeholder: String? = nil, documentField: Bool = false) {
+        self.isDocumentField = documentField
+        super.init(frame: .zero, textContainer: nil)
+        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.font = font ?? .preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
+        placeholderLabel.numberOfLines = 0
+        placeholderLabel.isUserInteractionEnabled = false
+        placeholderLabel.isAccessibilityElement = false
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(placeholderLabel)
+        let top = placeholderLabel.topAnchor.constraint(equalTo: frameLayoutGuide.topAnchor)
+        let leading = placeholderLabel.leadingAnchor.constraint(equalTo: frameLayoutGuide.leadingAnchor)
+        let width = placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: frameLayoutGuide.widthAnchor)
+        topConstraint = top
+        leadingConstraint = leading
+        widthConstraint = width
+        NSLayoutConstraint.activate([top, leading, width])
+        textChangeObserver = NotificationCenter.default.addObserver(
+            forName: UITextView.textDidChangeNotification,
+            object: self,
+            queue: nil
+        ) { [weak self] _ in
+            self?.updatePlaceholderVisibility()
+        }
+        self.placeholder = placeholder
+        applyChrome(currentChrome, documentField: documentField)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    deinit {
+        if let observer = textChangeObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func applyChrome(_ chrome: MobileFormChrome, documentField: Bool) {
+        currentChrome = chrome
+        isDocumentField = documentField
+        textColor = chrome.textColor
+        tintColor = chrome.accentColor
+        keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        placeholderLabel.textColor = chrome.placeholderColor
+        placeholderLabel.font = font ?? .preferredFont(forTextStyle: .body)
+        textContainer.lineFragmentPadding = 0
+        if documentField {
+            backgroundColor = .clear
+            layer.cornerRadius = 0
+            layer.borderWidth = 0
+            layer.borderColor = nil
+            textContainerInset = .zero
+            topConstraint?.constant = 0
+            leadingConstraint?.constant = 0
+            widthConstraint?.constant = 0
+        } else {
+            backgroundColor = chrome.surface
+            layer.cornerRadius = MobileFormChrome.cornerRadius
+            layer.cornerCurve = .continuous
+            layer.borderWidth = MobileFormChrome.borderWidth
+            layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+            textContainerInset = UIEdgeInsets(top: 11, left: 11, bottom: 11, right: 11)
+            topConstraint?.constant = 11
+            leadingConstraint?.constant = 11
+            widthConstraint?.constant = -22
+        }
+        updatePlaceholderVisibility()
+    }
+
+    func updatePlaceholderVisibility() {
+        let currentPlaceholder = placeholder ?? ""
+        let isEmpty = (text ?? "").isEmpty
+        let hasPlaceholder = !currentPlaceholder.isEmpty
+        placeholderLabel.isHidden = !hasPlaceholder || !isEmpty
+        accessibilityHint = (isEmpty && hasPlaceholder) ? currentPlaceholder : nil
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        if !isDocumentField {
+            layer.borderColor = currentChrome.border.resolvedColor(with: traitCollection).cgColor
+        }
+        keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(currentChrome, traits: traitCollection)
+    }
+}
+
 final class MobileNumberTextField: UITextField {
     private(set) var field: MobileField
+    private var currentChrome = MobileFormChrome(theme: nil)
+    private var isDocumentField: Bool
 
     var isReadOnly: Bool { field.readOnly == true }
 
@@ -11,6 +282,7 @@ final class MobileNumberTextField: UITextField {
 
     init(_ field: MobileField, documentTitle: Bool = false) {
         self.field = field
+        self.isDocumentField = documentTitle
         super.init(frame: .zero)
         text = field.value
         placeholder = field.placeholder
@@ -29,6 +301,7 @@ final class MobileNumberTextField: UITextField {
         returnKeyType = .next
         setContentHuggingPriority(.required, for: .vertical)
         applyConfiguration(enabled: true)
+        applyChrome(currentChrome, documentField: documentTitle)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -36,6 +309,25 @@ final class MobileNumberTextField: UITextField {
     func configure(_ field: MobileField, enabled: Bool) {
         self.field = field
         applyConfiguration(enabled: enabled)
+        MobileFormChrome.setPlaceholder(self, text: field.placeholder, color: currentChrome.placeholderColor)
+    }
+
+    func applyChrome(_ chrome: MobileFormChrome, documentField: Bool) {
+        currentChrome = chrome
+        isDocumentField = documentField
+        MobileFormChrome.applyToTextField(
+            self,
+            placeholder: field.placeholder,
+            chrome: chrome,
+            documentField: documentField,
+            traits: traitCollection
+        )
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyChrome(currentChrome, documentField: isDocumentField)
     }
 
     private func applyConfiguration(enabled: Bool) {
@@ -109,6 +401,7 @@ final class MobileSecureTextControl: UIStackView {
     private(set) var field: MobileField
     let inputField = MobileSecureInputField()
     let toggleButton = UIButton(type: .system)
+    private var currentChrome = MobileFormChrome(theme: nil)
     private var enabled = true
     private var masked = true
     private var suppressEditingChanged = false
@@ -141,6 +434,7 @@ final class MobileSecureTextControl: UIStackView {
         addArrangedSubview(toggleButton)
 
         applyConfiguration()
+        applyChrome(currentChrome)
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -172,6 +466,29 @@ final class MobileSecureTextControl: UIStackView {
         self.field = field
         self.enabled = enabled
         applyConfiguration()
+        MobileFormChrome.setPlaceholder(inputField, text: field.placeholder, color: currentChrome.placeholderColor)
+    }
+
+    func applyChrome(_ chrome: MobileFormChrome) {
+        currentChrome = chrome
+        MobileFormChrome.applyToTextField(
+            inputField,
+            placeholder: field.placeholder,
+            chrome: chrome,
+            documentField: false,
+            traits: traitCollection
+        )
+        if let accent = chrome.accentColor {
+            toggleButton.tintColor = accent
+        } else {
+            toggleButton.tintColor = nil
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyChrome(currentChrome)
     }
 
     func remask() {
@@ -334,6 +651,17 @@ final class MobileSliderControl: UIStackView {
         self.enabled = enabled
         if let updatedRange = field.slider { range = updatedRange }
         currentInt = field.disabled == true ? range.parse(field.value) : range.snap(Double(currentInt))
+        syncUI()
+    }
+
+    func applyChrome(_ chrome: MobileFormChrome) {
+        if let accent = chrome.accentColor {
+            slider.minimumTrackTintColor = accent
+            slider.tintColor = accent
+        } else {
+            slider.minimumTrackTintColor = nil
+            slider.tintColor = nil
+        }
         syncUI()
     }
 
