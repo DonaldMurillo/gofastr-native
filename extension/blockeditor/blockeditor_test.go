@@ -1,0 +1,1320 @@
+package blockeditor_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
+	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor/blockeditorbind"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
+	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+)
+
+func TestContract(t *testing.T) {
+	definition := blockeditor.Definition()
+	extensiontest.Check(t, definition)
+	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) != 0 {
+		t.Fatalf("extensionlint: %v", problems)
+	}
+	manifest := definition.Manifest
+	if manifest.Name != blockeditor.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion {
+		t.Fatalf("manifest = %+v", manifest)
+	}
+	if !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView() {
+		t.Fatal("expected iOS, Android and WebView adapters")
+	}
+	if !slices.Equal(manifest.IOS.Bind, []string{"blockeditorbind"}) {
+		t.Fatalf("ios bind = %v", manifest.IOS.Bind)
+	}
+	if !slices.Equal(manifest.Android.Bind, []string{"blockeditorbind"}) {
+		t.Fatalf("android bind = %v", manifest.Android.Bind)
+	}
+	for _, src := range []string{"BlockEditorCore.java", "GofastrBlockEditor.java"} {
+		if !slices.Contains(manifest.Android.Sources, src) {
+			t.Fatalf("android sources %v missing %s", manifest.Android.Sources, src)
+		}
+	}
+}
+
+func TestMarkdownRoundTrip(t *testing.T) {
+	blocks := []blockeditor.ContentBlock{
+		{Kind: blockeditor.KindHeading1, Text: "Release Plan"},
+		{Kind: blockeditor.KindParagraph, Text: "Intro paragraph with **bold**, *italic*, and `code`."},
+		{Kind: blockeditor.KindHeading2, Text: "Checklist"},
+		{Kind: blockeditor.KindTodo, Text: "Draft spec", Checked: true},
+		{Kind: blockeditor.KindTodo, Text: "Verify adapters", Checked: false},
+		{Kind: blockeditor.KindTodo, Text: "", Checked: false},
+		{Kind: blockeditor.KindHeading3, Text: "Bullets"},
+		{Kind: blockeditor.KindBullet, Text: "First point"},
+		{Kind: blockeditor.KindBullet, Text: "Second point"},
+		{Kind: blockeditor.KindNumbered, Text: "Step one"},
+		{Kind: blockeditor.KindNumbered, Text: "Step two"},
+		{Kind: blockeditor.KindQuote, Text: "Simplicity is prerequisite\nfor reliability."},
+		{Kind: blockeditor.KindCallout, Text: "Keep active editing state\non same-document refreshes."},
+		{Kind: blockeditor.KindCode, Language: "go", Text: "func main() {\n\tprintln(\"ok\")\n}"},
+		{Kind: blockeditor.KindCode, Text: "plain snippet"},
+		{Kind: blockeditor.KindDivider},
+		{Kind: blockeditor.KindParagraph, Text: "Closing note."},
+	}
+
+	if err := blockeditor.ValidateBlocks(blocks); err != nil {
+		t.Fatalf("ValidateBlocks: %v", err)
+	}
+
+	rendered := blockeditor.RenderMarkdown(blocks)
+	parsed := blockeditor.ParseMarkdown(rendered)
+	if !reflect.DeepEqual(parsed, blocks) {
+		t.Fatalf("round-trip mismatch\nrendered:\n%s\nwant: %#v\ngot:  %#v", rendered, blocks, parsed)
+	}
+
+	alt := "# Title\r\n\r\n* [X] Done\r\n* Item\r\n***\r\n> [!CALLOUT] Inline callout\r\n> second line\r\n"
+	got := blockeditor.ParseMarkdown(alt)
+	want := []blockeditor.ContentBlock{
+		{Kind: blockeditor.KindHeading1, Text: "Title"},
+		{Kind: blockeditor.KindTodo, Text: "Done", Checked: true},
+		{Kind: blockeditor.KindBullet, Text: "Item"},
+		{Kind: blockeditor.KindDivider},
+		{Kind: blockeditor.KindCallout, Text: "Inline callout\nsecond line"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("alternate markdown parse\nwant: %#v\ngot:  %#v", want, got)
+	}
+
+	if empty := blockeditor.ParseMarkdown("   \r\n\n  "); len(empty) != 0 {
+		t.Fatalf("expected empty slice for blank markdown, got %#v", empty)
+	}
+	if out := blockeditor.RenderMarkdown(nil); out != "" {
+		t.Fatalf("expected empty string for nil blocks, got %q", out)
+	}
+
+	edgeBlocks := []blockeditor.ContentBlock{
+		{Kind: blockeditor.KindHeading1, Text: ""},
+		{Kind: blockeditor.KindHeading2, Text: ""},
+		{Kind: blockeditor.KindHeading3, Text: ""},
+		{Kind: blockeditor.KindBullet, Text: ""},
+		{Kind: blockeditor.KindNumbered, Text: ""},
+		{Kind: blockeditor.KindTodo, Text: "", Checked: false},
+		{Kind: blockeditor.KindCode, Language: "markdown", Text: "Example:\n```go\nfmt.Println(1)\n```"},
+		{Kind: blockeditor.KindCode, Language: "md", Text: "````\nnested four\n````"},
+		{Kind: blockeditor.KindParagraph, Text: "```inline``` stays paragraph"},
+	}
+	edgeMD := blockeditor.RenderMarkdown(edgeBlocks)
+	edgeParsed := blockeditor.ParseMarkdown(edgeMD)
+	if !reflect.DeepEqual(edgeParsed, edgeBlocks) {
+		t.Fatalf("edge round-trip mismatch\nrendered:\n%s\nwant: %#v\ngot:  %#v", edgeMD, edgeBlocks, edgeParsed)
+	}
+}
+
+func TestBlockRoundTripAndDestinations(t *testing.T) {
+	session, closeSave, err := blockeditor.RegisterSave("doc-42", func(context.Context, blockeditor.SaveRequest) error {
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave: %v", err)
+	}
+	defer closeSave()
+
+	doc := blockeditor.Document{
+		ID:          "doc-42",
+		Title:       "Architecture Notes",
+		Subtitle:    "Updated 2m ago",
+		Badge:       "SPEC",
+		Markdown:    "# Overview\n\n- [ ] Review PR\n\n> [!NOTE]\n> Keep it generic.",
+		Placeholder: "Start writing...",
+		SaveSession: session,
+	}
+	destinations := map[string]string{"open_help": "/docs/help"}
+
+	component, err := blockeditor.Block("editor", doc, destinations)
+	if err != nil {
+		t.Fatalf("Block: %v", err)
+	}
+	registry, err := extension.New(blockeditor.Definition())
+	if err != nil {
+		t.Fatalf("extension.New: %v", err)
+	}
+	if err := registry.ValidateComponent(component); err != nil {
+		t.Fatalf("ValidateComponent: %v", err)
+	}
+	for _, forbidden := range []string{"saveUrl", "authToken", "saveHeaders", "extraPayload", "saveActionId"} {
+		if strings.Contains(component.Payload, forbidden) {
+			t.Fatalf("payload leaked forbidden key %q: %s", forbidden, component.Payload)
+		}
+	}
+
+	var decoded blockeditor.Document
+	if err := extension.DecodeComponent(component.Payload, &decoded); err != nil {
+		t.Fatalf("DecodeComponent: %v", err)
+	}
+	if !reflect.DeepEqual(decoded, doc) {
+		t.Fatalf("round trip changed document\nwant %#v\ngot  %#v", doc, decoded)
+	}
+	if !reflect.DeepEqual(component.Destinations, destinations) {
+		t.Fatalf("destinations = %v", component.Destinations)
+	}
+
+	// Unknown JSON fields (including legacy credential fields) must be rejected.
+	for _, extra := range []string{
+		`,"script":"x"`,
+		`,"saveUrl":"https://example.com/save"`,
+		`,"authToken":"tok-secret"`,
+		`,"saveHeaders":{"X-A":"1"}`,
+		`,"saveActionId":"save_doc"`,
+	} {
+		unknown := component
+		unknown.Payload = strings.Replace(component.Payload, `"id":"doc-42"`, `"id":"doc-42"`+extra, 1)
+		if err := registry.ValidateComponent(unknown); err == nil {
+			t.Fatalf("unknown payload field %s accepted", extra)
+		}
+	}
+
+	// Invalid component IDs must be rejected by both Block and ValidateComponent.
+	for _, badID := range []string{"", ".", "..", "../bad", "bad id", strings.Repeat("a", 129)} {
+		if _, err := blockeditor.Block(badID, doc, nil); err == nil {
+			t.Fatalf("Block accepted bad component id %q", badID)
+		}
+		badComp := component
+		badComp.ID = badID
+		if err := blockeditor.Definition().ValidateComponent(badComp); err == nil {
+			t.Fatalf("ValidateComponent accepted bad component id %q", badID)
+		}
+	}
+
+	// Destination route bounds and key checks.
+	if _, err := blockeditor.Block("editor", doc, map[string]string{"../bad": "/ok"}); err == nil {
+		t.Fatal("invalid destination key accepted")
+	}
+	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": ""}); err == nil {
+		t.Fatal("empty destination route accepted")
+	}
+	exactRoute := "/" + strings.Repeat("a", blockeditor.MaxDestinationRoute-1)
+	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": exactRoute}); err != nil {
+		t.Fatalf("exact max destination route rejected: %v", err)
+	}
+	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": exactRoute + "x"}); err == nil {
+		t.Fatal("oversized destination route accepted")
+	}
+	tooManyDests := make(map[string]string, blockeditor.MaxDestinations+1)
+	for i := 0; i <= blockeditor.MaxDestinations; i++ {
+		tooManyDests[fmt.Sprintf("k%d", i)] = "/ok"
+	}
+	if _, err := blockeditor.Block("editor", doc, tooManyDests); err == nil {
+		t.Fatal("too many destinations accepted")
+	}
+
+	// Payload size cap (> extension.MaxComponentPayload after JSON escaping '<' -> '\u003c').
+	expandedDoc := blockeditor.Document{
+		ID:       "doc-big",
+		Markdown: strings.Repeat("<", 400_000),
+	}
+	if err := blockeditor.Validate(expandedDoc); err != nil {
+		t.Fatalf("Validate failed on 400KB markdown: %v", err)
+	}
+	if _, err := blockeditor.Block("editor", expandedDoc, nil); err == nil {
+		t.Fatal("Block accepted JSON payload exceeding MaxComponentPayload")
+	}
+
+	// Foreign component name must be rejected.
+	renamed := component
+	renamed.Name = "gofastr.other/v1"
+	if err := blockeditor.Definition().ValidateComponent(renamed); err == nil {
+		t.Fatal("foreign component name accepted")
+	}
+
+	// Minimal read-only document with nil destinations succeeds.
+	minimal := blockeditor.Document{ID: "doc-min", ReadOnly: true, Markdown: "Hello"}
+	if _, err := blockeditor.Block("readonly", minimal, nil); err != nil {
+		t.Fatalf("minimal Block: %v", err)
+	}
+}
+
+func TestValidateComponentDocumentPayloads(t *testing.T) {
+	validate := blockeditor.Definition().ValidateComponent
+	marshalPayload := func(doc blockeditor.Document) string {
+		data, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("json.Marshal: %v", err)
+		}
+		return string(data)
+	}
+
+	cases := map[string]extension.Component{
+		"empty document id": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: ""}),
+		},
+		"traversal document id": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "../bad"}),
+		},
+		"too many blocks": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("- item\n", blockeditor.MaxBlocks+1)}),
+		},
+		"oversized markdown": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("a", blockeditor.MaxMarkdownBytes+1)}),
+		},
+		"oversized title": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Title: strings.Repeat("t", blockeditor.MaxTitleBytes+1)}),
+		},
+		"invalid saveSession": {
+			ID:      "editor",
+			Name:    blockeditor.Name,
+			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", SaveSession: "https://example.com/save"}),
+		},
+		"invalid destination": {
+			ID:           "editor",
+			Name:         blockeditor.Name,
+			Payload:      marshalPayload(blockeditor.Document{ID: "doc-1"}),
+			Destinations: map[string]string{"../bad": "/ok"},
+		},
+	}
+
+	for name, comp := range cases {
+		t.Run(name, func(t *testing.T) {
+			if err := validate(comp); err == nil {
+				t.Fatalf("ValidateComponent accepted %s", name)
+			}
+		})
+	}
+}
+
+func TestValidationBounds(t *testing.T) {
+	base := func() blockeditor.Document {
+		return blockeditor.Document{
+			ID:       "doc-1",
+			Title:    "Title",
+			Markdown: "Body",
+		}
+	}
+
+	for name, mutate := range map[string]func(*blockeditor.Document){
+		"empty id":              func(d *blockeditor.Document) { d.ID = "" },
+		"dot id":                func(d *blockeditor.Document) { d.ID = "." },
+		"dotdot id":             func(d *blockeditor.Document) { d.ID = ".." },
+		"unsafe id":             func(d *blockeditor.Document) { d.ID = "../bad" },
+		"oversized id":          func(d *blockeditor.Document) { d.ID = strings.Repeat("a", blockeditor.MaxIDBytes+1) },
+		"oversized title":       func(d *blockeditor.Document) { d.Title = strings.Repeat("a", blockeditor.MaxTitleBytes+1) },
+		"title newline":         func(d *blockeditor.Document) { d.Title = "a\nb" },
+		"title invalid utf8":    func(d *blockeditor.Document) { d.Title = string([]byte{0xff, 0xfe}) },
+		"oversized subtitle":    func(d *blockeditor.Document) { d.Subtitle = strings.Repeat("a", blockeditor.MaxSubtitleBytes+1) },
+		"subtitle control":      func(d *blockeditor.Document) { d.Subtitle = "sub\tline" },
+		"oversized badge":       func(d *blockeditor.Document) { d.Badge = strings.Repeat("a", blockeditor.MaxBadgeBytes+1) },
+		"oversized placeholder": func(d *blockeditor.Document) { d.Placeholder = strings.Repeat("a", blockeditor.MaxPlaceholderBytes+1) },
+		"oversized markdown":    func(d *blockeditor.Document) { d.Markdown = strings.Repeat("a", blockeditor.MaxMarkdownBytes+1) },
+		"markdown nul byte":     func(d *blockeditor.Document) { d.Markdown = "hello\x00world" },
+		"markdown invalid utf8": func(d *blockeditor.Document) { d.Markdown = string([]byte{0xff, 0xfe}) },
+		"markdown max blocks":   func(d *blockeditor.Document) { d.Markdown = strings.Repeat("- item\n", blockeditor.MaxBlocks+1) },
+		"saveSession no prefix": func(d *blockeditor.Document) { d.SaveSession = "session-123" },
+		"saveSession bare":      func(d *blockeditor.Document) { d.SaveSession = "blk-" },
+		"saveSession url":       func(d *blockeditor.Document) { d.SaveSession = "https://example.com/save" },
+		"saveSession unsafe":    func(d *blockeditor.Document) { d.SaveSession = "blk-../escape" },
+		"saveSession oversized": func(d *blockeditor.Document) { d.SaveSession = "blk-" + strings.Repeat("a", blockeditor.MaxIDBytes) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := base()
+			mutate(&doc)
+			if err := blockeditor.Validate(doc); err == nil {
+				t.Fatalf("expected validation error for %s", name)
+			}
+		})
+	}
+
+	// Exact boundary checks that MUST pass.
+	exactDoc := blockeditor.Document{
+		ID:          strings.Repeat("a", blockeditor.MaxIDBytes),
+		Title:       strings.Repeat("t", blockeditor.MaxTitleBytes),
+		Subtitle:    strings.Repeat("s", blockeditor.MaxSubtitleBytes),
+		Badge:       strings.Repeat("b", blockeditor.MaxBadgeBytes),
+		Placeholder: strings.Repeat("p", blockeditor.MaxPlaceholderBytes),
+		Markdown:    strings.Repeat("- item\n", blockeditor.MaxBlocks),
+		SaveSession: "blk-0123456789abcdef",
+	}
+	if err := blockeditor.Validate(exactDoc); err != nil {
+		t.Fatalf("exact boundary Document rejected: %v", err)
+	}
+
+	// ContentBlock bounds: text length, UTF-8, NUL, language length/backtick/control, ID, kind, checked, divider, max blocks.
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: "table"}); err == nil {
+		t.Fatal("unknown block kind accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Checked: true}); err == nil {
+		t.Fatal("checked on paragraph accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Language: "go"}); err == nil {
+		t.Fatal("language on paragraph accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindDivider, Text: "x"}); err == nil {
+		t.Fatal("text on divider accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "a\x00b"}); err == nil {
+		t.Fatal("nul byte in block text accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: string([]byte{0xff, 0xfe})}); err == nil {
+		t.Fatal("invalid utf8 in block text accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes)}); err != nil {
+		t.Fatalf("exact MaxBlockTextBytes rejected: %v", err)
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes+1)}); err == nil {
+		t.Fatal("oversized block text accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes)}); err != nil {
+		t.Fatalf("exact MaxLanguageBytes rejected: %v", err)
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes+1)}); err == nil {
+		t.Fatal("oversized code language accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: "go`bad"}); err == nil {
+		t.Fatal("backtick in code language accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: "go\nlang"}); err == nil {
+		t.Fatal("control char in code language accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{ID: "../bad", Kind: blockeditor.KindParagraph}); err == nil {
+		t.Fatal("invalid block id accepted")
+	}
+	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{ID: strings.Repeat("b", blockeditor.MaxIDBytes+1), Kind: blockeditor.KindParagraph}); err == nil {
+		t.Fatal("oversized block id accepted")
+	}
+	if err := blockeditor.ValidateBlocks([]blockeditor.ContentBlock{
+		{ID: "b1", Kind: blockeditor.KindParagraph, Text: "a"},
+		{ID: "b1", Kind: blockeditor.KindParagraph, Text: "b"},
+	}); err == nil {
+		t.Fatal("duplicate block id accepted")
+	}
+	exactBlocks := make([]blockeditor.ContentBlock, blockeditor.MaxBlocks)
+	for i := range exactBlocks {
+		exactBlocks[i] = blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "x"}
+	}
+	if err := blockeditor.ValidateBlocks(exactBlocks); err != nil {
+		t.Fatalf("exact MaxBlocks slice rejected: %v", err)
+	}
+	if err := blockeditor.ValidateBlocks(append(exactBlocks, blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "y"})); err == nil {
+		t.Fatal("oversized block slice accepted")
+	}
+}
+
+func TestSaveSessionLifecycleAndBounds(t *testing.T) {
+	// RegisterSave validation errors.
+	if _, _, err := blockeditor.RegisterSave("", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
+		t.Fatal("empty documentID accepted")
+	}
+	if _, _, err := blockeditor.RegisterSave("../bad", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
+		t.Fatal("unsafe documentID accepted")
+	}
+	if _, _, err := blockeditor.RegisterSave("doc-1", nil); err == nil {
+		t.Fatal("nil save handler accepted")
+	}
+
+	// Active session cap (64).
+	closers := make([]func(), 0, blockeditor.MaxActiveSaveSession)
+	defer func() {
+		for _, c := range closers {
+			c()
+		}
+	}()
+	for i := 0; i < blockeditor.MaxActiveSaveSession; i++ {
+		s, c, err := blockeditor.RegisterSave(fmt.Sprintf("cap-%d", i), func(context.Context, blockeditor.SaveRequest) error { return nil })
+		if err != nil {
+			t.Fatalf("RegisterSave %d failed: %v", i, err)
+		}
+		if !strings.HasPrefix(s, "blk-") {
+			t.Fatalf("unexpected session token %q", s)
+		}
+		closers = append(closers, c)
+	}
+	if _, _, err := blockeditor.RegisterSave("cap-overflow", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
+		t.Fatal("expected error when exceeding MaxActiveSaveSession")
+	}
+	// Closing one session frees a slot (and repeated close is idempotent).
+	closers[0]()
+	closers[0]()
+	closers = closers[1:]
+
+	var gotReq blockeditor.SaveRequest
+	session, closeSession, err := blockeditor.RegisterSave("doc-save", func(ctx context.Context, req blockeditor.SaveRequest) error {
+		gotReq = req
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave after free failed: %v", err)
+	}
+	defer closeSession()
+
+	st, ok := blockeditor.Status(session)
+	if !ok || st.State != blockeditor.SaveIdle {
+		t.Fatalf("initial status = (%+v, %v), want idle", st, ok)
+	}
+
+	// Success through blockeditorbind.Save.
+	resp := blockeditorbind.Save(session, "My Title", "# Hello")
+	if resp != `{"ok":true}` {
+		t.Fatalf("Save response = %s", resp)
+	}
+	if gotReq.Session != session || gotReq.DocumentID != "doc-save" || gotReq.Title != "My Title" || gotReq.Markdown != "# Hello" {
+		t.Fatalf("handler req = %+v", gotReq)
+	}
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveSaved || st.Error != "" {
+		t.Fatalf("saved status = (%+v, %v)", st, ok)
+	}
+
+	// Input validation errors on Save.
+	for name, call := range map[string]func() string{
+		"bad session":     func() string { return blockeditor.Save("not-blk", "T", "M") },
+		"unknown session": func() string { return blockeditor.Save("blk-00000000000000000000000000000000", "T", "M") },
+		"title newline":   func() string { return blockeditor.Save(session, "bad\ntitle", "M") },
+		"title oversized": func() string { return blockeditor.Save(session, strings.Repeat("t", blockeditor.MaxTitleBytes+1), "M") },
+		"md invalid utf8": func() string { return blockeditor.Save(session, "T", string([]byte{0xff, 0xfe})) },
+		"md nul":          func() string { return blockeditor.Save(session, "T", "a\x00b") },
+		"md oversized": func() string {
+			return blockeditor.Save(session, "T", strings.Repeat("a", blockeditor.MaxMarkdownBytes+1))
+		},
+		"md too many blks": func() string { return blockeditor.Save(session, "T", strings.Repeat("- x\n", blockeditor.MaxBlocks+1)) },
+	} {
+		var parsed struct {
+			OK    bool   `json:"ok"`
+			Error string `json:"error"`
+		}
+		raw := call()
+		if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.OK || parsed.Error == "" {
+			t.Fatalf("%s: unexpected save response %q", name, raw)
+		}
+	}
+
+	// Close all cap filler sessions before error & cancel tests.
+	for _, c := range closers {
+		c()
+	}
+	closers = nil
+
+	// Handler error with oversized / control-char error string is sanitized and bounded.
+	errSession, closeErr, err := blockeditor.RegisterSave("doc-err", func(context.Context, blockeditor.SaveRequest) error {
+		return errors.New("boom\n" + strings.Repeat("e", 500))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeErr()
+	var errRes struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	rawErr := blockeditor.Save(errSession, "T", "M")
+	if err := json.Unmarshal([]byte(rawErr), &errRes); err != nil || errRes.OK || len(errRes.Error) > blockeditor.MaxSaveErrorBytes || strings.Contains(errRes.Error, "\n") {
+		t.Fatalf("unexpected error response %q", rawErr)
+	}
+	if st, ok := blockeditor.Status(errSession); !ok || st.State != blockeditor.SaveFailed || st.Error != errRes.Error {
+		t.Fatalf("failed status = (%+v, %v)", st, ok)
+	}
+
+	// Cancel in-flight save + duplicate concurrent save rejection.
+	started := make(chan struct{})
+	cancelled := make(chan struct{})
+	cancelSession, closeCancel, err := blockeditor.RegisterSave("doc-cancel", func(ctx context.Context, req blockeditor.SaveRequest) error {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeCancel()
+
+	done := make(chan string, 1)
+	go func() {
+		done <- blockeditor.Save(cancelSession, "T", "M")
+	}()
+	<-started
+
+	if st, ok := blockeditor.Status(cancelSession); !ok || st.State != blockeditor.SaveInFlight {
+		t.Fatalf("in-flight status = (%+v, %v)", st, ok)
+	}
+	if dup := blockeditor.Save(cancelSession, "T", "M"); !strings.Contains(dup, `"ok":false`) {
+		t.Fatalf("concurrent duplicate Save = %s, want failure", dup)
+	}
+
+	blockeditorbind.Cancel(cancelSession)
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("handler context was not cancelled")
+	}
+	if res := <-done; !strings.Contains(res, `"ok":false`) {
+		t.Fatalf("cancelled Save response = %s", res)
+	}
+	if st, ok := blockeditor.Status(cancelSession); !ok || st.State != blockeditor.SaveCancelled {
+		t.Fatalf("cancelled status = (%+v, %v)", st, ok)
+	}
+
+	// Unknown / invalid session status returns false; Cancel on unknown is safe.
+	blockeditor.Cancel("bad")
+	blockeditor.Cancel("blk-00000000000000000000000000000000")
+	if _, ok := blockeditor.Status("bad"); ok {
+		t.Fatal("invalid session returned status")
+	}
+	if _, ok := blockeditor.Status("blk-00000000000000000000000000000000"); ok {
+		t.Fatal("unknown session returned status")
+	}
+}
+
+func TestSaveSerializationAcrossCancelAndClose(t *testing.T) {
+	// 1. Overlapping save after Cancel waits for a ctx-ignoring handler to return
+	//    before starting the next save, so handlers never run concurrently and the
+	//    newer Markdown always writes last.
+	save1Started := make(chan struct{})
+	releaseSave1 := make(chan struct{})
+	save2Started := make(chan struct{})
+
+	var active atomic.Int32
+	var maxActive atomic.Int32
+	var writesMu sync.Mutex
+	var writes []string
+
+	session, closeSession, err := blockeditor.RegisterSave("doc-serial", func(_ context.Context, req blockeditor.SaveRequest) error {
+		cur := active.Add(1)
+		for {
+			prev := maxActive.Load()
+			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer active.Add(-1)
+
+		if req.Markdown == "older" {
+			close(save1Started)
+			<-releaseSave1
+		} else if req.Markdown == "newer" {
+			close(save2Started)
+		}
+		writesMu.Lock()
+		writes = append(writes, req.Markdown)
+		writesMu.Unlock()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave: %v", err)
+	}
+	defer closeSession()
+
+	res1Ch := make(chan string, 1)
+	go func() {
+		res1Ch <- blockeditor.Save(session, "T1", "older")
+	}()
+	<-save1Started
+
+	blockeditor.Cancel(session)
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveCancelled {
+		t.Fatalf("status after Cancel = (%+v, %v), want cancelled", st, ok)
+	}
+
+	res2Ch := make(chan string, 1)
+	go func() {
+		res2Ch <- blockeditor.Save(session, "T2", "newer")
+	}()
+
+	// Save #2 must NOT start its handler while Save #1 is still running.
+	select {
+	case <-save2Started:
+		t.Fatal("Save #2 started concurrently with cancelled Save #1")
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(releaseSave1)
+
+	select {
+	case <-save2Started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Save #2 did not start after Save #1 returned")
+	}
+
+	res1 := <-res1Ch
+	res2 := <-res2Ch
+	if !strings.Contains(res1, `"ok":false`) {
+		t.Fatalf("cancelled Save #1 = %s, want ok:false", res1)
+	}
+	if res2 != `{"ok":true}` {
+		t.Fatalf("Save #2 = %s, want ok:true", res2)
+	}
+	if maxActive.Load() != 1 {
+		t.Fatalf("max concurrent handlers = %d, want 1", maxActive.Load())
+	}
+	writesMu.Lock()
+	gotWrites := slices.Clone(writes)
+	writesMu.Unlock()
+	if !slices.Equal(gotWrites, []string{"older", "newer"}) {
+		t.Fatalf("write order = %v, want [older newer]", gotWrites)
+	}
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveSaved {
+		t.Fatalf("final status = (%+v, %v), want saved", st, ok)
+	}
+
+	// 2. close-cancel: calling the close func returned by RegisterSave cancels an
+	//    in-flight handler's context and unregisters the session.
+	closeStarted := make(chan struct{})
+	closeCancelled := make(chan struct{})
+	closeSess, closeFn, err := blockeditor.RegisterSave("doc-close-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
+		close(closeStarted)
+		<-ctx.Done()
+		close(closeCancelled)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("RegisterSave close-cancel: %v", err)
+	}
+
+	closeResCh := make(chan string, 1)
+	go func() {
+		closeResCh <- blockeditor.Save(closeSess, "T", "M")
+	}()
+	<-closeStarted
+
+	closeFn()
+	select {
+	case <-closeCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("close() did not cancel in-flight handler context")
+	}
+	if res := <-closeResCh; !strings.Contains(res, `"ok":false`) {
+		t.Fatalf("closed Save response = %s, want ok:false", res)
+	}
+	if _, ok := blockeditor.Status(closeSess); ok {
+		t.Fatal("closed session still present in status registry")
+	}
+}
+
+func TestWebViewHandler(t *testing.T) {
+	handler := blockeditor.WebViewHandler()
+
+	// GET -> 405 with Allow: POST and Cache-Control: no-store.
+	getRec := httptest.NewRecorder()
+	handler.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, blockeditor.WebViewPath, nil))
+	if getRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET status = %d, want 405", getRec.Code)
+	}
+	if getRec.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("Allow = %q", getRec.Header().Get("Allow"))
+	}
+	if getRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("Cache-Control = %q", getRec.Header().Get("Cache-Control"))
+	}
+
+	// Bad JSON, unknown field, trailing tokens, bad session token -> 400.
+	for name, body := range map[string]string{
+		"invalid json":   `{bad`,
+		"unknown field":  `{"session":"blk-1234","extra":true}`,
+		"trailing token": `{"session":"blk-1234"}{}`,
+		"bad session":    `{"session":"https://evil.com","title":"T","markdown":"M"}`,
+	} {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d, want 400 (body=%s)", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Oversized body (> 2 MiB) -> 413.
+	bigBody := bytes.Repeat([]byte("a"), extension.MaxComponentPayload+16)
+	bigRec := httptest.NewRecorder()
+	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, bytes.NewReader(bigBody)))
+	if bigRec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", bigRec.Code)
+	}
+
+	// Unknown session save -> ok:false.
+	unkRec := httptest.NewRecorder()
+	handler.ServeHTTP(unkRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(`{"session":"blk-unknown1234","title":"T","markdown":"M"}`)))
+	if unkRec.Code != http.StatusOK || !strings.Contains(unkRec.Body.String(), `"ok":false`) {
+		t.Fatalf("unknown session save = %d %s", unkRec.Code, unkRec.Body.String())
+	}
+
+	// Unknown session cancel -> 404 ok:false.
+	unkCancelRec := httptest.NewRecorder()
+	handler.ServeHTTP(unkCancelRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(`{"session":"blk-unknown1234","cancel":true}`)))
+	if unkCancelRec.Code != http.StatusNotFound || !strings.Contains(unkCancelRec.Body.String(), `"ok":false`) {
+		t.Fatalf("unknown session cancel = %d %s", unkCancelRec.Code, unkCancelRec.Body.String())
+	}
+
+	// Valid save POST.
+	var savedTitle, savedMD string
+	session, closeSave, err := blockeditor.RegisterSave("doc-web", func(_ context.Context, req blockeditor.SaveRequest) error {
+		savedTitle = req.Title
+		savedMD = req.Markdown
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeSave()
+
+	saveBody := fmt.Sprintf(`{"session":%q,"title":"Web Title","markdown":"# Web"}`, session)
+	saveRec := httptest.NewRecorder()
+	handler.ServeHTTP(saveRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(saveBody)))
+	if saveRec.Code != http.StatusOK || saveRec.Body.String() != `{"ok":true}` {
+		t.Fatalf("valid save = %d %s", saveRec.Code, saveRec.Body.String())
+	}
+	if !strings.HasPrefix(saveRec.Header().Get("Content-Type"), "application/json") || saveRec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("headers = %v", saveRec.Header())
+	}
+	if savedTitle != "Web Title" || savedMD != "# Web" {
+		t.Fatalf("handler received (%q, %q)", savedTitle, savedMD)
+	}
+
+	// Cancel POST reports cancellation to Go and cancels in-flight context.
+	started := make(chan struct{})
+	ctxCancelled := make(chan struct{})
+	cSession, closeC, err := blockeditor.RegisterSave("doc-web-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
+		close(started)
+		<-ctx.Done()
+		close(ctxCancelled)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeC()
+
+	saveDone := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"session":%q,"title":"T","markdown":"M"}`, cSession)
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
+		saveDone <- rec.Code
+	}()
+	<-started
+
+	cancelRec := httptest.NewRecorder()
+	cancelBody := fmt.Sprintf(`{"session":%q,"cancel":true}`, cSession)
+	handler.ServeHTTP(cancelRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(cancelBody)))
+	if cancelRec.Code != http.StatusOK || cancelRec.Body.String() != `{"ok":true}` {
+		t.Fatalf("cancel POST = %d %s", cancelRec.Code, cancelRec.Body.String())
+	}
+	select {
+	case <-ctxCancelled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel POST did not cancel in-flight handler")
+	}
+	<-saveDone
+	if st, ok := blockeditor.Status(cSession); !ok || st.State != blockeditor.SaveCancelled {
+		t.Fatalf("status after cancel POST = (%+v, %v)", st, ok)
+	}
+}
+
+func TestWebViewAdapterRuns(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script, err := os.ReadFile("blockeditor.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `'use strict';
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+class MockNode {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this.textContent = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.parent = null;
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.focused = false;
+  }
+  focus() {
+    this.focused = true;
+    document.activeElement = this;
+  }
+  setSelectionRange(start, end) {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+  setAttribute(k, v) {
+    this.attributes[k] = String(v);
+    if (k === 'hidden') this.hidden = true;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n.parent) n.parent.children = n.parent.children.filter(c => c !== n);
+      n.parent = this;
+      this.children.push(n);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parent = null;
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter(c => c !== this);
+      this.parent = null;
+    }
+  }
+  contains(node) {
+    if (node === this) return true;
+    return this.children.some(c => c.contains(node));
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  dispatch(type, event) {
+    for (const fn of this.listeners[type] || []) fn(event);
+  }
+  findAll(pred) {
+    const out = [];
+    if (pred(this)) out.push(this);
+    for (const c of this.children) out.push(...c.findAll(pred));
+    return out;
+  }
+}
+
+const document = {
+  activeElement: null,
+  createElement: tag => new MockNode(tag),
+};
+const window = {};
+let fetchCalls = [];
+let nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+const fetch = (url, opts) => {
+  fetchCalls.push({ url, opts });
+  const body = opts && opts.body ? JSON.parse(opts.body) : {};
+  if (body && body.cancel === true) {
+    return Promise.resolve({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+  }
+  return nextFetchHandler(url, opts);
+};
+const context = vm.createContext({
+  window, document, TextEncoder, AbortController, fetch,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise,
+});
+window.window = window;
+vm.runInContext(process.env.BLOCKEDITOR_JS, context);
+
+(async () => {
+const defs = window.__gofastr_component_extension_definitions;
+assert.equal(defs.length, 1);
+assert.equal(defs[0].name, 'gofastr.blockeditor/v1');
+assert.equal(defs[0].capabilities()['gofastr.blockeditor/v1'], 'available');
+
+// 1. Document WITHOUT saveSession: Save button hidden/disabled, never fakes "Saved".
+const container = new MockNode('div');
+const instance = defs[0].mount(container, {
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-1',
+    title: 'Initial Title',
+    badge: 'DOC',
+    markdown: '# Heading\n\n## Sub\n\n- [ ] Task one\n\n> [!NOTE]\n> Keep state',
+  }),
+  destinations: {},
+}, { open: () => {} });
+
+const titleInput = container.findAll(n => 'data-gfw-be-title' in n.attributes)[0];
+const statusEl = container.findAll(n => 'data-gfw-be-status' in n.attributes)[0];
+const saveBtn = container.findAll(n => 'data-gfw-be-save' in n.attributes)[0];
+const toolbarEl = container.findAll(n => 'data-gfw-be-toolbar' in n.attributes)[0];
+const rows = () => container.findAll(n => 'data-kind' in n.attributes);
+const inputs = () => container.findAll(n => n.tagName === 'TEXTAREA');
+
+// Accessibility attribute assertions.
+assert.equal(statusEl.attributes.role, 'status');
+assert.equal(statusEl.attributes['aria-live'], 'polite');
+assert.equal(titleInput.attributes['aria-label'], 'Document title');
+assert.equal(saveBtn.attributes['aria-label'], 'Save document');
+assert.equal(toolbarEl.attributes.role, 'toolbar');
+assert.equal(toolbarEl.attributes['aria-label'], 'Insert block toolbar');
+assert.equal(rows()[0].attributes.role, 'heading');
+assert.equal(rows()[0].attributes['aria-level'], '1');
+assert.equal(rows()[1].attributes.role, 'heading');
+assert.equal(rows()[1].attributes['aria-level'], '2');
+assert.equal(inputs()[0].attributes['aria-label'], 'Heading 1');
+assert.equal(inputs()[2].attributes['aria-label'], 'To-do item');
+assert.ok(toolbarEl.children.every(btn => typeof btn.attributes['aria-label'] === 'string' && btn.attributes['aria-label'].length > 0));
+
+// Without saveSession, save is disabled/hidden and status is NOT "Saved".
+assert.equal(saveBtn.hidden, true);
+assert.equal(saveBtn.disabled, true);
+assert.notEqual(statusEl.textContent, 'Saved');
+saveBtn.dispatch('click');
+assert.equal(fetchCalls.length, 0);
+
+// 2. Edit title -> dirty state survives same-ID update.
+titleInput.value = 'Edited Title';
+titleInput.dispatch('input');
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-1',
+    title: 'Server Stale Title',
+    markdown: '# Heading',
+  }),
+  destinations: {},
+});
+assert.equal(titleInput.value, 'Edited Title');
+assert.equal(rows().length, 4);
+
+// 3. Enter vs Shift+Enter splitting & focus restore.
+const h1Input = inputs()[0];
+h1Input.value = 'HelloWorld';
+h1Input.selectionStart = 5;
+h1Input.selectionEnd = 5;
+
+// Shift+Enter must NOT split!
+let shiftPrevented = false;
+h1Input.dispatch('keydown', { key: 'Enter', shiftKey: true, isComposing: false, preventDefault: () => { shiftPrevented = true; } });
+assert.equal(shiftPrevented, false);
+assert.equal(rows().length, 4);
+
+// Plain Enter splits heading into heading + paragraph and focuses new block.
+let prevented = false;
+h1Input.dispatch('keydown', { key: 'Enter', shiftKey: false, isComposing: false, preventDefault: () => { prevented = true; } });
+assert.equal(prevented, true);
+assert.equal(rows().length, 5);
+assert.equal(rows()[0].attributes['data-kind'], 'heading1');
+assert.equal(inputs()[0].value, 'Hello');
+assert.equal(rows()[1].attributes['data-kind'], 'paragraph');
+assert.equal(inputs()[1].value, 'World');
+assert.equal(document.activeElement, inputs()[1]);
+assert.equal(inputs()[1].selectionStart, 0);
+
+// Enter in title focuses first block.
+let titlePrevented = false;
+titleInput.dispatch('keydown', { key: 'Enter', isComposing: false, preventDefault: () => { titlePrevented = true; } });
+assert.equal(titlePrevented, true);
+assert.equal(document.activeElement, inputs()[0]);
+
+// 4. Slash menu open, Escape, Cancel, auto-close.
+const slashMenu = container.findAll(n => n.attributes.class === 'gfw-be-slash')[0];
+const paraInput = inputs()[1];
+paraInput.value = '/';
+paraInput.dispatch('input');
+assert.equal(slashMenu.hidden, false);
+paraInput.dispatch('keydown', { key: 'Escape', preventDefault: () => {} });
+assert.equal(slashMenu.hidden, true);
+assert.equal(document.activeElement, paraInput);
+
+paraInput.value = '/';
+paraInput.dispatch('input');
+assert.equal(slashMenu.hidden, false);
+container.findAll(n => 'data-slash-cancel' in n.attributes)[0].dispatch('click');
+assert.equal(slashMenu.hidden, true);
+
+paraInput.value = '/';
+paraInput.dispatch('input');
+assert.equal(slashMenu.hidden, false);
+paraInput.value = '/more';
+paraInput.dispatch('input');
+assert.equal(slashMenu.hidden, true);
+
+// 5. Go-owned SaveSession: same-origin POST to /_blockeditor/save, duplicate-save guard, generation fences, cancel reporting.
+let resolveSave1;
+nextFetchHandler = () => new Promise(res => { resolveSave1 = res; });
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-save',
+    title: 'Saved Doc',
+    markdown: '#\n\n` + "````" + `md\n` + "```" + `go\n1\n` + "```" + `\n` + "````" + `',
+    saveSession: 'blk-0123456789abcdef',
+  }),
+  destinations: {},
+});
+assert.equal(saveBtn.hidden, false);
+assert.equal(saveBtn.disabled, false);
+assert.equal(rows().length, 2);
+assert.equal(rows()[1].attributes['data-kind'], 'code');
+
+// Enter inside code block must NOT split.
+let codeEnterPrevented = false;
+inputs()[1].dispatch('keydown', { key: 'Enter', shiftKey: false, isComposing: false, preventDefault: () => { codeEnterPrevented = true; } });
+assert.equal(codeEnterPrevented, false);
+assert.equal(rows().length, 2);
+
+// Trigger save + concurrent duplicate click -> ONLY 1 fetch sent!
+saveBtn.dispatch('click');
+saveBtn.dispatch('click');
+assert.equal(saveBtn.disabled, true);
+assert.equal(fetchCalls.length, 1);
+assert.equal(fetchCalls[0].url, '/_blockeditor/save');
+assert.equal(fetchCalls[0].opts.method, 'POST');
+assert.equal(fetchCalls[0].opts.redirect, 'manual');
+assert.equal(fetchCalls[0].opts.credentials, 'same-origin');
+assert.deepEqual(JSON.parse(fetchCalls[0].opts.body), {
+  session: 'blk-0123456789abcdef',
+  title: 'Saved Doc',
+  markdown: '#\n\n` + "````" + `md\n` + "```" + `go\n1\n` + "```" + `\n` + "````" + `',
+});
+
+// Same-doc update while saving preserves in-flight save.
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-save',
+    title: 'Saved Doc',
+    markdown: '#\n\n` + "````" + `md\n` + "```" + `go\n1\n` + "```" + `\n` + "````" + `',
+    saveSession: 'blk-0123456789abcdef',
+  }),
+  destinations: {},
+});
+assert.equal(fetchCalls[0].opts.signal.aborted, false);
+resolveSave1({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(saveBtn.disabled, false);
+assert.equal(statusEl.textContent, 'Saved');
+
+// Opaque redirect and {ok:false} both fail cleanly.
+nextFetchHandler = async () => ({ ok: false, status: 0, type: 'opaqueredirect' });
+saveBtn.dispatch('click');
+await new Promise(r => setImmediate(r));
+assert.equal(saveBtn.disabled, false);
+assert.equal(statusEl.textContent, 'Save failed');
+
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: false, error: 'denied' }) });
+saveBtn.dispatch('click');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(saveBtn.disabled, false);
+assert.equal(statusEl.textContent, 'Save failed');
+
+// 6. Generation fence after fetch resolves + cancelInFlightSave reports cancel POST & resets saving=false.
+let resolveStaleOk;
+nextFetchHandler = () => new Promise(res => { resolveStaleOk = res; });
+const beforeSwitchCount = fetchCalls.length;
+saveBtn.dispatch('click');
+assert.equal(fetchCalls.length, beforeSwitchCount + 1);
+const staleSignal = fetchCalls[fetchCalls.length - 1].opts.signal;
+assert.equal(staleSignal.aborted, false);
+
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-2',
+    title: 'Second Doc',
+    markdown: 'Fresh paragraph',
+    saveSession: 'blk-fedcba9876543210',
+  }),
+  destinations: {},
+});
+assert.equal(staleSignal.aborted, true);
+// Cancel POST must have been sent to Go with keepalive: true!
+const cancelCall = fetchCalls[fetchCalls.length - 1];
+assert.equal(cancelCall.url, '/_blockeditor/save');
+assert.equal(cancelCall.opts.keepalive, true);
+assert.equal(cancelCall.opts.credentials, 'same-origin');
+assert.equal(cancelCall.opts.redirect, 'manual');
+assert.deepEqual(JSON.parse(cancelCall.opts.body), { session: 'blk-0123456789abcdef', cancel: true });
+assert.equal(saveBtn.disabled, false);
+
+// Edit doc-2 so it is dirty, then resolve stale doc-1 fetch -> must NOT clear dirty state of doc-2!
+titleInput.value = 'Edited Second Doc';
+titleInput.dispatch('input');
+assert.equal(statusEl.textContent, 'Unsaved changes');
+resolveStaleOk({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// Because cancelInFlightSave reset saving=false, doc-2 can now trigger its own save!
+let rejectStaleErr;
+nextFetchHandler = () => new Promise((_, rej) => { rejectStaleErr = rej; });
+const beforeDoc2Save = fetchCalls.length;
+saveBtn.dispatch('click');
+assert.equal(fetchCalls.length, beforeDoc2Save + 1);
+assert.equal(JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body).session, 'blk-fedcba9876543210');
+
+// 7. Generation fence in catch: transition to readOnly cancels in-flight save, stale rejection must NOT overwrite "Read only".
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-2',
+    title: 'Second Doc',
+    markdown: 'Fresh paragraph',
+    readOnly: true,
+    saveSession: 'blk-fedcba9876543210',
+  }),
+  destinations: {},
+});
+const cancelCall2 = fetchCalls[fetchCalls.length - 1];
+assert.deepEqual(JSON.parse(cancelCall2.opts.body), { session: 'blk-fedcba9876543210', cancel: true });
+assert.equal(statusEl.textContent, 'Read only');
+rejectStaleErr(new Error('aborted'));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Read only');
+
+// 8. parsePayload rejections.
+const badPayloads = [
+  { id: '' },
+  { id: '../bad' },
+  { id: 'b1', saveSession: 'https://example.com/save' },
+  { id: 'b1', saveSession: 'blk-' },
+  { id: 'b1', saveSession: 'blk-../bad' },
+  { id: 'b1', saveSession: 'not-blk' },
+  { id: 'b1', markdown: '- a\n'.repeat(2001) },
+];
+for (const bad of badPayloads) {
+  assert.throws(() => defs[0].mount(new MockNode('div'), {
+    id: 'e', name: 'gofastr.blockeditor/v1', payload: JSON.stringify(bad), destinations: {},
+  }, { open: () => {} }), 'expected reject: ' + JSON.stringify(bad));
+}
+
+// 9. js-sessionchanged: changing saveSession during an active save while dirty/focused
+//    cancels the prior save, preserves edits, and lets the new session save cleanly.
+let resolveOldSessionSave;
+nextFetchHandler = () => new Promise(res => { resolveOldSessionSave = res; });
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-session-swap',
+    title: 'Session Swap',
+    markdown: 'Initial body',
+    saveSession: 'blk-sessionold0001',
+  }),
+  destinations: {},
+});
+titleInput.focus();
+titleInput.value = 'Session Swap Dirty';
+titleInput.dispatch('input');
+assert.equal(statusEl.textContent, 'Unsaved changes');
+const beforeSessionSwap = fetchCalls.length;
+saveBtn.dispatch('click');
+assert.equal(fetchCalls.length, beforeSessionSwap + 1);
+const oldSessionSignal = fetchCalls[fetchCalls.length - 1].opts.signal;
+assert.equal(saveBtn.disabled, true);
+assert.equal(oldSessionSignal.aborted, false);
+
+// Same document ID while dirty & focused, but rotated saveSession -> must cancel old save & preserve edits.
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-session-swap',
+    title: 'Session Swap',
+    markdown: 'Initial body',
+    saveSession: 'blk-sessionnew0002',
+  }),
+  destinations: {},
+});
+assert.equal(oldSessionSignal.aborted, true);
+const swapCancel = fetchCalls[fetchCalls.length - 1];
+assert.deepEqual(JSON.parse(swapCancel.opts.body), { session: 'blk-sessionold0001', cancel: true });
+assert.equal(titleInput.value, 'Session Swap Dirty');
+assert.equal(saveBtn.disabled, false);
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// Stale resolution from old session must be ignored.
+resolveOldSessionSave({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// Saving now uses the new saveSession cleanly.
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+saveBtn.dispatch('click');
+assert.equal(JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body).session, 'blk-sessionnew0002');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Saved');
+
+// 10. js-fence-json: switching documents while resp.json() is pending (after fetch resolved)
+//     ignores the stale JSON resolution without overwriting status.
+let resolveStaleJson;
+nextFetchHandler = async () => ({
+  ok: true,
+  status: 200,
+  type: 'basic',
+  json: () => new Promise(res => { resolveStaleJson = res; }),
+});
+saveBtn.dispatch('click');
+// Advance past await fetch(...) so triggerSave is now suspended at await resp.json().
+await new Promise(r => setImmediate(r));
+assert.equal(typeof resolveStaleJson, 'function');
+
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-after-json-fence',
+    title: 'Fresh Doc',
+    markdown: 'Body',
+    saveSession: 'blk-jsonfence0003',
+  }),
+  destinations: {},
+});
+titleInput.value = 'Dirty Fresh Doc';
+titleInput.dispatch('input');
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+resolveStaleJson({ ok: true });
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(statusEl.textContent, 'Unsaved changes');
+
+// 11. Dispose while saving reports cancel to Go.
+let resolveDisposeSave;
+nextFetchHandler = () => new Promise(res => { resolveDisposeSave = res; });
+instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-3',
+    title: 'Dispose Doc',
+    markdown: 'Body',
+    saveSession: 'blk-dispose1234',
+  }),
+  destinations: {},
+});
+saveBtn.dispatch('click');
+instance.dispose();
+const disposeCancel = fetchCalls[fetchCalls.length - 1];
+assert.deepEqual(JSON.parse(disposeCancel.opts.body), { session: 'blk-dispose1234', cancel: true });
+assert.equal(container.children.length, 0);
+resolveDisposeSave({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+await new Promise(r => setImmediate(r));
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-e", harness)
+	cmd.Env = append(os.Environ(), "BLOCKEDITOR_JS="+string(script))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("WebView adapter test: %v\n%s", err, output)
+	}
+}

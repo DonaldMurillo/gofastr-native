@@ -1,0 +1,305 @@
+//gofastr:test-reads render/android/
+
+package blockeditor_test
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+)
+
+func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	jar := androidJar()
+	if jar == "" {
+		t.Skip("Android SDK platform android.jar unavailable")
+	}
+	tmp := t.TempDir()
+	bindDir := filepath.Join(tmp, "blockeditorbind")
+	if err := os.MkdirAll(bindDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bindStub := filepath.Join(bindDir, "Blockeditorbind.java")
+	stubSrc := `package blockeditorbind;
+
+public abstract class Blockeditorbind {
+    public static native String save(String session, String title, String markdown);
+    public static native void cancel(String session);
+}
+`
+	if err := os.WriteFile(bindStub, []byte(stubSrc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	renderer := filepath.Join("..", "..", "render", "android")
+	classes := filepath.Join(tmp, "classes")
+	if err := os.MkdirAll(classes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-options", "-Werror",
+		"-classpath", jar, "-d", classes,
+		bindStub,
+		filepath.Join(renderer, "ExtensionHost.java"),
+		filepath.Join(renderer, "Extensions.java"),
+		"BlockEditorCore.java",
+		"GofastrBlockEditor.java"}
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("javac against %s: %v\n%s", filepath.Base(filepath.Dir(jar)), err, output)
+	}
+}
+
+func TestAndroidCoreOnJVM(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	tmp := t.TempDir()
+	testFile := filepath.Join(tmp, "BlockEditorCoreTest.java")
+	source := `package dev.gofastr.blockeditor;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+
+public final class BlockEditorCoreTest {
+    static void check(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        testMarkdownRoundTrip();
+        testDocumentValidation();
+        testEnterSplitPreservation();
+        testSaveCoordinator();
+        System.out.println("BlockEditorCoreTest OK");
+    }
+
+    static void testMarkdownRoundTrip() {
+        String md = "# Title\n\n## Sub\n\n### Small\n\nBody\n\n- [x] Done\n- [ ] Open\n\n- Bullet\n\n1. First\n2. Second\n\n> Quote\n\n> [!NOTE]\n> Callout\n\n` + "```" + `java\nint x = 1;\n` + "```" + `\n\n---";
+        List<BlockEditorCore.Block> blocks = BlockEditorCore.parseMarkdown(md);
+        check(blocks.size() == 13, "size " + blocks.size());
+        check("callout".equals(blocks.get(10).kind) && "Callout".equals(blocks.get(10).text), "callout");
+        check("code".equals(blocks.get(11).kind) && "java".equals(blocks.get(11).language), "code");
+        String rendered = BlockEditorCore.renderMarkdown(blocks);
+        check(md.equals(rendered), "round-trip mismatch:\n" + rendered);
+
+        List<BlockEditorCore.Block> edge = new ArrayList<>();
+        edge.add(new BlockEditorCore.Block("heading1", "", false, ""));
+        edge.add(new BlockEditorCore.Block("heading2", "", false, ""));
+        edge.add(new BlockEditorCore.Block("heading3", "", false, ""));
+        edge.add(new BlockEditorCore.Block("bullet", "", false, ""));
+        edge.add(new BlockEditorCore.Block("numbered", "", false, ""));
+        edge.add(new BlockEditorCore.Block("code", "a\n` + "```" + `java\nb\n` + "```" + `", false, "md"));
+        String edgeMD = BlockEditorCore.renderMarkdown(edge);
+        List<BlockEditorCore.Block> edgeParsed = BlockEditorCore.parseMarkdown(edgeMD);
+        check(edgeParsed.size() == edge.size(), "edge size " + edgeParsed.size());
+        for (int i = 0; i < edge.size(); i++) {
+            check(edge.get(i).kind.equals(edgeParsed.get(i).kind), "edge kind " + i);
+            check(edge.get(i).text.equals(edgeParsed.get(i).text), "edge text " + i);
+            check(edge.get(i).language.equals(edgeParsed.get(i).language), "edge lang " + i);
+        }
+
+        StringBuilder huge = new StringBuilder();
+        for (int i = 0; i < BlockEditorCore.MAX_BLOCKS + 50; i++) huge.append("- item\n");
+        check(BlockEditorCore.parseMarkdown(huge.toString()).size() == BlockEditorCore.MAX_BLOCKS, "default cap MAX_BLOCKS");
+        check(BlockEditorCore.parseMarkdown(huge.toString(), BlockEditorCore.MAX_BLOCKS + 1).size() == BlockEditorCore.MAX_BLOCKS + 1, "over-limit detect");
+    }
+
+    static void testDocumentValidation() {
+        BlockEditorCore.DocumentData valid = new BlockEditorCore.DocumentData(
+            "doc-1", "Title", "", "", "Hello", false, "", "blk-0123456789abcdef"
+        );
+        check(valid.canSave(), "valid canSave");
+
+        BlockEditorCore.DocumentData noSession = new BlockEditorCore.DocumentData(
+            "doc-2", "Title", "", "", "Hello", false, "", ""
+        );
+        check(!noSession.canSave(), "empty session cannot save");
+
+        BlockEditorCore.DocumentData readOnly = new BlockEditorCore.DocumentData(
+            "doc-3", "Title", "", "", "Hello", true, "", "blk-1234"
+        );
+        check(!readOnly.canSave(), "readOnly cannot save");
+
+        String[][] badCases = {
+            {"", "blk-1234"},
+            {"../bad", "blk-1234"},
+            {".", "blk-1234"},
+            {"..", "blk-1234"},
+            {"doc-1", "https://example.com/save"},
+            {"doc-1", "blk-"},
+            {"doc-1", "blk-../bad"},
+            {"doc-1", "not-blk"}
+        };
+        for (String[] tc : badCases) {
+            boolean threw = false;
+            try {
+                new BlockEditorCore.DocumentData(tc[0], "", "", "", "", false, "", tc[1]);
+            } catch (IllegalArgumentException expected) {
+                threw = true;
+            }
+            check(threw, "expected reject for id=" + tc[0] + " session=" + tc[1]);
+        }
+
+        // parseSaveOk strict JSON parsing (including spoofed error string).
+        check(BlockEditorCore.parseSaveOk("{\"ok\":true}"), "ok true");
+        check(!BlockEditorCore.parseSaveOk("{\"ok\":false,\"error\":\"\\\"ok\\\":true\"}"), "spoofed ok in error rejected");
+        check(!BlockEditorCore.parseSaveOk("not-json"), "invalid json rejected");
+        check(!BlockEditorCore.parseSaveOk(null), "null rejected");
+    }
+
+    static void testEnterSplitPreservation() {
+        // 1. Editing a paragraph that already has a soft newline ("line one\nline two") must NOT split!
+        List<BlockEditorCore.Block> blocks = new ArrayList<>();
+        blocks.add(new BlockEditorCore.Block("paragraph", "line one\nline two", false, ""));
+        String edited = "line one\nline two!";
+        BlockEditorCore.EnterEditResult r1 = BlockEditorCore.applyInsertedText(blocks, 0, edited, edited.length() - 1, 1);
+        check(!r1.handled, "appending char must not split pre-existing soft newline");
+        check(blocks.size() == 1, "still 1 block");
+
+        // Deleting chars (insertCount == 0) must NOT split!
+        BlockEditorCore.EnterEditResult rDel = BlockEditorCore.applyInsertedText(blocks, 0, "line one\nline tw", 16, 0);
+        check(!rDel.handled, "deletion must not split pre-existing soft newline");
+        check(blocks.size() == 1, "still 1 block after delete");
+
+        // 2. Inserting a newline at index 8 splits into two paragraphs at that exact newline.
+        BlockEditorCore.EnterEditResult rSplit = BlockEditorCore.applyInsertedText(blocks, 0, "line one\nline two", 8, 1);
+        check(rSplit.handled, "inserted newline splits paragraph");
+        check(blocks.size() == 2, "now 2 blocks");
+        check("line one".equals(blocks.get(0).text), "before text");
+        check("line two".equals(blocks.get(1).text), "after text");
+        check(rSplit.focusIndex == 1 && rSplit.cursorPosition == 0, "focus moved to new block");
+
+        // 3. Code blocks never split on inserted newline.
+        List<BlockEditorCore.Block> codeBlocks = new ArrayList<>();
+        codeBlocks.add(new BlockEditorCore.Block("code", "a\nb", false, "java"));
+        BlockEditorCore.EnterEditResult rCode = BlockEditorCore.applyInsertedText(codeBlocks, 0, "a\nb", 1, 1);
+        check(!rCode.handled && codeBlocks.size() == 1, "code block never splits");
+
+        // 4. Empty non-paragraph converts to paragraph on Enter.
+        List<BlockEditorCore.Block> headingBlocks = new ArrayList<>();
+        headingBlocks.add(new BlockEditorCore.Block("heading1", "", false, ""));
+        BlockEditorCore.EnterEditResult rEmpty = BlockEditorCore.applyInsertedText(headingBlocks, 0, "\n", 0, 1);
+        check(rEmpty.handled && "paragraph".equals(headingBlocks.get(0).kind) && headingBlocks.size() == 1, "empty heading converts to paragraph");
+
+        // 5. At MAX_BLOCKS, inserting a newline NEVER drops trailing text!
+        List<BlockEditorCore.Block> full = new ArrayList<>(BlockEditorCore.MAX_BLOCKS);
+        for (int i = 0; i < BlockEditorCore.MAX_BLOCKS; i++) {
+            full.add(new BlockEditorCore.Block("paragraph", "p" + i, false, ""));
+        }
+        full.get(0).text = "HelloWorld";
+        BlockEditorCore.EnterEditResult rFull = BlockEditorCore.applyInsertedText(full, 0, "Hello\nWorld", 5, 1);
+        check(rFull.handled, "MAX_BLOCKS enter handled");
+        check(full.size() == BlockEditorCore.MAX_BLOCKS, "block count stays capped");
+        check(full.get(0).text.contains("Hello") && full.get(0).text.contains("World"), "trailing text preserved at MAX_BLOCKS: " + full.get(0).text);
+    }
+
+    static void testSaveCoordinator() {
+        Deque<Runnable> workQueue = new ArrayDeque<>();
+        Deque<Runnable> mainQueue = new ArrayDeque<>();
+        List<String> saves = new ArrayList<>();
+        List<String> cancels = new ArrayList<>();
+        final String[] nextResponse = {"{\"ok\":true}"};
+
+        BlockEditorCore.Bridge mockBridge = new BlockEditorCore.Bridge() {
+            @Override public String save(String session, String title, String markdown) {
+                saves.add(session + "|" + title + "|" + markdown);
+                return nextResponse[0];
+            }
+            @Override public void cancel(String session) {
+                cancels.add(session);
+            }
+        };
+
+        BlockEditorCore.SaveCoordinator coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+        List<String> results = new ArrayList<>();
+        BlockEditorCore.SaveCallback cb = new BlockEditorCore.SaveCallback() {
+            @Override public void onSavingChanged(boolean saving) {}
+            @Override public void onFinished(boolean ok, String t, String m) {
+                results.add((ok ? "OK:" : "ERR:") + t + ":" + m);
+            }
+        };
+
+        // Guarded attempts.
+        check(!coord.startSave(true, "blk-1", "T", "M", cb), "readOnly blocked");
+        check(!coord.startSave(false, "", "T", "M", cb), "empty session blocked");
+        check(!coord.startSave(false, "bad", "T", "M", cb), "invalid session blocked");
+        check(saves.isEmpty(), "no saves invoked");
+
+        // Save success + duplicate guard.
+        check(coord.startSave(false, "blk-s1", "Title1", "M1", cb), "save 1 started");
+        check(coord.isSaving(), "isSaving true");
+        check(!coord.startSave(false, "blk-s1", "Title1", "M1", cb), "duplicate save blocked");
+        check(workQueue.size() == 1, "only 1 background task queued");
+        workQueue.removeFirst().run();
+        mainQueue.removeFirst().run();
+        check(!coord.isSaving(), "isSaving false after completion");
+        check(results.size() == 1 && "OK:Title1:M1".equals(results.get(0)), "save 1 succeeded");
+
+        // Save error.
+        nextResponse[0] = "{\"ok\":false,\"error\":\"nope\"}";
+        check(coord.startSave(false, "blk-s2", "Title2", "M2", cb), "save 2 started");
+        workQueue.removeFirst().run();
+        mainQueue.removeFirst().run();
+        check(results.size() == 2 && "ERR:Title2:M2".equals(results.get(1)), "save 2 failed cleanly");
+
+        // Cancel in-flight save notifies bridge.cancel and generation-fences stale completion.
+        nextResponse[0] = "{\"ok\":true}";
+        check(coord.startSave(false, "blk-s3", "Title3", "M3", cb), "save 3 started");
+        workQueue.removeFirst().run();
+        coord.cancelInFlightSave();
+        check(!coord.isSaving(), "cancel clears isSaving");
+        check(cancels.size() == 1 && "blk-s3".equals(cancels.get(0)), "cancel called bridge.cancel");
+        mainQueue.removeFirst().run();
+        check(results.size() == 2, "stale response dropped by generation fence");
+
+        // Dispose cancels active save and blocks future saves.
+        check(coord.startSave(false, "blk-s4", "Title4", "M4", cb), "save 4 started");
+        coord.dispose();
+        check(cancels.size() == 2 && "blk-s4".equals(cancels.get(1)), "dispose called bridge.cancel");
+        check(!coord.startSave(false, "blk-s5", "Title5", "M5", cb), "disposed blocks save");
+    }
+}
+`
+	if err := os.WriteFile(testFile, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	classes := filepath.Join(tmp, "classes")
+	if err := os.MkdirAll(classes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-options", "-Werror",
+		"-d", classes, "BlockEditorCore.java", testFile).CombinedOutput(); err != nil {
+		t.Fatalf("compile BlockEditorCore JVM tests: %v\n%s", err, output)
+	}
+	if output, err := exec.Command(java, "-cp", classes, "dev.gofastr.blockeditor.BlockEditorCoreTest").CombinedOutput(); err != nil {
+		t.Fatalf("run BlockEditorCoreTest: %v\n%s", err, output)
+	}
+}
+
+func androidJar() string {
+	var roots []string
+	for _, name := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+		if value := os.Getenv(name); value != "" {
+			roots = append(roots, value)
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		roots = append(roots, filepath.Join(home, "Library", "Android", "sdk"), filepath.Join(home, "Android", "Sdk"))
+	}
+	for _, root := range roots {
+		jars, _ := filepath.Glob(filepath.Join(root, "platforms", "android-*", "android.jar"))
+		if len(jars) > 0 {
+			return jars[len(jars)-1]
+		}
+	}
+	return ""
+}
