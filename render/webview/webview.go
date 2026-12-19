@@ -236,6 +236,7 @@ type clientConfig struct {
 	Tabs                []nativeui.Tab        `json:"tabs,omitempty"`
 	ActiveTab           string                `json:"activeTab,omitempty"`
 	Live                *nativeui.Live        `json:"live,omitempty"`
+	Composer            *nativeui.Composer    `json:"composer,omitempty"`
 }
 
 func (renderer *Renderer) pageActions(screen nativeui.Screen) (mobileui.Page, []nativeui.Action, string) {
@@ -301,7 +302,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		attachments = attachmentList(screen.Attachments)
 	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
-		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Extensions: renderer.extensions,
+		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Composer: screen.Composer, Extensions: renderer.extensions,
 		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
@@ -413,7 +414,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	}
 	if screen.Text != "" {
 		content = append(content, images, attachments)
-		content = append(content, render.Tag("div", map[string]string{"class": "gfw-text"}, render.Text(screen.Text)))
+		content = append(content, render.Tag("div", map[string]string{"class": "gfw-text", "data-gfw-text": ""}, render.Text(screen.Text)))
 	}
 	if len(screen.RichText) != 0 {
 		content = append(content, images, attachments)
@@ -464,6 +465,9 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		render.Tag("details", shareAttrs,
 			render.Tag("summary", nil, render.Text("Share text · select and copy")),
 			render.Tag("textarea", map[string]string{"readonly": "", "aria-label": "Text to share", "rows": "8"}, render.Text(shareText))))
+	if screen.Composer != nil {
+		content = append(content, composerMarkup(ctx, screen))
+	}
 	if len(screen.Tabs) != 0 {
 		content = append(content, tabMarkup(screen))
 	}
@@ -541,4 +545,64 @@ func imageGallery(images []nativeui.Image) render.HTML {
 
 func valueInput(key, value, kind string) render.HTML {
 	return render.VoidTag("input", map[string]string{"type": kind, "name": key, "value": value, "data-gfw-field": key})
+}
+
+func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
+	composer := screen.Composer
+	if composer == nil {
+		return ""
+	}
+	valueKey := composer.ValueKey
+	if valueKey == "" {
+		valueKey = "body"
+	}
+	sendLabel := strings.TrimSpace(composer.SendLabel)
+	if sendLabel == "" {
+		sendLabel = "Send"
+	}
+	ariaLabel := composer.Placeholder
+	if ariaLabel == "" {
+		ariaLabel = "Message"
+	}
+	endpoint := ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {composer.Action}}.Encode()
+	formAttrs := map[string]string{
+		"class":                    "gfw-composer",
+		"method":                   "post",
+		"action":                   endpoint,
+		"data-gfw-composer":        "",
+		"data-gfw-composer-action": composer.Action,
+		"data-gfw-composer-key":    valueKey,
+	}
+	if composer.AutoScroll {
+		formAttrs["data-gfw-composer-autoscroll"] = "true"
+	}
+	inputAttrs := map[string]string{
+		"type":                    "text",
+		"class":                   "gfw-composer-input",
+		"name":                    valueKey,
+		"placeholder":             composer.Placeholder,
+		"aria-label":              ariaLabel,
+		"autocomplete":            "off",
+		"data-gfw-composer-input": "",
+	}
+	buttonAttrs := map[string]string{
+		"type":                   "submit",
+		"class":                  "gfw-composer-send",
+		"value":                  composer.Action,
+		"aria-label":             sendLabel,
+		"data-gfw-composer-send": "",
+	}
+	if composer.Disabled {
+		inputAttrs["disabled"] = ""
+		buttonAttrs["disabled"] = ""
+	}
+	children := []render.HTML{}
+	if token := middleware.TokenFromContext(ctx); token != "" {
+		children = append(children, hidden("_csrf", middleware.MaskCSRFToken(token)))
+	}
+	children = append(children,
+		render.VoidTag("input", inputAttrs),
+		render.Tag("button", buttonAttrs, render.Text(sendLabel)),
+	)
+	return render.Tag("form", formAttrs, children...)
 }

@@ -59,6 +59,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 			`configuration.performsFirstActionWithFullSwipe = declared.first?.allowsFullSwipe == true`, `showFieldErrors(editor?.fields ?? error.fields ?? [:])`,
 			`if field.disabled == true { result[field.key] = field.value }`, `text.markedTextRange == nil`, `current == self.bufferRevision`, `navigationStillSafe`,
 			`"native.list-empty"`, `screen.list?.displaySectionCount ?? 0`, `screen.list?.numberOfRows(inSection: section) ?? 0`, `screen.list?.row(section: indexPath.section, row: indexPath.row)`, `sizeListFooter()`, `table?.backgroundView = nil`,
+			`struct MobileComposer: Decodable`, `final class MobileComposerBar: UIView, UITextFieldDelegate`, `"native.composer.input"`, `"native.composer.send"`, `scrollContentToBottom(animated:`, `refreshComponents()`,
 		},
 		"GofastrFieldControl.swift": {
 			`UISwitch()`, `UIDatePicker()`, `select.menu = UIMenu(children: options)`, `option.disabled == true ? [.disabled] : []`,
@@ -68,7 +69,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 			`UITabBarController`, `UINavigationController(rootViewController: placeholder)`, `"native.tab.\(tab.id)"`,
 			`screen.prepareForNavigation`, `openRestorationRoute`, `self.host.open(route, completion: completion)`, `self.navigations[index].tabBarItem.isEnabled = false`,
 			`MobileNavigationMetadata.maximumDepth`, `MobileNavigationMetadata.maximumTabs`, `hasUncertainEditor`, `MobileRestorationSafety.canOpen`, `view.isUserInteractionEnabled = false`,
-			`"compose": "square.and.pencil"`, `"share": "square.and.arrow.up"`, `UIImage(systemName: "square.grid.2x2")`,
+			`"compose": "square.and.pencil"`, `"share": "square.and.arrow.up"`, `UIImage(systemName: "square.grid.2x2")`, `placeholder.title = tab.label`,
 		},
 	}, "%s lost component/lifecycle contract")
 }
@@ -128,7 +129,9 @@ enum ComponentChecks {
         precondition(withoutUndo["undo"] == nil && withoutUndo["selected"] == "[]", "removed authoritative action metadata must disappear")
         precondition(list.refreshedValues(query, authoritative: ["cursor": "canonical-page"])["cursor"] == "canonical-page")
         let oldScreen = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/notes","title":"Notes","list":{"rows":[]}}"#.utf8))
-        precondition(oldScreen.tabs == nil && oldScreen.activeTab == nil && oldScreen.list?.filters == nil)
+        precondition(oldScreen.tabs == nil && oldScreen.activeTab == nil && oldScreen.list?.filters == nil && oldScreen.composer == nil)
+        let composerScreen = try decoder.decode(MobileScreen.self, from: Data(##"{"route":"/chat/1","title":"#Launch","text":"Hi","composer":{"action":"send","valueKey":"body","placeholder":"Message #Launch…","sendLabel":"Send","autoScroll":true}}"##.utf8))
+        precondition(composerScreen.composer?.action == "send" && composerScreen.composer?.valueKey == "body" && composerScreen.composer?.autoScroll == true)
         let oldResponse = try decoder.decode(MobileResponse.self, from: Data(#"{"version":1}"#.utf8))
         precondition(oldResponse.screen == nil && oldResponse.files == nil)
 
