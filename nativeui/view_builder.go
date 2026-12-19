@@ -640,6 +640,13 @@ func DragExcludeTarget(id string) DragOption { return func(d *DragSource) { d.Ex
 // DragSnapshotSource drags a snapshot of the source view as the preview.
 func DragSnapshotSource() DragOption { return func(d *DragSource) { d.SnapshotSource = true } }
 
+// DragHoldDelay requires holding for ms milliseconds (50..3000) before lifting the drag preview.
+func DragHoldDelay(ms int) DragOption { return func(d *DragSource) { d.HoldDelayMs = ms } }
+
+// DragExtractFrom lifts the image/visual layer of node id into a circular drag preview
+// while animating that node inward and dimmed for the duration of the drag.
+func DragExtractFrom(id string) DragOption { return func(d *DragSource) { d.ExtractFromID = id } }
+
 // Draggable returns a copy of v that can be dragged onto a drop target,
 // which receives payload as "dragPayload".
 func (v View) Draggable(payload string, opts ...DragOption) View {

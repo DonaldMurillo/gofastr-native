@@ -1244,6 +1244,8 @@ struct MobileViewDragSource: Decodable, Equatable {
     let removeBanner: String?
     let excludeTargetId: String?
     let snapshotSource: Bool?
+    let holdDelayMs: Int?
+    let extractFromId: String?
 }
 
 struct MobileViewDropZone: Decodable, Equatable {

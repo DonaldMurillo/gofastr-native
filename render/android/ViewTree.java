@@ -604,6 +604,7 @@ final class ViewTree {
             swipePointers.clear();
             swipeMaxPointers = 0;
             swipeFiredForStream = false;
+            cancelAllDragHolds();
             hideDragOverlay();
             scrollViewsById.clear();
             mountedById.clear();
@@ -2152,6 +2153,8 @@ final class ViewTree {
             return;
         }
         cancelScrub(mounted);
+        // A hold-to-drag timer from the listener replaced below must not start a drag.
+        cancelPendingDragHold(view);
         if (!(view instanceof Button)) {
             view.setOnTouchListener(null);
             view.setOnClickListener(null);
@@ -2715,9 +2718,14 @@ final class ViewTree {
         final String excludeId = drag.optString("excludeTargetId", "");
         final String previewTint = drag.optString("previewTintHex", "");
         final String previewLabel = drag.optString("previewLabel", "");
+        final int holdDelayMs = drag.optInt("holdDelayMs", 0);
+        final String extractFromId = drag.optString("extractFromId", "");
         final float dragSlopPx = dpFloat(10);
         // A tap, hold or multi-tap waits for drag slop, so a still touch stays a tap.
+        // HoldDelayMs has its own branch below: the drag starts on its timer, never on slop.
         final boolean deferUntilSlop = tap != null || hold != null || multiTap != null;
+        // A timer from this view's previous listener must not start a drag for it.
+        cancelPendingDragHold(view);
 
         if (!(view instanceof Button) && (tap != null || hold != null || multiTap != null)) {
             view.setClickable(true);
@@ -2743,7 +2751,15 @@ final class ViewTree {
             boolean hasLast = false, hasPrevVec = false;
             View highlightedView = null;
             ColorDrawable highlight = null;
+            Runnable holdDragTimer = null;
             ActiveDrag session = null;
+
+            void cancelHoldDragTimer(View v) {
+                if (holdDragTimer != null) {
+                    cancelDragHold(v, holdDragTimer);
+                    holdDragTimer = null;
+                }
+            }
 
             /** Tints the hovered drop target through its overlay, which TalkBack never sees. */
             void showHighlight(DropEntry target) {
@@ -2813,6 +2829,9 @@ final class ViewTree {
                 activeDrag = session;
                 lastX = rawX;
                 lastY = rawY;
+                if (!extractFromId.isEmpty()) {
+                    beginDragExtract(extractFromId);
+                }
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
                 syncVisuals(rawX, rawY);
             }
@@ -2825,16 +2844,29 @@ final class ViewTree {
                 switch (ev.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
                         if (dragActive || scrubActive) return true;
+                        cancelHoldDragTimer(v);
                         downRawX = rawX;
                         downRawY = rawY;
                         dragging = false;
                         downPending = true;
-                        if (!deferUntilSlop) {
+                        if (holdDelayMs > 0) {
+                            holdDragTimer = new Runnable() {
+                                @Override public void run() {
+                                    // takeDragHold fails once UP, CANCEL, slop, a rebind or
+                                    // clearLayout has cancelled this timer.
+                                    if (!takeDragHold(v, this)) return;
+                                    holdDragTimer = null;
+                                    if (dragActive || scrubActive) return;
+                                    beginDrag(v, downRawX, downRawY, 1);
+                                }
+                            };
+                            scheduleDragHold(v, holdDragTimer, clampDragHoldMs(holdDelayMs));
+                        } else if (!deferUntilSlop) {
                             beginDrag(v, rawX, rawY, ev.getPointerCount());
                         }
                         return true;
                     case MotionEvent.ACTION_POINTER_DOWN:
-                        if (!dragging && downPending && (tapMultiply || multiRemove)) {
+                        if (!dragging && downPending && holdDelayMs <= 0 && (tapMultiply || multiRemove)) {
                             beginDrag(v, rawX, rawY, 1);
                         }
                         if (dragging && session != null) {
@@ -2855,6 +2887,14 @@ final class ViewTree {
                     case MotionEvent.ACTION_MOVE:
                         if (!dragging) {
                             if (!downPending) return false;
+                            if (holdDelayMs > 0) {
+                                if (Math.hypot(rawX - downRawX, rawY - downRawY) >= dpFloat(DRAG_HOLD_SLOP_DP)) {
+                                    cancelHoldDragTimer(v);
+                                    downPending = false;
+                                    return false;
+                                }
+                                return true;
+                            }
                             if (Math.hypot(rawX - downRawX, rawY - downRawY) >= dragSlopPx) {
                                 beginDrag(v, rawX, rawY, ev.getPointerCount());
                             } else {
@@ -2908,6 +2948,7 @@ final class ViewTree {
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
+                        cancelHoldDragTimer(v);
                         if (v.getParent() != null) {
                             v.getParent().requestDisallowInterceptTouchEvent(false);
                         }
@@ -4086,7 +4127,107 @@ final class ViewTree {
         }
     }
 
+    /** Movement in dp that cancels a pending hold-to-drag before its delay. */
+    static final int DRAG_HOLD_SLOP_DP = 14;
+
+    static int clampDragHoldMs(int ms) {
+        return Math.max(50, Math.min(3000, ms));
+    }
+
+    /** Pending hold-to-drag timers by source view, so a rebind or rebuild can cancel them. */
+    private final Map<View, Runnable> pendingDragHolds = new HashMap<>();
+    /** The node an ExtractFromID drag dims and shrinks, while it is pulled in. */
+    private View dragExtractedView = null;
+    /**
+     * The resting alpha and scale of the last extracted node. They stay set
+     * while its restore animation runs, so a drag that starts before the
+     * animation ends restores the resting values, not a mid-animation frame.
+     */
+    private View dragExtractRestView = null;
+    private float dragExtractRestAlpha = 1f;
+    private float dragExtractRestScaleX = 1f;
+    private float dragExtractRestScaleY = 1f;
+
+    private void scheduleDragHold(View v, Runnable task, int delayMs) {
+        pendingDragHolds.put(v, task);
+        v.postDelayed(task, delayMs);
+    }
+
+    /** Claims a firing timer: false when it was cancelled or replaced. */
+    private boolean takeDragHold(View v, Runnable task) {
+        if (pendingDragHolds.get(v) != task) return false;
+        pendingDragHolds.remove(v);
+        return true;
+    }
+
+    private void cancelDragHold(View v, Runnable task) {
+        if (pendingDragHolds.get(v) == task) pendingDragHolds.remove(v);
+        v.removeCallbacks(task);
+    }
+
+    private void cancelPendingDragHold(View v) {
+        Runnable task = pendingDragHolds.remove(v);
+        if (task != null) v.removeCallbacks(task);
+    }
+
+    private void cancelAllDragHolds() {
+        for (Map.Entry<View, Runnable> e : new ArrayList<>(pendingDragHolds.entrySet())) {
+            e.getKey().removeCallbacks(e.getValue());
+        }
+        pendingDragHolds.clear();
+    }
+
+    private void beginDragExtract(String nodeId) {
+        endDragExtract(false);
+        if (nodeId == null || nodeId.isEmpty()) return;
+        MountedNode ext = mountedById.get(nodeId);
+        if (ext == null || ext.view == null) return;
+        View target = ext.view;
+        target.animate().cancel();
+        if (target != dragExtractRestView) {
+            dragExtractRestView = target;
+            dragExtractRestAlpha = target.getAlpha();
+            dragExtractRestScaleX = target.getScaleX();
+            dragExtractRestScaleY = target.getScaleY();
+        }
+        dragExtractedView = target;
+        target.animate()
+                .alpha(dragExtractRestAlpha * 0.26f)
+                .scaleX(dragExtractRestScaleX * 0.74f)
+                .scaleY(dragExtractRestScaleY * 0.74f)
+                .setDuration(240)
+                .start();
+    }
+
+    private void endDragExtract(boolean animate) {
+        if (dragExtractedView == null) return;
+        final View target = dragExtractedView;
+        dragExtractedView = null;
+        target.animate().cancel();
+        if (animate) {
+            target.animate()
+                    .alpha(dragExtractRestAlpha)
+                    .scaleX(dragExtractRestScaleX)
+                    .scaleY(dragExtractRestScaleY)
+                    .setDuration(220)
+                    .withEndAction(() -> {
+                        if (dragExtractRestView == target && dragExtractedView != target) dragExtractRestView = null;
+                    })
+                    .start();
+        } else {
+            target.setAlpha(dragExtractRestAlpha);
+            target.setScaleX(dragExtractRestScaleX);
+            target.setScaleY(dragExtractRestScaleY);
+            dragExtractRestView = null;
+        }
+    }
+
     private void hideDragOverlay() {
+        endDragExtract(true);
+        removeDragOverlayViews();
+    }
+
+    private void removeDragOverlayViews() {
         if (dragOverlayPuck != null) {
             if (dragOverlayPuck.getParent() instanceof ViewGroup) {
                 ((ViewGroup) dragOverlayPuck.getParent()).removeView(dragOverlayPuck);

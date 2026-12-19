@@ -119,11 +119,46 @@ trash := nativeui.Box(tk.Caption("Drop to delete")).
 The options are `TapHaptic`, `TapFlash`, `TapGuard`, `TapGuardEdges`,
 `TapParam(s)`; `HoldDelay`, `HoldRepeat`, `HoldDragCancel`, `HoldHaptic`,
 `HoldParam(s)`; `DragPreview`, `DragMultiTouchRemove`, `DragSwirl`,
-`DragBanners`, `DragExcludeTarget`, `DragSnapshotSource`; `DropHighlight`,
-`DropBanner`, `DropParam(s)`; and `AnimDelay`, `AnimDamping`, `AnimRepeat`,
-`AnimInfinite`, `AnimAutoReverse`. `WithMotion` still attaches a motion
-driver next to them, and `OnScrub(ScrubAction{...})` attaches a press-and-hold
-vertical scrub gauge.
+`DragBanners`, `DragExcludeTarget`, `DragSnapshotSource`, `DragHoldDelay`,
+`DragExtractFrom`; `DropHighlight`, `DropBanner`, `DropParam(s)`; and
+`AnimDelay`, `AnimDamping`, `AnimRepeat`, `AnimInfinite`, `AnimAutoReverse`.
+`WithMotion` still attaches a motion driver next to them, and
+`OnScrub(ScrubAction{...})` attaches a press-and-hold vertical scrub gauge.
+
+### Hold-to-drag and extracted previews (`DragHoldDelay`, `DragExtractFrom`)
+
+`DragHoldDelay(ms)` sets `DragSource.HoldDelayMs`. It accepts 50–3000 ms, and
+0 (the default) turns it off; Go rejects other values. With a delay, UIKit
+and native Android start the drag only after a still press of that length,
+so a quick touch on the same node stays an `OnTap`. Pan-to-drag is off: a
+finger that moves more than 14 points (dp on Android) before the delay ends
+cancels the drag for that touch.
+
+Beside `OnHold` on UIKit, both can fire. If `HoldDelayMs` is shorter than
+the hold's delay, the drag starts first and cancels the pending hold. If it
+is longer, the hold fires and the drag still starts when `HoldDelayMs` ends.
+On Android a touch on a draggable node does not start its `OnHold`, with or
+without `HoldDelayMs`; the hold stays reachable through TalkBack's long-press
+action. On Android
+a second finger that lands before the delay does not start the drag early;
+`TapMultiply` and `MultiTouchRemove` count fingers once it has started. On
+UIKit the hold recognizer expects one finger, and a second finger before the
+delay is not verified.
+
+`DragExtractFrom(id)` sets `DragSource.ExtractFromID` to the id of another
+node, usually an image. While the drag runs, that node dims to 26% of its own
+opacity and shrinks (UIKit also pulls it toward the finger and lifts its
+image into a circular drag preview). When the drag ends or is cancelled the
+node returns to its own opacity and transform, including a style `Opacity`
+below 1. Go checks only that the id is a safe token: an id that is not in the
+tree is a silent no-op. With `DragSnapshotSource`, UIKit drags the snapshot
+and skips the extraction, while Android, which has no snapshot preview, still
+dims and shrinks the node. UIKit also skips it when the node has no image and
+cannot be rendered (zero size).
+
+WebView, desktop GPU, and `nativeframe` ignore both fields, so drags there
+still start on pointer move. The VoiceOver and TalkBack "Drop on" custom
+actions are unchanged and ignore both fields.
 
 ### Press-and-hold scrub (`OnScrub`)
 

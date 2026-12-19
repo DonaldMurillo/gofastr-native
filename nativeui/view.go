@@ -474,6 +474,14 @@ type DragSource struct {
 	RemoveBanner    string `json:"removeBanner,omitempty"`    // UIKit removal feedback.
 	ExcludeTargetID string `json:"excludeTargetId,omitempty"` // UIKit skips this drop target.
 	SnapshotSource  bool   `json:"snapshotSource,omitempty"`
+	// HoldDelayMs requires holding for at least this many milliseconds (50..3000)
+	// before lifting the drag preview, so quick taps stay taps while a still press
+	// lifts the drag bubble without needing to pan first.
+	HoldDelayMs int `json:"holdDelayMs,omitempty"`
+	// ExtractFromID names a node ID whose visual content (such as an image layer)
+	// is lifted into a circular drag preview while the source node animates inward
+	// and dims for the duration of the drag (UIKit and Android).
+	ExtractFromID string `json:"extractFromId,omitempty"`
 }
 
 // DropZone accepts a Draggable node and dispatches Action with Values merged
@@ -1463,6 +1471,12 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 		if g.Draggable.ExcludeTargetID != "" && !behavior.SafeToken(g.Draggable.ExcludeTargetID) {
 			return errors.New("nativeui: invalid draggable excludeTargetId")
+		}
+		if g.Draggable.HoldDelayMs != 0 && (g.Draggable.HoldDelayMs < 50 || g.Draggable.HoldDelayMs > 3000) {
+			return errors.New("nativeui: invalid draggable holdDelayMs")
+		}
+		if g.Draggable.ExtractFromID != "" && !behavior.SafeToken(g.Draggable.ExtractFromID) {
+			return errors.New("nativeui: invalid draggable extractFromId")
 		}
 	}
 	if g.DropTarget != nil {
