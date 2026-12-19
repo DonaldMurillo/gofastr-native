@@ -673,3 +673,155 @@ test('Back after a download leaves while the file preview refresh is pending', a
   assert.deepEqual(fixture.navigations.map(([path]) => path), ['/items']);
   fixture.depart();
 });
+
+test('combobox filters live, selects via keyboard and click, ignores disabled options, clears optional values, and submits hidden value', async () => {
+  let submittedValues = null;
+  const fixture = await connected(async command => {
+    if (command.kind === 'action') {
+      submittedValues = command.values;
+      return { response: { announcement: 'Saved' } };
+    }
+    if (command.kind === 'complete') {
+      return { response: { announcement: 'Saved' } };
+    }
+    return {};
+  }, {
+    config: { routes: [{ path: '/items', actions: ['save'] }] },
+    openScreen: { form: { fields: [] } },
+    beforeRuntime(f) {
+      f.form.replaceChildren();
+      const wrap = f.document.createElement('div');
+      wrap.className = 'gfw-field';
+      wrap.setAttribute('data-gfw-kind', 'combobox');
+
+      const box = f.document.createElement('div');
+      box.className = 'gfw-combobox';
+      box.setAttribute('data-gfw-combobox', 'project');
+
+      const control = f.document.createElement('div');
+      control.className = 'gfw-combobox-control';
+
+      const input = f.document.createElement('input');
+      input.setAttribute('id', 'gfw-field-0');
+      input.setAttribute('type', 'text');
+      input.setAttribute('role', 'combobox');
+      input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-expanded', 'false');
+      input.setAttribute('aria-controls', 'gfw-field-0-listbox');
+      input.setAttribute('data-gfw-combobox-input', 'project');
+      input.value = input.defaultValue = 'Alpha Launch';
+
+      const clear = f.document.createElement('button');
+      clear.setAttribute('type', 'button');
+      clear.setAttribute('data-gfw-combobox-clear', 'project');
+      clear.setAttribute('aria-label', 'Clear Project');
+      clear.textContent = '×';
+      control.append(input, clear);
+
+      const hidden = f.document.createElement('input');
+      hidden.setAttribute('type', 'hidden');
+      hidden.setAttribute('name', 'project');
+      hidden.setAttribute('data-gfw-field', 'project');
+      hidden.setAttribute('data-gfw-combobox-value', 'true');
+      hidden.value = hidden.defaultValue = 'alpha';
+
+      const listbox = f.document.createElement('ul');
+      listbox.setAttribute('id', 'gfw-field-0-listbox');
+      listbox.setAttribute('role', 'listbox');
+      listbox.setAttribute('data-gfw-combobox-listbox', 'project');
+      listbox.hidden = true;
+
+      const makeOpt = (idx, value, label, selected, disabled = false) => {
+        const li = f.document.createElement('li');
+        li.setAttribute('id', `gfw-field-0-opt-${idx}`);
+        li.setAttribute('role', 'option');
+        li.setAttribute('data-gfw-combobox-option', '');
+        li.setAttribute('data-gfw-value', value);
+        li.setAttribute('data-gfw-label', label);
+        li.setAttribute('aria-selected', String(selected));
+        if (disabled) li.setAttribute('aria-disabled', 'true');
+        li.textContent = label;
+        return li;
+      };
+      const optAlpha = makeOpt(0, 'alpha', 'Alpha Launch', true);
+      const optBeta = makeOpt(1, 'beta', 'Beta Migration', false);
+      const optOld = makeOpt(2, 'old', 'Old Archive', false, true);
+      const empty = f.document.createElement('li');
+      empty.setAttribute('data-gfw-combobox-empty', '');
+      empty.hidden = true;
+      empty.textContent = 'No matches';
+
+      listbox.append(optAlpha, optBeta, optOld, empty);
+      box.append(control, hidden, listbox);
+      wrap.append(box);
+      f.form.append(wrap);
+
+      f.combo = { box, input, clear, hidden, listbox, optAlpha, optBeta, optOld, empty };
+      f.opener.value = 'save';
+    },
+  });
+
+  const { input, clear, hidden, listbox, optAlpha, optBeta, optOld, empty } = fixture.combo;
+
+  // Focus opens listbox with all options visible.
+  input.focus();
+  assert.equal(input.getAttribute('aria-expanded'), 'true');
+  assert.equal(listbox.hidden, false);
+  assert.equal(empty.hidden, true);
+
+  // Live filtering matches case-insensitively on label and value.
+  input.value = 'MIGRA';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optAlpha.hidden, true);
+  assert.equal(optBeta.hidden, false);
+  assert.equal(optOld.hidden, true);
+  assert.equal(empty.hidden, true);
+
+  // Unmatched query displays empty state.
+  input.value = 'no-match-xyz';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optBeta.hidden, true);
+  assert.equal(empty.hidden, false);
+
+  // Escape closes listbox and restores committed option label.
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'Escape' });
+  assert.equal(listbox.hidden, true);
+  assert.equal(input.getAttribute('aria-expanded'), 'false');
+  assert.equal(input.value, 'Alpha Launch');
+  assert.equal(hidden.value, 'alpha');
+
+  // ArrowDown + Enter selects Beta Migration via keyboard.
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'ArrowDown' });
+  assert.equal(listbox.hidden, false);
+  assert.equal(input.getAttribute('aria-activedescendant'), 'gfw-field-0-opt-1');
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'Enter' });
+  assert.equal(hidden.value, 'beta');
+  assert.equal(input.value, 'Beta Migration');
+  assert.equal(listbox.hidden, true);
+  assert.equal(optBeta.getAttribute('aria-selected'), 'true');
+
+  // Disabled option ignores click.
+  input.focus();
+  optOld.click();
+  assert.equal(hidden.value, 'beta');
+
+  // Form submission carries committed hidden combobox value.
+  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+  await flush();
+  assert.equal(submittedValues.project, 'beta');
+
+  // Clear button resets optional combobox to empty and hides itself.
+  assert.equal(clear.hidden, false);
+  clear.click();
+  assert.equal(hidden.value, '');
+  assert.equal(input.value, '');
+  assert.equal(clear.hidden, true);
+
+  // setField updates hidden value, visible input, and clear button together.
+  components.setField(hidden, 'alpha');
+  assert.equal(hidden.value, 'alpha');
+  assert.equal(input.value, 'Alpha Launch');
+  assert.equal(clear.hidden, false);
+
+  fixture.depart();
+});

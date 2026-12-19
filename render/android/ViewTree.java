@@ -5678,10 +5678,10 @@ final class ViewTree {
         boolean dark = isThemeDark(currentTheme);
         int bg = themeCanvasColor(currentTheme);
         int surface = bg != 0
-                ? adjustColorBrightness(bg, dark ? 0.06f : -0.03f)
+                ? adjustColorBrightness(bg, dark ? 0.08f : -0.03f)
                 : (dark ? 0xff262522 : 0xffffffff);
         int border = bg != 0
-                ? adjustColorBrightness(bg, dark ? 0.32f : -0.36f)
+                ? adjustColorBrightness(bg, dark ? 0.16f : -0.18f)
                 : (dark ? 0xff5a554c : 0xffb3afa6);
         int textColor = dark ? 0xffeeeae3 : 0xff24231f;
         int hintColor = dark ? 0xffa8a49c : 0xff69665f;
@@ -5689,7 +5689,7 @@ final class ViewTree {
 
         GradientDrawable chrome = new GradientDrawable();
         chrome.setColor(surface);
-        chrome.setCornerRadius(dp(11));
+        chrome.setCornerRadius(dp(12));
         chrome.setStroke(Math.max(1, Math.round(dp(1))), border);
         view.setBackground(chrome);
         view.setBackgroundTintList(null);

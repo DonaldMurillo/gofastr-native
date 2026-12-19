@@ -386,8 +386,9 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
     let darkBorder = rgb(darkChrome.border)
     precondition(!approx(darkSurface, darkCanvas) && !approx(darkBorder, darkCanvas) && !approx(darkSurface, darkBorder),
         "dark surface and border must differ from canvas and each other")
-    precondition(approx(darkSurface, (26.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0)), "dark surface delta")
-    precondition(approx(darkBorder, (89.0 / 255.0, 91.0 / 255.0, 95.0 / 255.0)), "dark border delta")
+    precondition(MobileFormChrome.cornerRadius == 12, "form cornerRadius must be 12pt")
+    precondition(approx(darkSurface, (31.0 / 255.0, 33.0 / 255.0, 39.0 / 255.0)), "dark surface delta (+8%)")
+    precondition(approx(darkBorder, (50.0 / 255.0, 53.0 / 255.0, 58.0 / 255.0)), "dark border delta (+16%)")
 
     let lightCanvas = rgb(MobileViewTreeHost.color(hex: "#FFFFFF"))
     let lightSurface = rgb(lightChrome.surface)
@@ -396,8 +397,8 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
         "light surface and border must differ from canvas and each other")
     precondition(!approx(darkSurface, lightSurface) && !approx(darkBorder, lightBorder),
         "dark and light surfaces/borders must differ")
-    precondition(approx(lightSurface, (247.0 / 255.0, 247.0 / 255.0, 247.0 / 255.0)), "light surface delta")
-    precondition(approx(lightBorder, (163.0 / 255.0, 163.0 / 255.0, 163.0 / 255.0)), "light border delta")
+    precondition(approx(lightSurface, (247.0 / 255.0, 247.0 / 255.0, 247.0 / 255.0)), "light surface delta (-3%)")
+    precondition(approx(lightBorder, (209.0 / 255.0, 209.0 / 255.0, 209.0 / 255.0)), "light border delta (-18%)")
 
     // 3. Nil-theme fallback restores unthemed defaults.
     let nilChrome = MobileFormChrome(theme: nil)
@@ -425,15 +426,77 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
     docMultiline.applyChrome(darkChrome, documentField: true)
     precondition(docMultiline.layer.borderWidth == 0 && docMultiline.backgroundColor == .clear)
 
-    // 5. MobileTypedControl.setInteractionEnabled syncs select.isEnabled.
+    // 5. MobileTypedControl.setInteractionEnabled syncs select.isEnabled and enforces fixed 12pt cornerStyle (never capsule).
     let selectField = try decoder.decode(MobileField.self, from: Data(#"{"key":"team","label":"Team","value":"eng","kind":"select","options":[{"value":"eng","label":"Engineering"}]}"#.utf8))
     let selectControl = MobileTypedControl(selectField)
     selectControl.applyChrome(darkChrome)
     precondition(selectControl.value == "eng" && selectControl.select.isEnabled)
+    precondition(selectControl.select.configuration?.cornerStyle == .fixed, "select button must use .fixed cornerStyle so iOS 26 does not render a capsule pill")
+    precondition(selectControl.select.configuration?.background.cornerRadius == MobileFormChrome.cornerRadius, "standalone select must use 12pt cornerRadius")
     selectControl.setInteractionEnabled(false)
     precondition(!selectControl.select.isEnabled, "setInteractionEnabled(false) must disable select button")
     selectControl.setInteractionEnabled(true)
     precondition(selectControl.select.isEnabled, "setInteractionEnabled(true) must re-enable select button")
+
+    // 5b. Combobox control + MobileComboboxPickerController filtering, selection, disabled guard, and optional clear.
+    let comboboxField = try decoder.decode(MobileField.self, from: Data(#"{"key":"project","label":"Project","placeholder":"Choose project","value":"alpha","kind":"combobox","options":[{"value":"alpha","label":"Alpha Launch"},{"value":"beta","label":"Beta Migration"},{"value":"old","label":"Old Archive","disabled":true}]}"#.utf8))
+    let comboboxControl = MobileTypedControl(comboboxField, groupedRow: true)
+    comboboxControl.applyChrome(darkChrome)
+    precondition(comboboxControl.value == "alpha")
+    precondition(comboboxControl.select.configuration?.cornerStyle == .fixed)
+    precondition(comboboxControl.select.accessibilityIdentifier == "native.field.project")
+    var comboboxChanges = 0
+    comboboxControl.changed = { comboboxChanges += 1 }
+    let picker = comboboxControl.makeComboboxPicker()
+    picker.loadViewIfNeeded()
+    precondition(picker.filteredOptions.count == 3 && picker.emptyLabel.isHidden)
+    precondition(picker.navigationItem.leftBarButtonItem?.accessibilityIdentifier == "native.combobox.clear")
+    picker.applyFilter("MIGRA")
+    precondition(picker.filteredOptions.count == 1 && picker.filteredOptions[0].value == "beta")
+    precondition(picker.emptyLabel.isHidden)
+    picker.applyFilter("old")
+    precondition(picker.filteredOptions.count == 1 && picker.filteredOptions[0].disabled == true)
+    picker.selectOption(at: 0)
+    precondition(comboboxControl.value == "alpha" && comboboxChanges == 0, "disabled combobox option must not be selectable")
+    picker.applyFilter("nomatch-xyz")
+    precondition(picker.filteredOptions.isEmpty && !picker.emptyLabel.isHidden, "empty search results must show empty state")
+    picker.applyFilter("beta")
+    picker.selectOption(at: 0)
+    precondition(comboboxControl.value == "beta" && comboboxChanges == 1, "selecting filtered combobox option must update value and fire changed")
+    let pickerAfterSelect = comboboxControl.makeComboboxPicker()
+    pickerAfterSelect.loadViewIfNeeded()
+    pickerAfterSelect.clearSelection()
+    precondition(comboboxControl.value.isEmpty && comboboxChanges == 2, "clearing optional combobox must reset value to empty")
+
+    let requiredComboField = try decoder.decode(MobileField.self, from: Data(#"{"key":"owner","label":"Owner","value":"alice","kind":"combobox","required":true,"options":[{"value":"alice","label":"Alice"},{"value":"bob","label":"Bob"}]}"#.utf8))
+    let requiredCombo = MobileTypedControl(requiredComboField, groupedRow: true)
+    let requiredPicker = requiredCombo.makeComboboxPicker()
+    requiredPicker.loadViewIfNeeded()
+    precondition(requiredPicker.navigationItem.leftBarButtonItem == nil, "required combobox must not show Clear button")
+    requiredPicker.clearSelection()
+    precondition(requiredCombo.value == "alice", "required combobox must ignore clearSelection")
+
+    // 5c. Inset grouped card layout for consecutive compact fields in non-document form.
+    let groupedHost = MobileHost(GofastrNativeBackend(
+        start: { _ in }, stop: {}, root: { "/issue" },
+        render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in #"{"version":1}"# }
+    ))
+    let groupedFormReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"issue","screen":{"route":"/issue","title":"New Issue","theme":{"appearance":"dark","background":{"solidHex":"#0B0E14"},"accentHex":"#6366F1"},"form":{"fields":[{"key":"title","label":"Title","value":"","kind":"text"},{"key":"team","label":"Team","value":"eng","kind":"select","options":[{"value":"eng","label":"Engineering"}]},{"key":"project","label":"Project","value":"alpha","kind":"combobox","options":[{"value":"alpha","label":"Alpha"}]},{"key":"urgent","label":"Urgent","value":"false","kind":"toggle"}]}}}"##.utf8))
+    let groupedVC = NativeScreenController(groupedFormReply.screen!, host: groupedHost, reply: groupedFormReply)
+    groupedVC.loadViewIfNeeded()
+    func collectViews<T: UIView>(_ type: T.Type, in root: UIView) -> [T] {
+        var found: [T] = []
+        if let match = root as? T { found.append(match) }
+        for child in root.subviews { found.append(contentsOf: collectViews(type, in: child)) }
+        return found
+    }
+    let cards = collectViews(MobileGroupedCardView.self, in: groupedVC.view)
+    precondition(cards.count == 1, "consecutive select/combobox/toggle fields must group into one inset-grouped card, got \(cards.count)")
+    precondition(cards[0].layer.cornerRadius == MobileFormChrome.cornerRadius)
+    let allViews = collectViews(UIView.self, in: groupedVC.view)
+    for id in ["native.field.title", "native.field.team", "native.field.project", "native.field.urgent"] {
+        precondition(allViews.contains(where: { $0.accessibilityIdentifier == id }), "missing accessibility id \(id)")
+    }
 
     // 6. MobileComposerBar.applyTheme(nil) resets tintColor.
     let composerModel = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","placeholder":"Write a message"}"#.utf8))
@@ -750,6 +813,18 @@ enum FormControlsChecks {
             precondition(legacyCommand.capabilities[dropped] == nil)
         }
         precondition(!legacyCommand.downgrade(commandError: "nativeui: invalid command"), "invalid command fallback runs at most once")
+
+        // 6. Combobox case-insensitive label/value filtering
+        let comboOpts = [
+            MobileOption(value: "proj-alpha", label: "Alpha Roadmap", disabled: nil),
+            MobileOption(value: "proj-beta", label: "Beta Launch", disabled: nil),
+            MobileOption(value: "ops-infra", label: "Infrastructure", disabled: true),
+        ]
+        precondition(MobileComboboxFilter.filter(options: comboOpts, query: "").count == 3)
+        precondition(MobileComboboxFilter.filter(options: comboOpts, query: "  ").count == 3)
+        precondition(MobileComboboxFilter.filter(options: comboOpts, query: "ROAD").map(\.value) == ["proj-alpha"])
+        precondition(MobileComboboxFilter.filter(options: comboOpts, query: "OPS-INFRA").map(\.value) == ["ops-infra"])
+        precondition(MobileComboboxFilter.filter(options: comboOpts, query: "missing").isEmpty)
     }
 }
 `

@@ -508,15 +508,15 @@ func applyScreenThemeAttrs(theme *nativeui.ScreenTheme, attrs map[string]string)
 				}
 				surface := adjustHexBrightness(r, g, b, func() float64 {
 					if dark {
-						return 0.06
+						return 0.08
 					}
 					return -0.03
 				}())
 				border := adjustHexBrightness(r, g, b, func() float64 {
 					if dark {
-						return 0.32
+						return 0.16
 					}
-					return -0.36
+					return -0.18
 				}())
 				styles = append(styles,
 					"--color-bg:"+normalized,

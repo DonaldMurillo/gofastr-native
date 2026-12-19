@@ -35,6 +35,52 @@
     return icon;
   };
   const isSecureField = field => field?.dataset?.gfwSecure === 'true' || field?.getAttribute?.('data-gfw-secure') === 'true';
+  const isComboboxValueField = field => field?.dataset?.gfwComboboxValue === 'true' || field?.getAttribute?.('data-gfw-combobox-value') === 'true';
+  const filterCombobox = (box, query = '') => {
+    if (!box?.querySelectorAll) return [];
+    const needle = String(query ?? '').trim().toLowerCase();
+    const visible = [];
+    for (const option of box.querySelectorAll('[data-gfw-combobox-option]')) {
+      const label = (option.dataset?.gfwLabel ?? option.getAttribute?.('data-gfw-label') ?? option.textContent ?? '').toLowerCase();
+      const val = (option.dataset?.gfwValue ?? option.getAttribute?.('data-gfw-value') ?? '').toLowerCase();
+      const matched = !needle || label.includes(needle) || val.includes(needle);
+      option.hidden = !matched;
+      if (matched) option.removeAttribute?.('hidden');
+      else option.setAttribute?.('hidden', '');
+      if (matched && option.getAttribute?.('aria-disabled') !== 'true') visible.push(option);
+    }
+    const empty = box.querySelector?.('[data-gfw-combobox-empty]');
+    const anyMatch = Array.from(box.querySelectorAll('[data-gfw-combobox-option]')).some(option => !option.hidden);
+    if (empty) {
+      empty.hidden = anyMatch;
+      if (anyMatch) empty.setAttribute?.('hidden', '');
+      else empty.removeAttribute?.('hidden');
+    }
+    return visible;
+  };
+  const syncCombobox = (box, value) => {
+    if (!box?.querySelector) return '';
+    const next = String(value ?? '');
+    const hiddenInput = box.querySelector('[data-gfw-combobox-value="true"]');
+    const visibleInput = box.querySelector('[data-gfw-combobox-input]');
+    const clearButton = box.querySelector('[data-gfw-combobox-clear]');
+    if (hiddenInput && hiddenInput.value !== next) hiddenInput.value = next;
+    let matchedLabel = '';
+    for (const option of box.querySelectorAll('[data-gfw-combobox-option]')) {
+      const optVal = option.dataset?.gfwValue ?? option.getAttribute?.('data-gfw-value') ?? '';
+      const selected = optVal === next;
+      option.setAttribute?.('aria-selected', String(selected));
+      if (selected) matchedLabel = option.dataset?.gfwLabel ?? option.getAttribute?.('data-gfw-label') ?? option.textContent ?? '';
+    }
+    if (visibleInput) visibleInput.value = matchedLabel;
+    if (clearButton) {
+      const hide = !next || Boolean(hiddenInput?.disabled || visibleInput?.disabled);
+      clearButton.hidden = hide;
+      if (hide) clearButton.setAttribute?.('hidden', '');
+      else clearButton.removeAttribute?.('hidden');
+    }
+    return next;
+  };
   const numberInputMode = range => {
     if (!range || typeof range !== 'object') return 'decimal';
     const min = Number(range.min), max = Number(range.max);
@@ -132,6 +178,12 @@
       }
       return;
     }
+    if (isComboboxValueField(field)) {
+      const box = field.closest?.('[data-gfw-combobox]');
+      if (box) syncCombobox(box, value);
+      else if (field.value !== value) field.value = value;
+      return;
+    }
     if (field.type === 'checkbox') {
       field.checked = value === 'true';
       field.dataset.gfwOptionalEmpty = String(value === '');
@@ -142,7 +194,7 @@
     } else if (field.value !== value) field.value = value;
   };
   const serialize = (fields, marker = 'gfwField', visibleOnly = false, defaults = false, includeSecure = false) => Object.fromEntries(
-    Array.from(fields).filter(field => (!visibleOnly || field.type !== 'hidden') && (includeSecure || !isSecureField(field)))
+    Array.from(fields).filter(field => (!visibleOnly || field.type !== 'hidden' || isComboboxValueField(field)) && (includeSecure || !isSecureField(field)))
       .map(field => [field.dataset[marker], fieldValue(field, defaults)]));
 
   const matchRoutePath = (routePath, segments) => {
@@ -334,7 +386,7 @@
   };
 
   const api = { element, decodeBase64, encodeBase64, matchRoutePath, actionTarget, fileIcon, matchedParts,
-    isSecureField, numberInputMode, snapSlider, syncSlider, setSecureVisibility, remaskSecureFields,
+    isSecureField, isComboboxValueField, filterCombobox, syncCombobox, numberInputMode, snapSlider, syncSlider, setSecureVisibility, remaskSecureFields,
     fieldValue, setField, serialize, localRoute,
     listRows, gridColumns, moveNeighbor, compareUTF8, canSortTable, initialTableOrder, nextTableOrder, reconcileTableOrder, reconcileTableSelection, sortTableRows,
     reconcile, queryRoute, listValues, collectionIdentity, tabSignature, emptyMetadata, restoreMetadata, metadataKey,

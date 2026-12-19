@@ -8,10 +8,12 @@ JavaScript, HTML, CSS, gesture handlers, or alternative router.
 ## Fields
 
 `nativeui.Field` supports `Kind: "text"`, `"multiline"`, `"toggle"`, `"select"`,
-`"date"`, and `"time"`, with `Required`, `Disabled`, and
+`"combobox"`, `"date"`, and `"time"`, with `Required`, `Disabled`, and
 `Options []nativeui.Option{Value, Label, Disabled}`. Controls have semantic
 labels, associated error descriptions, and `aria-invalid` on field errors.
-Checkboxes, selects, date inputs, and time inputs use browser controls/pickers.
+Checkboxes, selects, date inputs, and time inputs use browser controls/pickers;
+comboboxes render an accessible `role="combobox"` search input with a filtered
+`role="listbox"` and a hidden input carrying the committed option value.
 
 All values remain strings: toggle `"true"`/`"false"`, date `YYYY-MM-DD`, time
 `HH:MM`, and `""` for optional empty values. An initially empty optional toggle
