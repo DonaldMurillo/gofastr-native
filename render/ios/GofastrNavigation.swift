@@ -28,6 +28,8 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         let symbols = ["notes": "note.text", "files": "folder", "file": "folder", "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox", "list": "list.bullet", "info": "info.circle", "compose": "square.and.pencil", "share": "square.and.arrow.up"]
         navigations = tabModels.map { tab in
             let placeholder = UIViewController()
+            placeholder.title = tab.label
+            placeholder.navigationItem.largeTitleDisplayMode = .always
             placeholder.view.backgroundColor = .systemBackground
             let navigation = UINavigationController(rootViewController: placeholder)
             navigation.navigationBar.prefersLargeTitles = true

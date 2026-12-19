@@ -332,3 +332,7 @@
   [data-gfw-screen] .gfw-v-image > img { transition: none; }
   [data-gfw-screen] .gfw-v-overlay > .gfw-overlay-panel { transform: none; }
 }
+[data-gfw-screen] .gfw-composer { position: sticky; bottom: 0; display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem var(--gfm-gutter) calc(0.5rem + env(safe-area-inset-bottom, 0px)); background: var(--gfm-surface, Canvas); border-top: 1px solid var(--gfm-border, rgba(127, 127, 127, 0.25)); z-index: 5; }
+[data-gfw-screen] .gfw-composer-input { flex: 1 1 auto; min-width: 0; font: inherit; color: inherit; min-height: 2.5rem; padding: 0.5rem 0.875rem; border-radius: 999px; border: 1px solid var(--gfm-border, rgba(127, 127, 127, 0.35)); background: var(--gfm-bg, Canvas); }
+[data-gfw-screen] .gfw-composer-send { flex: 0 0 auto; font: inherit; font-weight: 600; min-height: 2.5rem; padding: 0.5rem 1rem; border-radius: 999px; border: 0; background: var(--gfm-accent, #0a84ff); color: #fff; cursor: pointer; }
+[data-gfw-screen] .gfw-composer-send:disabled, [data-gfw-screen] .gfw-composer-input:disabled { opacity: 0.45; cursor: default; }

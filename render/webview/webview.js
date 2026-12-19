@@ -341,7 +341,8 @@
   };
 
   const screenShell = (screen = {}) => {
-    const { progress, richText, images, attachments, components, requires, ...shell } = screen;
+    const { progress, richText, text, composer, images, attachments, components, requires, ...shell } = screen;
+    shell.hasComposer = Boolean(composer);
     if (!shell.table) return JSON.stringify(shell);
     const { table, live, values, ...layout } = shell;
     return JSON.stringify({ ...layout, tableSelection: table.selection?.key, live: !!live });
@@ -716,6 +717,66 @@
     state.config.richText = spans;
   };
 
+  const scrollComposerToBottom = (root) => {
+    if (!root) return;
+    const scroller = root.querySelector('.gfm-main') || document.scrollingElement || document.documentElement;
+    if (scroller && typeof scroller.scrollHeight === 'number') {
+      scroller.scrollTop = scroller.scrollHeight;
+    }
+    if (typeof window?.scrollTo === 'function' && typeof document?.documentElement?.scrollHeight === 'number') {
+      window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+  };
+
+  const syncComposerSend = (root, state) => {
+    const form = root?.querySelector?.('[data-gfw-composer]');
+    if (!form) return;
+    const input = form.querySelector('[data-gfw-composer-input]');
+    const button = form.querySelector('[data-gfw-composer-send]');
+    const composer = state?.config?.composer;
+    const disabled = !composer || Boolean(composer.disabled);
+    if (input) input.disabled = disabled || Boolean(state?.busy);
+    if (button) {
+      const hasText = Boolean(input && typeof input.value === 'string' && input.value.trim().length > 0);
+      button.disabled = disabled || Boolean(state?.busy) || !hasText;
+    }
+  };
+
+  const showText = (root, text) => {
+    if (typeof text !== 'string') return;
+    const container = root?.querySelector?.('[data-gfw-text]');
+    if (container) container.textContent = text;
+  };
+
+  const showComposer = (root, state, composer) => {
+    if (!composer) {
+      delete state.config.composer;
+      return;
+    }
+    state.config.composer = composer;
+    const form = root?.querySelector?.('[data-gfw-composer]');
+    if (!form) return;
+    const valueKey = composer.valueKey || 'body';
+    const sendLabel = (composer.sendLabel || '').trim() || 'Send';
+    form.dataset.gfwComposerAction = composer.action || '';
+    form.dataset.gfwComposerKey = valueKey;
+    if (composer.autoScroll) form.dataset.gfwComposerAutoscroll = 'true';
+    else delete form.dataset.gfwComposerAutoscroll;
+    const input = form.querySelector('[data-gfw-composer-input]');
+    if (input) {
+      input.name = valueKey;
+      input.placeholder = composer.placeholder || '';
+      input.setAttribute('aria-label', composer.placeholder || 'Message');
+    }
+    const button = form.querySelector('[data-gfw-composer-send]');
+    if (button) {
+      button.value = composer.action || '';
+      button.textContent = sendLabel;
+      button.setAttribute('aria-label', sendLabel);
+    }
+    syncComposerSend(root, state);
+  };
+
   const refreshScreenInPlace = async (root, state, stillCurrent) => {
     if (!stillCurrent()) return;
     const reply = await command(root, state, 'render-screen');
@@ -726,11 +787,14 @@
       navigate(root, state, state.config.route, { replace: true, force: true });
       return;
     }
+    showText(root, reply.screen.text);
     showProgress(root, state, reply.screen.progress);
     showRichText(root, state, reply.screen.richText);
     showImages(root, state, reply.screen.images || []);
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
+    showComposer(root, state, reply.screen.composer);
+    if (reply.screen.composer?.autoScroll) scrollComposerToBottom(root);
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
   };
@@ -1293,6 +1357,8 @@
       root.dataset.gfwCapabilities = JSON.stringify(capabilities());
       for (const slider of form.querySelectorAll('input[type="range"][data-gfw-field]')) components.syncSlider(slider);
       components.remaskSecureFields(root, false);
+      syncComposerSend(root, state);
+      if (config.composer?.autoScroll) scrollComposerToBottom(root);
       if (dirty(state)) {
         remember(root, state);
         formResult(state, false);
@@ -1528,6 +1594,10 @@
   document.addEventListener('input', (event) => {
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
+    if (state && event.target.matches('[data-gfw-composer-input]')) {
+      syncComposerSend(root, state);
+      return;
+    }
     if (state && event.target.matches('[data-gfw-field]')) {
       if (event.target.disabled || event.target.readOnly) return;
       if (event.target.type === 'range') {
@@ -1935,6 +2005,7 @@
     for (const button of buttons.keys()) button.disabled = true;
     for (const slider of sliders.keys()) slider.disabled = true;
     syncSelection(state);
+    syncComposerSend(state.root, state);
     resetSwipe();
     return () => {
       const release = state.completionCheckpoint;
@@ -1945,6 +2016,7 @@
       for (const [button, wasDisabled] of buttons) button.disabled = wasDisabled;
       for (const [slider, wasDisabled] of sliders) slider.disabled = wasDisabled;
       syncSelection(state);
+      syncComposerSend(state.root, state);
       if (state.refreshAfterResponse && state.live) {
         state.refreshAfterResponse = false;
         void state.live.refresh({ live: true });
@@ -2236,6 +2308,46 @@
     if (modalOpen()) return;
     if (form.hasAttribute('data-gfw-search')) {
       void updateQuery(root, state);
+      return;
+    }
+    if (form.hasAttribute('data-gfw-composer')) {
+      if (state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
+      const composer = state.config.composer;
+      const input = form.querySelector('[data-gfw-composer-input]');
+      if (!composer || composer.disabled || !input) return;
+      const trimmed = (input.value || '').trim();
+      if (!trimmed) return;
+      const action = composer.action || '';
+      const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+        state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+      if (!route?.actions.includes(action)) {
+        status(root, 'Choose an available action.', true);
+        return;
+      }
+      const valueKey = composer.valueKey || 'body';
+      state.actionExtra = { [valueKey]: trimmed };
+      const requestId = crypto.randomUUID();
+      const opener = event.submitter || input;
+      const finish = beginResponse(state);
+      status(root, 'Working…');
+      try {
+        await state.ready;
+        if (!current(state) || !root.isConnected) return;
+        clearTimeout(state.checkpointTimer);
+        const reply = await completeResponse(root, state, 'action', requestId, { action });
+        await applyResponse(root, state, requestId, reply, opener);
+        if (current(state) && root.isConnected && !reply.error) {
+          input.value = '';
+        }
+      } catch (error) {
+        if (current(state)) {
+          status(root, error.message || 'Could not complete the action. Your text is still here.', true);
+        }
+      } finally {
+        state.actionExtra = null;
+        finish();
+        if (current(state) && root.isConnected) syncComposerSend(root, state);
+      }
       return;
     }
     if (form !== state.form || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;

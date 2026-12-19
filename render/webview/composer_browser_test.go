@@ -1,0 +1,95 @@
+package webview
+
+import (
+	"context"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/browsersim"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/webview/mobileui"
+	"github.com/chromedp/chromedp"
+)
+
+func TestWebViewComposerBrowserInlineSubmit(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	var mu sync.Mutex
+	messages := []string{"Welcome"}
+	app, err := nativeui.New("/chat", nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			mu.Lock()
+			body := strings.Join(messages, "\n")
+			mu.Unlock()
+			return nativeui.Screen{
+				Title: "Launch",
+				Text:  body,
+				Composer: &nativeui.Composer{
+					Action:      "send",
+					Placeholder: "Message #launch",
+					AutoScroll:  true,
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				text := strings.TrimSpace(req.Values["body"])
+				if text == "reject" {
+					return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Rejected message."}
+				}
+				mu.Lock()
+				messages = append(messages, text)
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Message sent"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := openWebViewBrowser(t, renderer, mobileui.IOS)
+	if err := session.Navigate("/chat"); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(expression string) chromedp.Action[chromedp.Void] {
+		return chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(5*time.Second))
+	}
+	err = chromedp.Do(session.Context(),
+		poll(`document.querySelector('[data-gfw-instance]') && document.querySelector('[data-gfw-composer-send]')?.disabled === true`),
+		chromedp.Evaluate[chromedp.Void](`(() => {
+			window.composerInput = document.querySelector('[data-gfw-composer-input]');
+			window.composerInstance = document.querySelector('[data-gfw-instance]').dataset.gfwInstance;
+			window.composerInput.value = 'Hello browser composer';
+			window.composerInput.dispatchEvent(new Event('input', { bubbles: true }));
+		})()`),
+		poll(`document.querySelector('[data-gfw-composer-send]')?.disabled === false`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-composer-send]`)),
+		poll(`document.querySelector('[data-gfw-text]')?.textContent.includes('Hello browser composer') &&
+			window.composerInput === document.querySelector('[data-gfw-composer-input]') &&
+			window.composerInput.value === '' &&
+			window.composerInstance === document.querySelector('[data-gfw-instance]').dataset.gfwInstance &&
+			document.querySelector('[data-gfw-composer-send]')?.disabled === true`),
+		chromedp.Evaluate[chromedp.Void](`(() => {
+			window.composerInput.value = 'reject';
+			window.composerInput.dispatchEvent(new Event('input', { bubbles: true }));
+		})()`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-composer-send]`)),
+		poll(`document.querySelector('[data-gfw-status]')?.textContent.includes('Rejected message.') &&
+			window.composerInput.value === 'reject' &&
+			document.querySelector('[data-gfw-composer-send]')?.disabled === false`),
+	)
+	if err != nil {
+		t.Fatalf("%v, browser errors %v, requests %v", err, session.Errors(), session.Requests())
+	}
+	if len(session.Errors()) != 0 {
+		t.Fatalf("unexpected browser errors: %v", session.Errors())
+	}
+}
