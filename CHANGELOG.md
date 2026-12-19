@@ -9,6 +9,17 @@ This repository holds two Go modules, tagged separately:
 
 ### Added
 
+- Add `extension/blockeditor` (`gofastr.blockeditor/v1`), a compiled
+  Notion-style block rich-text editor component with Markdown round-tripping
+  across UIKit, native Android, and mobile WebView. Documents support 11 block
+  kinds, read-only mode, `/` slash menus, Markdown shortcuts, Enter splitting,
+  and Go-owned saves via opaque `SaveSession` tokens (`RegisterSave`,
+  `blockeditorbind` on native iOS/Android, and `WebViewHandler` at
+  `/_blockeditor/save` on WebView) with zero URLs or credentials in component
+  payloads, duplicate-save guards, generation fencing, and cancellation
+  reporting to Go. Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and
+  the TUI do not render it and treat it as unsupported with no silent fallback.
+  See `docs/blockeditor.md`.
 - Add `Screen.Composer` (`nativeui.Composer`), an inline text composer pinned
   to the bottom of a screen that sends trimmed text to a declared route action
   under `ValueKey` (default `"body"`) without navigating away. UIKit, native
