@@ -63,7 +63,7 @@ final class MobileViewTreeHost: UIView {
         var paddingConstraints: [NSLayoutConstraint] = []
         var dropHighlight: UIView?
         var dropBanner: UILabel?
-        var dragRecognizer: MobileDragSourcePanRecognizer?
+        var dragRecognizer: UIGestureRecognizer?
         var motionRecognizer: MobileMotionPanRecognizer?
         var scrubRecognizer: MobileScrubLongPressRecognizer?
         var scrubPanRecognizer: MobileScrubPanRecognizer?
@@ -144,10 +144,15 @@ final class MobileViewTreeHost: UIView {
     private let touchCounter = MobileViewTouchCountRecognizer()
     private let dragPuck = UIView()
     private let dragPuckRing = CAShapeLayer()
+    private let dragPuckImageView = UIImageView()
     private let dragPuckLabel = UILabel()
     private let dragPuckBadge = UILabel()
     private let dragSnapshotView = UIImageView()
     private weak var dragHiddenSourceView: UIView?
+    private weak var dragExtractedView: UIView?
+    private var dragExtractedOriginTransform: CGAffineTransform = .identity
+    private var dragExtractedOriginAlpha: CGFloat = 1
+    private var dragHasExtractedImage = false
     private var activeDragSource: MobileViewDragSource?
     private var dragIsRemove = false
     private var dragTapCount = 1
@@ -1643,13 +1648,24 @@ final class MobileViewTreeHost: UIView {
         }
         if let drag = gestures?.draggable {
             wrapper.hasDragRecognizer = true
-            let pan = MobileDragSourcePanRecognizer(source: drag, target: self, action: #selector(handleDragPan(_:)))
-            pan.minimumNumberOfTouches = 1
-            pan.maximumNumberOfTouches = drag.multiTouchRemove == true ? 2 : 1
-            pan.cancelsTouchesInView = true
-            pan.delaysTouchesBegan = false
-            wrapper.addGestureRecognizer(pan)
-            m.dragRecognizer = pan
+            if let press = Self.dragHoldPressDuration(drag.holdDelayMs) {
+                // A still press lifts the drag; moving past allowableMovement first fails the recognizer.
+                let lp = MobileDragSourceHoldRecognizer(source: drag, target: self, action: #selector(handleDragHold(_:)))
+                lp.minimumPressDuration = press
+                lp.allowableMovement = Self.dragHoldAllowableMovement
+                lp.cancelsTouchesInView = true
+                lp.delaysTouchesBegan = false
+                wrapper.addGestureRecognizer(lp)
+                m.dragRecognizer = lp
+            } else {
+                let pan = MobileDragSourcePanRecognizer(source: drag, target: self, action: #selector(handleDragPan(_:)))
+                pan.minimumNumberOfTouches = 1
+                pan.maximumNumberOfTouches = drag.multiTouchRemove == true ? 2 : 1
+                pan.cancelsTouchesInView = true
+                pan.delaysTouchesBegan = false
+                wrapper.addGestureRecognizer(pan)
+                m.dragRecognizer = pan
+            }
         }
 
         if gestures?.dropTarget != nil {
@@ -2423,6 +2439,14 @@ final class MobileViewTreeHost: UIView {
         dragPuckRing.strokeEnd = 0
         dragPuck.layer.addSublayer(dragPuckRing)
 
+        dragPuckImageView.contentMode = .scaleAspectFill
+        dragPuckImageView.clipsToBounds = true
+        dragPuckImageView.isHidden = true
+        dragPuckImageView.isUserInteractionEnabled = false
+        dragPuckImageView.frame = dragPuck.bounds
+        dragPuckImageView.layer.cornerRadius = 29
+        dragPuck.addSubview(dragPuckImageView)
+
         dragPuckLabel.font = .systemFont(ofSize: 12, weight: .heavy)
         dragPuckLabel.textAlignment = .center
         dragPuckLabel.textColor = .black
@@ -2490,21 +2514,96 @@ final class MobileViewTreeHost: UIView {
         return max(1, swirlTracker.count)
     }
 
+    /// The press duration DragSource.HoldDelayMs asks for, clamped to 50...3000 ms;
+    /// nil keeps pan-to-drag.
+    static func dragHoldPressDuration(_ holdDelayMs: Int?) -> TimeInterval? {
+        guard let ms = holdDelayMs, ms > 0 else { return nil }
+        return TimeInterval(max(50, min(3000, ms))) / 1000.0
+    }
+
+    /// Movement in points that cancels a pending hold-to-drag before its delay.
+    static let dragHoldAllowableMovement: CGFloat = 14
+
+    private static func firstImage(in view: UIView) -> UIImage? {
+        if let imgView = view as? UIImageView, let img = imgView.image { return img }
+        for sub in view.subviews {
+            if let img = firstImage(in: sub) { return img }
+        }
+        return nil
+    }
+
+    private func extractDragImage(from mounted: MountedNode) -> UIImage? {
+        if let img = Self.firstImage(in: mounted.innerView) ?? Self.firstImage(in: mounted.rootView) {
+            return img
+        }
+        let target = mounted.rootView
+        guard target.bounds.width > 2, target.bounds.height > 2 else { return nil }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.opaque = false
+        fmt.scale = UIScreen.main.scale
+        let renderer = UIGraphicsImageRenderer(size: target.bounds.size, format: fmt)
+        return renderer.image { ctx in
+            target.layer.render(in: ctx.cgContext)
+        }
+    }
+
+    private func configureDragPuckGeometry(diameter: CGFloat) {
+        let radius = diameter * 0.5
+        dragPuck.bounds = CGRect(x: 0, y: 0, width: diameter, height: diameter)
+        dragPuck.layer.cornerRadius = radius
+        dragPuckImageView.frame = dragPuck.bounds
+        dragPuckImageView.layer.cornerRadius = radius
+        dragPuckLabel.frame = dragPuck.bounds.insetBy(dx: 5, dy: 5)
+        let ringPath = UIBezierPath(arcCenter: CGPoint(x: radius, y: radius), radius: radius + 5, startAngle: -.pi / 2, endAngle: 1.5 * .pi, clockwise: true)
+        dragPuckRing.path = ringPath.cgPath
+        dragPuckBadge.frame = CGRect(x: diameter - 28, y: -5, width: 34, height: 18)
+    }
+
+    private func restoreExtractedView(animated: Bool) {
+        guard let extracted = dragExtractedView else { return }
+        let orig = dragExtractedOriginTransform
+        let origAlpha = dragExtractedOriginAlpha
+        dragExtractedView = nil
+        dragExtractedOriginTransform = .identity
+        dragExtractedOriginAlpha = 1
+        if animated {
+            animateMotion(0.24, damping: 0.76, velocity: 0.4) {
+                extracted.transform = orig
+                extracted.alpha = origAlpha
+            }
+        } else {
+            extracted.transform = orig
+            extracted.alpha = origAlpha
+        }
+    }
+
     @objc private func handleDragPan(_ gr: MobileDragSourcePanRecognizer) {
-        let src = gr.source
-        let pt = gr.location(in: self)
-        switch gr.state {
+        handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
+    }
+
+    @objc private func handleDragHold(_ gr: MobileDragSourceHoldRecognizer) {
+        handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
+    }
+
+    /// Drives a drag from either recognizer. Internal so runtime checks can
+    /// begin and end a drag without synthesizing UIKit touches.
+    func handleDragGesture(src: MobileViewDragSource, view srcView: UIView?, state: UIGestureRecognizer.State, pt: CGPoint, touches: Int) {
+        let isHoldBubble = (src.holdDelayMs ?? 0) > 0 || !(src.extractFromId ?? "").isEmpty
+        let puckOffsetY: CGFloat = isHoldBubble ? 26 : 22
+        switch state {
         case .began:
             cancelAllHolds()
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
+            restoreExtractedView(animated: false)
             activeDragSource = src
-            dragIsRemove = src.multiTouchRemove == true && (gr.numberOfTouches >= 2 || touchCounter.activeTouchCount >= 2)
+            dragIsRemove = src.multiTouchRemove == true && (touches >= 2 || touchCounter.activeTouchCount >= 2)
             let maxCount = max(1, min(99, src.swirlMax ?? 20))
             dragTapCount = src.tapMultiply == true ? min(maxCount, max(1, touchCounter.activeTouchCount)) : 1
             swirlTracker = MobileSwirlTracker(maxCount: maxCount)
             hoveredDropID = nil
+            dragHasExtractedImage = false
             Self.fireHaptic(dragIsRemove ? "rigid" : "heavy")
-            if src.snapshotSource == true, let srcView = gr.view, srcView.bounds.width > 1, srcView.bounds.height > 1 {
+            if src.snapshotSource == true, let srcView, srcView.bounds.width > 1, srcView.bounds.height > 1 {
                 let renderSize = srcView.bounds.size
                 let fmt = UIGraphicsImageRendererFormat()
                 fmt.opaque = false
@@ -2529,23 +2628,84 @@ final class MobileViewTreeHost: UIView {
                 }
             } else {
                 dragSnapshotView.isHidden = true
+                var extractedImg: UIImage?
+                var startCenter = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
+                if let extractID = src.extractFromId, !extractID.isEmpty,
+                   let targetMounted = mountedByID[extractID],
+                   let img = extractDragImage(from: targetMounted) {
+                    extractedImg = img
+                    let targetView = targetMounted.rootView
+                    dragExtractedView = targetView
+                    dragExtractedOriginTransform = targetView.transform
+                    dragExtractedOriginAlpha = targetView.alpha
+                    let targetCenterInSelf = targetView.superview?.convert(targetView.center, to: self) ?? pt
+                    startCenter = CGPoint(
+                        x: pt.x + (targetCenterInSelf.x - pt.x) * 0.28,
+                        y: pt.y + (targetCenterInSelf.y - pt.y) * 0.28
+                    )
+                    if let parent = targetView.superview {
+                        let fingerInParent = convert(pt, to: parent)
+                        let pullX = max(-26, min(26, (fingerInParent.x - targetView.center.x) * 0.22))
+                        let pullY = max(-26, min(26, (fingerInParent.y - targetView.center.y) * 0.22))
+                        let pulled = dragExtractedOriginTransform.translatedBy(x: pullX, y: pullY).scaledBy(x: 0.72, y: 0.72)
+                        let dimmed = dragExtractedOriginAlpha * 0.26
+                        animateMotion(0.28, damping: 0.72, velocity: 0.6) {
+                            targetView.transform = pulled
+                            targetView.alpha = dimmed
+                        }
+                    }
+                }
+                if let extractedImg {
+                    dragHasExtractedImage = true
+                    configureDragPuckGeometry(diameter: 76)
+                    dragPuckImageView.image = extractedImg
+                    dragPuckImageView.isHidden = false
+                    dragPuckLabel.isHidden = true
+                    let tint = Self.color(hex: src.previewTintHex ?? "#F59E0B")
+                    dragPuck.layer.borderWidth = 3
+                    dragPuck.layer.borderColor = tint.withAlphaComponent(0.95).cgColor
+                    dragPuck.layer.shadowRadius = 18
+                    dragPuck.layer.shadowOpacity = 0.92
+                } else {
+                    dragHasExtractedImage = false
+                    configureDragPuckGeometry(diameter: isHoldBubble ? 66 : 58)
+                    dragPuckImageView.image = nil
+                    dragPuckImageView.isHidden = true
+                    dragPuckLabel.isHidden = false
+                    dragPuck.layer.borderWidth = 2
+                    dragPuck.layer.borderColor = UIColor.white.withAlphaComponent(0.85).cgColor
+                    dragPuck.layer.shadowRadius = 14
+                    dragPuck.layer.shadowOpacity = 0.85
+                }
                 refreshDragPuck(src)
                 dragPuck.isHidden = false
-                dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
-                dragPuck.alpha = 1
-                dragPuck.transform = CGAffineTransform(scaleX: 0.65, y: 0.65)
+                dragPuck.center = startCenter
+                dragPuck.alpha = dragHasExtractedImage ? 0.45 : 1
+                dragPuck.transform = dragHasExtractedImage
+                    ? CGAffineTransform(scaleX: 0.32, y: 0.32)
+                    : CGAffineTransform(scaleX: 0.65, y: 0.65)
                 bringSubviewToFront(dragPuck)
-                animateMotion(0.22, damping: 0.68, velocity: 0.8) {
-                    self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                if dragHasExtractedImage {
+                    animateMotion(0.26, damping: 0.62, velocity: 1.0) {
+                        self.dragPuck.center = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
+                        self.dragPuck.alpha = 1
+                        self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                    }
+                } else {
+                    animateMotion(0.22, damping: 0.68, velocity: 0.8) {
+                        self.dragPuck.center = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
+                        self.dragPuck.alpha = 1
+                        self.dragPuck.transform = CGAffineTransform(scaleX: 1.08, y: 1.08)
+                    }
                 }
             }
         case .changed:
             if src.snapshotSource == true && !dragSnapshotView.isHidden {
                 dragSnapshotView.center = CGPoint(x: pt.x, y: pt.y - 16)
             } else {
-                dragPuck.center = CGPoint(x: pt.x, y: pt.y - 22)
+                dragPuck.center = CGPoint(x: pt.x, y: pt.y - puckOffsetY)
             }
-            if src.multiTouchRemove == true && !dragIsRemove && (gr.numberOfTouches >= 2 || touchCounter.activeTouchCount >= 2) {
+            if src.multiTouchRemove == true && !dragIsRemove && (touches >= 2 || touchCounter.activeTouchCount >= 2) {
                 dragIsRemove = true
                 Self.fireHaptic("rigid")
             }
@@ -2589,13 +2749,18 @@ final class MobileViewTreeHost: UIView {
             let dropID = hoveredDropID
             let wasRemove = dragIsRemove
             let count = effectiveDragCount(for: src)
+            let snapBackCenter: CGPoint? = (state != .ended || dropID == nil)
+                ? dragExtractedView?.superview?.convert(dragExtractedView?.center ?? pt, to: self)
+                : nil
             activeDragSource = nil
             dragIsRemove = false
             dragTapCount = 1
             hoveredDropID = nil
+            dragHasExtractedImage = false
             swirlTracker.reset()
             lastDragEndedTime = CACurrentMediaTime()
-            let didDropOnTarget = gr.state == .ended && dropID != nil
+            let didDropOnTarget = state == .ended && dropID != nil
+            restoreExtractedView(animated: true)
             if let hiddenSrc = dragHiddenSourceView {
                 dragHiddenSourceView = nil
                 if !didDropOnTarget {
@@ -2608,8 +2773,13 @@ final class MobileViewTreeHost: UIView {
                     }
                 }
             }
-            animateMotion(0.14, changes: {
-                self.dragPuck.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+            animateMotion(snapBackCenter != nil ? 0.22 : 0.14, changes: {
+                if let back = snapBackCenter {
+                    self.dragPuck.center = back
+                    self.dragPuck.transform = CGAffineTransform(scaleX: 0.30, y: 0.30)
+                } else {
+                    self.dragPuck.transform = CGAffineTransform(scaleX: 0.5, y: 0.5)
+                }
                 self.dragPuck.alpha = 0
                 self.dragSnapshotView.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
                 self.dragSnapshotView.alpha = 0
@@ -2617,6 +2787,9 @@ final class MobileViewTreeHost: UIView {
                 if self.activeDragSource == nil {
                     self.dragPuck.isHidden = true
                     self.dragPuck.transform = .identity
+                    self.dragPuckImageView.image = nil
+                    self.dragPuckImageView.isHidden = true
+                    self.dragPuckLabel.isHidden = false
                     self.dragSnapshotView.isHidden = true
                     self.dragSnapshotView.transform = .identity
                 }
@@ -2626,7 +2799,7 @@ final class MobileViewTreeHost: UIView {
                 dz.highlightView.alpha = 0
                 dz.bannerLabel.alpha = 0
             }
-            if gr.state == .ended, let dropID, let target = dropZones.first(where: { $0.id == dropID }) {
+            if state == .ended, let dropID, let target = dropZones.first(where: { $0.id == dropID }) {
                 Self.fireHaptic(wasRemove ? "medium" : "heavy")
                 dispatchDrop(src, on: dropID, zone: target.zone, count: count, remove: wasRemove)
             }
@@ -3952,6 +4125,14 @@ private final class MobileWrapperAccessibilityElement: UIAccessibilityElement {
 }
 
 private final class MobileDragSourcePanRecognizer: UIPanGestureRecognizer {
+    let source: MobileViewDragSource
+    init(source: MobileViewDragSource, target: Any?, action: Selector?) {
+        self.source = source
+        super.init(target: target, action: action)
+    }
+}
+
+final class MobileDragSourceHoldRecognizer: UILongPressGestureRecognizer {
     let source: MobileViewDragSource
     init(source: MobileViewDragSource, target: Any?, action: Selector?) {
         self.source = source
