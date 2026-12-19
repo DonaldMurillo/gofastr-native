@@ -1,0 +1,85 @@
+package blockeditor
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
+)
+
+// WebViewPath is where the WebView adapter posts save and cancel requests to
+// Go. Mount WebViewHandler there for POST next to the renderer's action route:
+//
+//	app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
+const WebViewPath = "/_blockeditor/save"
+
+const maxWebViewSaveBody = extension.MaxComponentPayload
+
+type webViewSaveRequest struct {
+	Session  string `json:"session"`
+	Title    string `json:"title,omitempty"`
+	Markdown string `json:"markdown,omitempty"`
+	Cancel   bool   `json:"cancel,omitempty"`
+}
+
+// WebViewHandler receives same-origin POST save and cancel requests from the
+// WebView adapter and dispatches them to Save or Cancel in Go.
+func WebViewHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "method not allowed"))
+			return
+		}
+
+		body, err := io.ReadAll(io.LimitReader(r.Body, int64(maxWebViewSaveBody)+1))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "invalid save request"))
+			return
+		}
+		if len(body) > maxWebViewSaveBody {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "request body too large"))
+			return
+		}
+
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		var req webViewSaveRequest
+		if err := dec.Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "invalid save request"))
+			return
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "invalid save request"))
+			return
+		}
+		if !validSaveSession(req.Session) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, encodeSaveResult(false, "invalid save session"))
+			return
+		}
+
+		if req.Cancel {
+			if !cancelSession(req.Session) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, encodeSaveResult(false, "unknown save session"))
+				return
+			}
+			_, _ = io.WriteString(w, encodeSaveResult(true, ""))
+			return
+		}
+
+		_, _ = io.WriteString(w, Save(req.Session, req.Title, req.Markdown))
+	})
+}

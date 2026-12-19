@@ -85,7 +85,7 @@ jobs:
           macos_desktop=$(has_match 'gofastr-native/(internal/swiftcheck|render/(desktop|macos)(/.*)?)$')
           macos_uikit=$(has_match 'gofastr-native/render/ios$')
           macos_canvas=$(has_match 'gofastr-native/extension/canvas$')
-          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car))$')
+          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car|blockeditor))$')
 
           {
             echo "all=false"
@@ -886,7 +886,8 @@ jobs:
             ./extension/health \
             ./extension/watch \
             ./extension/car \
-            -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car)'
+            ./extension/blockeditor \
+            -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car|Adapter|Foundation)'
           go test -v -count=1 -timeout=12m ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
 
       - name: Optimized UIKit WMO simulator compile

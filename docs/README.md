@@ -23,6 +23,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Application lifecycle](mobile-lifecycle.md)
 - [Presentation and selection behaviors](presentation-behaviors.md)
 - [Inline text composer](composer.md): `Screen.Composer` for chat-style send bars.
+- [Block rich-text editor](blockeditor.md): `gofastr.blockeditor/v1` across UIKit, native Android and WebView with Go-owned saves.
 - [Editor behavior](editor-behavior.md): checkpoints and drafts with the `behavior` package.
 - [Image previews](image-previews.md)
 - [Maps](maps.md): MapKit on iOS, Android raster maps and routes, and WebView tiles.

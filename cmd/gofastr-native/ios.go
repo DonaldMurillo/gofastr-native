@@ -222,6 +222,10 @@ func (a app) IOSCaptureBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind")
 }
 
+func (a app) IOSBlockEditorBinding() bool {
+	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/blockeditor/blockeditorbind")
+}
+
 func (a app) iosCameraUsage() string {
 	if a.Renderer != "native" || a.HostTemplate != "" || a.CameraUsage != defaultCameraUsage {
 		return a.CameraUsage

@@ -69,6 +69,59 @@ navigating away. Authoring rules are in [inline text composer](../composer.md).
   keyboard/IME composition on a device, VoiceOver, and TalkBack runs are
   **NOT RUN**.
 
+Compiled block rich-text editor (`extension/blockeditor`,
+`gofastr.blockeditor/v1`) provides a generic Notion-style block editor
+component across UIKit, native Android, and mobile WebView. Documents support
+a stable ID, title, subtitle, badge, Markdown body, read-only mode, custom
+placeholder, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
+from `RegisterSave`. Component payloads carry zero raw URLs, HTTP headers, or
+credentials. `ParseMarkdown` and `RenderMarkdown` round-trip eleven block kinds
+(`heading1`, `heading2`, `heading3`, `paragraph`, `todo`, `bullet`, `numbered`,
+`quote`, `code`, `callout`, `divider`), including empty heading/list markers
+and dynamic backtick fences, bounded to `MaxBlocks` (2000). Native iOS and
+Android adapters save and cancel through `blockeditorbind` (`IOSBlockEditorBridge`
+wired by `cmd/gofastr-native` on iOS; `blockeditorbind.Blockeditorbind` on
+Android), and WebView posts same-origin JSON (`credentials: 'same-origin'`,
+`redirect: 'manual'`) to `WebViewHandler` at `/_blockeditor/save` (with
+`keepalive: true` cancel reporting). Adapters disable saving when read-only or
+when `SaveSession` is empty (never faking `"Saved"`), guard duplicate in-flight
+saves, generation-fence completion callbacks, preserve active editing and
+in-flight save state across same-ID updates, cancel in-flight saves on document
+switch, read-only transition, session change, suspend, or dispose, preserve
+pre-existing soft line breaks on Android edits without dropping trailing text
+at `MaxBlocks`, and expose platform accessibility labels, heading traits/roles,
+and live status announcements. Desktop GPU (`render/desktop`), AppKit
+(`render/macos`), Linux GTK (`render/linux`), Win32 (`render/windows`),
+`nativeframe`, and the TUI (`render/tui` and the `tui` module) do not render
+`gofastr.blockeditor/v1` and treat it as unsupported with no silent fallback.
+See [block rich-text editor](../blockeditor.md).
+
+Verification of `extension/blockeditor`: Linux CI (`test-extensions`) runs Go
+unit tests (Markdown round-trip, `Document`/`ContentBlock`/destination bounds,
+`MaxComponentPayload` cap, `RegisterSave`/`Save`/`Cancel`/`Status` session cap
+and cancellation, `WebViewHandler` 405/400/413/404/200 and cancel reporting,
+`extensionlint.Static`, and `extensiontest.Check`), Node WebView adapter tests
+(`TestWebViewAdapterRuns`: mount, accessibility attributes, read-only/no-session
+guards, dirty-state preservation, Shift+Enter vs Enter split, slash menu,
+same-origin/manual-redirect save, duplicate-save guard, generation fences on
+resolve and reject, and `keepalive` cancel reporting), and host JVM tests
+(`TestAndroidCoreOnJVM`: Java Markdown codec, `DocumentData` validation,
+`parseSaveOk`, Enter-split soft-newline and `MAX_BLOCKS` text preservation, and
+mock-bridge `SaveCoordinator` lifecycle/fencing/cancel). macOS CI
+(`macos-extensions`) runs `TestIOSAdapterCompilesAgainstSDK` (typechecking
+`GofastrBlockEditor.swift` and `IOSBlockEditorBridge` wiring against the iOS
+Simulator SDK and `render/ios`) and `TestIOSFoundationMarkdownAndDecode`
+(running Swift Foundation decode, Markdown codec, and mock-bridge
+`GofastrBlockEditorSaveCoordinator` save/error/duplicate-guard/fence/cancel
+tests). `cmd/gofastr-native` tests (`TestIOSBlockEditorExtensionPackaging`)
+verify `IOSBlockEditorBinding` discovery and `NativeApp.swift.tmpl` bridge
+generation, and `TestAndroidAdapterCompilesAgainstSDK` compiles
+`BlockEditorCore.java` and `GofastrBlockEditor.java` with
+`javac --release 11 -Xlint:all -Werror` against the Android SDK and
+`render/android` API 2 seams when `android.jar` is present. Live iOS Simulator,
+Android emulator, physical device, keyboard/IME composition, VoiceOver, and
+TalkBack runs are **NOT RUN**.
+
 ## v0.8.0
 
 `ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
