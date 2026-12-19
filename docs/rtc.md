@@ -1,0 +1,187 @@
+# WebRTC call and huddle stage
+
+`extension/rtc` (`gofastr.rtc/v1`) provides a compiled WebRTC voice/video call
+and multi-party huddle stage component across UIKit, native Android, and mobile
+WebView. Adapters speak GoFastr's `battery/rtc` `/rtc/signal` WebSocket wire
+protocol (`snapshot`, `roster`, `join`, `leave`, `signal` `offer`/`answer`/`ice`,
+`status`, `iceServers`).
+
+```go
+wsURL := rtc.BuildSignalWSURL("https://chat.example.com", "/rtc/signal?room=call-1")
+sigSession, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{
+	WSURL:     wsURL,
+	AuthToken: bearerToken,
+})
+if err != nil {
+	return err
+}
+defer closeSig()
+
+comp, err := rtc.Block("call_stage", rtc.Session{
+	ID:               "call-1",
+	Room:             "call-1",
+	Title:            "Team Huddle",
+	Mode:             rtc.ModeHuddle,
+	Kind:             rtc.KindAudio,
+	State:            rtc.StateActive,
+	ViewerID:         "u-1",
+	ViewerName:       "Alex Rivera",
+	SignalingSession: sigSession,
+	LeaveEvent:       "leave_call",
+	EndAllEvent:      "end_all_call",
+}, map[string]string{
+	"leave_call":   "/calls/1/leave",
+	"end_all_call": "/calls/1/end",
+})
+```
+
+Register `rtc.Definition()` with `nativeui.NewWithExtensions`. For WebView apps
+using `SignalingSession`, mount `rtc.WebViewHandler()` at `rtc.WebViewPath`
+(`/_rtc/signal`) for `POST` requests next to the renderer's action route:
+
+```go
+app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
+```
+
+## Schema and bounds
+
+`Session` fields carried in `extension.Component.Payload`:
+
+| Field | JSON key | Rules |
+| --- | --- | --- |
+| `ID` | `id` | Required safe token (`behavior.SafeToken`), at most 128 bytes. |
+| `Room` | `room` | Plain single-line UTF-8, no control characters, at most 256 bytes. |
+| `Title` | `title` | Plain single-line UTF-8, no control characters, at most 256 bytes. |
+| `Mode` | `mode` | `""`, `"direct"`, or `"huddle"`. |
+| `Kind` | `kind` | `""`, `"audio"`, or `"video"`. |
+| `State` | `state` | `""`, `"ringing"`, `"active"`, `"connecting"`, or `"ended"`. |
+| `StartedAt` / `AnsweredAt` | `startedAt` / `answeredAt` | Non-negative Unix seconds. |
+| `ViewerID` / `ViewerName` | `viewerId` / `viewerName` | Plain single-line UTF-8, at most 128 bytes. |
+| `ConnectionLabel` | `connectionLabel` | Plain single-line UTF-8, at most 128 bytes. |
+| `ServerURL` | `serverUrl` | Optional display/metadata `https://` or loopback `http://` URL without userinfo or credential query parameters (never used as an engine WebView base URL). |
+| `WSURL` | `wsUrl` | Optional credential-free `wss://` (or loopback `ws://`) URL without userinfo, fragments, or credential query parameters (`token`, `access_token`, `auth`, `key`, `secret`, `password`, `jwt`, `session`, `bearer`). |
+| `SignalingSession` | `signalingSession` | Optional opaque Go signaling token (`rtc-<hex>`, validated as `behavior.SafeToken`). |
+| `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
+| `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
+| `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
+
+`Block` validates the component identity, `Session`, destinations (routes up to
+4096 bytes), and the 2 MiB component payload cap (`extension.MaxComponentPayload`).
+Unknown JSON fields are rejected on decode.
+
+## Go-owned signaling and credential trust model
+
+Component payloads and WebSocket URLs never carry bearer tokens or secrets:
+
+- `BuildSignalWSURL(serverURL, signalPath)` converts `https://`/`wss://` to
+  `wss://` and loopback `http://`/`ws://` (`localhost`, `127.0.0.1`, `::1`) to
+  `ws://`, rejects userinfo, non-loopback plaintext schemes, host overrides,
+  forbidden URL characters, and any credential query parameter, and strips URL
+  fragments.
+- `RegisterSignaling(SignalingConfig{WSURL, AuthToken})` validates `WSURL`,
+  refuses cleartext `ws://` whenever `AuthToken` is non-empty, stores
+  `AuthToken` exclusively in Go process memory behind a random opaque
+  `rtc-<hex>` token (capped at 32 active sessions), and dials the remote
+  signaling server using Go's standard library with
+  `Authorization: Bearer <AuthToken>` in the WebSocket HTTP upgrade header.
+- **Native iOS and Android (`extension/rtc/rtcbind`)**: bound by `gomobile`
+  beside the app package (`"bind": ["rtcbind"]`). On iOS, `cmd/gofastr-native`
+  wires `GofastrRTCComponent.bridge` (`IOSRTCBridge`) to `RtcbindConnect`,
+  `RtcbindSend`, `RtcbindPoll`, and `RtcbindClose`. On Android, `GofastrRTC`
+  calls `rtcbind.Rtcbind`.
+- **WebView (`WebViewPath` / `WebViewHandler`)**: `rtc.js` posts same-origin
+  JSON (`credentials: "same-origin"`, `redirect: "manual"`) to `/_rtc/signal`
+  with `{op: "connect"|"send"|"poll"|"close", session, message}` (and
+  `keepalive: true` on `close`). `WebViewHandler` enforces `POST`-only (`405`),
+  bounded body size (`413`), strict JSON decoding (`400`), and
+  `Cache-Control: no-store`.
+- **Opaque hidden WebRTC engine origin**: on both iOS (`WKWebView` with
+  `websiteDataStore = .nonPersistent()`) and Android (`WebView` with third-party
+  cookies disabled and DOM storage disabled), the hidden WebRTC media engine
+  loads inline HTML under the opaque origin `https://rtc.gofastr.local/`—never
+  under `serverUrl`—and only grants media capture permissions to main-frame
+  requests matching `https://rtc.gofastr.local`.
+
+## Explicit Answer and Join gate
+
+Mounting or updating `gofastr.rtc/v1` never calls `getUserMedia` or opens
+signaling automatically—including when `state` is `"ringing"`, `"connecting"`,
+or `"active"`:
+
+- When `state` is `"ringing"`, all three adapters start in an incoming-call gate
+  with explicit **Answer** (and **Answer Video** for video calls) and
+  **Decline** controls.
+- Otherwise, adapters start in a ready-to-join gate with an explicit **Join
+  Call** or **Join Huddle** control alongside **Leave**/**End**.
+- Media capture and signaling begin only after the user explicitly taps
+  **Answer**, **Answer Video**, **Join Call**, or **Join Huddle**.
+- On iOS, `WKWebView`'s media capture permission delegate requires all three of:
+  an explicit user join, main-frame origin match on `https://rtc.gofastr.local`,
+  and the required `Info.plist` purpose string (`NSMicrophoneUsageDescription`,
+  plus `NSCameraUsageDescription` when video is requested).
+- On Android, suspending (`suspend()`) stops and releases all media tracks,
+  tears down the engine `WebView`, closes the Go signaling session, and restores
+  `AudioManager` routing. On iOS, entering the background similarly tears down
+  the `WKWebView`, stops tracks, closes Go signaling, and deactivates
+  `AVAudioSession`.
+
+## Runtime bounds
+
+All three adapters and the Go signaling client enforce fixed upper bounds:
+
+- Signaling message frame size: 64 KiB (`MaxSignalingMessageBytes`)
+- Inbound and outbound signaling queues: 64 messages (`MaxSignalingQueue`)
+- SDP size: 64 KiB; ICE candidate size: 4 KiB; pending ICE queue per peer: 64
+- Per-peer signal processing queue depth: 64
+- Concurrent peer connections: 16 (`MaxPeers`)
+- Reconnect retries: at most 5 (`MaxSignalingRetries`), resetting only after a
+  valid server message is received (never blindly on socket open) and stopping
+  immediately on terminal close codes (`1000`, `4003`, `4401`, `4403`, `4404`,
+  `4409`, `4410`)
+
+## OS permissions and build flags
+
+- **Android (`gofastr-native.extension.json`)**: declares
+  `android.permission.RECORD_AUDIO`, `android.permission.CAMERA`,
+  `android.permission.MODIFY_AUDIO_SETTINGS`, and `android.permission.INTERNET`.
+  Runtime `RECORD_AUDIO` and `CAMERA` permissions are requested through
+  `ExtensionHost.requestExtensionPermissions` only after the user joins.
+- **iOS (`gofastr-native.extension.json` and CLI flags)**: declares
+  `NSMicrophoneUsageDescription` and `NSCameraUsageDescription` in
+  `ios.usageDescriptions`. Because iOS builds require app-supplied camera and
+  microphone purpose strings, pass `--microphone-usage` (and `--camera-usage`
+  for video calls) to `gofastr-native build` / `run`. At runtime,
+  `GofastrRTC.swift` checks `Info.plist` via `hasPurpose` before granting
+  capture and shows a clear status notice if either purpose string is missing.
+- **WebView builds**: `gofastr-native.extension.json` declares `"camera"` under
+  `webview.permissions`; microphone access on WebView shells is opt-in per app
+  via `--microphone-usage` (and `--camera-usage` for custom camera purpose text).
+
+## Platform differences and accessibility
+
+- **UIKit full-screen modal overlay**: on iOS, `GofastrRTCStageView` mounts a
+  full-screen modal overlay (`accessibilityViewIsModal = true`) over the hosting
+  `UIViewController`, hiding navigation and tab bars while the stage is mounted
+  and restoring them on `dispose()`. VoiceOver announcements are posted on call
+  state, mute, speaker, and notice updates, and all controls expose
+  `accessibilityLabel` and `accessibilityValue`.
+- **Android**: all dock, pre-join, and End All buttons set dynamic
+  `contentDescription` labels, and both the status label and notice banner use
+  `ACCESSIBILITY_LIVE_REGION_POLITE`. Speaker/earpiece routing controls
+  `AudioManager.setSpeakerphoneOn` in `MODE_IN_COMMUNICATION`.
+- **WebView**: `rtc.js` sets `role="status"` and `aria-live="polite"` on both
+  the status pill and notice banner, sets `aria-label` on every button, and
+  intentionally omits the Speaker/Earpiece button because standard browser
+  WebViews do not expose native earpiece/speaker audio routing controls.
+
+Live iOS Simulator, Android emulator, physical device, camera/microphone prompt,
+live WebRTC media, VoiceOver, and TalkBack runs have not yet been executed; see
+[project status](design/status.md).
+
+## Unsupported renderers
+
+Desktop GPU (`render/desktop`), macOS AppKit (`render/macos`), Linux GTK 4
+(`render/linux`), Win32 (`render/windows`), `nativeframe` (`render/nativeframe`),
+and the terminal renderer (`render/tui` and the `tui` module) do not render
+`gofastr.rtc/v1` and treat it as an unsupported compiled component with no
+silent fallback.
