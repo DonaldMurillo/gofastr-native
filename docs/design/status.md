@@ -2,6 +2,66 @@
 
 ## Unreleased
 
+Theme-aware form controls and chrome propagation (`Screen.Theme`) across UIKit,
+native Android, and WebView:
+- **UIKit (`render/ios/GofastrNative.swift`, `GofastrFieldControl.swift`,
+  `GofastrFormControls.swift`, `GofastrViewTreeControls.swift`,
+  `GofastrViewTree.swift`, `GofastrNavigation.swift`)**: `MobileFormChrome`
+  derives input surfaces (`+6%` dark / `-3%` light) and 1pt borders (`+32%`
+  dark / `-36%` light) from `Screen.Theme.Background.SolidHex`, inferring
+  `.dark`/`.light` `interfaceStyle` and `keyboardAppearance` from `solidHex`
+  luminance when `appearance` is omitted, and falling back to
+  `.secondarySystemBackground` and `.separator` (re-resolving
+  `layer.borderColor` in `traitCollectionDidChange`). Non-document form inputs
+  (`UITextField`, `MobileNumberTextField`, `MobileSecureInputField`,
+  `MobileMultilineTextView` with `frameLayoutGuide`-pinned placeholder label
+  and VoiceOver `accessibilityHint`, and `MobileTypedControl` `select` with
+  trailing `chevron.up.chevron.down` indicator), `MobileViewTextInput`, and
+  `MobileComposerBar` render with rounded surfaces, borders, dynamic `.label`/
+  `.placeholderText` ink, and matching `keyboardAppearance`; document-style
+  forms (`form.style == "document"`) retain borderless prose styling.
+  `applyTheme()` scopes shared `navigationController`, `tabBarController`, and
+  `view.window` updates to the active, visible, non-modal top controller, avoids
+  clobbering a host app's pre-existing container `overrideUserInterfaceStyle`,
+  and resets control `tintColor` to `nil` when `accentHex` is absent.
+- **Native Android (`render/android/Appearance.java`, `GofastrActivity.java`,
+  `ViewTree.java`)**: `Appearance`, `GofastrActivity`, and `ViewTree`
+  `TextInputControl` resolve `Screen.Theme` (`appearance`, `background`,
+  `accentHex`) for form inputs (single-line, multiline, number, secure, and
+  `select` with RTL-safe trailing dropdown chevron), composable `text-input`
+  nodes (persisting themed chrome across mount, patch, and theme or night-mode
+  updates), composer bars, and theme-derived selected tab pills. `onAccent()`
+  picks white or dark ink by comparing WCAG 2.1 relative-luminance contrast
+  ratios, modal sheets refresh only their own subtree without bleeding onto
+  underlying screens, and borderless prose fields (`title`/`body`/`multiline`)
+  are used only when `form.style == "document"` (matching UIKit).
+- **WebView (`render/webview/webview.go`, `webview.css`, `webview.js`)**: emits
+  `data-gfw-themed`, `data-gfw-appearance`, and CSP-safe `data-gfw-vstyle`
+  custom properties (`--gfw-screen-bg`, `--gfw-input-surface`,
+  `--gfw-input-border`, `--gfw-accent`, `--color-primary`, `--gfm-accent`, and
+  WCAG-derived `--gfw-composer-send-fg`) on `[data-gfw-screen]`, adds dark
+  `--color-danger`, and synchronizes screen theme attributes and inline custom
+  properties across `state.live.refresh`.
+- **Contrast and renderer gaps**: derived borders (`+32%` dark / `-36%` light)
+  reach roughly 2.5:1–2.8:1 against typical dark (`#0b0e14`) and light
+  (`#ffffff`) canvases and ~2.35:1–2.5:1 against input surfaces. Placeholder ink
+  uses platform muted defaults: WebView and Android reach ~6.7:1–6.9:1 on dark
+  (`#0b0e14`) and ~5.35:1 on light (`#ffffff`), while UIKit `.placeholderText`
+  (30% alpha) comes out at ~2.48:1 dark (`#1a1c22`) and ~1.71:1 light
+  (`#f7f7f7`); mid-tone canvases (luma ~0.4–0.6) can drop both input text
+  (~3.5:1–4.2:1) and placeholders (~1.3:1–1.7:1) below 4.5:1. High-contrast
+  preferences (`prefers-contrast: more`, iOS Increase Contrast, and Windows
+  `forced-colors`) are not yet handled. Twin renderers — Desktop GPU form
+  fields, AppKit, Win32, Linux GTK, `nativeframe`, and the TUI — do not apply
+  `Screen.Theme` to form inputs.
+- **Verification**: `gofmt`, `go vet`, `internal/repocheck`, `render/webview`
+  Go and Node DOM tests, `render/android` Go and JVM unit tests, and
+  `render/ios` source-contract, wire, `-O` UIKit simulator compile/link, and
+  Mac Catalyst UIKit runtime checks (`TestUIKitFormAndProgressRuntime` and
+  `TestUIKitComposerRuntime`). Android emulator/device runs, TalkBack,
+  VoiceOver, Dynamic Type at accessibility sizes, RTL layout, IME behavior, and
+  live browser visual checks are **NOT RUN**.
+
 `Screen.Composer` (`nativeui.Composer`) pins an inline text composer bar to the
 bottom of a screen so users can submit text to a declared route action without
 navigating away. Authoring rules are in [inline text composer](../composer.md).

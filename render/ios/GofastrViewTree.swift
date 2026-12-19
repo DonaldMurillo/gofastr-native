@@ -111,6 +111,7 @@ final class MobileViewTreeHost: UIView {
         let delay: Double
         let duration: Double
     }
+    private var currentTheme: MobileScreenTheme?
     private var mountedOneShotAnims: [String: MountedOneShotAnim] = [:]
     private var seenOneShotAnimIDs = Set<String>()
 
@@ -880,6 +881,19 @@ final class MobileViewTreeHost: UIView {
         onAction?(action, values)
     }
 
+    func applyTheme(_ theme: MobileScreenTheme?) {
+        currentTheme = theme
+        let chrome = MobileFormChrome(theme: theme)
+        func walk(_ mounted: MountedNode?) {
+            guard let mounted else { return }
+            if let input = mounted.innerView as? MobileViewTextInput {
+                input.applyChrome(chrome)
+            }
+            for child in mounted.children { walk(child) }
+        }
+        walk(rootMounted)
+    }
+
     /// Shows a control's node: on mount (prev is nil) and after each in-place update.
     private func configureControl(_ m: MountedNode, prev: MobileViewNode?) {
         let node = m.node
@@ -890,6 +904,7 @@ final class MobileViewTreeHost: UIView {
             image.update(node)
             image.accessibilityIdentifier = identifier
         case let input as MobileViewTextInput:
+            input.applyChrome(MobileFormChrome(theme: currentTheme))
             input.configure(node, label: label)
             // An unchanged value leaves the text and caret alone.
             if prev == nil || prev?.value != node.value { input.setValue(node.value ?? "") }

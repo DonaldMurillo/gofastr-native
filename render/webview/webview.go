@@ -8,6 +8,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -472,8 +474,136 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		content = append(content, tabMarkup(screen))
 	}
 	encoded, _ := json.Marshal(config)
-	return rendererStyle.WrapHTML(render.Tag("div", map[string]string{"data-gfw-screen": "", "data-gfw-config": string(encoded),
-		"data-gfw-capabilities": `{"sheet":"full-page","presentation":"modal-overlay","share":"system-or-copy","haptic":"vibration-or-announcement","announcement":"aria-live","draft":"session-storage"}`}, mobileui.Screen(page, content...)))
+	screenAttrs := map[string]string{
+		"data-gfw-screen":       "",
+		"data-gfw-config":       string(encoded),
+		"data-gfw-capabilities": `{"sheet":"full-page","presentation":"modal-overlay","share":"system-or-copy","haptic":"vibration-or-announcement","announcement":"aria-live","draft":"session-storage"}`,
+	}
+	applyScreenThemeAttrs(screen.Theme, screenAttrs)
+	return rendererStyle.WrapHTML(render.Tag("div", screenAttrs, mobileui.Screen(page, content...)))
+}
+
+func applyScreenThemeAttrs(theme *nativeui.ScreenTheme, attrs map[string]string) {
+	if theme == nil {
+		return
+	}
+	attrs["data-gfw-themed"] = "true"
+	if theme.Appearance == "dark" || theme.Appearance == "light" {
+		attrs["data-gfw-appearance"] = theme.Appearance
+	}
+	var styles []string
+	if theme.Background != nil {
+		if bg := cssFill(*theme.Background); bg != "" {
+			styles = append(styles, "--gfw-screen-bg:"+bg)
+		}
+		if hex := theme.Background.SolidHex; hex != "" {
+			if r, g, b, normalized, ok := parseHexRGB(hex); ok {
+				dark := theme.Appearance == "dark" || (theme.Appearance != "light" && (0.2126*float64(r)+0.7152*float64(g)+0.0722*float64(b))/255.0 < 0.5)
+				if _, has := attrs["data-gfw-appearance"]; !has {
+					if dark {
+						attrs["data-gfw-appearance"] = "dark"
+					} else {
+						attrs["data-gfw-appearance"] = "light"
+					}
+				}
+				surface := adjustHexBrightness(r, g, b, func() float64 {
+					if dark {
+						return 0.06
+					}
+					return -0.03
+				}())
+				border := adjustHexBrightness(r, g, b, func() float64 {
+					if dark {
+						return 0.32
+					}
+					return -0.36
+				}())
+				styles = append(styles,
+					"--color-bg:"+normalized,
+					"--gfm-bg:"+normalized,
+					"--color-surface:"+surface,
+					"--gfm-surface:"+surface,
+					"--gfw-input-surface:"+surface,
+					"--color-border:"+border,
+					"--gfm-border:"+border,
+					"--gfw-input-border:"+border,
+				)
+			}
+		}
+	}
+	if theme.AccentHex != "" {
+		if ar, ag, ab, normalized, ok := parseHexRGB(theme.AccentHex); ok {
+			styles = append(styles,
+				"--gfw-accent:"+normalized,
+				"--color-primary:"+normalized,
+				"--gfm-accent:"+normalized,
+				"--gfw-composer-send-fg:"+composerSendForeground(ar, ag, ab),
+			)
+		}
+	}
+	if len(styles) > 0 {
+		attrs["data-gfw-vstyle"] = strings.Join(styles, ";")
+	}
+}
+
+func parseHexRGB(hex string) (uint8, uint8, uint8, string, bool) {
+	clean := strings.TrimPrefix(strings.TrimSpace(hex), "#")
+	if len(clean) != 6 && len(clean) != 8 {
+		return 0, 0, 0, "", false
+	}
+	rv, err1 := strconv.ParseUint(clean[0:2], 16, 8)
+	gv, err2 := strconv.ParseUint(clean[2:4], 16, 8)
+	bv, err3 := strconv.ParseUint(clean[4:6], 16, 8)
+	if err1 != nil || err2 != nil || err3 != nil {
+		return 0, 0, 0, "", false
+	}
+	if len(clean) == 8 {
+		if _, err4 := strconv.ParseUint(clean[6:8], 16, 8); err4 != nil {
+			return 0, 0, 0, "", false
+		}
+	}
+	return uint8(rv), uint8(gv), uint8(bv), "#" + strings.ToLower(clean), true
+}
+
+func relativeLuminance(r, g, b uint8) float64 {
+	linear := func(c uint8) float64 {
+		s := float64(c) / 255.0
+		if s <= 0.04045 {
+			return s / 12.92
+		}
+		return math.Pow((s+0.055)/1.055, 2.4)
+	}
+	return 0.2126*linear(r) + 0.7152*linear(g) + 0.0722*linear(b)
+}
+
+func composerSendForeground(r, g, b uint8) string {
+	accentL := relativeLuminance(r, g, b)
+	darkL := relativeLuminance(0x11, 0x18, 0x27)
+	whiteContrast := (1.0 + 0.05) / (accentL + 0.05)
+	darkContrast := (accentL + 0.05) / (darkL + 0.05)
+	if whiteContrast >= darkContrast {
+		return "#ffffff"
+	}
+	return "#111827"
+}
+
+func adjustHexBrightness(r, g, b uint8, delta float64) string {
+	adj := func(c uint8) uint8 {
+		v := float64(c)
+		if delta >= 0 {
+			v = v + (255.0-v)*math.Min(1, delta)
+		} else {
+			v = v * math.Max(0, 1+delta)
+		}
+		if v < 0 {
+			v = 0
+		}
+		if v > 255 {
+			v = 255
+		}
+		return uint8(math.Round(v))
+	}
+	return fmt.Sprintf("#%02x%02x%02x", adj(r), adj(g), adj(b))
 }
 
 func hidden(name, value string) render.HTML {

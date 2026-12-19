@@ -58,6 +58,29 @@ This repository holds two Go modules, tagged separately:
 - UIKit: navigation titles and tab placeholder titles are set when the
   controller is created, so bar titles appear without a flash after layout.
 
+### Fixed
+
+- Make form inputs, composer bars, composable text inputs, and navigation/tab
+  chrome honor `Screen.Theme` (`appearance`, `background.solidHex`, and
+  `accentHex`) across UIKit, native Android, and WebView:
+  - UIKit derives input surfaces and borders from `Screen.Theme` (inferring
+    dark/light interface style and keyboard appearance from `solidHex` when
+    `appearance` is omitted), adds a placeholder label to multiline form fields
+    and a trailing chevron to `select` buttons, resets accent tint when a
+    screen has no theme, and prevents modal sheets or offscreen screens from
+    mutating shared window or container chrome.
+  - Native Android applies `Screen.Theme` across form inputs, `ViewTree`
+    `text-input` nodes (preserving themed chrome across mount, patch, and theme
+    or night-mode changes), composer bars, scoped modal sheets, and
+    theme-derived selected tab pills; uses WCAG relative-luminance contrast for
+    `onAccent()` ink; tints RTL-safe relative compound icons; and renders
+    borderless prose fields (`title`/`body`/`multiline`) only when
+    `form.style == "document"` (matching UIKit).
+  - WebView emits validated `data-gfw-themed`, `data-gfw-appearance`, and
+    CSP-safe `data-gfw-vstyle` variables (including dark `--color-danger` and
+    WCAG-derived `--gfw-composer-send-fg`) and synchronizes them across live
+    screen refreshes.
+
 ## v0.8.0 (2026-12-18)
 
 ### Composable views, gestures, and runtime

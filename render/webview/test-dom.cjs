@@ -77,6 +77,7 @@ class Element extends Target {
   hasAttribute(name) { return this.attributes.has(name); }
   removeAttribute(name) {
     this.attributes.delete(name);
+    if (name.startsWith('data-')) delete this.dataset[name.slice(5).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())];
     if (name === 'src') delete this.src;
     if (name === 'disabled') this.disabled = false;
     if (name === 'readonly') this.readOnly = false;
@@ -108,6 +109,12 @@ class Element extends Target {
     this._text = '';
     for (const child of [...this.childNodes]) child.remove();
     this.append(...children);
+  }
+  replaceWith(...nodes) {
+    if (!this.parent) return;
+    const parent = this.parent;
+    for (const node of nodes) parent.insertBefore(node, this);
+    this.remove();
   }
   remove() {
     if (this.parent) {

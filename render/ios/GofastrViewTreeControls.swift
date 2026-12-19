@@ -321,6 +321,9 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
     let field: UITextField?
     let area: UITextView?
     private let placeholderLabel = UILabel()
+    private var currentChrome = MobileFormChrome(theme: nil)
+    private var customTextColor: UIColor?
+    private var currentPlaceholder: String?
     private var maxLength = 0
     private var dirty = false
     private var changeTimer: Timer?
@@ -333,17 +336,21 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
             let view = UITextView()
             view.isScrollEnabled = false
             view.backgroundColor = .secondarySystemBackground
-            view.layer.cornerRadius = 8
+            view.layer.cornerRadius = MobileFormChrome.cornerRadius
             view.layer.cornerCurve = .continuous
-            view.textContainerInset = UIEdgeInsets(top: 8, left: 6, bottom: 8, right: 6)
+            view.layer.borderWidth = MobileFormChrome.borderWidth
+            view.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
+            view.textContainer.lineFragmentPadding = 0
             view.font = .preferredFont(forTextStyle: .body)
+            view.textColor = .label
             view.adjustsFontForContentSizeCategory = true
             area = view
             field = nil
         } else {
             let view = UITextField()
-            view.borderStyle = .roundedRect
+            view.borderStyle = .none
             view.font = .preferredFont(forTextStyle: .body)
+            view.textColor = .label
             view.adjustsFontForContentSizeCategory = true
             view.clearButtonMode = .whileEditing
             field = view
@@ -362,24 +369,27 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
         if let field {
             field.delegate = self
             field.addTarget(self, action: #selector(textChanged), for: .editingChanged)
-            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 36).isActive = true
+            field.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         }
         if let area {
             area.delegate = self
             placeholderLabel.textColor = .placeholderText
             placeholderLabel.font = area.font
+            placeholderLabel.adjustsFontForContentSizeCategory = true
             placeholderLabel.numberOfLines = 0
+            placeholderLabel.isUserInteractionEnabled = false
             placeholderLabel.isAccessibilityElement = false
             placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
             area.addSubview(placeholderLabel)
             NSLayoutConstraint.activate([
-                placeholderLabel.topAnchor.constraint(equalTo: area.topAnchor, constant: 8),
-                placeholderLabel.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 11),
-                placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: area.widthAnchor, constant: -22),
+                placeholderLabel.topAnchor.constraint(equalTo: area.topAnchor, constant: 10),
+                placeholderLabel.leadingAnchor.constraint(equalTo: area.leadingAnchor, constant: 10),
+                placeholderLabel.widthAnchor.constraint(lessThanOrEqualTo: area.widthAnchor, constant: -20),
                 // About three lines of body text.
                 area.heightAnchor.constraint(greaterThanOrEqualToConstant: 88),
             ])
         }
+        applyChrome(currentChrome)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
@@ -388,10 +398,46 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
 
     var isMultiline: Bool { area != nil }
 
+    func applyChrome(_ chrome: MobileFormChrome) {
+        currentChrome = chrome
+        let kb = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        if let field {
+            MobileFormChrome.applyToTextField(
+                field,
+                placeholder: currentPlaceholder,
+                chrome: chrome,
+                documentField: false,
+                traits: traitCollection,
+                preserveRightView: true
+            )
+            field.textColor = customTextColor ?? chrome.textColor
+            field.keyboardAppearance = kb
+        }
+        if let area {
+            area.backgroundColor = chrome.surface
+            area.layer.cornerRadius = MobileFormChrome.cornerRadius
+            area.layer.cornerCurve = .continuous
+            area.layer.borderWidth = MobileFormChrome.borderWidth
+            area.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+            area.textColor = customTextColor ?? chrome.textColor
+            area.tintColor = chrome.accentColor
+            area.keyboardAppearance = kb
+            placeholderLabel.textColor = chrome.placeholderColor
+        }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyChrome(currentChrome)
+    }
+
     func configure(_ node: MobileViewNode, label: String?) {
         maxLength = node.maxLength ?? 0
         hasChangeAction = !(node.changeAction ?? "").isEmpty
         let enabled = node.disabled != true
+        currentPlaceholder = node.placeholder
+        customTextColor = node.typography?.colorHex.map { MobileViewTreeHost.color(hex: $0) }
         let keyboard: UIKeyboardType
         var contentType: UITextContentType?
         var capitalization: UITextAutocapitalizationType = .sentences
@@ -408,7 +454,7 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
         default: keyboard = .default
         }
         if let field {
-            field.placeholder = node.placeholder
+            MobileFormChrome.setPlaceholder(field, text: node.placeholder, color: currentChrome.placeholderColor)
             field.isSecureTextEntry = node.secure == true
             field.keyboardType = keyboard
             field.textContentType = node.secure == true ? .password : contentType
@@ -418,7 +464,8 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
             field.isEnabled = enabled
             field.accessibilityLabel = label
             field.accessibilityHint = node.accessibilityHint
-            if let hex = node.typography?.colorHex { field.textColor = MobileViewTreeHost.color(hex: hex) }
+            field.textColor = customTextColor ?? currentChrome.textColor
+            field.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(currentChrome, traits: traitCollection)
         }
         if let area {
             area.keyboardType = keyboard
@@ -430,8 +477,10 @@ final class MobileViewTextInput: UIView, UITextFieldDelegate, UITextViewDelegate
             area.alpha = enabled ? 1 : 0.5
             area.accessibilityLabel = label
             area.accessibilityHint = node.accessibilityHint
-            if let hex = node.typography?.colorHex { area.textColor = MobileViewTreeHost.color(hex: hex) }
+            area.textColor = customTextColor ?? currentChrome.textColor
+            area.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(currentChrome, traits: traitCollection)
             placeholderLabel.text = node.placeholder
+            placeholderLabel.textColor = currentChrome.placeholderColor
             placeholderLabel.isHidden = !area.text.isEmpty
         }
     }

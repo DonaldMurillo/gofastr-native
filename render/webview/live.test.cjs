@@ -428,3 +428,68 @@ test('refreshed semantic rows keep menus, disabled states, safe text and paging 
   assert.equal(rendered.querySelector('[data-gfw-load-more]').getAttribute('href'), '/items?q=latest&page=2');
   assert.equal(rendered.querySelector('h2').textContent, 'Notes <safe>');
 });
+
+test('live screen refresh syncs theme attributes and clears stale inline vstyle vars', async () => {
+  let step = 0;
+  const fixture = await connected(async command => {
+    if (command.kind === 'watch') return { changed: true, dataVersion: 'v' + (step + 2) };
+    return {};
+  }, {
+    config: { route: '/items', routes: [{ path: '/items' }], live: { version: 'v1' } },
+    openScreen: { live: { version: 'v1' } },
+    beforeRuntime(f) {
+      f.root.setAttribute('data-gfw-themed', 'true');
+      f.root.setAttribute('data-gfw-appearance', 'dark');
+      f.root.setAttribute('data-gfw-vstyle', '--gfw-screen-bg:#0b0e14;--gfw-input-surface:#1a1c22;--gfw-accent:#6366f1');
+      f.context.fetch = async () => ({
+        ok: true,
+        async text() {
+          step++;
+          return step === 1 ? 'light-screen' : 'unthemed-screen';
+        },
+      });
+      f.context.DOMParser = class {
+        parseFromString(html) {
+          const doc = f.document.createElement('div');
+          const next = f.document.createElement('div');
+          next.setAttribute('data-gfw-screen', '');
+          next.setAttribute('data-gfw-config', JSON.stringify({ route: '/items', routes: [{ path: '/items' }], live: { version: 'v' + (step + 1) } }));
+          if (html === 'light-screen') {
+            next.setAttribute('data-gfw-themed', 'true');
+            next.setAttribute('data-gfw-appearance', 'light');
+            next.setAttribute('data-gfw-vstyle', '--gfw-screen-bg:#ffffff;--gfw-input-surface:#f7f7f7');
+          }
+          const form = f.document.createElement('form');
+          form.setAttribute('data-gfw-form', '');
+          next.append(form);
+          doc.append(next);
+          return doc;
+        }
+      };
+    },
+  });
+  assert.equal(fixture.root.style['--gfw-screen-bg'], '#0b0e14');
+  assert.equal(fixture.root.style['--gfw-accent'], '#6366f1');
+
+  // First live refresh switches from dark+accent to light without accent.
+  fixture.tick(50);
+  await flush();
+  await flush();
+  assert.equal(fixture.root.getAttribute('data-gfw-themed'), 'true');
+  assert.equal(fixture.root.getAttribute('data-gfw-appearance'), 'light');
+  assert.equal(fixture.root.style['--gfw-screen-bg'], '#ffffff');
+  assert.equal(fixture.root.style['--gfw-input-surface'], '#f7f7f7');
+  assert.equal(fixture.root.style['--gfw-accent'], undefined);
+
+  // Second live refresh switches to an unthemed screen and removes all theme attrs & vars.
+  fixture.tick(50);
+  await flush();
+  await flush();
+  assert.equal(fixture.root.hasAttribute('data-gfw-themed'), false);
+  assert.equal(fixture.root.hasAttribute('data-gfw-appearance'), false);
+  assert.equal(fixture.root.hasAttribute('data-gfw-vstyle'), false);
+  assert.equal(fixture.root.style['--gfw-screen-bg'], undefined);
+  assert.equal(fixture.root.style['--gfw-input-surface'], undefined);
+  assert.equal(fixture.root.dataset.gfwVstyleApplied, undefined);
+  fixture.depart();
+});
