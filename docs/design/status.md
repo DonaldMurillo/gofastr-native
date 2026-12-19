@@ -6,29 +6,38 @@
 bottom of a screen so users can submit text to a declared route action without
 navigating away:
 - Go defaults `ValueKey` to `"body"` and `SendLabel` to `"Send"`, validates
-  token syntax, plain-text bounds, and conflicts with `List.ReorderAction`, and
-  admits non-disabled composer actions as committing actions in `availableAction`.
+  token syntax, reserved value keys (`row`, `_csrf`, `_gfw_selection`),
+  plain-text bounds, and conflicts with `List.ReorderAction` and
+  `FileDropAction`, and admits non-disabled composer actions as committing
+  actions in `availableAction`.
 - **UIKit (`render/ios/GofastrNative.swift`, `render/ios/GofastrNavigation.swift`)**:
-  renders `MobileComposerBar` anchored to `view.keyboardLayoutGuide.topAnchor`
-  with accessibility IDs `native.composer.input` and `native.composer.send`,
-  dispatches `{valueKey: trimmedText}` through `perform`, clears text only on
-  confirmed success, supports `AutoScroll` on initial display, focus, and
-  refresh, refreshes component-backed screens in place via `refreshComponents()`
-  on appear/resume/inline mutation and after `pop`/`dismiss` mutation-revision
-  bumps, and sets initial navigation and tab placeholder titles during init so
-  bar titles appear without a post-layout flash.
+  renders `MobileComposerBar` across content, list, grid, table, and view-tree
+  screens anchored to `view.keyboardLayoutGuide.topAnchor` with accessibility
+  IDs `native.composer.input` and `native.composer.send`, blocks mid-send edits
+  without dropping keyboard focus, disables autocorrection/spellcheck/inline
+  prediction on protected screens, dispatches `{valueKey: trimmedText}` through
+  `perform`, clears text only on confirmed success, hides/disables the bar when
+  a refresh removes `composer`, supports polite `AutoScroll` (initial display,
+  auto-scroll focus, post-send, and near-bottom refresh), refreshes non-file-preview
+  component-backed screens in place via v1 `render-screen` (falling back to
+  `render` in legacy mode) with revision capture before dispatch, and sets
+  initial navigation and tab placeholder titles during init so bar titles appear
+  without a post-layout flash.
 - **Native Android (`render/android/GofastrActivity.java`)**: renders a
   bottom-pinned composer bar (`EditText` `native.composer.input` with
   `IME_ACTION_SEND` and `Button` `native.composer.send`) inside the frame root
   while preserving live input text and focus across in-place `update()` refreshes,
   dispatches `{valueKey: trimmedText}` via `mutate`, clears on accepted
-  submission, keeps text on failure, hides the bar in Picture-in-Picture
-  isolation, and supports `AutoScroll`.
+  submission, keeps text on failure, hides the bar immediately on Picture-in-Picture
+  entry and restores it on exit, and supports polite programmatic `AutoScroll`
+  without stealing input focus.
 - **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
   renders a sticky bottom `<form data-gfw-composer>` with progressive-enhancement
-  POST support and in-place protocol submission that preserves the live input
-  node and runtime instance across refreshes, clears input on success, retains
-  input on validation error, and supports `AutoScroll`.
+  POST support and in-place protocol submission (including IME composition
+  guards) that preserves the live input node and runtime instance across
+  text/list/table/view-patch refreshes, keeps `form.action` synchronized, clears
+  input on success, retains input on validation error, and supports polite
+  `AutoScroll`.
 - **Desktop GPU (`render/desktop`), AppKit (`render/macos`), Linux GTK
   (`render/linux`), and `nativeframe`**: `Screen.Composer` is not yet rendered
   there.

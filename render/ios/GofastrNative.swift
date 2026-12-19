@@ -894,6 +894,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
     private var didInitialAutoScroll = false
+    private var composerAutoScrollPending = false
     private var progressView: MobileProgressView?
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
@@ -1021,7 +1022,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
-            else if (appeared || renderedMutationRevision != host.mutationRevision) && componentViews != nil && screen.form == nil && screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil { refreshComponents() }
+            else if (appeared || renderedMutationRevision != host.mutationRevision) && componentViews != nil && screen.form == nil && screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil && screen.filePreview == nil { refreshComponents() }
             else if appeared { refreshImages() }
         }
         if screen.theme?.fullBleed == true {
@@ -1052,7 +1053,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         sizeListHeader()
         sizeListFooter()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true,
-           let scroll = contentScroll, scroll.bounds.height > 0, scroll.contentSize.height > 0 {
+           let scroll = activeScrollView, scroll.bounds.height > 0, scroll.contentSize.height > 0 {
             didInitialAutoScroll = true
             scrollContentToBottom(animated: false)
         }
@@ -1096,6 +1097,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         cancelWatch()
         componentRefreshGeneration.cancel()
+        composerAutoScrollPending = false
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -1217,7 +1219,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         table.register(UITableViewCell.self, forCellReuseIdentifier: "row")
         table.register(UITableViewHeaderFooterView.self, forHeaderFooterViewReuseIdentifier: "section-header")
         view.addSubview(table)
-        NSLayoutConstraint.activate([table.topAnchor.constraint(equalTo: view.topAnchor), table.bottomAnchor.constraint(equalTo: view.bottomAnchor), table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
+        let bottomAnchor = attachComposerBar(defaultBottom: view.bottomAnchor)
+        NSLayoutConstraint.activate([table.topAnchor.constraint(equalTo: view.topAnchor), table.bottomAnchor.constraint(equalTo: bottomAnchor), table.leadingAnchor.constraint(equalTo: view.leadingAnchor), table.trailingAnchor.constraint(equalTo: view.trailingAnchor)])
         self.table = table
         let header = UIStackView()
         header.axis = .vertical
@@ -1287,9 +1290,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self?.refresh()
         }
         view.addSubview(gridView)
+        let bottomAnchor = attachComposerBar(defaultBottom: view.bottomAnchor)
         NSLayoutConstraint.activate([
             gridView.topAnchor.constraint(equalTo: view.topAnchor),
-            gridView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            gridView.bottomAnchor.constraint(equalTo: bottomAnchor),
             gridView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             gridView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
@@ -1364,9 +1368,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
         }
         view.addSubview(tableView)
+        let bottomAnchor = attachComposerBar(defaultBottom: view.bottomAnchor)
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: view.topAnchor),
-            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            tableView.bottomAnchor.constraint(equalTo: bottomAnchor),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
@@ -1412,6 +1417,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.sortableTable?.sizeFooter()
                 return
             }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.send("close") { _ in }
             self.instance = reply.instance
             self.screen = model
@@ -1419,8 +1425,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.renderedMutationRevision = self.host.mutationRevision
             self.tableState.reconcile(with: freshTable)
             self.applyChrome()
+            self.syncComposer(model.composer)
             self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
-            if let anchor { self.sortableTable?.restoreScroll(anchor) }
+            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
+            else if let anchor { self.sortableTable?.restoreScroll(anchor) }
         }) { return }
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
@@ -1432,13 +1440,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.sortableTable?.sizeFooter()
                     return
                 }
+                let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.tableNeedsRefresh = false
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.tableState.reconcile(with: freshTable)
                 self.applyChrome()
+                self.syncComposer(model.composer)
                 self.sortableTable?.update(table: freshTable, state: self.tableState, busy: self.busy)
-                if let anchor { self.sortableTable?.restoreScroll(anchor) }
+                if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
+                else if let anchor { self.sortableTable?.restoreScroll(anchor) }
             case .failure(let error):
                 self.status.text = error.localizedDescription
                 self.sortableTable?.sizeFooter()
@@ -1555,7 +1566,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.applyTheme()
                         self.applyChrome()
-                        if let composer = model.composer { self.composerBar?.update(composer) }
+                        self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
                         self.startWatch()
                         return
@@ -1598,7 +1609,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme()
             self.applyChrome()
-            if let composer = model.composer { self.composerBar?.update(composer) }
+            self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
             self.startWatch()
         }) { return }
@@ -1611,7 +1622,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.applyTheme()
                 self.applyChrome()
-                if let composer = model.composer { self.composerBar?.update(composer) }
+                self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
             }
         }
@@ -1636,24 +1647,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard case .success(let reply) = result, reply.error == nil, let model = reply.screen, let spans = model.richText else {
                 return
             }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.send("close") { _ in }
             self.instance = reply.instance
             self.screen = model
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyChrome()
-            if let composer = model.composer { self.composerBar?.update(composer) }
+            self.syncComposer(model.composer)
             self.richTextView?.update(spans: spans)
-            if self.screen.composer?.autoScroll == true { self.scrollContentToBottom(animated: true) }
+            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }) { return }
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             if case .success(let response) = result, let model = response.screen, let spans = model.richText {
+                let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
                 self.applyChrome()
-                if let composer = model.composer { self.composerBar?.update(composer) }
+                self.syncComposer(model.composer)
                 self.richTextView?.update(spans: spans)
-                if self.screen.composer?.autoScroll == true { self.scrollContentToBottom(animated: true) }
+                if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
         }
     }
@@ -1852,11 +1865,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard case .success(let reply) = result, let model = reply.screen, let list = model.list else {
                 self.listReadFailed("The list could not be refreshed. Retry this read; no action was repeated."); return
             }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.send("close") { _ in }
             self.instance = reply.instance
             self.liveVersion = reply.dataVersion ?? model.live?.version
             self.applyRefreshedList(model, list: list, values: queryValues, message: model.live == nil ? nil : "Live updates")
-            self.restoreListScroll(anchor)
+            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
+            else { self.restoreListScroll(anchor) }
             self.startWatch()
         }) { return }
         host.render(screen.route, values: queryValues) { [weak self] result in
@@ -1868,9 +1883,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             switch result {
             case .success(let response):
                 guard let model = response.screen, let list = model.list else { self.listReadFailed("The list could not be loaded."); return }
+                let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.liveVersion = model.live?.version
                 self.applyRefreshedList(model, list: list, values: queryValues)
-                self.restoreListScroll(anchor)
+                if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
+                else { self.restoreListScroll(anchor) }
                 self.restorePendingFocusRow()
             case .failure(let error): self.listReadFailed(error.localizedDescription)
             }
@@ -1898,6 +1915,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             selectionMode = !selection.selected.isEmpty
         }
         applyChrome()
+        syncComposer(model.composer)
         if layoutChanged {
             search?.searchResultsUpdater = nil
             navigationItem.searchController = nil
@@ -2490,6 +2508,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.actions = nil
         composerBar?.clearText()
         composerBar = nil
+        composerAutoScrollPending = false
         if isViewLoaded { view.subviews.forEach { $0.removeFromSuperview() } }
         finishCheckpointDeferral(discarded: true)
     }
@@ -2523,6 +2542,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         remaskSecureFields()
         cancelWatch()
         componentRefreshGeneration.cancel()
+        composerAutoScrollPending = false
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -2551,7 +2571,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
-        else if screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil && screen.form == nil && componentViews != nil {
+        else if screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil && screen.form == nil && screen.filePreview == nil && componentViews != nil {
             refreshComponents()
             startWatch()
             startProgressWatch()
@@ -2897,6 +2917,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     self.status.text = "Progress could not be refreshed."
                     return
                 }
+                let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 if self.readFailed { self.status.text = nil }
                 self.readFailed = false
                 self.send("close") { _ in }
@@ -2913,7 +2934,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.imageGallery?.update(model.images ?? [])
                 self.attachmentList?.update(model.attachments ?? [])
                 self.componentViews?.reconcile(model.components ?? [])
+                self.syncComposer(model.composer)
                 self.applyChrome()
+                if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                 self.startProgressWatch()
             }
             return
@@ -2921,6 +2944,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.render(screen.route, values: [:]) { [weak self] result in
             guard let self, current == self.revision else { return }
             guard case .success(let response) = result, let model = response.screen else { return }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.screen.progress = model.progress
             self.progressView?.update(model.progress, animated: true)
             self.screen.images = model.images
@@ -2929,6 +2953,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.attachmentList?.update(model.attachments ?? [])
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
+            self.syncComposer(model.composer)
+            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
         }
     }
 
@@ -3001,18 +3027,69 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return stack
     }
 
+    private var activeScrollView: UIScrollView? {
+        contentScroll ?? table ?? collectionGrid?.collectionView ?? sortableTable?.tableView
+    }
+
+    private func isScrollNearBottom(_ scroll: UIScrollView, threshold: CGFloat = 80) -> Bool {
+        let minY = -scroll.adjustedContentInset.top
+        let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+        return (maxY - scroll.contentOffset.y) <= threshold
+    }
+
+    private func shouldAutoScrollOnRefresh(_ composer: MobileComposer?) -> Bool {
+        guard composer?.autoScroll == true else {
+            composerAutoScrollPending = false
+            return false
+        }
+        if composerAutoScrollPending {
+            composerAutoScrollPending = false
+            didInitialAutoScroll = true
+            return true
+        }
+        if !didInitialAutoScroll {
+            didInitialAutoScroll = true
+            return true
+        }
+        guard let scroll = activeScrollView else { return false }
+        return isScrollNearBottom(scroll)
+    }
+
+    private func syncComposer(_ composer: MobileComposer?) {
+        screen.composer = composer
+        guard let bar = composerBar else { return }
+        if let composer {
+            bar.isHidden = false
+            bar.update(composer)
+            bar.setBusy(busy)
+        } else {
+            bar.isHidden = true
+            bar.endEditing(true)
+            bar.setUnavailable()
+        }
+    }
+
     private func attachComposerBar(defaultBottom: NSLayoutYAxisAnchor) -> NSLayoutYAxisAnchor {
         guard let composer = screen.composer else { return defaultBottom }
-        let bar = MobileComposerBar(composer)
+        if let existing = composerBar, existing.superview === view {
+            existing.isHidden = false
+            existing.update(composer)
+            existing.setBusy(busy)
+            return existing.topAnchor
+        }
+        let bar = MobileComposerBar(composer, protected: protectionReturnRoute != nil)
         bar.translatesAutoresizingMaskIntoConstraints = false
         bar.onSend = { [weak self] text in
             self?.sendComposerText(text)
         }
         bar.onFocus = { [weak self] in
+            guard self?.screen.composer?.autoScroll == true else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.scrollContentToBottom(animated: true)
+                guard let self, self.screen.composer?.autoScroll == true else { return }
+                self.scrollContentToBottom(animated: true)
             }
         }
+        bar.setBusy(busy)
         view.addSubview(bar)
         NSLayoutConstraint.activate([
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -3034,12 +3111,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.composerBar?.setSending(false)
             if succeeded {
                 self.composerBar?.clearText()
+                if self.screen.composer?.autoScroll == true {
+                    self.composerAutoScrollPending = true
+                }
             }
         }
     }
 
     private func scrollContentToBottom(animated: Bool) {
-        guard let scroll = contentScroll else { return }
+        guard let scroll = activeScrollView else { return }
         DispatchQueue.main.async { [weak self, weak scroll] in
             guard let self, let scroll else { return }
             self.view.layoutIfNeeded()
@@ -3084,10 +3164,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let ticket = componentRefreshGeneration.begin()
         let origin = instance
         let route = screen.route
-        host.render(route, values: values) { [weak self] result in
+        let targetRevision = host.mutationRevision
+        let applyModel: (MobileScreen?) -> Void = { [weak self] model in
             guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
-            guard case .success(let response) = result, let model = response.screen, model.route == route else { return }
-            self.renderedMutationRevision = self.host.mutationRevision
+            guard let model, model.route == route, model.form == nil else { return }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
+            self.renderedMutationRevision = targetRevision
             self.screen.title = model.title
             self.screen.prompt = model.prompt
             self.screen.actions = model.actions
@@ -3103,16 +3185,38 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.imageGallery?.update(model.images ?? [])
             self.screen.attachments = model.attachments
             self.attachmentList?.update(model.attachments ?? [])
-            self.screen.composer = model.composer
-            if let composer = model.composer {
-                self.composerBar?.update(composer)
-            }
+            self.syncComposer(model.composer)
             self.screen.components = model.components
             self.componentViews?.reconcile(model.components ?? [])
             self.applyChrome()
-            if self.screen.composer?.autoScroll == true {
+            if shouldAutoScroll {
                 self.scrollContentToBottom(animated: true)
             }
+        }
+        let renderLegacy = { [weak self] in
+            guard let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route else { return }
+            self.host.render(route, values: self.values) { result in
+                guard case .success(let response) = result else { return }
+                applyModel(response.screen)
+            }
+        }
+        if let origin {
+            host.command(["kind": "render-screen", "instance": origin, "revision": bufferRevision, "values": values]) { [weak self] result in
+                switch result {
+                case .success(let reply) where reply.error == nil:
+                    if let self, self.componentRefreshGeneration.accepts(ticket), self.instance == origin, self.screen.route == route, let dv = reply.dataVersion {
+                        self.liveVersion = dv
+                    }
+                    applyModel(reply.screen)
+                case .success(let reply) where reply.error?.code == "invalid_request" &&
+                        reply.error?.message == "Unknown mobile command.":
+                    renderLegacy()
+                default:
+                    break
+                }
+            }
+        } else {
+            renderLegacy()
         }
     }
 
@@ -3347,6 +3451,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         table?.isUserInteractionEnabled = !value
         collectionGrid?.setBusy(value)
         sortableTable?.setBusy(value)
+        composerBar?.setBusy(value)
         search?.searchBar.isUserInteractionEnabled = !value
         loadMore?.isUserInteractionEnabled = !value && !listLoading
         updateBack()
@@ -3375,6 +3480,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard !navigationBlocked, !listLoading, presentedViewController == nil else { completion?(false); return }
         cancelWatch()
         componentRefreshGeneration.cancel()
+        composerAutoScrollPending = false
         viewLoading = false
         actionValues = extraValues
         pendingSearch?.cancel()
@@ -3439,7 +3545,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
-                    else if self.componentViews != nil && self.screen.form == nil { self.refreshComponents() }
+                    else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
+                    else if self.screen.filePreview != nil { self.refreshImages() }
                 } else {
                     self.queuedViewActions.removeAll()
                 }
@@ -3754,7 +3861,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.screen.table != nil { self.refreshTable() }
                     else if self.screen.richText != nil { self.refreshRichText() }
                     else if self.screen.progress != nil { self.refreshProgress() }
-                    else if self.componentViews != nil && self.screen.form == nil { self.refreshComponents() }
+                    else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
+                    else if self.screen.filePreview != nil { self.refreshImages() }
                 } else {
                     self.queuedViewActions.removeAll()
                 }
@@ -3998,8 +4106,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var sending = false
     private var isDisabled = false
+    private var isBusy = false
 
-    init(_ model: MobileComposer) {
+    init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
         backgroundColor = .systemBackground
         setContentHuggingPriority(.required, for: .vertical)
@@ -4023,7 +4132,16 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         textField.textColor = .label
         textField.returnKeyType = .send
         textField.enablesReturnKeyAutomatically = true
-        textField.autocorrectionType = .yes
+        if protected {
+            textField.autocorrectionType = .no
+            textField.spellCheckingType = .no
+            textField.textContentType = nil
+            if #available(iOS 17.0, *) {
+                textField.inlinePredictionType = .no
+            }
+        } else {
+            textField.autocorrectionType = .yes
+        }
         textField.autocapitalizationType = .sentences
         textField.delegate = self
         textField.accessibilityIdentifier = "native.composer.input"
@@ -4104,6 +4222,18 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         updateSendButtonState()
     }
 
+    func setBusy(_ busy: Bool) {
+        self.isBusy = busy
+        updateSendButtonState()
+    }
+
+    func setUnavailable() {
+        isDisabled = true
+        sending = false
+        textField.isEnabled = false
+        updateSendButtonState()
+    }
+
     func clearText() {
         textField.text = ""
         updateSendButtonState()
@@ -4115,7 +4245,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
 
     private func updateSendButtonState() {
         let hasText = !(textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let enabled = hasText && !sending && !isDisabled
+        let enabled = hasText && !sending && !isBusy && !isDisabled
         sendButton.isEnabled = enabled
         sendButton.alpha = sending ? 0 : 1
         sendButton.tintColor = enabled ? tintColor : .tertiaryLabel
@@ -4127,10 +4257,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     }
 
     private func submitCurrentText() {
-        guard !sending, !isDisabled else { return }
+        guard !sending, !isBusy, !isDisabled else { return }
         let trimmed = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         onSend?(trimmed)
+    }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        !sending && !isDisabled
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {

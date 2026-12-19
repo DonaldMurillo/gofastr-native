@@ -60,6 +60,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 			`if field.disabled == true { result[field.key] = field.value }`, `text.markedTextRange == nil`, `current == self.bufferRevision`, `navigationStillSafe`,
 			`"native.list-empty"`, `screen.list?.displaySectionCount ?? 0`, `screen.list?.numberOfRows(inSection: section) ?? 0`, `screen.list?.row(section: indexPath.section, row: indexPath.row)`, `sizeListFooter()`, `table?.backgroundView = nil`,
 			`struct MobileComposer: Decodable`, `final class MobileComposerBar: UIView, UITextFieldDelegate`, `"native.composer.input"`, `"native.composer.send"`, `scrollContentToBottom(animated:`, `refreshComponents()`,
+			`screen.filePreview == nil`, `let targetRevision = host.mutationRevision`, `"kind": "render-screen"`, `syncComposer(`, `shouldAutoScrollOnRefresh(`, `inlinePredictionType = .no`, `!sending && !isDisabled`, `composerBar?.setBusy(value)`,
 		},
 		"GofastrFieldControl.swift": {
 			`UISwitch()`, `UIDatePicker()`, `select.menu = UIMenu(children: options)`, `option.disabled == true ? [.disabled] : []`,

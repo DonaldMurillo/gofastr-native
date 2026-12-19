@@ -28,7 +28,10 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`static String composerSendLabel(JSONObject composer)`,
 		`static boolean composerCanSubmit(JSONObject composer, String raw, boolean canAct, boolean sending)`,
 		`static Map<String, String> composerActionValues(JSONObject composer, String raw)`,
+		`static boolean composerIsNearBottom(int contentBottom, int scrollHeight, int paddingBottom, int scrollY, int thresholdPx)`,
+		`static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom)`,
 		`if (composerHost != null) return composerHost;`,
+		`if (current != null && current.composerBar != null) current.composerBar.setVisibility(View.GONE);`,
 		`f.updateComposerSendState();`,
 		`syncComposerBar(screen.optJSONObject("composer"));`,
 		`identify(composerInput, "native.composer.input");`,
@@ -38,10 +41,14 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`if (composerInput != null) composerInput.setText("");`,
 		`scrollContentToBottom()`,
 		`consumeInitialComposerAutoScroll()`,
+		`shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))`,
 	} {
 		if !strings.Contains(text, token) {
 			t.Errorf("GofastrActivity.java lost composer contract token: %s", token)
 		}
+	}
+	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
+		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
 	}
 }
 
@@ -146,6 +153,14 @@ public class ComposerHelpersFixture {
         JSONObject legacy = new JSONObject("{\"action\":\"send\"}");
         check("body".equals(composerValueKey(legacy)), "omitted valueKey falls back to body");
         check("Send".equals(composerSendLabel(legacy)), "omitted sendLabel falls back to Send");
+
+        check(composerIsNearBottom(1200, 600, 0, 560, 80), "within 80px of bottom is near bottom");
+        check(!composerIsNearBottom(1200, 600, 0, 200, 80), "scrolled up far from bottom is not near bottom");
+        check(composerShouldAutoScrollOnRefresh(def, false, false, false), "initial autoScroll triggers");
+        check(composerShouldAutoScrollOnRefresh(def, true, true, false), "post-send autoScroll triggers even when scrolled up");
+        check(composerShouldAutoScrollOnRefresh(def, true, false, true), "near-bottom refresh triggers autoScroll");
+        check(!composerShouldAutoScrollOnRefresh(def, true, false, false), "scrolled-up refresh does not fight user scroll");
+        check(!composerShouldAutoScrollOnRefresh(legacy, false, true, true), "autoScroll=false never auto-scrolls");
         System.out.println("PASS");
     }
 }

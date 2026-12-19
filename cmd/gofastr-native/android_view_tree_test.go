@@ -2157,6 +2157,7 @@ class DisplayRootSyncFixture {
             this.replyScreen = replyScreen;
         }
         boolean has(String k) { return false; }
+        boolean optBoolean(String k, boolean fb) { return fb; }
         JSONObject optJSONObject(String k) {
             if ("screen".equals(k)) return replyScreen;
             return "theme".equals(k) ? this : null;
@@ -2228,7 +2229,7 @@ class DisplayRootSyncFixture {
     }
     static class KeepAwake { void show(Frame frame, Window window) {} }
     class Frame {
-        boolean modal, busy;
+        boolean modal, busy, didInitialAutoScroll;
         JSONObject screen;
         long viewRevision;
         int scrollY;
@@ -2240,6 +2241,9 @@ class DisplayRootSyncFixture {
         FrameLayout modalViewport;
         View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         void syncPictureInPictureLayout() {}
+        boolean consumeInitialComposerAutoScroll() { return false; }
+        boolean shouldAutoScrollOnRefresh(JSONObject composer) { return false; }
+        void scrollContentToBottom() {}
         void restoreFocus() {}
         void resumeComponents() {}
         void update() {
