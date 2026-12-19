@@ -698,6 +698,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (entering) {
             if (bar != null) bar.setVisibility(View.GONE);
             if (tabs != null) tabs.setVisibility(View.GONE);
+            if (current != null && current.composerBar != null) current.composerBar.setVisibility(View.GONE);
             VideoPlayer target = pipOwner != null ? pipOwner : (current != null ? current.video : null);
             if (isFrameVideoEligibleForPictureInPicture(current, target)) {
                 if (pipFrame != null && pipFrame != current) {
@@ -737,6 +738,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 current.video.setPictureInPictureMode(false);
             }
             if (bar != null) bar.setVisibility(View.VISIBLE);
+            if (current != null && current.composerBar != null) current.composerBar.setVisibility(View.VISIBLE);
             toolbar();
         }
     }
@@ -1424,7 +1426,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             services.brightness.invalidate();
             services.ownerLost(current);current.scrollY=current.scroll.getScrollY();current.rememberFocus();current.suspend(false);
-            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(current.scroll.getWindowToken(),0);
+            View tokenHost=current.displayRoot()!=null?current.displayRoot():current.scroll;
+            ((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(tokenHost.getWindowToken(),0);
         }
         // An in-place refresh keeps the live scroll position and control focus.
         boolean changingFrame=current!=frame;
@@ -1433,7 +1436,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(frame!=current)return;
             if(frame.consumeInitialComposerAutoScroll()) {
                 frame.scrollContentToBottom();
-            } else {
+            } else if(frame.fullBleedHost==null) {
                 frame.scroll.scrollTo(0,frame.scrollY);
             }
             frame.restoreFocus();
@@ -1460,7 +1463,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             frame.routeDialog.show();if(window!=null){window.setGravity(Gravity.BOTTOM);window.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*.86));}
             if(foreground)frame.resumeComponents();
             toolbar();
-            if(changingFrame)frame.scroll.post(restoreViewState);
+            if(changingFrame){View postTarget=frame.displayRoot();(postTarget!=null?postTarget:frame.scroll).post(restoreViewState);}
             return;
         }
         keepAwake.show(frame,getWindow());
@@ -1468,7 +1471,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // detaching them would destroy a camera or video surface every update.
         syncDisplayRoot(frame);
         if(foreground)frame.resumeComponents();
-        if(changingFrame)frame.scroll.post(restoreViewState);
+        if(changingFrame){View postTarget=frame.displayRoot();(postTarget!=null?postTarget:frame.scroll).post(restoreViewState);}
         toolbar(); if(foreground && !frame.busy) watch(frame);
     }
     private void toolbar() {
@@ -2104,6 +2107,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static Map<String, String> composerActionValues(JSONObject composer, String raw) {
         return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
     }
+    static boolean composerIsNearBottom(int contentBottom, int scrollHeight, int paddingBottom, int scrollY, int thresholdPx) {
+        int maxY = Math.max(0, contentBottom - scrollHeight + paddingBottom);
+        return (maxY - scrollY) <= thresholdPx;
+    }
+    static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
+        if (composer == null || !composer.optBoolean("autoScroll", false)) return false;
+        if (pendingSendScroll || !didInitialAutoScroll) return true;
+        return nearBottom;
+    }
 
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
@@ -2112,7 +2124,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
-        boolean composerSending, didInitialAutoScroll;
+        boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
         View displayRoot() {
             if (composerHost != null) return composerHost;
             return fullBleedHost != null ? fullBleedHost : scroll;
@@ -2143,7 +2155,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         View retainedFocus;String retainedFocusTag="";int caretStart,caretEnd;boolean retainedKeyboard;
         final Runnable checkpointTask=()->checkpoint(this,null);
         Runnable searchTask;
-        void rememberFocus(){View root=displayRoot();retainedFocus=root!=null?root.findFocus():null;retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();scroll.getWindowVisibleDisplayFrame(visible);retainedKeyboard=scroll.getRootView().getHeight()-visible.bottom>dp(180);if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
+        void rememberFocus(){View root=displayRoot();retainedFocus=root!=null?root.findFocus():null;retainedFocusTag=retainedFocus!=null && retainedFocus.getTag() instanceof String?(String)retainedFocus.getTag():"";android.graphics.Rect visible=new android.graphics.Rect();View anchor=root!=null?root:scroll;if(anchor!=null){anchor.getWindowVisibleDisplayFrame(visible);retainedKeyboard=anchor.getRootView().getHeight()-visible.bottom>dp(180);}else{retainedKeyboard=false;}if(retainedFocus instanceof EditText){caretStart=((EditText)retainedFocus).getSelectionStart();caretEnd=((EditText)retainedFocus).getSelectionEnd();}}
         void restoreFocus(){if(retainedFocus!=null && retainedFocus.isAttachedToWindow() && retainedFocus.isEnabled()){retainedFocus.requestFocus();if(retainedFocus instanceof EditText){EditText input=(EditText)retainedFocus;int size=input.length();input.setSelection(Math.max(0,Math.min(caretStart,size)),Math.max(0,Math.min(caretEnd,size)));if(retainedKeyboard)((android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).showSoftInput(input,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);}return;}if(!retainedFocusTag.isEmpty())gridState.restoreFocus(retainedFocusTag);}
         void status(String message) {
             if (status != null) {
@@ -2631,8 +2643,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (this == current) {
                 syncDisplayRoot(this);
             }
-            JSONObject composerModel = screen.optJSONObject("composer");
-            if (composerModel != null && composerModel.optBoolean("autoScroll", false) && didInitialAutoScroll) {
+            if (shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))) {
                 scrollContentToBottom();
             }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
@@ -2645,11 +2656,34 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             return false;
         }
+        boolean isScrollNearBottom() {
+            if (scroll == null || fullBleedHost != null) return false;
+            View child = scroll.getChildAt(0);
+            if (child == null) return true;
+            return composerIsNearBottom(child.getBottom(), scroll.getHeight(), scroll.getPaddingBottom(), scroll.getScrollY(), dp(80));
+        }
+        boolean shouldAutoScrollOnRefresh(JSONObject composer) {
+            if (composer == null || !composer.optBoolean("autoScroll", false)) {
+                composerAutoScrollPending = false;
+                return false;
+            }
+            if (this != current && !didInitialAutoScroll) return false;
+            boolean pending = composerAutoScrollPending;
+            boolean should = composerShouldAutoScrollOnRefresh(composer, didInitialAutoScroll, pending, isScrollNearBottom());
+            if (should) {
+                composerAutoScrollPending = false;
+                didInitialAutoScroll = true;
+            }
+            return should;
+        }
         void scrollContentToBottom() {
-            if (scroll == null) return;
+            if (scroll == null || fullBleedHost != null) return;
             scroll.post(() -> {
-                if (!retired && scroll != null) {
-                    scroll.fullScroll(View.FOCUS_DOWN);
+                if (!retired && scroll != null && fullBleedHost == null) {
+                    View child = scroll.getChildAt(0);
+                    if (child != null) {
+                        scroll.scrollTo(0, Math.max(0, child.getBottom() - scroll.getHeight() + scroll.getPaddingBottom()));
+                    }
                 }
             });
         }
@@ -2672,6 +2706,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     () -> {
                         composerSending = false;
                         if (composerInput != null) composerInput.setText("");
+                        JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
+                        if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                            composerAutoScrollPending = true;
+                        }
                         updateComposerSendState();
                     },
                     () -> {
@@ -2682,6 +2720,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void syncComposerBar(JSONObject composer) {
             View primary = fullBleedHost != null ? fullBleedHost : scroll;
             if (composer == null) {
+                composerAutoScrollPending = false;
                 if (composerHost != null) {
                     composerHost.removeAllViews();
                     composerHost = null;
@@ -2730,7 +2769,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     return false;
                 });
                 composerInput.setOnFocusChangeListener((v, hasFocus) -> {
-                    if (hasFocus) scrollContentToBottom();
+                    JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
+                    if (hasFocus && currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                        scrollContentToBottom();
+                    }
                 });
                 LinearLayout.LayoutParams inputLayout = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 inputLayout.rightMargin = dp(8);
@@ -2813,7 +2855,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerHost=null;composerBar=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

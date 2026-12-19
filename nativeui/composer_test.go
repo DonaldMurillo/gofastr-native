@@ -200,10 +200,12 @@ func TestComposerDisabledRejectsDispatch(t *testing.T) {
 func TestComposerValidation(t *testing.T) {
 	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
 	cases := []struct {
-		name     string
-		composer *Composer
-		list     *List
-		actions  map[string]Handle
+		name           string
+		composer       *Composer
+		list           *List
+		fileDropAction string
+		screenActions  []Action
+		actions        map[string]Handle
 	}{
 		{
 			name:     "empty action",
@@ -223,6 +225,16 @@ func TestComposerValidation(t *testing.T) {
 		{
 			name:     "reserved value key row",
 			composer: &Composer{Action: "send", ValueKey: "row"},
+			actions:  map[string]Handle{"send": noop},
+		},
+		{
+			name:     "reserved value key _csrf",
+			composer: &Composer{Action: "send", ValueKey: "_csrf"},
+			actions:  map[string]Handle{"send": noop},
+		},
+		{
+			name:     "reserved value key _gfw_selection",
+			composer: &Composer{Action: "send", ValueKey: "_gfw_selection"},
 			actions:  map[string]Handle{"send": noop},
 		},
 		{
@@ -246,6 +258,13 @@ func TestComposerValidation(t *testing.T) {
 			list:     &List{ReorderAction: "move"},
 			actions:  map[string]Handle{"move": noop},
 		},
+		{
+			name:           "conflicts with file drop action",
+			composer:       &Composer{Action: "drop"},
+			fileDropAction: "drop",
+			screenActions:  []Action{{ID: "drop", Label: "Drop"}},
+			actions:        map[string]Handle{"drop": noop},
+		},
 	}
 
 	for _, tc := range cases {
@@ -253,7 +272,12 @@ func TestComposerValidation(t *testing.T) {
 			app, err := New("/", Route{
 				Path: "/",
 				Screen: func(context.Context, Request) (Screen, error) {
-					scr := Screen{Title: "Test", Composer: tc.composer}
+					scr := Screen{
+						Title:          "Test",
+						Composer:       tc.composer,
+						FileDropAction: tc.fileDropAction,
+						Actions:        tc.screenActions,
+					}
 					if tc.list != nil {
 						scr.List = tc.list
 					} else {

@@ -574,6 +574,7 @@
           const collection = root.querySelector('[data-gfw-collection-content]');
           if (!collection || !reply.instance) throw new Error('The collection display is unavailable.');
           const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
+          const autoScroll = shouldAutoScrollComposer(root, state, screen.composer);
           const active = document.activeElement;
           const focusedRow = active?.closest?.('[data-gfw-row]')?.dataset.gfwRow;
           const oldInstance = state.instance;
@@ -598,6 +599,7 @@
           showComponents(root, state, screen.components || []);
           showProgress(root, state, screen.progress);
           showRichText(root, state, screen.richText);
+          showComposer(root, state, screen.composer);
           root.dataset.gfwConfig = JSON.stringify(state.config);
           state.source = root.dataset.gfwConfig;
           if (options.route) {
@@ -609,7 +611,8 @@
             const row = Array.from(root.querySelectorAll('[data-gfw-row]')).find(item => item.dataset.gfwRow === focusedRow);
             (row?.querySelector(active.hasAttribute?.('data-gfw-select') ? '[data-gfw-select]' : 'a') || root).focus?.({ preventScroll: true });
           }
-          window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+          if (autoScroll) scrollComposerToBottom(root);
+          else window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
           state.instance = reply.instance;
           root.dataset.gfwInstance = reply.instance;
           void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
@@ -717,6 +720,40 @@
     state.config.richText = spans;
   };
 
+  const isComposerNearBottom = (root, threshold = 80) => {
+    if (!root) return false;
+    const scroller = root.querySelector('.gfm-main') || document.scrollingElement || document.documentElement;
+    if (scroller && typeof scroller.scrollHeight === 'number' && typeof scroller.clientHeight === 'number' && typeof scroller.scrollTop === 'number') {
+      if (scroller.scrollHeight > scroller.clientHeight) {
+        return (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= threshold;
+      }
+    }
+    if (typeof document?.documentElement?.scrollHeight === 'number' && typeof window?.innerHeight === 'number') {
+      const scrollY = typeof window.scrollY === 'number' ? window.scrollY : (document.documentElement.scrollTop || 0);
+      if (document.documentElement.scrollHeight > window.innerHeight) {
+        return (document.documentElement.scrollHeight - window.innerHeight - scrollY) <= threshold;
+      }
+    }
+    return true;
+  };
+
+  const shouldAutoScrollComposer = (root, state, composer) => {
+    if (!composer?.autoScroll) {
+      if (state) state.composerAutoScrollPending = false;
+      return false;
+    }
+    if (state?.composerAutoScrollPending) {
+      state.composerAutoScrollPending = false;
+      state.didInitialAutoScroll = true;
+      return true;
+    }
+    if (state && !state.didInitialAutoScroll) {
+      state.didInitialAutoScroll = true;
+      return true;
+    }
+    return isComposerNearBottom(root);
+  };
+
   const scrollComposerToBottom = (root) => {
     if (!root) return;
     const scroller = root.querySelector('.gfm-main') || document.scrollingElement || document.documentElement;
@@ -749,17 +786,30 @@
   };
 
   const showComposer = (root, state, composer) => {
+    const form = root?.querySelector?.('[data-gfw-composer]');
     if (!composer) {
       delete state.config.composer;
+      if (form) {
+        form.hidden = true;
+        syncComposerSend(root, state);
+      }
       return;
     }
     state.config.composer = composer;
-    const form = root?.querySelector?.('[data-gfw-composer]');
     if (!form) return;
+    form.hidden = false;
     const valueKey = composer.valueKey || 'body';
     const sendLabel = (composer.sendLabel || '').trim() || 'Send';
-    form.dataset.gfwComposerAction = composer.action || '';
+    const action = composer.action || '';
+    form.dataset.gfwComposerAction = action;
     form.dataset.gfwComposerKey = valueKey;
+    const params = new URLSearchParams();
+    params.set('action', action);
+    params.set('route', state.config.route || '');
+    const nextAction = '/_mobile/actions?' + params.toString();
+    if (form.getAttribute?.('action') !== nextAction) {
+      form.setAttribute?.('action', nextAction);
+    }
     if (composer.autoScroll) form.dataset.gfwComposerAutoscroll = 'true';
     else delete form.dataset.gfwComposerAutoscroll;
     const input = form.querySelector('[data-gfw-composer-input]');
@@ -770,7 +820,7 @@
     }
     const button = form.querySelector('[data-gfw-composer-send]');
     if (button) {
-      button.value = composer.action || '';
+      button.value = action;
       button.textContent = sendLabel;
       button.setAttribute('aria-label', sendLabel);
     }
@@ -787,6 +837,7 @@
       navigate(root, state, state.config.route, { replace: true, force: true });
       return;
     }
+    const autoScroll = shouldAutoScrollComposer(root, state, reply.screen.composer);
     showText(root, reply.screen.text);
     showProgress(root, state, reply.screen.progress);
     showRichText(root, state, reply.screen.richText);
@@ -794,7 +845,7 @@
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
     showComposer(root, state, reply.screen.composer);
-    if (reply.screen.composer?.autoScroll) scrollComposerToBottom(root);
+    if (autoScroll) scrollComposerToBottom(root);
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
   };
@@ -1143,6 +1194,7 @@
       return;
     }
     const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
+    const autoScroll = shouldAutoScrollComposer(root, state, reply.screen.composer);
     const active = document.activeElement;
     const focusedSort = active?.getAttribute?.('data-gfw-table-sort') || '';
     const focusedRow = active?.closest?.('[data-gfw-table-row]')?.dataset.gfwTableRow || '';
@@ -1161,6 +1213,7 @@
     showImages(root, state, reply.screen.images || []);
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
+    showComposer(root, state, reply.screen.composer);
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
     renderTable(state, focusedSort);
@@ -1168,7 +1221,8 @@
       const row = Array.from(root.querySelectorAll('[data-gfw-table-row]')).find(item => item.dataset.gfwTableRow === focusedRow && item.dataset.gfwDisabled !== 'true');
       (row?.querySelector(active?.hasAttribute?.('data-gfw-table-select') ? '[data-gfw-table-select]' : '[data-gfw-table-open]') || row || root).focus?.({ preventScroll: true });
     }
-    window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+    if (autoScroll) scrollComposerToBottom(root);
+    else window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
     if (originalInstance) void request(root, { kind: 'close', connection: hello.connection, instance: originalInstance, values: {} }).catch(() => {});
   };
 
@@ -1358,7 +1412,10 @@
       for (const slider of form.querySelectorAll('input[type="range"][data-gfw-field]')) components.syncSlider(slider);
       components.remaskSecureFields(root, false);
       syncComposerSend(root, state);
-      if (config.composer?.autoScroll) scrollComposerToBottom(root);
+      if (config.composer?.autoScroll) {
+        state.didInitialAutoScroll = true;
+        scrollComposerToBottom(root);
+      }
       if (dirty(state)) {
         remember(root, state);
         formResult(state, false);
@@ -1504,7 +1561,7 @@
   document.addEventListener('compositionstart', event => {
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (state && event.target.matches('[data-gfw-field], [data-gfw-filter]')) {
+    if (state && event.target.matches('[data-gfw-field], [data-gfw-filter], [data-gfw-composer-input]')) {
       state.composing.add(event.target);
       clearTimeout(state.checkpointTimer);
     }
@@ -1517,6 +1574,7 @@
     state.composing.delete(event.target);
     if (event.target.matches('[data-gfw-field]')) scheduleCheckpoint(root, state);
     if (event.target.matches('[data-gfw-filter]')) void updateQuery(root, state);
+    if (event.target.matches('[data-gfw-composer-input]')) syncComposerSend(root, state);
   });
 
   const scheduleCheckpoint = (root, state) => {
@@ -2335,6 +2393,9 @@
         if (!current(state) || !root.isConnected) return;
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
+        if (current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
+          state.composerAutoScrollPending = true;
+        }
         await applyResponse(root, state, requestId, reply, opener);
         if (current(state) && root.isConnected && !reply.error) {
           input.value = '';
@@ -3959,6 +4020,7 @@
     if (reply.viewPatch?.baseRevision !== baseRevision || !(reply.viewRevision > baseRevision)) return false;
     const nextModel = applyViewPatch(state.viewModel, reply.viewPatch);
     if (!nextModel) return false;
+    const autoScroll = shouldAutoScrollComposer(root, state, state.config.composer);
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
     const nextEl = buildLocalViewElement(state, nextModel, compsById);
@@ -3973,6 +4035,7 @@
     }
     hydrateLocalView(root, state, viewRoot);
     state.viewRevision = reply.viewRevision;
+    if (autoScroll) scrollComposerToBottom(root);
     return true;
   };
 

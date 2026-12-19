@@ -940,7 +940,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
 			return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
 		}
-		if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" {
+		if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" {
 			return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
 		}
 		if strings.TrimSpace(composer.SendLabel) == "" || !uitext.Plain(composer.SendLabel, 64) {
@@ -951,6 +951,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		}
 		if screen.List != nil && composer.Action == screen.List.ReorderAction {
 			return definitionPart("composer", errors.New("nativeui: composer action cannot be the list reorder action"))
+		}
+		if screen.FileDropAction != "" && composer.Action == screen.FileDropAction {
+			return definitionPart("composer", errors.New("nativeui: composer action cannot be the file drop action"))
 		}
 	}
 	return nil
