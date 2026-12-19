@@ -4,8 +4,10 @@ final class MobileTypedControl: UIStackView {
     private(set) var field: MobileField
     private var storedValue: String
     private var enabled = true
+    private var currentChrome = MobileFormChrome(theme: nil)
     private let toggle = UISwitch()
-    private let select = UIButton(type: .system)
+    let select = UIButton(type: .system)
+    private let selectChevron = UIImageView()
     private let picker = UIDatePicker()
     private let clear = UIButton(type: .system)
     private let set = UIButton(type: .system)
@@ -17,7 +19,7 @@ final class MobileTypedControl: UIStackView {
         storedValue = field.value
         super.init(frame: .zero)
         axis = .horizontal
-        alignment = .leading
+        alignment = field.kind == "select" ? .fill : .leading
         spacing = 8
         if field.kind == "toggle" {
             addArrangedSubview(toggle)
@@ -30,9 +32,26 @@ final class MobileTypedControl: UIStackView {
             select.titleLabel?.numberOfLines = 0
             select.contentHorizontalAlignment = .leading
             select.showsMenuAsPrimaryAction = true
+            select.layer.cornerRadius = MobileFormChrome.cornerRadius
+            select.layer.cornerCurve = .continuous
+            select.layer.borderWidth = MobileFormChrome.borderWidth
             select.accessibilityIdentifier = "native.field.\(field.key)"
             select.accessibilityLabel = field.label
             select.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+            selectChevron.image = UIImage(
+                systemName: "chevron.up.chevron.down",
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
+            )
+            selectChevron.tintColor = .secondaryLabel
+            selectChevron.contentMode = .scaleAspectFit
+            selectChevron.isUserInteractionEnabled = false
+            selectChevron.isAccessibilityElement = false
+            selectChevron.translatesAutoresizingMaskIntoConstraints = false
+            select.addSubview(selectChevron)
+            NSLayoutConstraint.activate([
+                selectChevron.trailingAnchor.constraint(equalTo: select.trailingAnchor, constant: -12),
+                selectChevron.centerYAnchor.constraint(equalTo: select.centerYAnchor),
+            ])
             addArrangedSubview(select)
         } else {
             picker.datePickerMode = field.kind == "date" ? .date : .time
@@ -45,6 +64,7 @@ final class MobileTypedControl: UIStackView {
             addArrangedSubview(picker)
             empty.font = .preferredFont(forTextStyle: .footnote)
             empty.adjustsFontForContentSizeCategory = true
+            empty.textColor = .secondaryLabel
             empty.numberOfLines = 0
             empty.isHidden = true
             set.setTitle("Set \(field.label)", for: .normal)
@@ -80,9 +100,28 @@ final class MobileTypedControl: UIStackView {
         update()
     }
 
+    func applyChrome(_ chrome: MobileFormChrome) {
+        currentChrome = chrome
+        toggle.onTintColor = chrome.accentColor
+        picker.tintColor = chrome.accentColor
+        set.tintColor = chrome.accentColor
+        clear.tintColor = chrome.accentColor
+        empty.textColor = chrome.secondaryTextColor
+        update()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        if field.kind == "select" {
+            select.layer.borderColor = currentChrome.border.resolvedColor(with: traitCollection).cgColor
+        }
+    }
+
     func setInteractionEnabled(_ enabled: Bool) {
         self.enabled = enabled
         isUserInteractionEnabled = enabled
+        update()
     }
 
     private func update() {
@@ -95,7 +134,27 @@ final class MobileTypedControl: UIStackView {
         toggle.isOn = storedValue == "true"
         if field.kind == "select" {
             let selected = field.options?.first { $0.value == storedValue }
-            select.setTitle(selected?.label ?? (storedValue.isEmpty ? field.placeholder ?? "Choose…" : storedValue), for: .normal)
+            let isPlaceholder = selected == nil && storedValue.isEmpty
+            let displayTitle = selected?.label ?? (storedValue.isEmpty ? field.placeholder ?? "Choose…" : storedValue)
+            var config = UIButton.Configuration.plain()
+            config.title = displayTitle
+            config.titleAlignment = .leading
+            config.titleLineBreakMode = .byWordWrapping
+            config.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: MobileFormChrome.horizontalInset, bottom: 10, trailing: 34)
+            config.baseForegroundColor = available
+                ? (isPlaceholder ? currentChrome.placeholderColor : currentChrome.textColor)
+                : .tertiaryLabel
+            config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = .preferredFont(forTextStyle: .body)
+                return out
+            }
+            select.configuration = config
+            select.titleLabel?.adjustsFontForContentSizeCategory = true
+            select.titleLabel?.numberOfLines = 0
+            select.backgroundColor = currentChrome.surface
+            select.layer.borderColor = currentChrome.border.resolvedColor(with: traitCollection).cgColor
+            selectChevron.tintColor = available ? currentChrome.secondaryTextColor : .tertiaryLabel
             var options = (field.options ?? []).map { option in
                 UIAction(title: option.label, attributes: option.disabled == true ? [.disabled] : [], state: option.value == storedValue ? .on : .off) { [weak self] _ in
                     guard let self, self.enabled, self.field.disabled != true, option.disabled != true else { return }

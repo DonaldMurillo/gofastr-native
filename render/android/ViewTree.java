@@ -330,12 +330,22 @@ final class ViewTree {
         watchWindow();
         JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
         JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
-        String themeSer = theme == null ? "" : theme.toString();
-        String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + themeSer;
+        String themeKey = themeKey(theme);
+        String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + themeKey;
         if (serialized.equals(lastSerialized) && (viewNode == null || rootMounted != null)) {
             return;
         }
-        reconcileTree(viewNode, theme, themeSer, serialized);
+        reconcileTree(viewNode, theme, themeKey, serialized);
+    }
+
+    void refreshTheme() {
+        if (rootMounted == null) return;
+        String nextThemeKey = themeKey(currentTheme);
+        if (!nextThemeKey.equals(lastThemeSerialized)) {
+            lastThemeSerialized = nextThemeKey;
+            lastSerialized = (currentTree == null ? "" : currentTree.toString()) + "|" + nextThemeKey;
+        }
+        restyleTextInputs(rootMounted);
     }
 
     boolean applyPatch(JSONObject patch) {
@@ -346,20 +356,21 @@ final class ViewTree {
         if (nextTree == null) {
             return false;
         }
-        String themeSer = currentTheme == null ? "" : currentTheme.toString();
-        String serialized = nextTree.toString() + "|" + themeSer;
-        reconcileTree(nextTree, currentTheme, themeSer, serialized);
+        String themeKey = themeKey(currentTheme);
+        String serialized = nextTree.toString() + "|" + themeKey;
+        reconcileTree(nextTree, currentTheme, themeKey, serialized);
         return true;
     }
 
-    private void reconcileTree(JSONObject viewNode, JSONObject theme, String themeSer, String serialized) {
+    private void reconcileTree(JSONObject viewNode, JSONObject theme, String themeKey, String serialized) {
         rebuilding = true;
         try {
             currentTree = viewNode;
             currentTheme = theme;
             lastSerialized = serialized;
-            if (!themeSer.equals(lastThemeSerialized)) {
-                lastThemeSerialized = themeSer;
+            boolean themeChanged = !themeKey.equals(lastThemeSerialized);
+            if (themeChanged) {
+                lastThemeSerialized = themeKey;
                 if (theme != null) {
                     JSONObject bg = theme.optJSONObject("background");
                     if (bg != null) {
@@ -422,6 +433,9 @@ final class ViewTree {
                     }
                 }
                 rootMounted = nextRoot;
+                if (themeChanged) {
+                    restyleTextInputs(rootMounted);
+                }
                 for (MountedNode mn : motionNodes) {
                     JSONObject g = mn.node.optJSONObject("gestures");
                     JSONObject motion = g == null ? null : g.optJSONObject("motion");
@@ -860,6 +874,7 @@ final class ViewTree {
                 mounted = new MountedNode(node, serialized, input.edit);
                 input.mounted = mounted;
                 mounted.textInput = input;
+                applyTextInputChrome(mounted, input.edit, node.optJSONObject("typography"));
                 rememberNativeLook(mounted);
                 input.configure(node, true);
                 break;
@@ -1000,6 +1015,7 @@ final class ViewTree {
             case "text-input":
                 if (m.textInput != null) {
                     // An unchanged value leaves the text and caret alone.
+                    applyTextInputChrome(m, m.textInput.edit, next.optJSONObject("typography"));
                     m.textInput.configure(next, !prev.optString("value", "").equals(next.optString("value", "")));
                 }
                 break;
@@ -4557,14 +4573,9 @@ final class ViewTree {
     }
 
     private void applyDefaultEditTextInk(TextView tv) {
-        String app = currentTheme == null ? "" : currentTheme.optString("appearance", "");
-        if ("dark".equals(app)) {
-            tv.setTextColor(0xFFF8FAFC);
-            tv.setHintTextColor(0x88F8FAFC);
-        } else if ("light".equals(app)) {
-            tv.setTextColor(0xFF111827);
-            tv.setHintTextColor(0x88111827);
-        }
+        boolean dark = isThemeDark(currentTheme);
+        tv.setTextColor(dark ? 0xffeeeae3 : 0xff24231f);
+        tv.setHintTextColor(dark ? 0xffa8a49c : 0xff69665f);
     }
 
     private void applyAccessibility(MountedNode m, JSONObject node) {
@@ -5639,6 +5650,112 @@ final class ViewTree {
      * submits; typing sends the change action after a short pause; a value from the app
      * does not replace text the person is still typing.
      */
+    private String themeKey(JSONObject theme) {
+        return (theme == null ? "" : theme.toString()) + "|night:" + (isSystemNightDark() ? "1" : "0");
+    }
+
+    private boolean isSystemNightDark() {
+        int mode = context.getResources().getConfiguration().uiMode & android.content.res.Configuration.UI_MODE_NIGHT_MASK;
+        return mode == android.content.res.Configuration.UI_MODE_NIGHT_YES;
+    }
+
+    private void restyleTextInputs(MountedNode m) {
+        if (m == null) return;
+        if ("text-input".equals(m.kind) && m.textInput != null) {
+            JSONObject typography = m.node.optJSONObject("typography");
+            applyTextInputChrome(m, m.textInput.edit, typography);
+            if (typography != null) {
+                applyTypography(m.textInput.edit, typography);
+            }
+            applyStyleAndGestures(m, m.node);
+        }
+        for (MountedNode child : m.children) {
+            restyleTextInputs(child);
+        }
+    }
+
+    private void applyTextInputChrome(MountedNode mounted, EditText view, JSONObject typography) {
+        boolean dark = isThemeDark(currentTheme);
+        int bg = themeCanvasColor(currentTheme);
+        int surface = bg != 0
+                ? adjustColorBrightness(bg, dark ? 0.06f : -0.03f)
+                : (dark ? 0xff262522 : 0xffffffff);
+        int border = bg != 0
+                ? adjustColorBrightness(bg, dark ? 0.32f : -0.36f)
+                : (dark ? 0xff5a554c : 0xffb3afa6);
+        int textColor = dark ? 0xffeeeae3 : 0xff24231f;
+        int hintColor = dark ? 0xffa8a49c : 0xff69665f;
+        int accent = themeAccentColor(currentTheme, dark ? 0xffffcc68 : 0xff925500);
+
+        GradientDrawable chrome = new GradientDrawable();
+        chrome.setColor(surface);
+        chrome.setCornerRadius(dp(11));
+        chrome.setStroke(Math.max(1, Math.round(dp(1))), border);
+        view.setBackground(chrome);
+        view.setBackgroundTintList(null);
+        int hPad = Math.round(dp(12));
+        int vPad = Math.round(dp(10));
+        view.setPadding(hPad, vPad, hPad, vPad);
+        if (mounted != null) {
+            mounted.nativeBackground = chrome;
+            mounted.nativePadding = new int[] { hPad, vPad, hPad, vPad };
+        }
+        if (typography == null || typography.optString("colorHex", "").isEmpty()) {
+            view.setTextColor(textColor);
+        }
+        view.setHintTextColor(hintColor);
+        view.setHighlightColor((accent & 0x00ffffff) | 0x44000000);
+    }
+
+    private boolean isThemeDark(JSONObject theme) {
+        if (theme != null) {
+            String app = theme.optString("appearance", "");
+            if ("dark".equals(app)) return true;
+            if ("light".equals(app)) return false;
+            int bg = themeCanvasColor(theme);
+            if (bg != 0) {
+                double r = Color.red(bg) / 255.0;
+                double g = Color.green(bg) / 255.0;
+                double b = Color.blue(bg) / 255.0;
+                return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5;
+            }
+        }
+        return isSystemNightDark();
+    }
+
+    private int themeCanvasColor(JSONObject theme) {
+        if (theme == null) return 0;
+        JSONObject bg = theme.optJSONObject("background");
+        if (bg == null) return 0;
+        String hex = bg.optString("solidHex", "");
+        if (hex.isEmpty()) return 0;
+        return parseColorHex(hex, 0);
+    }
+
+    private int themeAccentColor(JSONObject theme, int fallback) {
+        if (theme == null) return fallback;
+        String hex = theme.optString("accentHex", "");
+        if (hex.isEmpty()) return fallback;
+        return parseColorHex(hex, fallback);
+    }
+
+    private static int adjustColorBrightness(int color, float delta) {
+        int a = Color.alpha(color);
+        int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
+        if (delta >= 0f) {
+            float t = Math.min(1f, delta);
+            r = Math.round(r + (255 - r) * t);
+            g = Math.round(g + (255 - g) * t);
+            b = Math.round(b + (255 - b) * t);
+        } else {
+            float factor = Math.max(0f, 1f + delta);
+            r = Math.round(r * factor);
+            g = Math.round(g * factor);
+            b = Math.round(b * factor);
+        }
+        return Color.argb(a, Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)));
+    }
+
     private final class TextInputControl {
         static final long CHANGE_DELAY_MS = 150L;
         final EditText edit;

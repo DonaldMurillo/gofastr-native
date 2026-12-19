@@ -131,6 +131,41 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 			t.Fatalf("live reads and failed reopens = %q", commands)
 		}
 	})
+	t.Run("theme and controls", func(t *testing.T) {
+		runUIKitCatalystChecks(t, formControlsUIKitHarness+`
+final class ThemeControlsApplication: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = ThemeControlsScene.self
+        return configuration
+    }
+}
+
+final class ThemeControlsScene: UIResponder, UIWindowSceneDelegate {
+    var window: UIWindow?
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        let window = UIWindow(windowScene: scene as! UIWindowScene)
+        self.window = window
+        RunLoop.main.perform {
+            do {
+                try exerciseUIKitFormAndProgressControls(window: window)
+                exit(EXIT_SUCCESS)
+            } catch {
+                FileHandle.standardError.write(Data(("\(error)\n").utf8))
+                exit(EXIT_FAILURE)
+            }
+        }
+    }
+}
+
+@main
+enum FormControlsThemeMain {
+    static func main() {
+        UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(ThemeControlsApplication.self))
+    }
+}
+`)
+	})
 }
 
 func formControlsRuntimeCommand(t *testing.T, route nativeui.Route, options nativeui.RuntimeOptions,

@@ -44,6 +44,19 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
         viewControllers = navigations
         customizableViewControllers = []
         selectedIndex = tabModels.firstIndex { $0.id == screen.activeTab } ?? 0
+        if let theme = screen.theme {
+            let chrome = MobileFormChrome(theme: theme)
+            MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: self)
+            if let accent = chrome.accentColor {
+                tabBar.tintColor = accent
+            }
+            for navigation in navigations {
+                MobileFormChrome.applyContainerInterfaceStyle(chrome.interfaceStyle, to: navigation)
+                if let accent = chrome.accentColor {
+                    navigation.navigationBar.tintColor = accent
+                }
+            }
+        }
         tabBar.isUserInteractionEnabled = false
         view.isUserInteractionEnabled = false
         host.navigationChanged = { [weak self] in self?.persist() }

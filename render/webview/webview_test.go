@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -410,5 +412,214 @@ func TestRendererAssetsTravelThroughTheUIHost(t *testing.T) {
 	status, _, source = fixture.request(t, "GET", "/__gofastr/comp/gfm-webview.css", "", "text/css", "")
 	if status != 200 || !strings.Contains(source, "gfw-field") || !strings.Contains(source, "var(--color-text)") {
 		t.Fatalf("renderer stylesheet was not served by the host: %d %s", status, source)
+	}
+}
+
+var (
+	screenOpenTagRe = regexp.MustCompile(`<div\b[^>]*\bdata-gfw-screen\b[^>]*>`)
+	htmlAttrRe      = regexp.MustCompile(`([a-zA-Z0-9:_-]+)(?:="([^"]*)")?`)
+)
+
+func extractScreenRootAttrs(t *testing.T, body string) map[string]string {
+	t.Helper()
+	tag := screenOpenTagRe.FindString(body)
+	if tag == "" {
+		t.Fatalf("missing <div data-gfw-screen ...> opening tag in response")
+	}
+	inner := strings.TrimSuffix(strings.TrimPrefix(tag, "<div"), ">")
+	attrs := map[string]string{}
+	for _, match := range htmlAttrRe.FindAllStringSubmatch(inner, -1) {
+		attrs[match[1]] = html.UnescapeString(match[2])
+	}
+	return attrs
+}
+
+func parseVStyleMap(raw string) map[string]string {
+	out := map[string]string{}
+	for _, decl := range strings.Split(raw, ";") {
+		name, val, ok := strings.Cut(decl, ":")
+		if !ok {
+			continue
+		}
+		out[strings.TrimSpace(name)] = strings.TrimSpace(val)
+	}
+	return out
+}
+
+func renderScreenForThemeTest(t *testing.T, theme *nativeui.ScreenTheme) (map[string]string, map[string]string, string) {
+	t.Helper()
+	app, err := nativeui.New("/new", nativeui.Route{
+		Path: "/new",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title: "New Task",
+				Theme: theme,
+				Form: &nativeui.Form{
+					Fields: []nativeui.Field{
+						{Key: "title", Label: "Title", Kind: "text", Placeholder: "Task title"},
+						{Key: "desc", Label: "Description", Kind: "multiline", Placeholder: "Add details"},
+						{Key: "priority", Label: "Priority", Kind: "select", Value: "high", Options: []nativeui.Option{
+							{Value: "high", Label: "High"},
+							{Value: "low", Label: "Low"},
+						}},
+					},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(webview.ActionPath, renderer.Actions())
+	mux.Handle("/", renderer.UIHost())
+
+	req := httptest.NewRequest("GET", "/new", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("unexpected status %d", rec.Code)
+	}
+
+	cssReq := httptest.NewRequest("GET", "/__gofastr/comp/gfm-webview.css", nil)
+	cssRec := httptest.NewRecorder()
+	mux.ServeHTTP(cssRec, cssReq)
+	if cssRec.Code != 200 {
+		t.Fatalf("unexpected css status %d", cssRec.Code)
+	}
+
+	attrs := extractScreenRootAttrs(t, rec.Body.String())
+	return attrs, parseVStyleMap(attrs["data-gfw-vstyle"]), cssRec.Body.String()
+}
+
+func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
+	// 1. Explicit dark theme with solid background and accent: pin exact surface/border deltas and WCAG send fg.
+	attrs, vstyle, css := renderScreenForThemeTest(t, &nativeui.ScreenTheme{
+		Appearance: "dark",
+		Background: nativeui.Solid("#0b0e14"),
+		AccentHex:  "#6366f1",
+	})
+	if attrs["data-gfw-themed"] != "true" {
+		t.Fatalf("data-gfw-themed = %q, want true", attrs["data-gfw-themed"])
+	}
+	if attrs["data-gfw-appearance"] != "dark" {
+		t.Fatalf("data-gfw-appearance = %q, want dark", attrs["data-gfw-appearance"])
+	}
+	wantDarkVars := map[string]string{
+		"--gfw-screen-bg":        "#0b0e14",
+		"--color-bg":             "#0b0e14",
+		"--gfm-bg":               "#0b0e14",
+		"--gfw-input-surface":    "#1a1c22",
+		"--color-surface":        "#1a1c22",
+		"--gfw-input-border":     "#595b5f",
+		"--color-border":         "#595b5f",
+		"--gfw-accent":           "#6366f1",
+		"--color-primary":        "#6366f1",
+		"--gfm-accent":           "#6366f1",
+		"--gfw-composer-send-fg": "#ffffff",
+	}
+	for k, want := range wantDarkVars {
+		if got := vstyle[k]; got != want {
+			t.Errorf("dark theme %s = %q, want %q (all: %v)", k, got, want, vstyle)
+		}
+	}
+	if vstyle["--gfw-input-surface"] == "#0b0e14" || vstyle["--gfw-input-border"] == "#0b0e14" {
+		t.Errorf("adjustHexBrightness must not be a no-op: %v", vstyle)
+	}
+
+	// 2. Light theme with solid background and bright accent: pin exact light surface/border deltas and dark send fg.
+	lightAttrs, lightStyle, _ := renderScreenForThemeTest(t, &nativeui.ScreenTheme{
+		Appearance: "light",
+		Background: nativeui.Solid("#ffffff"),
+		AccentHex:  "#0a84ff",
+	})
+	if lightAttrs["data-gfw-themed"] != "true" || lightAttrs["data-gfw-appearance"] != "light" {
+		t.Fatalf("light attrs = %v", lightAttrs)
+	}
+	if lightStyle["--gfw-input-surface"] != "#f7f7f7" {
+		t.Errorf("light --gfw-input-surface = %q, want #f7f7f7", lightStyle["--gfw-input-surface"])
+	}
+	if lightStyle["--gfw-input-border"] != "#a3a3a3" {
+		t.Errorf("light --gfw-input-border = %q, want #a3a3a3", lightStyle["--gfw-input-border"])
+	}
+	if lightStyle["--gfw-composer-send-fg"] != "#111827" {
+		t.Errorf("#0a84ff --gfw-composer-send-fg = %q, want #111827", lightStyle["--gfw-composer-send-fg"])
+	}
+
+	// 3. Inferred appearance and luminance threshold (just below vs just above 0.5, plus weighted RGB).
+	for _, tc := range []struct {
+		hex  string
+		want string
+	}{
+		{"#0b0e14", "dark"},
+		{"#7e7e7e", "dark"},  // luma 126/255 = 0.494 < 0.5
+		{"#808080", "light"}, // luma 128/255 = 0.502 >= 0.5
+		{"#0000ff", "dark"},  // weighted blue luma = 0.0722 < 0.5
+		{"#00b400", "light"}, // weighted green luma = 0.505 >= 0.5
+		{"#ffffff", "light"},
+	} {
+		inferred, _, _ := renderScreenForThemeTest(t, &nativeui.ScreenTheme{
+			Background: nativeui.Solid(tc.hex),
+		})
+		if inferred["data-gfw-appearance"] != tc.want {
+			t.Errorf("inferred appearance for %s = %q, want %q", tc.hex, inferred["data-gfw-appearance"], tc.want)
+		}
+	}
+
+	// 4. Explicit appearance overrides solidHex luminance.
+	overrideAttrs, overrideStyle, _ := renderScreenForThemeTest(t, &nativeui.ScreenTheme{
+		Appearance: "light",
+		Background: nativeui.Solid("#0b0e14"),
+	})
+	if overrideAttrs["data-gfw-appearance"] != "light" {
+		t.Errorf("explicit light appearance on dark hex = %q, want light", overrideAttrs["data-gfw-appearance"])
+	}
+	if overrideStyle["--gfw-input-surface"] != "#0b0e13" || overrideStyle["--gfw-input-border"] != "#07090d" {
+		t.Errorf("explicit light appearance deltas = %v", overrideStyle)
+	}
+
+	// 5. Nil theme emits NO data-gfw-themed, data-gfw-appearance, or data-gfw-vstyle on root.
+	nilAttrs, _, _ := renderScreenForThemeTest(t, nil)
+	for _, forbidden := range []string{"data-gfw-themed", "data-gfw-appearance", "data-gfw-vstyle"} {
+		if _, exists := nilAttrs[forbidden]; exists {
+			t.Errorf("nil theme unexpectedly emitted %s=%q", forbidden, nilAttrs[forbidden])
+		}
+	}
+
+	// 6. 8-digit #RRGGBBAA preserves hex in --color-bg and derives RGB surface/border.
+	rgbaAttrs, rgbaStyle, _ := renderScreenForThemeTest(t, &nativeui.ScreenTheme{
+		Background: nativeui.Solid("#0b0e14cc"),
+		AccentHex:  "#1d4ed8",
+	})
+	if rgbaAttrs["data-gfw-appearance"] != "dark" {
+		t.Errorf("8-digit dark appearance = %q, want dark", rgbaAttrs["data-gfw-appearance"])
+	}
+	if rgbaStyle["--color-bg"] != "#0b0e14cc" {
+		t.Errorf("8-digit --color-bg = %q, want #0b0e14cc", rgbaStyle["--color-bg"])
+	}
+	if rgbaStyle["--gfw-input-surface"] != "#1a1c22" || rgbaStyle["--gfw-input-border"] != "#595b5f" {
+		t.Errorf("8-digit derived surface/border = %v", rgbaStyle)
+	}
+	if rgbaStyle["--gfw-composer-send-fg"] != "#ffffff" {
+		t.Errorf("#1d4ed8 --gfw-composer-send-fg = %q, want #ffffff", rgbaStyle["--gfw-composer-send-fg"])
+	}
+
+	// 7. Served stylesheet rules: dark palette + --color-danger, focus-visible ring, placeholder color, composer send fg.
+	compactCSS := strings.ReplaceAll(css, " ", "")
+	for _, rule := range []string{
+		`[data-gfw-screen][data-gfw-appearance="dark"]`,
+		`color-scheme:dark`,
+		`--color-danger:#f87171`,
+		`[data-gfw-screen].gfw-input:focus-visible`,
+		`[data-gfw-screen].gfw-input::placeholder`,
+		`color:var(--gfw-composer-send-fg,#fff)`,
+	} {
+		if !strings.Contains(compactCSS, rule) {
+			t.Errorf("served webview.css missing %q", rule)
+		}
 	}
 }

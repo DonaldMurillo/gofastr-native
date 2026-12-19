@@ -498,6 +498,7 @@
         form.replaceWith(state.form);
         root.replaceChildren(...next.childNodes);
         root.dataset.gfwConfig = next.dataset.gfwConfig;
+        syncScreenThemeAttrs(root, next);
         hydrateViewStyles(root);
         hydrateViewMotion(root);
         hydrateViewAccessibility(root);
@@ -2467,6 +2468,31 @@
       finish();
     }
   }, true);
+
+  const clearAppliedVstyle = (el) => {
+    const prev = el?.dataset?.gfwVstyleApplied || el?.getAttribute?.('data-gfw-vstyle') || '';
+    if (prev && el.style) {
+      for (const decl of prev.split(';')) {
+        const colon = decl.indexOf(':');
+        if (colon <= 0) continue;
+        const prop = decl.slice(0, colon).trim();
+        if (!prop) continue;
+        if (typeof el.style.removeProperty === 'function') el.style.removeProperty(prop);
+        else delete el.style[prop];
+      }
+    }
+    if (el?.dataset) delete el.dataset.gfwVstyleApplied;
+    el?.removeAttribute?.('data-gfw-vstyle-applied');
+  };
+
+  const syncScreenThemeAttrs = (root, next) => {
+    if (!root || !next) return;
+    clearAppliedVstyle(root);
+    for (const attr of ['data-gfw-themed', 'data-gfw-appearance', 'data-gfw-vstyle']) {
+      if (next.hasAttribute?.(attr)) root.setAttribute(attr, next.getAttribute(attr));
+      else root.removeAttribute?.(attr);
+    }
+  };
 
   const hydrateViewStyles = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
