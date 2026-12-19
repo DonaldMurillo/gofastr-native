@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
@@ -73,6 +74,18 @@ func TestComponentsUIKitContracts(t *testing.T) {
 			`"compose": "square.and.pencil"`, `"share": "square.and.arrow.up"`, `UIImage(systemName: "square.grid.2x2")`, `placeholder.title = tab.label`,
 		},
 	}, "%s lost component/lifecycle contract")
+	// TestUIKitComposerRuntime drives the protocol pop path; every pop and
+	// dismiss path must use the same committing-only staleness decision.
+	source, err := Sources.ReadFile("GofastrNative.swift")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(string(source), `if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }`); got != 4 {
+		t.Errorf("pop/dismiss paths using the committing-only staleness decision = %d, want 4", got)
+	}
+	if strings.Count(string(source), "host.mutationRevision += 1") != 6 {
+		t.Errorf("GofastrNative.swift gained or lost a mutationRevision bump; update the reveal refresh policy and its checks")
+	}
 }
 
 const componentChecks = `

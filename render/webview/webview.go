@@ -560,6 +560,10 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	if sendLabel == "" {
 		sendLabel = "Send"
 	}
+	maxLength := composer.MaxLength
+	if maxLength <= 0 {
+		maxLength = nativeui.DefaultComposerMaxLength
+	}
 	ariaLabel := composer.Placeholder
 	if ariaLabel == "" {
 		ariaLabel = "Message"
@@ -583,6 +587,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 		"placeholder":             composer.Placeholder,
 		"aria-label":              ariaLabel,
 		"autocomplete":            "off",
+		"maxlength":               strconv.Itoa(maxLength),
 		"data-gfw-composer-input": "",
 	}
 	buttonAttrs := map[string]string{

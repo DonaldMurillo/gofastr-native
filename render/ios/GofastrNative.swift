@@ -58,6 +58,32 @@ struct MobileComposer: Decodable {
     let sendLabel: String?
     let disabled: Bool?
     let autoScroll: Bool?
+    let maxLength: Int?
+
+    /// Go defaults MaxLength to 2000 and caps it at 8192 code points.
+    var resolvedMaxLength: Int {
+        guard let maxLength, maxLength > 0 else { return 2000 }
+        return min(maxLength, 8192)
+    }
+}
+
+/// Decides which revealed screens re-read after navigation. Only committing
+/// actions (declared `commit` actions and composer sends) mark other screens
+/// stale when they pop or dismiss; a Cancel or other non-committing dismissal
+/// leaves revealed screens as they are. Inline actions without navigation
+/// keep marking screens stale as before.
+enum MobileRevealRefresh {
+    static func navigationMarksMutation(_ kind: String, committing: Bool) -> Bool {
+        committing && (kind == "pop" || kind == "dismiss")
+    }
+
+    /// Plain text/component screens re-read their whole screen with
+    /// render-screen only when a mutation happened since they rendered.
+    /// File previews keep their own media refresh so PDF previews resume.
+    static func refreshesComponents(_ screen: MobileScreen, hasComponentViews: Bool, renderedRevision: Int, currentRevision: Int) -> Bool {
+        hasComponentViews && renderedRevision != currentRevision && screen.form == nil && screen.list == nil &&
+            screen.table == nil && screen.view == nil && screen.richText == nil && screen.filePreview == nil
+    }
 }
 
 struct MobileScreen: Decodable {
@@ -943,6 +969,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
+    private var actionCommits = false
     private var operationUnconfirmed = false
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
@@ -1022,7 +1049,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
-            else if (appeared || renderedMutationRevision != host.mutationRevision) && componentViews != nil && screen.form == nil && screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil && screen.filePreview == nil { refreshComponents() }
+            else if appeared && MobileRevealRefresh.refreshesComponents(screen, hasComponentViews: componentViews != nil, renderedRevision: renderedMutationRevision, currentRevision: host.mutationRevision) { refreshComponents() }
             else if appeared { refreshImages() }
         }
         if screen.theme?.fullBleed == true {
@@ -2571,7 +2598,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         else if screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
         else if screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
         else if screen.list == nil && screen.progress != nil && readFailed { refreshProgress() }
-        else if screen.list == nil && screen.table == nil && screen.view == nil && screen.richText == nil && screen.form == nil && screen.filePreview == nil && componentViews != nil {
+        else if MobileRevealRefresh.refreshesComponents(screen, hasComponentViews: componentViews != nil, renderedRevision: renderedMutationRevision, currentRevision: host.mutationRevision) {
             refreshComponents()
             startWatch()
             startProgressWatch()
@@ -3486,6 +3513,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingSearch?.cancel()
         revision += 1
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
+        actionCommits = commits
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
@@ -4019,6 +4047,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             present(sheet, animated: true)
         }
         guard let navigation = response.navigation else { return }
+        let committed = actionCommits
+        actionCommits = false
         if instance != nil {
             switch navigation.kind {
             case "push", "sheet":
@@ -4054,13 +4084,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                 }
             case "pop":
-                host.mutationRevision += 1
+                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 navigationController?.popViewController(animated: true)
                 navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
                     self.receipt("navigation", request: request, ids: effectIDs, outcome: context.isCancelled ? "cancelled" : "completed")
                 }
             case "dismiss":
-                host.mutationRevision += 1
+                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 dismiss(animated: true) { self.receipt("navigation", request: request, ids: effectIDs, outcome: "completed") }
             default: showFailure(MobileHost.failure(nil))
             }
@@ -4070,7 +4100,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         case "push":
             if let model = response.screen { navigationController?.pushViewController(NativeScreenController(model, host: host), animated: true) }
         case "pop":
-            host.mutationRevision += 1
+            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
             navigationController?.popViewController(animated: true)
         case "sheet":
             if let model = response.screen {
@@ -4080,7 +4110,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 present(sheet, animated: true)
             }
         case "dismiss":
-            host.mutationRevision += 1
+            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
             dismiss(animated: true)
         default: showFailure(MobileHost.failure(nil))
         }
@@ -4107,6 +4137,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     private var sending = false
     private var isDisabled = false
     private var isBusy = false
+    private var maxLength = 2000
 
     init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
@@ -4209,6 +4240,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
 
     func update(_ model: MobileComposer) {
         isDisabled = model.disabled == true
+        maxLength = model.resolvedMaxLength
         textField.placeholder = model.placeholder
         textField.accessibilityLabel = model.placeholder ?? "Message"
         textField.isEnabled = !isDisabled
@@ -4264,7 +4296,11 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
-        !sending && !isDisabled
+        guard !sending && !isDisabled else { return false }
+        // UTF-16 length never counts fewer units than Go's code points.
+        let current = (textField.text ?? "") as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
+        return current.length - range.length + (string as NSString).length <= maxLength
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {

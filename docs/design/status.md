@@ -4,51 +4,70 @@
 
 `Screen.Composer` (`nativeui.Composer`) pins an inline text composer bar to the
 bottom of a screen so users can submit text to a declared route action without
-navigating away:
-- Go defaults `ValueKey` to `"body"` and `SendLabel` to `"Send"`, validates
-  token syntax, reserved value keys (`row`, `_csrf`, `_gfw_selection`),
-  plain-text bounds, and conflicts with `List.ReorderAction` and
-  `FileDropAction`, and admits non-disabled composer actions as committing
-  actions in `availableAction`.
+navigating away. Authoring rules are in [inline text composer](../composer.md).
+- Go defaults `ValueKey` to `"body"`, `SendLabel` to `"Send"` and `MaxLength`
+  to 2000 code points (hard cap 8192), validates token syntax, reserved value
+  keys (`row`, `_csrf`, `_gfw_selection`), plain-text bounds, and conflicts
+  with `List.ReorderAction` and `FileDropAction`, rejects over-long or
+  non-UTF-8 text with a `validation` error before the handler runs, and admits
+  non-disabled composer actions as committing actions in `availableAction`.
 - **UIKit (`render/ios/GofastrNative.swift`, `render/ios/GofastrNavigation.swift`)**:
-  renders `MobileComposerBar` across content, list, grid, table, and view-tree
-  screens anchored to `view.keyboardLayoutGuide.topAnchor` with accessibility
-  IDs `native.composer.input` and `native.composer.send`, blocks mid-send edits
-  without dropping keyboard focus, disables autocorrection/spellcheck/inline
-  prediction on protected screens, dispatches `{valueKey: trimmedText}` through
-  `perform`, clears text only on confirmed success, hides/disables the bar when
-  a refresh removes `composer`, supports polite `AutoScroll` (initial display,
-  auto-scroll focus, post-send, and near-bottom refresh), refreshes non-file-preview
-  component-backed screens in place via v1 `render-screen` (falling back to
-  `render` in legacy mode) with revision capture before dispatch, and sets
-  initial navigation and tab placeholder titles during init so bar titles appear
-  without a post-layout flash.
+  renders `MobileComposerBar` on every screen kind anchored to
+  `view.keyboardLayoutGuide.topAnchor` with accessibility IDs
+  `native.composer.input` and `native.composer.send`, stops input at
+  `maxLength`, blocks mid-send edits without dropping keyboard focus, disables
+  autocorrection/spellcheck/inline prediction on protected screens, dispatches
+  `{valueKey: trimmedText}` through `perform`, clears text only on confirmed
+  success, hides/disables the bar when a refresh removes `composer`, supports
+  polite `AutoScroll`, and sets initial navigation and tab placeholder titles
+  during init so bar titles appear without a post-layout flash.
+- **UIKit revealed-screen refresh (behaviour change for existing screens)**: a
+  pop or dismiss returned by a committing action (`commit: true` or a composer
+  send) now marks revealed screens stale, so revealed lists (including
+  `skipRefreshOnAppear` lists), tables, rich text and view trees re-read; a
+  non-committing pop or dismiss such as Cancel does not. Plain text screens
+  with component views re-read the full screen with `render-screen` instead of
+  `render-media` on re-appear or resume, but only after such a mutation; file
+  preview screens keep `render-media`.
 - **Native Android (`render/android/GofastrActivity.java`)**: renders a
   bottom-pinned composer bar (`EditText` `native.composer.input` with
-  `IME_ACTION_SEND` and `Button` `native.composer.send`) inside the frame root
-  while preserving live input text and focus across in-place `update()` refreshes,
-  dispatches `{valueKey: trimmedText}` via `mutate`, clears on accepted
-  submission, keeps text on failure, hides the bar immediately on Picture-in-Picture
-  entry and restores it on exit, and supports polite programmatic `AutoScroll`
-  without stealing input focus.
+  `IME_ACTION_SEND`, a length filter and a TalkBack label, and `Button`
+  `native.composer.send`) inside the frame root while preserving live input
+  text and focus across in-place `update()` refreshes, dispatches
+  `{valueKey: trimmedText}` via `mutate`, clears only after `complete` confirms
+  the send, keeps text when the handler rejects it, hides the bar immediately
+  on Picture-in-Picture entry and restores it on exit, and supports polite
+  programmatic `AutoScroll` without stealing input focus. The tab row stays
+  between the composer and the keyboard while typing; UIKit places the bar
+  above its tab bar.
 - **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
-  renders a sticky bottom `<form data-gfw-composer>` with progressive-enhancement
-  POST support and in-place protocol submission (including IME composition
-  guards) that preserves the live input node and runtime instance across
-  text/list/table/view-patch refreshes, keeps `form.action` synchronized, clears
-  input on success, retains input on validation error, and supports polite
-  `AutoScroll`.
-- **Desktop GPU (`render/desktop`), AppKit (`render/macos`), Linux GTK
-  (`render/linux`), and `nativeframe`**: `Screen.Composer` is not yet rendered
-  there.
-- **Verification**: Go unit and runtime round-trip tests (`nativeui`), UIKit
-  wire-decode, source-contract, and `-O` simulator compilation checks
-  (`render/ios`), Android source-contract, JVM static-helper fixture
-  (`render/android`), and Android SDK `javac` compilation against generated
-  bindings (`cmd/gofastr-native`), plus WebView SSR/protocol Go tests, Node DOM
-  tests, and a headless Chromium `browsersim` inline-submit test
-  (`render/webview`). Live iOS Simulator, Android emulator, hardware device,
-  keyboard/IME composition, VoiceOver, and TalkBack runs are **NOT RUN**.
+  renders a sticky bottom `<form data-gfw-composer>` with `maxlength`,
+  progressive-enhancement POST support and in-place protocol submission
+  (including IME composition guards) that preserves the live input node and
+  runtime instance across text/list/table/view-patch refreshes, sets refreshed
+  `Screen.Text` as text, keeps `form.action` and `maxlength` synchronized,
+  clears input on success, retains input on validation error, and supports
+  polite `AutoScroll`.
+- **Not rendered**: Desktop GPU (`render/desktop`), AppKit (`render/macos`),
+  Linux GTK (`render/linux`), Win32 (`render/windows`), `nativeframe`, and the
+  TUI (`render/tui` and the `tui` module) ignore `Screen.Composer`. No
+  capability signals this and there is no fallback, so the composer action is
+  unreachable on those renderers unless the screen also exposes it another way.
+- **Verification**: Go unit and runtime round-trip tests (`nativeui`); the Mac
+  Catalyst runtime check `TestUIKitComposerRuntime` (send enabling,
+  accessibility labels, length limit, clear-on-success, keep-on-rejection,
+  hide on removal, composer commit, revealed-screen refresh policy), which the
+  macOS UIKit CI job runs, plus source-contract and `-O` simulator compilation
+  checks (`render/ios`); Android source-contract and a JVM fixture of the
+  composer helpers fed with runtime replies (`render/android`), and Android
+  SDK `javac` compilation against generated bindings (`cmd/gofastr-native`);
+  WebView SSR/protocol Go tests and a headless Chromium `browsersim` test
+  (send, rejection, refreshed text set as text, `maxlength` resync, IME
+  composition) (`render/webview`). The composer wire-decode precondition in
+  `TestComponentsWireRoutesAndState` is not in the macOS CI job's list and is
+  **NOT RUN** in CI. Live iOS Simulator, Android emulator, hardware device,
+  keyboard/IME composition on a device, VoiceOver, and TalkBack runs are
+  **NOT RUN**.
 
 ## v0.8.0
 

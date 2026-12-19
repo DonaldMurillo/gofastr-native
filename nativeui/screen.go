@@ -56,17 +56,43 @@ type Progress struct {
 	Max   int32  `json:"max"`
 }
 
-// Composer pins an inline text composer bar to the bottom of the screen,
-// tracking the software keyboard and dispatching Action directly to Go
-// without navigating away.
+// Composer pins an inline text composer bar to the bottom of the screen and
+// dispatches Action with the trimmed text under ValueKey, without navigating
+// away. Only UIKit, native Android and WebView draw it. Every other renderer
+// (Desktop GPU, AppKit, Linux GTK, Win32, nativeframe and the TUI) ignores the
+// field, so its action is unreachable there: keep another way to reach the
+// same handler on screens those renderers show. See docs/composer.md.
 type Composer struct {
-	Action      string `json:"action"`
-	ValueKey    string `json:"valueKey,omitempty"` // defaults to "body"
+	// Action names a handler declared on the route. It runs as a committing
+	// action and cannot be the list reorder or file drop action.
+	Action string `json:"action"`
+	// ValueKey is the submitted value key. It defaults to "body" and cannot
+	// be "row", "_csrf" or "_gfw_selection".
+	ValueKey string `json:"valueKey,omitempty"`
+	// Placeholder is plain text of at most 256 bytes. Renderers also use it
+	// as the input's accessibility label ("Message" when empty).
 	Placeholder string `json:"placeholder,omitempty"`
-	SendLabel   string `json:"sendLabel,omitempty"` // defaults to "Send"
-	Disabled    bool   `json:"disabled,omitempty"`
-	AutoScroll  bool   `json:"autoScroll,omitempty"` // scroll content to bottom on open & new updates
+	// SendLabel is plain text of at most 64 bytes and defaults to "Send".
+	SendLabel string `json:"sendLabel,omitempty"`
+	// Disabled shows the bar but refuses input and dispatch.
+	Disabled bool `json:"disabled,omitempty"`
+	// AutoScroll scrolls the content to the bottom when the screen opens,
+	// after a successful send, and on refreshes while the reader is already
+	// near the bottom.
+	AutoScroll bool `json:"autoScroll,omitempty"`
+	// MaxLength caps the submitted text in Unicode code points. Zero means
+	// DefaultComposerMaxLength; the hard cap is MaxComposerLength. Renderers
+	// stop input at the limit and Go rejects a longer submission with a
+	// validation error before the handler runs.
+	MaxLength int `json:"maxLength,omitempty"`
 }
+
+const (
+	// DefaultComposerMaxLength is the Composer.MaxLength used when it is zero.
+	DefaultComposerMaxLength = 2000
+	// MaxComposerLength is the largest Composer.MaxLength a screen may set.
+	MaxComposerLength = 8192
+)
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app
 // snapshots and retire it on background. Its forms cannot use durable drafts.

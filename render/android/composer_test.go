@@ -42,10 +42,24 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`scrollContentToBottom()`,
 		`consumeInitialComposerAutoScroll()`,
 		`shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))`,
+		`if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}`,
+		`if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();`,
+		`composerInput.setContentDescription(composerInputDescription(composer));`,
+		`if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,`,
+		`composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});`,
 	} {
 		if !strings.Contains(text, token) {
 			t.Errorf("GofastrActivity.java lost composer contract token: %s", token)
 		}
+	}
+	// The admission callback runs before complete reports a handler
+	// validation error, so the text may only be cleared by the settled one.
+	submit := javaSectionBetween(t, text, "        void submitComposer() {", "        void syncComposerBar(")
+	clear := strings.Index(submit, `composerInput.setText("")`)
+	settled := strings.Index(submit, "null, null,")
+	admission := strings.Index(submit, "composerActionValues(composer, raw),\n                    null,")
+	if clear < 0 || settled < 0 || admission < 0 || clear < settled {
+		t.Errorf("submitComposer must clear the input only in mutate's settledAccepted callback:\n%s", submit)
 	}
 	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
 		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
@@ -83,6 +97,7 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 			case "custom":
 				composer.ValueKey = "message"
 				composer.SendLabel = "Post"
+				composer.MaxLength = 40
 			case "disabled":
 				composer.Disabled = true
 			}
@@ -116,6 +131,52 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 			t.Fatal(err)
 		}
 		return strconv.Quote(string(raw))
+	}
+
+	// Real runtime replies: a handler validation failure answers both the
+	// action and complete commands with a response and an error.
+	runtimeApp, err := nativeui.New("/chat", nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Chat", Text: "Welcome", Composer: &nativeui.Composer{Action: "send"}}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				if req.Values["body"] == "reject" {
+					return nativeui.Result{}, &nativeui.ActionError{Code: "validation", Message: "Rejected."}
+				}
+				return nativeui.Result{}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := nativeui.NewRuntime(runtimeApp, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hello := runtime.Handle(ctx, nativeui.Command{Version: 1, Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable}}})
+	opened := runtime.Handle(ctx, nativeui.Command{Version: 1, Connection: hello.Connection, Kind: "open", Route: "/chat"})
+	if opened.Error != nil {
+		t.Fatalf("open: %+v", opened.Error)
+	}
+	replies := map[string]string{}
+	for _, body := range []string{"reject", "accept"} {
+		for _, kind := range []string{"action", "complete"} {
+			reply := runtime.Handle(ctx, nativeui.Command{Version: 1, Connection: hello.Connection, Instance: opened.Instance, Revision: opened.Revision,
+				Kind: kind, RequestID: "req-" + body, Action: "send", Values: map[string]string{"body": body}})
+			raw, err := json.Marshal(reply)
+			if err != nil {
+				t.Fatal(err)
+			}
+			replies[body+"-"+kind] = strconv.Quote(string(raw))
+		}
+	}
+	if !strings.Contains(replies["reject-complete"], `\"response\"`) || !strings.Contains(replies["reject-complete"], `\"error\"`) {
+		t.Fatalf("the rejected complete reply must carry both response and error: %s", replies["reject-complete"])
 	}
 
 	dir := t.TempDir()
@@ -161,6 +222,23 @@ public class ComposerHelpersFixture {
         check(composerShouldAutoScrollOnRefresh(def, true, false, true), "near-bottom refresh triggers autoScroll");
         check(!composerShouldAutoScrollOnRefresh(def, true, false, false), "scrolled-up refresh does not fight user scroll");
         check(!composerShouldAutoScrollOnRefresh(legacy, false, true, true), "autoScroll=false never auto-scrolls");
+
+        check(!composerSettledAccepted(new JSONObject(` + replies["reject-action"] + `)), "a rejected action reply must not clear the text");
+        check(!composerSettledAccepted(new JSONObject(` + replies["reject-complete"] + `)), "a rejected complete reply must not clear the text");
+        check(composerSettledAccepted(new JSONObject(` + replies["accept-complete"] + `)), "an accepted complete reply clears the text");
+        check(!composerSettledAccepted(null), "a missing reply must not clear the text");
+
+        check(composerMaxLength(def) == 2000, "default maxLength: " + composerMaxLength(def));
+        check(composerMaxLength(custom) == 40, "custom maxLength: " + composerMaxLength(custom));
+        check(composerMaxLength(legacy) == 2000, "omitted maxLength falls back to 2000");
+        check(composerMaxLength(new JSONObject("{\"maxLength\":99999}")) == 8192, "maxLength is capped at 8192");
+
+        check("Message #general".equals(composerInputDescription(def)), "TalkBack label uses the placeholder");
+        check("Message".equals(composerInputDescription(legacy)), "TalkBack label falls back to Message");
+
+        check(composerEditorActionSubmits(4, 4, false), "the keyboard Send action submits");
+        check(!composerEditorActionSubmits(6, 4, false), "other editor actions do not submit");
+        check(composerEditorActionSubmits(0, 4, true), "a hardware Enter key press submits");
         System.out.println("PASS");
     }
 }

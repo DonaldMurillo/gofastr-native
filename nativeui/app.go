@@ -598,6 +598,9 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		if strings.TrimSpace(composer.SendLabel) == "" {
 			composer.SendLabel = "Send"
 		}
+		if composer.MaxLength == 0 {
+			composer.MaxLength = DefaultComposerMaxLength
+		}
 		screen.Composer = &composer
 	}
 	if err := validateScreen(screen, route.Actions); err != nil {
@@ -948,6 +951,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		}
 		if composer.Placeholder != "" && !uitext.Plain(composer.Placeholder, 256) {
 			return definitionPart("composer", errors.New("nativeui: invalid composer placeholder"))
+		}
+		if composer.MaxLength < 0 || composer.MaxLength > MaxComposerLength {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer maxLength must be 0..%d", MaxComposerLength))
 		}
 		if screen.List != nil && composer.Action == screen.List.ReorderAction {
 			return definitionPart("composer", errors.New("nativeui: composer action cannot be the list reorder action"))

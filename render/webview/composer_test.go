@@ -106,6 +106,7 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 		`data-gfw-composer-input=""`,
 		`placeholder="Message #general"`,
 		`data-gfw-composer-send=""`,
+		`maxlength="2000"`,
 		`>Send</button>`,
 	} {
 		if !strings.Contains(html, want) {
@@ -158,6 +159,29 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 	}
 	if !strings.Contains(string(rawBody), "Hello WebView") {
 		t.Fatalf("expected updated message in rendered HTML, got:\n%s", string(rawBody))
+	}
+
+	// 3b. An over-long POST is rejected before the handler runs.
+	long := url.Values{"body": {strings.Repeat("x", nativeui.DefaultComposerMaxLength+1)}}
+	req, err = http.NewRequest(http.MethodPost, server.URL+endpoint, strings.NewReader(long.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", server.URL)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("over-long composer POST: status %d, want 422", resp.StatusCode)
+	}
+	mu.Lock()
+	stored := strings.Join(messages, "\n")
+	mu.Unlock()
+	if strings.Contains(stored, "xxxxxxxx") {
+		t.Fatal("over-long composer text reached the handler")
 	}
 
 	// 4. Protocol v1 action + complete + render-screen round-trip.

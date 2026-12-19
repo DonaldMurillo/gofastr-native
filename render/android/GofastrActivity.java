@@ -1700,6 +1700,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         mutate(f,kind,extras,extra,accepted,rejected,brightnessReceipt,null);
     }
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt) {
+        mutate(f,kind,extras,extra,accepted,rejected,brightnessReceipt,orientationReceipt,null);
+    }
+    // settledAccepted runs only once the read-only complete reply confirms the
+    // action without an error. accepted runs as soon as Go admits the action,
+    // which is too early for anything the handler may still reject.
+    private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
         // A pause or screen change ends the action's foreground authority.
         boolean activeWindow = foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
@@ -1731,7 +1737,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -1746,6 +1752,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(f.retired)return;
                     f.busy=false;f.settling=false; f.adoptEditor(settled,revision); toolbar();
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
+                    if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}
                     JSONObject response=settled.optJSONObject("response");
                     fenceNavigation(f,response,settled,revision);
                     if(response!=null) applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);
@@ -2092,6 +2099,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static String composerSendLabel(JSONObject composer) {
         String label = composer == null ? "" : composer.optString("sendLabel", "").trim();
         return label.isEmpty() ? "Send" : label;
+    }
+    static int composerMaxLength(JSONObject composer) {
+        int max = composer == null ? 0 : composer.optInt("maxLength", 0);
+        return max <= 0 ? 2000 : Math.min(max, 8192);
+    }
+    static String composerInputDescription(JSONObject composer) {
+        String placeholder = composer == null ? "" : composer.optString("placeholder", "");
+        return placeholder.isEmpty() ? "Message" : placeholder;
+    }
+    static boolean composerEditorActionSubmits(int actionId, int sendActionId, boolean enterKeyDown) {
+        return actionId == sendActionId || enterKeyDown;
+    }
+    // The runtime's reply to a rejected action carries both response and
+    // error, so only a reply with a response and no error confirms a send.
+    static boolean composerSettledAccepted(JSONObject settled) {
+        return settled != null && settled.has("response") && settled.optJSONObject("error") == null;
     }
     static String composerTrimmedPayload(String raw) {
         return raw == null ? "" : raw.trim();
@@ -2701,8 +2724,16 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
             composerSending = true;
             updateComposerSendState();
+            // Keep the text until complete confirms the send: a handler
+            // validation error must leave the message for the user to fix.
             mutate(this, "action", JSON.object("action", composer.optString("action")),
                     composerActionValues(composer, raw),
+                    null,
+                    () -> {
+                        composerSending = false;
+                        updateComposerSendState();
+                    },
+                    null, null,
                     () -> {
                         composerSending = false;
                         if (composerInput != null) composerInput.setText("");
@@ -2710,10 +2741,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
                             composerAutoScrollPending = true;
                         }
-                        updateComposerSendState();
-                    },
-                    () -> {
-                        composerSending = false;
                         updateComposerSendState();
                     });
         }
@@ -2760,8 +2787,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 identify(composerInput, "native.composer.input");
                 composerInput.addTextChangedListener(watcher(next -> updateComposerSendState()));
                 composerInput.setOnEditorActionListener((v, actionId, event) -> {
-                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
-                            || (event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
+                    if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
+                            event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
                                 && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
                         submitComposer();
                         return true;
@@ -2792,7 +2819,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             String placeholder = composer.optString("placeholder", "");
             composerInput.setHint(placeholder);
-            composerInput.setContentDescription(placeholder.isEmpty() ? "Message" : placeholder);
+            composerInput.setContentDescription(composerInputDescription(composer));
+            // LengthFilter counts UTF-16 units, never more code points than Go allows.
+            composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});
             String sendLabel = composerSendLabel(composer);
             composerSend.setText(sendLabel);
             composerSend.setContentDescription(sendLabel);

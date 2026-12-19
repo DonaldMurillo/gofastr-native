@@ -815,6 +815,9 @@
     const input = form.querySelector('[data-gfw-composer-input]');
     if (input) {
       input.name = valueKey;
+      // maxlength counts UTF-16 code units, which never undercounts Go's
+      // code-point limit, so a fitted value is always accepted.
+      input.maxLength = composer.maxLength > 0 ? composer.maxLength : 2000;
       input.placeholder = composer.placeholder || '';
       input.setAttribute('aria-label', composer.placeholder || 'Message');
     }
