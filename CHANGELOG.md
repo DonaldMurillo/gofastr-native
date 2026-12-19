@@ -7,6 +7,8 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.8.0 (2026-12-18)
+
 ### Composable views, gestures, and runtime
 
 - Add `DragSource.HoldDelayMs` (`DragHoldDelay`) and `DragSource.ExtractFromID`
@@ -31,6 +33,43 @@ This repository holds two Go modules, tagged separately:
   `MultiTapAction.LocalMutation` against declared local state. Android plays
   its key-press haptic and ignores `Haptic`. WebView, desktop GPU, and
   `nativeframe` ignore it.
+
+- CI: add `internal/swiftcheck` content-addressed Swift object/SDK module
+  caching (`GOFASTR_SWIFT_CACHE`) and parallel executable linking for UIKit,
+  AppKit, extension, and CLI Swift tests; parallelize isolated Android JVM and
+  UIKit Swift tests with `t.Parallel()`; add `cmd/affected` import-graph
+  scoping for pull-request runs; shard `cmd/gofastr-native` CLI tests across
+  three Linux runners and split Chromium `internal/simtest`, cross-vet, and
+  extension jobs in parallel.
+
+### Terminal apps (`tui/v0.8.0`)
+
+The terminal library API and behavior are unchanged since `tui/v0.5.0`.
+
+### Devices and verification
+
+- `go run ./internal/release check v0.8.0` checks `go mod tidy -diff`,
+  `gofmt -l`, `go vet`, `go test` across every module (`GOWORK=off`),
+  `internal/repocheck`, `node --test render/webview/*.test.cjs`, headless
+  Chromium `internal/simtest` WebView runs, and dependency license compliance.
+- macOS CI runs desktop GPU checks, AppKit checks, and the UIKit Swift
+  compilation and Catalyst/Foundation runtime suites (including
+  `TestUIKitViewPrimitiveControls`, `TestUIKitViewLocalStateAndSequences`,
+  `TestUIKitViewPatchAndMotionRoundTrip`, and the `MobileMultiTapTracker`,
+  `DragSource.HoldDelayMs`/`ExtractFromID`, `MobileScrollView`, and `OnDraw`
+  checks; UIKit touch wiring that cannot synthesize `UITouch` values is checked
+  by source contract).
+- Native Android compiles against Android SDK 35
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`) and runs the
+  Android JVM fixtures in `cmd/gofastr-native` and `render/android` (including
+  the `OnMultiTap` and `DragSource.HoldDelayMs`/`ExtractFromID` touch, timer,
+  slop, extract/restore, and TalkBack action fixtures).
+- **NOT RUN** for v0.8.0 — physical Android phone acceptance, full Gallery and
+  Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
+  remain at **v0.4.0**), interactive iOS Simulator and Android emulator
+  walkthroughs exercising `OnMultiTap`, `DragSource.HoldDelayMs`,
+  `DragSource.ExtractFromID`, or the v0.7.0 `view/v1` gesture suite, IME
+  composition checks, and VoiceOver/TalkBack audits.
 
 ## v0.7.0 (2026-12-18)
 

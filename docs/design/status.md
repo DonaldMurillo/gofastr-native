@@ -1,5 +1,53 @@
 # Status
 
+## v0.8.0
+
+`ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
+an action or local mutation on a simultaneous 2–4 finger tap (default 2) on
+UIKit and native Android without adding delay to single-finger `OnTap`. It
+fires on the last lift within 450 ms when no finger moved past the slop and
+no hold fired. A second finger cancels any pending single-finger tap or hold
+on the same node. It works beside `Draggable`, `Motion` and `OnScrub`: a
+touch that has started a drag is never a multi-tap, and on Android a second
+finger that lands before a drag or scrub starts makes the touch a multi-tap.
+Beside `OnTap` or `OnHold`, enabled nodes expose a VoiceOver or TalkBack
+custom action named `AccessibilityLabel`, or `<N>-finger tap`. A node with
+only `OnMultiTap` has no custom action; default activation dispatches it.
+Android ignores `Haptic` and plays its key-press feedback. WebView, desktop
+GPU, and `nativeframe` ignore the field.
+
+Verification of `OnMultiTap`: Go tests cover validation (including
+`LocalMutation` keys and ops), patches and copies. Android JVM fixtures
+drive the tap and hold, scrub, drag and wrapped-listener touch paths (finger
+count, clamp, 450 ms window, slop, hold-fired, cooldown, click activation)
+and the TalkBack actions, `hasPrimaryGesture` and local-mutation scoping.
+The Motion wiring is checked by source contract only. UIKit runtime checks
+in the macOS CI job drive `MobileMultiTapTracker` with plain identifiers,
+points and times, and mount real views for the VoiceOver actions, default
+activation, the style-patch multi-touch flag and its removal. The UIKit
+`touchesBegan`/`touchesEnded` wiring around the tracker is checked by source
+contract only, since the checks cannot create `UITouch` values. Live device,
+simulator gesture, emulator, VoiceOver, and TalkBack runs are **NOT RUN**.
+
+`DragSource.HoldDelayMs` and `DragSource.ExtractFromID` (`DragHoldDelay`,
+`DragExtractFrom`) lift a drag after a still press and dim the named node
+during it, on UIKit and native Android; see `docs/view-authoring.md`. Go
+tests cover the 0 and 50–3000 ms bounds and the wire keys. The Android JVM
+fixture runs the real timer, slop, clamp, extract and restore code: a quick
+tap, 15 dp of movement, CANCEL, a rebind of the node's gestures and a
+rebuild each cancel the pending lift, while 13 dp of movement, a second
+finger and a rebind of another node do not; a timer from a cancelled press
+cannot start the next press's drag; a CANCEL during the drag restores the
+node; a drag that starts during the restore animation keeps the node's
+resting values, and a second node extracted during it returns to its own.
+`clearLayout` and the
+gesture rebind are also checked by source contract. UIKit runtime checks in
+the macOS CI job read the hold recognizer's press duration and allowed
+movement, and begin, end and cancel a drag through the shared drag handler
+to check the extracted node's alpha and transform. The checks cannot create
+`UITouch` values, so the long press itself is not driven. Simulator,
+emulator, device, VoiceOver, and TalkBack runs are **NOT RUN**.
+
 ## v0.7.0
 
 Composable views (`view/v1` and `view-patch/v1`) add `ViewImage`,
@@ -203,52 +251,6 @@ content and track a single multi-finger centroid stroke per gesture.
 WebView, desktop GPU, and `nativeframe` ignore the gesture. UIKit and Android
 provide no screen-reader action for it, so applications need a separate
 accessible control for any operation that would otherwise require drawing.
-
-`ViewGestures.OnMultiTap` (`MultiTapAction`, `View.OnMultiTap`) dispatches
-an action or local mutation on a simultaneous 2–4 finger tap (default 2) on
-UIKit and native Android without adding delay to single-finger `OnTap`. It
-fires on the last lift within 450 ms when no finger moved past the slop and
-no hold fired. A second finger cancels any pending single-finger tap or hold
-on the same node. It works beside `Draggable`, `Motion` and `OnScrub`: a
-touch that has started a drag is never a multi-tap, and on Android a second
-finger that lands before a drag or scrub starts makes the touch a multi-tap.
-Beside `OnTap` or `OnHold`, enabled nodes expose a VoiceOver or TalkBack
-custom action named `AccessibilityLabel`, or `<N>-finger tap`. A node with
-only `OnMultiTap` has no custom action; default activation dispatches it.
-Android ignores `Haptic` and plays its key-press feedback. WebView, desktop
-GPU, and `nativeframe` ignore the field.
-
-Verification of `OnMultiTap`: Go tests cover validation (including
-`LocalMutation` keys and ops), patches and copies. Android JVM fixtures
-drive the tap and hold, scrub, drag and wrapped-listener touch paths (finger
-count, clamp, 450 ms window, slop, hold-fired, cooldown, click activation)
-and the TalkBack actions, `hasPrimaryGesture` and local-mutation scoping.
-The Motion wiring is checked by source contract only. UIKit runtime checks
-in the macOS CI job drive `MobileMultiTapTracker` with plain identifiers,
-points and times, and mount real views for the VoiceOver actions, default
-activation, the style-patch multi-touch flag and its removal. The UIKit
-`touchesBegan`/`touchesEnded` wiring around the tracker is checked by source
-contract only, since the checks cannot create `UITouch` values. Live device,
-simulator gesture, emulator, VoiceOver, and TalkBack runs are **NOT RUN**.
-
-`DragSource.HoldDelayMs` and `DragSource.ExtractFromID` (`DragHoldDelay`,
-`DragExtractFrom`) lift a drag after a still press and dim the named node
-during it, on UIKit and native Android; see `docs/view-authoring.md`. Go
-tests cover the 0 and 50–3000 ms bounds and the wire keys. The Android JVM
-fixture runs the real timer, slop, clamp, extract and restore code: a quick
-tap, 15 dp of movement, CANCEL, a rebind of the node's gestures and a
-rebuild each cancel the pending lift, while 13 dp of movement, a second
-finger and a rebind of another node do not; a timer from a cancelled press
-cannot start the next press's drag; a CANCEL during the drag restores the
-node; a drag that starts during the restore animation keeps the node's
-resting values, and a second node extracted during it returns to its own.
-`clearLayout` and the
-gesture rebind are also checked by source contract. UIKit runtime checks in
-the macOS CI job read the hold recognizer's press duration and allowed
-movement, and begin, end and cancel a drag through the shared drag handler
-to check the extracted node's alpha and transform. The checks cannot create
-`UITouch` values, so the long press itself is not driven. Simulator,
-emulator, device, VoiceOver, and TalkBack runs are **NOT RUN**.
 
 Go tests cover action validation and view-patch round-trips. The Android
 JVM fixture covers mounting, stroke limits, dispatch, and cancellation, and
