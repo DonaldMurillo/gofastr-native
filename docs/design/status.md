@@ -43,9 +43,13 @@ native Android, and WebView:
   `--color-danger`, and synchronizes screen theme attributes and inline custom
   properties across `state.live.refresh`.
 - **Contrast and renderer gaps**: derived borders (`+32%` dark / `-36%` light)
-  reach roughly 2.5:1–2.9:1 against typical dark (`#0b0e14`) and light
-  (`#ffffff`) canvases and ~2.3:1–2.5:1 against input surfaces; placeholder ink
-  uses platform muted defaults (~3.8:1–4.7:1 on standard canvases). High-contrast
+  reach roughly 2.5:1–2.8:1 against typical dark (`#0b0e14`) and light
+  (`#ffffff`) canvases and ~2.35:1–2.5:1 against input surfaces. Placeholder ink
+  uses platform muted defaults: WebView and Android reach ~6.7:1–6.9:1 on dark
+  (`#0b0e14`) and ~5.35:1 on light (`#ffffff`), while UIKit `.placeholderText`
+  (30% alpha) comes out at ~2.48:1 dark (`#1a1c22`) and ~1.71:1 light
+  (`#f7f7f7`); mid-tone canvases (luma ~0.4–0.6) can drop both input text
+  (~3.5:1–4.2:1) and placeholders (~1.3:1–1.7:1) below 4.5:1. High-contrast
   preferences (`prefers-contrast: more`, iOS Increase Contrast, and Windows
   `forced-colors`) are not yet handled. Twin renderers — Desktop GPU form
   fields, AppKit, Win32, Linux GTK, `nativeframe`, and the TUI — do not apply
