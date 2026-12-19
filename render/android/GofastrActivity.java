@@ -637,6 +637,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             buildingTheme = previousTheme;
         }
     }
+    private void applyModalScreenTheme(Frame frame) {
+        if (frame == null) return;
+        JSONObject previousTheme = buildingTheme;
+        buildingTheme = frame.screen == null ? null : frame.screen.optJSONObject("theme");
+        try {
+            int bg = themeBackgroundColor(buildingTheme, effectiveDark() ? 0xff1b1a17 : 0xfff7f5ef);
+            if (frame.modalBody != null) {
+                frame.modalBody.setBackgroundColor(bg);
+            }
+            View modalScope = frame.modalBody != null ? frame.modalBody : frame.displayRoot();
+            if (modalScope != null) {
+                appearance.refresh(modalScope);
+            }
+            if (frame.composerBar != null) {
+                frame.composerBar.setBackgroundColor(bg);
+                if (frame.composerDivider != null) frame.composerDivider.setBackgroundColor(appearance.border());
+            }
+            if (frame.viewTree != null) frame.viewTree.refreshTheme();
+        } finally {
+            buildingTheme = previousTheme;
+        }
+    }
     private void systemBars() {
         applyScreenTheme(current);
     }
@@ -1482,30 +1504,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (frame == null) return;
         View rootView = frame.displayRoot();
         if (frame.modal) {
-            JSONObject previousTheme = buildingTheme;
-            buildingTheme = frame.screen == null ? null : frame.screen.optJSONObject("theme");
-            try {
-                int bg = themeBackgroundColor(buildingTheme, effectiveDark() ? 0xff1b1a17 : 0xfff7f5ef);
-                if (frame.modalBody != null) {
-                    frame.modalBody.setBackgroundColor(bg);
-                }
-                if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != rootView)) {
-                    frame.modalViewport.removeAllViews();
-                    if (rootView.getParent() != null) ((ViewGroup) rootView.getParent()).removeView(rootView);
-                    frame.modalViewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                }
-                View modalScope = frame.modalBody != null ? frame.modalBody : rootView;
-                if (modalScope != null) {
-                    appearance.refresh(modalScope);
-                }
-                if (frame.composerBar != null) {
-                    frame.composerBar.setBackgroundColor(bg);
-                    if (frame.composerDivider != null) frame.composerDivider.setBackgroundColor(appearance.border());
-                }
-                if (frame.viewTree != null) frame.viewTree.refreshTheme();
-            } finally {
-                buildingTheme = previousTheme;
+            if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != rootView)) {
+                frame.modalViewport.removeAllViews();
+                if (rootView.getParent() != null) ((ViewGroup) rootView.getParent()).removeView(rootView);
+                frame.modalViewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
+            applyModalScreenTheme(frame);
             return;
         }
         if (viewport != null && (viewport.getChildCount() != 1 || viewport.getChildAt(0) != rootView)) {

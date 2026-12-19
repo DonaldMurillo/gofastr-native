@@ -61,8 +61,12 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 		t.Fatalf("GofastrActivity Frame.dispose must clear composerDivider")
 	}
 	syncDisplay := javaSectionBetween(t, activity, "    private void syncDisplayRoot(Frame frame) {", "    private void show(Frame frame) {")
-	if !strings.Contains(syncDisplay, "appearance.refresh(modalScope);") {
-		t.Fatalf("GofastrActivity syncDisplayRoot must scope modal appearance refresh to modal subtree")
+	if !strings.Contains(syncDisplay, "applyModalScreenTheme(frame);") {
+		t.Fatalf("GofastrActivity syncDisplayRoot must delegate modal theming to applyModalScreenTheme")
+	}
+	modalTheme := javaSectionBetween(t, activity, "    private void applyModalScreenTheme(Frame frame) {", "    private void systemBars() {")
+	if !strings.Contains(modalTheme, "appearance.refresh(modalScope);") {
+		t.Fatalf("GofastrActivity applyModalScreenTheme must scope modal appearance refresh to modal subtree")
 	}
 }
 
