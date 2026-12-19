@@ -29,10 +29,28 @@ final class Appearance {
 
     Appearance(GofastrActivity host) { this.host = host; }
 
-    int surface() { return host.dark() ? 0xff262522 : 0xffffffff; }
-    int subtle() { return host.dark() ? 0xff302e29 : 0xffeeece6; }
-    int border() { return host.dark() ? 0xff454139 : 0xffdedad1; }
-    int onAccent() { return host.dark() ? 0xff382600 : 0xffffffff; }
+    int surface() {
+        if (host.hasThemeSolidBackground()) {
+            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.06f : -0.03f);
+        }
+        return host.effectiveDark() ? 0xff262522 : 0xffffffff;
+    }
+    int subtle() {
+        if (host.hasThemeSolidBackground()) {
+            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.09f : -0.06f);
+        }
+        return host.effectiveDark() ? 0xff302e29 : 0xffeeece6;
+    }
+    int border() {
+        if (host.hasThemeSolidBackground()) {
+            return GofastrActivity.adjustColorBrightness(host.background(), host.effectiveDark() ? 0.32f : -0.36f);
+        }
+        return host.effectiveDark() ? 0xff5a554c : 0xffb3afa6;
+    }
+    int selectedPill() {
+        return GofastrActivity.blendColor(surface(), host.accent(), host.effectiveDark() ? 0.18f : 0.14f);
+    }
+    int onAccent() { return GofastrActivity.onAccentColor(host.accent()); }
 
     void apply(View view, Tone tone) {
         tones.put(view, tone);
@@ -40,7 +58,26 @@ final class Appearance {
     }
 
     void refresh() {
-        for (Map.Entry<View, Tone> entry : tones.entrySet()) style(entry.getKey(), entry.getValue());
+        refresh(null);
+    }
+
+    void refresh(View scope) {
+        for (Map.Entry<View, Tone> entry : tones.entrySet()) {
+            View view = entry.getKey();
+            if (view != null && (scope == null || isDescendantOf(view, scope))) {
+                style(view, entry.getValue());
+            }
+        }
+    }
+
+    private static boolean isDescendantOf(View view, View ancestor) {
+        View current = view;
+        while (current != null) {
+            if (current == ancestor) return true;
+            Object parent = current.getParent();
+            current = parent instanceof View ? (View) parent : null;
+        }
+        return false;
     }
 
     private void style(View view, Tone tone) {
@@ -52,9 +89,10 @@ final class Appearance {
             if (tone == Tone.ACTION) text.setTextColor(host.accent());
             int iconColor = tone == Tone.PRIMARY ? onAccent() : tone == Tone.ACTION ? host.accent() : host.muted();
             for (Drawable icon : text.getCompoundDrawables()) if (icon != null) icon.setTint(iconColor);
+            for (Drawable icon : text.getCompoundDrawablesRelative()) if (icon != null) icon.setTint(iconColor);
             if (view instanceof EditText) {
                 text.setBackgroundTintList(null);
-                text.setHighlightColor(host.dark() ? 0x66ffcc68 : 0x44925500);
+                text.setHighlightColor((host.accent() & 0x00ffffff) | 0x44000000);
             }
         }
         ColorStateList checked = new ColorStateList(new int[][] { new int[] { android.R.attr.state_checked }, new int[] {} },
@@ -72,14 +110,16 @@ final class Appearance {
             ((ProgressBar) view).setProgressTintList(ColorStateList.valueOf(host.accent()));
         }
         switch (tone) {
-            case SURFACE: case INPUT:
+            case SURFACE:
                 view.setBackground(shape(surface(), 18, 0)); break;
+            case INPUT:
+                view.setBackground(shape(surface(), 12, border())); break;
             case SEARCH: case SUBTLE:
                 view.setBackground(shape(subtle(), 16, 0)); break;
             case PRIMARY:
                 view.setBackground(ripple(host.accent(), 24, 0)); break;
             case OUTLINE:
-                view.setBackground(ripple(surface(), 14, border())); break;
+                view.setBackground(ripple(surface(), 12, border())); break;
             default: break;
         }
     }
@@ -93,7 +133,7 @@ final class Appearance {
     }
 
     Drawable ripple(int color, int radius, int stroke) {
-        return new RippleDrawable(ColorStateList.valueOf(host.dark() ? 0x24ffffff : 0x18000000),
+        return new RippleDrawable(ColorStateList.valueOf(host.effectiveDark() ? 0x24ffffff : 0x18000000),
                 shape(color, radius, stroke), shape(0xffffffff, radius, 0));
     }
 
@@ -186,6 +226,14 @@ final class Appearance {
 
         @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
         @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
+        @Override public void setTint(int tintColor) { paint.setColor(tintColor); invalidateSelf(); }
+        @Override public void setTintList(ColorStateList tint) {
+            if (tint != null) {
+                paint.setColor(tint.getColorForState(getState(), tint.getDefaultColor()));
+                invalidateSelf();
+            }
+        }
+        int color() { return paint.getColor(); }
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     }
 }

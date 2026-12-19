@@ -135,6 +135,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final KeepAwake keepAwake = new KeepAwake();
     final PdfPreview.Coordinator pdfPreviews = new PdfPreview.Coordinator();
     final Appearance appearance = new Appearance(this);
+    private JSONObject buildingTheme;
     private final FormControls.Stylist formStylist = new FormControls.Stylist() {
         @Override public int dp(int size) { return GofastrActivity.this.dp(size); }
         @Override public void styleSectionLabel(TextView view) {
@@ -147,7 +148,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         @Override public void styleErrorLabel(TextView view) {
             view.setTextSize(13);
-            view.setTextColor(dark() ? 0xffff8a80 : 0xffb3261e);
+            view.setTextColor(effectiveDark() ? 0xffff8a80 : 0xffb3261e);
             view.setPadding(dp(4), dp(4), dp(4), dp(4));
         }
         @Override public void styleInput(EditText view) {
@@ -471,7 +472,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         setTheme(dark() ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         shell.setBackgroundColor(background());
         appearance.refresh();
-        systemBars();
+        if (current != null && current.modal) {
+            syncDisplayRoot(current);
+        } else {
+            systemBars();
+        }
         // Keep the mounted editor controls, including focus and selection.
         for (ArrayList<Frame> stack : stacks.values()) for (Frame frame : stack) frame.update();
         toolbar();
@@ -500,13 +505,86 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         shortCall(JSON.object("kind", "viewport", "connection", connection, "viewport", next.wire()), reply -> {});
     }
-    private boolean effectiveDark() {
-        if (current != null && current.screen != null) {
-            JSONObject theme = current.screen.optJSONObject("theme");
-            if (theme != null) {
-                String app = theme.optString("appearance", "");
-                if ("dark".equals(app)) return true;
-                if ("light".equals(app)) return false;
+    JSONObject activeTheme() {
+        if (buildingTheme != null) return buildingTheme;
+        return current != null && current.screen != null ? current.screen.optJSONObject("theme") : null;
+    }
+    boolean hasThemeSolidBackground() {
+        JSONObject theme = activeTheme();
+        if (theme == null) return false;
+        JSONObject bg = theme.optJSONObject("background");
+        return bg != null && !bg.optString("solidHex", "").isEmpty();
+    }
+    static boolean isDarkColor(int color) {
+        double r = Color.red(color) / 255.0;
+        double g = Color.green(color) / 255.0;
+        double b = Color.blue(color) / 255.0;
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 0.5;
+    }
+    static double linearizeChannel(int channel) {
+        double s = Math.max(0.0, Math.min(1.0, channel / 255.0));
+        return s <= 0.04045 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    }
+    static double relativeLuminance(int color) {
+        return 0.2126 * linearizeChannel(Color.red(color))
+                + 0.7152 * linearizeChannel(Color.green(color))
+                + 0.0722 * linearizeChannel(Color.blue(color));
+    }
+    static double contrastRatio(int a, int b) {
+        double la = relativeLuminance(a);
+        double lb = relativeLuminance(b);
+        double hi = Math.max(la, lb);
+        double lo = Math.min(la, lb);
+        return (hi + 0.05) / (lo + 0.05);
+    }
+    static int onAccentColor(int accent) {
+        return contrastRatio(accent, 0xffffffff) >= contrastRatio(accent, 0xff1c1917)
+                ? 0xffffffff : 0xff1c1917;
+    }
+    static int blendColor(int base, int overlay, float ratio) {
+        float t = Math.max(0f, Math.min(1f, ratio));
+        int a = Color.alpha(base);
+        int r = Math.round(Color.red(base) + (Color.red(overlay) - Color.red(base)) * t);
+        int g = Math.round(Color.green(base) + (Color.green(overlay) - Color.green(base)) * t);
+        int b = Math.round(Color.blue(base) + (Color.blue(overlay) - Color.blue(base)) * t);
+        return Color.argb(a, Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)));
+    }
+    static boolean isDocumentProseField(JSONObject form, JSONObject field) {
+        if (form == null || field == null) return false;
+        if (!"document".equals(form.optString("style"))) return false;
+        String fieldStyle = field.optString("style");
+        if ("detail".equals(fieldStyle)) return false;
+        return "multiline".equals(field.optString("kind")) || "title".equals(fieldStyle) || "body".equals(fieldStyle);
+    }
+    static int adjustColorBrightness(int color, float delta) {
+        int a = Color.alpha(color);
+        int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
+        if (delta >= 0f) {
+            float t = Math.min(1f, delta);
+            r = Math.round(r + (255 - r) * t);
+            g = Math.round(g + (255 - g) * t);
+            b = Math.round(b + (255 - b) * t);
+        } else {
+            float factor = Math.max(0f, 1f + delta);
+            r = Math.round(r * factor);
+            g = Math.round(g * factor);
+            b = Math.round(b * factor);
+        }
+        return Color.argb(a, Math.max(0, Math.min(255, r)), Math.max(0, Math.min(255, g)), Math.max(0, Math.min(255, b)));
+    }
+    boolean effectiveDark() {
+        JSONObject theme = activeTheme();
+        if (theme != null) {
+            String app = theme.optString("appearance", "");
+            if ("dark".equals(app)) return true;
+            if ("light".equals(app)) return false;
+            JSONObject bg = theme.optJSONObject("background");
+            if (bg != null) {
+                String hex = bg.optString("solidHex", "");
+                if (!hex.isEmpty()) {
+                    int color = ViewTree.parseColorHex(hex, 0);
+                    if (color != 0) return isDarkColor(color);
+                }
             }
         }
         return dark();
@@ -541,12 +619,45 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return ViewTree.parseColorHex(hex, fallback);
     }
     private void applyScreenTheme(Frame f) {
-        JSONObject theme = f == null || f.screen == null ? null : f.screen.optJSONObject("theme");
-        int bg = themeBackgroundColor(theme, background());
-        shell.setBackgroundColor(bg);
-        getWindow().setStatusBarColor(bg);
-        getWindow().setNavigationBarColor(bg);
-        statusBar.themeChanged();
+        JSONObject previousTheme = buildingTheme;
+        buildingTheme = f == null || f.screen == null ? null : f.screen.optJSONObject("theme");
+        try {
+            int bg = themeBackgroundColor(buildingTheme, effectiveDark() ? 0xff1b1a17 : 0xfff7f5ef);
+            shell.setBackgroundColor(bg);
+            getWindow().setStatusBarColor(bg);
+            getWindow().setNavigationBarColor(bg);
+            appearance.refresh(shell);
+            if (f != null && f.composerBar != null) {
+                f.composerBar.setBackgroundColor(bg);
+                if (f.composerDivider != null) f.composerDivider.setBackgroundColor(appearance.border());
+            }
+            if (f != null && f.viewTree != null) f.viewTree.refreshTheme();
+            statusBar.themeChanged();
+        } finally {
+            buildingTheme = previousTheme;
+        }
+    }
+    private void applyModalScreenTheme(Frame frame) {
+        if (frame == null) return;
+        JSONObject previousTheme = buildingTheme;
+        buildingTheme = frame.screen == null ? null : frame.screen.optJSONObject("theme");
+        try {
+            int bg = themeBackgroundColor(buildingTheme, effectiveDark() ? 0xff1b1a17 : 0xfff7f5ef);
+            if (frame.modalBody != null) {
+                frame.modalBody.setBackgroundColor(bg);
+            }
+            View modalScope = frame.modalBody != null ? frame.modalBody : frame.displayRoot();
+            if (modalScope != null) {
+                appearance.refresh(modalScope);
+            }
+            if (frame.composerBar != null) {
+                frame.composerBar.setBackgroundColor(bg);
+                if (frame.composerDivider != null) frame.composerDivider.setBackgroundColor(appearance.border());
+            }
+            if (frame.viewTree != null) frame.viewTree.refreshTheme();
+        } finally {
+            buildingTheme = previousTheme;
+        }
     }
     private void systemBars() {
         applyScreenTheme(current);
@@ -1393,14 +1504,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (frame == null) return;
         View rootView = frame.displayRoot();
         if (frame.modal) {
-            if (frame.modalBody != null) {
-                frame.modalBody.setBackgroundColor(themeBackgroundColor(frame.screen.optJSONObject("theme"), background()));
-            }
             if (frame.modalViewport != null && (frame.modalViewport.getChildCount() != 1 || frame.modalViewport.getChildAt(0) != rootView)) {
                 frame.modalViewport.removeAllViews();
                 if (rootView.getParent() != null) ((ViewGroup) rootView.getParent()).removeView(rootView);
                 frame.modalViewport.addView(rootView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             }
+            applyModalScreenTheme(frame);
             return;
         }
         if (viewport != null && (viewport.getChildCount() != 1 || viewport.getChildAt(0) != rootView)) {
@@ -1518,7 +1627,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             b.setSelected(tab.optString("id").equals(activeTab)); b.setEnabled(!f.busy);
             int color=b.isSelected()?accent():muted();b.setTextColor(color);b.setTextSize(12);b.setMinHeight(dp(64));b.setGravity(Gravity.CENTER);
             b.setCompoundDrawables(null,appearance.icon(tab.optString("icon"),color,23),null,null);b.setCompoundDrawablePadding(dp(5));
-            b.setBackground(appearance.ripple(b.isSelected()?(dark()?0xff433721:0xfff5e7cc):appearance.surface(),20,0));
+            b.setBackground(appearance.ripple(b.isSelected() ? appearance.selectedPill() : appearance.surface(), 20, 0));
             tabs.addView(b,new LinearLayout.LayoutParams(0,-2,1));
         }
     }
@@ -2146,7 +2255,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
+        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
         View displayRoot() {
             if (composerHost != null) return composerHost;
@@ -2299,6 +2408,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
         }
         void build() {
+            JSONObject previousTheme = buildingTheme;
+            buildingTheme = screen == null ? null : screen.optJSONObject("theme");
+            try {
             scroll=ViewTree.newScreenScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
             content=column();content.setPadding(dp(20),dp(12),dp(20),dp(28)); scroll.addView(content);
             if(screen.optBoolean("largeTitle")){TextView heading=text(screen.optString("title"),34);appearance.typography(heading,Appearance.Tone.HEADING);heading.setPadding(0,0,0,dp(4));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);content.addView(heading);}
@@ -2337,6 +2449,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 filterControls.setPadding(dp(16),dp(8),dp(16),dp(12));appearance.apply(filterControls,Appearance.Tone.SURFACE);filterControls.setVisibility(View.GONE);content.addView(filterControls);
             }
             rows=column();content.addView(rows); media=column();content.addView(media);if(detailsPanel!=null){LinearLayout.LayoutParams layout=new LinearLayout.LayoutParams(-1,-2);layout.topMargin=dp(20);content.addView(detailsToggle,layout);content.addView(detailsPanel);}update();
+            } finally {
+                buildingTheme = previousTheme;
+            }
         }
         void scheduleRefresh() {
             if(searchTask!=null)main.removeCallbacks(searchTask);
@@ -2399,7 +2514,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     JSONArray opts=JSON.array(field,"options"); List<String> labels=new ArrayList<>();List<String> vals=new ArrayList<>();
                     for(int i=0;i<opts.length();i++){JSONObject opt=opts.optJSONObject(i);if(!opt.optBoolean("disabled")){labels.add(opt.optString("label"));vals.add(opt.optString("value"));}}
                     new AlertDialog.Builder(GofastrActivity.this).setTitle(label).setItems(labels.toArray(new String[0]),(d,which)->{((Button)v).setText(labels.get(which));changed(key,vals.get(which),filter);}).show();
-                });appearance.apply(select,Appearance.Tone.OUTLINE);select.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);control=select;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
+                });select.setCompoundDrawablesRelative(null,null,appearance.icon("down",muted(),18),null);select.setCompoundDrawablePadding(dp(8));appearance.apply(select,Appearance.Tone.OUTLINE);select.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);control=select;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
             } else if(kind.equals("date") || kind.equals("time")) {
                 target.addView(sectionLabel(label));Button date=button(value.isEmpty()?field.optString("placeholder","Choose"):value,"native.field."+key,v->{
                     Calendar now=Calendar.getInstance();String current=values.getOrDefault(key,"");
@@ -2424,9 +2539,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 values.put(key,slider.value());fieldControls.put(key,slider);sliderControls.add(slider);control=slider.inputView();target.addView(slider.rootView(),new LinearLayout.LayoutParams(-1,-2));
             }else {
                 boolean multiline=kind.equals("multiline");
-                if(!multiline && !field.optString("style").equals("body") && !field.optString("style").equals("title"))target.addView(sectionLabel(label));
-                EditText input=new EditText(GofastrActivity.this); input.setTextColor(ink());input.setHintTextColor(muted());input.setTextSize(field.optString("style").equals("title")?28:18);
-                input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|(multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE:0));input.setSingleLine(!multiline);input.setGravity(Gravity.TOP|Gravity.START);if(multiline)input.setMinLines(10);
+                JSONObject formObj=screen==null?null:screen.optJSONObject("form");
+                boolean documentField=formObj!=null && "document".equals(formObj.optString("style")) && !"detail".equals(field.optString("style"));
+                boolean documentProse=isDocumentProseField(formObj,field);
+                if(!documentField)target.addView(sectionLabel(label));
+                EditText input=new EditText(GofastrActivity.this); input.setTextColor(ink());input.setHintTextColor(muted());input.setTextSize(documentProse && field.optString("style").equals("title")?28:(documentProse?18:16));
+                input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|(multiline?InputType.TYPE_TEXT_FLAG_MULTI_LINE:0));input.setSingleLine(!multiline);input.setGravity(Gravity.TOP|Gravity.START);if(multiline)input.setMinLines(documentProse?10:4);
                 if(screen.has("protection")) {
                     input.setInputType(input.getInputType()|InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                     input.setSaveEnabled(false);
@@ -2436,10 +2554,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     }
                 }
                 input.setHint(field.optString("placeholder",label));input.setText(value);input.setContentDescription(label);input.addTextChangedListener(watcher(next->changed(key,next,filter)));control=input;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
-                if(multiline || field.optString("style").equals("title")) {
+                if(documentProse) {
                     appearance.typography(input,field.optString("style").equals("title")?Appearance.Tone.DOCUMENT_TITLE:Appearance.Tone.DOCUMENT_BODY);
                     input.setBackgroundColor(Color.TRANSPARENT);input.setPadding(0,dp(10),0,dp(14));
-                }else {appearance.apply(input,Appearance.Tone.INPUT);input.setTextSize(16);input.setPadding(dp(12),dp(14),dp(12),dp(14));}
+                }else {appearance.apply(input,Appearance.Tone.INPUT);input.setTextSize(16);input.setPadding(dp(12),dp(12),dp(12),dp(12));}
             }
             if(!fieldControls.containsKey(key)){control.setEnabled(!disabled);identify(control,"native.field."+key);}
             controls.put(key,control);
@@ -2752,6 +2870,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerHost.removeAllViews();
                     composerHost = null;
                     composerBar = null;
+                    composerDivider = null;
                     composerInput = null;
                     composerSend = null;
                     composerSending = false;
@@ -2761,10 +2880,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (composerHost == null) {
                 composerHost = column();
                 composerBar = column();
-                composerBar.setBackgroundColor(appearance.surface());
-                View divider = new View(GofastrActivity.this);
-                divider.setBackgroundColor(appearance.border());
-                composerBar.addView(divider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
+                composerBar.setBackgroundColor(background());
+                composerDivider = new View(GofastrActivity.this);
+                composerDivider.setBackgroundColor(appearance.border());
+                composerBar.addView(composerDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
                 LinearLayout row = row();
                 row.setPadding(dp(12), dp(8), dp(12), dp(8));
                 composerInput = new EditText(GofastrActivity.this);
@@ -2884,7 +3003,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;
@@ -2896,10 +3015,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static TextWatcher watcher(Consumer<String> changed) { return new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){} public void onTextChanged(CharSequence s,int start,int before,int count){changed.accept(s.toString());}public void afterTextChanged(Editable e){}}; }
     public int dp(int size){return Math.round(size*getResources().getDisplayMetrics().density);}
     public boolean dark(){return (getResources().getConfiguration().uiMode&Configuration.UI_MODE_NIGHT_MASK)==Configuration.UI_MODE_NIGHT_YES;}
-    public int ink(){return dark()?0xffeeeae3:0xff24231f;}
-    public int muted(){return dark()?0xffb8b4ac:0xff69665f;}
-    public int background(){return dark()?0xff1b1a17:0xfff7f5ef;}
-    public int accent(){return dark()?0xffffcc68:0xff925500;}
+    public int ink(){return effectiveDark()?0xffeeeae3:0xff24231f;}
+    public int muted(){return effectiveDark()?0xffa8a49c:0xff69665f;}
+    public int background(){
+        int fallback = effectiveDark() ? 0xff1b1a17 : 0xfff7f5ef;
+        return themeBackgroundColor(activeTheme(), fallback);
+    }
+    public int accent(){
+        JSONObject theme = activeTheme();
+        if (theme != null) {
+            String hex = theme.optString("accentHex", "");
+            if (!hex.isEmpty()) return ViewTree.parseColorHex(hex, effectiveDark()?0xffffcc68:0xff925500);
+        }
+        return effectiveDark()?0xffffcc68:0xff925500;
+    }
     public LinearLayout column(){LinearLayout v=new LinearLayout(this);v.setOrientation(LinearLayout.VERTICAL);return v;}
     public LinearLayout row(){LinearLayout v=new LinearLayout(this);v.setOrientation(LinearLayout.HORIZONTAL);v.setGravity(Gravity.CENTER_VERTICAL);return v;}
     public TextView text(String text,int size){TextView v=new TextView(this);v.setText(text);v.setTextSize(size);appearance.typography(v,Appearance.Tone.BODY);v.setPadding(dp(4),dp(6),dp(4),dp(6));return v;}

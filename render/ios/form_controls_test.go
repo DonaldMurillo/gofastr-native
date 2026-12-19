@@ -290,7 +290,7 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 const formControlsUIKitHarness = `
 import UIKit
 
-func exerciseUIKitFormAndProgressControls() throws {
+func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
     let decoder = JSONDecoder()
     let numberField = try decoder.decode(MobileField.self, from: Data(#"{"key":"offset","label":"Offset (mm)","value":"-1.5","kind":"number","number":{"min":-10.5,"max":10.5}}"#.utf8))
     let numberControl = MobileNumberTextField(numberField)
@@ -327,6 +327,171 @@ func exerciseUIKitFormAndProgressControls() throws {
     precondition(progressView.accessibilityValue == "100%, 4 of 4")
     progressView.update(nil, animated: false)
     precondition(progressView.isHidden && progressView.accessibilityValue == nil)
+
+    func rgb(_ color: UIColor) -> (CGFloat, CGFloat, CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        precondition(color.getRed(&r, green: &g, blue: &b, alpha: &a), "expected RGB color")
+        return (r, g, b)
+    }
+    func approx(_ lhs: (CGFloat, CGFloat, CGFloat), _ rhs: (CGFloat, CGFloat, CGFloat), tol: CGFloat = 0.015) -> Bool {
+        abs(lhs.0 - rhs.0) <= tol && abs(lhs.1 - rhs.1) <= tol && abs(lhs.2 - rhs.2) <= tol
+    }
+
+    // 1. Explicit dark theme and inferred dark/light appearance from solidHex without appearance.
+    let darkTheme = MobileScreenTheme(
+        appearance: "dark",
+        background: MobileViewFill(solidHex: "#0B0E14", gradient: nil),
+        accentHex: "#6366F1",
+        fullBleed: false,
+        sheetStyle: nil
+    )
+    let darkChrome = MobileFormChrome(theme: darkTheme)
+    precondition(darkChrome.interfaceStyle == .dark && darkChrome.keyboardAppearance == .dark)
+    precondition(darkChrome.accentColor != nil)
+
+    let inferredDarkNil = MobileFormChrome(theme: MobileScreenTheme(
+        appearance: nil,
+        background: MobileViewFill(solidHex: "#0B0E14", gradient: nil),
+        accentHex: nil,
+        fullBleed: false,
+        sheetStyle: nil
+    ))
+    precondition(inferredDarkNil.interfaceStyle == .dark && inferredDarkNil.keyboardAppearance == .dark,
+        "dark solidHex with nil appearance must infer .dark interfaceStyle and keyboardAppearance")
+
+    let inferredDarkEmpty = MobileFormChrome(theme: MobileScreenTheme(
+        appearance: "",
+        background: MobileViewFill(solidHex: "#0B0E14", gradient: nil),
+        accentHex: nil,
+        fullBleed: false,
+        sheetStyle: nil
+    ))
+    precondition(inferredDarkEmpty.interfaceStyle == .dark && inferredDarkEmpty.keyboardAppearance == .dark,
+        "dark solidHex with empty appearance must infer .dark interfaceStyle and keyboardAppearance")
+
+    let lightTheme = MobileScreenTheme(
+        appearance: "",
+        background: MobileViewFill(solidHex: "#FFFFFF", gradient: nil),
+        accentHex: "#0066CC",
+        fullBleed: false,
+        sheetStyle: nil
+    )
+    let lightChrome = MobileFormChrome(theme: lightTheme)
+    precondition(lightChrome.interfaceStyle == .light && lightChrome.keyboardAppearance == .light,
+        "light solidHex with empty appearance must infer .light interfaceStyle and keyboardAppearance")
+
+    // 2. Derived surface and border RGB differ from canvas and from each other.
+    let darkCanvas = rgb(MobileViewTreeHost.color(hex: "#0B0E14"))
+    let darkSurface = rgb(darkChrome.surface)
+    let darkBorder = rgb(darkChrome.border)
+    precondition(!approx(darkSurface, darkCanvas) && !approx(darkBorder, darkCanvas) && !approx(darkSurface, darkBorder),
+        "dark surface and border must differ from canvas and each other")
+    precondition(approx(darkSurface, (26.0 / 255.0, 28.0 / 255.0, 34.0 / 255.0)), "dark surface delta")
+    precondition(approx(darkBorder, (89.0 / 255.0, 91.0 / 255.0, 95.0 / 255.0)), "dark border delta")
+
+    let lightCanvas = rgb(MobileViewTreeHost.color(hex: "#FFFFFF"))
+    let lightSurface = rgb(lightChrome.surface)
+    let lightBorder = rgb(lightChrome.border)
+    precondition(!approx(lightSurface, lightCanvas) && !approx(lightBorder, lightCanvas) && !approx(lightSurface, lightBorder),
+        "light surface and border must differ from canvas and each other")
+    precondition(!approx(darkSurface, lightSurface) && !approx(darkBorder, lightBorder),
+        "dark and light surfaces/borders must differ")
+    precondition(approx(lightSurface, (247.0 / 255.0, 247.0 / 255.0, 247.0 / 255.0)), "light surface delta")
+    precondition(approx(lightBorder, (163.0 / 255.0, 163.0 / 255.0, 163.0 / 255.0)), "light border delta")
+
+    // 3. Nil-theme fallback restores unthemed defaults.
+    let nilChrome = MobileFormChrome(theme: nil)
+    precondition(nilChrome.interfaceStyle == .unspecified && nilChrome.keyboardAppearance == .default)
+    precondition(nilChrome.accentColor == nil)
+    precondition(nilChrome.surface == .secondarySystemBackground && nilChrome.border == .separator)
+
+    // 4. MobileMultilineTextView placeholder, placeholderLabel.isHidden toggle, accessibilityHint, and tintColor reset.
+    let multiline = MobileMultilineTextView(placeholder: "Add details", documentField: false)
+    precondition(multiline.placeholder == "Add details", "init must populate placeholder property")
+    precondition(!multiline.placeholderLabel.isHidden, "empty multiline must show placeholderLabel")
+    precondition(multiline.accessibilityHint == "Add details", "empty multiline must expose placeholder as accessibilityHint")
+    multiline.applyChrome(darkChrome, documentField: false)
+    precondition(multiline.layer.borderWidth == MobileFormChrome.borderWidth)
+    precondition(multiline.layer.cornerRadius == MobileFormChrome.cornerRadius)
+    precondition(multiline.textContainerInset == UIEdgeInsets(top: 11, left: 11, bottom: 11, right: 11))
+    multiline.text = "Hello"
+    precondition(multiline.placeholderLabel.isHidden, "non-empty multiline must hide placeholderLabel")
+    precondition(multiline.accessibilityHint == nil, "non-empty multiline must clear placeholder accessibilityHint")
+    multiline.text = ""
+    precondition(!multiline.placeholderLabel.isHidden, "clearing multiline must show placeholderLabel again")
+    precondition(multiline.accessibilityHint == "Add details")
+
+    let docMultiline = MobileMultilineTextView(placeholder: "Write", documentField: true)
+    docMultiline.applyChrome(darkChrome, documentField: true)
+    precondition(docMultiline.layer.borderWidth == 0 && docMultiline.backgroundColor == .clear)
+
+    // 5. MobileTypedControl.setInteractionEnabled syncs select.isEnabled.
+    let selectField = try decoder.decode(MobileField.self, from: Data(#"{"key":"team","label":"Team","value":"eng","kind":"select","options":[{"value":"eng","label":"Engineering"}]}"#.utf8))
+    let selectControl = MobileTypedControl(selectField)
+    selectControl.applyChrome(darkChrome)
+    precondition(selectControl.value == "eng" && selectControl.select.isEnabled)
+    selectControl.setInteractionEnabled(false)
+    precondition(!selectControl.select.isEnabled, "setInteractionEnabled(false) must disable select button")
+    selectControl.setInteractionEnabled(true)
+    precondition(selectControl.select.isEnabled, "setInteractionEnabled(true) must re-enable select button")
+
+    // 6. MobileComposerBar.applyTheme(nil) resets tintColor.
+    let composerModel = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","placeholder":"Write a message"}"#.utf8))
+    let composerBar = MobileComposerBar(composerModel)
+    let defaultTint = composerBar.tintColor
+    composerBar.applyTheme(darkTheme)
+    precondition(approx(rgb(composerBar.tintColor), rgb(MobileViewTreeHost.color(hex: "#6366F1"))),
+        "composerBar must adopt theme accent tintColor")
+    composerBar.applyTheme(nil)
+    precondition(!approx(rgb(composerBar.tintColor), rgb(MobileViewTreeHost.color(hex: "#6366F1"))),
+        "composerBar.applyTheme(nil) must reset tintColor")
+    if let defaultTint {
+        precondition(approx(rgb(composerBar.tintColor), rgb(defaultTint)),
+            "composerBar.applyTheme(nil) must restore inherited/default tintColor")
+    }
+
+    // 7. Modal sheet themed screen must NOT clobber window.tintColor; unthemed screen preserves host nav overrideUserInterfaceStyle.
+    if let window {
+        let noopHost = MobileHost(GofastrNativeBackend(
+            start: { _ in },
+            stop: {},
+            root: { "/home" },
+            render: { _, _ in #"{"version":1}"# },
+            dispatch: { _, _, _ in #"{"version":1}"# }
+        ))
+        let unthemedReply = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"instance":"home","screen":{"route":"/home","title":"Home","text":"Hello"}}"#.utf8))
+        let modalReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"sheet","screen":{"route":"/sheet","title":"Sheet","text":"Modal","theme":{"appearance":"dark","background":{"solidHex":"#0B0E14"},"accentHex":"#FF00FF"}}}"##.utf8))
+
+        let hostTint = UIColor(red: 0.05, green: 0.5, blue: 0.25, alpha: 1.0)
+        window.tintColor = hostTint
+        let rootVC = NativeScreenController(unthemedReply.screen!, host: noopHost, reply: unthemedReply)
+        let nav = UINavigationController(rootViewController: rootVC)
+        nav.overrideUserInterfaceStyle = .dark
+        window.rootViewController = nav
+        window.makeKeyAndVisible()
+        rootVC.loadViewIfNeeded()
+        rootVC.viewWillAppear(false)
+        rootVC.viewDidAppear(false)
+        precondition(nav.overrideUserInterfaceStyle == .dark,
+            "unthemed screen must not clobber host app's pre-existing navigationController.overrideUserInterfaceStyle")
+
+        let modalVC = NativeScreenController(modalReply.screen!, host: noopHost, reply: modalReply)
+        let modalNav = UINavigationController(rootViewController: modalVC)
+        nav.present(modalNav, animated: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        modalVC.loadViewIfNeeded()
+        modalVC.viewWillAppear(false)
+        modalVC.viewDidAppear(false)
+        precondition(modalVC.presentingViewController != nil || modalVC.navigationController?.presentingViewController != nil,
+            "modal sheet must be presented modally")
+        precondition(modalVC.overrideUserInterfaceStyle == .dark, "modal controller itself must adopt dark theme")
+        precondition(approx(rgb(modalVC.view.tintColor), rgb(MobileViewTreeHost.color(hex: "#FF00FF"))),
+            "modal controller view must adopt modal accent tint")
+        precondition(!approx(rgb(window.tintColor), rgb(MobileViewTreeHost.color(hex: "#FF00FF"))),
+            "modal sheet themed screen must NOT clobber window.tintColor")
+        precondition(approx(rgb(window.tintColor), rgb(hostTint)),
+            "modal sheet must leave window.tintColor unchanged")
+    }
 }
 `
 
