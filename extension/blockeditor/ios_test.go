@@ -238,6 +238,102 @@ expect(started4, "save 4 started")
 coordinator.dispose(bridge: bridge)
 expect(cancelCalls == ["blk-cancel1", "blk-dispose1"], "dispose notifies bridge.cancel")
 expect(!coordinator.startSave(readOnly: false, session: "blk-after", title: "Title 5", markdown: "M5", bridge: bridge, onStart: {}, onComplete: { _, _, _ in }), "disposed blocks save")
+
+// 4. Triggers, ToolbarActions decoding & validation.
+let richPayload = """
+{
+  "id": "doc-rich",
+  "title": "Spec",
+  "triggers": [
+    {
+      "prefix": "@",
+      "label": "People",
+      "presentation": "popover",
+      "items": [
+        {"id": "u1", "label": "Alice Chen", "subtitle": "Design", "badge": "lead", "tint": "#3B82F6", "keywords": "ui ux", "insertText": "[@Alice](user:u1)", "tokenLabel": "@Alice", "event": "ev_mention"},
+        {"id": "u2", "label": "Bob Lee", "subtitle": "Infra", "insertText": "[@Bob](user:u2)", "tokenLabel": "@Bob"}
+      ]
+    },
+    {
+      "prefix": "[[",
+      "label": "Pages",
+      "presentation": "sheet",
+      "items": [
+        {"id": "p1", "label": "Launch Plan", "insertText": "[[page:p1]]", "tokenLabel": "Launch Plan", "tint": "#10B981"}
+      ]
+    },
+    {
+      "prefix": ":",
+      "label": "Command",
+      "presentation": "action",
+      "event": "ev_cmd"
+    }
+  ],
+  "toolbarActions": [
+    {"id": "tb1", "label": "Mention", "icon": "at", "triggerPrefix": "@"},
+    {"id": "tb2", "label": "Cite", "icon": "quote", "insertText": "> Line 1\\n> — Source"},
+    {"id": "tb3", "label": "Publish", "icon": "doc", "event": "ev_pub"}
+  ]
+}
+"""
+let richDoc = try GofastrBlockEditorDocument.decode(richPayload)
+expect(richDoc.triggers?.count == 3, "decoded 3 triggers")
+expect(richDoc.toolbarActions?.count == 3, "decoded 3 toolbarActions")
+expect(richDoc.triggers?[0].resolvedPresentation == "popover", "popover presentation")
+expect(richDoc.triggers?[2].resolvedPresentation == "action", "action presentation")
+
+let badRichPayloads = [
+    "{\"id\":\"d1\",\"triggers\":[{\"prefix\":\"@ \",\"items\":[]}]}",
+    "{\"id\":\"d1\",\"triggers\":[{\"prefix\":\"@\"},{\"prefix\":\"@\"}]}",
+    "{\"id\":\"d1\",\"triggers\":[{\"prefix\":\":\",\"presentation\":\"action\"}]}",
+    "{\"id\":\"d1\",\"triggers\":[{\"prefix\":\"@\",\"presentation\":\"popup\"}]}",
+    "{\"id\":\"d1\",\"triggers\":[{\"prefix\":\"@\",\"items\":[{\"id\":\"u1\",\"label\":\"A\",\"tint\":\"#FFF\"}]}]}",
+    "{\"id\":\"d1\",\"toolbarActions\":[{\"id\":\"a1\",\"label\":\"Go\",\"triggerPrefix\":\"@\"}]}",
+    "{\"id\":\"d1\",\"toolbarActions\":[{\"id\":\"a1\",\"label\":\"A\"},{\"id\":\"a1\",\"label\":\"B\"}]}"
+]
+for bad in badRichPayloads {
+    var threw = false
+    do { _ = try GofastrBlockEditorDocument.decode(bad) } catch { threw = true }
+    expect(threw, "expected decode reject for \(bad)")
+}
+
+// 5. GofastrBlockTriggerEngine detect & filter.
+let trigs = richDoc.triggers ?? []
+let mAt = GofastrBlockTriggerEngine.detect(in: "Hello @ali" as NSString, cursorLocation: 10, triggers: trigs)
+expect(mAt?.trigger.prefix == "@" && mAt?.query == "ali" && mAt?.replaceRange == NSRange(location: 6, length: 4), "detect @ trigger")
+
+let mWiki = GofastrBlockTriggerEngine.detect(in: "See [[Launch Pl" as NSString, cursorLocation: 15, triggers: trigs)
+expect(mWiki?.trigger.prefix == "[[" && mWiki?.query == "Launch Pl" && mWiki?.replaceRange == NSRange(location: 4, length: 11), "detect [[ trigger with space")
+
+let mClosedWiki = GofastrBlockTriggerEngine.detect(in: "See [[Launch]] more" as NSString, cursorLocation: 19, triggers: trigs)
+expect(mClosedWiki == nil, "closed [[ ]] does not match")
+
+let mMidWord = GofastrBlockTriggerEngine.detect(in: "email@host" as NSString, cursorLocation: 10, triggers: trigs)
+expect(mMidWord == nil, "mid-word @ does not match")
+
+let filtered = GofastrBlockTriggerEngine.filter(items: trigs[0].items ?? [], query: "ux")
+expect(filtered.count == 1 && filtered[0].id == "u1", "keyword filter matches u1")
+
+// 6. GofastrBlockTokenCodec serialize, tokenRanges & atomic range expansion.
+let attr = NSMutableAttributedString(string: "Hi ")
+let tok1 = NSAttributedString(string: "\u{2009}@Alice\u{2009}", attributes: [
+    .blockEditorTokenInsertText: "[@Alice](user:u1)",
+    .blockEditorTokenID: "id-1"
+])
+let tok2 = NSAttributedString(string: "\u{2009}@Alice\u{2009}", attributes: [
+    .blockEditorTokenInsertText: "[@Alice](user:u1)",
+    .blockEditorTokenID: "id-2"
+])
+attr.append(tok1)
+attr.append(tok2)
+attr.append(NSAttributedString(string: " done"))
+expect(GofastrBlockTokenCodec.serialize(attr) == "Hi [@Alice](user:u1)[@Alice](user:u1) done", "adjacent identical-wire tokens serialize separately")
+let tRanges = GofastrBlockTokenCodec.tokenRanges(in: attr)
+expect(tRanges.count == 2 && tRanges[0] == NSRange(location: 3, length: 8) && tRanges[1] == NSRange(location: 11, length: 8), "token ranges distinct")
+let expanded = GofastrBlockTokenCodec.expandedRange(in: attr, intersecting: NSRange(location: 10, length: 1))
+expect(expanded == NSRange(location: 3, length: 8), "backspacing last char of token expands to full token")
+let mInsideToken = GofastrBlockTriggerEngine.detect(in: attr.string as NSString, tokenRanges: tRanges, cursorLocation: 9, triggers: trigs)
+expect(mInsideToken == nil, "trigger detection ignores ranges overlapping tokens")
 `
 	if err := os.WriteFile(mainFile, []byte(harness), 0o600); err != nil {
 		t.Fatal(err)

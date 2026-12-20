@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
@@ -97,6 +98,25 @@ func TestAndroidComponentActionsHelpersJVM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	beComp, err := blockeditor.BlockWithActions("editor", blockeditor.Document{
+		ID: "doc-and",
+		Triggers: []blockeditor.Trigger{
+			{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "open_cmd"},
+		},
+		ToolbarActions: []blockeditor.ToolbarAction{
+			{ID: "tb-pub", Label: "Publish", Icon: "doc", Event: "publish_doc"},
+		},
+	},
+		map[string]string{"open_cmd": "/commands"},
+		map[string]string{"publish_doc": "run_publish"},
+	)
+	if err != nil {
+		t.Fatalf("blockeditor.BlockWithActions: %v", err)
+	}
+	beJSON, err := json.Marshal(beComp)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	fixture := `import java.util.*;
@@ -118,6 +138,10 @@ public class ComponentActionsFixture {
         check("/calls/1/end".equals(componentDestinationTarget(mixedDests, "end_all_call")), "end_all_call falls back to destination");
         check("".equals(componentActionTarget(mixedActions, "unknown")), "unknown key returns empty action");
         check("".equals(componentDestinationTarget(mixedDests, "unknown")), "unknown key returns empty destination");
+
+        JSONObject be = new JSONObject(` + strconv.Quote(string(beJSON)) + `);
+        check("run_publish".equals(componentActionTarget(be.optJSONObject("actions"), "publish_doc")), "blockeditor action resolves");
+        check("/commands".equals(componentDestinationTarget(be.optJSONObject("destinations"), "open_cmd")), "blockeditor destination resolves");
 
         JSONObject legacy = new JSONObject(` + strconv.Quote(string(legacyJSON)) + `);
         check(legacy.optJSONObject("actions") == null, "legacy Block omits actions");
