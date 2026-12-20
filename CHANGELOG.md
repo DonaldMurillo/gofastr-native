@@ -9,6 +9,22 @@ This repository holds two Go modules, tagged separately:
 
 ### Added
 
+- Add `nativeui.FieldCombobox` (`Kind: "combobox"`) for searchable
+  single-selection form and filter fields backed by bounded `Options` (up to
+  `nativeui.MaxComboboxOptions`, 500), with plain-text label/placeholder/option
+  validation, optional empty clearing (and required empty acceptance when an
+  enabled empty-value option is declared), and native searchable pickers across
+  UIKit (inset-grouped modal sheet with live search, checkmark, empty state,
+  selection haptic, and optional Clear), native Android (bottom-sheet dialog
+  with live search, checkmark, optional Clear selection, and empty state), and
+  WebView (`role="combobox"` + `role="listbox"` with live filtering, polite
+  live-region match announcements, `ArrowUp`/`ArrowDown`/`Enter`/`Escape`
+  keyboard selection, blur/outside-click restoration, optional clear button,
+  and a hidden input carrying the committed value; filtering and selection in
+  WebView require JavaScript, and without script the form submits only the
+  initial hidden value). Desktop GPU, AppKit, Linux GTK, Win32, and the TUI
+  (through `nativeframe`) fall back to their `select` picker without live
+  search.
 - Add `extension/rtc` (`gofastr.rtc/v1`), a compiled WebRTC voice/video call and
   multi-party huddle stage component across UIKit, native Android, and mobile
   WebView speaking GoFastr's `/rtc/signal` protocol. All adapters require an
@@ -47,6 +63,21 @@ This repository holds two Go modules, tagged separately:
 
 ### Changed
 
+- UIKit, native Android, and WebView form chrome: refine themed input surface
+  (`+8%` dark / `-3%` light) and hairline border (`+16%` dark / `-18%` light)
+  deltas with `12pt`/`12dp` corner radius. On UIKit, set
+  `UIButton.Configuration.cornerStyle = .fixed` so iOS 26 does not render form
+  picker buttons as capsules, highlight focused inputs with a `1.5pt` accent
+  border, render non-compact form field labels in localized uppercase while
+  preserving natural-case `accessibilityLabel` text for VoiceOver, include
+  `" (required)"` in required `select` and `combobox` `accessibilityLabel`
+  values, reduce non-document multiline minimum height from `120pt` to `100pt`,
+  group consecutive compact picker/control fields (`select`, `combobox`,
+  `toggle`, `date`, `time`) in non-document forms into a single inset-grouped
+  card with `0.5pt` inset dividers, and show draft-recovery unavailable status
+  notices only when a form declares a `Draft`. On native Android, `adoptEditor`
+  now restores option display labels (rather than raw option value tokens) on
+  `select` and `combobox` buttons.
 - UIKit: a pop or dismiss returned by a committing action (`commit: true` or a
   composer send) now makes revealed lists, tables, rich text and view trees
   re-read, including lists that skip their appear refresh. Non-committing

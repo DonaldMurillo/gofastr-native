@@ -137,7 +137,7 @@ func (w *window) fieldEvent(data uintptr) {
 			return
 		case "multiline":
 			gtkWidgetSetVisible(f.hint, w.read(f) == "")
-		case "select":
+		case "select", nativeui.FieldCombobox:
 			// A disabled option left behind is no longer listed.
 			value := w.read(f)
 			w.report(f)
@@ -226,7 +226,7 @@ func (w *window) read(f *fieldWidget) string {
 			return "true"
 		}
 		return "false"
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		index := gtkDropDownGetSelected(f.control)
 		if index == invalidListPosition || int(index) >= len(f.options) {
 			return ""
@@ -258,7 +258,7 @@ func (w *window) write(f *fieldWidget, value string) {
 		gtkWidgetSetVisible(f.hint, value == "")
 	case "toggle":
 		gtkSwitchSetActive(f.control, value == "true")
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		w.setOptions(f, value)
 		index := slices.IndexFunc(f.options, func(o option) bool { return o.Value == value })
 		position := uint32(invalidListPosition)
@@ -432,7 +432,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 		gtkWidgetSetHalign(f.control, alignStart)
 		gtkWidgetSetValign(f.control, alignCenter)
 		w.connect(f.control, "notify::active", onFieldNotify, data(fieldChanged))
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		f.options = spec.choices(spec.Value)
 		labels := make([]string, len(f.options))
 		for i, o := range f.options {
@@ -550,7 +550,7 @@ func (w *window) newField(p *pane, spec field) *fieldWidget {
 	if f.outer == 0 {
 		f.outer = f.control
 	}
-	if spec.Kind == "text" || spec.Kind == "multiline" || spec.Kind == "select" || spec.Kind == "number" || spec.Kind == nativeui.FieldSecureText || spec.Kind == "slider" {
+	if spec.Kind == "text" || spec.Kind == "multiline" || spec.Kind == "select" || spec.Kind == nativeui.FieldCombobox || spec.Kind == "number" || spec.Kind == nativeui.FieldSecureText || spec.Kind == "slider" {
 		gtkWidgetSetHexpand(f.outer, true)
 	}
 	if spec.Full {

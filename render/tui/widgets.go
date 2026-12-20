@@ -314,7 +314,7 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 						s.controller.Query(level, field.Key, val)
 					},
 				}).WithKey("filter-"+field.Key))
-			case "select":
+			case "select", nativeui.FieldCombobox:
 				filters = append(filters, view.E(choiceControl{
 					label:    field.Label,
 					value:    field.Value,
@@ -737,7 +737,7 @@ func (s *Session) buildFieldControl(level int, paneKey string, field nativeframe
 			},
 		}).WithKey(key)
 
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		return view.E(choiceControl{
 			value:       field.Value,
 			options:     field.Options,

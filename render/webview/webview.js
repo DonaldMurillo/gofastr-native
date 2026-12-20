@@ -412,7 +412,7 @@
       state.baseline = reply.editor.baseline;
       if (untouched && reply.editor.restored) {
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
+          if ((field.type !== 'hidden' || components.isComboboxValueField(field)) && !components.isSecureField(field)) components.setField(field, reply.editor.values[field.dataset.gfwField] ?? '');
         }
         if (dirty(state)) {
           remember(root, state);
@@ -1298,7 +1298,7 @@
     if (!safe) return;
     const destination = new URL(safe, location.href);
     for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-      if (field.type !== 'hidden') destination.searchParams.delete(field.dataset.gfwField);
+      if (field.type !== 'hidden' || components.isComboboxValueField(field)) destination.searchParams.delete(field.dataset.gfwField);
     }
     for (const key of ['action', 'row', '_csrf', state.config.list?.selection?.key].filter(Boolean)) destination.searchParams.delete(key);
     const active = document.activeElement;
@@ -1431,7 +1431,7 @@
           const draft = raw ? JSON.parse(raw) : null;
           if (draft && draft.values && typeof draft.values === 'object') {
             for (const field of form.querySelectorAll('[data-gfw-field]')) {
-              if (field.type !== 'hidden' && !components.isSecureField(field) && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
+              if ((field.type !== 'hidden' || components.isComboboxValueField(field)) && !components.isSecureField(field) && Object.hasOwn(draft.values, field.dataset.gfwField) && typeof draft.values[field.dataset.gfwField] === 'string') {
                 components.setField(field, draft.values[field.dataset.gfwField]);
               }
             }
@@ -1565,7 +1565,7 @@
   document.addEventListener('compositionstart', event => {
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (state && event.target.matches('[data-gfw-field], [data-gfw-filter], [data-gfw-composer-input]')) {
+    if (state && event.target.matches('[data-gfw-field], [data-gfw-filter], [data-gfw-composer-input], [data-gfw-combobox-input]')) {
       state.composing.add(event.target);
       clearTimeout(state.checkpointTimer);
     }
@@ -1579,6 +1579,10 @@
     if (event.target.matches('[data-gfw-field]')) scheduleCheckpoint(root, state);
     if (event.target.matches('[data-gfw-filter]')) void updateQuery(root, state);
     if (event.target.matches('[data-gfw-composer-input]')) syncComposerSend(root, state);
+    if (event.target.matches('[data-gfw-combobox-input]') && !event.target.disabled) {
+      const box = event.target.closest('[data-gfw-combobox]');
+      if (box) openCombobox(box, event.target.value);
+    }
   });
 
   const scheduleCheckpoint = (root, state) => {
@@ -1653,9 +1657,89 @@
     if (menu.open) positionMenu(menu);
   }, true);
 
+  const setComboboxActive = (box, activeOption) => {
+    const input = box?.querySelector?.('[data-gfw-combobox-input]');
+    for (const option of box?.querySelectorAll?.('[data-gfw-combobox-option]') || []) {
+      if (option === activeOption) option.dataset.gfwActive = 'true';
+      else delete option.dataset.gfwActive;
+    }
+    if (input) {
+      if (activeOption?.id) input.setAttribute('aria-activedescendant', activeOption.id);
+      else input.removeAttribute('aria-activedescendant');
+    }
+  };
+  const openCombobox = (box, query = '') => {
+    const input = box?.querySelector?.('[data-gfw-combobox-input]');
+    const listbox = box?.querySelector?.('[data-gfw-combobox-listbox]');
+    if (!input || !listbox || input.disabled) return [];
+    const visible = components.filterCombobox(box, query);
+    listbox.hidden = false;
+    listbox.removeAttribute?.('hidden');
+    input.setAttribute('aria-expanded', 'true');
+    const selected = visible.find(opt => opt.getAttribute('aria-selected') === 'true') || visible[0] || null;
+    setComboboxActive(box, selected);
+    return visible;
+  };
+  const closeCombobox = (box, restoreText = true) => {
+    const input = box?.querySelector?.('[data-gfw-combobox-input]');
+    const listbox = box?.querySelector?.('[data-gfw-combobox-listbox]');
+    const statusNode = box?.querySelector?.('[data-gfw-combobox-status]');
+    if (listbox) {
+      listbox.hidden = true;
+      listbox.setAttribute?.('hidden', '');
+    }
+    if (input) input.setAttribute('aria-expanded', 'false');
+    if (statusNode) statusNode.textContent = '';
+    setComboboxActive(box, null);
+    if (restoreText) {
+      const hiddenInput = box?.querySelector?.('[data-gfw-combobox-value="true"]');
+      if (hiddenInput) components.syncCombobox(box, hiddenInput.value);
+    }
+  };
+  const commitCombobox = (root, state, box, value) => {
+    const hiddenInput = box?.querySelector?.('[data-gfw-combobox-value="true"]');
+    if (!hiddenInput || hiddenInput.disabled) return;
+    const changed = hiddenInput.value !== value;
+    components.syncCombobox(box, value);
+    closeCombobox(box, false);
+    if (!changed) return;
+    if (hiddenInput.matches?.('[data-gfw-filter]')) {
+      void updateQuery(root, state);
+      return;
+    }
+    state.revision++;
+    remember(root, state);
+    scheduleCheckpoint(root, state);
+  };
+
+  document.addEventListener('focusin', (event) => {
+    const comboInput = event.target.closest?.('[data-gfw-combobox-input]');
+    if (!comboInput || comboInput.disabled) return;
+    const box = comboInput.closest('[data-gfw-combobox]');
+    if (box) openCombobox(box, '');
+  });
+
+  document.addEventListener('focusout', (event) => {
+    const box = event.target?.closest?.('[data-gfw-combobox]');
+    if (!box) return;
+    const next = event.relatedTarget;
+    if (next && box.contains?.(next)) return;
+    closeCombobox(box, true);
+  });
+
+  document.addEventListener('mousedown', (event) => {
+    if (event.target?.closest?.('[data-gfw-combobox-option]')) event.preventDefault();
+  });
+
   document.addEventListener('input', (event) => {
     const root = event.target.closest('[data-gfw-screen]');
     const state = root && initialized.get(root);
+    if (state && event.target.matches('[data-gfw-combobox-input]')) {
+      if (event.target.disabled || event.isComposing) return;
+      const box = event.target.closest('[data-gfw-combobox]');
+      if (box) openCombobox(box, event.target.value);
+      return;
+    }
     if (state && event.target.matches('[data-gfw-composer-input]')) {
       syncComposerSend(root, state);
       return;
@@ -1699,6 +1783,38 @@
     const root = event.target.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state || event.isComposing) return;
+    const comboInput = event.target.closest?.('[data-gfw-combobox-input]');
+    if (comboInput && !comboInput.disabled) {
+      const box = comboInput.closest('[data-gfw-combobox]');
+      const listbox = box?.querySelector?.('[data-gfw-combobox-listbox]');
+      const isOpen = listbox && !listbox.hidden;
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const visible = isOpen
+          ? Array.from(box.querySelectorAll('[data-gfw-combobox-option]')).filter(opt => !opt.hidden && opt.getAttribute('aria-disabled') !== 'true')
+          : openCombobox(box, '');
+        if (!visible.length) return;
+        const currentIndex = visible.findIndex(opt => opt.dataset.gfwActive === 'true');
+        const nextIndex = event.key === 'ArrowDown'
+          ? (currentIndex < 0 ? 0 : (currentIndex + 1) % visible.length)
+          : (currentIndex <= 0 ? visible.length - 1 : currentIndex - 1);
+        setComboboxActive(box, visible[nextIndex]);
+        return;
+      }
+      if (event.key === 'Enter' && isOpen) {
+        const visible = Array.from(box.querySelectorAll('[data-gfw-combobox-option]')).filter(opt => !opt.hidden && opt.getAttribute('aria-disabled') !== 'true');
+        const active = visible.find(opt => opt.dataset.gfwActive === 'true') || visible[0];
+        event.preventDefault();
+        if (active) commitCombobox(root, state, box, active.dataset.gfwValue ?? active.getAttribute('data-gfw-value') ?? '');
+        else closeCombobox(box, true);
+        return;
+      }
+      if (event.key === 'Escape' && isOpen) {
+        event.preventDefault();
+        closeCombobox(box, true);
+        return;
+      }
+    }
     const tableRow = event.target.closest?.('[data-gfw-table-row]');
     if (tableRow && state.config.table && !event.target.closest?.('[data-gfw-table-sort], [data-gfw-table-open]')) {
       const rowId = tableRow.dataset.gfwTableRow;
@@ -1800,6 +1916,13 @@
   }, true);
 
   document.addEventListener('click', async (event) => {
+    const clickedCombobox = event.target?.closest?.('[data-gfw-combobox]');
+    for (const openBox of document.querySelectorAll?.('[data-gfw-combobox]') || []) {
+      if (openBox !== clickedCombobox) {
+        const list = openBox.querySelector?.('[data-gfw-combobox-listbox]');
+        if (list && !list.hidden) closeCombobox(openBox, true);
+      }
+    }
     if (suppressedClick && event.detail !== 0 && Date.now() <= suppressedClick.until && suppressedClick.row.contains(event.target)) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -1832,6 +1955,29 @@
         const revealed = input.getAttribute('type') === 'password';
         components.setSecureVisibility(input, secureToggle, revealed);
       }
+      return;
+    }
+    const comboOption = event.target.closest('[data-gfw-combobox-option]');
+    if (comboOption) {
+      if (comboOption.getAttribute('aria-disabled') === 'true') return;
+      const box = comboOption.closest('[data-gfw-combobox]');
+      if (box) commitCombobox(root, state, box, comboOption.dataset.gfwValue ?? comboOption.getAttribute('data-gfw-value') ?? '');
+      return;
+    }
+    const comboClear = event.target.closest('[data-gfw-combobox-clear]');
+    if (comboClear) {
+      if (comboClear.disabled) return;
+      const box = comboClear.closest('[data-gfw-combobox]');
+      if (box) {
+        commitCombobox(root, state, box, '');
+        box.querySelector('[data-gfw-combobox-input]')?.focus();
+      }
+      return;
+    }
+    if (event.target.closest('[data-gfw-combobox-input]')) {
+      const box = event.target.closest('[data-gfw-combobox]');
+      const list = box?.querySelector('[data-gfw-combobox-listbox]');
+      if (box && list?.hidden) openCombobox(box, '');
       return;
     }
     if (event.target.closest('[data-gfw-selection-toggle]')) {
@@ -1910,7 +2056,7 @@
           return;
         }
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-          if (field.type !== 'hidden' && !components.isSecureField(field)) components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
+          if ((field.type !== 'hidden' || components.isComboboxValueField(field)) && !components.isSecureField(field)) components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
         }
         components.remaskSecureFields(root, true);
         const removed = removeDraft(state);
@@ -2042,8 +2188,11 @@
     for (const field of state.root.querySelectorAll('[data-gfw-field], [data-gfw-filter]')) {
       const key = field.dataset.gfwField ?? field.dataset.gfwFilter;
       const message = Object.hasOwn(fields, key) ? fields[key] : '';
-      if (message) field.setAttribute('aria-invalid', 'true');
-      else field.removeAttribute('aria-invalid');
+      const targetField = components.isComboboxValueField(field)
+        ? field.closest('[data-gfw-combobox]')?.querySelector('[data-gfw-combobox-input]') || field
+        : field;
+      if (message) targetField.setAttribute('aria-invalid', 'true');
+      else targetField.removeAttribute('aria-invalid');
       if (message) {
         const group = field.closest('[data-gfw-details]') || field.closest('[data-gfw-filters]');
         if (group) group.open = true;
@@ -2051,8 +2200,8 @@
       const error = Array.from(state.root.querySelectorAll('[data-gfw-field-error], [data-gfw-filter-error]')).find(item => (item.dataset.gfwFieldError ?? item.dataset.gfwFilterError) === key);
       if (error) {
         error.textContent = message;
-        if (message) field.setAttribute('aria-describedby', error.id);
-        else field.removeAttribute('aria-describedby');
+        if (message) targetField.setAttribute('aria-describedby', error.id);
+        else targetField.removeAttribute('aria-describedby');
       }
     }
   };
@@ -2242,9 +2391,12 @@
     state.baseline = editor.baseline;
     if (editor.dirty && !serviceResult) return;
     for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
-      if (field.type === 'hidden' || components.isSecureField(field)) continue;
+      if ((field.type === 'hidden' && !components.isComboboxValueField(field)) || components.isSecureField(field)) continue;
       const confirmed = editor.values[field.dataset.gfwField] ?? '';
-      if (!state.composing.has(field)) components.setField(field, confirmed);
+      const composingTarget = components.isComboboxValueField(field)
+        ? field.closest?.('[data-gfw-combobox]')?.querySelector?.('[data-gfw-combobox-input]')
+        : field;
+      if (!state.composing.has(field) && (!composingTarget || !state.composing.has(composingTarget))) components.setField(field, confirmed);
     }
   };
 

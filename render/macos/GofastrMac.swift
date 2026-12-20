@@ -479,7 +479,7 @@ func macFilterMenu(_ list: MacList?, values: [String: String]) -> [MacFilterSect
         guard field.disabled != true else { return nil }
         let current = values[field.key] ?? field.value
         switch field.kind {
-        case "select":
+        case "select", "combobox":
             let choices = (field.options ?? []).map {
                 MacFilterSection.Choice(value: $0.value, label: $0.label, chosen: $0.value == current, enabled: $0.disabled != true)
             }

@@ -245,7 +245,7 @@ func (w *window) fieldControl(c *fieldControl) uintptr {
 		return w.create("BUTTON", wsTabStop|bsAutoCheckBox, spec.Label)
 	case "slider":
 		return w.createSlider(c)
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		hwnd := w.create("COMBOBOX", wsTabStop|wsVScroll|cbsDropDownList|cbsHasStrings, "")
 		c.control = hwnd
 		w.listOptions(c, spec.Value)
@@ -320,6 +320,10 @@ func localeString(kind uintptr) string {
 	return windows.UTF16ToString(buffer)
 }
 
+func isSelectKind(kind string) bool {
+	return kind == "select" || kind == nativeui.FieldCombobox
+}
+
 // themeField matches a field's control to the light or dark palette.
 func (w *window) themeField(c *fieldControl) {
 	if setWindowTheme.Find() != nil {
@@ -327,7 +331,7 @@ func (w *window) themeField(c *fieldControl) {
 	}
 	name := "Explorer"
 	switch {
-	case w.colors.dark && (c.field.Kind == "select" || c.field.Kind == "text" || c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText):
+	case w.colors.dark && (isSelectKind(c.field.Kind) || c.field.Kind == "text" || c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText):
 		name = "DarkMode_CFD"
 	case w.colors.dark:
 		name = "DarkMode_Explorer"
@@ -354,7 +358,7 @@ func (w *window) setFieldValue(c *fieldControl, value string) {
 			check = 1
 		}
 		send(c.control, bmSetCheck, check, 0)
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		w.listOptions(c, value)
 		index := -1
 		for i, option := range c.options {
@@ -425,7 +429,7 @@ func (w *window) fieldValue(c *fieldControl) string {
 			return "true"
 		}
 		return "false"
-	case "select":
+	case "select", nativeui.FieldCombobox:
 		index := int(int32(send(c.control, cbGetCurSel, 0, 0)))
 		if index < 0 || index >= len(c.options) {
 			return ""
@@ -561,7 +565,7 @@ func (w *window) formCommand(control uintptr, code uint16) bool {
 			}
 			switch {
 			case c.field.Kind == "toggle" && code == 0, // BN_CLICKED
-				c.field.Kind == "select" && code == cbnSelChange,
+				isSelectKind(c.field.Kind) && code == cbnSelChange,
 				(c.field.Kind == "text" || c.field.Kind == "multiline" || c.field.Kind == "number" || c.field.Kind == nativeui.FieldSecureText) && code == enChange:
 				w.edited(p, c)
 				w.fitScroll(c)
@@ -611,7 +615,7 @@ func (w *window) edited(p *pane, c *fieldControl) {
 		}
 	}
 	w.controller.Edit(p.view.Level, c.field.Key, value)
-	if c.field.Kind == "select" {
+	if isSelectKind(c.field.Kind) {
 		// A disabled option leaves the list once another one is picked.
 		w.listOptions(c, value)
 	}
@@ -762,7 +766,7 @@ func (w *window) layoutForm(p *pane, left, y, width, bottom int) {
 		}
 		line := w.lineHeight(w.fonts.body)
 		move(c.label, left, y+(w.px(controlEP)-line)/2, labelWidth, line)
-		if c.field.Kind == "select" {
+		if isSelectKind(c.field.Kind) {
 			send(c.control, cbSetItemHt, ^uintptr(0), uintptr(w.px(controlEP)-w.px(8)))
 			move(c.control, x, y, controlWidth, w.px(controlEP)+w.px(240))
 		} else {

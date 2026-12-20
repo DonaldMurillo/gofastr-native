@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.hardware.Sensor;
 import android.os.Bundle;
 import android.os.Handler;
@@ -555,6 +556,50 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String fieldStyle = field.optString("style");
         if ("detail".equals(fieldStyle)) return false;
         return "multiline".equals(field.optString("kind")) || "title".equals(fieldStyle) || "body".equals(fieldStyle);
+    }
+    static List<JSONObject> filterComboboxOptions(JSONArray options, String query) {
+        List<JSONObject> matches = new ArrayList<>();
+        if (options == null) return matches;
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        for (int i = 0; i < options.length(); i++) {
+            JSONObject opt = options.optJSONObject(i);
+            if (opt == null) continue;
+            if (needle.isEmpty()) {
+                matches.add(opt);
+                continue;
+            }
+            String lbl = opt.optString("label", "").toLowerCase(Locale.ROOT);
+            String val = opt.optString("value", "").toLowerCase(Locale.ROOT);
+            if (lbl.contains(needle) || val.contains(needle)) {
+                matches.add(opt);
+            }
+        }
+        return matches;
+    }
+    static boolean canClearCombobox(JSONObject field, String currentValue) {
+        return field != null && !field.optBoolean("required") && currentValue != null && !currentValue.isEmpty();
+    }
+    static String comboboxOptionDescription(String label, boolean selected) {
+        String base = label == null ? "" : label;
+        return selected ? base + ", selected" : base;
+    }
+    static String pickerDisplayLabel(JSONObject field, String value) {
+        if (field == null) return value == null ? "" : value;
+        JSONArray options = field.optJSONArray("options");
+        String current = value == null ? "" : value;
+        if (options != null) {
+            for (int i = 0; i < options.length(); i++) {
+                JSONObject o = options.optJSONObject(i);
+                if (o != null && o.optString("value").equals(current)) {
+                    return o.optString("label");
+                }
+            }
+        }
+        if (current.isEmpty()) {
+            String placeholder = field.optString("placeholder", "");
+            return placeholder.isEmpty() ? "Choose…" : placeholder;
+        }
+        return current;
     }
     static int adjustColorBrightness(int color, float delta) {
         int a = Color.alpha(color);
@@ -2254,7 +2299,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
-        Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
+        Dialog routeDialog,comboboxDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
         View displayRoot() {
@@ -2265,6 +2310,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         ViewTree viewTree;
         final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
         final Map<String,View> controls=new LinkedHashMap<>();
+        final Map<String,JSONObject> fieldDefs=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
         final List<FormControls.SliderControl> sliderControls=new ArrayList<>();
@@ -2515,6 +2561,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     for(int i=0;i<opts.length();i++){JSONObject opt=opts.optJSONObject(i);if(!opt.optBoolean("disabled")){labels.add(opt.optString("label"));vals.add(opt.optString("value"));}}
                     new AlertDialog.Builder(GofastrActivity.this).setTitle(label).setItems(labels.toArray(new String[0]),(d,which)->{((Button)v).setText(labels.get(which));changed(key,vals.get(which),filter);}).show();
                 });select.setCompoundDrawablesRelative(null,null,appearance.icon("down",muted(),18),null);select.setCompoundDrawablePadding(dp(8));appearance.apply(select,Appearance.Tone.OUTLINE);select.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);control=select;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
+            } else if(kind.equals("combobox")) {
+                target.addView(sectionLabel(label));
+                Button combo=button(pickerDisplayLabel(field,value),"native.field."+key,v->showComboboxDialog(field,key,(Button)v,filter));
+                combo.setCompoundDrawablesRelative(null,null,appearance.icon("chevron",muted(),18),null);
+                combo.setCompoundDrawablePadding(dp(8));
+                appearance.apply(combo,Appearance.Tone.OUTLINE);
+                combo.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                control=combo;
+                target.addView(control,new LinearLayout.LayoutParams(-1,-2));
             } else if(kind.equals("date") || kind.equals("time")) {
                 target.addView(sectionLabel(label));Button date=button(value.isEmpty()?field.optString("placeholder","Choose"):value,"native.field."+key,v->{
                     Calendar now=Calendar.getInstance();String current=values.getOrDefault(key,"");
@@ -2561,6 +2616,118 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             if(!fieldControls.containsKey(key)){control.setEnabled(!disabled);identify(control,"native.field."+key);}
             controls.put(key,control);
+            fieldDefs.put(key,field);
+        }
+        void showComboboxDialog(JSONObject field,String key,Button trigger,boolean filter) {
+            if(retired || field==null || field.optBoolean("disabled")) return;
+            if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}
+            Dialog dialog=new Dialog(GofastrActivity.this);
+            comboboxDialog=dialog;
+            dialog.setOnDismissListener(d->{if(comboboxDialog==dialog)comboboxDialog=null;});
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout sheet=column();
+            sheet.setPadding(dp(16),dp(14),dp(16),dp(16));
+            sheet.setBackground(appearance.shape(background(),18,0));
+
+            LinearLayout header=row();
+            TextView heading=text(field.optString("label"),18);
+            heading.setTypeface(Typeface.create("sans-serif",Typeface.BOLD));
+            header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+            Button done=button("Done","native.combobox.done",v->dialog.dismiss());
+            header.addView(done);
+            sheet.addView(header,new LinearLayout.LayoutParams(-1,-2));
+
+            LinearLayout searchRow=row();
+            LinearLayout.LayoutParams searchRowLp=new LinearLayout.LayoutParams(-1,-2);
+            searchRowLp.topMargin=dp(8);searchRowLp.bottomMargin=dp(8);
+            EditText searchInput=new EditText(GofastrActivity.this);
+            searchInput.setSingleLine(true);
+            searchInput.setTextSize(16);
+            String placeholder=field.optString("placeholder","");
+            searchInput.setHint(placeholder.isEmpty()?"Search "+field.optString("label")+"…":placeholder);
+            searchInput.setContentDescription("Search "+field.optString("label"));
+            searchInput.setPadding(dp(12),dp(10),dp(12),dp(10));
+            searchInput.setCompoundDrawablesRelative(appearance.icon("search",muted(),18),null,null,null);
+            searchInput.setCompoundDrawablePadding(dp(8));
+            appearance.apply(searchInput,Appearance.Tone.INPUT);
+            identify(searchInput,"native.combobox.search");
+            Button clearSearch=iconButton("Clear search","close","native.combobox.search.clear",v->searchInput.setText(""));
+            clearSearch.setVisibility(View.GONE);
+            searchRow.addView(searchInput,new LinearLayout.LayoutParams(0,-2,1));
+            searchRow.addView(clearSearch);
+            sheet.addView(searchRow,searchRowLp);
+
+            String selectedVal=values.getOrDefault(key,field.optString("value",""));
+            if(canClearCombobox(field,selectedVal)) {
+                Button clearSel=button("Clear selection","native.combobox.clear",v->{
+                    if(retired) return;
+                    trigger.setText(pickerDisplayLabel(field,""));
+                    changed(key,"",filter);
+                    dialog.dismiss();
+                });
+                clearSel.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                appearance.apply(clearSel,Appearance.Tone.ACTION);
+                sheet.addView(clearSel,new LinearLayout.LayoutParams(-1,-2));
+            }
+
+            ScrollView scroller=new ScrollView(GofastrActivity.this);
+            LinearLayout listBox=column();
+            scroller.addView(listBox,new FrameLayout.LayoutParams(-1,-2));
+            sheet.addView(scroller,new LinearLayout.LayoutParams(-1,0,1));
+
+            TextView emptyView=text("No matches",15);
+            appearance.apply(emptyView,Appearance.Tone.SECONDARY);
+            emptyView.setGravity(Gravity.CENTER);
+            emptyView.setPadding(dp(16),dp(24),dp(16),dp(24));
+            identify(emptyView,"native.combobox.empty");
+            emptyView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            emptyView.setVisibility(View.GONE);
+            sheet.addView(emptyView,new LinearLayout.LayoutParams(-1,-2));
+
+            JSONArray allOptions=JSON.array(field,"options");
+            Consumer<String> renderOptions=query->{
+                listBox.removeAllViews();
+                List<JSONObject> matches=filterComboboxOptions(allOptions,query);
+                emptyView.setVisibility(matches.isEmpty()?View.VISIBLE:View.GONE);
+                scroller.setVisibility(matches.isEmpty()?View.GONE:View.VISIBLE);
+                String activeVal=values.getOrDefault(key,"");
+                for(JSONObject opt:matches) {
+                    String optVal=opt.optString("value","");
+                    String optLabel=opt.optString("label",optVal);
+                    boolean optDisabled=opt.optBoolean("disabled");
+                    boolean isSelected=optVal.equals(activeVal);
+                    Button item=button(optLabel,"native.combobox.option."+optVal,v->{
+                        if(retired || optDisabled) return;
+                        trigger.setText(optLabel);
+                        changed(key,optVal,filter);
+                        dialog.dismiss();
+                    });
+                    item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+                    item.setEnabled(!optDisabled);
+                    item.setSelected(isSelected);
+                    item.setContentDescription(comboboxOptionDescription(optLabel,isSelected));
+                    appearance.apply(item,optDisabled?Appearance.Tone.SECONDARY:Appearance.Tone.BODY);
+                    if(isSelected) {
+                        item.setCompoundDrawablesRelative(null,null,appearance.icon("check",accent(),18),null);
+                        item.setCompoundDrawablePadding(dp(8));
+                    }
+                    listBox.addView(item,new LinearLayout.LayoutParams(-1,-2));
+                }
+            };
+            renderOptions.accept("");
+            searchInput.addTextChangedListener(watcher(q->{
+                clearSearch.setVisibility(q.isEmpty()?View.GONE:View.VISIBLE);
+                renderOptions.accept(q);
+            }));
+
+            dialog.setContentView(sheet);
+            dialog.show();
+            Window w=dialog.getWindow();
+            if(w!=null) {
+                w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                w.setGravity(Gravity.BOTTOM);
+                w.setLayout(-1,(int)(getResources().getDisplayMetrics().heightPixels*0.72));
+            }
         }
         void adoptEditor(JSONObject reply,long sentRevision) {
             if(retired)return;
@@ -2576,7 +2743,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(fieldControl!=null) fieldControl.setValue(e.getValue());
                     else if(control instanceof EditText)((EditText)control).setText(e.getValue());
                     else if(control instanceof Switch)((Switch)control).setChecked(e.getValue().equals("true"));
-                    else if(control instanceof Button)((Button)control).setText(e.getValue());
+                    else if(control instanceof Button){
+                        JSONObject def=fieldDefs.get(e.getKey());
+                        String defKind=def==null?"":def.optString("kind");
+                        if("select".equals(defKind) || "combobox".equals(defKind)) ((Button)control).setText(pickerDisplayLabel(def,e.getValue()));
+                        else ((Button)control).setText(e.getValue());
+                    }
                 }
                 updating=false;
             }
@@ -3003,7 +3175,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;
