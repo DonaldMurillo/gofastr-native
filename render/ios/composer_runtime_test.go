@@ -756,7 +756,7 @@ enum ComposerChecks {
                     ]
                   },
                   {
-                    "prefix":"[[","label":"Docs","presentation":"sheet",
+                    "prefix":"[[","label":"Docs","presentation":"sheet","queryAction":"search_docs",
                     "items":[
                       {"id":"d1","label":"Launch Plan","insertText":"[[d1]]","tokenLabel":"Launch Plan","tint":"#10B981"}
                     ]
@@ -844,7 +844,7 @@ enum ComposerChecks {
             {"action":"send","valueKey":"body","multiline":true,"maxLength":200,
              "triggers":[
                {"prefix":"@","label":"Members","presentation":"popover","items":[{"id":"u2","label":"Invite Bot","action":"invite_member","values":{"role":"editor"}}]},
-               {"prefix":"[[","label":"Docs","presentation":"sheet","items":[{"id":"d1","label":"Launch Plan","insertText":"[[d1]]","tokenLabel":"Launch Plan"}]},
+               {"prefix":"[[","label":"Docs","presentation":"sheet","queryAction":"search_docs","items":[{"id":"d1","label":"Launch Plan","insertText":"[[d1]]","tokenLabel":"Launch Plan"}]},
                {"prefix":"/","label":"Commands","presentation":"action","action":"run_slash"}
              ]}
             """#.utf8))
@@ -876,12 +876,37 @@ enum ComposerChecks {
             triggerActionsFired.last?.1["trigger"] == "@" &&
             triggerActionsFired.last?.1["itemId"] == "u2")
 
-        // Sheet presentation fires onTriggerSheetRequest.
+        // Opening a sheet requests presentation once. A refreshed model only updates the sheet.
+        var sheetRequests = 0
+        trigBar.onTriggerSheetRequest = { match, _ in
+            sheetRequests += 1
+            lastSheetMatch = match
+        }
         trigBar.clearText()
         trigTV.text = "See [[Launch"
         trigTV.selectedRange = NSRange(location: 12, length: 0)
         trigBar.textViewDidChange(trigTV)
         precondition(lastSheetMatch?.trigger.prefix == "[[" && lastSheetMatch?.query == "Launch", "sheet trigger must request sheet")
+        let sheet = MobileComposerTriggerSheetController(trigger: lastSheetMatch!.trigger, initialQuery: "Roadmap", theme: nil)
+        sheet.loadViewIfNeeded()
+        let table = UITableView()
+        precondition(sheet.tableView(table, numberOfRowsInSection: 0) == 0, "old suggestions do not match the sheet query")
+        trigBar.onTriggerSheetUpdate = { triggers in
+            guard let trigger = triggers.first(where: { $0.prefix == sheet.triggerPrefix }) else { return }
+            sheet.update(trigger: trigger, items: trigger.items ?? [])
+        }
+        trigBar.dispatchTriggerQuery(trigger: lastSheetMatch!.trigger, query: "Roadmap")
+        wait("debounced sheet query did not fire") { triggerQueriesFired.last?.0 == "search_docs" }
+        precondition(triggerQueriesFired.last?.1["query"] == "Roadmap")
+        let queryCount = triggerQueriesFired.count
+        let refreshedJSON = triggerJSON.replacingOccurrences(of: "Launch Plan", with: "Roadmap")
+        let refreshed = try decoder.decode(MobileReply.self, from: Data(refreshedJSON.utf8))
+        trigBar.update(refreshed.screen!.composer!)
+        settle()
+        precondition(sheetRequests == 1 && triggerQueriesFired.count == queryCount,
+                     "model reconciliation must not reopen the sheet or start another query")
+        precondition(sheet.tableView(table, numberOfRowsInSection: 0) == 1,
+                     "open sheet must show refreshed suggestions matching its own search text")
 
         // Action presentation immediately removes prefix and dispatches trigger.action with {trigger}.
         trigBar.clearText()

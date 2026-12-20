@@ -97,7 +97,7 @@ func TestAndroidNFCHostOwnership(t *testing.T) {
 		{"hello ops", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(", `operations.put(NfcReader.CAPABILITY, NfcReader.operations())`},
 		{"legacy connect capability", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitUnknownCapability(hello, NfcReader.CAPABILITY, message)`},
 		{"legacy connect write-ndef", string(activity), "private JSONObject connect(", "private JSONObject request(", `omitCapabilityOperation(hello, NfcReader.CAPABILITY, nfcOps, NfcReader.WRITE_NDEF)`},
-		{"frame disposal", string(activity), "void dispose() {", "}", "services.ownerLost(this)"},
+		{"frame disposal", string(activity), "void dispose() {", "\n    }", "services.ownerLost(this)"},
 		{"current frame", string(activity), "private void apply(Frame ", "private void ack(", `services.run(service,admittedAction,f==current?f:null,`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -3819,6 +3819,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bar.onTriggerSheetRequest = { [weak self] match, items in
             self?.presentComposerTriggerSheet(match: match, items: items)
         }
+        bar.onTriggerSheetUpdate = { [weak self] triggers in
+            guard let self, let sheet = self.activeTriggerSheet else { return }
+            guard let trigger = triggers.first(where: { $0.prefix == sheet.triggerPrefix && $0.resolvedPresentation == "sheet" }) else {
+                self.hideComposerTriggerUI()
+                return
+            }
+            sheet.update(trigger: trigger, items: trigger.items ?? [])
+        }
         bar.onHeightChange = { [weak self] in
             self?.handleComposerHeightChange()
         }
@@ -3848,9 +3856,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func updateComposerTriggerPopover(match: MobileComposerTriggerEngine.Match?, items: [MobileComposerTriggerItem]) {
-        if let sheet = activeTriggerSheet, let match, sheet.triggerPrefix == match.trigger.prefix {
-            sheet.update(trigger: match.trigger, items: match.trigger.items ?? [])
-        }
         guard let bar = composerBar, !bar.isHidden, let match, !items.isEmpty else {
             composerTriggerTray?.isHidden = true
             return
@@ -4979,6 +4984,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onTriggerQuery: ((String, [String: String]) -> Void)?
     var onTriggerPopoverUpdate: ((MobileComposerTriggerEngine.Match?, [MobileComposerTriggerItem]) -> Void)?
     var onTriggerSheetRequest: ((MobileComposerTriggerEngine.Match, [MobileComposerTriggerItem]) -> Void)?
+    var onTriggerSheetUpdate: (([MobileComposerTrigger]) -> Void)?
     var onHeightChange: (() -> Void)?
 
     private let hairline = UIView()
@@ -5419,7 +5425,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
         updateAccessoryButtonAppearance()
         updateSendButtonState()
-        // Refresh open popover/sheet items if triggers updated from Go (e.g. queryAction).
+        // A presented sheet owns its search text independently of the composer.
+        onTriggerSheetUpdate?(isDisabled ? [] : triggers)
         evaluateTriggers(allowSideEffects: false)
         if isMultiline {
             updateTextViewHeight(notify: previousLayout != usesCardLayout || previousMultiline != isMultiline || headerChanged)

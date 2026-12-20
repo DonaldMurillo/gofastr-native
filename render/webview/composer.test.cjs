@@ -765,7 +765,6 @@ test('WebView composer refresh navigates cleanly when Multiline toggles between 
 
 test('WebView composer header reconciles without clearing draft text and dispatches header button actions', async () => {
   const dispatched = [];
-  let headerText = 'Replying to message #1';
   let hasHeader = true;
   const makeComposer = () => ({
     action: 'send',
@@ -777,58 +776,12 @@ test('WebView composer header reconciles without clearing draft text and dispatc
       kind: 'hstack',
       id: 'quote_row',
       children: [
-        { kind: 'text', id: 'quote_txt', text: headerText },
+        { kind: 'text', id: 'quote_txt', text: 'Replying to message #1' },
         { kind: 'button', id: 'quote_dismiss', label: 'Dismiss', action: 'clear_quote' },
       ],
     } : undefined,
   });
 
-  const fixture = await connected(async payload => {
-    if (payload.kind === 'action') {
-      dispatched.push({ action: payload.action, values: payload.values });
-      if (payload.action === 'clear_quote') hasHeader = false;
-      return { response: { version: 1 } };
-    }
-    if (payload.kind === 'complete') return { response: { version: 1 } };
-    if (payload.kind === 'open' || payload.kind === 'render-screen') {
-      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() } };
-    }
-    return {};
-  }, {
-    config: {
-      route: '/chat',
-      routes: [{ path: '/chat', actions: ['send', 'clear_quote'] }],
-      composer: makeComposer(),
-    },
-    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() },
-    beforeRuntime: f => { buildMultilineScreen(f, makeComposer()); },
-  });
-
-  const form = fixture.screen.querySelector('[data-gfw-composer]');
-  const textarea = form.querySelector('[data-gfw-composer-input]');
-  textarea.value = 'Draft stays intact';
-  fixture.document.dispatchEvent({ type: 'input', target: textarea });
-
-  // Trigger initial refresh/reconcile by simulating header display via refresh.
-  // First click clear_quote after ensuring header is mounted.
-  const headerEl = form.querySelector('[data-gfw-composer-header]');
-  // Build header via render-screen refresh by toggling a harmless send or checking initial reconcile:
-  // Reconcile runs on render-screen; simulate via live refresh action:
-  assert.equal(textarea.value, 'Draft stays intact');
-  assert.equal(headerEl, null); // beforeRuntime built bare multiline screen without SSR header
-
-  // Trigger a refresh via a non-clearing action to mount header in place without losing draft.
-  headerText = 'Quoting note A';
-  const openBtn = fixture.document.createElement('button');
-  openBtn.setAttribute('type', 'button');
-  openBtn.setAttribute('data-gfw-view-action', 'clear_quote');
-  fixture.screen.append(openBtn);
-  // First keep header true so refresh mounts it.
-  hasHeader = true;
-  const keepComposer = makeComposer();
-  assert.equal(keepComposer.header.children[0].text, 'Quoting note A');
-
-  // Re-run with SSR header pre-mounted in DOM and verify live update + removal preserves draft.
   const fixture2 = await connected(async payload => {
     if (payload.kind === 'action') {
       dispatched.push({ action: payload.action, values: payload.values });
@@ -876,6 +829,92 @@ test('WebView composer header reconciles without clearing draft text and dispatc
   assert.ok(dispatched.some(d => d.action === 'clear_quote'), 'clicking header button dispatched clear_quote');
   assert.equal(form2.querySelector('[data-gfw-composer-header]'), null, 'header removed on refresh');
   assert.equal(ta2.value, 'Unsent draft message', 'draft text preserved across header removal');
+});
+
+test('WebView composer header retains local state and the mounted component across refreshes', async () => {
+  let revision = 0;
+  let mounts = 0;
+  const actions = [];
+  const component = () => ({ id: 'header-info', name: 'example.slot/v1', payload: String(revision) });
+  const composer = () => ({
+    action: 'send',
+    multiline: true,
+    header: {
+      kind: 'vstack', id: 'shared',
+      localState: { count: { type: 'number', number: 0 } },
+      children: [
+        { kind: 'button', id: 'increment', label: 'Increment', localMutation: { key: 'count', op: 'increment' } },
+        { kind: 'text', id: 'count', bindings: { textTemplate: 'Header {{count}}' } },
+        { kind: 'text', id: 'revision', text: 'Revision ' + revision },
+        { kind: 'slot', id: 'slot', componentId: 'header-info' },
+      ],
+    },
+  });
+  const screen = () => ({
+    route: '/chat', title: 'Chat', text: 'Welcome', composer: composer(), components: [component()],
+  });
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      actions.push(payload.action);
+      revision++;
+      return { response: { version: 1 } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1 } };
+    if (payload.kind === 'render-screen') return { screen: screen() };
+    return {};
+  }, {
+    config: {
+      route: '/chat', routes: [{ path: '/chat', actions: ['send', 'refresh_header'] }],
+      componentExtensions: ['example.slot/v1'], composer: composer(),
+    },
+    openScreen: screen(),
+    setup({ window }) {
+      window.__gofastr_component_extension_definitions = [{
+        name: 'example.slot/v1',
+        capabilities: () => ({ 'example.slot/v1': 'available' }),
+        mount(container, snapshot) {
+          mounts++;
+          const update = snapshot => { container.textContent = 'Component ' + snapshot.payload; };
+          update(snapshot);
+          return { update, dispose() {} };
+        },
+      }];
+    },
+    beforeRuntime(f) { buildMultilineScreen(f, composer()); },
+  });
+  const { document, root } = fixture;
+  const form = root.querySelector('[data-gfw-composer]');
+  const input = form.querySelector('[data-gfw-composer-input]');
+  const header = form.querySelector('[data-gfw-composer-header]');
+  const slot = header.querySelector('[data-gfw-component="header-info"]');
+  assert.match(header.textContent, /Header 0/);
+  assert.equal(slot.textContent, 'Component 0');
+  assert.equal(root.querySelectorAll('[data-gfw-component="header-info"]').length, 1);
+  assert.equal(mounts, 1);
+
+  input.value = 'Draft';
+  input.focus();
+  const increment = header.querySelector('button');
+  document.dispatchEvent({ type: 'click', target: increment, preventDefault() {} });
+  assert.deepEqual(actions, [], 'an increment stays local to the header');
+  assert.match(header.textContent, /Header 1/);
+
+  const refresh = document.createElement('button');
+  refresh.setAttribute('data-gfw-view-action', 'refresh_header');
+  root.append(refresh);
+  document.dispatchEvent({ type: 'click', target: refresh, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.deepEqual(actions, ['refresh_header']);
+  assert.match(header.textContent, /Header 1/);
+  assert.match(header.textContent, /Revision 1/);
+  assert.equal(header.querySelector('[data-gfw-component="header-info"]'), slot);
+  assert.equal(slot.textContent, 'Component 1');
+  assert.equal(mounts, 1);
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), input);
+  assert.equal(input.value, 'Draft');
+  assert.equal(document.activeElement, input);
+  fixture.depart();
 });
 
 test('WebView composer triggers: popover keyboard nav, inline token serialization, sheet, direct action, and queryAction', async () => {

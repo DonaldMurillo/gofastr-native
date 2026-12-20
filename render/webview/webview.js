@@ -364,6 +364,9 @@
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
+    if (reply.screen && (reply.screen.composer?.header || state.config.composer?.header)) {
+      showComposer(root, state, reply.screen.composer);
+    }
     if (reply.screen) {
       showProgress(root, state, reply.screen.progress);
       showRichText(root, state, reply.screen.richText);
@@ -1541,8 +1544,7 @@
         card.append(input);
       }
 
-      // Reconcile optional composer header view tree inside card above input.
-      const nextHeaderJSON = hasHeader ? JSON.stringify(composer.header) : '';
+      // Reconcile the header separately from the live composer input.
       let headerEl = card.querySelector('[data-gfw-composer-header]');
       if (hasHeader) {
         if (!headerEl) {
@@ -1553,22 +1555,11 @@
         } else if (headerEl.parentElement !== card || card.children[0] !== headerEl) {
           card.insertBefore(headerEl, card.children[0] || input);
         }
-        if (nextHeaderJSON !== state.composerHeaderJSON || headerEl.children.length === 0) {
-          const compsById = new Map();
-          for (const comp of (state.config?.components || [])) {
-            if (comp && comp.id) compsById.set(comp.id, comp);
-          }
-          const built = buildViewElement(document, composer.header, compsById);
-          headerEl.replaceChildren(built);
-          hydrateViewStyles(headerEl);
-          state.composerHeaderJSON = nextHeaderJSON;
-          if (wasNearBottom) scrollComposerToBottom(root);
-        }
         if (composerDisabled) headerEl.setAttribute('data-gfw-disabled', 'true');
         else headerEl.removeAttribute('data-gfw-disabled');
+        renderComposerHeader(root, state, headerEl, wasNearBottom);
       } else {
-        if (headerEl) headerEl.remove();
-        state.composerHeaderJSON = '';
+        removeComposerHeader(root, state, headerEl);
       }
 
       let rail = card.querySelector('[data-gfw-composer-rail], .gfw-composer-rail') ||
@@ -1639,8 +1630,7 @@
     }
 
     setElementClass(form, 'gfw-composer');
-    form.querySelector('[data-gfw-composer-header]')?.remove();
-    state.composerHeaderJSON = '';
+    removeComposerHeader(root, state, form.querySelector('[data-gfw-composer-header]'));
     form.querySelector('[data-gfw-composer-default-submit]')?.remove();
     for (const stale of existingById.values()) stale.remove();
     if (button) {
@@ -1669,6 +1659,7 @@
       closeComposerTriggerSheet(root, state, false);
       if (form) {
         form.hidden = true;
+        removeComposerHeader(root, state, form.querySelector('[data-gfw-composer-header]'));
         syncComposerSend(root, state);
       }
       return;
@@ -4060,10 +4051,9 @@
     (Array.isArray(node.children) && node.children.some(viewUsesLocal)));
 
   // Builds the element for model as local state shows it.
-  const buildLocalViewElement = (state, model, compsById) => {
-    state.localStore ||= { scopes: new Map() };
-    syncLocalStore(state.localStore, model);
-    return buildViewElement(document, resolveLocalView(state.localStore, model), compsById);
+  const buildLocalViewElement = (store, model, compsById) => {
+    syncLocalStore(store, model);
+    return buildViewElement(document, resolveLocalView(store, model), compsById);
   };
 
   const hydrateLocalView = (root, state, viewRoot) => {
@@ -4074,12 +4064,10 @@
     syncViewSequences(root, state, viewRoot);
   };
 
-  // Shows the current model with the store's values in place.
-  const renderLocalView = (root, state) => {
-    const viewRoot = root?.querySelector?.('[data-gfw-view]');
-    if (!viewRoot || !state?.viewModel) return false;
+  // Shows a view tree with its own store's values in place.
+  const reconcileLocalView = (root, state, viewRoot, model, store) => {
     const comps = state.config.components || [];
-    const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const nextEl = buildLocalViewElement(store, model, Object.fromEntries(comps.map(c => [c.id, c])));
     const focused = document.activeElement;
     const hadFocus = focused && viewRoot.contains(focused);
     const curChild = viewRoot.children?.[0];
@@ -4094,18 +4082,54 @@
     return true;
   };
 
+  const renderLocalView = (root, state) => {
+    const viewRoot = root?.querySelector?.('[data-gfw-view]');
+    if (!viewRoot || !state?.viewModel) return false;
+    return reconcileLocalView(root, state, viewRoot, state.viewModel, state.localStore ||= { scopes: new Map() });
+  };
+
+  const renderComposerHeader = (root, state, headerEl, wasNearBottom = false) => {
+    const model = state.config.composer?.header;
+    if (!model) return false;
+    const before = Array.from(headerEl.querySelectorAll('[data-gfw-component]'));
+    const oldHeight = headerEl.offsetHeight;
+    reconcileLocalView(root, state, headerEl, model, state.composerHeaderStore ||= { scopes: new Map() });
+    const after = Array.from(headerEl.querySelectorAll('[data-gfw-component]'));
+    if (before.length !== after.length || before.some((el, i) => el !== after[i])) {
+      showComponents(root, state, state.config.components || []);
+    }
+    if (wasNearBottom && oldHeight !== headerEl.offsetHeight) scrollComposerToBottom(root);
+    return true;
+  };
+
+  const removeComposerHeader = (root, state, headerEl) => {
+    state.composerHeaderStore = null;
+    if (!headerEl) return;
+    const hadComponents = headerEl.querySelector('[data-gfw-component]');
+    headerEl.remove();
+    if (hadComponents) showComponents(root, state, state.config.components || []);
+  };
+
+  const applyViewLocal = (root, state, el, mutation, control) => {
+    if (!state) return false;
+    const header = el?.closest?.('[data-gfw-composer-header]');
+    if (header && state.config.composer?.disabled) return false;
+    const store = header ? state.composerHeaderStore : state.localStore;
+    if (!applyLocalMutation(store, mutation, control)) return false;
+    if (header) renderComposerHeader(root, state, header, isComposerNearBottom(root));
+    else renderLocalView(root, state);
+    return true;
+  };
+
   // Runs a LocalMutation carried by el in raw, with a control's new value,
   // and shows the result at once. It reports whether a value changed.
   const runViewLocal = (el, raw, control) => {
     if (!raw) return false;
     const root = el?.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (!state?.localStore) return false;
     let m;
     try { m = JSON.parse(raw); } catch (_) { return false; }
-    if (!applyLocalMutation(state.localStore, m, control)) return false;
-    renderLocalView(root, state);
-    return true;
+    return applyViewLocal(root, state, el, m, control);
   };
 
   // --- view/v1 animation sequences ---
@@ -4208,19 +4232,19 @@
   // Fires the completions of steps [from, to) and, when the last step is
   // among them, the animation's own.
   const seqComplete = (root, state, run, from, to) => {
-    const steps = run.anim.sequence;
+    const { anim, el } = run;
+    const steps = anim.sequence;
     for (let i = from; i < to; i++) {
-      if (steps[i]?.onComplete) runViewLocalIn(root, state, steps[i].onComplete);
+      if (steps[i]?.onComplete) runViewLocalIn(root, state, el, steps[i].onComplete);
     }
     if (to >= steps.length && from < to) {
-      if (run.anim.onComplete) runViewLocalIn(root, state, run.anim.onComplete);
+      if (anim.onComplete) runViewLocalIn(root, state, el, anim.onComplete);
       if (run.anim.onCompleteAction) sendSeqAction(root, state, run);
     }
   };
 
-  const runViewLocalIn = (root, state, m) => {
-    if (!current(state) || !state.localStore) return;
-    if (applyLocalMutation(state.localStore, m, null)) renderLocalView(root, state);
+  const runViewLocalIn = (root, state, el, m) => {
+    if (current(state) && el.isConnected) applyViewLocal(root, state, el, m, null);
   };
 
   const startSequence = (root, state, el, run) => {
@@ -5227,15 +5251,16 @@
     const autoScroll = shouldAutoScrollComposer(root, state, state.config.composer);
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
-    const nextEl = buildLocalViewElement(state, nextModel, compsById);
+    const nextEl = buildLocalViewElement(state.localStore ||= { scopes: new Map() }, nextModel, compsById);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     state.viewModel = nextModel;
     if (reply.dataVersion) state.dataVersion = reply.dataVersion;
     if (reply.componentsUpdated) {
-      state.config.components = comps;
       showComponents(root, state, comps);
+      const headerEl = root.querySelector('[data-gfw-composer-header]');
+      if (headerEl) renderComposerHeader(root, state, headerEl);
     }
     hydrateLocalView(root, state, viewRoot);
     state.viewRevision = reply.viewRevision;
