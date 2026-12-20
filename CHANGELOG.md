@@ -7,6 +7,28 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.11.0 (2026-12-20)
+
+### Added
+
+- Add `nativeui.IconAdd = "add"` across Go validation and all renderers (UIKit
+  SF Symbol `plus`, Android `add`, Desktop Lucide `plus.svg`, GTK
+  `list-add-symbolic`, Win32 `0xE710`, macOS `plus`, and WebView SVG).
+- Extend `nativeui.ComposerAction` with inline voice-to-text `Dictate`
+  (`*ComposerDictation`), native popup `Menu` (`[]ComposerMenuItem`, bounded by
+  `MaxComposerMenuItems`), and inline `ActivateTrigger` across Go, UIKit,
+  native Android, and WebView so dictation and add-menus stay on the active
+  screen without presenting modal sheets.
+- Add `nativeui.Result.ComposerInsert` (`*ComposerInsert`) so route actions and
+  file/photo continuations can insert plain text or styled inline tokens
+  directly into the active screen's `Composer` input.
+
+### Devices and verification
+
+- `TestComposerIconAddDictationMenuAndInsert`, `TestUIKitComposerRuntime` on
+  macOS Catalyst, Android `render/android` checks, Linux race tests, and
+  WebView browser simtests passed in CI for PR #422.
+
 ## v0.10.0 (2026-12-20)
 
 ### Added
