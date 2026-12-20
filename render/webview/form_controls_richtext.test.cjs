@@ -673,3 +673,433 @@ test('Back after a download leaves while the file preview refresh is pending', a
   assert.deepEqual(fixture.navigations.map(([path]) => path), ['/items']);
   fixture.depart();
 });
+
+function buildComboboxDOM(f, {
+  key = 'project',
+  marker = 'data-gfw-field',
+  initialValue = 'alpha',
+  initialLabel = 'Alpha Launch',
+  disabled = false,
+  required = false,
+  options = [
+    { value: 'alpha', label: 'Alpha Launch' },
+    { value: 'beta', label: 'Beta Migration' },
+    { value: 'gamma', label: 'Gamma Release' },
+    { value: 'old', label: 'Old Archive', disabled: true },
+  ],
+} = {}) {
+  const wrap = f.document.createElement('div');
+  wrap.className = 'gfw-field';
+  wrap.setAttribute('data-gfw-kind', 'combobox');
+
+  const box = f.document.createElement('div');
+  box.className = 'gfw-combobox';
+  box.setAttribute('data-gfw-combobox', key);
+  if (required) box.setAttribute('data-gfw-required', 'true');
+  if (disabled) box.setAttribute('data-gfw-disabled', 'true');
+
+  const control = f.document.createElement('div');
+  control.className = 'gfw-combobox-control';
+
+  const input = f.document.createElement('input');
+  input.setAttribute('id', `gfw-field-${key}`);
+  input.setAttribute('type', 'text');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-expanded', 'false');
+  input.setAttribute('aria-controls', `gfw-field-${key}-listbox`);
+  input.setAttribute('data-gfw-combobox-input', key);
+  if (disabled) input.setAttribute('disabled', '');
+  input.value = input.defaultValue = initialLabel;
+
+  let clear = null;
+  if (!required) {
+    clear = f.document.createElement('button');
+    clear.setAttribute('type', 'button');
+    clear.setAttribute('data-gfw-combobox-clear', key);
+    clear.setAttribute('aria-label', `Clear ${key}`);
+    clear.textContent = '×';
+    if (!initialValue || disabled) {
+      clear.hidden = true;
+      clear.setAttribute('hidden', '');
+    }
+    if (disabled) clear.setAttribute('disabled', '');
+    control.append(input, clear);
+  } else {
+    control.append(input);
+  }
+
+  const hidden = f.document.createElement('input');
+  hidden.setAttribute('type', 'hidden');
+  hidden.setAttribute('name', key);
+  hidden.setAttribute(marker, key);
+  hidden.setAttribute('data-gfw-combobox-value', 'true');
+  if (disabled) hidden.setAttribute('disabled', '');
+  hidden.value = hidden.defaultValue = initialValue;
+
+  const listbox = f.document.createElement('ul');
+  listbox.setAttribute('id', `gfw-field-${key}-listbox`);
+  listbox.setAttribute('role', 'listbox');
+  listbox.setAttribute('data-gfw-combobox-listbox', key);
+  listbox.hidden = true;
+
+  const optNodes = {};
+  options.forEach((opt, idx) => {
+    const li = f.document.createElement('li');
+    li.setAttribute('id', `gfw-field-${key}-opt-${idx}`);
+    li.setAttribute('role', 'option');
+    li.setAttribute('data-gfw-combobox-option', '');
+    li.setAttribute('data-gfw-value', opt.value);
+    li.setAttribute('data-gfw-label', opt.label);
+    li.setAttribute('aria-selected', String(opt.value === initialValue));
+    if (opt.disabled) li.setAttribute('aria-disabled', 'true');
+    li.textContent = opt.label;
+    listbox.append(li);
+    optNodes[opt.value] = li;
+  });
+
+  const empty = f.document.createElement('li');
+  empty.setAttribute('data-gfw-combobox-empty', '');
+  empty.hidden = true;
+  empty.textContent = 'No matches';
+  listbox.append(empty);
+
+  const liveStatus = f.document.createElement('span');
+  liveStatus.setAttribute('role', 'status');
+  liveStatus.setAttribute('aria-live', 'polite');
+  liveStatus.setAttribute('aria-atomic', 'true');
+  liveStatus.setAttribute('data-gfw-combobox-status', '');
+
+  const error = f.document.createElement('p');
+  error.setAttribute('id', `gfw-field-${key}-error`);
+  error.setAttribute(marker === 'data-gfw-filter' ? 'data-gfw-filter-error' : 'data-gfw-field-error', key);
+
+  box.append(control, hidden, listbox, liveStatus);
+  wrap.append(box, error);
+  return { wrap, box, input, clear, hidden, listbox, optNodes, empty, liveStatus, error };
+}
+
+test('combobox filters by label and value, navigates keyboard safely, honors IME/blur/outside-click/disabled guards, and updates revision/draft/checkpoint', async () => {
+  const storage = new Map();
+  let submittedValues = null;
+  let checkpointCmd = null;
+  let rejectNext = false;
+  const fixture = await connected(async command => {
+    if (command.kind === 'checkpoint') {
+      checkpointCmd = command;
+      return { editor: { baseline: { project: 'alpha' }, values: command.values, dirty: true, draftStored: true, canLeave: false } };
+    }
+    if (command.kind === 'action') {
+      submittedValues = command.values;
+      if (rejectNext) {
+        rejectNext = false;
+        return { error: { code: 'validation', message: 'Invalid option', fields: { project: 'Choose an available option.' } } };
+      }
+      return { response: { announcement: 'Saved' } };
+    }
+    if (command.kind === 'complete') {
+      return { response: { announcement: 'Saved' } };
+    }
+    return {};
+  }, {
+    setup(f) {
+      f.context.sessionStorage = {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, val) => storage.set(key, val),
+        removeItem: key => storage.delete(key),
+      };
+    },
+    config: {
+      routes: [{ path: '/items', actions: ['save'] }],
+      draft: { key: 'draft-combo', changed: 'Unsaved', restored: 'Restored', discard: 'Discard' },
+    },
+    openScreen: { form: { fields: [] } },
+    beforeRuntime(f) {
+      f.form.replaceChildren();
+      f.combo = buildComboboxDOM(f, {
+        options: [
+          { value: 'proj-alpha', label: 'Alpha Launch' },
+          { value: 'proj-beta', label: 'Beta Migration' },
+          { value: 'proj-old', label: 'Old Archive', disabled: true },
+        ],
+        initialValue: 'proj-alpha',
+        initialLabel: 'Alpha Launch',
+      });
+      f.disabledCombo = buildComboboxDOM(f, {
+        key: 'locked',
+        initialValue: 'prod',
+        initialLabel: 'Production',
+        disabled: true,
+        options: [
+          { value: 'prod', label: 'Production' },
+          { value: 'stage', label: 'Staging' },
+        ],
+      });
+      f.form.append(f.combo.wrap, f.disabledCombo.wrap);
+      f.opener.value = 'save';
+    },
+  });
+
+  const { input, clear, hidden, listbox, optNodes, empty, liveStatus, error } = fixture.combo;
+  const optAlpha = optNodes['proj-alpha'];
+  const optBeta = optNodes['proj-beta'];
+  const optOld = optNodes['proj-old'];
+
+  // serialize(..., visibleOnly=true) includes combobox hidden value.
+  const serialized = components.serialize(fixture.form.querySelectorAll('[data-gfw-field]'), 'gfwField', true);
+  assert.equal(serialized.project, 'proj-alpha');
+
+  // Focus opens listbox with all options visible and polite live status populated.
+  input.focus();
+  assert.equal(input.getAttribute('aria-expanded'), 'true');
+  assert.equal(listbox.hidden, false);
+  assert.equal(empty.hidden, true);
+  assert.equal(liveStatus.textContent, '3 matching options');
+
+  // Live filtering matches case-insensitively on label AND value token.
+  input.value = 'MIGRA';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optAlpha.hidden, true);
+  assert.equal(optBeta.hidden, false);
+  assert.equal(optOld.hidden, true);
+  assert.equal(liveStatus.textContent, '1 matching option');
+
+  input.value = 'PROJ-ALPHA';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optAlpha.hidden, false);
+  assert.equal(optBeta.hidden, true);
+  assert.equal(liveStatus.textContent, '1 matching option');
+
+  // Filtering to only a disabled option: ArrowDown/Enter must NOT select it.
+  input.value = 'proj-old';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optOld.hidden, false);
+  assert.equal(optAlpha.hidden, true);
+  assert.equal(optBeta.hidden, true);
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'ArrowDown' });
+  assert.equal(input.getAttribute('aria-activedescendant'), null);
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'Enter' });
+  assert.equal(hidden.value, 'proj-alpha');
+  assert.equal(input.value, 'Alpha Launch');
+  assert.equal(listbox.hidden, true);
+
+  // Unmatched query displays empty state and announces "No matches".
+  input.focus();
+  input.value = 'no-match-xyz';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(optBeta.hidden, true);
+  assert.equal(empty.hidden, false);
+  assert.equal(liveStatus.textContent, 'No matches');
+
+  // Blur / focusout with uncommitted query closes listbox and restores committed label.
+  const outsideTarget = fixture.document.createElement('button');
+  fixture.document.body.append(outsideTarget);
+  fixture.document.dispatchEvent({ type: 'focusout', target: input, relatedTarget: outsideTarget });
+  assert.equal(listbox.hidden, true);
+  assert.equal(input.getAttribute('aria-expanded'), 'false');
+  assert.equal(input.value, 'Alpha Launch');
+  assert.equal(hidden.value, 'proj-alpha');
+  assert.equal(liveStatus.textContent, '');
+
+  // Document click outside [data-gfw-screen] closes open listbox and restores committed label.
+  input.focus();
+  input.value = 'uncommitted';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  assert.equal(listbox.hidden, false);
+  outsideTarget.click();
+  assert.equal(listbox.hidden, true);
+  assert.equal(input.value, 'Alpha Launch');
+
+  // ArrowUp wraps from first enabled option to last enabled option (skipping disabled proj-old).
+  input.focus();
+  assert.equal(input.getAttribute('aria-activedescendant'), optAlpha.id);
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'ArrowUp' });
+  assert.equal(input.getAttribute('aria-activedescendant'), optBeta.id);
+  // ArrowDown wraps back to first enabled option (skipping disabled proj-old).
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'ArrowDown' });
+  assert.equal(input.getAttribute('aria-activedescendant'), optAlpha.id);
+
+  // IME isComposing guard blocks both input filtering and Enter commit until compositionend.
+  input.value = 'MIGRA';
+  fixture.document.dispatchEvent({ type: 'compositionstart', target: input });
+  fixture.document.dispatchEvent({ type: 'input', target: input, isComposing: true });
+  assert.equal(optAlpha.hidden, false, 'input during IME composition must not filter yet');
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'Enter', isComposing: true });
+  assert.equal(hidden.value, 'proj-alpha', 'Enter during IME composition must not commit');
+  assert.equal(listbox.hidden, false);
+  fixture.document.dispatchEvent({ type: 'compositionend', target: input });
+  assert.equal(optAlpha.hidden, true, 'compositionend must apply filter');
+  assert.equal(optBeta.hidden, false);
+
+  // Enter commits active option, increments revision, saves sessionStorage draft, and schedules checkpoint.
+  fixture.document.dispatchEvent({ type: 'keydown', target: input, key: 'Enter' });
+  assert.equal(hidden.value, 'proj-beta');
+  assert.equal(input.value, 'Beta Migration');
+  assert.equal(listbox.hidden, true);
+  assert.equal(optBeta.getAttribute('aria-selected'), 'true');
+  assert.equal(storage.size, 1, 'combobox commit must call remember() and persist sessionStorage draft');
+  const savedDraft = JSON.parse([...storage.values()][0]);
+  assert.equal(savedDraft.values.project, 'proj-beta');
+  assert.equal(fixture.tick(250), true, 'combobox commit must schedule 250ms checkpoint');
+  await flush();
+  assert.ok(checkpointCmd, 'checkpoint command must fire after combobox commit');
+  assert.equal(checkpointCmd.revision, 1);
+  assert.equal(checkpointCmd.values.project, 'proj-beta');
+
+  // Validation error retargets aria-invalid and aria-describedby to the visible combobox input.
+  rejectNext = true;
+  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+  await flush();
+  assert.equal(input.getAttribute('aria-invalid'), 'true');
+  assert.equal(input.getAttribute('aria-describedby'), error.id);
+  assert.equal(error.textContent, 'Choose an available option.');
+  assert.equal(hidden.getAttribute('aria-invalid'), null);
+
+  // Subsequent successful submission carries committed hidden value and clears aria-invalid/describedby.
+  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+  await flush();
+  assert.equal(submittedValues.project, 'proj-beta');
+  assert.equal(input.getAttribute('aria-invalid'), null);
+  assert.equal(input.getAttribute('aria-describedby'), null);
+
+  // Disabled combobox ignores focus, input, option click, clear, and keyboard.
+  const locked = fixture.disabledCombo;
+  locked.input.focus();
+  assert.equal(locked.listbox.hidden, true);
+  locked.optNodes.stage.click();
+  assert.equal(locked.hidden.value, 'prod');
+  assert.equal(locked.input.value, 'Production');
+  locked.clear.click();
+  assert.equal(locked.hidden.value, 'prod');
+
+  // Clear button resets optional combobox to empty and hides itself.
+  assert.equal(clear.hidden, false);
+  clear.click();
+  assert.equal(hidden.value, '');
+  assert.equal(input.value, '');
+  assert.equal(clear.hidden, true);
+
+  fixture.depart();
+});
+
+test('combobox synchronizes hidden value, visible label, and clear button across all 4 restore paths and filter queries', async () => {
+  // 1. Editor-restored path on open (reply.editor.restored === true) + 2. Discard handler + 3. applyEditor.
+  const storage = new Map();
+  let applyActionCount = 0;
+  const fixture = await connected(async command => {
+    if (command.kind === 'leave' && command.choice === 'discard') {
+      return { editor: { baseline: { project: 'alpha' }, values: { project: 'alpha' }, dirty: false, canLeave: true } };
+    }
+    if (command.kind === 'action') {
+      applyActionCount++;
+      return { response: { clearDraft: true } };
+    }
+    if (command.kind === 'complete') {
+      return {
+        response: { clearDraft: true, announcement: 'Updated' },
+        editor: { baseline: { project: 'gamma' }, values: { project: 'gamma' }, dirty: false, canLeave: true },
+      };
+    }
+    return {};
+  }, {
+    setup(f) {
+      f.window.confirm = () => true;
+      f.context.sessionStorage = {
+        getItem: key => storage.get(key) ?? null,
+        setItem: (key, val) => storage.set(key, val),
+        removeItem: key => storage.delete(key),
+      };
+    },
+    config: {
+      routes: [{ path: '/items', actions: ['save'] }],
+      draft: { key: 'draft-restore', changed: 'Unsaved', restored: 'Draft restored', discard: 'Discard draft' },
+    },
+    openScreen: { form: { fields: [] } },
+    openReply: {
+      editor: { baseline: { project: 'alpha' }, values: { project: 'beta' }, restored: true, dirty: true, canLeave: false },
+    },
+    beforeRuntime(f) {
+      f.form.replaceChildren();
+      f.combo = buildComboboxDOM(f, { initialValue: 'alpha', initialLabel: 'Alpha Launch' });
+      const discardBtn = f.document.createElement('button');
+      discardBtn.setAttribute('type', 'button');
+      discardBtn.setAttribute('data-gfw-discard', '');
+      f.discardBtn = discardBtn;
+      f.form.append(f.combo.wrap, discardBtn);
+      f.opener.value = 'save';
+    },
+  });
+
+  // Path 1: open with reply.editor.restored === true restored combobox hidden value AND visible label.
+  assert.equal(fixture.combo.hidden.value, 'beta');
+  assert.equal(fixture.combo.input.value, 'Beta Migration');
+  assert.equal(fixture.combo.clear.hidden, false);
+  assert.equal(fixture.status.textContent, 'Draft restored');
+
+  // Path 2: discard button restores baseline ('alpha' / 'Alpha Launch').
+  fixture.discardBtn.click();
+  await flush();
+  assert.equal(fixture.combo.hidden.value, 'alpha');
+  assert.equal(fixture.combo.input.value, 'Alpha Launch');
+  assert.equal(fixture.combo.optNodes.alpha.getAttribute('aria-selected'), 'true');
+
+  // Path 3: applyEditor on action completion updates combobox to server-confirmed value ('gamma' / 'Gamma Release').
+  fixture.document.dispatchEvent({ type: 'submit', target: fixture.form, submitter: fixture.opener });
+  await flush();
+  assert.equal(applyActionCount, 1);
+  assert.equal(fixture.combo.hidden.value, 'gamma');
+  assert.equal(fixture.combo.input.value, 'Gamma Release');
+  assert.equal(fixture.combo.optNodes.gamma.getAttribute('aria-selected'), 'true');
+  fixture.depart();
+
+  // Path 4: sessionStorage draft restore on initial scan.
+  const draftStorage = new Map([
+    ['gofastr:webview:draft:draft-ss', JSON.stringify({ values: { project: 'beta' } })],
+  ]);
+  const ssFixture = await connected(async () => ({}), {
+    setup(f) {
+      f.context.sessionStorage = {
+        getItem: key => draftStorage.get(key) ?? null,
+        setItem: (key, val) => draftStorage.set(key, val),
+        removeItem: key => draftStorage.delete(key),
+      };
+    },
+    config: {
+      routes: [{ path: '/items', actions: ['save'] }],
+      draft: { key: 'draft-ss', changed: 'Unsaved', restored: 'Session draft restored', discard: 'Discard' },
+    },
+    openScreen: { form: { fields: [] } },
+    beforeRuntime(f) {
+      f.form.replaceChildren();
+      f.combo = buildComboboxDOM(f, { initialValue: '', initialLabel: '' });
+      f.form.append(f.combo.wrap);
+    },
+  });
+  assert.equal(ssFixture.combo.hidden.value, 'beta');
+  assert.equal(ssFixture.combo.input.value, 'Beta Migration');
+  assert.equal(ssFixture.combo.clear.hidden, false);
+  assert.equal(ssFixture.status.textContent, 'Session draft restored');
+  ssFixture.depart();
+
+  // Filter-field combobox triggers updateQuery on selection commit.
+  let openCollectionRoute = '';
+  const filterFixture = await connected(async command => {
+    if (command.kind === 'open-collection') {
+      openCollectionRoute = command.route;
+      return { instance: 'instance-2', screen: { route: command.route, list: { rows: [], filters: [{ key: 'project', kind: 'combobox' }] } } };
+    }
+    return {};
+  }, {
+    config: { routes: [{ path: '/items', actions: [] }], list: { filters: [{ key: 'project', kind: 'combobox' }] } },
+    beforeRuntime(f) {
+      f.form.replaceChildren();
+      f.combo = buildComboboxDOM(f, { marker: 'data-gfw-filter', initialValue: 'alpha', initialLabel: 'Alpha Launch' });
+      f.form.append(f.combo.wrap);
+    },
+  });
+  filterFixture.combo.input.focus();
+  filterFixture.combo.optNodes.beta.click();
+  await flush();
+  assert.equal(openCollectionRoute, '/items?project=beta', 'filter combobox commit must trigger updateQuery with new filter value');
+  filterFixture.depart();
+});

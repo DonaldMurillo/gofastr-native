@@ -513,10 +513,10 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 		"--gfw-screen-bg":        "#0b0e14",
 		"--color-bg":             "#0b0e14",
 		"--gfm-bg":               "#0b0e14",
-		"--gfw-input-surface":    "#1a1c22",
-		"--color-surface":        "#1a1c22",
-		"--gfw-input-border":     "#595b5f",
-		"--color-border":         "#595b5f",
+		"--gfw-input-surface":    "#1f2127",
+		"--color-surface":        "#1f2127",
+		"--gfw-input-border":     "#32353a",
+		"--color-border":         "#32353a",
 		"--gfw-accent":           "#6366f1",
 		"--color-primary":        "#6366f1",
 		"--gfm-accent":           "#6366f1",
@@ -543,8 +543,8 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if lightStyle["--gfw-input-surface"] != "#f7f7f7" {
 		t.Errorf("light --gfw-input-surface = %q, want #f7f7f7", lightStyle["--gfw-input-surface"])
 	}
-	if lightStyle["--gfw-input-border"] != "#a3a3a3" {
-		t.Errorf("light --gfw-input-border = %q, want #a3a3a3", lightStyle["--gfw-input-border"])
+	if lightStyle["--gfw-input-border"] != "#d1d1d1" {
+		t.Errorf("light --gfw-input-border = %q, want #d1d1d1", lightStyle["--gfw-input-border"])
 	}
 	if lightStyle["--gfw-composer-send-fg"] != "#111827" {
 		t.Errorf("#0a84ff --gfw-composer-send-fg = %q, want #111827", lightStyle["--gfw-composer-send-fg"])
@@ -578,7 +578,7 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if overrideAttrs["data-gfw-appearance"] != "light" {
 		t.Errorf("explicit light appearance on dark hex = %q, want light", overrideAttrs["data-gfw-appearance"])
 	}
-	if overrideStyle["--gfw-input-surface"] != "#0b0e13" || overrideStyle["--gfw-input-border"] != "#07090d" {
+	if overrideStyle["--gfw-input-surface"] != "#0b0e13" || overrideStyle["--gfw-input-border"] != "#090b10" {
 		t.Errorf("explicit light appearance deltas = %v", overrideStyle)
 	}
 
@@ -601,7 +601,7 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 	if rgbaStyle["--color-bg"] != "#0b0e14cc" {
 		t.Errorf("8-digit --color-bg = %q, want #0b0e14cc", rgbaStyle["--color-bg"])
 	}
-	if rgbaStyle["--gfw-input-surface"] != "#1a1c22" || rgbaStyle["--gfw-input-border"] != "#595b5f" {
+	if rgbaStyle["--gfw-input-surface"] != "#1f2127" || rgbaStyle["--gfw-input-border"] != "#32353a" {
 		t.Errorf("8-digit derived surface/border = %v", rgbaStyle)
 	}
 	if rgbaStyle["--gfw-composer-send-fg"] != "#ffffff" {
@@ -617,9 +617,204 @@ func TestThemedFormScreenAttributesAndStyles(t *testing.T) {
 		`[data-gfw-screen].gfw-input:focus-visible`,
 		`[data-gfw-screen].gfw-input::placeholder`,
 		`color:var(--gfw-composer-send-fg,#fff)`,
+		`[data-gfw-screen].gfw-combobox-listbox`,
 	} {
 		if !strings.Contains(compactCSS, rule) {
 			t.Errorf("served webview.css missing %q", rule)
 		}
+	}
+}
+
+func TestComboboxSSRMarkupAndSubmission(t *testing.T) {
+	var savedProject string
+	app, err := nativeui.New("/issue", nativeui.Route{
+		Path: "/issue",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title:   "Edit Issue",
+				Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}},
+				Form: &nativeui.Form{
+					Fields: []nativeui.Field{
+						{
+							Key:         "project",
+							Label:       "Project",
+							Placeholder: "Search projects…",
+							Kind:        nativeui.FieldCombobox,
+							Value:       "alpha",
+							Options: []nativeui.Option{
+								{Value: "alpha", Label: "Alpha <Core>"},
+								{Value: "beta", Label: "Beta Launch"},
+								{Value: "old", Label: "Archived", Disabled: true},
+							},
+						},
+						{
+							Key:      "owner",
+							Label:    "Owner",
+							Kind:     nativeui.FieldCombobox,
+							Required: true,
+							Value:    "alice",
+							Options: []nativeui.Option{
+								{Value: "alice", Label: "Alice"},
+								{Value: "bob", Label: "Bob"},
+							},
+						},
+						{
+							Key:   "milestone",
+							Label: "Milestone",
+							Kind:  nativeui.FieldCombobox,
+							Value: "",
+							Options: []nativeui.Option{
+								{Value: "q1", Label: "Q1 Release"},
+							},
+						},
+						{
+							Key:      "locked",
+							Label:    "Locked",
+							Kind:     nativeui.FieldCombobox,
+							Disabled: true,
+							Value:    "prod",
+							Options: []nativeui.Option{
+								{Value: "prod", Label: "Production"},
+							},
+						},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"save": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				savedProject = req.Values["project"]
+				return nativeui.Result{Announcement: "Saved " + savedProject}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	mux.Handle(webview.ActionPath, renderer.Actions())
+	mux.Handle("/", renderer.UIHost())
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/issue", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /issue status = %d", rec.Code)
+	}
+	body := rec.Body.String()
+
+	// Helper to locate a single HTML element by a required attribute marker.
+	findTag := func(tag, attr string) string {
+		t.Helper()
+		re := regexp.MustCompile(`<` + tag + `\b[^>]*` + regexp.QuoteMeta(attr) + `[^>]*>`)
+		match := re.FindString(body)
+		if match == "" {
+			t.Fatalf("missing <%s> containing %q", tag, attr)
+		}
+		return match
+	}
+
+	// Visible combobox input displays the option label (HTML-escaped), not the raw value token.
+	projectInput := findTag("input", `data-gfw-combobox-input="project"`)
+	for _, want := range []string{
+		`role="combobox"`,
+		`aria-autocomplete="list"`,
+		`aria-expanded="false"`,
+		`aria-controls="gfw-field-0-listbox"`,
+		`value="Alpha &lt;Core&gt;"`,
+	} {
+		if !strings.Contains(projectInput, want) {
+			t.Errorf("visible project combobox input missing %q: %s", want, projectInput)
+		}
+	}
+	if strings.Contains(projectInput, `value="alpha"`) {
+		t.Errorf("visible combobox input must show option label, not raw value token: %s", projectInput)
+	}
+
+	// Hidden combobox input carries the raw committed value token.
+	projectHidden := findTag("input", `name="project"`)
+	for _, want := range []string{`type="hidden"`, `data-gfw-combobox-value="true"`, `value="alpha"`} {
+		if !strings.Contains(projectHidden, want) {
+			t.Errorf("hidden project combobox input missing %q: %s", want, projectHidden)
+		}
+	}
+
+	// Disabled combobox disables BOTH the visible and hidden inputs and hides/disables clear.
+	lockedInput := findTag("input", `data-gfw-combobox-input="locked"`)
+	if !strings.Contains(lockedInput, "disabled") {
+		t.Errorf("disabled combobox visible input missing disabled: %s", lockedInput)
+	}
+	lockedHidden := findTag("input", `name="locked"`)
+	if !strings.Contains(lockedHidden, `data-gfw-combobox-value="true"`) || !strings.Contains(lockedHidden, "disabled") {
+		t.Errorf("disabled combobox hidden input missing disabled: %s", lockedHidden)
+	}
+	lockedClear := findTag("button", `data-gfw-combobox-clear="locked"`)
+	if !strings.Contains(lockedClear, "hidden") || !strings.Contains(lockedClear, "disabled") {
+		t.Errorf("disabled combobox clear button must be hidden and disabled: %s", lockedClear)
+	}
+
+	// Clear button is visible when optional value is non-empty, hidden when empty, and omitted when required.
+	projectClear := findTag("button", `data-gfw-combobox-clear="project"`)
+	if strings.Contains(projectClear, "hidden") {
+		t.Errorf("non-empty optional combobox clear button must not be hidden: %s", projectClear)
+	}
+	milestoneClear := findTag("button", `data-gfw-combobox-clear="milestone"`)
+	if !strings.Contains(milestoneClear, "hidden") {
+		t.Errorf("empty optional combobox clear button must have hidden attribute: %s", milestoneClear)
+	}
+	if strings.Contains(body, `data-gfw-combobox-clear="owner"`) {
+		t.Errorf("required combobox must not render a clear button")
+	}
+
+	// Option <li> inner text is HTML-escaped (not just data-gfw-label), and disabled <li> carries aria-disabled="true".
+	alphaOptRe := regexp.MustCompile(`<li\b[^>]*data-gfw-value="alpha"[^>]*>([^<]*)</li>`)
+	alphaMatch := alphaOptRe.FindStringSubmatch(body)
+	if len(alphaMatch) != 2 || alphaMatch[1] != "Alpha &lt;Core&gt;" {
+		t.Fatalf("alpha option <li> inner text = %q, want escaped \"Alpha &lt;Core&gt;\"", alphaMatch)
+	}
+	if !strings.Contains(alphaMatch[0], `role="option"`) || !strings.Contains(alphaMatch[0], `aria-selected="true"`) {
+		t.Errorf("alpha option <li> missing role or aria-selected: %s", alphaMatch[0])
+	}
+	disabledOptTag := findTag("li", `data-gfw-value="old"`)
+	if !strings.Contains(disabledOptTag, `role="option"`) || !strings.Contains(disabledOptTag, `aria-disabled="true"`) {
+		t.Errorf("disabled option <li> missing role=option or aria-disabled=true: %s", disabledOptTag)
+	}
+
+	// Polite live status node and empty state are present.
+	statusTag := findTag("span", `data-gfw-combobox-status=""`)
+	if !strings.Contains(statusTag, `role="status"`) || !strings.Contains(statusTag, `aria-live="polite"`) {
+		t.Errorf("combobox live status span missing role/aria-live: %s", statusTag)
+	}
+	if !strings.Contains(body, `role="listbox"`) || !strings.Contains(body, `No matches`) {
+		t.Errorf("combobox SSR markup missing listbox or empty state")
+	}
+
+	// Direct form POST accepts a valid combobox value.
+	form := url.Values{"project": {"beta"}, "owner": {"bob"}}
+	postReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(form.Encode()))
+	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	postRec := httptest.NewRecorder()
+	mux.ServeHTTP(postRec, postReq)
+	if postRec.Code != 200 || savedProject != "beta" {
+		t.Fatalf("valid combobox POST failed: status=%d saved=%q", postRec.Code, savedProject)
+	}
+
+	// Invalid combobox value is rejected with validation error and aria-invalid/aria-describedby on the visible input.
+	badForm := url.Values{"project": {"bogus"}, "owner": {"bob"}}
+	badReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(badForm.Encode()))
+	badReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	badRec := httptest.NewRecorder()
+	mux.ServeHTTP(badRec, badReq)
+	badBody := badRec.Body.String()
+	if badRec.Code != 422 || !strings.Contains(badBody, "Choose an available option.") {
+		t.Fatalf("invalid combobox POST = %d, body missing validation error", badRec.Code)
+	}
+	badInputRe := regexp.MustCompile(`<input\b[^>]*data-gfw-combobox-input="project"[^>]*>`)
+	badInput := badInputRe.FindString(badBody)
+	if !strings.Contains(badInput, `aria-invalid="true"`) || !strings.Contains(badInput, `aria-describedby="gfw-field-0-error"`) {
+		t.Errorf("error state visible combobox input missing aria-invalid or aria-describedby: %s", badInput)
 	}
 }

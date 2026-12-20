@@ -1171,7 +1171,7 @@ func (w *screens) formNodes(p nativeframe.PaneView, sheet bool) []Node {
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))
 			}
-		case "select":
+		case "select", nativeui.FieldCombobox:
 			nodes = append(nodes, Text(label), w.choiceNode(fieldKey, field, edit).Width(260))
 			if field.Error != "" {
 				nodes = append(nodes, Text(field.Error))

@@ -68,6 +68,120 @@ func fieldControl(field nativeui.Field, identifier, marker, message string) rend
 			options = append(options, render.Tag("option", optionAttrs, render.Text(option.Label)))
 		}
 		input = render.Tag("select", attrs, options...)
+	case nativeui.FieldCombobox:
+		selectedLabel := ""
+		for _, option := range field.Options {
+			if option.Value == field.Value {
+				selectedLabel = option.Label
+				break
+			}
+		}
+		placeholder := field.Placeholder
+		if placeholder == "" {
+			placeholder = "Choose…"
+		}
+		listboxID := identifier + "-listbox"
+		comboInputAttrs := map[string]string{
+			"id":                      identifier,
+			"type":                    "text",
+			"class":                   "gfw-input gfw-combobox-input",
+			"role":                    "combobox",
+			"aria-autocomplete":       "list",
+			"aria-expanded":           "false",
+			"aria-controls":           listboxID,
+			"autocomplete":            "off",
+			"value":                   selectedLabel,
+			"placeholder":             placeholder,
+			"data-gfw-combobox-input": field.Key,
+		}
+		if field.Required {
+			comboInputAttrs["aria-required"] = "true"
+			comboInputAttrs["required"] = ""
+		}
+		if field.Disabled {
+			comboInputAttrs["disabled"] = ""
+		}
+		if message != "" {
+			comboInputAttrs["aria-invalid"] = "true"
+			comboInputAttrs["aria-describedby"] = identifier + "-error"
+		}
+		hiddenAttrs := map[string]string{
+			"type":                    "hidden",
+			"name":                    field.Key,
+			"value":                   field.Value,
+			marker:                    field.Key,
+			"data-gfw-combobox-value": "true",
+		}
+		if field.Disabled {
+			hiddenAttrs["disabled"] = ""
+		}
+		controlChildren := []render.HTML{render.VoidTag("input", comboInputAttrs)}
+		if !field.Required {
+			clearAttrs := map[string]string{
+				"type":                    "button",
+				"class":                   "gfw-combobox-clear",
+				"data-gfw-combobox-clear": field.Key,
+				"aria-label":              "Clear " + field.Label,
+			}
+			if field.Value == "" || field.Disabled {
+				clearAttrs["hidden"] = ""
+			}
+			if field.Disabled {
+				clearAttrs["disabled"] = ""
+			}
+			controlChildren = append(controlChildren, render.Tag("button", clearAttrs, render.Text("×")))
+		}
+		optionItems := make([]render.HTML, 0, len(field.Options)+1)
+		for index, option := range field.Options {
+			itemAttrs := map[string]string{
+				"id":                       identifier + "-opt-" + strconv.Itoa(index),
+				"class":                    "gfw-combobox-option",
+				"role":                     "option",
+				"data-gfw-combobox-option": "",
+				"data-gfw-value":           option.Value,
+				"data-gfw-label":           option.Label,
+				"aria-selected":            strconv.FormatBool(option.Value == field.Value),
+			}
+			if option.Disabled {
+				itemAttrs["aria-disabled"] = "true"
+			}
+			optionItems = append(optionItems, render.Tag("li", itemAttrs, render.Text(option.Label)))
+		}
+		optionItems = append(optionItems, render.Tag("li", map[string]string{
+			"class":                   "gfw-combobox-empty",
+			"role":                    "presentation",
+			"data-gfw-combobox-empty": "",
+			"hidden":                  "",
+		}, render.Text("No matches")))
+		boxAttrs := map[string]string{
+			"class":             "gfw-combobox",
+			"data-gfw-combobox": field.Key,
+		}
+		if field.Required {
+			boxAttrs["data-gfw-required"] = "true"
+		}
+		if field.Disabled {
+			boxAttrs["data-gfw-disabled"] = "true"
+		}
+		input = render.Tag("div", boxAttrs,
+			render.Tag("div", map[string]string{"class": "gfw-combobox-control"}, controlChildren...),
+			render.VoidTag("input", hiddenAttrs),
+			render.Tag("ul", map[string]string{
+				"id":                        listboxID,
+				"class":                     "gfw-combobox-listbox",
+				"role":                      "listbox",
+				"aria-label":                field.Label,
+				"data-gfw-combobox-listbox": field.Key,
+				"hidden":                    "",
+			}, optionItems...),
+			render.Tag("span", map[string]string{
+				"class":                    "gfw-combobox-status",
+				"role":                     "status",
+				"aria-live":                "polite",
+				"aria-atomic":              "true",
+				"data-gfw-combobox-status": "",
+			}),
+		)
 	case nativeui.FieldSecureText:
 		attrs["type"] = "password"
 		attrs["value"] = ""

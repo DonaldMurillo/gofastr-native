@@ -6,6 +6,17 @@ struct MobileOption: Decodable, Equatable {
     let disabled: Bool?
 }
 
+enum MobileComboboxFilter {
+    static func filter(options: [MobileOption], query: String) -> [MobileOption] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return options }
+        return options.filter {
+            $0.label.localizedCaseInsensitiveContains(trimmed) ||
+            $0.value.localizedCaseInsensitiveContains(trimmed)
+        }
+    }
+}
+
 struct MobileNumberRange: Decodable, Equatable {
     let min: Double
     let max: Double

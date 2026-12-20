@@ -347,7 +347,7 @@ func (r Renderer) mapScreen(screen nativeui.Screen, media screenMedia, order nat
 			mapped.Search = &SearchView{Route: screen.Route, Key: list.SearchKey, Placeholder: placeholder, Value: screen.Values[list.SearchKey]}
 		}
 		for _, field := range list.Filters {
-			if (field.Kind != "select" && field.Kind != "toggle") || field.Disabled {
+			if (field.Kind != "select" && field.Kind != nativeui.FieldCombobox && field.Kind != "toggle") || field.Disabled {
 				continue
 			}
 			view := FieldView{Key: field.Key, Label: field.Label, Kind: field.Kind, Value: field.Value}
@@ -408,7 +408,7 @@ func mapForm(form nativeui.Form) *FormView {
 			Required: field.Required, Disabled: field.Disabled, ReadOnly: field.ReadOnly,
 			Title: view.Document && field.Style == "title", Detail: view.Document && field.Style == "detail"}
 		switch mapped.Kind {
-		case "text", "multiline", "toggle", "select", "date", "time", nativeui.FieldSecureText:
+		case "text", "multiline", "toggle", "select", nativeui.FieldCombobox, "date", "time", nativeui.FieldSecureText:
 		case "number":
 			if field.Number != nil {
 				bounds := *field.Number

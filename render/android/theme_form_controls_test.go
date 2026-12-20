@@ -52,6 +52,29 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	if !strings.Contains(activity, `select.setCompoundDrawablesRelative(null,null,appearance.icon("down",muted(),18),null);`) {
 		t.Fatalf("GofastrActivity select control must use setCompoundDrawablesRelative for RTL support")
 	}
+	if !strings.Contains(activity, `else if(kind.equals("combobox"))`) || !strings.Contains(activity, `showComboboxDialog(field,key,(Button)v,filter)`) {
+		t.Fatalf("GofastrActivity addField must handle combobox via showComboboxDialog")
+	}
+	comboDialog := javaSectionBetween(t, activity, "        void showComboboxDialog(", "        void adoptEditor(")
+	for _, want := range []string{
+		`if(retired || field==null || field.optBoolean("disabled")) return;`,
+		`comboboxDialog=dialog;`,
+		`"Clear selection"`,
+		`"No matches"`,
+		`emptyView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);`,
+		`if(retired || optDisabled) return;`,
+		`item.setEnabled(!optDisabled);`,
+		`item.setSelected(isSelected);`,
+		`item.setContentDescription(comboboxOptionDescription(optLabel,isSelected));`,
+	} {
+		if !strings.Contains(comboDialog, want) {
+			t.Fatalf("GofastrActivity showComboboxDialog missing %q", want)
+		}
+	}
+	adoptSection := javaSectionBetween(t, activity, "        void adoptEditor(", "        private Grids.Host gridHost()")
+	if !strings.Contains(adoptSection, `if("select".equals(defKind) || "combobox".equals(defKind)) ((Button)control).setText(pickerDisplayLabel(def,e.getValue()));`) {
+		t.Fatalf("GofastrActivity adoptEditor must restore pickerDisplayLabel for select and combobox buttons")
+	}
 	syncComposer := javaSectionBetween(t, activity, "        void syncComposerBar(JSONObject composer) {", "        void reconcileComponents() {")
 	if !strings.Contains(syncComposer, "composerDivider = null;") {
 		t.Fatalf("GofastrActivity syncComposerBar must clear composerDivider when composer is removed")
@@ -59,6 +82,9 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	disposeLine := javaSectionBetween(t, activity, "        void dispose() {", "\n    }")
 	if !strings.Contains(disposeLine, "composerDivider=null;") {
 		t.Fatalf("GofastrActivity Frame.dispose must clear composerDivider")
+	}
+	if !strings.Contains(disposeLine, "if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}") {
+		t.Fatalf("GofastrActivity Frame.dispose must dismiss active comboboxDialog")
 	}
 	syncDisplay := javaSectionBetween(t, activity, "    private void syncDisplayRoot(Frame frame) {", "    private void show(Frame frame) {")
 	if !strings.Contains(syncDisplay, "applyModalScreenTheme(frame);") {
@@ -100,6 +126,7 @@ func TestAndroidThemeFormControlsJVM(t *testing.T) {
 	activityHelpers := javaSectionBetween(t, string(activitySrc), "    static boolean isDarkColor(int color) {", "    private static boolean isFullBleed(")
 	activityThemeBg := javaSectionBetween(t, string(activitySrc), "    private int themeBackgroundColor(", "    private void applyScreenTheme(")
 	activityColors := javaSectionBetween(t, string(activitySrc), "    public int ink(){", "    public LinearLayout column(){")
+	activityAdoptEditor := javaSectionBetween(t, string(activitySrc), "        void adoptEditor(", "        private Grids.Host gridHost()")
 
 	viewTreeChrome := javaSectionBetween(t, string(viewTreeSrc), "    private String themeKey(", "    private final class TextInputControl {")
 	viewTreeInk := javaSectionBetween(t, string(viewTreeSrc), "    private void applyDefaultEditTextInk(", "    private void applyAccessibility(")
@@ -298,11 +325,14 @@ import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.view.View;
 public class TextView extends View {
+    public String text = "";
     public int textColor;
     public int hintColor;
     public int highlightColor;
     private Drawable[] compound = new Drawable[4];
     private Drawable[] compoundRel = new Drawable[4];
+    public void setText(CharSequence t) { this.text = t == null ? "" : t.toString(); }
+    public CharSequence getText() { return text; }
     public void setTextColor(int c) { this.textColor = c; }
     public void setHintTextColor(int c) { this.hintColor = c; }
     public void setHighlightColor(int c) { this.highlightColor = c; }
@@ -340,9 +370,14 @@ public class CheckBox extends TextView { public void setButtonTintList(ColorStat
 	writeJava("android/widget/Switch.java", `package android.widget;
 import android.content.res.ColorStateList;
 public class Switch extends TextView {
+    public boolean checked;
+    public void setChecked(boolean c) { this.checked = c; }
     public void setThumbTintList(ColorStateList l) {}
     public void setTrackTintList(ColorStateList l) {}
 }
+`)
+	writeJava("android/widget/Button.java", `package android.widget;
+public class Button extends TextView {}
 `)
 	writeJava("android/widget/ProgressBar.java", `package android.widget;
 import android.content.res.ColorStateList;
@@ -359,10 +394,16 @@ public class JSONObject {
     private final Map<String, Object> map = new LinkedHashMap<>();
     public JSONObject() {}
     public JSONObject put(String k, Object v) { map.put(k, v); return this; }
+    public boolean has(String k) { return map.containsKey(k); }
+    public Iterator<String> keys() { return map.keySet().iterator(); }
     public String optString(String k) { return optString(k, ""); }
     public String optString(String k, String fb) {
         Object v = map.get(k);
         return v == null ? fb : String.valueOf(v);
+    }
+    public boolean optBoolean(String k) {
+        Object v = map.get(k);
+        return v instanceof Boolean && (Boolean) v;
     }
     public JSONObject optJSONObject(String k) {
         Object v = map.get(k);
@@ -379,6 +420,7 @@ public class JSONObject {
 import java.util.*;
 public class JSONArray {
     private final List<Object> list = new ArrayList<>();
+    public JSONArray put(Object v) { list.add(v); return this; }
     public int length() { return list.size(); }
     public JSONObject optJSONObject(int i) {
         return i >= 0 && i < list.size() && list.get(i) instanceof JSONObject ? (JSONObject) list.get(i) : null;
@@ -389,9 +431,36 @@ public class JSONArray {
 	// Real Appearance.java unchanged.
 	writeJava("dev/gofastr/nativeui/Appearance.java", string(appearanceSrc))
 
-	// Real GofastrActivity theme/contrast/form helpers wired into a lightweight JVM host.
+	// Real GofastrActivity theme/contrast/form helpers and Frame.adoptEditor wired into a lightweight JVM host.
+	writeJava("dev/gofastr/nativeui/JSON.java", `package dev.gofastr.nativeui;
+import java.util.*;
+import org.json.JSONObject;
+final class JSON {
+    static Map<String, String> values(JSONObject obj) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (obj == null) return out;
+        Iterator<String> it = obj.keys();
+        while (it.hasNext()) {
+            String k = it.next();
+            out.put(k, obj.optString(k));
+        }
+        return out;
+    }
+}
+`)
+	writeJava("dev/gofastr/nativeui/FormControls.java", `package dev.gofastr.nativeui;
+final class FormControls {
+    interface FieldControl { void setValue(String v); }
+    interface SecureTextControl {}
+}
+`)
 	writeJava("dev/gofastr/nativeui/GofastrActivity.java", `package dev.gofastr.nativeui;
 import android.graphics.Color;
+import android.view.View;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.Switch;
+import java.util.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
 public class GofastrActivity {
@@ -411,6 +480,19 @@ public class GofastrActivity {
         return bg != null && !bg.optString("solidHex", "").isEmpty();
     }
 `+activityHelpers+activityThemeBg+activityColors+`
+    final class Frame {
+        boolean retired, updating;
+        long revision;
+        JSONObject screen, editor;
+        String lastStatus = "";
+        final Map<String, String> values = new LinkedHashMap<>();
+        final Map<String, View> controls = new LinkedHashMap<>();
+        final Map<String, JSONObject> fieldDefs = new LinkedHashMap<>();
+        final Map<String, FormControls.FieldControl> fieldControls = new LinkedHashMap<>();
+        final Map<String, FormControls.SecureTextControl> secureControls = new LinkedHashMap<>();
+        void status(String msg) { lastStatus = msg; }
+`+activityAdoptEditor+`
+    }
 }
 `)
 
@@ -502,6 +584,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.widget.EditText;
 import android.widget.TextView;
+import java.util.List;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 public final class ThemeControlsFixture {
@@ -526,8 +610,8 @@ public final class ThemeControlsFixture {
         host.currentTheme = theme("", "#0b0e14", "#6366f1");
         check(host.effectiveDark(), "dark solidHex without appearance must infer dark even in system light mode");
         check(host.accent() == 0xff6366f1, "accent() must use accentHex");
-        check(appearance.surface() == 0xff1a1c22, "dark surface delta = " + Integer.toHexString(appearance.surface()));
-        check(appearance.border() == 0xff595b5f, "dark border delta = " + Integer.toHexString(appearance.border()));
+        check(appearance.surface() == 0xff1f2127, "dark surface delta (+8%) = " + Integer.toHexString(appearance.surface()));
+        check(appearance.border() == 0xff32353a, "dark border delta (+16%) = " + Integer.toHexString(appearance.border()));
         int darkPill = appearance.selectedPill();
         check(darkPill != 0xff433721 && darkPill != 0xfff5e7cc && darkPill != appearance.surface(),
             "dark selectedPill must be theme-derived, got " + Integer.toHexString(darkPill));
@@ -535,8 +619,8 @@ public final class ThemeControlsFixture {
         host.systemDark = true;
         host.currentTheme = theme("", "#ffffff", "#0066cc");
         check(!host.effectiveDark(), "light solidHex without appearance must infer light even in system dark mode");
-        check(appearance.surface() == 0xfff7f7f7, "light surface delta = " + Integer.toHexString(appearance.surface()));
-        check(appearance.border() == 0xffa3a3a3, "light border delta = " + Integer.toHexString(appearance.border()));
+        check(appearance.surface() == 0xfff7f7f7, "light surface delta (-3%) = " + Integer.toHexString(appearance.surface()));
+        check(appearance.border() == 0xffd1d1d1, "light border delta (-18%) = " + Integer.toHexString(appearance.border()));
         int lightPill = appearance.selectedPill();
         check(lightPill != 0xff433721 && lightPill != 0xfff5e7cc && lightPill != appearance.surface(),
             "light selectedPill must be theme-derived, got " + Integer.toHexString(lightPill));
@@ -623,8 +707,8 @@ public final class ThemeControlsFixture {
         EditText edit = mounted.textInput.edit;
         check(edit.getBackground() instanceof GradientDrawable, "mounted text-input must keep themed GradientDrawable (not stock background)");
         GradientDrawable mountedBg = (GradientDrawable) edit.getBackground();
-        check(mountedBg.fillColor == 0xff1a1c22, "mounted dark surface = " + Integer.toHexString(mountedBg.fillColor));
-        check(mountedBg.strokeColor == 0xff595b5f, "mounted dark border = " + Integer.toHexString(mountedBg.strokeColor));
+        check(mountedBg.fillColor == 0xff1f2127, "mounted dark surface = " + Integer.toHexString(mountedBg.fillColor));
+        check(mountedBg.strokeColor == 0xff32353a, "mounted dark border = " + Integer.toHexString(mountedBg.strokeColor));
         check(edit.padL == 12 && edit.padT == 10 && edit.padR == 12 && edit.padB == 10, "mounted text-input padding preserved");
         check(edit.textColor == 0xffeeeae3, "mounted dark text ink");
 
@@ -634,7 +718,7 @@ public final class ThemeControlsFixture {
         check(edit.getBackground() instanceof GradientDrawable, "patched text-input must keep themed GradientDrawable");
         GradientDrawable patchedBg = (GradientDrawable) edit.getBackground();
         check(patchedBg.fillColor == 0xfff7f7f7, "patched light surface = " + Integer.toHexString(patchedBg.fillColor));
-        check(patchedBg.strokeColor == 0xffa3a3a3, "patched light border = " + Integer.toHexString(patchedBg.strokeColor));
+        check(patchedBg.strokeColor == 0xffd1d1d1, "patched light border = " + Integer.toHexString(patchedBg.strokeColor));
         check(edit.padL == 12 && edit.padT == 10, "patched padding preserved");
         check(edit.textColor == 0xff24231f, "patched light text ink");
 
@@ -642,8 +726,8 @@ public final class ThemeControlsFixture {
         vt.currentTheme = theme("", "#0b0e14", "#6366f1");
         vt.restyleAll();
         GradientDrawable restyledBg = (GradientDrawable) edit.getBackground();
-        check(restyledBg.fillColor == 0xff1a1c22, "restyled dark solidHex surface = " + Integer.toHexString(restyledBg.fillColor));
-        check(restyledBg.strokeColor == 0xff595b5f, "restyled dark solidHex border = " + Integer.toHexString(restyledBg.strokeColor));
+        check(restyledBg.fillColor == 0xff1f2127, "restyled dark solidHex surface = " + Integer.toHexString(restyledBg.fillColor));
+        check(restyledBg.strokeColor == 0xff32353a, "restyled dark solidHex border = " + Integer.toHexString(restyledBg.strokeColor));
         check(edit.textColor == 0xffeeeae3, "applyDefaultEditTextInk unified with isThemeDark for dark solidHex");
 
         // System night mode flip with nil theme restyles mounted text-input.
@@ -653,14 +737,75 @@ public final class ThemeControlsFixture {
         GradientDrawable nightBg = (GradientDrawable) edit.getBackground();
         check(nightBg.fillColor == 0xff262522 && edit.textColor == 0xffeeeae3, "system night mode restyle");
 
+        // 7. Combobox filtering, optional clear, and display label resolution.
+        JSONArray comboOptions = new JSONArray()
+            .put(new JSONObject().put("value", "proj-alpha").put("label", "Alpha Launch"))
+            .put(new JSONObject().put("value", "proj-beta").put("label", "Beta Migration"))
+            .put(new JSONObject().put("value", "ops-old").put("label", "Old Archive").put("disabled", true));
+        check(GofastrActivity.filterComboboxOptions(comboOptions, "").size() == 3, "empty query returns all combobox options");
+        check(GofastrActivity.filterComboboxOptions(comboOptions, "   ").size() == 3, "whitespace query returns all combobox options");
+        List<JSONObject> byLabel = GofastrActivity.filterComboboxOptions(comboOptions, "MIGRA");
+        check(byLabel.size() == 1 && "proj-beta".equals(byLabel.get(0).optString("value")), "case-insensitive label filter");
+        List<JSONObject> byValue = GofastrActivity.filterComboboxOptions(comboOptions, "PROJ-ALPHA");
+        check(byValue.size() == 1 && "Alpha Launch".equals(byValue.get(0).optString("label")), "case-insensitive value filter");
+        check(GofastrActivity.filterComboboxOptions(comboOptions, "no-such-item").isEmpty(), "unmatched query returns empty list");
+
+        JSONObject optionalCombo = new JSONObject()
+            .put("key", "project").put("label", "Project").put("kind", "combobox")
+            .put("placeholder", "Search projects…").put("options", comboOptions);
+        JSONObject requiredCombo = new JSONObject()
+            .put("key", "owner").put("label", "Owner").put("kind", "combobox")
+            .put("required", true).put("options", comboOptions);
+        check(GofastrActivity.canClearCombobox(optionalCombo, "proj-alpha"), "optional non-empty combobox can clear");
+        check(!GofastrActivity.canClearCombobox(optionalCombo, ""), "empty optional combobox does not offer clear");
+        check(!GofastrActivity.canClearCombobox(requiredCombo, "proj-alpha"), "required combobox cannot clear");
+        check("Beta Migration".equals(GofastrActivity.pickerDisplayLabel(optionalCombo, "proj-beta")), "display label resolves selected option");
+        check("Search projects…".equals(GofastrActivity.pickerDisplayLabel(optionalCombo, "")), "display label falls back to placeholder");
+        check("Choose…".equals(GofastrActivity.pickerDisplayLabel(requiredCombo, "")), "display label falls back to Choose… without placeholder");
+        check("Alpha Launch, selected".equals(GofastrActivity.comboboxOptionDescription("Alpha Launch", true)), "selected combobox option includes TalkBack selected state");
+        check("Beta Migration".equals(GofastrActivity.comboboxOptionDescription("Beta Migration", false)), "unselected combobox option omits selected suffix");
+
+        // 8. Frame.adoptEditor restores display labels (not raw values) on select and combobox buttons.
+        GofastrActivity.Frame frame = host.new Frame();
+        JSONObject selectDef = new JSONObject()
+            .put("key", "team").put("label", "Team").put("kind", "select")
+            .put("options", new JSONArray()
+                .put(new JSONObject().put("value", "eng").put("label", "Engineering"))
+                .put(new JSONObject().put("value", "ops").put("label", "Operations")));
+        JSONObject dateDef = new JSONObject().put("key", "due").put("label", "Due").put("kind", "date");
+        android.widget.Button selectBtn = new android.widget.Button();
+        android.widget.Button comboBtn = new android.widget.Button();
+        android.widget.Button dateBtn = new android.widget.Button();
+        frame.controls.put("team", selectBtn);
+        frame.controls.put("project", comboBtn);
+        frame.controls.put("due", dateBtn);
+        frame.fieldDefs.put("team", selectDef);
+        frame.fieldDefs.put("project", optionalCombo);
+        frame.fieldDefs.put("due", dateDef);
+        frame.values.put("team", "eng");
+        frame.values.put("project", "proj-alpha");
+        frame.values.put("due", "2026-12-01");
+        frame.screen = new JSONObject().put("form", new JSONObject());
+        JSONObject restoreReply = new JSONObject().put("editor", new JSONObject()
+            .put("values", new JSONObject()
+                .put("team", "ops")
+                .put("project", "proj-beta")
+                .put("due", "2026-12-20")));
+        frame.adoptEditor(restoreReply, 0);
+        check("Operations".equals(selectBtn.text), "adoptEditor must restore select option label, got: " + selectBtn.text);
+        check("Beta Migration".equals(comboBtn.text), "adoptEditor must restore combobox option label, got: " + comboBtn.text);
+        check("2026-12-20".equals(dateBtn.text), "adoptEditor keeps raw text for non-picker buttons, got: " + dateBtn.text);
+        JSONObject clearReply = new JSONObject().put("editor", new JSONObject()
+            .put("values", new JSONObject().put("project", "")));
+        frame.adoptEditor(clearReply, 0);
+        check("Search projects…".equals(comboBtn.text), "adoptEditor empty combobox restores placeholder, got: " + comboBtn.text);
+
         System.out.println("PASS");
     }
 }
 `)
 
-	// Make Appearance.Symbol package-private in the temp copy ONLY if needed — wait: let's check if Symbol is private!
-	// Symbol is private static final class in Appearance.java; let's check via getClass().getDeclaredMethod("color") in fixture
-	// instead of mutating Appearance.java!
+	// Symbol is private; read its color reflectively.
 	fixturePath := filepath.Join(dir, "dev/gofastr/nativeui/ThemeControlsFixture.java")
 	fixtureBytes, err := os.ReadFile(fixturePath)
 	if err != nil {
