@@ -1421,21 +1421,25 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 triggerTray.setVisibility(View.GONE);
                 if (allowSideEffects && !spanKey.equals(lastActionTriggerKey) && !match.trigger.event.isEmpty()) {
                     lastActionTriggerKey = spanKey;
-                    updatingBlockInput = true;
                     try {
-                        int s = Math.max(0, Math.min(match.start, ed.length()));
-                        int e = Math.max(s, Math.min(match.end, ed.length()));
-                        ed.delete(s, e);
-                        input.setSelection(Math.min(s, ed.length()));
+                        updatingBlockInput = true;
+                        try {
+                            int s = Math.max(0, Math.min(match.start, ed.length()));
+                            int e = Math.max(s, Math.min(match.end, ed.length()));
+                            ed.delete(s, e);
+                            input.setSelection(Math.min(s, ed.length()));
+                        } finally {
+                            updatingBlockInput = false;
+                        }
+                        syncBlockTextFromInput(block, ed);
+                        activeTriggerMatch = null;
+                        activeTriggerBlock = null;
+                        activeTriggerInput = null;
+                        updateStatus();
+                        emitEvent(match.trigger.event);
                     } finally {
-                        updatingBlockInput = false;
+                        lastActionTriggerKey = "";
                     }
-                    syncBlockTextFromInput(block, ed);
-                    activeTriggerMatch = null;
-                    activeTriggerBlock = null;
-                    activeTriggerInput = null;
-                    updateStatus();
-                    emitEvent(match.trigger.event);
                 }
             } else if ("sheet".equals(pres)) {
                 triggerTray.setVisibility(View.GONE);

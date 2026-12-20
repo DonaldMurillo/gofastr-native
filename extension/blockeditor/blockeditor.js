@@ -211,7 +211,6 @@
         }
       }
     }
-    const prevCount = tokens.length;
     block.tokens = kept.filter(t => t.start >= 0 && t.end <= adjusted.length && adjusted.slice(t.start, t.end) === t.label);
     if (adjusted !== next) {
       input.value = adjusted;
@@ -222,7 +221,15 @@
     }
     block.displayText = adjusted;
     block.text = serializeBlockText(block);
-    return block.tokens.length !== prevCount;
+    return block.tokens.length !== tokens.length || block.tokens.some((t, idx) => {
+      const prevTok = tokens[idx];
+      return !prevTok
+        || t.start !== prevTok.start
+        || t.end !== prevTok.end
+        || t.label !== prevTok.label
+        || t.wire !== prevTok.wire
+        || t.tint !== prevTok.tint;
+    });
   };
 
   const detectTrigger = (triggers, text, cursor, tokens) => {
@@ -868,13 +875,16 @@
           rm.addEventListener('click', e => {
             if (e && typeof e.preventDefault === 'function') e.preventDefault();
             if (doc.readOnly || !input) return;
+            const liveTokens = Array.isArray(block.tokens) ? block.tokens : [];
+            const liveTok = liveTokens[tokIdx];
+            if (!liveTok) return;
             const cur = typeof input.value === 'string' ? input.value : '';
-            const s = tok.start;
-            let end = tok.end;
+            const s = liveTok.start;
+            let end = liveTok.end;
             if (end < cur.length && cur[end] === ' ') end++;
             const nextVal = cur.slice(0, s) + cur.slice(end);
             const delta = -(end - s);
-            block.tokens = tokens
+            block.tokens = liveTokens
               .filter((_, j) => j !== tokIdx)
               .map(t => (t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
             input.value = nextVal;
@@ -1128,20 +1138,24 @@
         triggerPopover.hidden = true;
         if (allowSideEffects && lastActionTriggerKey !== spanKey && match.trigger.event) {
           lastActionTriggerKey = spanKey;
-          const nextVal = raw.slice(0, match.start) + raw.slice(match.end);
-          const delta = -(match.end - match.start);
-          block.tokens = (block.tokens || [])
-            .filter(t => t.end <= match.start || t.start >= match.end)
-            .map(t => (t.start >= match.end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
-          input.value = nextVal;
-          block.displayText = nextVal;
-          block.text = serializeBlockText(block);
-          if (typeof input.setSelectionRange === 'function') input.setSelectionRange(match.start, match.start);
-          renderBlockTokenBar(idx);
-          activeTriggerMatch = null;
-          activeTriggerBlockIndex = -1;
-          updateStatus();
-          emitEvent(match.trigger.event);
+          try {
+            const nextVal = raw.slice(0, match.start) + raw.slice(match.end);
+            const delta = -(match.end - match.start);
+            block.tokens = (block.tokens || [])
+              .filter(t => t.end <= match.start || t.start >= match.end)
+              .map(t => (t.start >= match.end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
+            input.value = nextVal;
+            block.displayText = nextVal;
+            block.text = serializeBlockText(block);
+            if (typeof input.setSelectionRange === 'function') input.setSelectionRange(match.start, match.start);
+            renderBlockTokenBar(idx);
+            activeTriggerMatch = null;
+            activeTriggerBlockIndex = -1;
+            updateStatus();
+            emitEvent(match.trigger.event);
+          } finally {
+            lastActionTriggerKey = '';
+          }
         }
       } else if (match.trigger.presentation === 'sheet') {
         triggerPopover.replaceChildren();

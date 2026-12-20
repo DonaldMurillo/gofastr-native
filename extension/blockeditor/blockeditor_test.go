@@ -1900,19 +1900,36 @@ ta.dispatch('input');
 assert.equal(ta.value, 'Hello @Alice see  ', 'partial backspace removed token atomically');
 assert.equal(container.findAll(n => 'data-gfw-be-token' in n.attributes).length, 1, 'only first token remains');
 
+// 6b. Prepending text before an existing token refreshes its remove handler bounds.
+ta.value = 'XX Hello @Alice see  ';
+ta.dispatch('input');
+const removeAliceBtn = container.findAll(n => n.attributes['aria-label'] === 'Remove @Alice')[0];
+assert.ok(removeAliceBtn, 'remove button rendered for @Alice');
+removeAliceBtn.dispatch('click');
+assert.equal(ta.value, 'XX Hello see  ', 'removing shifted token deletes the updated range');
+assert.equal(container.findAll(n => 'data-gfw-be-token' in n.attributes).length, 0, 'token removed cleanly');
+
 // 7. Escape dismisses popover cleanly.
-ta.value = 'Hello @Alice @b';
+ta.value = 'Hello @b';
 ta.setSelectionRange(ta.value.length, ta.value.length);
 ta.dispatch('input');
 assert.equal(popover.hidden, false);
 ta.dispatch('keydown', { key: 'Escape', preventDefault() {} });
 assert.equal(popover.hidden, true, 'Escape dismissed popover');
 
-// 8. Action trigger (:) removes prefix and emits bound destination event.
+// 8. Action trigger (:) removes prefix and emits bound destination event, and can fire again at the same caret position.
+const beforeActionCount = emittedEvents.length;
 ta.value = ':';
 ta.setSelectionRange(1, 1);
 ta.dispatch('input');
 assert.equal(ta.value, '', 'action trigger removed prefix');
+assert.equal(emittedEvents.length, beforeActionCount + 1);
+assert.equal(emittedEvents[emittedEvents.length - 1], 'open_cmd');
+ta.value = ':';
+ta.setSelectionRange(1, 1);
+ta.dispatch('input');
+assert.equal(ta.value, '', 'repeated action trigger removed prefix');
+assert.equal(emittedEvents.length, beforeActionCount + 2, 'repeated action trigger emitted event again');
 assert.equal(emittedEvents[emittedEvents.length - 1], 'open_cmd');
 
 // 9. Multi-line blockquote citation toolbar insertText round-trips cleanly on save!

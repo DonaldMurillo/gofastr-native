@@ -3652,6 +3652,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             guard allowSideEffects, lastActionTriggerKey != spanKey,
                   let ev = match.trigger.event, !ev.isEmpty else { return }
             lastActionTriggerKey = spanKey
+            defer { lastActionTriggerKey = nil }
             if let blockTV = textView as? GofastrBlockTextView {
                 insertTextAtRange(blockIndex: idx, textView: blockTV, range: match.replaceRange, plainText: "")
             }
