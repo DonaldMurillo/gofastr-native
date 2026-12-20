@@ -202,10 +202,18 @@ func (t TextArea) Handle(n *view.Node, e view.Event) bool {
 		ctrl, alt := k.Mods&input.ModCtrl != 0, k.Mods&input.ModAlt != 0
 		switch {
 		case k.Code == input.KeyUp:
-			vertical(row - 1)
+			if row == 0 {
+				st.cursor, st.want = line.start, -1
+			} else {
+				vertical(row - 1)
+			}
 			return true
 		case k.Code == input.KeyDown:
-			vertical(row + 1)
+			if row == len(lines)-1 {
+				st.cursor, st.want = line.end, -1
+			} else {
+				vertical(row + 1)
+			}
 			return true
 		case k.Code == input.KeyPageUp:
 			vertical(row - max(st.view-1, 1))

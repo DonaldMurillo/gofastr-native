@@ -506,6 +506,31 @@ func TestTextAreaEditing(t *testing.T) {
 	h.want("abcdef1", "2xy")
 }
 
+func TestTextAreaBoundaryVerticalArrows(t *testing.T) {
+	value := "first\nsecond line"
+	h := newHarness(t, 20, 4, func() view.Element {
+		return view.E(TextArea{Value: value, OnChange: func(s string) { value = s }, AutoFocused: true})
+	})
+	h.frame()
+	h.send(key(input.KeyHome))
+	h.send(key(input.KeyDown))
+	if h.cur.X != 0 || h.cur.Y != 1 {
+		t.Fatalf("first down moves to last line start: %+v", h.cur)
+	}
+	h.send(key(input.KeyDown))
+	if h.cur.X != len("second line") || h.cur.Y != 1 {
+		t.Fatalf("down on last line moves to end of line: %+v", h.cur)
+	}
+	h.send(key(input.KeyUp))
+	if h.cur.X != len("first") || h.cur.Y != 0 {
+		t.Fatalf("up moves to first line: %+v", h.cur)
+	}
+	h.send(key(input.KeyUp))
+	if h.cur.X != 0 || h.cur.Y != 0 {
+		t.Fatalf("up on first line moves to start of line: %+v", h.cur)
+	}
+}
+
 func TestSparkline(t *testing.T) {
 	h := newHarness(t, 6, 1, func() view.Element {
 		return view.E(Sparkline{Values: []float64{0, 1, 2, 4, 8}})
