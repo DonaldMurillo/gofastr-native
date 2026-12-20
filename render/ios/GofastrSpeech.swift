@@ -367,6 +367,7 @@ final class MobileInlineDictation {
         _ request: MobileSpeechRequest,
         anchorView: UIView,
         provider: MobileSpeechProviding = GofastrSpeechProvider(),
+        isActive: (() -> Bool)? = nil,
         onPhase: @escaping (MobileSpeechSession.Phase) -> Void,
         onPartial: @escaping (String) -> Void,
         onComplete: @escaping (MobileServiceResult) -> Void
@@ -374,13 +375,14 @@ final class MobileInlineDictation {
         self.anchorView = anchorView
         self.scene = anchorView.window?.windowScene
         var completeRef: ((MobileServiceResult) -> Void)?
+        let activeCheck: () -> Bool = isActive ?? { [weak anchorView] in
+            guard let view = anchorView, view.window != nil else { return false }
+            return MobileSpeechController.isActive(view.window?.windowScene)
+        }
         self.session = MobileSpeechSession(
             request,
             provider: provider,
-            isActive: { [weak anchorView] in
-                guard let view = anchorView, view.window != nil else { return false }
-                return MobileSpeechController.isActive(view.window?.windowScene)
-            },
+            isActive: activeCheck,
             silenceSeconds: 3,
             onPartial: onPartial,
             update: onPhase,

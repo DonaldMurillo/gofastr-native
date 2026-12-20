@@ -5022,6 +5022,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onMenuAction: ((String, [String: String]) -> Void)?
     var onDictationStatus: ((String) -> Void)?
     var dictationProviderFactory: (() -> MobileSpeechProviding)?
+    var dictationIsActiveOverride: (() -> Bool)?
     var onHeaderAction: ((String, [String: String]) -> Void)?
     var onHeaderDestination: ((String) -> Void)?
     var onTriggerAction: ((String, [String: String]) -> Void)?
@@ -5741,6 +5742,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             request,
             anchorView: self,
             provider: provider,
+            isActive: dictationIsActiveOverride,
             onPhase: { [weak self] _ in
                 self?.updateAccessoryButtonAppearance()
             },

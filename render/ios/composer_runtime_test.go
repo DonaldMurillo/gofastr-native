@@ -931,7 +931,7 @@ enum ComposerChecks {
             func stop() { stopped = true }
         }
 
-        let upgradeJSON = #"""
+        let upgradeJSON = ##"""
         {"action":"send","valueKey":"body","multiline":true,"maxLength":400,
          "leadingActions":[{"id":"add_menu","label":"Add","icon":"add","menu":[
            {"id":"pick_file","label":"Attach File","icon":"file","action":"attach_file","values":{"kind":"file"}},
@@ -941,7 +941,7 @@ enum ComposerChecks {
          "triggers":[{"prefix":"#","label":"Issues","presentation":"popover","items":[
            {"id":"t42","label":"ENG-42","insertText":"[ENG-42](/task/ENG-42)","tokenLabel":"#ENG-42","tint":"#10B981"}
          ]}]}
-        """#
+        """##
         let upgradeComp = try decoder.decode(MobileComposer.self, from: Data(upgradeJSON.utf8))
         let upBar = MobileComposerBar(upgradeComp)
         var upPopoverMatch: MobileComposerTriggerEngine.Match?
@@ -953,7 +953,6 @@ enum ComposerChecks {
         let upHost = UIViewController()
         upHost.view.addSubview(upBar)
         upBar.frame = CGRect(x: 0, y: 0, width: 375, height: 110)
-        window.rootViewController = upHost
         upBar.layoutIfNeeded()
 
         let addBtn = find(UIButton.self, "native.composer.action.add_menu", in: upBar)!
@@ -968,7 +967,7 @@ enum ComposerChecks {
         precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) ", "selecting issue inserts wire token (got \(upBar.currentSerializedText))")
 
         // Result.ComposerInsert appends styled file pill right into textView without wiping existing tokens.
-        let ins = try decoder.decode(MobileComposerInsert.self, from: Data(#"{"text":"[spec.pdf](/files/9)","tokenLabel":"spec.pdf","tint":"#6366F1"}"#.utf8))
+        let ins = try decoder.decode(MobileComposerInsert.self, from: Data(##"{"text":"[spec.pdf](/files/9)","tokenLabel":"spec.pdf","tint":"#6366F1"}"##.utf8))
         upBar.insertFromResult(ins)
         precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) [spec.pdf](/files/9) ",
                      "insertFromResult must append token cleanly (got \(upBar.currentSerializedText))")
@@ -976,6 +975,7 @@ enum ComposerChecks {
         // Inline dictation streams partials and final transcript straight into textView on the same screen.
         let fakeSpeech = FakeSpeechProvider()
         upBar.dictationProviderFactory = { fakeSpeech }
+        upBar.dictationIsActiveOverride = { true }
         let micBtn = find(UIButton.self, "native.composer.action.dictate", in: upBar)!
         micBtn.sendActions(for: .touchUpInside)
         precondition(upBar.isDictating, "tapping dictate must start inline dictation")
