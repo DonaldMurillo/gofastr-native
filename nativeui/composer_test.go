@@ -1308,8 +1308,10 @@ func TestComposerIconAddDictationMenuAndInsert(t *testing.T) {
 	for _, tc := range invalidComposers {
 		t.Run(tc.name, func(t *testing.T) {
 			a, err := New("/", Route{
-				Path:   "/",
-				Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "T", Text: "x", Composer: tc.composer}, nil },
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "T", Text: "x", Composer: tc.composer}, nil
+				},
 				Actions: map[string]Handle{
 					"send":        func(context.Context, Request) (Result, error) { return Result{}, nil },
 					"attach_file": func(context.Context, Request) (Result, error) { return Result{}, nil },
