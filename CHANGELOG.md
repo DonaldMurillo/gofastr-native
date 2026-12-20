@@ -7,6 +7,64 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.10.0 (2026-12-20)
+
+### Added
+
+- Add `Actions map[string]string` to `extension.Component` (alongside
+  `Destinations`) and `extension/rtc.BlockWithActions` so mounted component
+  extensions can dispatch declared non-committing route actions (such as
+  `Navigation{Kind: "pop"}` on `leave_call`/`end_all_call`) across Go, UIKit,
+  native Android, and WebView without colliding with `Destinations`.
+- Extend `nativeui.Composer` with `Header *View`, composable `Triggers`
+  (`nativeui.ComposerTrigger` supporting `popover`, `sheet`, and `action`
+  presentations with local `Items` or debounced `QueryAction`, bounded by
+  `MaxComposerTriggers`, `MaxComposerTriggerItems`, and
+  `MaxComposerTotalTriggerItems`), and styled inline tokens (`TokenLabel`,
+  `Tint`, atomic deletion, wire `InsertText` serialization on submit) across
+  Go, UIKit, native Android, and WebView.
+- Extend `extension/blockeditor` with `BlockWithActions`, composable
+  `Document.Triggers`, custom `Document.ToolbarActions` (`TriggerPrefix`,
+  `InsertText`, or `Event`), and styled inline tokens with wire `InsertText`
+  serialization on save across Go, UIKit, native Android, and WebView.
+
+### Terminal apps (`tui/v0.10.0`)
+
+- Move `widget.TextArea` cursor to end-of-line when pressing `Down` on the last
+  line and to start-of-line when pressing `Up` on the first line.
+
+### Devices and verification
+
+- `go run ./internal/release check v0.10.0` checks `go mod tidy -diff`,
+  `gofmt -l`, `go vet`, `go test` across every module (`GOWORK=off`),
+  `internal/repocheck`, `node --test render/webview/*.test.cjs`, headless
+  Chromium `internal/simtest` and `render/webview` browser runs, and dependency
+  license compliance.
+- Linux CI runs Go unit and race tests across core and extension packages
+  (including `nativeui`, `render/webview`, `extension/blockeditor`, and
+  `extension/rtc`), Node WebView DOM and adapter tests
+  (`render/webview/*.test.cjs`, `extension/blockeditor` `TestWebViewAdapterRuns`
+  and `TestWebViewTriggersActionsAndTokens`, and `extension/rtc`
+  `TestWebViewAdapterRuns`), and host JVM fixtures for `render/android`,
+  `extension/blockeditor` (`TestAndroidCoreOnJVM`), and `extension/rtc`
+  (`TestAndroidCoreOnJVM`).
+- macOS CI runs desktop GPU checks, AppKit checks, the UIKit Swift compilation
+  and Mac Catalyst/Foundation runtime suites (including
+  `TestUIKitComposerRuntime`, `TestUIKitFormAndProgressRuntime`, and the
+  `view/v1` runtime checks), and the iOS extension simulator compile/link and
+  Foundation runtime suites (`extension/blockeditor` and `extension/rtc`).
+- Native Android compiles against Android SDK 35
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, plus
+  `TestAndroidAdapterCompilesAgainstSDK` in `extension/blockeditor` and
+  `extension/rtc` when `android.jar` is present).
+- **NOT RUN** for v0.10.0 — physical Android phone acceptance, full Gallery and
+  Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
+  remain at **v0.4.0**), interactive Android emulator walkthroughs exercising
+  `Component.Actions`, `Composer.Header`/`Triggers`, or `blockeditor` triggers,
+  live WebRTC media and camera/microphone permission prompts, on-device
+  keyboard/IME composition, Dynamic Type at accessibility sizes, RTL layout,
+  and VoiceOver/TalkBack audits.
+
 ## v0.9.0 (2026-12-19)
 
 ### Added

@@ -1,5 +1,28 @@
 # Status
 
+## v0.10.0
+
+Composable `Component.Actions`, `Screen.Composer` headers/triggers/tokens,
+`extension/blockeditor` triggers/toolbar actions/tokens, and `tui/widget`
+`TextArea` boundary arrow polish:
+- **Component route actions (`extension`, `nativeui`, `extension/rtc`, UIKit,
+  Android, WebView)**: adds `Component.Actions` (disjoint from `Destinations`,
+  validated against declared route actions) and `rtc.BlockWithActions` so
+  component events like `leave_call` and `end_all_call` can trigger route
+  actions (including `Navigation{Kind: "pop"}`) directly.
+- **Composer headers, triggers, and inline tokens (`nativeui`, UIKit, Android,
+  WebView)**: adds `Composer.Header *View` (reconciled without wiping draft
+  text), `Composer.Triggers` (`popover`, `sheet`, `action`, local `Items` or
+  debounced `QueryAction`), and styled inline tokens with atomic deletion and
+  wire `InsertText` serialization on submit.
+- **BlockEditor triggers, toolbar actions, and inline tokens
+  (`extension/blockeditor`, UIKit, Android, WebView)**: adds `BlockWithActions`,
+  `Document.Triggers`, custom `Document.ToolbarActions` (`TriggerPrefix`,
+  `InsertText`, or `Event`), and styled inline tokens with wire serialization on
+  save.
+- **Terminal (`tui/v0.10.0`)**: `widget.TextArea` moves the cursor to line end
+  on `Down` at the last line and line start on `Up` at the first line.
+
 ## v0.9.0
 
 Multiline `Screen.Composer`, accessory action rails (`LeadingActions`,
