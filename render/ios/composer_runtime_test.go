@@ -733,6 +733,163 @@ enum ComposerChecks {
         )
         precondition(race5Scroll.contentOffset.y >= race5Pinned - 2,
             "Test 5: explicit send while scrolled up must jump to bottom (got \(race5Scroll.contentOffset.y), want >= \(race5Pinned - 2))")
+
+        // Header view, triggers (popover/sheet/action + queryAction), and styled inline tokens.
+        let triggerJSON = #"""
+            {"version":1,"instance":"chat-trig","screen":{
+              "route":"/chat","title":"Chat","text":"Welcome",
+              "composer":{
+                "action":"send","valueKey":"body","placeholder":"Message…","sendLabel":"Send",
+                "autoScroll":true,"multiline":true,"maxLength":200,
+                "header":{
+                  "kind":"hstack","id":"hdr_row","spacing":8,"children":[
+                    {"kind":"text","id":"hdr_txt","text":"Replying to launch note"},
+                    {"kind":"button","id":"hdr_clear","label":"Dismiss","action":"clear_header"}
+                  ]
+                },
+                "triggers":[
+                  {
+                    "prefix":"@","label":"Members","presentation":"popover","queryAction":"search_members",
+                    "items":[
+                      {"id":"u1","label":"Alice Chen","subtitle":"Design","badge":"lead","icon":"info","tint":"#3B82F6","keywords":"ui ux","insertText":"<@u1>","tokenLabel":"@Alice"},
+                      {"id":"u2","label":"Invite Bot","action":"invite_member","values":{"role":"editor"}}
+                    ]
+                  },
+                  {
+                    "prefix":"[[","label":"Docs","presentation":"sheet",
+                    "items":[
+                      {"id":"d1","label":"Launch Plan","insertText":"[[d1]]","tokenLabel":"Launch Plan","tint":"#10B981"}
+                    ]
+                  },
+                  {
+                    "prefix":"/","label":"Commands","presentation":"action","action":"run_slash"
+                  }
+                ]
+              }
+            }}
+            """#
+        let trigReply = try decoder.decode(MobileReply.self, from: Data(triggerJSON.utf8))
+        let trigComp = trigReply.screen!.composer!
+        precondition(trigComp.header?.id == "hdr_row" && trigComp.triggers?.count == 3, "header and triggers must decode")
+        precondition(trigComp.usesCardLayout)
+
+        // Pure trigger engine detection & filtering.
+        let triggers = trigComp.triggers!
+        let mAt = MobileComposerTriggerEngine.detect(in: "Hi @al" as NSString, cursorLocation: 6, triggers: triggers)
+        precondition(mAt?.trigger.prefix == "@" && mAt?.query == "al" && mAt?.replaceRange == NSRange(location: 3, length: 3))
+        precondition(MobileComposerTriggerEngine.detect(in: "foo@bar" as NSString, cursorLocation: 7, triggers: triggers) == nil, "mid-word @ must not trigger")
+        let mWiki = MobileComposerTriggerEngine.detect(in: "See [[Launch Pl" as NSString, cursorLocation: 15, triggers: triggers)
+        precondition(mWiki?.trigger.prefix == "[[" && mWiki?.query == "Launch Pl" && mWiki?.replaceRange == NSRange(location: 4, length: 11))
+        precondition(MobileComposerTriggerEngine.detect(in: "See [[Launch Plan]]" as NSString, cursorLocation: 19, triggers: triggers) == nil, "closed ]] must not trigger")
+        let filteredUX = MobileComposerTriggerEngine.filter(items: triggers[0].items ?? [], query: "ux")
+        precondition(filteredUX.count == 1 && filteredUX[0].id == "u1", "keywords must match")
+
+        // Live MobileComposerBar: header, popover, styled inline token, atomic backspace, wire serialization,
+        // action-only item, sheet request, action trigger, and queryAction debounce.
+        var headerActionsFired: [(String, [String: String])] = []
+        var triggerActionsFired: [(String, [String: String])] = []
+        var triggerQueriesFired: [(String, [String: String])] = []
+        var sentPayloads: [String] = []
+        var lastPopoverItems: [MobileComposerTriggerItem] = []
+        var lastSheetMatch: MobileComposerTriggerEngine.Match?
+
+        let trigBar = MobileComposerBar(trigComp)
+        trigBar.frame = CGRect(x: 0, y: 0, width: 390, height: 140)
+        trigBar.layoutIfNeeded()
+        trigBar.onHeaderAction = { act, vals in headerActionsFired.append((act, vals)) }
+        trigBar.onTriggerAction = { act, vals in triggerActionsFired.append((act, vals)) }
+        trigBar.onTriggerQuery = { act, vals in triggerQueriesFired.append((act, vals)) }
+        trigBar.onTriggerPopoverUpdate = { _, items in lastPopoverItems = items }
+        trigBar.onTriggerSheetRequest = { match, _ in lastSheetMatch = match }
+        trigBar.onSend = { body in sentPayloads.append(body) }
+
+        let hdrHost = find(MobileViewTreeHost.self, "native.composer.header", in: trigBar)!
+        precondition(!hdrHost.isHidden, "header host must be visible when header is set")
+        func findButtonWithTitle(_ title: String, in root: UIView) -> UIButton? {
+            if let b = root as? UIButton, b.title(for: .normal) == title { return b }
+            for sub in root.subviews { if let f = findButtonWithTitle(title, in: sub) { return f } }
+            return nil
+        }
+        let dismissHdrBtn = findButtonWithTitle("Dismiss", in: hdrHost)!
+        dismissHdrBtn.sendActions(for: .touchUpInside)
+        precondition(headerActionsFired.count == 1 && headerActionsFired[0].0 == "clear_header", "header button must dispatch action")
+
+        // Typing @al opens popover, selecting Alice inserts styled inline token, draft survives header removal!
+        let trigTV = find(UITextView.self, "native.composer.input", in: trigBar)!
+        trigTV.text = "Hello @al"
+        trigTV.selectedRange = NSRange(location: 9, length: 0)
+        trigBar.textViewDidChange(trigTV)
+        precondition(lastPopoverItems.count == 1 && lastPopoverItems[0].id == "u1", "popover must filter to Alice")
+
+        // Wait for debounced queryAction to fire with {trigger, query}.
+        wait("debounced queryAction did not fire") { !triggerQueriesFired.isEmpty }
+        precondition(triggerQueriesFired[0].0 == "search_members" && triggerQueriesFired[0].1["trigger"] == "@" && triggerQueriesFired[0].1["query"] == "al")
+
+        trigBar.selectTriggerItem(lastPopoverItems[0])
+        precondition(lastPopoverItems.isEmpty, "selecting item closes popover")
+        let attrAfterToken = trigTV.attributedText!
+        var foundWire: String?
+        var tokenRange = NSRange(location: NSNotFound, length: 0)
+        attrAfterToken.enumerateAttribute(.composerTokenInsertText, in: NSRange(location: 0, length: attrAfterToken.length), options: []) { val, rng, _ in
+            if let s = val as? String {
+                foundWire = s
+                tokenRange = rng
+            }
+        }
+        precondition(foundWire == "<@u1>" && tokenRange.location != NSNotFound, "token must store wire insertText attribute")
+        precondition(trigBar.currentSerializedText == "Hello <@u1> ", "serialized text must substitute token wire text (got \(trigBar.currentSerializedText))")
+
+        // Updating composer to remove header preserves the draft & inline token.
+        let noHeaderComp = try decoder.decode(MobileComposer.self, from: Data(#"""
+            {"action":"send","valueKey":"body","multiline":true,"maxLength":200,
+             "triggers":[
+               {"prefix":"@","label":"Members","presentation":"popover","items":[{"id":"u2","label":"Invite Bot","action":"invite_member","values":{"role":"editor"}}]},
+               {"prefix":"[[","label":"Docs","presentation":"sheet","items":[{"id":"d1","label":"Launch Plan","insertText":"[[d1]]","tokenLabel":"Launch Plan"}]},
+               {"prefix":"/","label":"Commands","presentation":"action","action":"run_slash"}
+             ]}
+            """#.utf8))
+        trigBar.update(noHeaderComp)
+        precondition(hdrHost.isHidden, "header hides when cleared")
+        precondition(trigBar.currentSerializedText == "Hello <@u1> ", "header removal must preserve draft and token")
+
+        // Sending serializes token to exact wire insertText!
+        let trigSend = find(UIButton.self, "native.composer.send", in: trigBar)!
+        trigSend.sendActions(for: .touchUpInside)
+        precondition(sentPayloads == ["Hello <@u1>"], "send must serialize inline token to wire insertText (got \(sentPayloads))")
+
+        // Atomic backspace deletes entire token in one keystroke.
+        let backspaceLoc = NSMaxRange(tokenRange) - 1
+        let allowDefault = trigBar.textView(trigTV, shouldChangeTextIn: NSRange(location: backspaceLoc, length: 1), replacementText: "")
+        precondition(!allowDefault, "atomic token backspace must be intercepted")
+        precondition(trigBar.currentSerializedText == "Hello  ", "atomic backspace must remove entire token (got \(trigBar.currentSerializedText))")
+
+        // Action-only item removes trigger query and dispatches item.action with values + trigger + itemId.
+        trigBar.clearText()
+        trigTV.text = "Ping @inv"
+        trigTV.selectedRange = NSRange(location: 9, length: 0)
+        trigBar.textViewDidChange(trigTV)
+        precondition(lastPopoverItems.count == 1 && lastPopoverItems[0].id == "u2")
+        trigBar.selectTriggerItem(lastPopoverItems[0])
+        precondition(trigBar.currentSerializedText == "Ping ", "action-only item removes trigger query")
+        precondition(triggerActionsFired.last?.0 == "invite_member" &&
+            triggerActionsFired.last?.1["role"] == "editor" &&
+            triggerActionsFired.last?.1["trigger"] == "@" &&
+            triggerActionsFired.last?.1["itemId"] == "u2")
+
+        // Sheet presentation fires onTriggerSheetRequest.
+        trigBar.clearText()
+        trigTV.text = "See [[Launch"
+        trigTV.selectedRange = NSRange(location: 12, length: 0)
+        trigBar.textViewDidChange(trigTV)
+        precondition(lastSheetMatch?.trigger.prefix == "[[" && lastSheetMatch?.query == "Launch", "sheet trigger must request sheet")
+
+        // Action presentation immediately removes prefix and dispatches trigger.action with {trigger}.
+        trigBar.clearText()
+        trigTV.text = "/"
+        trigTV.selectedRange = NSRange(location: 1, length: 0)
+        trigBar.textViewDidChange(trigTV)
+        precondition(trigBar.currentSerializedText == "", "action presentation must remove prefix")
+        precondition(triggerActionsFired.last?.0 == "run_slash" && triggerActionsFired.last?.1["trigger"] == "/")
     }
 }
 `)

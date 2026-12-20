@@ -766,7 +766,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	if ariaLabel == "" {
 		ariaLabel = "Message"
 	}
-	usesCard := composer.Multiline || len(composer.LeadingActions) > 0 || len(composer.TrailingActions) > 0
+	usesCard := composer.Multiline || composer.Header != nil || len(composer.LeadingActions) > 0 || len(composer.TrailingActions) > 0
 	endpoint := ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {composer.Action}}.Encode()
 	formClass := "gfw-composer"
 	if usesCard {
@@ -785,6 +785,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	}
 	if composer.Multiline {
 		formAttrs["data-gfw-composer-multiline"] = "true"
+	}
+	if len(composer.Triggers) > 0 {
+		formAttrs["data-gfw-composer-triggers"] = "true"
 	}
 	children := []render.HTML{}
 	if token := middleware.TokenFromContext(ctx); token != "" {
@@ -880,7 +883,24 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-trailing", "data-gfw-composer-trailing": ""}, trailingBtns...))
 	rail := render.Tag("div", map[string]string{"class": "gfw-composer-rail", "data-gfw-composer-rail": ""}, railChildren...)
 
-	cardChildren := []render.HTML{inputNode}
+	cardChildren := make([]render.HTML, 0, 4)
+	if composer.Header != nil {
+		comps := make(map[string]extension.Component, len(screen.Components))
+		for _, c := range screen.Components {
+			comps[c.ID] = c
+		}
+		local := nativeui.NewLocalStore()
+		local.Sync(composer.Header)
+		headerAttrs := map[string]string{
+			"class":                    "gfw-composer-header",
+			"data-gfw-composer-header": "",
+		}
+		if composer.Disabled {
+			headerAttrs["data-gfw-disabled"] = "true"
+		}
+		cardChildren = append(cardChildren, render.Tag("div", headerAttrs, renderViewNode(*local.Resolve(composer.Header), comps, map[string]bool{})))
+	}
+	cardChildren = append(cardChildren, inputNode)
 	if !composer.Multiline {
 		// Place a non-tabbable, aria-hidden default submit button ahead of the
 		// accessory rail so single-line HTML implicit submission (Return) always
