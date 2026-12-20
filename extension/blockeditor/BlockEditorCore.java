@@ -2,7 +2,12 @@ package dev.gofastr.blockeditor;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -17,6 +22,19 @@ final class BlockEditorCore {
     static final int MAX_ID_BYTES = 128;
     static final int MAX_MARKDOWN_BYTES = 1024 * 1024;
     static final int MAX_BLOCKS = 2000;
+    static final int MAX_TRIGGERS = 8;
+    static final int MAX_TRIGGER_LABEL_BYTES = 64;
+    static final int MAX_TRIGGER_ITEMS = 250;
+    static final int MAX_TOTAL_TRIGGER_ITEMS = 500;
+    static final int MAX_TRIGGER_ITEM_LABEL_BYTES = 128;
+    static final int MAX_TRIGGER_ITEM_SUBTITLE_BYTES = 160;
+    static final int MAX_TRIGGER_ITEM_BADGE_BYTES = 32;
+    static final int MAX_TRIGGER_ITEM_KEYWORDS_BYTES = 160;
+    static final int MAX_INSERT_TEXT_BYTES = 1024;
+    static final int MAX_TOKEN_LABEL_BYTES = 96;
+    static final int MAX_TOOLBAR_ACTIONS = 8;
+    static final int MAX_TOOLBAR_ACTION_LABEL_BYTES = 32;
+    static final int MAX_TOOLBAR_ACTION_ICON_BYTES = 64;
 
     private BlockEditorCore() {}
 
@@ -44,6 +62,94 @@ final class BlockEditorCore {
         }
     }
 
+    static final class TriggerItem {
+        final String id;
+        final String label;
+        final String subtitle;
+        final String badge;
+        final String tint;
+        final String keywords;
+        final String insertText;
+        final String tokenLabel;
+        final String event;
+
+        TriggerItem(
+            String id,
+            String label,
+            String subtitle,
+            String badge,
+            String tint,
+            String keywords,
+            String insertText,
+            String tokenLabel,
+            String event
+        ) {
+            this.id = id == null ? "" : id;
+            this.label = label == null ? "" : label;
+            this.subtitle = subtitle == null ? "" : subtitle;
+            this.badge = badge == null ? "" : badge;
+            this.tint = tint == null ? "" : tint;
+            this.keywords = keywords == null ? "" : keywords;
+            this.insertText = insertText == null ? "" : insertText;
+            this.tokenLabel = tokenLabel == null ? "" : tokenLabel;
+            this.event = event == null ? "" : event;
+        }
+    }
+
+    static final class Trigger {
+        final String prefix;
+        final String label;
+        final String presentation;
+        final String event;
+        final List<TriggerItem> items;
+
+        Trigger(String prefix, String label, String presentation, String event, List<TriggerItem> items) {
+            this.prefix = prefix == null ? "" : prefix;
+            this.label = label == null ? "" : label;
+            this.presentation = presentation == null ? "" : presentation;
+            this.event = event == null ? "" : event;
+            this.items = items == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(items));
+        }
+
+        String resolvedPresentation() {
+            return presentation.isEmpty() ? "popover" : presentation;
+        }
+    }
+
+    static final class ToolbarAction {
+        final String id;
+        final String label;
+        final String icon;
+        final String triggerPrefix;
+        final String insertText;
+        final String event;
+
+        ToolbarAction(String id, String label, String icon, String triggerPrefix, String insertText, String event) {
+            this.id = id == null ? "" : id;
+            this.label = label == null ? "" : label;
+            this.icon = icon == null ? "" : icon;
+            this.triggerPrefix = triggerPrefix == null ? "" : triggerPrefix;
+            this.insertText = insertText == null ? "" : insertText;
+            this.event = event == null ? "" : event;
+        }
+    }
+
+    static final class TriggerMatch {
+        final Trigger trigger;
+        final String prefix;
+        final String query;
+        final int start;
+        final int end;
+
+        TriggerMatch(Trigger trigger, String prefix, String query, int start, int end) {
+            this.trigger = trigger;
+            this.prefix = prefix;
+            this.query = query;
+            this.start = start;
+            this.end = end;
+        }
+    }
+
     static final class DocumentData {
         final String id;
         final String title;
@@ -53,6 +159,8 @@ final class BlockEditorCore {
         final boolean readOnly;
         final String placeholder;
         final String saveSession;
+        final List<Trigger> triggers;
+        final List<ToolbarAction> toolbarActions;
 
         DocumentData(
             String id,
@@ -63,6 +171,21 @@ final class BlockEditorCore {
             boolean readOnly,
             String placeholder,
             String saveSession
+        ) {
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, null, null);
+        }
+
+        DocumentData(
+            String id,
+            String title,
+            String subtitle,
+            String badge,
+            String markdown,
+            boolean readOnly,
+            String placeholder,
+            String saveSession,
+            List<Trigger> triggers,
+            List<ToolbarAction> toolbarActions
         ) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("Invalid blockeditor document id");
@@ -78,6 +201,11 @@ final class BlockEditorCore {
             if (!session.isEmpty() && !isValidSaveSession(session)) {
                 throw new IllegalArgumentException("Invalid blockeditor saveSession");
             }
+            List<Trigger> safeTriggers = triggers == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(triggers));
+            Set<String> declaredPrefixes = validateTriggers(safeTriggers);
+            List<ToolbarAction> safeToolbarActions = toolbarActions == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(toolbarActions));
+            validateToolbarActions(safeToolbarActions, declaredPrefixes);
+
             this.id = id;
             this.title = title == null ? "" : title;
             this.subtitle = subtitle == null ? "" : subtitle;
@@ -86,11 +214,239 @@ final class BlockEditorCore {
             this.readOnly = readOnly;
             this.placeholder = placeholder == null ? "" : placeholder;
             this.saveSession = session;
+            this.triggers = safeTriggers;
+            this.toolbarActions = safeToolbarActions;
         }
 
         boolean canSave() {
             return !readOnly && !saveSession.isEmpty();
         }
+    }
+
+    private static Set<String> validateTriggers(List<Trigger> triggers) {
+        if (triggers.size() > MAX_TRIGGERS) {
+            throw new IllegalArgumentException("Too many blockeditor triggers");
+        }
+        Set<String> seenPrefixes = new HashSet<>();
+        int totalItems = 0;
+        for (Trigger trig : triggers) {
+            if (trig == null || !isValidTriggerPrefix(trig.prefix) || !seenPrefixes.add(trig.prefix)) {
+                throw new IllegalArgumentException("Invalid or duplicate blockeditor trigger prefix");
+            }
+            if (utf8Len(trig.label) > MAX_TRIGGER_LABEL_BYTES) {
+                throw new IllegalArgumentException("Invalid blockeditor trigger label");
+            }
+            String pres = trig.resolvedPresentation();
+            if (!"popover".equals(pres) && !"sheet".equals(pres) && !"action".equals(pres)) {
+                throw new IllegalArgumentException("Unsupported blockeditor trigger presentation");
+            }
+            if (!trig.event.isEmpty() && !isSafeToken(trig.event)) {
+                throw new IllegalArgumentException("Invalid blockeditor trigger event");
+            }
+            if ("action".equals(pres) && trig.event.isEmpty()) {
+                throw new IllegalArgumentException("Action trigger requires event");
+            }
+            if (trig.items.size() > MAX_TRIGGER_ITEMS) {
+                throw new IllegalArgumentException("Too many trigger items");
+            }
+            totalItems += trig.items.size();
+            if (totalItems > MAX_TOTAL_TRIGGER_ITEMS) {
+                throw new IllegalArgumentException("Too many total trigger items");
+            }
+            Set<String> seenItems = new HashSet<>();
+            for (TriggerItem item : trig.items) {
+                if (item == null || !isSafeToken(item.id) || !seenItems.add(item.id)) {
+                    throw new IllegalArgumentException("Invalid or duplicate trigger item id");
+                }
+                if (item.label.trim().isEmpty() || utf8Len(item.label) > MAX_TRIGGER_ITEM_LABEL_BYTES) {
+                    throw new IllegalArgumentException("Invalid trigger item label");
+                }
+                if (utf8Len(item.subtitle) > MAX_TRIGGER_ITEM_SUBTITLE_BYTES) {
+                    throw new IllegalArgumentException("Invalid trigger item subtitle");
+                }
+                if (utf8Len(item.badge) > MAX_TRIGGER_ITEM_BADGE_BYTES) {
+                    throw new IllegalArgumentException("Invalid trigger item badge");
+                }
+                if (!item.tint.isEmpty() && !isValidHexColorRGB(item.tint)) {
+                    throw new IllegalArgumentException("Invalid trigger item tint");
+                }
+                if (utf8Len(item.keywords) > MAX_TRIGGER_ITEM_KEYWORDS_BYTES) {
+                    throw new IllegalArgumentException("Invalid trigger item keywords");
+                }
+                if (utf8Len(item.insertText) > MAX_INSERT_TEXT_BYTES) {
+                    throw new IllegalArgumentException("Invalid trigger item insertText");
+                }
+                if (!item.tokenLabel.isEmpty() && (item.tokenLabel.trim().isEmpty() || utf8Len(item.tokenLabel) > MAX_TOKEN_LABEL_BYTES)) {
+                    throw new IllegalArgumentException("Invalid trigger item tokenLabel");
+                }
+                if (!item.event.isEmpty() && !isSafeToken(item.event)) {
+                    throw new IllegalArgumentException("Invalid trigger item event");
+                }
+            }
+        }
+        return seenPrefixes;
+    }
+
+    private static void validateToolbarActions(List<ToolbarAction> actions, Set<String> declaredPrefixes) {
+        if (actions.size() > MAX_TOOLBAR_ACTIONS) {
+            throw new IllegalArgumentException("Too many blockeditor toolbarActions");
+        }
+        Set<String> seenIDs = new HashSet<>();
+        for (ToolbarAction act : actions) {
+            if (act == null || !isSafeToken(act.id) || !seenIDs.add(act.id)) {
+                throw new IllegalArgumentException("Invalid or duplicate toolbarAction id");
+            }
+            if (act.label.trim().isEmpty() || utf8Len(act.label) > MAX_TOOLBAR_ACTION_LABEL_BYTES) {
+                throw new IllegalArgumentException("Invalid toolbarAction label");
+            }
+            if (!act.icon.isEmpty() && (!isSafeToken(act.icon) || utf8Len(act.icon) > MAX_TOOLBAR_ACTION_ICON_BYTES)) {
+                throw new IllegalArgumentException("Invalid toolbarAction icon");
+            }
+            if (!act.triggerPrefix.isEmpty() && !declaredPrefixes.contains(act.triggerPrefix)) {
+                throw new IllegalArgumentException("toolbarAction references undeclared triggerPrefix");
+            }
+            if (utf8Len(act.insertText) > MAX_INSERT_TEXT_BYTES) {
+                throw new IllegalArgumentException("Invalid toolbarAction insertText");
+            }
+            if (!act.event.isEmpty() && !isSafeToken(act.event)) {
+                throw new IllegalArgumentException("Invalid toolbarAction event");
+            }
+        }
+    }
+
+    private static int utf8Len(String s) {
+        return s == null ? 0 : s.getBytes(StandardCharsets.UTF_8).length;
+    }
+
+    static boolean isValidTriggerPrefix(String prefix) {
+        if (prefix == null || prefix.length() < 1 || prefix.length() > 2) return false;
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = prefix.charAt(i);
+            if (c < 0x21 || c > 0x7e) return false;
+        }
+        return true;
+    }
+
+    static boolean isValidHexColorRGB(String hex) {
+        if (hex == null || hex.length() != 7 || hex.charAt(0) != '#') return false;
+        for (int i = 1; i < 7; i++) {
+            char c = hex.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    static int parseHexColorRGB(String hex, int fallback) {
+        if (!isValidHexColorRGB(hex)) return fallback;
+        try {
+            return 0xFF000000 | Integer.parseInt(hex.substring(1), 16);
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
+    private static boolean isWS(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+
+    private static boolean rangeOverlapsTokens(int start, int end, List<int[]> tokenBounds) {
+        if (tokenBounds == null) return false;
+        for (int[] b : tokenBounds) {
+            if (b != null && b.length >= 2 && start < b[1] && end > b[0]) return true;
+        }
+        return false;
+    }
+
+    static TriggerMatch detectTrigger(List<Trigger> triggers, String text, int cursor, List<int[]> tokenBounds) {
+        if (triggers == null || triggers.isEmpty() || text == null) return null;
+        int cur = Math.max(0, Math.min(cursor, text.length()));
+        int lineStart = cur;
+        while (lineStart > 0) {
+            char c = text.charAt(lineStart - 1);
+            if (c == '\n' || c == '\r') break;
+            lineStart--;
+        }
+        int wordStart = cur;
+        while (wordStart > lineStart && !isWS(text.charAt(wordStart - 1))) {
+            wordStart--;
+        }
+        TriggerMatch best = null;
+        for (Trigger trig : triggers) {
+            if (trig == null || trig.prefix.isEmpty()) continue;
+            String prefix = trig.prefix;
+            TriggerMatch candidate = null;
+            if ("[[".equals(prefix)) {
+                int idx = text.lastIndexOf("[[", cur - 1);
+                if (idx >= lineStart && idx + 2 <= cur) {
+                    String query = text.substring(idx + 2, cur);
+                    boolean boundaryOk = idx == lineStart || isWS(text.charAt(idx - 1));
+                    if (boundaryOk && !query.contains("]]") && !rangeOverlapsTokens(idx, cur, tokenBounds)) {
+                        candidate = new TriggerMatch(trig, prefix, query, idx, cur);
+                    }
+                }
+            } else {
+                if (wordStart + prefix.length() <= cur && text.startsWith(prefix, wordStart)) {
+                    if (!rangeOverlapsTokens(wordStart, cur, tokenBounds)) {
+                        String query = text.substring(wordStart + prefix.length(), cur);
+                        candidate = new TriggerMatch(trig, prefix, query, wordStart, cur);
+                    }
+                }
+            }
+            if (candidate != null) {
+                if (best == null || candidate.start > best.start
+                    || (candidate.start == best.start && candidate.prefix.length() > best.prefix.length())) {
+                    best = candidate;
+                }
+            }
+        }
+        return best;
+    }
+
+    static List<TriggerItem> filterTriggerItems(Trigger trigger, String query) {
+        if (trigger == null || trigger.items.isEmpty()) return Collections.emptyList();
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        if (q.isEmpty()) return new ArrayList<>(trigger.items);
+        List<TriggerItem> prefixMatches = new ArrayList<>();
+        List<TriggerItem> otherMatches = new ArrayList<>();
+        for (TriggerItem item : trigger.items) {
+            String lbl = item.label.toLowerCase(Locale.ROOT);
+            if (lbl.startsWith(q)) {
+                prefixMatches.add(item);
+                continue;
+            }
+            if (lbl.contains(q)
+                || item.subtitle.toLowerCase(Locale.ROOT).contains(q)
+                || item.badge.toLowerCase(Locale.ROOT).contains(q)
+                || item.keywords.toLowerCase(Locale.ROOT).contains(q)) {
+                otherMatches.add(item);
+            }
+        }
+        prefixMatches.addAll(otherMatches);
+        return prefixMatches;
+    }
+
+    static String serializeTokenizedText(String displayText, List<int[]> tokenBounds, List<String> tokenWireValues) {
+        if (displayText == null) return "";
+        if (tokenBounds == null || tokenWireValues == null || tokenBounds.isEmpty()) return displayText;
+        int n = Math.min(tokenBounds.size(), tokenWireValues.size());
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Arrays.sort(order, (a, b) -> Integer.compare(tokenBounds.get(a)[0], tokenBounds.get(b)[0]));
+        StringBuilder sb = new StringBuilder();
+        int pos = 0;
+        for (int idx : order) {
+            int[] bounds = tokenBounds.get(idx);
+            if (bounds == null || bounds.length < 2) continue;
+            int s = Math.max(pos, Math.min(bounds[0], displayText.length()));
+            int e = Math.max(s, Math.min(bounds[1], displayText.length()));
+            if (s > pos) sb.append(displayText, pos, s);
+            String wire = tokenWireValues.get(idx);
+            if (wire != null) sb.append(wire);
+            pos = e;
+        }
+        if (pos < displayText.length()) sb.append(displayText, pos, displayText.length());
+        return sb.toString();
     }
 
     static final class EnterEditResult {

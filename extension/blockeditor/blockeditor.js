@@ -4,6 +4,13 @@
   const SAVE_PATH = '/_blockeditor/save';
   const MAX_MARKDOWN_BYTES = 1024 * 1024;
   const MAX_BLOCKS = 2000;
+  const MAX_TRIGGERS = 8;
+  const MAX_TRIGGER_ITEMS = 250;
+  const MAX_TOTAL_TRIGGER_ITEMS = 500;
+  const MAX_INSERT_TEXT_BYTES = 1024;
+  const MAX_TOKEN_LABEL_BYTES = 96;
+  const MAX_TOOLBAR_ACTIONS = 8;
+  const MAX_TOOLBAR_ACTION_LABEL_BYTES = 32;
   const SINGLE_LINE_KINDS = new Set(['heading1', 'heading2', 'heading3', 'todo', 'bullet', 'numbered']);
   const KINDS = [
     { kind: 'heading1', label: 'Heading 1', shortcut: '#' },
@@ -60,8 +67,26 @@
     [data-gfw-blockeditor] .gfw-be-checked { text-decoration: line-through; opacity: .6; }
     [data-gfw-blockeditor] .gfw-be-controls { display: flex; gap: .2rem; flex: 0 0 auto; }
     [data-gfw-blockeditor] .gfw-be-btn { border: 1px solid var(--color-border, rgba(127,127,127,.25)); border-radius: .45rem; background: transparent; color: inherit; font: 600 .75rem/1.2 inherit; padding: .25rem .45rem; cursor: pointer; }
-    [data-gfw-blockeditor] .gfw-be-toolbar { display: flex; gap: .35rem; flex-wrap: wrap; }
+    [data-gfw-blockeditor] .gfw-be-action-btn { border: 1px solid color-mix(in srgb, var(--color-primary, #2563eb) 35%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--color-primary, #2563eb) 12%, transparent); color: var(--color-primary, #2563eb); font: 600 .75rem/1.2 inherit; padding: .3rem .65rem; cursor: pointer; }
+    [data-gfw-blockeditor] .gfw-be-toolbar { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
     [data-gfw-blockeditor] .gfw-be-slash { display: flex; gap: .35rem; flex-wrap: wrap; padding: .5rem; border-radius: .65rem; border: 1px solid var(--color-border, rgba(127,127,127,.25)); background: var(--color-surface, inherit); }
+    [data-gfw-blockeditor] .gfw-be-input-col { flex: 1 1 auto; min-width: 0; display: grid; gap: .25rem; }
+    [data-gfw-blockeditor] .gfw-be-tokens { display: flex; gap: .35rem; flex-wrap: wrap; }
+    [data-gfw-blockeditor] .gfw-be-token { display: inline-flex; align-items: center; gap: .25rem; padding: .15rem .45rem; border-radius: 999px; font: 600 .75rem/1.2 inherit; color: var(--gfw-token-tint, var(--color-primary, #2563eb)); background: color-mix(in srgb, var(--gfw-token-tint, var(--color-primary, #2563eb)) 15%, transparent); }
+    [data-gfw-blockeditor] .gfw-be-token-remove { border: 0; background: transparent; color: inherit; font: 700 .8rem/1 inherit; padding: 0 .1rem; cursor: pointer; opacity: .75; }
+    [data-gfw-blockeditor] .gfw-be-trigger-popover { display: grid; gap: .35rem; padding: .5rem; border-radius: .75rem; border: 1px solid var(--color-border, rgba(127,127,127,.25)); background: var(--color-surface, #fff); box-shadow: 0 8px 24px rgba(0,0,0,.12); }
+    [data-gfw-blockeditor] .gfw-be-trigger-header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; font: 600 .75rem/1.2 inherit; color: var(--color-text-muted, inherit); }
+    [data-gfw-blockeditor] .gfw-be-trigger-list { display: grid; gap: .25rem; max-height: 220px; overflow-y: auto; }
+    [data-gfw-blockeditor] .gfw-be-trigger-item { display: flex; align-items: center; gap: .55rem; width: 100%; text-align: left; border: 1px solid transparent; border-radius: .55rem; padding: .4rem .55rem; background: var(--color-surface-soft, rgba(127,127,127,.08)); color: inherit; cursor: pointer; }
+    [data-gfw-blockeditor] .gfw-be-trigger-item[aria-selected="true"] { border-color: var(--color-primary, #2563eb); background: color-mix(in srgb, var(--color-primary, #2563eb) 14%, transparent); }
+    [data-gfw-blockeditor] .gfw-be-trigger-dot { width: 8px; height: 8px; border-radius: 999px; flex: 0 0 auto; background: var(--gfw-token-tint, var(--color-primary, #2563eb)); }
+    [data-gfw-blockeditor] .gfw-be-trigger-meta { flex: 1 1 auto; min-width: 0; display: grid; gap: .1rem; }
+    [data-gfw-blockeditor] .gfw-be-trigger-label { font: 600 .85rem/1.25 inherit; }
+    [data-gfw-blockeditor] .gfw-be-trigger-sub { font-size: .75rem; color: var(--color-text-muted, inherit); }
+    [data-gfw-blockeditor] .gfw-be-trigger-badge { font: 600 .7rem/1.2 ui-monospace, monospace; padding: .15rem .4rem; border-radius: .4rem; background: color-mix(in srgb, var(--gfw-token-tint, var(--color-primary, #2563eb)) 15%, transparent); color: var(--gfw-token-tint, var(--color-primary, #2563eb)); }
+    [data-gfw-blockeditor] .gfw-be-trigger-sheet-backdrop { position: fixed; inset: 0; z-index: 999; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.35); padding: .75rem; }
+    [data-gfw-blockeditor] .gfw-be-trigger-sheet { width: min(520px, 100%); max-height: 75vh; display: grid; gap: .55rem; padding: .85rem; border-radius: 1rem; border: 1px solid var(--color-border, rgba(127,127,127,.25)); background: var(--color-surface, #fff); color: var(--color-text, inherit); }
+    [data-gfw-blockeditor] .gfw-be-trigger-sheet-search { width: 100%; box-sizing: border-box; padding: .45rem .65rem; border-radius: .55rem; border: 1px solid var(--color-border, rgba(127,127,127,.3)); background: transparent; color: inherit; font: 400 .9rem/1.3 inherit; }
   `;
 
   const el = (tag, text = '', attrs = {}) => {
@@ -85,6 +110,180 @@
   const isValidSaveSession = session => (
     typeof session === 'string' && session.startsWith('blk-') && session.length > 4 && isSafeToken(session)
   );
+
+  const utf8ByteLen = value => new TextEncoder().encode(typeof value === 'string' ? value : '').length;
+
+  const isValidTriggerPrefix = prefix => {
+    if (typeof prefix !== 'string' || prefix.length < 1 || prefix.length > 2) return false;
+    for (let i = 0; i < prefix.length; i++) {
+      const c = prefix.charCodeAt(i);
+      if (c < 0x21 || c > 0x7e) return false;
+    }
+    return true;
+  };
+
+  const isValidHexColorRGB = hex => typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex);
+
+  const isWS = ch => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+
+  const toolbarIconGlyph = icon => {
+    if (typeof icon !== 'string' || !icon) return '';
+    switch (icon.toLowerCase()) {
+      case 'at': case 'mention': return '@';
+      case 'hash': case 'tag': case 'channel': return '#';
+      case 'doc': case 'document': case 'page': case 'note': return '\u00a7';
+      case 'quote': case 'citation': case 'cite': return '\u201c';
+      case 'plus': case 'add': return '+';
+      case 'link': return '\u2197';
+      default: return '';
+    }
+  };
+
+  const setCSSVar = (node, prop, val) => {
+    if (!node) return;
+    if (!node.style) node.style = {};
+    if (typeof node.style.setProperty === 'function') node.style.setProperty(prop, val);
+    else node.style[prop] = val;
+  };
+
+  const serializeBlockText = block => {
+    const raw = typeof block.displayText === 'string' ? block.displayText : (typeof block.text === 'string' ? block.text : '');
+    const tokens = Array.isArray(block.tokens) ? block.tokens : [];
+    if (!tokens.length) return raw;
+    const sorted = [...tokens].sort((a, b) => a.start - b.start);
+    let out = '';
+    let pos = 0;
+    for (const tok of sorted) {
+      if (typeof tok.start !== 'number' || typeof tok.end !== 'number') continue;
+      if (tok.start < pos || tok.end > raw.length || tok.end <= tok.start) continue;
+      if (raw.slice(tok.start, tok.end) !== tok.label) continue;
+      if (tok.start > pos) out += raw.slice(pos, tok.start);
+      out += tok.wire;
+      pos = tok.end;
+    }
+    if (pos < raw.length) out += raw.slice(pos);
+    return out;
+  };
+
+  const syncBlockTokensOnEdit = (block, input) => {
+    const next = typeof input.value === 'string' ? input.value : '';
+    const prev = typeof block.displayText === 'string' ? block.displayText : block.text;
+    const tokens = Array.isArray(block.tokens) ? block.tokens : [];
+    if (!tokens.length || next === prev) {
+      block.displayText = next;
+      block.text = serializeBlockText(block);
+      return false;
+    }
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (prefix < minLen && prev[prefix] === next[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < (minLen - prefix) && prev[prev.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
+    const editStart = prefix;
+    const editOldEnd = prev.length - suffix;
+    const editNewEnd = next.length - suffix;
+    const delta = editNewEnd - editOldEnd;
+
+    let adjusted = next;
+    let extraShift = 0;
+    const kept = [];
+    for (const tok of [...tokens].sort((a, b) => a.start - b.start)) {
+      if (tok.end <= editStart) {
+        kept.push({ ...tok, start: tok.start + extraShift, end: tok.end + extraShift });
+      } else if (tok.start >= editOldEnd) {
+        kept.push({ ...tok, start: tok.start + delta + extraShift, end: tok.end + delta + extraShift });
+      } else {
+        if (tok.end > editOldEnd) {
+          const sufStart = editNewEnd + extraShift;
+          const sufEnd = Math.min(adjusted.length, tok.end + delta + extraShift);
+          if (sufEnd > sufStart) {
+            adjusted = adjusted.slice(0, sufStart) + adjusted.slice(sufEnd);
+            extraShift -= (sufEnd - sufStart);
+          }
+        }
+        if (tok.start < editStart) {
+          const preStart = Math.max(0, tok.start + extraShift);
+          const preEnd = Math.min(adjusted.length, editStart + extraShift);
+          if (preEnd > preStart) {
+            adjusted = adjusted.slice(0, preStart) + adjusted.slice(preEnd);
+            extraShift -= (preEnd - preStart);
+          }
+        }
+      }
+    }
+    const prevCount = tokens.length;
+    block.tokens = kept.filter(t => t.start >= 0 && t.end <= adjusted.length && adjusted.slice(t.start, t.end) === t.label);
+    if (adjusted !== next) {
+      input.value = adjusted;
+      const pos = Math.max(0, Math.min(editStart, adjusted.length));
+      if (typeof input.setSelectionRange === 'function') {
+        try { input.setSelectionRange(pos, pos); } catch {}
+      }
+    }
+    block.displayText = adjusted;
+    block.text = serializeBlockText(block);
+    return block.tokens.length !== prevCount;
+  };
+
+  const detectTrigger = (triggers, text, cursor, tokens) => {
+    if (!Array.isArray(triggers) || !triggers.length || typeof text !== 'string') return null;
+    const cur = Math.max(0, Math.min(typeof cursor === 'number' ? cursor : text.length, text.length));
+    let lineStart = cur;
+    while (lineStart > 0 && text[lineStart - 1] !== '\n' && text[lineStart - 1] !== '\r') lineStart--;
+    let wordStart = cur;
+    while (wordStart > lineStart && !isWS(text[wordStart - 1])) wordStart--;
+    const overlapsToken = (s, e) => Array.isArray(tokens) && tokens.some(t => s < t.end && e > t.start);
+
+    let best = null;
+    for (const trigger of triggers) {
+      if (!trigger || typeof trigger.prefix !== 'string' || !trigger.prefix.length) continue;
+      const prefix = trigger.prefix;
+      let candidate = null;
+      if (prefix === '[[') {
+        const idx = text.lastIndexOf('[[', cur - 1);
+        if (idx >= lineStart && idx + 2 <= cur) {
+          const query = text.slice(idx + 2, cur);
+          const boundaryOk = idx === lineStart || isWS(text[idx - 1]);
+          if (boundaryOk && !query.includes(']]') && !overlapsToken(idx, cur)) {
+            candidate = { trigger, prefix, query, start: idx, end: cur };
+          }
+        }
+      } else if (wordStart + prefix.length <= cur && text.slice(wordStart, wordStart + prefix.length) === prefix) {
+        if (!overlapsToken(wordStart, cur)) {
+          candidate = { trigger, prefix, query: text.slice(wordStart + prefix.length, cur), start: wordStart, end: cur };
+        }
+      }
+      if (candidate) {
+        if (!best || candidate.start > best.start || (candidate.start === best.start && candidate.prefix.length > best.prefix.length)) {
+          best = candidate;
+        }
+      }
+    }
+    return best;
+  };
+
+  const filterTriggerItems = (trigger, query) => {
+    const items = Array.isArray(trigger?.items) ? trigger.items : [];
+    const q = (typeof query === 'string' ? query : '').trim().toLowerCase();
+    if (!q) return items;
+    const prefixMatches = [];
+    const otherMatches = [];
+    for (const item of items) {
+      if (!item || typeof item.label !== 'string') continue;
+      const lbl = item.label.toLowerCase();
+      if (lbl.startsWith(q)) {
+        prefixMatches.push(item);
+        continue;
+      }
+      const sub = typeof item.subtitle === 'string' ? item.subtitle.toLowerCase() : '';
+      const badge = typeof item.badge === 'string' ? item.badge.toLowerCase() : '';
+      const kw = typeof item.keywords === 'string' ? item.keywords.toLowerCase() : '';
+      if (lbl.includes(q) || sub.includes(q) || badge.includes(q) || kw.includes(q)) {
+        otherMatches.push(item);
+      }
+    }
+    return [...prefixMatches, ...otherMatches];
+  };
 
   const parseOpeningFence = trimmed => {
     let count = 0;
@@ -330,6 +529,105 @@
       }
       saveSession = doc.saveSession;
     }
+    const triggers = [];
+    const declaredPrefixes = new Set();
+    if (doc.triggers !== undefined && doc.triggers !== null) {
+      if (!Array.isArray(doc.triggers) || doc.triggers.length > MAX_TRIGGERS) {
+        throw new Error('Invalid blockeditor triggers.');
+      }
+      let totalItems = 0;
+      for (const rawTrig of doc.triggers) {
+        if (!rawTrig || typeof rawTrig !== 'object' || Array.isArray(rawTrig)) {
+          throw new Error('Invalid blockeditor trigger entry.');
+        }
+        if (!isValidTriggerPrefix(rawTrig.prefix) || declaredPrefixes.has(rawTrig.prefix)) {
+          throw new Error('Invalid or duplicate blockeditor trigger prefix.');
+        }
+        declaredPrefixes.add(rawTrig.prefix);
+        const label = typeof rawTrig.label === 'string' ? rawTrig.label : '';
+        if (utf8ByteLen(label) > 64) throw new Error('Invalid blockeditor trigger label.');
+        const pres = typeof rawTrig.presentation === 'string' && rawTrig.presentation ? rawTrig.presentation : 'popover';
+        if (pres !== 'popover' && pres !== 'sheet' && pres !== 'action') {
+          throw new Error('Unsupported blockeditor trigger presentation.');
+        }
+        const event = typeof rawTrig.event === 'string' ? rawTrig.event : '';
+        if (event && !isSafeToken(event)) throw new Error('Invalid blockeditor trigger event.');
+        if (pres === 'action' && !event) throw new Error('Action trigger requires event.');
+        const items = [];
+        if (rawTrig.items !== undefined && rawTrig.items !== null) {
+          if (!Array.isArray(rawTrig.items) || rawTrig.items.length > MAX_TRIGGER_ITEMS) {
+            throw new Error('Invalid blockeditor trigger items.');
+          }
+          totalItems += rawTrig.items.length;
+          if (totalItems > MAX_TOTAL_TRIGGER_ITEMS) {
+            throw new Error('Too many blockeditor trigger items.');
+          }
+          const seenItems = new Set();
+          for (const rawItem of rawTrig.items) {
+            if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) {
+              throw new Error('Invalid blockeditor trigger item.');
+            }
+            if (!isSafeToken(rawItem.id) || seenItems.has(rawItem.id)) {
+              throw new Error('Invalid or duplicate trigger item id.');
+            }
+            seenItems.add(rawItem.id);
+            const itemLabel = typeof rawItem.label === 'string' ? rawItem.label : '';
+            if (!itemLabel.trim() || utf8ByteLen(itemLabel) > 128) {
+              throw new Error('Invalid trigger item label.');
+            }
+            const subtitle = typeof rawItem.subtitle === 'string' ? rawItem.subtitle : '';
+            const badge = typeof rawItem.badge === 'string' ? rawItem.badge : '';
+            const tint = typeof rawItem.tint === 'string' ? rawItem.tint : '';
+            const keywords = typeof rawItem.keywords === 'string' ? rawItem.keywords : '';
+            const insertText = typeof rawItem.insertText === 'string' ? rawItem.insertText : '';
+            const tokenLabel = typeof rawItem.tokenLabel === 'string' ? rawItem.tokenLabel : '';
+            const itemEvent = typeof rawItem.event === 'string' ? rawItem.event : '';
+            if (utf8ByteLen(subtitle) > 160 || utf8ByteLen(badge) > 32 || utf8ByteLen(keywords) > 160 ||
+                utf8ByteLen(insertText) > MAX_INSERT_TEXT_BYTES) {
+              throw new Error('Oversized trigger item field.');
+            }
+            if (tint && !isValidHexColorRGB(tint)) throw new Error('Invalid trigger item tint.');
+            if (tokenLabel && (!tokenLabel.trim() || utf8ByteLen(tokenLabel) > MAX_TOKEN_LABEL_BYTES)) {
+              throw new Error('Invalid trigger item tokenLabel.');
+            }
+            if (itemEvent && !isSafeToken(itemEvent)) throw new Error('Invalid trigger item event.');
+            items.push({ id: rawItem.id, label: itemLabel, subtitle, badge, tint, keywords, insertText, tokenLabel, event: itemEvent });
+          }
+        }
+        triggers.push({ prefix: rawTrig.prefix, label, presentation: pres, event, items });
+      }
+    }
+    const toolbarActions = [];
+    if (doc.toolbarActions !== undefined && doc.toolbarActions !== null) {
+      if (!Array.isArray(doc.toolbarActions) || doc.toolbarActions.length > MAX_TOOLBAR_ACTIONS) {
+        throw new Error('Invalid blockeditor toolbarActions.');
+      }
+      const seenActionIDs = new Set();
+      for (const rawAct of doc.toolbarActions) {
+        if (!rawAct || typeof rawAct !== 'object' || Array.isArray(rawAct)) {
+          throw new Error('Invalid blockeditor toolbarAction.');
+        }
+        if (!isSafeToken(rawAct.id) || seenActionIDs.has(rawAct.id)) {
+          throw new Error('Invalid or duplicate toolbarAction id.');
+        }
+        seenActionIDs.add(rawAct.id);
+        const actLabel = typeof rawAct.label === 'string' ? rawAct.label : '';
+        if (!actLabel.trim() || utf8ByteLen(actLabel) > MAX_TOOLBAR_ACTION_LABEL_BYTES) {
+          throw new Error('Invalid toolbarAction label.');
+        }
+        const icon = typeof rawAct.icon === 'string' ? rawAct.icon : '';
+        if (icon && (!isSafeToken(icon) || utf8ByteLen(icon) > 64)) throw new Error('Invalid toolbarAction icon.');
+        const triggerPrefix = typeof rawAct.triggerPrefix === 'string' ? rawAct.triggerPrefix : '';
+        if (triggerPrefix && !declaredPrefixes.has(triggerPrefix)) {
+          throw new Error('toolbarAction references undeclared triggerPrefix.');
+        }
+        const insertText = typeof rawAct.insertText === 'string' ? rawAct.insertText : '';
+        if (utf8ByteLen(insertText) > MAX_INSERT_TEXT_BYTES) throw new Error('Oversized toolbarAction insertText.');
+        const actEvent = typeof rawAct.event === 'string' ? rawAct.event : '';
+        if (actEvent && !isSafeToken(actEvent)) throw new Error('Invalid toolbarAction event.');
+        toolbarActions.push({ id: rawAct.id, label: actLabel, icon, triggerPrefix, insertText, event: actEvent });
+      }
+    }
     return {
       id: doc.id,
       title: typeof doc.title === 'string' ? doc.title : '',
@@ -339,23 +637,46 @@
       readOnly: Boolean(doc.readOnly),
       placeholder: typeof doc.placeholder === 'string' ? doc.placeholder : '',
       saveSession,
+      triggers,
+      toolbarActions,
     };
   };
 
-  const mount = (container, component) => {
+  const mount = (container, component, context = {}) => {
     let disposed = false;
     let generation = 0;
     let doc = parsePayload(component);
+    let componentActions = (component && component.actions && typeof component.actions === 'object') ? component.actions : {};
+    let componentDestinations = (component && component.destinations && typeof component.destinations === 'object') ? component.destinations : {};
+    const open = context && typeof context.open === 'function' ? context.open : null;
     let currentTitle = doc.title;
     let savedTitle = doc.title;
-    let blocks = parseMarkdown(doc.markdown);
-    if (!doc.readOnly && blocks.length === 0) blocks.push({ kind: 'paragraph', text: '', checked: false, language: '' });
+    const initBlock = b => ({
+      kind: b.kind,
+      text: b.text || '',
+      displayText: b.text || '',
+      checked: Boolean(b.checked),
+      language: b.language || '',
+      tokens: [],
+    });
+    let blocks = parseMarkdown(doc.markdown).map(initBlock);
+    if (!doc.readOnly && blocks.length === 0) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
     let savedMarkdown = renderMarkdown(blocks);
     let saving = false;
     let activeSaveSession = '';
     let slashTargetIndex = -1;
+    let activeBlockIndex = -1;
     let activeAbort = null;
     let blockInputs = [];
+    let blockTokenBars = [];
+    let activeTriggerMatch = null;
+    let activeTriggerBlockIndex = -1;
+    let activeTriggerItems = [];
+    let activeTriggerSelection = 0;
+    let activeTriggerSheet = null;
+    let dismissedTriggerKey = '';
+    let lastActionTriggerKey = '';
+    const builtInToolbarButtons = [];
 
     const root = el('section', '', { 'data-gfw-blockeditor': '', 'aria-label': 'Block editor' });
     const style = el('style', stylesheet);
@@ -386,6 +707,14 @@
     const subtitleEl = el('p', '', { class: 'gfw-be-subtitle' });
     const rule = el('hr', '', { class: 'gfw-be-rule' });
     const blocksEl = el('div', '', { class: 'gfw-be-blocks', 'data-gfw-be-blocks': '' });
+    const triggerPopover = el('div', '', {
+      class: 'gfw-be-trigger-popover',
+      role: 'listbox',
+      'aria-label': 'Suggestions',
+      'data-gfw-be-trigger-popover': '',
+      hidden: '',
+    });
+    const sheetHost = el('div', '', { 'data-gfw-be-sheet-host': '', hidden: '' });
     const slashMenu = el('div', '', {
       class: 'gfw-be-slash',
       role: 'menu',
@@ -399,10 +728,20 @@
       'data-gfw-be-toolbar': '',
     });
 
-    root.append(style, header, titleInput, subtitleEl, rule, blocksEl, slashMenu, toolbar);
+    root.append(style, header, titleInput, subtitleEl, rule, blocksEl, triggerPopover, slashMenu, toolbar, sheetHost);
 
     const isDirty = () => currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
     const canSave = () => !doc.readOnly && Boolean(doc.saveSession);
+
+    const emitEvent = eventKey => {
+      if (disposed || !eventKey || typeof open !== 'function') return;
+      const hasBinding =
+        (Object.prototype.hasOwnProperty.call(componentActions, eventKey) && componentActions[eventKey]) ||
+        (Object.prototype.hasOwnProperty.call(componentDestinations, eventKey) && componentDestinations[eventKey]);
+      if (hasBinding) {
+        open(eventKey);
+      }
+    };
 
     const updateStatus = (customText = '') => {
       if (customText) { statusEl.textContent = customText; return; }
@@ -410,6 +749,25 @@
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
       if (!doc.saveSession) { statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
       statusEl.textContent = isDirty() ? 'Unsaved changes' : 'Saved';
+    };
+
+    const rebuildToolbar = () => {
+      const customBtns = [];
+      if (!doc.readOnly && Array.isArray(doc.toolbarActions)) {
+        for (const act of doc.toolbarActions) {
+          const glyph = toolbarIconGlyph(act.icon);
+          const text = glyph ? `${glyph} ${act.label}` : act.label;
+          const btn = el('button', text, {
+            type: 'button',
+            class: 'gfw-be-action-btn',
+            'aria-label': act.label,
+            'data-gfw-be-action': act.id,
+          });
+          btn.addEventListener('click', () => handleCustomToolbarAction(act));
+          customBtns.push(btn);
+        }
+      }
+      toolbar.replaceChildren(...customBtns, ...builtInToolbarButtons);
     };
 
     const applyChrome = () => {
@@ -421,6 +779,8 @@
       saveBtn.hidden = !canSave();
       saveBtn.disabled = !canSave() || saving;
       toolbar.hidden = doc.readOnly;
+      rebuildToolbar();
+      if (doc.readOnly) closeTriggerUI(false);
       updateStatus();
     };
 
@@ -428,6 +788,7 @@
       if (index < 0 || index >= blockInputs.length) return;
       const target = blockInputs[index];
       if (!target || target.disabled) return;
+      activeBlockIndex = index;
       if (typeof target.focus === 'function') target.focus();
       if (typeof target.setSelectionRange === 'function') {
         const len = typeof target.value === 'string' ? target.value.length : 0;
@@ -449,6 +810,426 @@
       if (doc.readOnly) return;
       slashTargetIndex = index;
       slashMenu.hidden = false;
+    };
+
+    const closeTriggerSheet = (restoreFocus = false) => {
+      const prevIdx = activeTriggerSheet ? activeTriggerSheet.blockIndex : -1;
+      activeTriggerSheet = null;
+      sheetHost.replaceChildren();
+      sheetHost.hidden = true;
+      if (restoreFocus && prevIdx >= 0) {
+        focusBlockInput(prevIdx);
+      }
+    };
+
+    const closeTriggerUI = (rememberDismissed = false, restoreFocus = false) => {
+      if (rememberDismissed && activeTriggerMatch && activeTriggerBlockIndex >= 0) {
+        dismissedTriggerKey = `${activeTriggerBlockIndex}:${activeTriggerMatch.prefix}@${activeTriggerMatch.start}`;
+      }
+      const prevIdx = activeTriggerBlockIndex;
+      activeTriggerMatch = null;
+      activeTriggerBlockIndex = -1;
+      activeTriggerItems = [];
+      activeTriggerSelection = 0;
+      triggerPopover.replaceChildren();
+      triggerPopover.hidden = true;
+      closeTriggerSheet(false);
+      if (restoreFocus && prevIdx >= 0) {
+        focusBlockInput(prevIdx);
+      }
+    };
+
+    const renderBlockTokenBar = idx => {
+      const bar = blockTokenBars[idx];
+      const block = blocks[idx];
+      const input = blockInputs[idx];
+      if (!bar || !block) return;
+      const tokens = Array.isArray(block.tokens) ? block.tokens : [];
+      if (!tokens.length) {
+        bar.replaceChildren();
+        bar.hidden = true;
+        return;
+      }
+      const pills = tokens.map((tok, tokIdx) => {
+        const chip = el('span', '', {
+          class: 'gfw-be-token',
+          'data-gfw-be-token': tok.wire,
+        });
+        if (isValidHexColorRGB(tok.tint)) {
+          setCSSVar(chip, '--gfw-token-tint', tok.tint);
+        }
+        chip.append(el('span', tok.label));
+        if (!doc.readOnly) {
+          const rm = el('button', '\u00d7', {
+            type: 'button',
+            class: 'gfw-be-token-remove',
+            'aria-label': `Remove ${tok.label}`,
+          });
+          rm.addEventListener('click', e => {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            if (doc.readOnly || !input) return;
+            const cur = typeof input.value === 'string' ? input.value : '';
+            const s = tok.start;
+            let end = tok.end;
+            if (end < cur.length && cur[end] === ' ') end++;
+            const nextVal = cur.slice(0, s) + cur.slice(end);
+            const delta = -(end - s);
+            block.tokens = tokens
+              .filter((_, j) => j !== tokIdx)
+              .map(t => (t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
+            input.value = nextVal;
+            block.displayText = nextVal;
+            block.text = serializeBlockText(block);
+            renderBlockTokenBar(idx);
+            updateStatus();
+            focusBlockInput(idx, s);
+          });
+          chip.append(rm);
+        }
+        return chip;
+      });
+      bar.replaceChildren(...pills);
+      bar.hidden = false;
+    };
+
+    const applyTriggerItem = (item, match, blockIndex) => {
+      closeTriggerUI(false, false);
+      dismissedTriggerKey = '';
+      lastActionTriggerKey = '';
+
+      if (blockIndex >= 0 && blockIndex < blocks.length) {
+        const block = blocks[blockIndex];
+        const input = blockInputs[blockIndex];
+        if (input && block && block.kind !== 'divider') {
+          const cur = typeof input.value === 'string' ? input.value : '';
+          const start = Math.max(0, Math.min(match.start, cur.length));
+          const end = Math.max(start, Math.min(match.end, cur.length));
+          const removedLen = end - start;
+          let inserted = '';
+          let newToken = null;
+          if (item.insertText && item.tokenLabel) {
+            const endsWithSpace = item.insertText.endsWith(' ');
+            const wire = endsWithSpace ? item.insertText.slice(0, -1) : item.insertText;
+            const nextIsWs = end < cur.length && isWS(cur[end]);
+            const padSpace = endsWithSpace || (!item.insertText.endsWith('\n') && !nextIsWs);
+            inserted = item.tokenLabel + (padSpace ? ' ' : '');
+            newToken = {
+              start,
+              end: start + item.tokenLabel.length,
+              label: item.tokenLabel,
+              wire,
+              tint: item.tint || '',
+            };
+          } else if (item.insertText) {
+            inserted = item.insertText;
+          }
+          const delta = inserted.length - removedLen;
+          const nextVal = cur.slice(0, start) + inserted + cur.slice(end);
+          const shifted = (block.tokens || [])
+            .filter(t => t.end <= start || t.start >= end)
+            .map(t => (t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
+          if (newToken) shifted.push(newToken);
+          shifted.sort((a, b) => a.start - b.start);
+          block.tokens = shifted;
+          input.value = nextVal;
+          block.displayText = nextVal;
+          block.text = serializeBlockText(block);
+          renderBlockTokenBar(blockIndex);
+          updateStatus();
+          focusBlockInput(blockIndex, start + inserted.length);
+        }
+      }
+
+      if (item && item.event) {
+        emitEvent(item.event);
+      }
+    };
+
+    const makeTriggerItemButton = (item, selected, onPick) => {
+      const btn = el('button', '', {
+        type: 'button',
+        class: 'gfw-be-trigger-item',
+        role: 'option',
+        'aria-selected': selected ? 'true' : 'false',
+        'data-gfw-be-trigger-item': item.id,
+      });
+      if (isValidHexColorRGB(item.tint)) {
+        setCSSVar(btn, '--gfw-token-tint', item.tint);
+      }
+      const dot = el('span', '', { class: 'gfw-be-trigger-dot', 'aria-hidden': 'true' });
+      const meta = el('span', '', { class: 'gfw-be-trigger-meta' });
+      meta.append(el('span', item.label, { class: 'gfw-be-trigger-label' }));
+      if (item.subtitle) meta.append(el('span', item.subtitle, { class: 'gfw-be-trigger-sub' }));
+      btn.append(dot, meta);
+      if (item.badge) btn.append(el('span', item.badge, { class: 'gfw-be-trigger-badge' }));
+      btn.addEventListener('click', e => {
+        if (e && typeof e.preventDefault === 'function') e.preventDefault();
+        onPick(item);
+      });
+      return btn;
+    };
+
+    const renderTriggerPopover = () => {
+      if (!activeTriggerMatch || activeTriggerBlockIndex < 0) {
+        triggerPopover.replaceChildren();
+        triggerPopover.hidden = true;
+        return;
+      }
+      const trig = activeTriggerMatch.trigger;
+      const items = activeTriggerItems;
+      if (activeTriggerSelection < 0 || activeTriggerSelection >= items.length) {
+        activeTriggerSelection = 0;
+      }
+      const hdr = el('div', '', { class: 'gfw-be-trigger-header' });
+      hdr.append(el('span', trig.label || `Suggestions (${trig.prefix})`));
+      const closeBtn = el('button', '\u00d7', {
+        type: 'button',
+        class: 'gfw-be-btn',
+        'aria-label': 'Dismiss suggestions',
+        'data-gfw-be-trigger-dismiss': '',
+      });
+      closeBtn.addEventListener('click', () => closeTriggerUI(true, true));
+      hdr.append(closeBtn);
+
+      const list = el('div', '', { class: 'gfw-be-trigger-list' });
+      if (!items.length) {
+        list.append(el('span', 'No matching items', { class: 'gfw-be-trigger-sub' }));
+      } else {
+        const currentMatch = activeTriggerMatch;
+        const currentBlockIdx = activeTriggerBlockIndex;
+        items.slice(0, 50).forEach((item, idx) => {
+          list.append(makeTriggerItemButton(item, idx === activeTriggerSelection, picked => {
+            applyTriggerItem(picked, currentMatch, currentBlockIdx);
+          }));
+        });
+      }
+      triggerPopover.replaceChildren(hdr, list);
+      triggerPopover.hidden = false;
+    };
+
+    const openTriggerSheet = (match, blockIndex) => {
+      triggerPopover.replaceChildren();
+      triggerPopover.hidden = true;
+      let query = match.query || '';
+      let selection = 0;
+      let filtered = filterTriggerItems(match.trigger, query);
+
+      const backdrop = el('div', '', { class: 'gfw-be-trigger-sheet-backdrop' });
+      const dialog = el('div', '', {
+        class: 'gfw-be-trigger-sheet',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': match.trigger.label || `Insert ${match.prefix}`,
+        'data-gfw-be-trigger-sheet': '',
+      });
+      const hdr = el('div', '', { class: 'gfw-be-trigger-header' });
+      hdr.append(el('span', match.trigger.label || `Insert ${match.prefix}`));
+      const closeBtn = el('button', '\u00d7', {
+        type: 'button',
+        class: 'gfw-be-btn',
+        'aria-label': 'Close picker',
+        'data-gfw-be-trigger-sheet-close': '',
+      });
+      closeBtn.addEventListener('click', () => closeTriggerUI(true, true));
+      hdr.append(closeBtn);
+
+      const search = el('input', '', {
+        type: 'text',
+        class: 'gfw-be-trigger-sheet-search',
+        placeholder: 'Search\u2026',
+        'aria-label': 'Search suggestions',
+        'data-gfw-be-trigger-sheet-search': '',
+      });
+      search.value = query;
+
+      const list = el('div', '', { class: 'gfw-be-trigger-list', role: 'listbox' });
+
+      const renderSheetList = () => {
+        const latestTrig = doc.triggers.find(t => t.prefix === match.prefix) || match.trigger;
+        filtered = filterTriggerItems(latestTrig, query);
+        if (selection < 0 || selection >= filtered.length) selection = 0;
+        if (!filtered.length) {
+          list.replaceChildren(el('span', 'No matching items', { class: 'gfw-be-trigger-sub' }));
+          return;
+        }
+        const nodes = filtered.slice(0, 100).map((item, idx) => (
+          makeTriggerItemButton(item, idx === selection, picked => {
+            applyTriggerItem(picked, match, blockIndex);
+          })
+        ));
+        list.replaceChildren(...nodes);
+      };
+
+      search.addEventListener('input', () => {
+        query = search.value;
+        selection = 0;
+        renderSheetList();
+      });
+      search.addEventListener('keydown', e => {
+        if (!e) return;
+        if (e.key === 'Escape') {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          closeTriggerUI(true, true);
+        } else if (e.key === 'ArrowDown' && filtered.length) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          selection = (selection + 1) % filtered.length;
+          renderSheetList();
+        } else if (e.key === 'ArrowUp' && filtered.length) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          selection = (selection - 1 + filtered.length) % filtered.length;
+          renderSheetList();
+        } else if (e.key === 'Enter' && filtered.length) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          applyTriggerItem(filtered[selection] || filtered[0], match, blockIndex);
+        }
+      });
+
+      dialog.append(hdr, search, list);
+      backdrop.append(dialog);
+      sheetHost.replaceChildren(backdrop);
+      sheetHost.hidden = false;
+      activeTriggerSheet = { prefix: match.prefix, blockIndex, refresh: renderSheetList };
+      renderSheetList();
+      if (typeof search.focus === 'function') search.focus();
+    };
+
+    const evaluateTriggers = (idx, input, allowSideEffects) => {
+      if (disposed || doc.readOnly || !doc.triggers.length) {
+        closeTriggerUI(false, false);
+        return;
+      }
+      const block = blocks[idx];
+      if (!block || !input) {
+        closeTriggerUI(false, false);
+        return;
+      }
+      const raw = typeof input.value === 'string' ? input.value : '';
+      const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+      const match = detectTrigger(doc.triggers, raw, cursor, block.tokens);
+      if (!match) {
+        dismissedTriggerKey = '';
+        lastActionTriggerKey = '';
+        closeTriggerUI(false, false);
+        return;
+      }
+      const spanKey = `${idx}:${match.prefix}@${match.start}`;
+      if (dismissedTriggerKey === spanKey) {
+        activeTriggerMatch = null;
+        activeTriggerBlockIndex = -1;
+        triggerPopover.replaceChildren();
+        triggerPopover.hidden = true;
+        return;
+      }
+      activeTriggerMatch = match;
+      activeTriggerBlockIndex = idx;
+
+      if (match.trigger.presentation === 'action') {
+        triggerPopover.replaceChildren();
+        triggerPopover.hidden = true;
+        if (allowSideEffects && lastActionTriggerKey !== spanKey && match.trigger.event) {
+          lastActionTriggerKey = spanKey;
+          const nextVal = raw.slice(0, match.start) + raw.slice(match.end);
+          const delta = -(match.end - match.start);
+          block.tokens = (block.tokens || [])
+            .filter(t => t.end <= match.start || t.start >= match.end)
+            .map(t => (t.start >= match.end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
+          input.value = nextVal;
+          block.displayText = nextVal;
+          block.text = serializeBlockText(block);
+          if (typeof input.setSelectionRange === 'function') input.setSelectionRange(match.start, match.start);
+          renderBlockTokenBar(idx);
+          activeTriggerMatch = null;
+          activeTriggerBlockIndex = -1;
+          updateStatus();
+          emitEvent(match.trigger.event);
+        }
+      } else if (match.trigger.presentation === 'sheet') {
+        triggerPopover.replaceChildren();
+        triggerPopover.hidden = true;
+        if (allowSideEffects) {
+          openTriggerSheet(match, idx);
+        }
+      } else {
+        activeTriggerItems = filterTriggerItems(match.trigger, match.query);
+        activeTriggerSelection = 0;
+        renderTriggerPopover();
+      }
+    };
+
+    const ensureActiveBlock = () => {
+      if (activeBlockIndex >= 0 && activeBlockIndex < blocks.length && blockInputs[activeBlockIndex]) {
+        return activeBlockIndex;
+      }
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        if (blocks[i].kind !== 'divider' && blockInputs[i]) {
+          focusBlockInput(i);
+          return i;
+        }
+      }
+      if (blocks.length < MAX_BLOCKS) {
+        blocks.push(initBlock({ kind: 'paragraph', text: '' }));
+        renderBlocks({ index: blocks.length - 1, cursor: 0 });
+        return blocks.length - 1;
+      }
+      return -1;
+    };
+
+    const insertPlainAtCaret = (idx, text) => {
+      const block = blocks[idx];
+      const input = blockInputs[idx];
+      if (!block || !input) return;
+      const cur = typeof input.value === 'string' ? input.value : '';
+      const start = typeof input.selectionStart === 'number' ? Math.max(0, Math.min(input.selectionStart, cur.length)) : cur.length;
+      const end = typeof input.selectionEnd === 'number' ? Math.max(start, Math.min(input.selectionEnd, cur.length)) : start;
+      const nextVal = cur.slice(0, start) + text + cur.slice(end);
+      const delta = text.length - (end - start);
+      block.tokens = (block.tokens || [])
+        .filter(t => t.end <= start || t.start >= end)
+        .map(t => (t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t));
+      input.value = nextVal;
+      block.displayText = nextVal;
+      block.text = serializeBlockText(block);
+      renderBlockTokenBar(idx);
+      focusBlockInput(idx, start + text.length);
+      updateStatus();
+    };
+
+    const handleCustomToolbarAction = act => {
+      if (disposed || doc.readOnly || !act) return;
+      if (act.triggerPrefix) {
+        const trigger = doc.triggers.find(t => t.prefix === act.triggerPrefix);
+        if (trigger) {
+          const idx = ensureActiveBlock();
+          if (idx >= 0) {
+            const input = blockInputs[idx];
+            if (trigger.presentation === 'action') {
+              if (trigger.event) emitEvent(trigger.event);
+            } else if (trigger.presentation === 'sheet') {
+              const cur = typeof input.value === 'string' ? input.value : '';
+              const start = typeof input.selectionStart === 'number' ? Math.max(0, Math.min(input.selectionStart, cur.length)) : cur.length;
+              const end = typeof input.selectionEnd === 'number' ? Math.max(start, Math.min(input.selectionEnd, cur.length)) : start;
+              const match = { trigger, prefix: trigger.prefix, query: '', start, end };
+              activeTriggerMatch = match;
+              activeTriggerBlockIndex = idx;
+              openTriggerSheet(match, idx);
+            } else {
+              const cur = typeof input.value === 'string' ? input.value : '';
+              const start = typeof input.selectionStart === 'number' ? Math.max(0, Math.min(input.selectionStart, cur.length)) : cur.length;
+              const needsSpace = start > 0 && !isWS(cur[start - 1]);
+              insertPlainAtCaret(idx, (needsSpace ? ' ' : '') + trigger.prefix);
+              dismissedTriggerKey = '';
+              evaluateTriggers(idx, input, true);
+            }
+          }
+        }
+      }
+      if (act.insertText) {
+        const idx = ensureActiveBlock();
+        if (idx >= 0) insertPlainAtCaret(idx, act.insertText);
+      }
+      if (act.event) {
+        emitEvent(act.event);
+      }
     };
 
     const cancelInFlightSave = () => {
@@ -479,7 +1260,13 @@
     };
 
     root.addEventListener('keydown', e => {
-      if (e && e.key === 'Escape' && slashTargetIndex >= 0) {
+      if (!e || e.key !== 'Escape') return;
+      if (activeTriggerSheet || (!triggerPopover.hidden && activeTriggerMatch)) {
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+        closeTriggerUI(true, true);
+        return;
+      }
+      if (slashTargetIndex >= 0) {
         if (typeof e.preventDefault === 'function') e.preventDefault();
         closeSlash(true);
       }
@@ -496,13 +1283,15 @@
         if (slashTargetIndex >= 0 && slashTargetIndex < blocks.length) {
           const targetIdx = slashTargetIndex;
           const b = blocks[targetIdx];
-          if (b.text === '/') b.text = '';
+          if (b.text === '/') { b.text = ''; b.displayText = ''; }
           let focusIdx = targetIdx;
           if (spec.kind === 'divider') {
             b.kind = 'divider';
             b.text = '';
+            b.displayText = '';
+            b.tokens = [];
             if (blocks.length < MAX_BLOCKS) {
-              blocks.splice(targetIdx + 1, 0, { kind: 'paragraph', text: '', checked: false, language: '' });
+              blocks.splice(targetIdx + 1, 0, initBlock({ kind: 'paragraph', text: '' }));
               focusIdx = targetIdx + 1;
             }
           } else {
@@ -510,7 +1299,7 @@
             b.checked = false;
           }
           closeSlash();
-          renderBlocks({ index: focusIdx, cursor: b.text.length });
+          renderBlocks({ index: focusIdx, cursor: b.displayText.length });
           updateStatus();
         }
       });
@@ -524,15 +1313,16 @@
       });
       addBtn.addEventListener('click', () => {
         if (doc.readOnly || blocks.length >= MAX_BLOCKS) return;
-        blocks.push({ kind: spec.kind, text: '', checked: false, language: '' });
+        blocks.push(initBlock({ kind: spec.kind, text: '' }));
         if (spec.kind === 'divider' && blocks.length < MAX_BLOCKS) {
-          blocks.push({ kind: 'paragraph', text: '', checked: false, language: '' });
+          blocks.push(initBlock({ kind: 'paragraph', text: '' }));
         }
         closeSlash();
+        closeTriggerUI(false, false);
         renderBlocks({ index: blocks.length - 1, cursor: 0 });
         updateStatus();
       });
-      toolbar.append(addBtn);
+      builtInToolbarButtons.push(addBtn);
     }
 
     const slashCancelBtn = el('button', 'Cancel', {
@@ -546,11 +1336,14 @@
     });
     slashMenu.append(slashCancelBtn);
 
-    const splitBlockOnEnter = (idx, before, after) => {
+    const splitBlockOnEnter = (idx, before, after, selStart = before.length, selEnd = before.length) => {
       const block = blocks[idx];
+      closeTriggerUI(false, false);
       if (!before && !after && block.kind !== 'paragraph') {
         block.kind = 'paragraph';
         block.text = '';
+        block.displayText = '';
+        block.tokens = [];
         block.checked = false;
         closeSlash();
         renderBlocks({ index: idx, cursor: 0 });
@@ -558,13 +1351,25 @@
         return;
       }
       if (blocks.length < MAX_BLOCKS) {
-        block.text = before;
+        const origTokens = Array.isArray(block.tokens) ? block.tokens : [];
+        const beforeTokens = origTokens.filter(t => t.end <= selStart);
+        const afterTokens = origTokens
+          .filter(t => t.start >= selEnd)
+          .map(t => ({ ...t, start: t.start - selEnd, end: t.end - selEnd }));
+        block.displayText = before;
+        block.tokens = beforeTokens;
+        block.text = serializeBlockText(block);
         const nextKind = LIST_KINDS.has(block.kind) ? block.kind : 'paragraph';
-        blocks.splice(idx + 1, 0, { kind: nextKind, text: after, checked: false, language: '' });
+        const nextBlock = { kind: nextKind, displayText: after, tokens: afterTokens, text: '', checked: false, language: '' };
+        nextBlock.text = serializeBlockText(nextBlock);
+        blocks.splice(idx + 1, 0, nextBlock);
         closeSlash();
         renderBlocks({ index: idx + 1, cursor: 0 });
       } else {
-        block.text = after ? `${before} ${after}` : before;
+        const joined = after ? `${before} ${after}` : before;
+        block.displayText = joined;
+        block.tokens = [];
+        block.text = joined;
         closeSlash();
         renderBlocks({ index: idx, cursor: before.length });
       }
@@ -589,10 +1394,13 @@
       for (const [prefix, kind, checked] of shortcuts) {
         if (value.startsWith(prefix)) {
           blocks[idx].kind = kind;
-          blocks[idx].text = value.slice(prefix.length);
+          blocks[idx].displayText = value.slice(prefix.length);
+          blocks[idx].text = blocks[idx].displayText;
+          blocks[idx].tokens = [];
           blocks[idx].checked = checked;
           closeSlash();
-          renderBlocks({ index: idx, cursor: blocks[idx].text.length });
+          closeTriggerUI(false, false);
+          renderBlocks({ index: idx, cursor: blocks[idx].displayText.length });
           updateStatus();
           return true;
         }
@@ -601,9 +1409,12 @@
       if (trimmed === '---') {
         blocks[idx].kind = 'divider';
         blocks[idx].text = '';
+        blocks[idx].displayText = '';
+        blocks[idx].tokens = [];
         closeSlash();
+        closeTriggerUI(false, false);
         if (blocks.length < MAX_BLOCKS) {
-          blocks.splice(idx + 1, 0, { kind: 'paragraph', text: '', checked: false, language: '' });
+          blocks.splice(idx + 1, 0, initBlock({ kind: 'paragraph', text: '' }));
           renderBlocks({ index: idx + 1, cursor: 0 });
         } else {
           renderBlocks();
@@ -614,7 +1425,10 @@
       if (trimmed === '```') {
         blocks[idx].kind = 'code';
         blocks[idx].text = '';
+        blocks[idx].displayText = '';
+        blocks[idx].tokens = [];
         closeSlash();
+        closeTriggerUI(false, false);
         renderBlocks({ index: idx, cursor: 0 });
         updateStatus();
         return true;
@@ -625,6 +1439,7 @@
     const renderBlocks = (focusOptions = null) => {
       const rows = [];
       blockInputs = [];
+      blockTokenBars = [];
       let num = 0;
       for (let i = 0; i < blocks.length; i++) {
         const block = blocks[i];
@@ -641,6 +1456,7 @@
         if (block.kind === 'divider') {
           body.append(el('hr', '', { class: 'gfw-be-rule' }));
           blockInputs.push(null);
+          blockTokenBars.push(null);
         } else {
           if (block.kind === 'todo') {
             const cb = el('input', '', { type: 'checkbox', 'aria-label': 'Toggle checklist item' });
@@ -662,16 +1478,52 @@
             body.append(el('span', block.language ? block.language.toUpperCase() : 'CODE', { class: 'gfw-be-badge' }));
           }
 
+          const inputCol = el('div', '', { class: 'gfw-be-input-col' });
           const input = el('textarea', '', {
             class: 'gfw-be-input' + (block.kind === 'todo' && block.checked ? ' gfw-be-checked' : ''),
             rows: block.kind === 'code' ? '3' : '1',
             'aria-label': KIND_ARIA_LABELS[block.kind] || 'Block content',
             placeholder: block.kind === 'paragraph' && doc.placeholder ? doc.placeholder : `Type ${block.kind}\u2026`,
           });
-          input.value = block.text;
+          input.value = typeof block.displayText === 'string' ? block.displayText : block.text;
           input.disabled = doc.readOnly;
+          const tokenBar = el('div', '', {
+            class: 'gfw-be-tokens',
+            'data-gfw-be-tokens': '',
+            hidden: '',
+          });
+          input.addEventListener('focus', () => {
+            if (activeBlockIndex !== i && activeTriggerBlockIndex !== i) {
+              closeTriggerUI(false, false);
+            }
+            activeBlockIndex = i;
+          });
           input.addEventListener('keydown', e => {
             if (!e) return;
+            if (!triggerPopover.hidden && activeTriggerMatch && activeTriggerBlockIndex === i) {
+              if (e.key === 'ArrowDown' && activeTriggerItems.length) {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                activeTriggerSelection = (activeTriggerSelection + 1) % activeTriggerItems.length;
+                renderTriggerPopover();
+                return;
+              }
+              if (e.key === 'ArrowUp' && activeTriggerItems.length) {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                activeTriggerSelection = (activeTriggerSelection - 1 + activeTriggerItems.length) % activeTriggerItems.length;
+                renderTriggerPopover();
+                return;
+              }
+              if (e.key === 'Enter' && !e.isComposing && activeTriggerItems.length) {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                applyTriggerItem(activeTriggerItems[activeTriggerSelection] || activeTriggerItems[0], activeTriggerMatch, i);
+                return;
+              }
+              if (e.key === 'Escape') {
+                if (typeof e.preventDefault === 'function') e.preventDefault();
+                closeTriggerUI(true, true);
+                return;
+              }
+            }
             if (e.key === 'Escape' && slashTargetIndex >= 0) {
               if (typeof e.preventDefault === 'function') e.preventDefault();
               closeSlash(true);
@@ -682,29 +1534,40 @@
               const raw = input.value;
               const start = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
               const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : start;
-              splitBlockOnEnter(i, raw.slice(0, start), raw.slice(end));
+              splitBlockOnEnter(i, raw.slice(0, start), raw.slice(end), start, end);
             }
           });
           input.addEventListener('input', () => {
+            activeBlockIndex = i;
             if (SINGLE_LINE_KINDS.has(block.kind) && input.value.includes('\n')) {
               const nl = input.value.indexOf('\n');
-              splitBlockOnEnter(i, input.value.slice(0, nl), input.value.slice(nl + 1).replace(/\n/g, ' '));
+              splitBlockOnEnter(i, input.value.slice(0, nl), input.value.slice(nl + 1).replace(/\n/g, ' '), nl, nl + 1);
               return;
             }
-            block.text = input.value;
-            if (block.text === '/' && block.kind !== 'code') {
+            const tokensChanged = syncBlockTokensOnEdit(block, input);
+            if (tokensChanged) renderBlockTokenBar(i);
+            const hasTokens = Array.isArray(block.tokens) && block.tokens.length > 0;
+            const hasCustomSlash = doc.triggers.some(t => t.prefix === '/');
+            if (!hasTokens && !hasCustomSlash && block.displayText === '/' && block.kind !== 'code') {
+              closeTriggerUI(false, false);
               openSlash(i);
               updateStatus();
               return;
             }
-            if (slashTargetIndex >= 0 && (slashTargetIndex !== i || block.text !== '/')) {
+            if (slashTargetIndex >= 0 && (slashTargetIndex !== i || block.displayText !== '/')) {
               closeSlash();
             }
-            if (block.kind !== 'code' && applyShortcut(i, block.text)) return;
+            if (!hasTokens && block.kind !== 'code' && applyShortcut(i, block.displayText)) return;
+            evaluateTriggers(i, input, true);
             updateStatus();
           });
-          body.append(input);
+          inputCol.append(input, tokenBar);
+          body.append(inputCol);
           blockInputs.push(input);
+          blockTokenBars.push(tokenBar);
+          if (block.tokens && block.tokens.length) {
+            renderBlockTokenBar(i);
+          }
         }
 
         row.append(body);
@@ -715,6 +1578,7 @@
             up.addEventListener('click', () => {
               [blocks[i - 1], blocks[i]] = [blocks[i], blocks[i - 1]];
               closeSlash();
+              closeTriggerUI(false, false);
               renderBlocks({ index: i - 1 });
               updateStatus();
             });
@@ -725,6 +1589,7 @@
             down.addEventListener('click', () => {
               [blocks[i + 1], blocks[i]] = [blocks[i], blocks[i + 1]];
               closeSlash();
+              closeTriggerUI(false, false);
               renderBlocks({ index: i + 1 });
               updateStatus();
             });
@@ -733,8 +1598,9 @@
           const del = el('button', '\u00d7', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Delete block' });
           del.addEventListener('click', () => {
             blocks.splice(i, 1);
-            if (!blocks.length) blocks.push({ kind: 'paragraph', text: '', checked: false, language: '' });
+            if (!blocks.length) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
             closeSlash();
+            closeTriggerUI(false, false);
             renderBlocks({ index: Math.min(i, blocks.length - 1) });
             updateStatus();
           });
@@ -754,7 +1620,7 @@
       if (typeof e.preventDefault === 'function') e.preventDefault();
       if (!blocks.length || blocks[0].kind === 'divider') {
         if (blocks.length < MAX_BLOCKS) {
-          blocks.splice(0, 0, { kind: 'paragraph', text: '', checked: false, language: '' });
+          blocks.splice(0, 0, initBlock({ kind: 'paragraph', text: '' }));
           renderBlocks({ index: 0, cursor: 0 });
           updateStatus();
         }
@@ -766,6 +1632,7 @@
     titleInput.addEventListener('input', () => {
       currentTitle = titleInput.value;
       closeSlash();
+      closeTriggerUI(false, false);
       updateStatus();
     });
 
@@ -839,6 +1706,8 @@
     return {
       update(next) {
         const parsed = parsePayload(next);
+        componentActions = (next && next.actions && typeof next.actions === 'object') ? next.actions : {};
+        componentDestinations = (next && next.destinations && typeof next.destinations === 'object') ? next.destinations : {};
         const sameDoc = parsed.id === doc.id;
         const modeChanged = parsed.readOnly !== doc.readOnly;
         const sessionChanged = saving && activeSaveSession && parsed.saveSession !== activeSaveSession;
@@ -852,15 +1721,24 @@
         }
         applyChrome();
 
+        const refreshOpenTriggers = () => {
+          if (activeTriggerSheet) activeTriggerSheet.refresh();
+          if (!triggerPopover.hidden && activeTriggerBlockIndex >= 0 && blockInputs[activeTriggerBlockIndex]) {
+            evaluateTriggers(activeTriggerBlockIndex, blockInputs[activeTriggerBlockIndex], false);
+          }
+        };
+
         if (sameDoc && !modeChanged && !parsed.readOnly && (dirty || hasFocus || saving)) {
+          refreshOpenTriggers();
           return;
         }
-        const nextBlocks = parseMarkdown(parsed.markdown);
+        const nextBlocks = parseMarkdown(parsed.markdown).map(initBlock);
         if (!parsed.readOnly && nextBlocks.length === 0) {
-          nextBlocks.push({ kind: 'paragraph', text: '', checked: false, language: '' });
+          nextBlocks.push(initBlock({ kind: 'paragraph', text: '' }));
         }
         const nextMarkdown = renderMarkdown(nextBlocks);
         if (sameDoc && !modeChanged && parsed.title === savedTitle && nextMarkdown === savedMarkdown) {
+          refreshOpenTriggers();
           return;
         }
         cancelInFlightSave();
@@ -868,14 +1746,17 @@
         savedTitle = parsed.title;
         savedMarkdown = nextMarkdown;
         blocks = nextBlocks;
+        activeBlockIndex = -1;
         titleInput.value = currentTitle;
         closeSlash();
+        closeTriggerUI(false, false);
         renderBlocks();
         updateStatus();
       },
       dispose() {
         disposed = true;
         cancelInFlightSave();
+        closeTriggerUI(false, false);
         root.remove();
       },
     };

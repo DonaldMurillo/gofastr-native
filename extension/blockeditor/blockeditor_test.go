@@ -23,6 +23,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor/blockeditorbind"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
 func TestContract(t *testing.T) {
@@ -1316,5 +1317,632 @@ await new Promise(r => setImmediate(r));
 	cmd.Env = append(os.Environ(), "BLOCKEDITOR_JS="+string(script))
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WebView adapter test: %v\n%s", err, output)
+	}
+}
+
+func TestBlockWithActionsTriggersAndToolbarActions(t *testing.T) {
+	doc := blockeditor.Document{
+		ID:       "doc-rich",
+		Title:    "Design Spec",
+		Markdown: "# Summary\n\nDraft notes.",
+		Triggers: []blockeditor.Trigger{
+			{
+				Prefix:       "@",
+				Label:        "People",
+				Presentation: blockeditor.TriggerPresentationPopover,
+				Items: []blockeditor.TriggerItem{
+					{
+						ID:         "u-ada",
+						Label:      "Ada Lovelace",
+						Subtitle:   "Engineering",
+						Badge:      "lead",
+						Tint:       "#2563EB",
+						Keywords:   "math compiler",
+						InsertText: "[@Ada](user:u-ada)",
+						TokenLabel: "@Ada",
+						Event:      "mentioned_user",
+					},
+				},
+			},
+			{
+				Prefix:       "[[",
+				Label:        "Documents",
+				Presentation: blockeditor.TriggerPresentationSheet,
+				Items: []blockeditor.TriggerItem{
+					{
+						ID:         "d-arch",
+						Label:      "Architecture",
+						Subtitle:   "System overview",
+						Tint:       "#10B981",
+						InsertText: "[[doc:d-arch|Architecture]]",
+						TokenLabel: "Architecture",
+					},
+				},
+			},
+			{
+				Prefix:       ">",
+				Label:        "Citations",
+				Presentation: blockeditor.TriggerPresentationPopover,
+				Items: []blockeditor.TriggerItem{
+					{
+						ID:         "c-1",
+						Label:      "Design Principle",
+						Subtitle:   "Section 2",
+						InsertText: "> Keep contracts domain-agnostic.\n> — Engineering Guide",
+					},
+				},
+			},
+			{
+				Prefix:       ":",
+				Label:        "Quick Command",
+				Presentation: blockeditor.TriggerPresentationAction,
+				Event:        "open_quick_cmd",
+			},
+		},
+		ToolbarActions: []blockeditor.ToolbarAction{
+			{
+				ID:            "tb-mention",
+				Label:         "Mention",
+				Icon:          "at",
+				TriggerPrefix: "@",
+			},
+			{
+				ID:         "tb-cite",
+				Label:      "Cite",
+				Icon:       "quote",
+				InsertText: "> Citation\n> — Source",
+			},
+			{
+				ID:    "tb-export",
+				Label: "Export",
+				Icon:  "doc",
+				Event: "export_doc",
+			},
+		},
+	}
+	destinations := map[string]string{
+		"open_quick_cmd": "/commands",
+		"legacy_help":    "/help",
+	}
+	actions := map[string]string{
+		"mentioned_user": "record_mention",
+		"export_doc":     "run_export",
+	}
+
+	comp, err := blockeditor.BlockWithActions("editor", doc, destinations, actions)
+	if err != nil {
+		t.Fatalf("BlockWithActions: %v", err)
+	}
+	registry, err := extension.New(blockeditor.Definition())
+	if err != nil {
+		t.Fatalf("extension.New: %v", err)
+	}
+	if err := registry.ValidateComponent(comp); err != nil {
+		t.Fatalf("ValidateComponent: %v", err)
+	}
+	if !reflect.DeepEqual(comp.Actions, actions) {
+		t.Fatalf("actions = %v, want %v", comp.Actions, actions)
+	}
+	if !reflect.DeepEqual(comp.Destinations, destinations) {
+		t.Fatalf("destinations = %v, want %v", comp.Destinations, destinations)
+	}
+
+	var decoded blockeditor.Document
+	if err := extension.DecodeComponent(comp.Payload, &decoded); err != nil {
+		t.Fatalf("DecodeComponent: %v", err)
+	}
+	if !reflect.DeepEqual(decoded, doc) {
+		t.Fatalf("decoded document mismatch\nwant %#v\ngot  %#v", doc, decoded)
+	}
+
+	// Mutating caller maps after BlockWithActions must not mutate the frozen component.
+	actions["export_doc"] = "mutated"
+	if comp.Actions["export_doc"] != "run_export" {
+		t.Fatalf("component actions were not cloned: %v", comp.Actions)
+	}
+
+	// End-to-end nativeui route dispatch via Component.Actions and Component.Destinations.
+	var exported int
+	app, err := nativeui.NewWithExtensions("/doc", []extension.Definition{blockeditor.Definition()},
+		nativeui.Route{
+			Path: "/doc",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title:      "Editor",
+					Components: []extension.Component{comp},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"record_mention": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{Announcement: "Mention noted"}, nil
+				},
+				"run_export": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					exported++
+					return nativeui.Result{Announcement: "Exported"}, nil
+				},
+			},
+		},
+		nativeui.Route{
+			Path: "/commands",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Commands", Text: "Quick command palette"}, nil
+			},
+		},
+		nativeui.Route{
+			Path: "/help",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Help", Text: "Help center"}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("nativeui.NewWithExtensions: %v", err)
+	}
+
+	screen, err := app.Render(context.Background(), "/doc", nil)
+	if err != nil {
+		t.Fatalf("app.Render: %v", err)
+	}
+	if len(screen.Components) != 1 || screen.Components[0].Actions["export_doc"] != "run_export" {
+		t.Fatalf("rendered component actions missing: %+v", screen.Components)
+	}
+	res, err := app.Dispatch(context.Background(), "/doc", "run_export", nil)
+	if err != nil {
+		t.Fatalf("app.Dispatch(run_export): %v", err)
+	}
+	if exported != 1 || res.Announcement != "Exported" {
+		t.Fatalf("expected export action dispatch, exported=%d res=%+v", exported, res)
+	}
+}
+
+func TestBlockTriggersAndToolbarValidation(t *testing.T) {
+	baseDoc := func() blockeditor.Document {
+		return blockeditor.Document{ID: "doc-val"}
+	}
+
+	t.Run("too many triggers", func(t *testing.T) {
+		doc := baseDoc()
+		prefixes := []string{"@", "#", ":", ">", "/", "$", "+", "~", "!"}
+		for _, p := range prefixes {
+			doc.Triggers = append(doc.Triggers, blockeditor.Trigger{Prefix: p})
+		}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted > MaxTriggers")
+		}
+	})
+
+	t.Run("invalid and duplicate trigger prefixes", func(t *testing.T) {
+		for _, bad := range []string{"", " ", "@ ", "@@@", "\t", "é"} {
+			doc := baseDoc()
+			doc.Triggers = []blockeditor.Trigger{{Prefix: bad}}
+			if err := blockeditor.Validate(doc); err == nil {
+				t.Fatalf("accepted bad prefix %q", bad)
+			}
+		}
+		doc := baseDoc()
+		doc.Triggers = []blockeditor.Trigger{{Prefix: "@"}, {Prefix: "@"}}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted duplicate trigger prefix")
+		}
+	})
+
+	t.Run("presentation and required action event", func(t *testing.T) {
+		doc := baseDoc()
+		doc.Triggers = []blockeditor.Trigger{{Prefix: "@", Presentation: "modal"}}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted unsupported presentation")
+		}
+		doc.Triggers = []blockeditor.Trigger{{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction}}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted action trigger without event")
+		}
+		doc.Triggers = []blockeditor.Trigger{{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "../bad"}}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted action trigger with bad event token")
+		}
+	})
+
+	t.Run("trigger item limits and field validation", func(t *testing.T) {
+		// > MaxTriggerItems on one trigger.
+		doc := baseDoc()
+		items := make([]blockeditor.TriggerItem, blockeditor.MaxTriggerItems+1)
+		for i := range items {
+			items[i] = blockeditor.TriggerItem{ID: fmt.Sprintf("i%d", i), Label: "Item"}
+		}
+		doc.Triggers = []blockeditor.Trigger{{Prefix: "@", Items: items}}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted > MaxTriggerItems")
+		}
+
+		// > MaxTotalTriggerItems across triggers (250 + 250 + 1 = 501).
+		doc = baseDoc()
+		makeItems := func(n int) []blockeditor.TriggerItem {
+			out := make([]blockeditor.TriggerItem, n)
+			for i := range out {
+				out[i] = blockeditor.TriggerItem{ID: fmt.Sprintf("it-%d", i), Label: "L"}
+			}
+			return out
+		}
+		doc.Triggers = []blockeditor.Trigger{
+			{Prefix: "@", Items: makeItems(250)},
+			{Prefix: "#", Items: makeItems(250)},
+			{Prefix: ":", Items: makeItems(1)},
+		}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted > MaxTotalTriggerItems")
+		}
+
+		// Duplicate item id, bad tint, oversized fields, control chars.
+		badItems := []blockeditor.TriggerItem{
+			{ID: "", Label: "Ok"},
+			{ID: "../bad", Label: "Ok"},
+			{ID: "i1", Label: "   "},
+			{ID: "i1", Label: strings.Repeat("a", blockeditor.MaxTriggerItemLabel+1)},
+			{ID: "i1", Label: "Ok", Subtitle: strings.Repeat("s", blockeditor.MaxTriggerItemSubtitle+1)},
+			{ID: "i1", Label: "Ok", Badge: strings.Repeat("b", blockeditor.MaxTriggerItemBadge+1)},
+			{ID: "i1", Label: "Ok", Tint: "#FFF"},
+			{ID: "i1", Label: "Ok", Tint: "red"},
+			{ID: "i1", Label: "Ok", Tint: "#GGGGGG"},
+			{ID: "i1", Label: "Ok", Keywords: strings.Repeat("k", blockeditor.MaxTriggerItemKeywords+1)},
+			{ID: "i1", Label: "Ok", InsertText: strings.Repeat("x", blockeditor.MaxInsertTextBytes+1)},
+			{ID: "i1", Label: "Ok", InsertText: "bad\x00nul"},
+			{ID: "i1", Label: "Ok", TokenLabel: "   "},
+			{ID: "i1", Label: "Ok", TokenLabel: strings.Repeat("t", blockeditor.MaxTokenLabelBytes+1)},
+			{ID: "i1", Label: "Ok", Event: "bad event"},
+		}
+		for idx, bad := range badItems {
+			d := baseDoc()
+			d.Triggers = []blockeditor.Trigger{{Prefix: "@", Items: []blockeditor.TriggerItem{bad}}}
+			if err := blockeditor.Validate(d); err == nil {
+				t.Fatalf("case %d: accepted invalid trigger item %+v", idx, bad)
+			}
+		}
+
+		dupDoc := baseDoc()
+		dupDoc.Triggers = []blockeditor.Trigger{{
+			Prefix: "@",
+			Items: []blockeditor.TriggerItem{
+				{ID: "same", Label: "One"},
+				{ID: "same", Label: "Two"},
+			},
+		}}
+		if err := blockeditor.Validate(dupDoc); err == nil {
+			t.Fatal("accepted duplicate trigger item id")
+		}
+	})
+
+	t.Run("toolbar action limits and validation", func(t *testing.T) {
+		doc := baseDoc()
+		for i := 0; i <= blockeditor.MaxToolbarActions; i++ {
+			doc.ToolbarActions = append(doc.ToolbarActions, blockeditor.ToolbarAction{
+				ID: fmt.Sprintf("a%d", i), Label: "Btn", InsertText: "x",
+			})
+		}
+		if err := blockeditor.Validate(doc); err == nil {
+			t.Fatal("accepted > MaxToolbarActions")
+		}
+
+		badActions := []blockeditor.ToolbarAction{
+			{ID: "", Label: "Btn"},
+			{ID: "../bad", Label: "Btn"},
+			{ID: "a1", Label: "  "},
+			{ID: "a1", Label: strings.Repeat("l", blockeditor.MaxToolbarActionLabel+1)},
+			{ID: "a1", Label: "Btn", Icon: "bad icon"},
+			{ID: "a1", Label: "Btn", TriggerPrefix: "@"}, // undeclared triggerPrefix
+			{ID: "a1", Label: "Btn", InsertText: strings.Repeat("x", blockeditor.MaxInsertTextBytes+1)},
+			{ID: "a1", Label: "Btn", Event: "../bad"},
+		}
+		for idx, bad := range badActions {
+			d := baseDoc()
+			d.ToolbarActions = []blockeditor.ToolbarAction{bad}
+			if err := blockeditor.Validate(d); err == nil {
+				t.Fatalf("case %d: accepted invalid toolbar action %+v", idx, bad)
+			}
+		}
+
+		dupAct := baseDoc()
+		dupAct.ToolbarActions = []blockeditor.ToolbarAction{
+			{ID: "dup", Label: "One"},
+			{ID: "dup", Label: "Two"},
+		}
+		if err := blockeditor.Validate(dupAct); err == nil {
+			t.Fatal("accepted duplicate toolbarAction id")
+		}
+	})
+
+	t.Run("event bindings strictness", func(t *testing.T) {
+		doc := baseDoc()
+		doc.Triggers = []blockeditor.Trigger{
+			{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "cmd_ev"},
+		}
+		doc.ToolbarActions = []blockeditor.ToolbarAction{
+			{ID: "tb1", Label: "Run", Event: "tb_ev"},
+		}
+
+		// Unbound trigger event rejected.
+		if _, err := blockeditor.BlockWithActions("editor", doc, nil, map[string]string{"tb_ev": "do_tb"}); err == nil {
+			t.Fatal("accepted unbound trigger event")
+		}
+		// Unbound toolbar action event rejected.
+		if _, err := blockeditor.BlockWithActions("editor", doc, map[string]string{"cmd_ev": "/cmd"}, nil); err == nil {
+			t.Fatal("accepted unbound toolbar action event")
+		}
+		// Overlapping destination and action rejected.
+		if _, err := blockeditor.BlockWithActions("editor", doc,
+			map[string]string{"cmd_ev": "/cmd", "tb_ev": "/tb"},
+			map[string]string{"tb_ev": "do_tb"},
+		); err == nil {
+			t.Fatal("accepted overlapping destination and action key")
+		}
+		// Unreferenced action in component.Actions rejected.
+		if _, err := blockeditor.BlockWithActions("editor", doc,
+			map[string]string{"cmd_ev": "/cmd"},
+			map[string]string{"tb_ev": "do_tb", "unused_ev": "do_unused"},
+		); err == nil {
+			t.Fatal("accepted unreferenced action key in component.Actions")
+		}
+		// Invalid action value token rejected.
+		if _, err := blockeditor.BlockWithActions("editor", doc,
+			map[string]string{"cmd_ev": "/cmd"},
+			map[string]string{"tb_ev": "../bad"},
+		); err == nil {
+			t.Fatal("accepted invalid action ID")
+		}
+		// Valid split across destinations and actions succeeds.
+		if _, err := blockeditor.BlockWithActions("editor", doc,
+			map[string]string{"cmd_ev": "/cmd"},
+			map[string]string{"tb_ev": "do_tb"},
+		); err != nil {
+			t.Fatalf("valid split bindings rejected: %v", err)
+		}
+	})
+}
+
+func TestWebViewTriggersActionsAndTokens(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	script, err := os.ReadFile("blockeditor.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `'use strict';
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+
+class MockNode {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.children = [];
+    this.attributes = {};
+    this.listeners = {};
+    this.style = { setProperty(k, v) { this[k] = v; } };
+    this.textContent = '';
+    this.value = '';
+    this.checked = false;
+    this.disabled = false;
+    this.hidden = false;
+    this.parent = null;
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.focused = false;
+  }
+  focus() { this.focused = true; document.activeElement = this; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
+  setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'hidden') this.hidden = true; }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n.parent) n.parent.children = n.parent.children.filter(c => c !== n);
+      n.parent = this;
+      this.children.push(n);
+    }
+  }
+  replaceChildren(...nodes) {
+    for (const c of this.children) c.parent = null;
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (this.parent) {
+      this.parent.children = this.parent.children.filter(c => c !== this);
+      this.parent = null;
+    }
+  }
+  contains(node) { return node === this || this.children.some(c => c.contains(node)); }
+  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
+  dispatch(type, event) { for (const fn of this.listeners[type] || []) fn(event); }
+  findAll(pred) {
+    const out = [];
+    if (pred(this)) out.push(this);
+    for (const c of this.children) out.push(...c.findAll(pred));
+    return out;
+  }
+}
+
+const document = { activeElement: null, createElement: tag => new MockNode(tag) };
+const window = {};
+const savedBodies = [];
+const emittedEvents = [];
+const fetch = (url, opts) => {
+  const body = JSON.parse(opts.body);
+  if (!body.cancel) savedBodies.push(body);
+  return Promise.resolve({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+};
+const context = vm.createContext({
+  window, document, TextEncoder, AbortController, fetch,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise,
+});
+window.window = window;
+vm.runInContext(process.env.BLOCKEDITOR_JS, context);
+
+(async () => {
+const def = window.__gofastr_component_extension_definitions[0];
+const container = new MockNode('div');
+
+const makeSnapshot = (extraItems = []) => ({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-rich',
+    title: 'Notes',
+    markdown: 'Hello ',
+    saveSession: 'blk-triggers0001',
+    triggers: [
+      {
+        prefix: '@',
+        label: 'People',
+        presentation: 'popover',
+        items: [
+          { id: 'u1', label: 'Alice Chen', subtitle: 'Design', badge: 'lead', tint: '#3B82F6', keywords: 'ui', insertText: '[@Alice](user:u1)', tokenLabel: '@Alice', event: 'on_mention' },
+          { id: 'u2', label: 'Bob Lee', subtitle: 'Infra', insertText: '[@Bob](user:u2)', tokenLabel: '@Bob' },
+          ...extraItems,
+        ],
+      },
+      {
+        prefix: '[[',
+        label: 'Pages',
+        presentation: 'sheet',
+        items: [
+          { id: 'p1', label: 'Launch Plan', subtitle: 'Q4', tint: '#10B981', insertText: '[[page:p1]]', tokenLabel: 'Launch Plan' },
+          { id: 'p2', label: 'Roadmap', insertText: '[[page:p2]]', tokenLabel: 'Roadmap' },
+        ],
+      },
+      {
+        prefix: ':',
+        label: 'Commands',
+        presentation: 'action',
+        event: 'open_cmd',
+      },
+      {
+        prefix: '>',
+        label: 'Citations',
+        presentation: 'popover',
+        items: [
+          { id: 'c1', label: 'Principle', insertText: '> Ship small\n> — Team' },
+        ],
+      },
+    ],
+    toolbarActions: [
+      { id: 'tb_at', label: 'Mention', icon: 'at', triggerPrefix: '@' },
+      { id: 'tb_cite', label: 'Cite', icon: 'quote', insertText: '> Quoted\n> — Ref' },
+      { id: 'tb_ev', label: 'Publish', icon: 'doc', event: 'publish_doc' },
+    ],
+  }),
+  destinations: { open_cmd: '/commands' },
+  actions: { on_mention: 'handle_mention', publish_doc: 'handle_publish' },
+});
+
+const instance = def.mount(container, makeSnapshot(), { open: key => emittedEvents.push(key) });
+const inputs = () => container.findAll(n => n.tagName === 'TEXTAREA');
+const saveBtn = container.findAll(n => 'data-gfw-be-save' in n.attributes)[0];
+const popover = container.findAll(n => 'data-gfw-be-trigger-popover' in n.attributes)[0];
+const toolbar = container.findAll(n => 'data-gfw-be-toolbar' in n.attributes)[0];
+
+// 1. Custom toolbar actions rendered with aria-labels.
+const tbMention = container.findAll(n => n.attributes['data-gfw-be-action'] === 'tb_at')[0];
+const tbCite = container.findAll(n => n.attributes['data-gfw-be-action'] === 'tb_cite')[0];
+const tbPublish = container.findAll(n => n.attributes['data-gfw-be-action'] === 'tb_ev')[0];
+assert.ok(tbMention && tbCite && tbPublish, 'all 3 custom toolbar actions rendered');
+assert.ok(toolbar.children.every(b => typeof b.attributes['aria-label'] === 'string' && b.attributes['aria-label'].length > 0));
+
+// 2. Clicking toolbar action with event emits via context.open.
+tbPublish.dispatch('click');
+assert.deepEqual(emittedEvents, ['publish_doc']);
+
+// 3. Clicking toolbar action with triggerPrefix opens popover at caret & keyboard ArrowDown/ArrowUp/Enter selects token!
+let ta = inputs()[0];
+ta.focus();
+ta.setSelectionRange(ta.value.length, ta.value.length);
+tbMention.dispatch('click');
+assert.equal(popover.hidden, false, 'popover opened by toolbar triggerPrefix');
+let opts = popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes);
+assert.equal(opts.length, 2);
+assert.equal(opts[0].attributes['aria-selected'], 'true');
+
+let prevented = false;
+ta.dispatch('keydown', { key: 'ArrowDown', preventDefault() { prevented = true; } });
+assert.equal(prevented, true);
+opts = popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes);
+assert.equal(opts[1].attributes['aria-selected'], 'true');
+
+ta.dispatch('keydown', { key: 'ArrowUp', preventDefault() {} });
+ta.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+assert.equal(popover.hidden, true, 'Enter selected item and closed popover');
+assert.equal(ta.value, 'Hello @Alice ', 'display value uses tokenLabel');
+assert.deepEqual(emittedEvents, ['publish_doc', 'on_mention'], 'item.event emitted');
+const tokenPills = container.findAll(n => 'data-gfw-be-token' in n.attributes);
+assert.equal(tokenPills.length, 1);
+assert.equal(tokenPills[0].attributes['data-gfw-be-token'], '[@Alice](user:u1)');
+
+// 4. Typing [[ opens searchable modal sheet, filtering + Enter inserts second token!
+ta.value = 'Hello @Alice see [[Launch';
+ta.setSelectionRange(ta.value.length, ta.value.length);
+ta.dispatch('input');
+const sheet = container.findAll(n => 'data-gfw-be-trigger-sheet' in n.attributes)[0];
+assert.ok(sheet, 'sheet opened on [[');
+const searchInput = sheet.findAll(n => 'data-gfw-be-trigger-sheet-search' in n.attributes)[0];
+assert.equal(searchInput.value, 'Launch');
+searchInput.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+assert.equal(container.findAll(n => 'data-gfw-be-trigger-sheet' in n.attributes).length, 0, 'sheet closed on Enter');
+assert.equal(ta.value, 'Hello @Alice see Launch Plan ', 'sheet inserted tokenLabel');
+
+// 5. Saving serializes BOTH styled inline tokens to their exact wire insertText!
+saveBtn.dispatch('click');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(savedBodies.length, 1);
+assert.equal(savedBodies[0].markdown, 'Hello [@Alice](user:u1) see [[page:p1]]', 'tokens serialized to exact wire insertText');
+
+// 6. Atomic token deletion: backspacing one character off "Launch Plan" removes the whole token!
+ta.value = 'Hello @Alice see Launch Pla ';
+ta.dispatch('input');
+assert.equal(ta.value, 'Hello @Alice see  ', 'partial backspace removed token atomically');
+assert.equal(container.findAll(n => 'data-gfw-be-token' in n.attributes).length, 1, 'only first token remains');
+
+// 7. Escape dismisses popover cleanly.
+ta.value = 'Hello @Alice @b';
+ta.setSelectionRange(ta.value.length, ta.value.length);
+ta.dispatch('input');
+assert.equal(popover.hidden, false);
+ta.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+assert.equal(popover.hidden, true, 'Escape dismissed popover');
+
+// 8. Action trigger (:) removes prefix and emits bound destination event.
+ta.value = ':';
+ta.setSelectionRange(1, 1);
+ta.dispatch('input');
+assert.equal(ta.value, '', 'action trigger removed prefix');
+assert.equal(emittedEvents[emittedEvents.length - 1], 'open_cmd');
+
+// 9. Multi-line blockquote citation toolbar insertText round-trips cleanly on save!
+tbCite.dispatch('click');
+saveBtn.dispatch('click');
+await new Promise(r => setImmediate(r));
+await new Promise(r => setImmediate(r));
+assert.equal(savedBodies.length, 2);
+assert.equal(savedBodies[1].markdown, '> Quoted\n> — Ref');
+
+// 10. Live refresh updates open popover items without losing edits.
+ta.value = '@';
+ta.setSelectionRange(1, 1);
+ta.dispatch('input');
+assert.equal(popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes).length, 2);
+instance.update(makeSnapshot([{ id: 'u3', label: 'Cara Diaz', insertText: '[@Cara](user:u3)', tokenLabel: '@Cara' }]));
+assert.equal(popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes).length, 3, 'live refresh updated open trigger items');
+
+// 11. Invalid trigger payload rejected on mount.
+assert.throws(() => def.mount(new MockNode('div'), {
+  id: 'bad', name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({ id: 'd1', triggers: [{ prefix: ':', presentation: 'action' }] }),
+}, { open: () => {} }));
+
+instance.dispose();
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	cmd := exec.Command(node, "-e", harness)
+	cmd.Env = append(os.Environ(), "BLOCKEDITOR_JS="+string(script))
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("WebView triggers/actions/tokens test: %v\n%s", err, output)
 	}
 }
