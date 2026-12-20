@@ -274,6 +274,30 @@ enum ComposerChecks {
         precondition(MobileComposerScrollPolicy.isNearBottom(contentOffsetY: 960, contentHeight: 1200, viewportHeight: 500, topInset: 0, bottomInset: 308, threshold: 64))
         precondition(!MobileComposerScrollPolicy.isNearBottom(contentOffsetY: 200, contentHeight: 1200, viewportHeight: 500, topInset: 0, bottomInset: 308, threshold: 64))
 
+        // Pure viewport-resize pinning policy (keyboardLayoutGuide shrink / composer growth / hide).
+        let resizedAtBottom = MobileComposerScrollPolicy.pinnedOffsetOnViewportResize(
+            oldViewportHeight: 680, newViewportHeight: 380,
+            contentHeight: 1400, contentOffsetY: 728,
+            topInset: 0, bottomInset: 8
+        )
+        precondition(resizedAtBottom == 1028, "at bottom + viewport shrink must pin to new maxY (got \(String(describing: resizedAtBottom)))")
+        let resizedShortChat = MobileComposerScrollPolicy.pinnedOffsetOnViewportResize(
+            oldViewportHeight: 680, newViewportHeight: 380,
+            contentHeight: 520, contentOffsetY: 0,
+            topInset: 0, bottomInset: 8
+        )
+        precondition(resizedShortChat == 148, "short chat becoming scrollable on shrink must pin to new maxY (got \(String(describing: resizedShortChat)))")
+        precondition(MobileComposerScrollPolicy.pinnedOffsetOnViewportResize(
+            oldViewportHeight: 680, newViewportHeight: 380,
+            contentHeight: 1400, contentOffsetY: 120,
+            topInset: 0, bottomInset: 8
+        ) == nil, "scrolled up + viewport shrink must not jump to bottom")
+        precondition(MobileComposerScrollPolicy.pinnedOffsetOnViewportResize(
+            oldViewportHeight: 380, newViewportHeight: 680,
+            contentHeight: 1400, contentOffsetY: 1028,
+            topInset: 0, bottomInset: 8
+        ) == nil, "viewport growth (keyboard hide) must return nil")
+
         // Multiline composer with leading/trailing accessories on a Screen.View with ViewScroll.
         let multiBackend = ComposerBackend()
         multiBackend.enableViewMode()
@@ -476,6 +500,239 @@ enum ComposerChecks {
             bottomInset: viewScroll.adjustedContentInset.bottom
         )
         precondition(viewScroll.contentOffset.y >= pinnedAfterSend - 2, "sending a message on Screen.View with autoScroll=true must scroll to bottom after refresh (got \(viewScroll.contentOffset.y), expected >= \(pinnedAfterSend - 2))")
+
+        // Real-device keyboardLayoutGuide viewport-resize regression suite.
+        // Replaces bar.bottomAnchor == keyboardLayoutGuide.topAnchor with an
+        // explicit controllable bottom offset constraint so we can drive real
+        // Auto Layout viewport shrinks/grows BEFORE keyboard notifications fire.
+        func makeViewportRaceController(spacerHeight: Int) throws -> (NativeScreenController, MobileComposerBar, UIScrollView, NSLayoutConstraint, ComposerBackend) {
+            let b = ComposerBackend()
+            b.enableViewMode()
+            let h = host(b, root: "/chat")
+            let r = try decoder.decode(MobileReply.self, from: Data("""
+                {"version":1,"instance":"race","screen":{
+                  "route":"/chat","title":"Race","view":{
+                    "kind":"scroll","id":"race-scroll","axis":"vertical","children":[
+                      {"kind":"text","text":"First message"},
+                      {"kind":"spacer","style":{"height":\(spacerHeight)}},
+                      {"kind":"text","text":"Final message"}
+                    ]
+                  },
+                  "composer":{
+                    "action":"send","valueKey":"body","placeholder":"Message…","sendLabel":"Send",
+                    "autoScroll":true,"multiline":true
+                  }
+                }}
+                """.utf8))
+            let vc = NativeScreenController(r.screen!, host: h, reply: r)
+            vc.loadViewIfNeeded()
+            let cBar = vc.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            for c in vc.view.constraints where (c.firstItem === cBar && c.firstAttribute == .bottom) || (c.secondItem === cBar && c.secondAttribute == .bottom) {
+                c.isActive = false
+            }
+            let kbBottom = cBar.bottomAnchor.constraint(equalTo: vc.view.bottomAnchor, constant: 0)
+            kbBottom.isActive = true
+            vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 736)
+            vc.view.layoutIfNeeded()
+            vc.viewDidLayoutSubviews()
+            let sv = vc.view.subviews.compactMap { v -> UIScrollView? in
+                func findSV(_ root: UIView) -> UIScrollView? {
+                    if let s = root as? UIScrollView, !(s is UITextView) { return s }
+                    for sub in root.subviews { if let f = findSV(sub) { return f } }
+                    return nil
+                }
+                return findSV(v)
+            }.first!
+            // Calibrate vc.view height so scroll.bounds.height == 680 exactly.
+            let delta = 680 - sv.bounds.height
+            vc.view.frame = CGRect(x: 0, y: 0, width: 390, height: 736 + delta)
+            vc.view.layoutIfNeeded()
+            vc.viewDidLayoutSubviews()
+            sv.layoutIfNeeded()
+            precondition(abs(sv.bounds.height - 680) < 1, "expected calibrated viewport height 680, got \(sv.bounds.height)")
+            return (vc, cBar, sv, kbBottom, b)
+        }
+
+        // Test 1: Exact keyboardLayoutGuide race (bounds shrink 680 -> 380 BEFORE handleKeyboardNotification).
+        let (race1VC, _, race1Scroll, race1KbBottom, _) = try makeViewportRaceController(spacerHeight: 1360)
+        precondition(race1Scroll.contentSize.height >= 1380, "Test 1 content must overflow 680pt viewport (got \(race1Scroll.contentSize.height))")
+        let race1OldMaxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race1Scroll.contentSize.height,
+            viewportHeight: race1Scroll.bounds.height,
+            topInset: race1Scroll.adjustedContentInset.top,
+            bottomInset: race1Scroll.adjustedContentInset.bottom
+        )
+        race1Scroll.contentOffset = CGPoint(x: 0, y: race1OldMaxY)
+        // Shrink viewport 680 -> 380 BEFORE keyboard notification fires.
+        race1KbBottom.constant = -300
+        race1VC.view.setNeedsLayout()
+        race1VC.view.layoutIfNeeded()
+        race1Scroll.layoutIfNeeded()
+        precondition(abs(race1Scroll.bounds.height - 380) < 1, "Test 1 expected shrunk viewport 380, got \(race1Scroll.bounds.height)")
+        let race1ExpectedBeforeKbNote = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race1Scroll.contentSize.height,
+            viewportHeight: race1Scroll.bounds.height,
+            topInset: race1Scroll.adjustedContentInset.top,
+            bottomInset: race1Scroll.adjustedContentInset.bottom
+        )
+        precondition(abs(race1Scroll.contentOffset.y - race1ExpectedBeforeKbNote) < 1,
+            "Test 1: keyboardLayoutGuide bounds shrink must pin immediately (got \(race1Scroll.contentOffset.y), want \(race1ExpectedBeforeKbNote))")
+        let race1KbNote = Notification(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: race1VC.view.bounds.maxY, width: 390, height: 0)),
+                UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0)
+            ]
+        )
+        race1VC.handleKeyboardNotification(race1KbNote, hiding: false)
+        let race1ExpectedAfterKbNote = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race1Scroll.contentSize.height,
+            viewportHeight: race1Scroll.bounds.height,
+            topInset: race1Scroll.adjustedContentInset.top,
+            bottomInset: race1Scroll.adjustedContentInset.bottom
+        )
+        precondition(abs(race1Scroll.contentOffset.y - race1ExpectedAfterKbNote) < 1,
+            "Test 1: scroll must remain pinned to newMaxY after handleKeyboardNotification (got \(race1Scroll.contentOffset.y), want \(race1ExpectedAfterKbNote))")
+
+        // Test 1b: Plain UIScrollView (contentScroll, no onBoundsHeightChange) shrinks BEFORE handleKeyboardNotification.
+        let plainRaceBackend = ComposerBackend()
+        let plainRaceHost = host(plainRaceBackend, root: "/chat")
+        let longText = (1...80).map { "Message line \($0)" }.joined(separator: "\n")
+        let plainRaceReply = try decoder.decode(MobileReply.self, from: Data("""
+            {"version":1,"instance":"plain-race","screen":{"route":"/chat","title":"Plain","text":"\(longText.replacingOccurrences(of: "\n", with: "\\n"))",
+             "composer":{"action":"send","valueKey":"body","placeholder":"Message…","autoScroll":true}}}
+            """.utf8))
+        let plainRaceVC = NativeScreenController(plainRaceReply.screen!, host: plainRaceHost, reply: plainRaceReply)
+        plainRaceVC.loadViewIfNeeded()
+        let plainRaceBar = plainRaceVC.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        for c in plainRaceVC.view.constraints where (c.firstItem === plainRaceBar && c.firstAttribute == .bottom) || (c.secondItem === plainRaceBar && c.secondAttribute == .bottom) {
+            c.isActive = false
+        }
+        let plainRaceKbBottom = plainRaceBar.bottomAnchor.constraint(equalTo: plainRaceVC.view.bottomAnchor, constant: 0)
+        plainRaceKbBottom.isActive = true
+        plainRaceVC.view.frame = CGRect(x: 0, y: 0, width: 390, height: 736)
+        plainRaceVC.view.layoutIfNeeded()
+        plainRaceVC.viewDidLayoutSubviews()
+        let plainRaceScroll = plainRaceVC.view.subviews.compactMap { $0 as? UIScrollView }.first!
+        plainRaceScroll.layoutIfNeeded()
+        let plainOldMaxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: plainRaceScroll.contentSize.height,
+            viewportHeight: plainRaceScroll.bounds.height,
+            topInset: plainRaceScroll.adjustedContentInset.top,
+            bottomInset: plainRaceScroll.adjustedContentInset.bottom
+        )
+        precondition(plainOldMaxY > 200, "Test 1b text scroll must overflow viewport")
+        plainRaceScroll.contentOffset = CGPoint(x: 0, y: plainOldMaxY)
+        // Shrink bounds BEFORE handleKeyboardNotification without calling viewDidLayoutSubviews first.
+        plainRaceKbBottom.constant = -300
+        plainRaceVC.view.setNeedsLayout()
+        plainRaceVC.view.layoutIfNeeded()
+        plainRaceScroll.layoutIfNeeded()
+        plainRaceVC.handleKeyboardNotification(race1KbNote, hiding: false)
+        let plainNewMaxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: plainRaceScroll.contentSize.height,
+            viewportHeight: plainRaceScroll.bounds.height,
+            topInset: plainRaceScroll.adjustedContentInset.top,
+            bottomInset: plainRaceScroll.adjustedContentInset.bottom
+        )
+        precondition(abs(plainRaceScroll.contentOffset.y - plainNewMaxY) < 1,
+            "Test 1b: plain UIScrollView shrunk before handleKeyboardNotification must pin using prior viewport height (got \(plainRaceScroll.contentOffset.y), want \(plainNewMaxY))")
+
+        // Test 2: Short chat (contentHeight ~520 < oldHeight 680, offsetY = 0) becomes scrollable on keyboard show.
+        let (race2VC, _, race2Scroll, race2KbBottom, _) = try makeViewportRaceController(spacerHeight: 480)
+        precondition(race2Scroll.contentSize.height > 480 && race2Scroll.contentSize.height < 640,
+            "Test 2 content should fit in 680pt but overflow 380pt (got \(race2Scroll.contentSize.height))")
+        race2Scroll.contentOffset = CGPoint(x: 0, y: 0)
+        race2KbBottom.constant = -300
+        race2VC.view.setNeedsLayout()
+        race2VC.view.layoutIfNeeded()
+        race2Scroll.layoutIfNeeded()
+        race2VC.handleKeyboardNotification(race1KbNote, hiding: false)
+        let race2NewMaxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race2Scroll.contentSize.height,
+            viewportHeight: race2Scroll.bounds.height,
+            topInset: race2Scroll.adjustedContentInset.top,
+            bottomInset: race2Scroll.adjustedContentInset.bottom
+        )
+        precondition(race2NewMaxY > 100, "Test 2 shrunk short chat must require scrolling (newMaxY=\(race2NewMaxY), contentH=\(race2Scroll.contentSize.height), boundsH=\(race2Scroll.bounds.height), inset=\(race2Scroll.adjustedContentInset))")
+        precondition(abs(race2Scroll.contentOffset.y - race2NewMaxY) < 1,
+            "Test 2: short chat becoming scrollable on keyboard show must pin to bottom (got \(race2Scroll.contentOffset.y), want \(race2NewMaxY))")
+
+        // Test 3: Scrolled up (offsetY = 120) stays at 120 across keyboard show (680->380), composer growth (380->320), and keyboard hide (320->680).
+        let (race3VC, race3Bar, race3Scroll, race3KbBottom, _) = try makeViewportRaceController(spacerHeight: 1360)
+        let race3TextView = find(UITextView.self, "native.composer.input", in: race3Bar)!
+        race3Scroll.contentOffset = CGPoint(x: 0, y: 120)
+        // (a) Keyboard show: 680 -> 380
+        race3KbBottom.constant = -300
+        race3VC.view.setNeedsLayout()
+        race3VC.view.layoutIfNeeded()
+        race3Scroll.layoutIfNeeded()
+        race3VC.handleKeyboardNotification(race1KbNote, hiding: false)
+        precondition(abs(race3Scroll.contentOffset.y - 120) < 1, "Test 3a: scrolled-up chat must stay at 120 on keyboard show (got \(race3Scroll.contentOffset.y))")
+        // (b) Composer growth: ~380 -> ~320
+        race3TextView.text = "Line 1\nLine 2\nLine 3\nLine 4"
+        race3Bar.textViewDidChange(race3TextView)
+        race3VC.view.setNeedsLayout()
+        race3VC.view.layoutIfNeeded()
+        race3Scroll.layoutIfNeeded()
+        precondition(race3Scroll.bounds.height < 365, "Test 3b: multiline composer growth must shrink scroll viewport (got \(race3Scroll.bounds.height))")
+        precondition(abs(race3Scroll.contentOffset.y - 120) < 1, "Test 3b: scrolled-up chat must stay at 120 on composer growth (got \(race3Scroll.contentOffset.y))")
+        // (c) Keyboard hide: ~320 -> ~680
+        race3TextView.text = ""
+        race3Bar.textViewDidChange(race3TextView)
+        race3KbBottom.constant = 0
+        race3VC.view.setNeedsLayout()
+        race3VC.view.layoutIfNeeded()
+        race3Scroll.layoutIfNeeded()
+        race3VC.handleKeyboardNotification(kbHide, hiding: true)
+        precondition(abs(race3Scroll.contentOffset.y - 120) < 1, "Test 3c: scrolled-up chat must stay at 120 on keyboard hide (got \(race3Scroll.contentOffset.y))")
+
+        // Test 4: Keyboard hide while at/near bottom does NOT force-scroll back down mid-drag.
+        let (race4VC, _, race4Scroll, race4KbBottom, _) = try makeViewportRaceController(spacerHeight: 1360)
+        let race4NoKbMaxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race4Scroll.contentSize.height,
+            viewportHeight: race4Scroll.bounds.height,
+            topInset: race4Scroll.adjustedContentInset.top,
+            bottomInset: race4Scroll.adjustedContentInset.bottom
+        )
+        race4Scroll.contentOffset = CGPoint(x: 0, y: race4NoKbMaxY)
+        race4KbBottom.constant = -300
+        race4VC.view.setNeedsLayout()
+        race4VC.view.layoutIfNeeded()
+        race4Scroll.layoutIfNeeded()
+        // Simulate user starting to drag upward (above no-keyboard bottom) as keyboard dismisses (380 -> 680).
+        let midDragOffset = race4NoKbMaxY - 40
+        race4Scroll.contentOffset = CGPoint(x: 0, y: midDragOffset)
+        race4KbBottom.constant = 0
+        race4VC.view.setNeedsLayout()
+        race4VC.view.layoutIfNeeded()
+        race4Scroll.layoutIfNeeded()
+        race4VC.handleKeyboardNotification(kbHide, hiding: true)
+        precondition(abs(race4Scroll.contentOffset.y - midDragOffset) < 1,
+            "Test 4: keyboard hide (380->680) must not snap scroll back down to bottom (got \(race4Scroll.contentOffset.y), want \(midDragOffset))")
+
+        // Test 5: Explicit Send while scrolled up at 120 jumps to bottom after refresh.
+        let (race5VC, race5Bar, race5Scroll, _, race5Backend) = try makeViewportRaceController(spacerHeight: 1360)
+        let race5TextView = find(UITextView.self, "native.composer.input", in: race5Bar)!
+        let race5Send = find(UIButton.self, "native.composer.send", in: race5Bar)!
+        race5Scroll.contentOffset = CGPoint(x: 0, y: 120)
+        let race5OpensBefore = race5Backend.commands.filter { $0 == "open" }.count
+        race5TextView.text = "Hello from scrolled up"
+        race5Bar.textViewDidChange(race5TextView)
+        race5Send.sendActions(for: .touchUpInside)
+        wait("Test 5: send refresh did not complete") {
+            race5Backend.commands.filter { $0 == "open" }.count > race5OpensBefore && !race5VC.navigationBlocked
+        }
+        settle()
+        let race5Pinned = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: race5Scroll.contentSize.height,
+            viewportHeight: race5Scroll.bounds.height,
+            topInset: race5Scroll.adjustedContentInset.top,
+            bottomInset: race5Scroll.adjustedContentInset.bottom
+        )
+        precondition(race5Scroll.contentOffset.y >= race5Pinned - 2,
+            "Test 5: explicit send while scrolled up must jump to bottom (got \(race5Scroll.contentOffset.y), want >= \(race5Pinned - 2))")
     }
 }
 `)

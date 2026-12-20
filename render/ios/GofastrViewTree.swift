@@ -3379,6 +3379,10 @@ class MobileScrollView: UIScrollView {
     /// view's own bounds, preventing outer overlay scroll views from contending
     /// with nested inner scroll views when the overlay already fits on screen.
     var disableScrollWhenFitting = false
+    /// Invoked with (oldHeight, newHeight) whenever bounds.height changes by
+    /// more than 0.5pt after the scroll view has laid out with a non-zero height.
+    var onBoundsHeightChange: ((CGFloat, CGFloat) -> Void)?
+    private var lastLayoutBoundsHeight: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3395,6 +3399,14 @@ class MobileScrollView: UIScrollView {
     override func layoutSubviews() {
         super.layoutSubviews()
         updateScrollEnabledForFit()
+        let currentHeight = bounds.height
+        if currentHeight > 0 {
+            let previousHeight = lastLayoutBoundsHeight
+            lastLayoutBoundsHeight = currentHeight
+            if previousHeight > 0, abs(currentHeight - previousHeight) > 0.5 {
+                onBoundsHeightChange?(previousHeight, currentHeight)
+            }
+        }
     }
 
     private func updateScrollEnabledForFit() {
