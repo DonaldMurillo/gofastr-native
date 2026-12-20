@@ -81,6 +81,9 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		if err := r.run("compile "+f.name+" extension", "xcrun", args...); err != nil {
 			return err
 		}
+		if err := addIOSPrivacyManifest(r, ext, bundle); err != nil {
+			return err
+		}
 		if signer != nil {
 			if err := signer.sign(r, f.name+" extension", ext.ID, bundle); err != nil {
 				return err

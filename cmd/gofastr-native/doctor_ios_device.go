@@ -14,7 +14,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-type deviceDoctorOptions struct{ app, pkg, device, scheme, require string }
+type deviceDoctorOptions struct {
+	app, pkg, device, scheme, require string
+	allowAppStore                     bool
+}
 
 func usableDevice(device devicekit.Device, selection string) bool {
 	return installableDevice(device, selection) && device.State == "connected" && device.DDI
@@ -252,7 +255,7 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 		add("provisioning profile decode", false, err.Error(), "inspect the existing profile in Xcode; doctor never changes it")
 		return checks
 	}
-	profileCheck, err := inspectProvisioning(profile, info.Identifier, team, devices, now)
+	profileCheck, err := inspectProvisioningMode(profile, info.Identifier, team, devices, now, options.allowAppStore)
 	add("provisioning expiry/team/app/device match", err == nil, profileCheck, "use an unexpired matching existing profile allowing the selected device; provisioning/signing changes require the owner outside doctor")
 	return checks
 }

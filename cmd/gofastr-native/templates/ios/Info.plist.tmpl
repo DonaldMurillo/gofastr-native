@@ -8,7 +8,9 @@
 	<string>{{xml .Name}}</string>
 	<key>CFBundleExecutable</key>
 	<string>{{xml .Exe}}</string>
-	<key>CFBundleIdentifier</key>
+{{if .Icon}}	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
+{{end}}	<key>CFBundleIdentifier</key>
 	<string>{{xml .ID}}</string>
 {{if .URLScheme}}	<key>CFBundleURLTypes</key>
 	<array>
@@ -35,7 +37,26 @@
 	</array>
 	<key>DTPlatformName</key>
 	<string>{{xml .IOSPlatform}}</string>
-	<key>LSRequiresIPhoneOS</key>
+{{if .IOSBuildMetadata.SDKName}}{{if .IOSBuildMetadata.MachineOSBuild}}	<key>BuildMachineOSBuild</key>
+	<string>{{xml .IOSBuildMetadata.MachineOSBuild}}</string>
+{{end}}	<key>DTCompiler</key>
+	<string>{{xml .IOSBuildMetadata.Compiler}}</string>
+	<key>DTPlatformBuild</key>
+	<string>{{xml .IOSBuildMetadata.PlatformBuild}}</string>
+	<key>DTPlatformVersion</key>
+	<string>{{xml .IOSBuildMetadata.PlatformVersion}}</string>
+	<key>DTSDKBuild</key>
+	<string>{{xml .IOSBuildMetadata.SDKBuild}}</string>
+	<key>DTSDKName</key>
+	<string>{{xml .IOSBuildMetadata.SDKName}}</string>
+	<key>DTXcode</key>
+	<string>{{xml .IOSBuildMetadata.Xcode}}</string>
+	<key>DTXcodeBuild</key>
+	<string>{{xml .IOSBuildMetadata.XcodeBuild}}</string>
+{{end}}{{if .IOSDevice}}	<key>ITSAppUsesNonExemptEncryption</key>
+{{if .IOSNonExemptEncryption}}	<true/>
+{{else}}	<false/>
+{{end}}{{end}}	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>{{xml .MinOS}}</string>
@@ -114,6 +135,13 @@
 	<key>UISupportedInterfaceOrientations</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>

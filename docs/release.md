@@ -157,14 +157,28 @@ The CLI decodes each profile with `security cms -D` and classifies it:
 | --- | --- | --- |
 | development | device list, `get-task-allow` true | `--profile debug` |
 | ad hoc | device list, `get-task-allow` false | `--profile release` |
-| App Store | no device list | refused |
+| App Store | no device list, `get-task-allow` false | `--profile release` (build only, requires `--icon`) |
 | enterprise | `ProvisionsAllDevices` | refused |
 
-App Store distribution needs more than a signature: an asset-catalog app icon
-(actool), a privacy manifest, `DT*` build metadata, and an upload tool. None of
-those exist here yet, so an App Store profile is refused with that list rather
-than producing an IPA that App Store Connect would reject. Enterprise
-distribution is out of scope.
+App Store builds require `--profile release`, `--build-number`, an explicit
+(non-wildcard) App ID on every profile, and `--icon <1024x1024 opaque PNG>`.
+Every profile in one build must have the same kind (all ad hoc or all App Store).
+Enterprise distribution is out of scope.
+
+For iOS builds, `--icon` compiles an `AppIcon.appiconset` into `Assets.car`
+and legacy PNGs via `xcrun actool` and merges the icon dictionary into
+`Info.plist`. Each `.app` and `.appex` also receives a `PrivacyInfo.xcprivacy`
+manifest declaring the runtime's required-reason APIs (`UserDefaults`,
+`FileTimestamp`, and `SystemBootTime`); pass `--ios-privacy-manifest <path>` to
+supply your own manifest. Device builds record Xcode and SDK `DT*` metadata
+(`DTCompiler`, `DTPlatformBuild`, `DTPlatformVersion`, `DTSDKBuild`,
+`DTSDKName`, `DTXcode`, `DTXcodeBuild`, `BuildMachineOSBuild`) and
+`ITSAppUsesNonExemptEncryption` (default `false`; pass
+`--ios-non-exempt-encryption` to set `true`). App Store signing uses
+`codesign --timestamp` and includes `beta-reports-active` when granted by the
+profile. `run --platform ios-device` refuses App Store profiles because App
+Store IPAs install only through TestFlight or App Store Connect; validate and
+upload the built IPA with `xcrun altool` or Apple Transporter.
 
 Each profile must also match `--team-id`, be unexpired, cover `<prefix>.<id>`,
 include the signing certificate, and grant every entitlement the build asks
@@ -235,6 +249,7 @@ store checks as **NOT RUN** even when a separate development run passed.
 | Launch on an ARM64 Android phone | NOT RUN |
 | Play Console upload of the AAB | NOT RUN |
 | Install and launch an ad hoc release IPA on a registered iPhone | NOT RUN |
+| Upload an App Store release IPA to App Store Connect | NOT RUN |
 | Share extension and widget through the app-group container on device | NOT RUN |
 | Keychain isolation on device (extension cannot read the app's item) | NOT RUN |
 
