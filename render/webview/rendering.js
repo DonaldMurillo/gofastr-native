@@ -1,6 +1,15 @@
 (() => {
   'use strict';
   const namePattern = /^[a-z][a-z0-9.-]{0,79}\/v[1-9][0-9]{0,2}$/;
+  const tokenPattern = /^[A-Za-z0-9_.:-]{1,128}$/;
+  const isSafeToken = value => typeof value === 'string' && tokenPattern.test(value) && value !== '.' && value !== '..';
+  const validEventMap = (map, valueCheck) => {
+    if (map === undefined || map === null) return true;
+    if (typeof map !== 'object' || Array.isArray(map)) return false;
+    const keys = Object.keys(map);
+    if (keys.length > 200) return false;
+    return keys.every(key => isSafeToken(key) && valueCheck(map[key]));
+  };
   const adapters = names => {
     if (!Array.isArray(names) || new Set(names).size !== names.length) throw new Error('Invalid selected component extensions.');
     const definitions = window.__gofastr_component_extension_definitions || [];
@@ -34,8 +43,11 @@
       const selected = adapters(options.names || []);
       const identifiers = new Set();
       for (const snapshot of snapshots) {
-        if (!snapshot || typeof snapshot.id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(snapshot.id) || ['.', '..'].includes(snapshot.id) || identifiers.has(snapshot.id) ||
-            typeof snapshot.payload !== 'string' || new TextEncoder().encode(snapshot.payload).length > 2 * 1024 * 1024) {
+        if (!snapshot || !isSafeToken(snapshot.id) || identifiers.has(snapshot.id) ||
+            typeof snapshot.payload !== 'string' || new TextEncoder().encode(snapshot.payload).length > 2 * 1024 * 1024 ||
+            !validEventMap(snapshot.destinations, value => typeof value === 'string' && value.length > 0 && new TextEncoder().encode(value).length <= 4096) ||
+            !validEventMap(snapshot.actions, isSafeToken) ||
+            Object.keys(snapshot.actions || {}).some(key => Object.hasOwn(snapshot.destinations || {}, key))) {
           throw new Error('Invalid or oversized component snapshot.');
         }
         identifiers.add(snapshot.id);
@@ -100,7 +112,8 @@
               open: key => {
                 const source = entry.snapshot;
                 const current = () => entry.active && entry.generation === generation && !disposed && root.isConnected &&
-                  entry.snapshot === source && typeof key === 'string' && Object.hasOwn(source.destinations || {}, key);
+                  entry.snapshot === source && typeof key === 'string' &&
+                  (Object.hasOwn(source.actions || {}, key) || Object.hasOwn(source.destinations || {}, key));
                 if (current()) return open?.(source, key, current);
               },
             });

@@ -646,7 +646,7 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			}
 		}
 	}
-	if err := app.validateRenderingComponents(&screen); err != nil {
+	if err := app.validateRenderingComponents(&screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "components", err)
 	}
 	if screen.Video != nil {

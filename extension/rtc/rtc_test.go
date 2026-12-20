@@ -541,6 +541,123 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	}
 }
 
+func TestBlockWithActionsValidationAndBackwardsCompatibility(t *testing.T) {
+	session := rtc.Session{
+		ID:          "call-act",
+		Room:        "room-act",
+		Title:       "Action Call",
+		Mode:        rtc.ModeHuddle,
+		Kind:        rtc.KindAudio,
+		State:       rtc.StateActive,
+		LeaveEvent:  "leave_call",
+		EndAllEvent: "end_all_call",
+	}
+	registry, err := extension.New(rtc.Definition())
+	if err != nil {
+		t.Fatalf("extension.New: %v", err)
+	}
+
+	// Both events bound in actions (no destinations).
+	actions := map[string]string{
+		"leave_call":   "leave_action",
+		"end_all_call": "end_all_action",
+	}
+	comp, err := rtc.BlockWithActions("call_stage", session, nil, actions)
+	if err != nil {
+		t.Fatalf("BlockWithActions(actions only): %v", err)
+	}
+	if err := registry.ValidateComponent(comp); err != nil {
+		t.Fatalf("ValidateComponent(actions only): %v", err)
+	}
+	if comp.Destinations != nil || !reflect.DeepEqual(comp.Actions, actions) {
+		t.Fatalf("unexpected bindings: dests=%v actions=%v", comp.Destinations, comp.Actions)
+	}
+	// Mutating caller map must not mutate component.
+	actions["leave_call"] = "mutated"
+	if comp.Actions["leave_call"] != "leave_action" {
+		t.Fatal("BlockWithActions did not clone actions map")
+	}
+
+	// Mixed binding: LeaveEvent in actions, EndAllEvent in destinations.
+	mixed, err := rtc.BlockWithActions("call_stage", session,
+		map[string]string{"end_all_call": "/calls/end"},
+		map[string]string{"leave_call": "leave_action"},
+	)
+	if err != nil {
+		t.Fatalf("BlockWithActions(mixed): %v", err)
+	}
+	if err := registry.ValidateComponent(mixed); err != nil {
+		t.Fatalf("ValidateComponent(mixed): %v", err)
+	}
+
+	// Existing Block signature keeps Actions nil.
+	legacy, err := rtc.Block("call_stage", session, map[string]string{
+		"leave_call":   "/calls/leave",
+		"end_all_call": "/calls/end",
+	})
+	if err != nil {
+		t.Fatalf("Block: %v", err)
+	}
+	if legacy.Actions != nil {
+		t.Fatalf("Block unexpectedly populated Actions: %v", legacy.Actions)
+	}
+
+	// Reject overlap, missing event, extra action key, unsafe key/value.
+	badCases := []struct {
+		name         string
+		destinations map[string]string
+		actions      map[string]string
+	}{
+		{
+			name:         "leave bound in both",
+			destinations: map[string]string{"leave_call": "/calls/leave", "end_all_call": "/calls/end"},
+			actions:      map[string]string{"leave_call": "leave_action"},
+		},
+		{
+			name:         "endAll bound in both",
+			destinations: map[string]string{"end_all_call": "/calls/end"},
+			actions:      map[string]string{"leave_call": "leave_action", "end_all_call": "end_action"},
+		},
+		{
+			name:    "missing endAll",
+			actions: map[string]string{"leave_call": "leave_action"},
+		},
+		{
+			name:    "missing leave",
+			actions: map[string]string{"end_all_call": "end_action"},
+		},
+		{
+			name:    "extra unreferenced action key",
+			actions: map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "extra": "extra_action"},
+		},
+		{
+			name:    "empty action id",
+			actions: map[string]string{"leave_call": "", "end_all_call": "end_action"},
+		},
+		{
+			name:    "unsafe action id",
+			actions: map[string]string{"leave_call": "../bad", "end_all_call": "end_action"},
+		},
+		{
+			name:    "unsafe action key",
+			actions: map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "../bad": "x"},
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := rtc.BlockWithActions("call_stage", session, tc.destinations, tc.actions); err == nil {
+				t.Fatalf("BlockWithActions accepted %s", tc.name)
+			}
+			tampered := comp
+			tampered.Destinations = tc.destinations
+			tampered.Actions = tc.actions
+			if err := registry.ValidateComponent(tampered); err == nil {
+				t.Fatalf("ValidateComponent accepted %s", tc.name)
+			}
+		})
+	}
+}
+
 func TestValidateComponentSessionPayloads(t *testing.T) {
 	validate := rtc.Definition().ValidateComponent
 	marshalPayload := func(s rtc.Session) string {
@@ -2372,9 +2489,30 @@ instance.update({
 });
 assert.ok(fetchCalls.some(c => c.opts.keepalive === true && JSON.parse(c.opts.body).op === 'close' && JSON.parse(c.opts.body).session === 'rtc-0123456789abcdef'));
 
-// Destination check before open(eventKey): clicking End All when end_all_call is missing from destinations must NOT emit!
+// Destination check before open(eventKey): clicking End All when end_all_call is missing from both destinations and actions must NOT emit!
 endAllBtn.dispatch('click');
-assert.deepEqual(emitted, [], 'missing destination must not call open(eventKey)');
+assert.deepEqual(emitted, [], 'missing destination/action must not call open(eventKey)');
+
+// Action-bound hangup events must emit through open(eventKey) even when destinations is empty!
+instance.update({
+  id: 'call_stage',
+  name: 'gofastr.rtc/v1',
+  payload: JSON.stringify({
+    id: 'call-action-only',
+    title: 'Action-Bound Huddle',
+    mode: 'huddle',
+    kind: 'audio',
+    state: 'active',
+    canEndAll: true,
+    leaveEvent: 'leave_call',
+    endAllEvent: 'end_all_call',
+  }),
+  actions: { leave_call: 'leave_action', end_all_call: 'end_all_action' },
+});
+leaveBtn.dispatch('click');
+endAllBtn.dispatch('click');
+assert.deepEqual(emitted, ['leave_call', 'end_all_call'], 'action-bound leave/endAll events must call open(eventKey)');
+emitted.length = 0;
 
 // 3. Late-stream stopStream + audio-only fallback stopStream + handleSignal generation fence!
 let resolvePrimary;

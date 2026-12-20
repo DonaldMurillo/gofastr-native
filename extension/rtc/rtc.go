@@ -235,13 +235,21 @@ func BuildSignalWSURL(serverURL, signalPath string) string {
 // rendering component. When LeaveEvent or EndAllEvent is set, destinations must
 // map each declared event key to a Go route.
 func Block(id string, session Session, destinations map[string]string) (extension.Component, error) {
+	return BlockWithActions(id, session, destinations, nil)
+}
+
+// BlockWithActions validates session, destinations, and route actions and
+// freezes them into a keyed rendering component. When LeaveEvent or EndAllEvent
+// is set, each declared event key must be bound in either destinations or
+// actions (never both, and never an unreferenced key).
+func BlockWithActions(id string, session Session, destinations, actions map[string]string) (extension.Component, error) {
 	if !behavior.SafeToken(id) {
 		return extension.Component{}, errors.New("rtc: invalid component identity")
 	}
 	if err := Validate(session); err != nil {
 		return extension.Component{}, err
 	}
-	if err := checkDestinations(session, destinations); err != nil {
+	if err := checkEventBindings(session, destinations, actions); err != nil {
 		return extension.Component{}, err
 	}
 	data, err := json.Marshal(session)
@@ -256,6 +264,7 @@ func Block(id string, session Session, destinations map[string]string) (extensio
 		Name:         Name,
 		Payload:      string(data),
 		Destinations: maps.Clone(destinations),
+		Actions:      maps.Clone(actions),
 	}, nil
 }
 
@@ -270,15 +279,29 @@ func validate(component extension.Component) error {
 	if err := Validate(session); err != nil {
 		return err
 	}
-	return checkDestinations(session, component.Destinations)
+	return checkEventBindings(session, component.Destinations, component.Actions)
 }
 
-func checkDestinations(session Session, destinations map[string]string) error {
-	if session.LeaveEvent != "" && destinations[session.LeaveEvent] == "" {
-		return fmt.Errorf("rtc: leaveEvent %q has no destination", session.LeaveEvent)
+func checkEventBindings(session Session, destinations, actions map[string]string) error {
+	checkRequired := func(field, key string) error {
+		if key == "" {
+			return nil
+		}
+		_, inDest := destinations[key]
+		_, inAction := actions[key]
+		if inDest && inAction {
+			return fmt.Errorf("rtc: %s %q cannot bind to both a destination and an action", field, key)
+		}
+		if !inDest && !inAction {
+			return fmt.Errorf("rtc: %s %q has no destination or action", field, key)
+		}
+		return nil
 	}
-	if session.EndAllEvent != "" && destinations[session.EndAllEvent] == "" {
-		return fmt.Errorf("rtc: endAllEvent %q has no destination", session.EndAllEvent)
+	if err := checkRequired("leaveEvent", session.LeaveEvent); err != nil {
+		return err
+	}
+	if err := checkRequired("endAllEvent", session.EndAllEvent); err != nil {
+		return err
 	}
 	for key, route := range destinations {
 		if !behavior.SafeToken(key) {
@@ -289,6 +312,23 @@ func checkDestinations(session Session, destinations map[string]string) error {
 		}
 		if route == "" || len(route) > MaxDestinationRoute {
 			return fmt.Errorf("rtc: invalid destination route for %q", key)
+		}
+		if _, overlap := actions[key]; overlap {
+			return fmt.Errorf("rtc: event %q cannot bind to both a destination and an action", key)
+		}
+	}
+	for key, actionID := range actions {
+		if !behavior.SafeToken(key) {
+			return fmt.Errorf("rtc: invalid action key %q", key)
+		}
+		if key != session.LeaveEvent && key != session.EndAllEvent {
+			return fmt.Errorf("rtc: action %q does not match leaveEvent or endAllEvent", key)
+		}
+		if !behavior.SafeToken(actionID) {
+			return fmt.Errorf("rtc: invalid action id for %q", key)
+		}
+		if _, overlap := destinations[key]; overlap {
+			return fmt.Errorf("rtc: event %q cannot bind to both a destination and an action", key)
 		}
 	}
 	return nil

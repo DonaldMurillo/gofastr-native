@@ -28,10 +28,36 @@ func TestRenderingRegistrationAndBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := extension.Component{ID: "message", Name: definition.Manifest.Name, Payload: `{"text":"Hello"}`, Destinations: map[string]string{"detail": "/detail"}}
+	valid := extension.Component{
+		ID:           "message",
+		Name:         definition.Manifest.Name,
+		Payload:      `{"text":"Hello"}`,
+		Destinations: map[string]string{"detail": "/detail"},
+		Actions:      map[string]string{"leave": "leave_call"},
+	}
 	if err := registry.ValidateComponent(valid); err != nil {
 		t.Fatal(err)
 	}
+	exactActions := make(map[string]string, 200)
+	for i := range 200 {
+		exactActions["act."+strings.Repeat("a", i%5+1)+"_"+string(rune('a'+(i/26)%26))+string(rune('a'+i%26))] = "run"
+	}
+	// Ensure exact 200 distinct keys.
+	exactActions = make(map[string]string, 200)
+	for i := range 200 {
+		exactActions[strings.Join([]string{"act", string(rune('0' + i/100)), string(rune('0' + (i/10)%10)), string(rune('0' + i%10))}, ".")] = "run"
+	}
+	atLimit := valid
+	atLimit.Destinations = nil
+	atLimit.Actions = exactActions
+	if err := registry.ValidateComponent(atLimit); err != nil {
+		t.Fatalf("200 actions rejected: %v", err)
+	}
+	tooManyActions := make(map[string]string, 201)
+	for k, v := range exactActions {
+		tooManyActions[k] = v
+	}
+	tooManyActions["act.extra"] = "run"
 	for _, change := range []func(*extension.Component){
 		func(component *extension.Component) { component.ID = "../bad" },
 		func(component *extension.Component) { component.Name = "missing/v1" },
@@ -41,6 +67,15 @@ func TestRenderingRegistrationAndBounds(t *testing.T) {
 			component.Payload = strings.Repeat("x", extension.MaxComponentPayload+1)
 		},
 		func(component *extension.Component) { component.Destinations = map[string]string{"../bad": "/detail"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"../bad": "leave_call"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": ""} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": "../bad"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": "bad action"} },
+		func(component *extension.Component) {
+			component.Actions = map[string]string{"leave": strings.Repeat("a", 129)}
+		},
+		func(component *extension.Component) { component.Actions = map[string]string{"detail": "leave_call"} },
+		func(component *extension.Component) { component.Actions = tooManyActions },
 	} {
 		candidate := valid
 		change(&candidate)

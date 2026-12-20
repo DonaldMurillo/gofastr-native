@@ -1672,3 +1672,45 @@ func viewDestinations(node View, out *[]string) {
 		viewDestinations(child, out)
 	}
 }
+
+func viewHasSlot(node View, componentID string) bool {
+	if node.Kind == ViewSlot && node.ComponentID == componentID {
+		return true
+	}
+	for _, child := range node.Children {
+		if viewHasSlot(child, componentID) {
+			return true
+		}
+	}
+	return false
+}
+
+func viewHasActiveSlot(node View, componentID string) bool {
+	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
+		return false
+	}
+	if !node.Disabled && node.Kind == ViewSlot && node.ComponentID == componentID {
+		return true
+	}
+	for _, child := range node.Children {
+		if viewHasActiveSlot(child, componentID) {
+			return true
+		}
+	}
+	return false
+}
+
+func componentHasAction(screen Screen, action string) bool {
+	for _, component := range screen.Components {
+		for _, id := range component.Actions {
+			if id != action {
+				continue
+			}
+			if screen.View != nil && viewHasSlot(*screen.View, component.ID) && !viewHasActiveSlot(*screen.View, component.ID) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
+}

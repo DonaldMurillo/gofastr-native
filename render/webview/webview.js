@@ -662,6 +662,35 @@
     }
   };
 
+  const dispatchComponentAction = async (root, state, action, currentComponent) => {
+    if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
+    const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+      state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+    if (!route?.actions.includes(action)) {
+      status(root, 'Choose an available action.', true);
+      return;
+    }
+    const requestId = crypto.randomUUID();
+    const opener = document.activeElement;
+    const finish = beginResponse(state);
+    showFields(state);
+    status(root, 'Working…');
+    try {
+      await state.ready;
+      if (!current(state) || !root.isConnected || !currentComponent()) return;
+      clearTimeout(state.checkpointTimer);
+      const reply = await completeResponse(root, state, 'action', requestId, { action });
+      await applyResponse(root, state, requestId, reply, opener);
+    } catch (error) {
+      if (current(state)) {
+        if (state.form) formResult(state, false);
+        status(root, error.message || 'Could not complete the action. Your text is still here.', true);
+      }
+    } finally {
+      finish();
+    }
+  };
+
   let componentDocumentEpoch = 0;
   const showComponents = (root, state, snapshots) => {
     state.config.components = snapshots;
@@ -674,12 +703,19 @@
     state.rendering ||= rendering.create(root);
     const open = async (snapshot, key, currentComponent) => {
       if (!current(state)) return;
+      const latest = state.config.components.find(item => item.id === snapshot.id && item.name === snapshot.name);
+      if (latest && Object.hasOwn(latest.actions || {}, key)) {
+        const action = typeof latest.actions[key] === 'string' ? latest.actions[key] : '';
+        if (!action) { status(root, 'Choose an available action.', true); return; }
+        await dispatchComponentAction(root, state, action, currentComponent);
+        return;
+      }
       const documentEpoch = componentDocumentEpoch;
       const epoch = state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       if (!(await leave(root, state)) || !current(state) || !currentComponent() ||
           epoch !== state.navigationEpoch || documentEpoch !== componentDocumentEpoch) return;
-      const latest = state.config.components.find(item => item.id === snapshot.id && item.name === snapshot.name);
-      const destination = latest && Object.hasOwn(latest.destinations || {}, key) && local(state.config, latest.destinations[key]);
+      const currentLatest = state.config.components.find(item => item.id === snapshot.id && item.name === snapshot.name);
+      const destination = currentLatest && Object.hasOwn(currentLatest.destinations || {}, key) && local(state.config, currentLatest.destinations[key]);
       if (!destination) { status(root, 'This component destination is not an app screen.', true); return; }
       navigate(root, state, destination);
     };
