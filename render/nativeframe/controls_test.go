@@ -136,3 +136,83 @@ func TestLegacyHelloDowngradesUnsupportedControlCapabilities(t *testing.T) {
 		t.Fatalf("core capability rejection did not fail cleanly: started=%v alerts=%v", bad.Started(), badSurface.alerts)
 	}
 }
+
+func TestMapFormAndControllerPreserveCombobox(t *testing.T) {
+	options := []nativeui.Option{
+		{Value: "alpha", Label: "Alpha Launch"},
+		{Value: "beta", Label: "Beta Migration"},
+		{Value: "old", Label: "Archived", Disabled: true},
+	}
+	screen := nativeui.Screen{
+		Title: "Issues",
+		List: &nativeui.List{
+			Filters: []nativeui.Field{{
+				Key:     "project",
+				Label:   "Project",
+				Kind:    nativeui.FieldCombobox,
+				Value:   "alpha",
+				Options: options,
+			}},
+		},
+		Form: &nativeui.Form{
+			Fields: []nativeui.Field{{
+				Key:     "project",
+				Label:   "Project",
+				Kind:    nativeui.FieldCombobox,
+				Value:   "alpha",
+				Options: options,
+			}},
+		},
+	}
+	pane := testRenderer.MapScreen(screen)
+	if pane.Form == nil || len(pane.Form.Fields) != 1 || pane.Form.Fields[0].Kind != nativeui.FieldCombobox {
+		t.Fatalf("form combobox kind not preserved: %+v", pane.Form)
+	}
+	if len(pane.Form.Fields[0].Options) != 3 {
+		t.Fatalf("form combobox options = %d, want 3", len(pane.Form.Fields[0].Options))
+	}
+	if pane.List == nil || len(pane.List.Filters) != 1 || pane.List.Filters[0].Kind != nativeui.FieldCombobox {
+		t.Fatalf("list combobox filter not preserved: %+v", pane.List)
+	}
+
+	app, err := nativeui.New("/form", nativeui.Route{
+		Path: "/form",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title: "Edit",
+				Form: &nativeui.Form{Fields: []nativeui.Field{{
+					Key:     "project",
+					Label:   "Project",
+					Kind:    nativeui.FieldCombobox,
+					Value:   "alpha",
+					Options: options,
+				}}},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := App{
+		Name:    "Combo",
+		ID:      "dev.example.combo",
+		Start:   func(string) error { return nil },
+		Stop:    func() error { return nil },
+		Root:    func() string { return "/form" },
+		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
+	}
+	c := NewController(testRenderer, bound, &recorder{}, inline)
+	c.Start(t.TempDir())
+	c.Edit(0, "project", "old")
+	if got := c.Frame(false).Panes[0].Form.Fields[0].Value; got != "alpha" {
+		t.Fatalf("disabled combobox option was accepted: value = %q, want alpha", got)
+	}
+	c.Edit(0, "project", "beta")
+	if got := c.Frame(false).Panes[0].Form.Fields[0].Value; got != "beta" {
+		t.Fatalf("enabled combobox option was rejected: value = %q, want beta", got)
+	}
+}

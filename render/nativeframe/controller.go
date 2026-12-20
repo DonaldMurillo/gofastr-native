@@ -974,7 +974,7 @@ func (c *Controller) Edit(level int, key string, value string) {
 		}
 		return
 	}
-	if fields[i].Kind == "select" && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
+	if (fields[i].Kind == "select" || fields[i].Kind == nativeui.FieldCombobox) && slices.ContainsFunc(fields[i].Options, func(o nativeui.Option) bool { return o.Value == value && o.Disabled }) {
 		c.changed()
 		return
 	}

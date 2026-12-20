@@ -781,3 +781,66 @@ func TestScreensLiveListRefreshesItself(t *testing.T) {
 		t.Fatalf("status %q, %d timers", h.status(), len(h.timers))
 	}
 }
+
+func TestDesktopComboboxRendersAsSelectPicker(t *testing.T) {
+	ui, err := nativeui.New("/issue", nativeui.Route{
+		Path: "/issue",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title: "Issue",
+				Form: &nativeui.Form{
+					Fields: []nativeui.Field{{
+						Key:   "project",
+						Label: "Project",
+						Kind:  nativeui.FieldCombobox,
+						Value: "alpha",
+						Options: []nativeui.Option{
+							{Value: "alpha", Label: "Alpha Launch"},
+							{Value: "beta", Label: "Beta Migration"},
+							{Value: "old", Label: "Old Archive", Disabled: true},
+						},
+					}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(ui, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &screensHarness{t: t}
+	app := nativeframe.App{
+		Name:    "Combo",
+		ID:      "dev.example.combo",
+		Start:   func(string) error { return nil },
+		Stop:    func() error { return nil },
+		Root:    func() string { return "/issue" },
+		Command: func(payload string) (string, error) { return rt.CommandJSON(context.Background(), payload) },
+	}
+	inline := func(work func() func()) { work()() }
+	after := func(_ time.Duration, run func()) func() bool {
+		h.timers = append(h.timers, run)
+		return func() bool { return true }
+	}
+	h.w = newScreens(app, t.TempDir(), inline, after, nil, nil)
+	h.refresh()
+
+	p := h.w.controller.Frame(false).Panes[0]
+	fieldKey := formFieldKey(p, p.Form.Fields[0])
+	node := h.node(fieldKey)
+	if node.kind != choiceNode {
+		t.Fatalf("desktop combobox node kind = %v, want choiceNode (not text input)", node.kind)
+	}
+	choice := node.value.(Choice)
+	if !slices.Equal(choice.Options, []string{"Alpha Launch", "Beta Migration"}) || choice.Selected != 0 {
+		t.Fatalf("desktop combobox options = %v selected=%d, want [Alpha Launch, Beta Migration] selected=0", choice.Options, choice.Selected)
+	}
+	choice.Change(1)
+	h.refresh()
+	if got := h.w.controller.Frame(false).Panes[0].Form.Fields[0].Value; got != "beta" {
+		t.Fatalf("desktop combobox value after select = %q, want beta", got)
+	}
+}

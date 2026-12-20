@@ -174,6 +174,36 @@ func TestComboboxFieldValidationAndSubmission(t *testing.T) {
 		if res, err := withEmpty.Dispatch(ctx, "/form", "save", map[string]string{"project": ""}); err != nil || res.Announcement != "" {
 			t.Fatalf("required combobox with explicit empty option rejected empty: %+v %v", res, err)
 		}
+
+		withDisabledEmpty := makeApp(Field{
+			Key:      "project",
+			Label:    "Project",
+			Kind:     FieldCombobox,
+			Required: true,
+			Options: []Option{
+				{Value: "", Label: "Retired Empty", Disabled: true},
+				{Value: "proj-alpha", Label: "Project Alpha"},
+			},
+		})
+		var disabledEmptyErr *ActionError
+		if _, err := withDisabledEmpty.Dispatch(ctx, "/form", "save", map[string]string{"project": ""}); !errors.As(err, &disabledEmptyErr) || disabledEmptyErr.Fields["project"] != "Required." {
+			t.Fatalf("required combobox with disabled empty option must reject empty, got %v", err)
+		}
+
+		requiredSelectWithEmpty := makeApp(Field{
+			Key:      "team",
+			Label:    "Team",
+			Kind:     "select",
+			Required: true,
+			Options: []Option{
+				{Value: "", Label: "Unassigned"},
+				{Value: "eng", Label: "Engineering"},
+			},
+		})
+		var selectEmptyErr *ActionError
+		if _, err := requiredSelectWithEmpty.Dispatch(ctx, "/form", "save", map[string]string{"team": ""}); !errors.As(err, &selectEmptyErr) || selectEmptyErr.Fields["team"] != "Required." {
+			t.Fatalf("required select with enabled empty option must still reject empty, got %v", err)
+		}
 	})
 
 	t.Run("runtime submission checks", func(t *testing.T) {

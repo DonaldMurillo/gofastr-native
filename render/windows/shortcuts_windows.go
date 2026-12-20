@@ -77,7 +77,7 @@ func (w *window) shortcutPane(hwnd uintptr) *pane {
 					continue
 				}
 			}
-			if field.field.Kind == "select" && send(field.control, 0x0157, 0, 0) != 0 || // CB_GETDROPPEDSTATE
+			if isSelectKind(field.field.Kind) && send(field.control, 0x0157, 0, 0) != 0 || // CB_GETDROPPEDSTATE
 				field.field.Kind == "date" && send(field.control, 0x1008, 0, 0) != 0 { // DTM_GETMONTHCAL
 				return nil
 			}

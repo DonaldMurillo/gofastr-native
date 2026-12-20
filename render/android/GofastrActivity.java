@@ -579,6 +579,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static boolean canClearCombobox(JSONObject field, String currentValue) {
         return field != null && !field.optBoolean("required") && currentValue != null && !currentValue.isEmpty();
     }
+    static String comboboxOptionDescription(String label, boolean selected) {
+        String base = label == null ? "" : label;
+        return selected ? base + ", selected" : base;
+    }
     static String pickerDisplayLabel(JSONObject field, String value) {
         if (field == null) return value == null ? "" : value;
         JSONArray options = field.optJSONArray("options");
@@ -2295,7 +2299,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
-        Dialog routeDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
+        Dialog routeDialog,comboboxDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
         View displayRoot() {
@@ -2616,7 +2620,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void showComboboxDialog(JSONObject field,String key,Button trigger,boolean filter) {
             if(retired || field==null || field.optBoolean("disabled")) return;
+            if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}
             Dialog dialog=new Dialog(GofastrActivity.this);
+            comboboxDialog=dialog;
+            dialog.setOnDismissListener(d->{if(comboboxDialog==dialog)comboboxDialog=null;});
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             LinearLayout sheet=column();
             sheet.setPadding(dp(16),dp(14),dp(16),dp(16));
@@ -2653,6 +2660,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String selectedVal=values.getOrDefault(key,field.optString("value",""));
             if(canClearCombobox(field,selectedVal)) {
                 Button clearSel=button("Clear selection","native.combobox.clear",v->{
+                    if(retired) return;
                     trigger.setText(pickerDisplayLabel(field,""));
                     changed(key,"",filter);
                     dialog.dismiss();
@@ -2672,6 +2680,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             emptyView.setGravity(Gravity.CENTER);
             emptyView.setPadding(dp(16),dp(24),dp(16),dp(24));
             identify(emptyView,"native.combobox.empty");
+            emptyView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             emptyView.setVisibility(View.GONE);
             sheet.addView(emptyView,new LinearLayout.LayoutParams(-1,-2));
 
@@ -2688,13 +2697,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     boolean optDisabled=opt.optBoolean("disabled");
                     boolean isSelected=optVal.equals(activeVal);
                     Button item=button(optLabel,"native.combobox.option."+optVal,v->{
-                        if(optDisabled) return;
+                        if(retired || optDisabled) return;
                         trigger.setText(optLabel);
                         changed(key,optVal,filter);
                         dialog.dismiss();
                     });
                     item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
                     item.setEnabled(!optDisabled);
+                    item.setSelected(isSelected);
+                    item.setContentDescription(comboboxOptionDescription(optLabel,isSelected));
                     appearance.apply(item,optDisabled?Appearance.Tone.SECONDARY:Appearance.Tone.BODY);
                     if(isSelected) {
                         item.setCompoundDrawablesRelative(null,null,appearance.icon("check",accent(),18),null);
@@ -3164,7 +3175,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;

@@ -456,11 +456,15 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
     precondition(picker.emptyLabel.isHidden)
     picker.applyFilter("old")
     precondition(picker.filteredOptions.count == 1 && picker.filteredOptions[0].disabled == true)
+    let disabledCell = picker.tableView(picker.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+    precondition(disabledCell.accessibilityTraits.contains(.notEnabled), "disabled combobox option cell must include .notEnabled trait")
     picker.selectOption(at: 0)
     precondition(comboboxControl.value == "alpha" && comboboxChanges == 0, "disabled combobox option must not be selectable")
     picker.applyFilter("nomatch-xyz")
     precondition(picker.filteredOptions.isEmpty && !picker.emptyLabel.isHidden, "empty search results must show empty state")
     picker.applyFilter("beta")
+    let enabledCell = picker.tableView(picker.tableView, cellForRowAt: IndexPath(row: 0, section: 0))
+    precondition(!enabledCell.accessibilityTraits.contains(.notEnabled), "enabled combobox option cell must not include .notEnabled trait")
     picker.selectOption(at: 0)
     precondition(comboboxControl.value == "beta" && comboboxChanges == 1, "selecting filtered combobox option must update value and fire changed")
     let pickerAfterSelect = comboboxControl.makeComboboxPicker()
@@ -470,13 +474,14 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
 
     let requiredComboField = try decoder.decode(MobileField.self, from: Data(#"{"key":"owner","label":"Owner","value":"alice","kind":"combobox","required":true,"options":[{"value":"alice","label":"Alice"},{"value":"bob","label":"Bob"}]}"#.utf8))
     let requiredCombo = MobileTypedControl(requiredComboField, groupedRow: true)
+    precondition(requiredCombo.select.accessibilityLabel == "Owner (required)", "required combobox must include (required) in accessibilityLabel")
     let requiredPicker = requiredCombo.makeComboboxPicker()
     requiredPicker.loadViewIfNeeded()
     precondition(requiredPicker.navigationItem.leftBarButtonItem == nil, "required combobox must not show Clear button")
     requiredPicker.clearSelection()
     precondition(requiredCombo.value == "alice", "required combobox must ignore clearSelection")
 
-    // 5c. Inset grouped card layout for consecutive compact fields in non-document form.
+    // 5c. Inset grouped card layout, accessibility order, natural-case VoiceOver labels, document ungrouped rule, and draft==nil vs draft!=nil checkpoint status.
     let groupedHost = MobileHost(GofastrNativeBackend(
         start: { _ in }, stop: {}, root: { "/issue" },
         render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in #"{"version":1}"# }
@@ -497,6 +502,88 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
     for id in ["native.field.title", "native.field.team", "native.field.project", "native.field.urgent"] {
         precondition(allViews.contains(where: { $0.accessibilityIdentifier == id }), "missing accessibility id \(id)")
     }
+    // Non-compact field label uses localized uppercase text while keeping natural-case accessibilityLabel.
+    let titleFieldLabels = collectViews(UILabel.self, in: groupedVC.view).filter { $0.text == "Title".localizedUppercase }
+    precondition(titleFieldLabels.contains(where: { $0.accessibilityLabel == "Title" }),
+        "non-compact form field label must preserve natural-case accessibilityLabel for VoiceOver")
+
+    // Accessibility order inside grouped cards: label before control, error label immediately after its row.
+    let cardSubviews = cards[0].stack.arrangedSubviews
+    let errorIds = ["native.field.team.error", "native.field.project.error", "native.field.urgent.error"]
+    for errId in errorIds {
+        guard let errIdx = cardSubviews.firstIndex(where: { $0.accessibilityIdentifier == errId }), errIdx > 0 else {
+            preconditionFailure("missing error label \(errId) in grouped card")
+        }
+        let rowBefore = cardSubviews[errIdx - 1]
+        let controlId = errId.replacingOccurrences(of: ".error", with: "")
+        precondition(collectViews(UIView.self, in: rowBefore).contains(where: { $0.accessibilityIdentifier == controlId }),
+            "error label \(errId) must immediately follow its row containing \(controlId)")
+        if errId == "native.field.urgent.error" {
+            guard let rowStack = rowBefore as? UIStackView, rowStack.arrangedSubviews.count == 2 else {
+                preconditionFailure("toggle grouped row must be a 2-element stack (label then control)")
+            }
+            precondition((rowStack.arrangedSubviews[0] as? UILabel)?.text == "Urgent",
+                "grouped toggle row must place label before control")
+            precondition(collectViews(UIView.self, in: rowStack.arrangedSubviews[1]).contains(where: { $0.accessibilityIdentifier == "native.field.urgent" }),
+                "grouped toggle row must place control after label")
+        }
+    }
+
+    // Document-style forms stay ungrouped even with consecutive toggle/select/combobox/date fields.
+    let docFormReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"doc-1","screen":{"route":"/doc","title":"Note","form":{"style":"document","fields":[{"key":"title","label":"Title","value":"Hello","kind":"text","style":"title"},{"key":"team","label":"Team","value":"eng","kind":"select","options":[{"value":"eng","label":"Engineering"}]},{"key":"project","label":"Project","value":"alpha","kind":"combobox","options":[{"value":"alpha","label":"Alpha"}]},{"key":"due","label":"Due","value":"2026-12-20","kind":"date"},{"key":"pinned","label":"Pinned","value":"true","kind":"toggle"}]}}}"##.utf8))
+    let docVC = NativeScreenController(docFormReply.screen!, host: groupedHost, reply: docFormReply)
+    docVC.loadViewIfNeeded()
+    let docCards = collectViews(MobileGroupedCardView.self, in: docVC.view)
+    precondition(docCards.isEmpty, "document-style forms must stay ungrouped, got \(docCards.count) cards")
+
+    // Dirty/checkpoint status with draft == nil vs draft != nil when draftStored == false.
+    var checkpointCalls = 0
+    let checkpointHost = MobileHost(GofastrNativeBackend(
+        start: { _ in }, stop: {}, root: { "/issue" },
+        render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in #"{"version":1}"# },
+        command: { payload in
+            if payload.contains(#""kind":"hello""#) {
+                return #"{"version":1,"connection":"c1","contract":{"capabilities":{"navigation/v1":"available","editor/v1":"available"}}}"#
+            }
+            if payload.contains(#""kind":"checkpoint""#) {
+                checkpointCalls += 1
+            }
+            return #"{"version":1,"revision":1,"editor":{"baseline":{"title":""},"values":{"title":"Edited"},"dirty":true,"pending":false,"unknown":false,"restored":false,"draftStored":false,"canLeave":false,"canNavigate":false}}"#
+        }
+    ))
+    let noDraftReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"no-draft","screen":{"route":"/issue","title":"Quick","form":{"fields":[{"key":"title","label":"Title","value":"","kind":"text"}]}}}"##.utf8))
+    let noDraftVC = NativeScreenController(noDraftReply.screen!, host: checkpointHost, reply: noDraftReply)
+    noDraftVC.loadViewIfNeeded()
+    if let tf = collectViews(UITextField.self, in: noDraftVC.view).first(where: { $0.accessibilityIdentifier == "native.field.title" }) {
+        tf.text = "Edited"
+        tf.sendActions(for: .editingChanged)
+    }
+    var noDraftDone = false
+    noDraftVC.checkpointForBackground { _ in noDraftDone = true }
+    let noDraftDeadline = Date().addingTimeInterval(2.0)
+    while !noDraftDone && Date() < noDraftDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(noDraftDone && checkpointCalls == 1, "no-draft checkpoint must complete via command backend")
+    let noDraftStatus = collectViews(UILabel.self, in: noDraftVC.view).first(where: { $0.accessibilityIdentifier == "native.status" })?.text ?? ""
+    precondition(!noDraftStatus.contains("Draft recovery is unavailable"),
+        "form with draft == nil must not show draft recovery unavailable notice, got: \(noDraftStatus)")
+
+    let withDraftReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"with-draft","screen":{"route":"/issue","title":"Drafted","form":{"draft":{"key":"d1","changed":"Unsaved draft","restored":"Restored","backLabel":"Back","title":"Unsaved changes","message":"Keep draft?","keepEditing":"Keep editing","keepDraft":"Keep","discard":"Discard"},"fields":[{"key":"title","label":"Title","value":"","kind":"text"}]}}}"##.utf8))
+    let withDraftVC = NativeScreenController(withDraftReply.screen!, host: checkpointHost, reply: withDraftReply)
+    withDraftVC.loadViewIfNeeded()
+    if let tf = collectViews(UITextField.self, in: withDraftVC.view).first(where: { $0.accessibilityIdentifier == "native.field.title" }) {
+        tf.text = "Edited"
+        tf.sendActions(for: .editingChanged)
+    }
+    let pendingDraftStatus = collectViews(UILabel.self, in: withDraftVC.view).first(where: { $0.accessibilityIdentifier == "native.status" })?.text ?? ""
+    precondition(pendingDraftStatus.contains("checkpointing"), "form with draft != nil must show checkpointing status while dirty")
+    var withDraftDone = false
+    withDraftVC.checkpointForBackground { _ in withDraftDone = true }
+    let withDraftDeadline = Date().addingTimeInterval(2.0)
+    while !withDraftDone && Date() < withDraftDeadline { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+    precondition(withDraftDone && checkpointCalls == 2, "with-draft checkpoint must complete via command backend")
+    let withDraftStatus = collectViews(UILabel.self, in: withDraftVC.view).first(where: { $0.accessibilityIdentifier == "native.status" })?.text ?? ""
+    precondition(withDraftStatus == "Draft recovery is unavailable. Save before leaving.",
+        "form with draft != nil and draftStored == false must show draft recovery notice, got: \(withDraftStatus)")
 
     // 6. MobileComposerBar.applyTheme(nil) resets tintColor.
     let composerModel = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","placeholder":"Write a message"}"#.utf8))

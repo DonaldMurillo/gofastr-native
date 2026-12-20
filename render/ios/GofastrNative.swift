@@ -2869,7 +2869,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let chrome = MobileFormChrome(theme: screen.theme)
         let accessibilityTitle = field.label + (field.required == true ? " (required)" : "")
         let label = UILabel()
-        label.text = compact ? accessibilityTitle : accessibilityTitle.uppercased()
+        label.text = compact ? accessibilityTitle : accessibilityTitle.localizedUppercase
+        label.accessibilityLabel = accessibilityTitle
         let captionBase = UIFont.preferredFont(forTextStyle: .caption1).fontDescriptor
         label.font = UIFont(descriptor: captionBase.withSymbolicTraits(.traitBold) ?? captionBase, size: 0)
         label.adjustsFontForContentSizeCategory = true

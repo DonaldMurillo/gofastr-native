@@ -13,7 +13,10 @@ JavaScript, HTML, CSS, gesture handlers, or alternative router.
 labels, associated error descriptions, and `aria-invalid` on field errors.
 Checkboxes, selects, date inputs, and time inputs use browser controls/pickers;
 comboboxes render an accessible `role="combobox"` search input with a filtered
-`role="listbox"` and a hidden input carrying the committed option value.
+`role="listbox"`, an `aria-live="polite"` status node, and a hidden input
+carrying the committed option value. Interactive filtering and option selection
+in WebView require JavaScript; without script, form submission posts only the
+initial hidden value.
 
 All values remain strings: toggle `"true"`/`"false"`, date `YYYY-MM-DD`, time
 `HH:MM`, and `""` for optional empty values. An initially empty optional toggle
