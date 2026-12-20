@@ -392,3 +392,284 @@ func TestComposerActionCommits(t *testing.T) {
 		t.Fatalf("a failed composer send must have an unknown outcome, got %+v", acted.Error)
 	}
 }
+
+func TestComposerMultilineAndAccessoryActions(t *testing.T) {
+	var sent []string
+	var attached int
+	var dictated int
+	app, err := New("/chat", Route{
+		Path: "/chat",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Chat",
+				Text:  "Welcome",
+				Composer: &Composer{
+					Action:      "send",
+					Placeholder: "Ask anything",
+					AutoScroll:  true,
+					Multiline:   true,
+					MaxLength:   40,
+					LeadingActions: []ComposerAction{
+						{ID: "attach", Label: "Attach", Icon: IconFile},
+						{ID: "disabled_lead", Label: "Locked", Icon: IconPhoto, Disabled: true},
+					},
+					TrailingActions: []ComposerAction{
+						{ID: "voice", Label: "Voice input", Icon: IconAudio},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"send": func(_ context.Context, req Request) (Result, error) {
+				sent = append(sent, req.Values["body"])
+				return Result{Announcement: "Sent"}, nil
+			},
+			"attach": func(context.Context, Request) (Result, error) {
+				attached++
+				return Result{Announcement: "Attached"}, nil
+			},
+			"disabled_lead": func(context.Context, Request) (Result, error) {
+				t.Fatal("disabled composer action must not run")
+				return Result{}, nil
+			},
+			"voice": func(context.Context, Request) (Result, error) {
+				dictated++
+				return Result{Announcement: "Listening"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	raw, err := app.RenderJSON(ctx, "/chat", "{}")
+	if err != nil {
+		t.Fatalf("RenderJSON failed: %v", err)
+	}
+	var decoded Response
+	if err := json.Unmarshal([]byte(raw), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	comp := decoded.Screen.Composer
+	if comp == nil || !comp.Multiline || len(comp.LeadingActions) != 2 || len(comp.TrailingActions) != 1 {
+		t.Fatalf("unexpected decoded multiline composer: %+v", comp)
+	}
+	if comp.LeadingActions[0].ID != "attach" || comp.LeadingActions[0].Icon != IconFile || !comp.LeadingActions[1].Disabled {
+		t.Fatalf("unexpected leading actions: %+v", comp.LeadingActions)
+	}
+	if comp.TrailingActions[0].ID != "voice" || comp.TrailingActions[0].Icon != IconAudio {
+		t.Fatalf("unexpected trailing actions: %+v", comp.TrailingActions)
+	}
+
+	// Multiline body with embedded newlines within MaxLength succeeds.
+	multilineBody := "Line one\nLine two\nLine three"
+	if _, err := app.Dispatch(ctx, "/chat", "send", map[string]string{"body": multilineBody}); err != nil {
+		t.Fatalf("multiline dispatch failed: %v", err)
+	}
+	if len(sent) != 1 || sent[0] != multilineBody {
+		t.Fatalf("sent = %q, want [%q]", sent, multilineBody)
+	}
+
+	// Whitespace-only, newline-only, and missing bodies are rejected in multiline mode.
+	for _, blank := range []map[string]string{
+		{"body": ""},
+		{"body": "   \n\t\n  "},
+		{},
+	} {
+		_, err := app.Dispatch(ctx, "/chat", "send", blank)
+		var failure *ActionError
+		if !errors.As(err, &failure) || failure.Code != "validation" || failure.Fields["body"] == "" {
+			t.Fatalf("blank multiline body %v must fail validation on body, got %v", blank, err)
+		}
+	}
+
+	// Over-long multiline text is rejected.
+	if _, err := app.Dispatch(ctx, "/chat", "send", map[string]string{"body": strings.Repeat("a\n", 21)}); err == nil {
+		t.Fatal("over-long multiline text must fail validation")
+	}
+
+	// Enabled leading and trailing accessory actions dispatch cleanly.
+	if resp, err := app.Dispatch(ctx, "/chat", "attach", nil); err != nil || resp.Announcement != "Attached" {
+		t.Fatalf("attach dispatch failed: resp=%+v err=%v", resp, err)
+	}
+	if resp, err := app.Dispatch(ctx, "/chat", "voice", nil); err != nil || resp.Announcement != "Listening" {
+		t.Fatalf("voice dispatch failed: resp=%+v err=%v", resp, err)
+	}
+	if attached != 1 || dictated != 1 {
+		t.Fatalf("attached=%d dictated=%d, want 1, 1", attached, dictated)
+	}
+
+	// Disabled composer accessory action is refused.
+	if _, err := app.Dispatch(ctx, "/chat", "disabled_lead", nil); err == nil || !errors.Is(err, ErrUnknownAction) {
+		t.Fatalf("expected ErrUnknownAction for disabled leading action, got %v", err)
+	}
+
+	// When the entire composer is disabled, enabled accessory actions are also refused.
+	disabledApp, err := New("/chat", Route{
+		Path: "/chat",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Archived",
+				Text:  "Closed",
+				Composer: &Composer{
+					Action:         "send",
+					Disabled:       true,
+					LeadingActions: []ComposerAction{{ID: "attach", Label: "Attach", Icon: IconFile}},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"send":   func(context.Context, Request) (Result, error) { return Result{}, nil },
+			"attach": func(context.Context, Request) (Result, error) { t.Fatal("must not run"); return Result{}, nil },
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := disabledApp.Dispatch(ctx, "/chat", "attach", nil); err == nil || !errors.Is(err, ErrUnknownAction) {
+		t.Fatalf("expected ErrUnknownAction when whole composer is disabled, got %v", err)
+	}
+}
+
+func TestComposerAccessoryValidation(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	baseActions := map[string]Handle{
+		"send": noop, "a1": noop, "a2": noop, "a3": noop, "a4": noop, "move": noop, "drop": noop,
+	}
+	cases := []struct {
+		name           string
+		composer       *Composer
+		list           *List
+		fileDropAction string
+		screenActions  []Action
+	}{
+		{
+			name: "too many leading actions",
+			composer: &Composer{
+				Action: "send",
+				LeadingActions: []ComposerAction{
+					{ID: "a1", Label: "One"},
+					{ID: "a2", Label: "Two"},
+					{ID: "a3", Label: "Three"},
+					{ID: "a4", Label: "Four"},
+				},
+			},
+		},
+		{
+			name: "too many trailing actions",
+			composer: &Composer{
+				Action: "send",
+				TrailingActions: []ComposerAction{
+					{ID: "a1", Label: "One"},
+					{ID: "a2", Label: "Two"},
+					{ID: "a3", Label: "Three"},
+					{ID: "a4", Label: "Four"},
+				},
+			},
+		},
+		{
+			name: "invalid action id token",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "bad id", Label: "Attach"}},
+			},
+		},
+		{
+			name: "undeclared action id",
+			composer: &Composer{
+				Action:          "send",
+				TrailingActions: []ComposerAction{{ID: "undeclared", Label: "Voice"}},
+			},
+		},
+		{
+			name: "duplicates composer send action",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "send", Label: "Attach"}},
+			},
+		},
+		{
+			name: "duplicates across leading and trailing",
+			composer: &Composer{
+				Action:          "send",
+				LeadingActions:  []ComposerAction{{ID: "a1", Label: "Attach"}},
+				TrailingActions: []ComposerAction{{ID: "a1", Label: "Voice"}},
+			},
+		},
+		{
+			name: "empty action label",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "a1", Label: "   "}},
+			},
+		},
+		{
+			name: "overlong action label",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "a1", Label: strings.Repeat("x", 65)}},
+			},
+		},
+		{
+			name: "control char in action label",
+			composer: &Composer{
+				Action:          "send",
+				TrailingActions: []ComposerAction{{ID: "a1", Label: "Voice\nInput"}},
+			},
+		},
+		{
+			name: "unknown icon",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "a1", Label: "Attach", Icon: "not-a-real-icon"}},
+			},
+		},
+		{
+			name: "conflicts with list reorder action",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "move", Label: "Move"}},
+			},
+			list: &List{ReorderAction: "move"},
+		},
+		{
+			name: "conflicts with file drop action",
+			composer: &Composer{
+				Action:          "send",
+				TrailingActions: []ComposerAction{{ID: "drop", Label: "Drop"}},
+			},
+			fileDropAction: "drop",
+			screenActions:  []Action{{ID: "drop", Label: "Drop"}},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := New("/", Route{
+				Path: "/",
+				Screen: func(context.Context, Request) (Screen, error) {
+					scr := Screen{
+						Title:          "Test",
+						Composer:       tc.composer,
+						FileDropAction: tc.fileDropAction,
+						Actions:        tc.screenActions,
+					}
+					if tc.list != nil {
+						scr.List = tc.list
+					} else {
+						scr.Text = "Content"
+					}
+					return scr, nil
+				},
+				Actions: baseActions,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.Render(context.Background(), "/", nil); err == nil {
+				t.Fatalf("expected validation failure for %s", tc.name)
+			}
+		})
+	}
+}

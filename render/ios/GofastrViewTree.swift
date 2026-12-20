@@ -10,6 +10,23 @@ final class MobileViewTreeHost: UIView {
     var onAction: ((String, [String: String]) -> Void)?
     var onDestination: ((String) -> Void)?
     var onComponentEvent: ((MobileComponentEvent) -> Void)?
+    /// Returns the primary vertical UIScrollView inside the rendered view tree,
+    /// if any, so keyboard and composer scroll pinning can keep the final
+    /// message visible above the composer.
+    var primaryVerticalScrollView: UIScrollView? {
+        func search(_ mounted: MountedNode?) -> UIScrollView? {
+            guard let mounted else { return nil }
+            if mounted.node.kind == "scroll", mounted.node.axis != "horizontal",
+               let sv = mounted.innerView as? UIScrollView {
+                return sv
+            }
+            for child in mounted.children {
+                if let found = search(child) { return found }
+            }
+            return nil
+        }
+        return search(rootMounted)
+    }
     /// Reports the system Reduce Motion setting. Every view/v1 animation,
     /// motion spring, drag puck bounce and repeating animation reads it here.
     var reducesMotion: () -> Bool = { UIAccessibility.isReduceMotionEnabled }

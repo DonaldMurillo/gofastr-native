@@ -677,6 +677,74 @@ func valueInput(key, value, kind string) render.HTML {
 	return render.VoidTag("input", map[string]string{"type": kind, "name": key, "value": value, "data-gfw-field": key})
 }
 
+func composerActionSVG(icon nativeui.Icon) render.HTML {
+	path := ""
+	switch icon {
+	case nativeui.IconFile:
+		path = "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
+	case nativeui.IconAudio:
+		path = "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8"
+	case nativeui.IconPhoto:
+		path = "M4 3h16v18H4zM4 16l5-5 4 4 3-3 4 4M16 7h.01"
+	case nativeui.IconCompose:
+		path = "M13 5H5v14h14v-8M15 5l4-4 4 4-11 11-5 1 1-5 7-7"
+	case nativeui.IconInfo:
+		path = "M12 11v6M12 7v.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"
+	case nativeui.IconShare:
+		path = "M12 16V2M7 7l5-5 5 5M5 12v9h14v-9"
+	case nativeui.IconNotes:
+		path = "M5 3h14v18H5zM8 8h8M8 12h8M8 16h5"
+	case nativeui.IconSettings:
+		path = "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3"
+	case nativeui.IconRefresh:
+		path = "M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"
+	case nativeui.IconDevice:
+		path = "M8 2h8a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1M10 18h4"
+	case nativeui.IconBuild:
+		path = "M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10"
+	default:
+		return ""
+	}
+	return render.Tag("svg", map[string]string{
+		"viewBox": "0 0 24 24", "width": "18", "height": "18",
+		"fill": "none", "stroke": "currentColor", "stroke-width": "1.8",
+		"stroke-linecap": "round", "stroke-linejoin": "round",
+		"aria-hidden": "true", "focusable": "false",
+		"data-gfw-composer-icon": string(icon),
+	}, render.Tag("path", map[string]string{"d": path}))
+}
+
+func composerSendArrowSVG() render.HTML {
+	return render.Tag("svg", map[string]string{
+		"viewBox": "0 0 24 24", "width": "16", "height": "16",
+		"fill": "none", "stroke": "currentColor", "stroke-width": "2.4",
+		"stroke-linecap": "round", "stroke-linejoin": "round",
+		"aria-hidden": "true", "focusable": "false",
+	}, render.Tag("path", map[string]string{"d": "M12 19V5M6 11l6-6 6 6"}))
+}
+
+func composerActionButton(route string, composerDisabled bool, act nativeui.ComposerAction) render.HTML {
+	endpoint := ActionPath + "?" + url.Values{"route": {route}, "action": {act.ID}}.Encode()
+	attrs := map[string]string{
+		"type":                         "submit",
+		"class":                        "gfw-composer-action",
+		"formaction":                   endpoint,
+		"formnovalidate":               "",
+		"value":                        act.ID,
+		"aria-label":                   act.Label,
+		"title":                        act.Label,
+		"data-gfw-composer-action-btn": act.ID,
+	}
+	if composerDisabled || act.Disabled {
+		attrs["disabled"] = ""
+	}
+	content := composerActionSVG(act.Icon)
+	if content == "" {
+		content = render.Text(act.Label)
+	}
+	return render.Tag("button", attrs, content)
+}
+
 func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	composer := screen.Composer
 	if composer == nil {
@@ -698,9 +766,14 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	if ariaLabel == "" {
 		ariaLabel = "Message"
 	}
+	usesCard := composer.Multiline || len(composer.LeadingActions) > 0 || len(composer.TrailingActions) > 0
 	endpoint := ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {composer.Action}}.Encode()
+	formClass := "gfw-composer"
+	if usesCard {
+		formClass = "gfw-composer gfw-composer--card"
+	}
 	formAttrs := map[string]string{
-		"class":                    "gfw-composer",
+		"class":                    formClass,
 		"method":                   "post",
 		"action":                   endpoint,
 		"data-gfw-composer":        "",
@@ -710,34 +783,124 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	if composer.AutoScroll {
 		formAttrs["data-gfw-composer-autoscroll"] = "true"
 	}
-	inputAttrs := map[string]string{
-		"type":                    "text",
-		"class":                   "gfw-composer-input",
-		"name":                    valueKey,
-		"placeholder":             composer.Placeholder,
-		"aria-label":              ariaLabel,
-		"autocomplete":            "off",
-		"maxlength":               strconv.Itoa(maxLength),
-		"data-gfw-composer-input": "",
-	}
-	buttonAttrs := map[string]string{
-		"type":                   "submit",
-		"class":                  "gfw-composer-send",
-		"value":                  composer.Action,
-		"aria-label":             sendLabel,
-		"data-gfw-composer-send": "",
-	}
-	if composer.Disabled {
-		inputAttrs["disabled"] = ""
-		buttonAttrs["disabled"] = ""
+	if composer.Multiline {
+		formAttrs["data-gfw-composer-multiline"] = "true"
 	}
 	children := []render.HTML{}
 	if token := middleware.TokenFromContext(ctx); token != "" {
 		children = append(children, hidden("_csrf", middleware.MaskCSRFToken(token)))
 	}
-	children = append(children,
-		render.VoidTag("input", inputAttrs),
-		render.Tag("button", buttonAttrs, render.Text(sendLabel)),
-	)
+	if !usesCard {
+		inputAttrs := map[string]string{
+			"type":                    "text",
+			"class":                   "gfw-composer-input",
+			"name":                    valueKey,
+			"placeholder":             composer.Placeholder,
+			"aria-label":              ariaLabel,
+			"autocomplete":            "off",
+			"maxlength":               strconv.Itoa(maxLength),
+			"data-gfw-composer-input": "",
+		}
+		buttonAttrs := map[string]string{
+			"type":                   "submit",
+			"class":                  "gfw-composer-send",
+			"value":                  composer.Action,
+			"aria-label":             sendLabel,
+			"data-gfw-composer-send": "",
+		}
+		if composer.Disabled {
+			inputAttrs["disabled"] = ""
+			buttonAttrs["disabled"] = ""
+		}
+		children = append(children,
+			render.VoidTag("input", inputAttrs),
+			render.Tag("button", buttonAttrs, render.Text(sendLabel)),
+		)
+		return render.Tag("form", formAttrs, children...)
+	}
+
+	var inputNode render.HTML
+	if composer.Multiline {
+		taAttrs := map[string]string{
+			"class":                   "gfw-composer-input gfw-composer-textarea",
+			"rows":                    "1",
+			"name":                    valueKey,
+			"placeholder":             composer.Placeholder,
+			"aria-label":              ariaLabel,
+			"autocomplete":            "off",
+			"maxlength":               strconv.Itoa(maxLength),
+			"data-gfw-composer-input": "",
+		}
+		if composer.Disabled {
+			taAttrs["disabled"] = ""
+		}
+		inputNode = render.Tag("textarea", taAttrs)
+	} else {
+		inAttrs := map[string]string{
+			"type":                    "text",
+			"class":                   "gfw-composer-input",
+			"name":                    valueKey,
+			"placeholder":             composer.Placeholder,
+			"aria-label":              ariaLabel,
+			"autocomplete":            "off",
+			"maxlength":               strconv.Itoa(maxLength),
+			"data-gfw-composer-input": "",
+		}
+		if composer.Disabled {
+			inAttrs["disabled"] = ""
+		}
+		inputNode = render.VoidTag("input", inAttrs)
+	}
+
+	leadingBtns := make([]render.HTML, 0, len(composer.LeadingActions))
+	for _, act := range composer.LeadingActions {
+		leadingBtns = append(leadingBtns, composerActionButton(screen.Route, composer.Disabled, act))
+	}
+	trailingBtns := make([]render.HTML, 0, len(composer.TrailingActions)+1)
+	for _, act := range composer.TrailingActions {
+		trailingBtns = append(trailingBtns, composerActionButton(screen.Route, composer.Disabled, act))
+	}
+	sendAttrs := map[string]string{
+		"type":                   "submit",
+		"class":                  "gfw-composer-send gfw-composer-send--circle",
+		"value":                  composer.Action,
+		"aria-label":             sendLabel,
+		"title":                  sendLabel,
+		"data-gfw-composer-send": "",
+	}
+	if composer.Disabled {
+		sendAttrs["disabled"] = ""
+	}
+	trailingBtns = append(trailingBtns, render.Tag("button", sendAttrs, composerSendArrowSVG()))
+
+	railChildren := make([]render.HTML, 0, 2)
+	if len(leadingBtns) > 0 {
+		railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-leading", "data-gfw-composer-leading": ""}, leadingBtns...))
+	}
+	railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-trailing", "data-gfw-composer-trailing": ""}, trailingBtns...))
+	rail := render.Tag("div", map[string]string{"class": "gfw-composer-rail", "data-gfw-composer-rail": ""}, railChildren...)
+
+	cardChildren := []render.HTML{inputNode}
+	if !composer.Multiline {
+		// Place a non-tabbable, aria-hidden default submit button ahead of the
+		// accessory rail so single-line HTML implicit submission (Return) always
+		// runs Send instead of the first leading or trailing accessory button,
+		// without changing visual layout or keyboard Tab order.
+		defaultSendAttrs := map[string]string{
+			"type":                             "submit",
+			"class":                            "gfw-composer-default-submit",
+			"value":                            composer.Action,
+			"tabindex":                         "-1",
+			"aria-hidden":                      "true",
+			"data-gfw-composer-default-submit": "",
+		}
+		if composer.Disabled {
+			defaultSendAttrs["disabled"] = ""
+		}
+		cardChildren = append(cardChildren, render.Tag("button", defaultSendAttrs))
+	}
+	cardChildren = append(cardChildren, rail)
+	card := render.Tag("div", map[string]string{"class": "gfw-composer-card"}, cardChildren...)
+	children = append(children, card)
 	return render.Tag("form", formAttrs, children...)
 }

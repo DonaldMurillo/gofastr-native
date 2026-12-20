@@ -219,6 +219,21 @@ final class Appearance {
                 case "audio":
                     line(canvas, 4,10, 4,14); line(canvas, 8,6, 8,18); line(canvas, 12,3, 12,21);
                     line(canvas, 16,7, 16,17); line(canvas, 20,10, 20,14); break;
+                case "add": case "plus":
+                    line(canvas, 12,5, 12,19); line(canvas, 5,12, 19,12); break;
+                case "paperclip":
+                    line(canvas, 16,6, 8.5f,13.5f);
+                    canvas.drawArc(6,11,11,16,45,180,false,paint);
+                    line(canvas, 7.5f,12.5f, 15.5f,4.5f);
+                    canvas.drawArc(13.5f,2.5f,19.5f,8.5f,-135,180,false,paint);
+                    line(canvas, 18.5f,7.5f, 10,16);
+                    canvas.drawArc(6,12,14,20,45,180,false,paint); break;
+                case "mic":
+                    canvas.drawRoundRect(9,3,15,13,3,3,paint);
+                    canvas.drawArc(6,9,18,17,0,180,false,paint);
+                    line(canvas, 12,17, 12,21); line(canvas, 9,21, 15,21); break;
+                case "arrow_up": case "send":
+                    line(canvas, 12,19, 12,5); line(canvas, 6,11, 12,5, 18,11); break;
                 default:
                     line(canvas, 14,3, 5,3, 5,21, 19,21, 19,8, 14,3, 14,8, 19,8);
                     line(canvas, 9,12, 15,12); line(canvas, 9,16, 15,16); break;
