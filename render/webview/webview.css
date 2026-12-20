@@ -48,6 +48,7 @@
 [data-gfw-screen] .gfw-combobox-option[aria-disabled="true"] { opacity: .5; cursor: not-allowed; }
 [data-gfw-screen] .gfw-combobox-empty { padding: .75rem; color: var(--color-text-muted); text-align: center; font-size: .875rem; }
 [data-gfw-screen] .gfw-combobox-empty[hidden] { display: none; }
+[data-gfw-screen] .gfw-combobox-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [data-gfw-screen] [data-gfw-kind="number"] .gfw-input { font-variant-numeric: tabular-nums; }
 [data-gfw-screen] .gfw-secure-control { display: flex; align-items: stretch; gap: .5rem; }
 [data-gfw-screen] .gfw-secure-control .gfw-input { flex: 1 1 auto; min-width: 0; }

@@ -883,3 +883,61 @@ func TestFormControlsSearchMultiSelectAndAltLeft(t *testing.T) {
 		t.Fatalf("expected Back to return to /home; depth=%d", s.Controller().Depth())
 	}
 }
+
+func TestTUIComboboxRendersAsChoicePicker(t *testing.T) {
+	ui, err := nativeui.New("/home", nativeui.Route{
+		Path: "/home",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{
+				Title: "Issue",
+				Form: &nativeui.Form{
+					Fields: []nativeui.Field{{
+						Key:   "project",
+						Label: "Project",
+						Kind:  nativeui.FieldCombobox,
+						Value: "alpha",
+						Options: []nativeui.Option{
+							{Value: "alpha", Label: "Alpha Launch"},
+							{Value: "old", Label: "Old Archive", Disabled: true},
+							{Value: "beta", Label: "Beta Migration"},
+						},
+					}},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _, _ := newRuntimeApp(t, ui, nil)
+	s := NewSession(app, Options{})
+	s.Start(t.TempDir())
+	defer s.Shutdown()
+
+	renderText := func() string {
+		buf := s.Render(80, 24)
+		var out strings.Builder
+		for y := 0; y < buf.Height(); y++ {
+			for x := 0; x < buf.Width(); x++ {
+				out.WriteString(buf.At(x, y).Text)
+			}
+			out.WriteByte('\n')
+		}
+		return out.String()
+	}
+
+	frame := renderText()
+	if !strings.Contains(frame, "Alpha Launch") {
+		t.Fatalf("TUI combobox must display option label rather than raw token:\n%s", frame)
+	}
+	// Right cycles past disabled Old Archive to Beta Migration.
+	s.HandleKey(keyCode(input.KeyRight))
+	st, ok := s.Controller().State(0)
+	if !ok || st.Values["project"] != "beta" {
+		t.Fatalf("TUI combobox value after Right = %q (ok=%v), want beta", st.Values["project"], ok)
+	}
+	frame = renderText()
+	if !strings.Contains(frame, "Beta Migration") {
+		t.Fatalf("TUI combobox must render newly selected option label:\n%s", frame)
+	}
+}

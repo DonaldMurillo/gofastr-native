@@ -50,11 +50,18 @@
       if (matched && option.getAttribute?.('aria-disabled') !== 'true') visible.push(option);
     }
     const empty = box.querySelector?.('[data-gfw-combobox-empty]');
-    const anyMatch = Array.from(box.querySelectorAll('[data-gfw-combobox-option]')).some(option => !option.hidden);
+    const matchedCount = Array.from(box.querySelectorAll('[data-gfw-combobox-option]')).filter(option => !option.hidden).length;
+    const anyMatch = matchedCount > 0;
     if (empty) {
       empty.hidden = anyMatch;
       if (anyMatch) empty.setAttribute?.('hidden', '');
       else empty.removeAttribute?.('hidden');
+    }
+    const statusNode = box.querySelector?.('[data-gfw-combobox-status]');
+    if (statusNode) {
+      statusNode.textContent = anyMatch
+        ? (matchedCount === 1 ? '1 matching option' : `${matchedCount} matching options`)
+        : 'No matches';
     }
     return visible;
   };

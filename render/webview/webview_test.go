@@ -658,6 +658,25 @@ func TestComboboxSSRMarkupAndSubmission(t *testing.T) {
 								{Value: "bob", Label: "Bob"},
 							},
 						},
+						{
+							Key:   "milestone",
+							Label: "Milestone",
+							Kind:  nativeui.FieldCombobox,
+							Value: "",
+							Options: []nativeui.Option{
+								{Value: "q1", Label: "Q1 Release"},
+							},
+						},
+						{
+							Key:      "locked",
+							Label:    "Locked",
+							Kind:     nativeui.FieldCombobox,
+							Disabled: true,
+							Value:    "prod",
+							Options: []nativeui.Option{
+								{Value: "prod", Label: "Production"},
+							},
+						},
 					},
 				},
 			}, nil
@@ -686,32 +705,94 @@ func TestComboboxSSRMarkupAndSubmission(t *testing.T) {
 		t.Fatalf("GET /issue status = %d", rec.Code)
 	}
 	body := rec.Body.String()
+
+	// Helper to locate a single HTML element by a required attribute marker.
+	findTag := func(tag, attr string) string {
+		t.Helper()
+		re := regexp.MustCompile(`<` + tag + `\b[^>]*` + regexp.QuoteMeta(attr) + `[^>]*>`)
+		match := re.FindString(body)
+		if match == "" {
+			t.Fatalf("missing <%s> containing %q", tag, attr)
+		}
+		return match
+	}
+
+	// Visible combobox input displays the option label (HTML-escaped), not the raw value token.
+	projectInput := findTag("input", `data-gfw-combobox-input="project"`)
 	for _, want := range []string{
 		`role="combobox"`,
 		`aria-autocomplete="list"`,
 		`aria-expanded="false"`,
 		`aria-controls="gfw-field-0-listbox"`,
-		`data-gfw-combobox="project"`,
-		`data-gfw-combobox-value="true"`,
-		`name="project"`,
-		`value="alpha"`,
-		`data-gfw-combobox-clear="project"`,
-		`role="listbox"`,
-		`role="option"`,
-		`Alpha &lt;Core&gt;`,
-		`aria-selected="true"`,
-		`aria-disabled="true"`,
-		`No matches`,
+		`value="Alpha &lt;Core&gt;"`,
 	} {
-		if !strings.Contains(body, want) {
-			t.Errorf("combobox SSR markup missing %q", want)
+		if !strings.Contains(projectInput, want) {
+			t.Errorf("visible project combobox input missing %q: %s", want, projectInput)
 		}
+	}
+	if strings.Contains(projectInput, `value="alpha"`) {
+		t.Errorf("visible combobox input must show option label, not raw value token: %s", projectInput)
+	}
+
+	// Hidden combobox input carries the raw committed value token.
+	projectHidden := findTag("input", `name="project"`)
+	for _, want := range []string{`type="hidden"`, `data-gfw-combobox-value="true"`, `value="alpha"`} {
+		if !strings.Contains(projectHidden, want) {
+			t.Errorf("hidden project combobox input missing %q: %s", want, projectHidden)
+		}
+	}
+
+	// Disabled combobox disables BOTH the visible and hidden inputs and hides/disables clear.
+	lockedInput := findTag("input", `data-gfw-combobox-input="locked"`)
+	if !strings.Contains(lockedInput, "disabled") {
+		t.Errorf("disabled combobox visible input missing disabled: %s", lockedInput)
+	}
+	lockedHidden := findTag("input", `name="locked"`)
+	if !strings.Contains(lockedHidden, `data-gfw-combobox-value="true"`) || !strings.Contains(lockedHidden, "disabled") {
+		t.Errorf("disabled combobox hidden input missing disabled: %s", lockedHidden)
+	}
+	lockedClear := findTag("button", `data-gfw-combobox-clear="locked"`)
+	if !strings.Contains(lockedClear, "hidden") || !strings.Contains(lockedClear, "disabled") {
+		t.Errorf("disabled combobox clear button must be hidden and disabled: %s", lockedClear)
+	}
+
+	// Clear button is visible when optional value is non-empty, hidden when empty, and omitted when required.
+	projectClear := findTag("button", `data-gfw-combobox-clear="project"`)
+	if strings.Contains(projectClear, "hidden") {
+		t.Errorf("non-empty optional combobox clear button must not be hidden: %s", projectClear)
+	}
+	milestoneClear := findTag("button", `data-gfw-combobox-clear="milestone"`)
+	if !strings.Contains(milestoneClear, "hidden") {
+		t.Errorf("empty optional combobox clear button must have hidden attribute: %s", milestoneClear)
 	}
 	if strings.Contains(body, `data-gfw-combobox-clear="owner"`) {
 		t.Errorf("required combobox must not render a clear button")
 	}
 
-	// Standard form POST (no-JS fallback) accepts valid combobox value.
+	// Option <li> inner text is HTML-escaped (not just data-gfw-label), and disabled <li> carries aria-disabled="true".
+	alphaOptRe := regexp.MustCompile(`<li\b[^>]*data-gfw-value="alpha"[^>]*>([^<]*)</li>`)
+	alphaMatch := alphaOptRe.FindStringSubmatch(body)
+	if len(alphaMatch) != 2 || alphaMatch[1] != "Alpha &lt;Core&gt;" {
+		t.Fatalf("alpha option <li> inner text = %q, want escaped \"Alpha &lt;Core&gt;\"", alphaMatch)
+	}
+	if !strings.Contains(alphaMatch[0], `role="option"`) || !strings.Contains(alphaMatch[0], `aria-selected="true"`) {
+		t.Errorf("alpha option <li> missing role or aria-selected: %s", alphaMatch[0])
+	}
+	disabledOptTag := findTag("li", `data-gfw-value="old"`)
+	if !strings.Contains(disabledOptTag, `role="option"`) || !strings.Contains(disabledOptTag, `aria-disabled="true"`) {
+		t.Errorf("disabled option <li> missing role=option or aria-disabled=true: %s", disabledOptTag)
+	}
+
+	// Polite live status node and empty state are present.
+	statusTag := findTag("span", `data-gfw-combobox-status=""`)
+	if !strings.Contains(statusTag, `role="status"`) || !strings.Contains(statusTag, `aria-live="polite"`) {
+		t.Errorf("combobox live status span missing role/aria-live: %s", statusTag)
+	}
+	if !strings.Contains(body, `role="listbox"`) || !strings.Contains(body, `No matches`) {
+		t.Errorf("combobox SSR markup missing listbox or empty state")
+	}
+
+	// Direct form POST accepts a valid combobox value.
 	form := url.Values{"project": {"beta"}, "owner": {"bob"}}
 	postReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(form.Encode()))
 	postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -721,13 +802,19 @@ func TestComboboxSSRMarkupAndSubmission(t *testing.T) {
 		t.Fatalf("valid combobox POST failed: status=%d saved=%q", postRec.Code, savedProject)
 	}
 
-	// Invalid combobox value is rejected with validation error on the field.
+	// Invalid combobox value is rejected with validation error and aria-invalid/aria-describedby on the visible input.
 	badForm := url.Values{"project": {"bogus"}, "owner": {"bob"}}
 	badReq := httptest.NewRequest("POST", webview.ActionPath+"?route=%2Fissue&action=save", strings.NewReader(badForm.Encode()))
 	badReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	badRec := httptest.NewRecorder()
 	mux.ServeHTTP(badRec, badReq)
-	if badRec.Code != 422 || !strings.Contains(badRec.Body.String(), "Choose an available option.") {
+	badBody := badRec.Body.String()
+	if badRec.Code != 422 || !strings.Contains(badBody, "Choose an available option.") {
 		t.Fatalf("invalid combobox POST = %d, body missing validation error", badRec.Code)
+	}
+	badInputRe := regexp.MustCompile(`<input\b[^>]*data-gfw-combobox-input="project"[^>]*>`)
+	badInput := badInputRe.FindString(badBody)
+	if !strings.Contains(badInput, `aria-invalid="true"`) || !strings.Contains(badInput, `aria-describedby="gfw-field-0-error"`) {
+		t.Errorf("error state visible combobox input missing aria-invalid or aria-describedby: %s", badInput)
 	}
 }

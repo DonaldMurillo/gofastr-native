@@ -8,8 +8,14 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
 
 - `nativeui.Field` adds `Required bool`, `Disabled bool`, and `Options []Option`.
   `Option` has `Value string`, `Label string`, and `Disabled bool`. Field kinds
-  are `text`, `multiline`, `toggle`, `select`, `date`, `time`, `number`, and `slider`. Any mixture and
+  are `text`, `multiline`, `toggle`, `select`, `combobox` (`nativeui.FieldCombobox`), `date`, `time`, `number`, and `slider`. Any mixture and
   order is supported, including multiple multiline fields before other controls.
+  `combobox` accepts up to `nativeui.MaxComboboxOptions` (500) options (`select`
+  keeps its 256 limit) and requires bounded plain-text field labels,
+  placeholders, and option labels (up to 256 bytes, no control characters).
+  UIKit, native Android, and WebView render `combobox` as a searchable picker;
+  Desktop GPU, AppKit, Linux GTK, Win32, and the TUI (through `nativeframe`)
+  fall back to their `select` picker.
   Numeric form fields require `Number *nativeui.NumberRange`. On the wire,
   `number` contains numeric `min` and `max` bounds. Go automatically adds a
   strict `number-field/v1` requirement. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView
@@ -87,14 +93,18 @@ Keys, IDs, nonempty option values, page tokens, and tab icon tokens use the shar
 `behavior.SafeToken` rule: 1–128 ASCII letters, digits, `_`, `-`, `.`, or `:`,
 excluding standalone `.` and `..`. Labels remain plain text. Field keys cannot
 be `row`; search/filter/selection/paging keys must not collide. Forms/filters
-have at most 128 fields, selects at most 256 distinct options, rows at most 16
+have at most 128 fields, selects at most 256 distinct options, comboboxes at
+most `nativeui.MaxComboboxOptions` (500) distinct options with bounded
+plain-text labels and placeholders, rows at most 16
 actions, and shells at most 16 tabs. The existing 128-value/8 MiB input limits
 also apply after rendered defaults are supplied.
 
 `App.Dispatch`/`DispatchJSON` and runtime action commands validate before invoking
 handlers, including non-commit actions. Required controls reject empty/whitespace
-values, except disabled controls retain their authorized baseline. Toggle values
-are exactly `true` or `false`. Selects reject foreign and disabled options.
+values, except disabled controls retain their authorized baseline and a required
+`combobox` accepts `""` when an enabled option with `Value: ""` is declared
+(required `select` still rejects `""`). Toggle values
+are exactly `true` or `false`. Selects and comboboxes reject foreign and disabled options.
 Dates require a valid, positive-year `YYYY-MM-DD` date; times require `HH:MM` in
 24-hour notation. No timezone is inferred. Optional empty strings are accepted.
 Required controls may initially render empty for record creation. Disabled

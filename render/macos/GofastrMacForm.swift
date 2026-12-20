@@ -153,7 +153,7 @@ final class MacFormView: NSView, NSTextFieldDelegate, NSTextViewDelegate {
             switch field.kind {
             case "multiline": control = multiline(field, value: value, document: false)
             case "toggle": control = toggle(field, value: value)
-            case "select": control = select(field, value: value)
+            case "select", "combobox": control = select(field, value: value)
             case "date", "time": control = date(field, value: value)
             case "number": control = number(field, value: value)
             case "secure-text": control = secure(field)

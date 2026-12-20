@@ -471,9 +471,13 @@ final class MobileComboboxPickerController: UIViewController, UITableViewDataSou
         if searchField.text != query {
             searchField.text = query
         }
+        let wasEmpty = filteredOptions.isEmpty
         filteredOptions = MobileComboboxFilter.filter(options: field.options ?? [], query: query)
         emptyLabel.isHidden = !filteredOptions.isEmpty
         tableView.reloadData()
+        if filteredOptions.isEmpty && !wasEmpty {
+            UIAccessibility.post(notification: .announcement, argument: "No matching options")
+        }
     }
 
     func selectOption(at index: Int) {
@@ -549,6 +553,11 @@ final class MobileComboboxPickerController: UIViewController, UITableViewDataSou
         } else {
             cell.accessoryView = nil
             cell.accessibilityTraits.remove(.selected)
+        }
+        if option.disabled == true {
+            cell.accessibilityTraits.insert(.notEnabled)
+        } else {
+            cell.accessibilityTraits.remove(.notEnabled)
         }
         cell.selectionStyle = option.disabled == true ? .none : .default
         cell.isUserInteractionEnabled = option.disabled != true

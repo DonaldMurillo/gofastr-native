@@ -174,6 +174,13 @@ func fieldControl(field nativeui.Field, identifier, marker, message string) rend
 				"data-gfw-combobox-listbox": field.Key,
 				"hidden":                    "",
 			}, optionItems...),
+			render.Tag("span", map[string]string{
+				"class":                    "gfw-combobox-status",
+				"role":                     "status",
+				"aria-live":                "polite",
+				"aria-atomic":              "true",
+				"data-gfw-combobox-status": "",
+			}),
 		)
 	case nativeui.FieldSecureText:
 		attrs["type"] = "password"

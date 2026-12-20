@@ -23,14 +23,19 @@ refined form chrome across UIKit, native Android, and WebView:
   `interfaceStyle` and `keyboardAppearance` from `solidHex` luminance when
   `appearance` is omitted and falling back to `.secondarySystemBackground` and
   `.separator`. `MobileTypedControl` sets `UIButton.Configuration.cornerStyle = .fixed`
-  so iOS 26 does not render picker buttons as capsules. Non-document forms
-  group consecutive compact controls (`select`, `combobox`, `toggle`, `date`,
-  `time`) into a `MobileGroupedCardView` (`12pt` radius, `0.5pt` inset
-  dividers, leading `.subheadline` label, trailing value + chevron, `48pt` min
-  row height, press highlight); `combobox` taps present a
+  so iOS 26 does not render picker buttons as capsules and appends
+  `" (required)"` to required `select`/`combobox` `accessibilityLabel` values.
+  Non-compact form field labels display localized uppercase text while keeping
+  natural-case `accessibilityLabel` text for VoiceOver, and non-document
+  multiline inputs use a `100pt` minimum height (down from `120pt`).
+  Non-document forms group consecutive compact controls (`select`, `combobox`,
+  `toggle`, `date`, `time`) into a `MobileGroupedCardView` (`12pt` radius,
+  `0.5pt` inset dividers, leading `.subheadline` label, trailing value +
+  chevron, `48pt` min row height, press highlight); `combobox` taps present a
   `MobileComboboxPickerController` sheet (`.medium()`/`.large()` detents with
   grabber, `UISearchTextField`, themed `.insetGrouped` `UITableView`, accent
-  checkmark, `"No matching options"` empty state, selection haptic, and optional
+  checkmark, `.notEnabled` traits on disabled options, `"No matching options"`
+  empty state with a VoiceOver `.announcement`, selection haptic, and optional
   `Clear`). Draft-recovery unavailable notices appear only when the form
   declares a `Draft`. Document-style forms (`form.style == "document"`) retain
   borderless prose styling. `applyTheme()` scopes shared `navigationController`,
@@ -46,12 +51,15 @@ refined form chrome across UIKit, native Android, and WebView:
   patch, and theme or night-mode updates), composer bars, and theme-derived
   selected tab pills. `Kind: "combobox"` renders a clickable picker row with
   RTL-safe trailing chevron that opens a themed bottom-sheet modal `Dialog`
-  with live search `EditText` + clear button, case-insensitive label/value
-  filtering, accent checkmark on the selected option, optional `"Clear
-  selection"` row, and `"No matches"` empty state. `onAccent()` compares WCAG
-  2.1 relative-luminance contrast ratios, modal sheets refresh only their own
-  subtree, and borderless prose fields (`title`/`body`/`multiline`) apply only
-  when `form.style == "document"`.
+  (dismissed when the screen is disposed) with live search `EditText` + clear
+  button, case-insensitive label/value filtering, accent checkmark with
+  `selected` state and selected-state `contentDescription` on the chosen option,
+  optional `"Clear selection"` row, and `"No matches"` empty state with
+  `ACCESSIBILITY_LIVE_REGION_POLITE`. `adoptEditor` restores option display
+  labels rather than raw value tokens on `select` and `combobox` buttons.
+  `onAccent()` compares WCAG 2.1 relative-luminance contrast ratios, modal
+  sheets refresh only their own subtree, and borderless prose fields
+  (`title`/`body`/`multiline`) apply only when `form.style == "document"`.
 - **WebView (`render/webview/webview.go`, `components.go`, `components.js`,
   `webview.css`, `webview.js`)**: emits `data-gfw-themed`,
   `data-gfw-appearance`, and CSP-safe `data-gfw-vstyle` custom properties
@@ -61,11 +69,14 @@ refined form chrome across UIKit, native Android, and WebView:
   `[data-gfw-screen]`, adds dark `--color-danger`, and synchronizes screen theme
   attributes and custom properties across `state.live.refresh`.
   `Kind: "combobox"` renders an accessible `role="combobox"` search input paired
-  with a `role="listbox"` dropdown, live case-insensitive filtering,
-  `ArrowUp`/`ArrowDown`/`Enter`/`Escape` keyboard selection, optional clear
-  button (`×`), `"No matches"` empty state, and a hidden `<input>` carrying the
-  committed option value for progressive-enhancement form POST and draft/editor
-  serialization.
+  with a `role="listbox"` dropdown, live case-insensitive filtering with an
+  `aria-live="polite"` status region, `ArrowUp`/`ArrowDown`/`Enter`/`Escape`
+  keyboard selection, blur and document outside-click restoration, IME
+  composition guards, optional clear button (`×`), `"No matches"` empty state,
+  and a hidden `<input>` carrying the committed option value across draft
+  restore, editor restore, discard, and `applyEditor` paths. Interactive
+  filtering and option selection in WebView require JavaScript; without script,
+  form submission posts only the initial hidden value.
 - **Contrast and renderer gaps**: derived hairline borders (`+16%` dark
   `#32353a` / `-18%` light `#d1d1d1`) measure ~1.57:1 (dark) and ~1.53:1
   (light) against `#0b0e14`/`#ffffff` canvases and ~1.31:1–1.43:1 against
@@ -79,11 +90,14 @@ refined form chrome across UIKit, native Android, and WebView:
   text (~3.5:1–4.2:1) and placeholders (~1.3:1–1.7:1) below 4.5:1.
   High-contrast preferences (`prefers-contrast: more`, iOS Increase Contrast,
   and Windows `forced-colors`) are not yet handled. Twin renderers — Desktop
-  GPU, AppKit, Win32, Linux GTK, `nativeframe`, and the TUI — do not yet render
-  `Kind: "combobox"`, inset-grouped form styling, or `Screen.Theme` form chrome.
+  GPU, AppKit, Win32, Linux GTK, and the TUI (through `nativeframe`) — fall
+  back to their existing `select` picker for `Kind: "combobox"` without live
+  search filtering, and do not yet render inset-grouped form styling or
+  `Screen.Theme` form chrome.
 - **Verification**: `gofmt`, `go mod tidy -diff`, `go vet`,
   `internal/repocheck`, `nativeui` Go tests, `render/webview` Go and Node DOM
-  tests, `render/android` Go/JVM unit tests and Android SDK compilation
+  tests, `render/desktop`, `render/nativeframe`, `render/tui`, `render/android`
+  Go/JVM unit tests and Android SDK compilation
   (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,
   `TestAndroidViewTreeSwipeAndTapMultiply`), and `render/ios` source-contract,
   Foundation wire, `-O` UIKit simulator compile/link, and Mac Catalyst UIKit
