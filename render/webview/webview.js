@@ -3020,6 +3020,10 @@
     } else if (declared.activateTrigger) {
       activateComposerTrigger(root, state, declared.activateTrigger);
     } else if (declared.dictate) {
+      if (declared.dictate.policy === 'requireOnDevice') {
+        status(root, 'On-device voice dictation is unavailable in this browser.', true);
+        return;
+      }
       const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
       if (!SR) {
         status(root, 'Voice dictation is unavailable in this browser.', true);

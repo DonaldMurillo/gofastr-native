@@ -5781,8 +5781,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         }
         let formatted = (dictationNeedsLeadingSpace ? " " : "") + trimmed
         let replacement = NSAttributedString(string: formatted, attributes: defaultTypingAttributes)
-        replaceBufferRange(currentRange, with: replacement)
-        dictationRange = NSRange(location: currentRange.location, length: (formatted as NSString).length)
+        if replaceBufferRange(currentRange, with: replacement) {
+            dictationRange = NSRange(location: currentRange.location, length: (formatted as NSString).length)
+        }
     }
 
     func activateTrigger(prefix: String) {
@@ -5956,13 +5957,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         return NSAttributedString(string: "\u{2009}\(label)\u{2009}", attributes: attrs)
     }
 
-    private func replaceBufferRange(_ range: NSRange, with replacement: NSAttributedString) {
+    @discardableResult
+    private func replaceBufferRange(_ range: NSRange, with replacement: NSAttributedString) -> Bool {
         if isMultiline {
             let current = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
-            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return }
+            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return }
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
             current.replaceCharacters(in: range, with: replacement)
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
@@ -5973,12 +5975,13 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             placeholderLabel.isHidden = current.length > 0
             updateSendButtonState()
             updateTextViewHeight(notify: true)
+            return true
         } else {
             let current = NSMutableAttributedString(attributedString: textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes))
-            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return }
+            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return }
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
             current.replaceCharacters(in: range, with: replacement)
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
@@ -5988,6 +5991,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             }
             updatingAttributedText = false
             updateSendButtonState()
+            return true
         }
     }
 
