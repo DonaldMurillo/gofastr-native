@@ -349,6 +349,13 @@ final class MobileSpeechController: UIViewController {
 /// forwarding live partial updates and the final transcript directly to the
 /// active composer bar.
 final class MobileInlineDictation {
+    static var isRecognitionConfigured: Bool {
+        MobileSpeechCapabilities(
+            microphonePurpose: Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String,
+            recognitionPurpose: Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
+        ).recognitionConfigured
+    }
+
     private weak var scene: UIWindowScene?
     private weak var anchorView: UIView?
     private var observers: [NSObjectProtocol] = []

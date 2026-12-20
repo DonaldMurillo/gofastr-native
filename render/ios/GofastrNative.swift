@@ -5724,7 +5724,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             stopDictationIfActive()
         }
         guard !isDisabled, !sending, !isBusy else { return }
-        if dictationProviderFactory == nil && !MobileServiceRunner.speechCapabilities.recognitionConfigured {
+        if dictationProviderFactory == nil && !MobileInlineDictation.isRecognitionConfigured {
             onDictationStatus?("Dictation requires microphone and speech recognition purpose text.")
             return
         }
