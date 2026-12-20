@@ -1144,3 +1144,183 @@ func TestComposerHeaderAndTriggersValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestComposerIconAddDictationMenuAndInsert(t *testing.T) {
+	t.Parallel()
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{
+				Title: "Chat",
+				Text:  "Messages",
+				Composer: &Composer{
+					Action:    "send",
+					Multiline: true,
+					LeadingActions: []ComposerAction{
+						{
+							ID:    "add_menu",
+							Label: "Add",
+							Icon:  IconAdd,
+							Menu: []ComposerMenuItem{
+								{ID: "pick_file", Label: "Attach File", Icon: IconFile, Action: "attach_file", Values: map[string]string{"kind": "file"}},
+								{ID: "link_issue", Label: "Link Issue", ActivateTrigger: "#"},
+								{ID: "disabled_item", Label: "Disabled", Action: "disabled_act", Disabled: true},
+							},
+						},
+					},
+					TrailingActions: []ComposerAction{
+						{ID: "dictate", Label: "Dictate", Icon: IconAudio, Dictate: &ComposerDictation{}},
+					},
+					Triggers: []ComposerTrigger{
+						{
+							Prefix: "#",
+							Label:  "Issues",
+							Items:  []ComposerTriggerItem{{ID: "t1", Label: "ENG-42", InsertText: "[ENG-42](/task/ENG-42)", TokenLabel: "#ENG-42", Tint: "#10B981"}},
+						},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]Handle{
+			"send": func(context.Context, Request) (Result, error) {
+				return Result{}, nil
+			},
+			"attach_file": func(_ context.Context, req Request) (Result, error) {
+				return Result{
+					Announcement: "Attached " + req.Values["kind"],
+					ComposerInsert: &ComposerInsert{
+						Text:       "[spec.pdf](/files/7)",
+						TokenLabel: "spec.pdf",
+						Tint:       "#6366F1",
+					},
+				}, nil
+			},
+			"disabled_act": func(context.Context, Request) (Result, error) {
+				return Result{}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	screen, err := app.Render(context.Background(), "/", nil)
+	if err != nil {
+		t.Fatalf("render failed: %v", err)
+	}
+	if screen.Composer == nil {
+		t.Fatal("expected composer")
+	}
+	if got := screen.Composer.LeadingActions[0].Icon; got != IconAdd {
+		t.Fatalf("leading icon = %q, want %q", got, IconAdd)
+	}
+	if got := screen.Composer.TrailingActions[0].Dictate; got == nil || got.Policy != "preferOnDevice" {
+		t.Fatalf("dictate default policy = %#v, want preferOnDevice", got)
+	}
+
+	resp, err := app.Dispatch(context.Background(), "/", "attach_file", map[string]string{"kind": "file"})
+	if err != nil {
+		t.Fatalf("dispatch menu action failed: %v", err)
+	}
+	if resp.ComposerInsert == nil || resp.ComposerInsert.Text != "[spec.pdf](/files/7)" || resp.ComposerInsert.TokenLabel != "spec.pdf" || resp.ComposerInsert.Tint != "#6366F1" {
+		t.Fatalf("unexpected ComposerInsert: %#v", resp.ComposerInsert)
+	}
+
+	for _, blocked := range []string{"dictate", "add_menu", "disabled_act"} {
+		if _, err := app.Dispatch(context.Background(), "/", blocked, nil); err == nil {
+			t.Fatalf("expected action %q to be refused", blocked)
+		}
+	}
+
+	badApp, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Bad", Text: "x", Composer: &Composer{Action: "send", LeadingActions: []ComposerAction{{ID: "bad", Label: "Bad"}}}}, nil
+		},
+		Actions: map[string]Handle{
+			"send": func(context.Context, Request) (Result, error) { return Result{}, nil },
+			"bad": func(context.Context, Request) (Result, error) {
+				return Result{ComposerInsert: &ComposerInsert{Text: "hi", Tint: "not-hex"}}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := badApp.Dispatch(context.Background(), "/", "bad", nil); err == nil {
+		t.Fatal("expected invalid ComposerInsert tint to fail")
+	}
+
+	invalidComposers := []struct {
+		name     string
+		composer *Composer
+	}{
+		{
+			name: "dictate and menu conflict",
+			composer: &Composer{
+				Action: "send",
+				LeadingActions: []ComposerAction{{
+					ID:      "both",
+					Label:   "Both",
+					Dictate: &ComposerDictation{},
+					Menu:    []ComposerMenuItem{{ID: "m1", Label: "Item", Action: "attach_file"}},
+				}},
+			},
+		},
+		{
+			name: "unknown activateTrigger on action",
+			composer: &Composer{
+				Action:         "send",
+				LeadingActions: []ComposerAction{{ID: "trig", Label: "Trig", ActivateTrigger: "#"}},
+			},
+		},
+		{
+			name: "menu item with both action and trigger",
+			composer: &Composer{
+				Action:   "send",
+				Triggers: []ComposerTrigger{{Prefix: "#"}},
+				LeadingActions: []ComposerAction{{
+					ID:    "m",
+					Label: "Menu",
+					Menu:  []ComposerMenuItem{{ID: "x", Label: "X", Action: "attach_file", ActivateTrigger: "#"}},
+				}},
+			},
+		},
+		{
+			name: "menu item with neither action nor trigger",
+			composer: &Composer{
+				Action: "send",
+				LeadingActions: []ComposerAction{{
+					ID:    "m",
+					Label: "Menu",
+					Menu:  []ComposerMenuItem{{ID: "x", Label: "X"}},
+				}},
+			},
+		},
+		{
+			name: "invalid dictation policy",
+			composer: &Composer{
+				Action:          "send",
+				TrailingActions: []ComposerAction{{ID: "d", Label: "Dictate", Dictate: &ComposerDictation{Policy: "bogus"}}},
+			},
+		},
+	}
+	for _, tc := range invalidComposers {
+		t.Run(tc.name, func(t *testing.T) {
+			a, err := New("/", Route{
+				Path:   "/",
+				Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "T", Text: "x", Composer: tc.composer}, nil },
+				Actions: map[string]Handle{
+					"send":        func(context.Context, Request) (Result, error) { return Result{}, nil },
+					"attach_file": func(context.Context, Request) (Result, error) { return Result{}, nil },
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.Render(context.Background(), "/", nil); err == nil {
+				t.Fatalf("expected validation error for %s", tc.name)
+			}
+		})
+	}
+}

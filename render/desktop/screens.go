@@ -893,6 +893,7 @@ func (w *screens) actionNodes(p nativeframe.PaneView) []Node {
 // follow the symbols the other renderers use: SF Symbols on macOS, Segoe
 // glyphs on Windows and freedesktop names in GTK.
 var screenIcons = map[nativeui.Icon]Icon{
+	nativeui.IconAdd:      IconAdd,
 	nativeui.IconCompose:  IconCompose,
 	nativeui.IconInfo:     IconInfo,
 	nativeui.IconShare:    IconShare,

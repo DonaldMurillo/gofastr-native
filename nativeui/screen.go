@@ -5,6 +5,7 @@ package nativeui
 import (
 	"context"
 
+	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
@@ -56,14 +57,38 @@ type Progress struct {
 	Max   int32  `json:"max"`
 }
 
+// ComposerDictation configures built-in inline voice-to-text dictation on a
+// ComposerAction button. Audio capture stays on the active screen and streams
+// recognized text directly into the composer input.
+type ComposerDictation struct {
+	Policy   speech.Policy `json:"policy,omitempty"`
+	Language string        `json:"language,omitempty"`
+}
+
+// ComposerMenuItem describes one item inside a ComposerAction popup menu.
+// Each item either dispatches a declared route Action or activates a declared
+// ComposerTrigger inline without navigating away.
+type ComposerMenuItem struct {
+	ID              string            `json:"id"`
+	Label           string            `json:"label"`
+	Icon            Icon              `json:"icon,omitempty"`
+	Action          string            `json:"action,omitempty"`
+	Values          map[string]string `json:"values,omitempty"`
+	ActivateTrigger string            `json:"activateTrigger,omitempty"`
+	Disabled        bool              `json:"disabled,omitempty"`
+}
+
 // ComposerAction describes an icon button placed inside the composer card's
 // accessory rail, either on the leading (bottom-left) or trailing
 // (bottom-right, next to Send) side.
 type ComposerAction struct {
-	ID       string `json:"id"`
-	Label    string `json:"label"`
-	Icon     Icon   `json:"icon,omitempty"`
-	Disabled bool   `json:"disabled,omitempty"`
+	ID              string             `json:"id"`
+	Label           string             `json:"label"`
+	Icon            Icon               `json:"icon,omitempty"`
+	Disabled        bool               `json:"disabled,omitempty"`
+	Dictate         *ComposerDictation `json:"dictate,omitempty"`
+	ActivateTrigger string             `json:"activateTrigger,omitempty"`
+	Menu            []ComposerMenuItem `json:"menu,omitempty"`
 }
 
 // ComposerTriggerItem describes one selectable suggestion inside a
@@ -149,6 +174,9 @@ const (
 	// MaxComposerActions is the maximum number of LeadingActions or
 	// TrailingActions a Composer may declare.
 	MaxComposerActions = 3
+	// MaxComposerMenuItems is the maximum number of Menu items a single
+	// ComposerAction may declare.
+	MaxComposerMenuItems = 12
 	// MaxComposerTriggers is the maximum number of Triggers a Composer may
 	// declare.
 	MaxComposerTriggers = 8
@@ -194,6 +222,7 @@ type Action struct {
 type Icon string
 
 const (
+	IconAdd      Icon = "add"
 	IconCompose  Icon = "compose"
 	IconInfo     Icon = "info"
 	IconShare    Icon = "share"
@@ -384,18 +413,27 @@ type Navigation struct {
 	Route string `json:"route,omitempty"`
 }
 
+// ComposerInsert inserts plain text or a styled inline token directly into
+// the active screen's Composer input when an action or continuation completes.
+type ComposerInsert struct {
+	Text       string `json:"text"`
+	TokenLabel string `json:"tokenLabel,omitempty"`
+	Tint       string `json:"tint,omitempty"`
+}
+
 // Result describes an action's presentation effects after its Go work succeeds.
 type Result struct {
-	Service      *ServiceRequest `json:"service,omitempty"`
-	Files        *FileRequest    `json:"files,omitempty"`
-	Presentation *Presentation   `json:"presentation,omitempty"`
-	Navigation   *Navigation     `json:"navigation,omitempty"`
-	Share        string          `json:"share,omitempty"`
-	Haptic       string          `json:"haptic,omitempty"`
-	Announcement string          `json:"announcement,omitempty"`
-	ClearDraft   bool            `json:"clearDraft,omitempty"`
-	Saved        *SavedState     `json:"saved,omitempty"`
-	DraftAppend  *DraftAppend    `json:"-"`
+	Service        *ServiceRequest `json:"service,omitempty"`
+	Files          *FileRequest    `json:"files,omitempty"`
+	Presentation   *Presentation   `json:"presentation,omitempty"`
+	Navigation     *Navigation     `json:"navigation,omitempty"`
+	Share          string          `json:"share,omitempty"`
+	Haptic         string          `json:"haptic,omitempty"`
+	Announcement   string          `json:"announcement,omitempty"`
+	ClearDraft     bool            `json:"clearDraft,omitempty"`
+	Saved          *SavedState     `json:"saved,omitempty"`
+	ComposerInsert *ComposerInsert `json:"composerInsert,omitempty"`
+	DraftAppend    *DraftAppend    `json:"-"`
 }
 
 // DraftAppend adds lines to a writable multiline field after a successful

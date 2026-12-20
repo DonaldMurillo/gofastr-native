@@ -1985,6 +1985,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> effects=JSON.values(reply.optJSONObject("effectIds"));
         if(response.has("haptic")) { f.scroll.performHapticFeedback(android.os.Build.VERSION.SDK_INT>=30?android.view.HapticFeedbackConstants.CONFIRM:android.view.HapticFeedbackConstants.VIRTUAL_KEY); ack(f,effects.get("haptic"),"haptics/v1","completed"); }
         if(response.has("announcement")) { f.status(response.optString("announcement"));f.scroll.announceForAccessibility(response.optString("announcement")); ack(f,effects.get("announcement"),"announcement/v1","completed"); }
+        if(response.has("composerInsert")) f.insertIntoComposer(response.optJSONObject("composerInsert"));
         if(response.has("share")) services.shareText(response.optString("share"),result->ack(f,effects.get("share"),"share/v1",result.optString("status")));
         JSONObject nav=response.optJSONObject("navigation");
         if(nav!=null) {
@@ -3339,10 +3340,96 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
             }
         }
-        void performComposerAction(JSONObject actionModel) {
+        void performComposerAction(JSONObject actionModel, View anchor) {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
             if (!composerActionCanRun(composer, actionModel, canAct(this), composerSending)) return;
+            JSONArray menu = actionModel.optJSONArray("menu");
+            if (menu != null && menu.length() > 0) {
+                android.widget.PopupMenu popup = new android.widget.PopupMenu(GofastrActivity.this, anchor != null ? anchor : composerBar);
+                for (int i = 0; i < menu.length(); i++) {
+                    JSONObject item = menu.optJSONObject(i);
+                    if (item == null) continue;
+                    android.view.MenuItem mi = popup.getMenu().add(android.view.Menu.NONE, i, i, item.optString("label", ""));
+                    mi.setEnabled(!item.optBoolean("disabled", false));
+                }
+                popup.setOnMenuItemClickListener(mi -> {
+                    JSONObject item = menu.optJSONObject(mi.getItemId());
+                    if (item == null || item.optBoolean("disabled", false)) return true;
+                    String prefix = item.optString("activateTrigger", "");
+                    if (!prefix.isEmpty()) {
+                        activateComposerTrigger(prefix);
+                        return true;
+                    }
+                    String itemAction = item.optString("action", "");
+                    if (!itemAction.isEmpty() && canAct(this)) {
+                        action(this, itemAction, JSON.values(item.optJSONObject("values")));
+                    }
+                    return true;
+                });
+                popup.show();
+                return;
+            }
+            String triggerPrefix = actionModel.optString("activateTrigger", "");
+            if (!triggerPrefix.isEmpty()) {
+                activateComposerTrigger(triggerPrefix);
+                return;
+            }
+            if (actionModel.optJSONObject("dictate") != null) {
+                status("Use your keyboard microphone for voice dictation.");
+                return;
+            }
             action(this, actionModel.optString("id", ""), null);
+        }
+        void activateComposerTrigger(String prefix) {
+            if (composerInput == null || prefix == null || prefix.isEmpty()) return;
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            if (composer == null || composer.optBoolean("disabled", false)) return;
+            composerDismissedTriggerKey = "";
+            composerInput.requestFocus();
+            Editable editable = composerInput.getText();
+            if (editable == null) return;
+            int cursor = Math.max(0, Math.min(composerInput.getSelectionStart(), editable.length()));
+            boolean needLead = cursor > 0 && !composerIsWhitespace(editable.charAt(cursor - 1));
+            String ins = (needLead ? " " : "") + prefix;
+            composerUpdatingInput = true;
+            editable.insert(cursor, ins);
+            composerInput.setSelection(Math.min(cursor + ins.length(), editable.length()));
+            composerUpdatingInput = false;
+            updateComposerSendState();
+            evaluateComposerTriggers(true);
+        }
+        void insertIntoComposer(JSONObject insert) {
+            if (insert == null || composerInput == null) return;
+            String text = insert.optString("text", "");
+            if (text.trim().isEmpty()) return;
+            dismissComposerTriggerUI(false);
+            Editable editable = composerInput.getText();
+            if (editable == null) return;
+            int cursor = Math.max(0, Math.min(composerInput.getSelectionStart(), editable.length()));
+            boolean needLead = cursor > 0 && !composerIsWhitespace(editable.charAt(cursor - 1));
+            boolean needTrail = cursor >= editable.length() || !composerIsWhitespace(editable.charAt(cursor));
+            String tokenLabel = insert.optString("tokenLabel", "").trim();
+            composerUpdatingInput = true;
+            if (!tokenLabel.isEmpty()) {
+                String wire = text.endsWith(" ") ? text.substring(0, text.length() - 1) : text;
+                int tint = parseComposerTint(insert.optString("tint", ""));
+                int bg = Color.argb(46, Color.red(tint), Color.green(tint), Color.blue(tint));
+                android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder();
+                if (needLead) sb.append(" ");
+                int tStart = sb.length();
+                sb.append(tokenLabel);
+                sb.setSpan(new ComposerTokenSpan(tokenLabel, wire, tint, bg, dp(6), dp(8)),
+                        tStart, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (needTrail) sb.append(" ");
+                editable.insert(cursor, sb);
+                composerInput.setSelection(Math.min(cursor + sb.length(), editable.length()));
+            } else {
+                String ins = (needLead ? " " : "") + text;
+                editable.insert(cursor, ins);
+                composerInput.setSelection(Math.min(cursor + ins.length(), editable.length()));
+            }
+            composerUpdatingInput = false;
+            updateComposerSendState();
         }
         void submitComposer() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
@@ -4015,7 +4102,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 ib.setBackground(appearance.ripple(Color.TRANSPARENT, 18, 0));
                 ib.setImageDrawable(appearance.icon(icon, muted(), 18));
                 ib.setContentDescription(label);
-                ib.setOnClickListener(v -> performComposerAction(act));
+                ib.setOnClickListener(v -> performComposerAction(act, v));
                 btn = ib;
             } else {
                 Button b = new Button(GofastrActivity.this);
@@ -4030,7 +4117,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 b.setMinHeight(0);
                 b.setMinimumHeight(0);
                 b.setContentDescription(label);
-                b.setOnClickListener(v -> performComposerAction(act));
+                b.setOnClickListener(v -> performComposerAction(act, v));
                 btn = b;
             }
             identify(btn, "native.composer.action." + id);

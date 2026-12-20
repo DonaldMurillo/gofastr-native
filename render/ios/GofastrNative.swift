@@ -51,11 +51,35 @@ struct MobileForm: Decodable {
     let detailsTitle: String?
 }
 
+struct MobileComposerDictation: Decodable, Equatable {
+    let policy: String?
+    let language: String?
+}
+
+struct MobileComposerMenuItem: Decodable, Equatable {
+    let id: String
+    let label: String
+    let icon: String?
+    let action: String?
+    let values: [String: String]?
+    let activateTrigger: String?
+    let disabled: Bool?
+}
+
 struct MobileComposerAction: Decodable, Equatable {
     let id: String
     let label: String
     let icon: String?
     let disabled: Bool?
+    let dictate: MobileComposerDictation?
+    let activateTrigger: String?
+    let menu: [MobileComposerMenuItem]?
+}
+
+struct MobileComposerInsert: Decodable, Equatable {
+    let text: String
+    let tokenLabel: String?
+    let tint: String?
 }
 
 struct MobileComposerTriggerItem: Decodable, Equatable {
@@ -391,6 +415,7 @@ struct MobileResponse: Decodable {
     let announcement: String?
     let clearDraft: Bool?
     let saved: MobileSaved?
+    let composerInsert: MobileComposerInsert?
     let presentation: MobilePresentation?
     let files: MobileFiles?
     let service: MobileServiceRequest?
@@ -1406,6 +1431,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
+        composerBar?.stopDictationIfActive()
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -1456,6 +1482,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
+                "add": "plus",
                 "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
                 "file": "doc.text", "photo": "photo", "audio": "waveform", "notes": "note.text",
                 "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox"
@@ -2959,6 +2986,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
+        if !preservePermissionPrompts {
+            composerBar?.stopDictationIfActive()
+        }
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -3800,6 +3830,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         bar.onAction = { [weak self] actionID in
             self?.perform(actionID)
+        }
+        bar.onMenuAction = { [weak self] actionID, values in
+            self?.performViewAction(actionID, extraValues: values)
+        }
+        bar.onDictationStatus = { [weak self] message in
+            guard let self, !message.isEmpty else { return }
+            if self.screen.form == nil { self.status.text = message }
+            UIAccessibility.post(notification: .announcement, argument: message)
         }
         bar.onHeaderAction = { [weak self] actionID, values in
             self?.performViewAction(actionID, extraValues: values)
@@ -4784,6 +4822,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             UIAccessibility.post(notification: .announcement, argument: announcement)
             receipt("announcement", request: request, ids: effectIDs, outcome: "completed")
         }
+        if let insert = response.composerInsert {
+            composerBar?.insertFromResult(insert)
+        }
         if let presentation = response.presentation {
             guard let presentationID, !presentationID.isEmpty else {
                 report(MobileFailure(code: "protocol", message: "The presentation instance identity is missing. No response was sent.", fields: nil))
@@ -4978,6 +5019,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onSend: ((String) -> Void)?
     var onFocus: (() -> Void)?
     var onAction: ((String) -> Void)?
+    var onMenuAction: ((String, [String: String]) -> Void)?
+    var onDictationStatus: ((String) -> Void)?
+    var dictationProviderFactory: (() -> MobileSpeechProviding)?
     var onHeaderAction: ((String, [String: String]) -> Void)?
     var onHeaderDestination: ((String) -> Void)?
     var onTriggerAction: ((String, [String: String]) -> Void)?
@@ -5023,6 +5067,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var queryDebounceWorkItem: DispatchWorkItem?
     private var lastDispatchedQueryKey: String?
     private var updatingAttributedText = false
+    private var inlineDictation: MobileInlineDictation?
+    private var dictatingActionID: String?
+    private var dictationRange: NSRange?
+    private var dictationNeedsLeadingSpace = false
 
     init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
@@ -5221,6 +5269,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func dispose() {
+        stopDictationIfActive()
         queryDebounceWorkItem?.cancel()
         queryDebounceWorkItem = nil
         activeTriggerMatch = nil
@@ -5484,10 +5533,41 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
                 ])
             }
-            button.addAction(UIAction { [weak self] _ in
-                guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
-                self.onAction?(action.id)
-            }, for: .touchUpInside)
+            if let menuItems = action.menu, !menuItems.isEmpty {
+                let uiActions: [UIAction] = menuItems.map { item in
+                    let itemImage = Self.symbolName(for: item.icon).flatMap {
+                        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+                    }
+                    let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
+                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
+                        guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
+                        if let prefix = item.activateTrigger, !prefix.isEmpty {
+                            self.activateTrigger(prefix: prefix)
+                        } else if let actionID = item.action, !actionID.isEmpty {
+                            self.stopDictationIfActive()
+                            self.onMenuAction?(actionID, item.values ?? [:])
+                        }
+                    }
+                }
+                button.menu = UIMenu(children: uiActions)
+                button.showsMenuAsPrimaryAction = true
+            } else if let prefix = action.activateTrigger, !prefix.isEmpty {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
+                    self.activateTrigger(prefix: prefix)
+                }, for: .touchUpInside)
+            } else if let dictate = action.dictate {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isDisabled, action.disabled != true else { return }
+                    self.toggleDictation(actionID: action.id, config: dictate)
+                }, for: .touchUpInside)
+            } else {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
+                    self.stopDictationIfActive()
+                    self.onAction?(action.id)
+                }, for: .touchUpInside)
+            }
             return button
         }
 
@@ -5509,10 +5589,32 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private func updateAccessoryButtonAppearance() {
         let chrome = MobileFormChrome(theme: currentTheme)
         for entry in actionButtons {
-            let enabled = entry.action.disabled != true && !sending && !isBusy && !isDisabled
+            let isDictating = inlineDictation != nil && dictatingActionID == entry.action.id
+            let enabled: Bool
+            if isDictating {
+                enabled = !sending && !isDisabled
+            } else {
+                enabled = entry.action.disabled != true && !sending && !isBusy && !isDisabled
+            }
             entry.button.isEnabled = enabled
-            entry.button.tintColor = enabled ? chrome.secondaryTextColor : .tertiaryLabel
-            entry.button.alpha = enabled ? 1.0 : 0.45
+            if isDictating {
+                let stopCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+                entry.button.setImage(UIImage(systemName: "stop.circle.fill", withConfiguration: stopCfg), for: .normal)
+                entry.button.tintColor = .systemRed
+                entry.button.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
+                entry.button.accessibilityLabel = "Stop \(entry.action.label)"
+                entry.button.alpha = 1.0
+            } else {
+                if entry.action.dictate != nil,
+                   let sym = Self.symbolName(for: entry.action.icon),
+                   let img = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)) {
+                    entry.button.setImage(img, for: .normal)
+                }
+                entry.button.backgroundColor = .clear
+                entry.button.accessibilityLabel = entry.action.label
+                entry.button.tintColor = enabled ? chrome.secondaryTextColor : .tertiaryLabel
+                entry.button.alpha = enabled ? 1.0 : 0.45
+            }
         }
     }
 
@@ -5531,6 +5633,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func setUnavailable() {
+        stopDictationIfActive()
         isDisabled = true
         sending = false
         textField.isEnabled = false
@@ -5544,6 +5647,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func clearText() {
+        stopDictationIfActive()
         updatingAttributedText = true
         textField.attributedText = NSAttributedString(string: "", attributes: defaultTypingAttributes)
         textField.text = ""
@@ -5572,6 +5676,161 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             return Self.serializeAttributedText(attr)
         }
         return textField.text ?? ""
+    }
+
+    // MARK: - Inline Dictation, Trigger Activation & Result Insertion
+
+    var isDictating: Bool { inlineDictation != nil }
+
+    func stopDictationIfActive() {
+        guard let active = inlineDictation else { return }
+        inlineDictation = nil
+        dictatingActionID = nil
+        dictationRange = nil
+        dictationNeedsLeadingSpace = false
+        active.cancel()
+        updateAccessoryButtonAppearance()
+    }
+
+    private func currentRawNSString() -> NSString {
+        if isMultiline {
+            return (textView.text ?? "") as NSString
+        }
+        return (textField.text ?? "") as NSString
+    }
+
+    private func needsLeadingSpace(at location: Int, in raw: NSString) -> Bool {
+        guard location > 0, location <= raw.length else { return false }
+        let prev = raw.character(at: location - 1)
+        return prev != 0x20 && prev != 0x09 && prev != 0x0A && prev != 0x0D
+    }
+
+    private func needsTrailingSpace(at location: Int, in raw: NSString) -> Bool {
+        guard location >= 0, location < raw.length else { return true }
+        let next = raw.character(at: location)
+        return next != 0x20 && next != 0x09 && next != 0x0A && next != 0x0D
+    }
+
+    func toggleDictation(actionID: String, config: MobileComposerDictation) {
+        if let active = inlineDictation {
+            if dictatingActionID == actionID {
+                if active.phase == .listening {
+                    active.endInput()
+                } else {
+                    stopDictationIfActive()
+                }
+                return
+            }
+            stopDictationIfActive()
+        }
+        guard !isDisabled, !sending, !isBusy else { return }
+        if dictationProviderFactory == nil && !MobileServiceRunner.speechCapabilities.recognitionConfigured {
+            onDictationStatus?("Dictation requires microphone and speech recognition purpose text.")
+            return
+        }
+        let policy = config.policy.flatMap { MobileSpeechRequest.Policy(rawValue: $0) } ?? .preferOnDevice
+        let request = MobileSpeechRequest(operation: .recognize, text: nil, language: config.language, policy: policy)
+        dismissActiveTrigger()
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        dictationRange = NSRange(location: cursor, length: 0)
+        dictationNeedsLeadingSpace = needsLeadingSpace(at: cursor, in: raw)
+        dictatingActionID = actionID
+        let provider = dictationProviderFactory?() ?? GofastrSpeechProvider()
+        let controller = MobileInlineDictation(
+            request,
+            anchorView: self,
+            provider: provider,
+            onPhase: { [weak self] _ in
+                self?.updateAccessoryButtonAppearance()
+            },
+            onPartial: { [weak self] partial in
+                self?.applyDictationText(partial)
+            },
+            onComplete: { [weak self] result in
+                guard let self else { return }
+                let hadStreamed = (self.dictationRange?.length ?? 0) > 0
+                if result.status == "completed", let transcript = result.transcript, !transcript.isEmpty {
+                    self.applyDictationText(transcript)
+                } else if result.status != "completed", !hadStreamed, let msg = result.message, !msg.isEmpty {
+                    self.onDictationStatus?(msg)
+                }
+                self.inlineDictation = nil
+                self.dictatingActionID = nil
+                self.dictationRange = nil
+                self.dictationNeedsLeadingSpace = false
+                self.updateAccessoryButtonAppearance()
+            }
+        )
+        inlineDictation = controller
+        updateAccessoryButtonAppearance()
+        controller.begin()
+    }
+
+    private func applyDictationText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let raw = currentRawNSString()
+        let currentRange: NSRange
+        if let existing = dictationRange, existing.location != NSNotFound, NSMaxRange(existing) <= raw.length {
+            currentRange = existing
+        } else {
+            let cursor = currentCursorLocation()
+            dictationNeedsLeadingSpace = needsLeadingSpace(at: cursor, in: raw)
+            currentRange = NSRange(location: cursor, length: 0)
+        }
+        let formatted = (dictationNeedsLeadingSpace ? " " : "") + trimmed
+        let replacement = NSAttributedString(string: formatted, attributes: defaultTypingAttributes)
+        replaceBufferRange(currentRange, with: replacement)
+        dictationRange = NSRange(location: currentRange.location, length: (formatted as NSString).length)
+    }
+
+    func activateTrigger(prefix: String) {
+        guard !isDisabled, !sending, triggers.contains(where: { $0.prefix == prefix }) else { return }
+        stopDictationIfActive()
+        dismissedTriggerKey = nil
+        if isMultiline {
+            textView.becomeFirstResponder()
+        } else {
+            textField.becomeFirstResponder()
+        }
+        if activeTriggerMatch?.trigger.prefix == prefix {
+            evaluateTriggers(allowSideEffects: true)
+            return
+        }
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        let lead = needsLeadingSpace(at: cursor, in: raw) ? " " : ""
+        let replacement = NSAttributedString(string: lead + prefix, attributes: defaultTypingAttributes)
+        replaceBufferRange(NSRange(location: cursor, length: 0), with: replacement)
+        evaluateTriggers(allowSideEffects: true)
+    }
+
+    func insertFromResult(_ insert: MobileComposerInsert) {
+        guard !isDisabled, !sending else { return }
+        stopDictationIfActive()
+        dismissActiveTrigger()
+        let text = insert.text
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        let lead = needsLeadingSpace(at: cursor, in: raw)
+        let trail = needsTrailingSpace(at: cursor, in: raw)
+        let replacement = NSMutableAttributedString()
+        if lead {
+            replacement.append(NSAttributedString(string: " ", attributes: defaultTypingAttributes))
+        }
+        let tokenLabel = insert.tokenLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !tokenLabel.isEmpty {
+            let wire = text.hasSuffix(" ") ? String(text.dropLast()) : text
+            replacement.append(tokenAttributedString(label: tokenLabel, wireText: wire, tintHex: insert.tint))
+            if trail {
+                replacement.append(NSAttributedString(string: " ", attributes: defaultTypingAttributes))
+            }
+        } else {
+            replacement.append(NSAttributedString(string: text, attributes: defaultTypingAttributes))
+        }
+        replaceBufferRange(NSRange(location: cursor, length: 0), with: replacement)
     }
 
     // MARK: - Triggers & Inline Tokens
@@ -5812,6 +6071,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     @objc private func textDidChange() {
         guard !updatingAttributedText else { return }
+        stopDictationIfActive()
         updateSendButtonState()
         evaluateTriggers(allowSideEffects: true)
     }
@@ -5863,6 +6123,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     private func submitCurrentText() {
         guard !sending, !isBusy, !isDisabled else { return }
+        stopDictationIfActive()
         if isMultiline && textView.markedTextRange != nil { return }
         let trimmed = currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
@@ -5949,6 +6210,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         guard !updatingAttributedText else { return }
+        stopDictationIfActive()
         if textView.markedTextRange == nil {
             let current = (textView.text ?? "") as NSString
             if current.length > maxLength {

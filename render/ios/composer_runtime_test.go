@@ -915,6 +915,80 @@ enum ComposerChecks {
         trigBar.textViewDidChange(trigTV)
         precondition(trigBar.currentSerializedText == "", "action presentation must remove prefix")
         precondition(triggerActionsFired.last?.0 == "run_slash" && triggerActionsFired.last?.1["trigger"] == "/")
+
+        // Test 6: IconAdd (34x34 SF Symbol), native UIMenu + activateTrigger, Result.ComposerInsert, and inline dictation.
+        final class FakeSpeechProvider: MobileSpeechProviding {
+            var emit: ((MobileSpeechEvent) -> Void)?
+            var ended = false
+            var stopped = false
+            func authorization(for permission: MobileSpeechPermission) -> MobileSpeechAuthorization { .granted }
+            func requestAuthorization(for permission: MobileSpeechPermission, completion: @escaping (MobileSpeechAuthorization) -> Void) { completion(.granted) }
+            func supportsOnDevice(_ request: MobileSpeechRequest) -> Bool { true }
+            func start(_ request: MobileSpeechRequest, onDevice: Bool, event: @escaping (MobileSpeechEvent) -> Void) throws {
+                self.emit = event
+            }
+            func endInput() { ended = true }
+            func stop() { stopped = true }
+        }
+
+        let upgradeJSON = #"""
+        {"action":"send","valueKey":"body","multiline":true,"maxLength":400,
+         "leadingActions":[{"id":"add_menu","label":"Add","icon":"add","menu":[
+           {"id":"pick_file","label":"Attach File","icon":"file","action":"attach_file","values":{"kind":"file"}},
+           {"id":"link_issue","label":"Link Issue","activateTrigger":"#"}
+         ]}],
+         "trailingActions":[{"id":"dictate","label":"Dictate","icon":"audio","dictate":{"policy":"preferOnDevice"}}],
+         "triggers":[{"prefix":"#","label":"Issues","presentation":"popover","items":[
+           {"id":"t42","label":"ENG-42","insertText":"[ENG-42](/task/ENG-42)","tokenLabel":"#ENG-42","tint":"#10B981"}
+         ]}]}
+        """#
+        let upgradeComp = try decoder.decode(MobileComposer.self, from: Data(upgradeJSON.utf8))
+        let upBar = MobileComposerBar(upgradeComp)
+        var upPopoverMatch: MobileComposerTriggerEngine.Match?
+        var upPopoverItems: [MobileComposerTriggerItem] = []
+        upBar.onTriggerPopoverUpdate = { m, items in
+            upPopoverMatch = m
+            upPopoverItems = items
+        }
+        let upHost = UIViewController()
+        upHost.view.addSubview(upBar)
+        upBar.frame = CGRect(x: 0, y: 0, width: 375, height: 110)
+        window.rootViewController = upHost
+        upBar.layoutIfNeeded()
+
+        let addBtn = find(UIButton.self, "native.composer.action.add_menu", in: upBar)!
+        precondition(addBtn.image(for: .normal) != nil, "IconAdd must render SF Symbol image, not text fallback")
+        precondition(addBtn.showsMenuAsPrimaryAction && addBtn.menu != nil && addBtn.menu!.children.count == 2,
+                     "ComposerAction.menu must attach native UIMenu with 2 items")
+
+        // Activating # trigger opens inline popover (no modal) and inserts styled pill into textView.
+        upBar.activateTrigger(prefix: "#")
+        precondition(upPopoverMatch?.trigger.prefix == "#" && upPopoverItems.count == 1, "activateTrigger must open inline popover")
+        upBar.selectTriggerItem(upPopoverItems[0])
+        precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) ", "selecting issue inserts wire token (got \(upBar.currentSerializedText))")
+
+        // Result.ComposerInsert appends styled file pill right into textView without wiping existing tokens.
+        let ins = try decoder.decode(MobileComposerInsert.self, from: Data(#"{"text":"[spec.pdf](/files/9)","tokenLabel":"spec.pdf","tint":"#6366F1"}"#.utf8))
+        upBar.insertFromResult(ins)
+        precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) [spec.pdf](/files/9) ",
+                     "insertFromResult must append token cleanly (got \(upBar.currentSerializedText))")
+
+        // Inline dictation streams partials and final transcript straight into textView on the same screen.
+        let fakeSpeech = FakeSpeechProvider()
+        upBar.dictationProviderFactory = { fakeSpeech }
+        let micBtn = find(UIButton.self, "native.composer.action.dictate", in: upBar)!
+        micBtn.sendActions(for: .touchUpInside)
+        precondition(upBar.isDictating, "tapping dictate must start inline dictation")
+        precondition(upHost.presentedViewController == nil, "inline dictation must NOT present any modal screen")
+        precondition(micBtn.tintColor == .systemRed, "dictating button must tint red while recording")
+        fakeSpeech.emit?(.partial("check this"))
+        precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) [spec.pdf](/files/9) check this",
+                     "partial dictation must stream directly into textView (got \(upBar.currentSerializedText))")
+        fakeSpeech.emit?(.recognized("check this out"))
+        precondition(!upBar.isDictating, "final recognition must stop dictating")
+        precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) [spec.pdf](/files/9) check this out",
+                     "final transcript must replace partial directly in textView (got \(upBar.currentSerializedText))")
+        upBar.dispose()
     }
 }
 `)

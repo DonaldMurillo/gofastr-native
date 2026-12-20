@@ -9,7 +9,7 @@ import (
 )
 
 func TestEveryIconParsesInsideItsGrid(t *testing.T) {
-	icons := []Icon{IconBack, IconMore, IconCompose, IconInfo, IconShare, IconFile, IconPhoto,
+	icons := []Icon{IconBack, IconMore, IconAdd, IconCompose, IconInfo, IconShare, IconFile, IconPhoto,
 		IconAudio, IconNotes, IconSettings, IconRefresh, IconDevice, IconBuild}
 	if len(iconFiles) != len(icons) {
 		t.Fatalf("%d icon files for %d icons", len(iconFiles), len(icons))
@@ -44,6 +44,7 @@ func TestEveryIconParsesInsideItsGrid(t *testing.T) {
 
 func TestScreenIconsCoverNativeUIIcons(t *testing.T) {
 	want := map[nativeui.Icon]Icon{
+		nativeui.IconAdd:      IconAdd,
 		nativeui.IconCompose:  IconCompose,
 		nativeui.IconInfo:     IconInfo,
 		nativeui.IconShare:    IconShare,
