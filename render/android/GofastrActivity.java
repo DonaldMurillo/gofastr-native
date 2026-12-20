@@ -2248,6 +2248,30 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private void failure(String message,Exception e) { if(e!=null)Log.e("gofastr-native",message,e); if(destroyed)return; if(current!=null)current.status(message); else { viewport.removeAllViews(); viewport.addView(text(message,18)); } }
     static void put(JSONObject object,String key,Object value) { try { object.put(key,value); }catch(Exception e){throw new IllegalArgumentException(e);} }
 
+    static boolean isSafeComponentToken(String token) {
+        if (token == null || token.isEmpty() || token.length() > 128 || ".".equals(token) || "..".equals(token)) return false;
+        for (int i = 0; i < token.length(); i++) {
+            char c = token.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':') continue;
+            return false;
+        }
+        return true;
+    }
+    static String componentEventTarget(JSONObject map, String key) {
+        if (map == null || key == null || key.isEmpty()) return "";
+        Object value = map.opt(key);
+        return value instanceof String ? (String) value : "";
+    }
+    static String componentActionTarget(JSONObject actions, String key) {
+        if (!isSafeComponentToken(key)) return "";
+        String target = componentEventTarget(actions, key);
+        return isSafeComponentToken(target) ? target : "";
+    }
+    static String componentDestinationTarget(JSONObject destinations, String key) {
+        if (!isSafeComponentToken(key)) return "";
+        return componentEventTarget(destinations, key);
+    }
+
     static String composerValueKey(JSONObject composer) {
         String key = composer == null ? "" : composer.optString("valueKey", "");
         return key.isEmpty() ? "body" : key;
@@ -3445,10 +3469,18 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     ComponentSlot previous=components.get(id);
                     Object generation=new Object();
                     JSONObject routes=model.optJSONObject("destinations");
+                    JSONObject componentActions=model.optJSONObject("actions");
                     Consumer<String> emit=key->{
                         ComponentSlot active=components.get(id);
                         if(!componentsVisible || !foreground || this!=current || active==null || active.generation!=generation)return;
-                        String route=routes==null?"":routes.optString(key);
+                        if(!isSafeComponentToken(key))return;
+                        String act=componentActionTarget(componentActions,key);
+                        if(!act.isEmpty()){
+                            if(screen!=null && screen.has("view")) viewAction(this,act,null);
+                            else action(this,act,null);
+                            return;
+                        }
+                        String route=componentDestinationTarget(routes,key);
                         if(!route.isEmpty())navigate(route);
                     };
                     if(previous==null || !previous.name.equals(name)) {

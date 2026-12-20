@@ -7,7 +7,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
-func (app *App) validateRenderingComponents(screen *Screen) error {
+func (app *App) validateRenderingComponents(screen *Screen, actions map[string]Handle) error {
 	if len(screen.Components) > 16 {
 		return errors.New("nativeui: at most 16 rendering components per screen")
 	}
@@ -22,6 +22,9 @@ func (app *App) validateRenderingComponents(screen *Screen) error {
 		for key, destination := range component.Destinations {
 			size += len(key) + len(destination)
 		}
+		for key, action := range component.Actions {
+			size += len(key) + len(action)
+		}
 		if size > extension.MaxComponentPayload {
 			return errors.New("nativeui: combined rendering component payload exceeds 2 MiB")
 		}
@@ -31,6 +34,17 @@ func (app *App) validateRenderingComponents(screen *Screen) error {
 		for _, destination := range component.Destinations {
 			if _, err := app.Resolve(destination); err != nil {
 				return fmt.Errorf("nativeui: invalid component destination: %w", err)
+			}
+		}
+		for _, action := range component.Actions {
+			if actions[action] == nil {
+				return fmt.Errorf("nativeui: component action %q requires a declared route action", action)
+			}
+			if screen.List != nil && action == screen.List.ReorderAction {
+				return fmt.Errorf("nativeui: component action %q cannot be the list reorder action", action)
+			}
+			if screen.FileDropAction != "" && action == screen.FileDropAction {
+				return fmt.Errorf("nativeui: component action %q cannot be the file drop action", action)
 			}
 		}
 		screen.requireAvailable(Capability(component.Name))
