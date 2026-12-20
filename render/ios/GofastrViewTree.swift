@@ -3360,6 +3360,7 @@ final class MobileViewTreeHost: UIView {
 
     static func systemSymbol(_ icon: String) -> String? {
         let symbols = [
+            "add": "plus",
             "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
             "file": "doc.text", "photo": "photo", "audio": "waveform", "notes": "note.text",
             "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox"
