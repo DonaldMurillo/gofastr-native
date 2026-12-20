@@ -2333,8 +2333,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             int oldScrollY,
             int thresholdPx) {
         if (composer == null || newScrollHeight <= 0 || newScrollHeight >= oldScrollHeight) return false;
-        return composerIsNearBottom(contentBottom, oldScrollHeight, paddingBottom, oldScrollY, thresholdPx)
-                || composer.optBoolean("autoScroll", false);
+        return composerIsNearBottom(contentBottom, oldScrollHeight, paddingBottom, oldScrollY, thresholdPx);
     }
     static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
         if (composer == null || !composer.optBoolean("autoScroll", false)) return false;

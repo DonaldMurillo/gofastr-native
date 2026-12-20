@@ -326,8 +326,9 @@ and `MaxLength` (`nativeui.DefaultComposerMaxLength`, 2000; hard cap
   Across UIKit, native Android, and WebView, scrollable content (including
   vertical `ViewScroll` containers in `Screen.View`) pins the bottom message
   above the composer when the keyboard opens or the multiline composer grows
-  while the reader is near the bottom (or when `AutoScroll` is set), without
-  moving a scrolled-up reader when `AutoScroll` is `false`.
+  only while the reader is already near the bottom; a scrolled-up reader keeps
+  their scroll position across keyboard show/hide, focus, and composer growth
+  even when `AutoScroll` is `true`.
 - **Renderer coverage**: Drawn on UIKit, native Android, and WebView. Ignored
   on Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and the TUI.
 

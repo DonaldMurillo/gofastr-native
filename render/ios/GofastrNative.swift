@@ -1719,17 +1719,24 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                        let nextRevision = reply.viewRevision, nextRevision > baseRevision,
                        let viewHost = self.viewTreeHost {
                         let nextComps = (reply.componentsUpdated == true) ? (reply.components ?? []) : nil
+                        let wasPending = self.composerAutoScrollPending
+                        let hadInitial = self.didInitialAutoScroll
+                        let shouldAutoScroll = self.shouldAutoScrollOnRefresh(self.screen.composer)
                         if viewHost.applyPatch(patch, components: nextComps) {
                             self.viewRevision = nextRevision
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
                             self.liveReadRecovery.reset()
                             self.renderedMutationRevision = self.host.mutationRevision
+                            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                             self.startWatch()
                             return
                         }
+                        self.composerAutoScrollPending = wasPending
+                        self.didInitialAutoScroll = hadInitial
                     }
                     if let model = reply.screen, let rootNode = model.view {
+                        let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                         self.viewRevision = reply.viewRevision ?? 0
                         self.viewLoading = false
                         self.liveVersion = reply.dataVersion ?? model.live?.version
@@ -1740,6 +1747,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.applyChrome()
                         self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                         self.startWatch()
                         return
                     }
@@ -1771,6 +1779,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.liveContentReadFailed("The view could not be refreshed.")
                 return
             }
+            let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
             self.cancelWatch()
             self.send("close") { _ in }
             self.instance = replacement
@@ -1783,12 +1792,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyChrome()
             self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             self.startWatch()
         }) { return }
         host.render(screen.route, values: query) { [weak self] result in
             guard let self, current == self.revision else { return }
             self.viewLoading = false
             if case .success(let response) = result, let model = response.screen, let rootNode = model.view {
+                let shouldAutoScroll = self.shouldAutoScrollOnRefresh(model.composer)
                 self.viewRevision = 0
                 self.screen = model
                 self.renderedMutationRevision = self.host.mutationRevision
@@ -1796,6 +1807,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
         }
     }
@@ -3307,7 +3319,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             return true
         }
         guard let scroll = activeScrollView else { return false }
-        return isScrollNearBottom(scroll)
+        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        return !userScrolling && isScrollNearBottom(scroll)
     }
 
     private func syncComposer(_ composer: MobileComposer?) {
@@ -3400,7 +3413,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             keyboardOverlap = 0
         }
         currentKeyboardOverlap = keyboardOverlap
-        let shouldPin = wasNearBottom || (!hiding && screen.composer?.autoScroll == true)
+        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        let shouldPin = !hiding && wasNearBottom && !userScrolling
         let apply = {
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
@@ -3411,7 +3425,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 topInset: scroll.adjustedContentInset.top,
                 bottomInset: scroll.adjustedContentInset.bottom
             )
-            if shouldPin || scroll.contentOffset.y > targetY {
+            if shouldPin {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+            } else if !scroll.isTracking && !scroll.isDragging && scroll.contentOffset.y > targetY {
                 scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
             }
         }
@@ -3426,7 +3442,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func handleComposerHeightChange() {
         guard let bar = composerBar, !bar.isHidden, let scroll = activeScrollView else { return }
         let wasNearBottom = isScrollNearBottom(scroll)
-        let shouldPin = wasNearBottom || screen.composer?.autoScroll == true
+        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        let shouldPin = wasNearBottom && !userScrolling
         view.layoutIfNeeded()
         scroll.layoutIfNeeded()
         applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
@@ -3436,7 +3453,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             topInset: scroll.adjustedContentInset.top,
             bottomInset: scroll.adjustedContentInset.bottom
         )
-        if shouldPin || scroll.contentOffset.y > targetY {
+        if shouldPin {
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+        } else if !scroll.isTracking && !scroll.isDragging && scroll.contentOffset.y > targetY {
             scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
         }
     }
@@ -3461,13 +3480,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         bar.onHeightChange = { [weak self] in
             self?.handleComposerHeightChange()
-        }
-        bar.onFocus = { [weak self] in
-            guard let self, self.screen.composer?.autoScroll == true else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self, self.screen.composer?.autoScroll == true else { return }
-                self.scrollContentToBottom(animated: true)
-            }
         }
         bar.setBusy(busy)
         view.addSubview(bar)

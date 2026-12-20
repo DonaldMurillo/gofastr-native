@@ -789,7 +789,7 @@
       const nextHeight = Math.min(maxHeight, Math.max(28, measured));
       input.style.height = nextHeight + 'px';
       input.style.overflowY = measured > maxHeight ? 'auto' : 'hidden';
-      if (nextHeight > prevHeight && (wasNearBottom || state?.config?.composer?.autoScroll)) {
+      if (nextHeight > prevHeight && wasNearBottom) {
         scrollComposerToBottom(root);
       }
     }
@@ -1830,7 +1830,7 @@
         if (!current(state) || !state.root.isConnected || !state.config.composer || state.config.composer.disabled) continue;
         const form = state.root.querySelector?.('[data-gfw-composer]');
         if (!form || form.hidden) continue;
-        if (isComposerNearBottom(state.root, 64 + shrink) || state.config.composer.autoScroll) {
+        if (isComposerNearBottom(state.root, 64 + shrink)) {
           scrollComposerToBottom(state.root);
         }
       }

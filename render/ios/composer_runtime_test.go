@@ -19,8 +19,10 @@ final class ComposerBackend {
     private var replies: [String: String] = [:]
     private var transcript = "Welcome"
     private var dropComposer = false
+    private var viewMode = false
 
     func removeComposer() { lock.withLock { dropComposer = true } }
+    func enableViewMode() { lock.withLock { viewMode = true } }
 
     var bodies: [String] { lock.withLock { sent } }
     var firedActions: [String] { lock.withLock { actionsFired } }
@@ -57,6 +59,37 @@ final class ComposerBackend {
                 return reply
             case "complete":
                 return replies[requestID] ?? #"{"version":1,"error":{"code":"unknown","message":"No such request."}}"#
+            case "open":
+                if viewMode {
+                    let screen: [String: Any] = [
+                        "route": "/chat",
+                        "title": "Tally",
+                        "view": [
+                            "kind": "scroll",
+                            "id": "chat-scroll",
+                            "axis": "vertical",
+                            "children": [
+                                ["kind": "text", "text": "First message"],
+                                ["kind": "spacer", "style": ["height": 1200]],
+                                ["kind": "text", "text": transcript]
+                            ]
+                        ],
+                        "composer": [
+                            "action": "send", "valueKey": "body", "placeholder": "Message Tally…", "sendLabel": "Send",
+                            "autoScroll": true, "maxLength": 24, "multiline": true,
+                            "leadingActions": [
+                                ["id": "attach", "label": "Attach file", "icon": "file"],
+                                ["id": "locked", "label": "Locked action", "icon": "photo", "disabled": true]
+                            ],
+                            "trailingActions": [
+                                ["id": "voice", "label": "Voice input", "icon": "audio"]
+                            ]
+                        ]
+                    ]
+                    let data = try! JSONSerialization.data(withJSONObject: ["version": 1, "instance": "chat-multi-\(sent.count)", "screen": screen] as [String: Any])
+                    return String(decoding: data, as: UTF8.self)
+                }
+                return #"{"version":1}"#
             case "render-screen":
                 var screen: [String: Any] = ["route": "/chat", "title": "Chat", "text": transcript]
                 if !dropComposer {
@@ -243,6 +276,7 @@ enum ComposerChecks {
 
         // Multiline composer with leading/trailing accessories on a Screen.View with ViewScroll.
         let multiBackend = ComposerBackend()
+        multiBackend.enableViewMode()
         let multiHost = host(multiBackend, root: "/chat")
         let multiReply = try decoder.decode(MobileReply.self, from: Data(#"""
             {"version":1,"instance":"chat-multi","screen":{
@@ -381,6 +415,67 @@ enum ComposerChecks {
         )
         multiController.handleKeyboardNotification(kbHide, hiding: true)
         precondition(viewScroll.contentInset.bottom < 40, "keyboard hide must restore bottom inset")
+
+        // Near-bottom scroll view must NOT snap back down to bottom when hiding: true fires.
+        let nearBottomNoKb = max(0, initialPinned - 24)
+        viewScroll.contentOffset = CGPoint(x: 0, y: nearBottomNoKb)
+        multiController.handleKeyboardNotification(kbHide, hiding: true)
+        precondition(abs(viewScroll.contentOffset.y - nearBottomNoKb) < 1, "keyboard hide while near bottom must not snap scroll down to bottom")
+
+        // Initial auto-scroll fires at most once across repeated viewDidAppear / viewDidLayoutSubviews.
+        multiController.viewDidAppear(false)
+        settle()
+        viewScroll.contentOffset = CGPoint(x: 0, y: 100)
+        multiController.viewDidLayoutSubviews()
+        multiController.viewDidAppear(false)
+        settle()
+        precondition(abs(viewScroll.contentOffset.y - 100) < 1, "initial auto-scroll must not re-fire once already done")
+
+        // Scrolled-up scroll view with autoScroll=true stays scrolled up across:
+        // (a) keyboard show, (b) keyboard hide, (c) composer height growth, (d) composer focus.
+        textView.text = ""
+        multiBar.textViewDidChange(textView)
+        multiController.view.layoutIfNeeded()
+        viewScroll.contentOffset = CGPoint(x: 0, y: 100)
+
+        // (a) Keyboard show while scrolled up.
+        multiController.handleKeyboardNotification(kbNote, hiding: false)
+        precondition(viewScroll.contentInset.bottom >= 260, "keyboard show still expands bottom inset while scrolled up")
+        precondition(abs(viewScroll.contentOffset.y - 100) < 1, "keyboard show while scrolled up must not jump to bottom even with autoScroll=true")
+
+        // (c) Composer height growth while scrolled up (with keyboard visible).
+        textView.text = "Line 1\nLine 2\nLine 3\nLine 4"
+        multiBar.textViewDidChange(textView)
+        multiController.handleComposerHeightChange()
+        precondition(abs(viewScroll.contentOffset.y - 100) < 1, "composer height growth while scrolled up must not jump to bottom even with autoScroll=true")
+
+        // (b) Keyboard hide while scrolled up.
+        multiController.handleKeyboardNotification(kbHide, hiding: true)
+        precondition(viewScroll.contentInset.bottom < 40, "keyboard hide restores bottom inset while scrolled up")
+        precondition(abs(viewScroll.contentOffset.y - 100) < 1, "keyboard hide while scrolled up must not jump to bottom even with autoScroll=true")
+
+        // (d) Composer focus while scrolled up.
+        multiBar.textViewDidBeginEditing(textView)
+        settle()
+        precondition(abs(viewScroll.contentOffset.y - 100) < 1, "focusing composer while scrolled up must not jump to bottom even with autoScroll=true")
+
+        // Sending a message on a Screen.View chat screen while scrolled up DOES scroll to bottom after refresh.
+        let opensBeforeSend = multiBackend.commands.filter { $0 == "open" }.count
+        viewScroll.contentOffset = CGPoint(x: 0, y: 100)
+        textView.text = "Ping"
+        multiBar.textViewDidChange(textView)
+        multiSend.sendActions(for: .touchUpInside)
+        wait("Screen.View refresh did not run after composer send") {
+            multiBackend.commands.filter { $0 == "open" }.count > opensBeforeSend && !multiController.navigationBlocked
+        }
+        settle()
+        let pinnedAfterSend = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: viewScroll.contentSize.height,
+            viewportHeight: viewScroll.bounds.height,
+            topInset: viewScroll.adjustedContentInset.top,
+            bottomInset: viewScroll.adjustedContentInset.bottom
+        )
+        precondition(viewScroll.contentOffset.y >= pinnedAfterSend - 2, "sending a message on Screen.View with autoScroll=true must scroll to bottom after refresh (got \(viewScroll.contentOffset.y), expected >= \(pinnedAfterSend - 2))")
     }
 }
 `)
