@@ -79,6 +79,7 @@ public final class BlockEditorCoreTest {
         testDocumentValidation();
         testEnterSplitPreservation();
         testSaveCoordinator();
+        testTriggersActionsAndTokens();
         System.out.println("BlockEditorCoreTest OK");
     }
 
@@ -266,6 +267,82 @@ public final class BlockEditorCoreTest {
         coord.dispose();
         check(cancels.size() == 2 && "blk-s4".equals(cancels.get(1)), "dispose called bridge.cancel");
         check(!coord.startSave(false, "blk-s5", "Title5", "M5", cb), "disposed blocks save");
+    }
+
+    static void testTriggersActionsAndTokens() {
+        List<BlockEditorCore.TriggerItem> people = new ArrayList<>();
+        people.add(new BlockEditorCore.TriggerItem("u1", "Alice Chen", "Design", "lead", "#3B82F6", "ui ux", "[@Alice](user:u1)", "@Alice", "ev_mention"));
+        people.add(new BlockEditorCore.TriggerItem("u2", "Bob Lee", "Infra", "", "", "", "[@Bob](user:u2)", "@Bob", ""));
+        List<BlockEditorCore.TriggerItem> pages = new ArrayList<>();
+        pages.add(new BlockEditorCore.TriggerItem("p1", "Launch Plan", "Q4", "", "#10B981", "", "[[page:p1]]", "Launch Plan", ""));
+
+        List<BlockEditorCore.Trigger> triggers = new ArrayList<>();
+        triggers.add(new BlockEditorCore.Trigger("@", "People", "popover", "", people));
+        triggers.add(new BlockEditorCore.Trigger("[[", "Pages", "sheet", "", pages));
+        triggers.add(new BlockEditorCore.Trigger(":", "Cmd", "action", "ev_cmd", null));
+
+        List<BlockEditorCore.ToolbarAction> actions = new ArrayList<>();
+        actions.add(new BlockEditorCore.ToolbarAction("tb1", "Mention", "at", "@", "", ""));
+        actions.add(new BlockEditorCore.ToolbarAction("tb2", "Cite", "quote", "", "> Line 1\n> — Ref", ""));
+
+        BlockEditorCore.DocumentData rich = new BlockEditorCore.DocumentData(
+            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", triggers, actions
+        );
+        check(rich.triggers.size() == 3, "3 triggers");
+        check(rich.toolbarActions.size() == 2, "2 toolbar actions");
+
+        // Trigger detection.
+        BlockEditorCore.TriggerMatch m1 = BlockEditorCore.detectTrigger(triggers, "Hi @ali", 7, null);
+        check(m1 != null && "@".equals(m1.prefix) && "ali".equals(m1.query) && m1.start == 3 && m1.end == 7, "@ detect");
+        BlockEditorCore.TriggerMatch m2 = BlockEditorCore.detectTrigger(triggers, "See [[Launch Pl", 15, null);
+        check(m2 != null && "[[".equals(m2.prefix) && "Launch Pl".equals(m2.query) && m2.start == 4 && m2.end == 15, "[[ detect with space");
+        check(BlockEditorCore.detectTrigger(triggers, "See [[Launch]] ok", 17, null) == null, "closed [[ ignored");
+        check(BlockEditorCore.detectTrigger(triggers, "user@host", 9, null) == null, "mid-word @ ignored");
+
+        // Token range exclusion.
+        List<int[]> bounds = new ArrayList<>();
+        bounds.add(new int[]{3, 9});
+        check(BlockEditorCore.detectTrigger(triggers, "Hi @Alice", 9, bounds) == null, "token overlap ignored");
+
+        // Filter ordering & keyword match.
+        List<BlockEditorCore.TriggerItem> byKw = BlockEditorCore.filterTriggerItems(triggers.get(0), "ux");
+        check(byKw.size() == 1 && "u1".equals(byKw.get(0).id), "keyword filter");
+
+        // Token serialization (including multi-line blockquote citation wire text).
+        List<int[]> serBounds = new ArrayList<>();
+        serBounds.add(new int[]{3, 9});
+        serBounds.add(new int[]{14, 25});
+        List<String> wires = new ArrayList<>();
+        wires.add("[@Alice](user:u1)");
+        wires.add("[[page:p1]]");
+        String serialized = BlockEditorCore.serializeTokenizedText("Hi @Alice see Launch Plan!", serBounds, wires);
+        check("Hi [@Alice](user:u1) see [[page:p1]]!".equals(serialized), "serialized tokens: " + serialized);
+
+        // Hex color helper.
+        check(BlockEditorCore.isValidHexColorRGB("#3B82F6"), "valid hex");
+        check(!BlockEditorCore.isValidHexColorRGB("#FFF"), "short hex rejected");
+        check(BlockEditorCore.parseHexColorRGB("#3B82F6", 0) == 0xFF3B82F6, "parsed hex");
+
+        // Validation rejections.
+        boolean rejectedActionNoEv = false;
+        try {
+            List<BlockEditorCore.Trigger> bad = new ArrayList<>();
+            bad.add(new BlockEditorCore.Trigger(":", "Cmd", "action", "", null));
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", bad, null);
+        } catch (IllegalArgumentException expected) {
+            rejectedActionNoEv = true;
+        }
+        check(rejectedActionNoEv, "action trigger without event rejected");
+
+        boolean rejectedUndeclaredPrefix = false;
+        try {
+            List<BlockEditorCore.ToolbarAction> badAct = new ArrayList<>();
+            badAct.add(new BlockEditorCore.ToolbarAction("tb1", "Go", "at", "@", "", ""));
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", null, badAct);
+        } catch (IllegalArgumentException expected) {
+            rejectedUndeclaredPrefix = true;
+        }
+        check(rejectedUndeclaredPrefix, "undeclared triggerPrefix rejected");
     }
 }
 `
