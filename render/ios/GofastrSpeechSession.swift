@@ -106,6 +106,8 @@ final class MobileSpeechSession {
     private let provider: MobileSpeechProviding
     private let isActive: () -> Bool
     private let update: (Phase) -> Void
+    private let onPartial: ((String) -> Void)?
+    private let silenceSeconds: TimeInterval
     private var completion: ((MobileServiceResult) -> Void)?
     private var pendingPermission: MobileSpeechPermission?
     private var deadline: DispatchWorkItem?
@@ -115,10 +117,14 @@ final class MobileSpeechSession {
     private(set) var onDevice = false
 
     init(_ request: MobileSpeechRequest, provider: MobileSpeechProviding, isActive: @escaping () -> Bool,
+         silenceSeconds: TimeInterval = 2,
+         onPartial: ((String) -> Void)? = nil,
          update: @escaping (Phase) -> Void, completion: @escaping (MobileServiceResult) -> Void) {
         self.request = request
         self.provider = provider
         self.isActive = isActive
+        self.silenceSeconds = silenceSeconds
+        self.onPartial = onPartial
         self.update = update
         self.completion = completion
     }
@@ -217,10 +223,11 @@ final class MobileSpeechSession {
         case .partial(let text):
             guard phase == .listening, MobileSpeechRequest.validText(text), text != lastPartial else { return }
             lastPartial = text
+            onPartial?(text)
             silence?.cancel()
             let work = DispatchWorkItem { [weak self] in self?.endInput() }
             silence = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + silenceSeconds, execute: work)
         case .cancelled: cancel()
         case .unsupported: unsupported()
         case .failed: finish(MobileServiceResult(status: "failed", message: "The speech provider could not complete."))

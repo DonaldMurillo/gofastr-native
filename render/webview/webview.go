@@ -676,6 +676,8 @@ func valueInput(key, value, kind string) render.HTML {
 func composerActionSVG(icon nativeui.Icon) render.HTML {
 	path := ""
 	switch icon {
+	case nativeui.IconAdd:
+		path = "M12 5v14M5 12h14"
 	case nativeui.IconFile:
 		path = "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
 	case nativeui.IconAudio:
@@ -720,16 +722,21 @@ func composerSendArrowSVG() render.HTML {
 }
 
 func composerActionButton(route string, composerDisabled bool, act nativeui.ComposerAction) render.HTML {
-	endpoint := ActionPath + "?" + url.Values{"route": {route}, "action": {act.ID}}.Encode()
+	isClientAction := act.Dictate != nil || act.ActivateTrigger != "" || len(act.Menu) > 0
 	attrs := map[string]string{
 		"type":                         "submit",
 		"class":                        "gfw-composer-action",
-		"formaction":                   endpoint,
-		"formnovalidate":               "",
 		"value":                        act.ID,
 		"aria-label":                   act.Label,
 		"title":                        act.Label,
 		"data-gfw-composer-action-btn": act.ID,
+	}
+	if isClientAction {
+		attrs["type"] = "button"
+	} else {
+		endpoint := ActionPath + "?" + url.Values{"route": {route}, "action": {act.ID}}.Encode()
+		attrs["formaction"] = endpoint
+		attrs["formnovalidate"] = ""
 	}
 	if composerDisabled || act.Disabled {
 		attrs["disabled"] = ""

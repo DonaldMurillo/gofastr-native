@@ -59,6 +59,7 @@ func rendererWithPDF(decode winhost.PDFDecode) nativeframe.Renderer {
 // Glyphs map nativeui icons to code points shared by Segoe Fluent Icons
 // and Segoe MDL2 Assets.
 var Glyphs = map[nativeui.Icon]rune{
+	nativeui.IconAdd:      0xE710, // Add
 	nativeui.IconCompose:  0xE70F, // Edit
 	nativeui.IconInfo:     0xE946, // Info
 	nativeui.IconShare:    0xE72D, // Share

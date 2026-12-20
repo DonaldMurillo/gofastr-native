@@ -835,6 +835,7 @@
   };
 
   const COMPOSER_ICON_PATHS = {
+    add: 'M12 5v14M5 12h14',
     file: 'M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48',
     audio: 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8',
     photo: 'M4 3h16v18H4zM4 16l5-5 4 4 3-3 4 4M16 7h.01',
@@ -889,10 +890,16 @@
 
   const updateComposerActionButton = (btn, route, act, composerDisabled, busy) => {
     const label = typeof act.label === 'string' ? act.label : '';
-    btn.setAttribute('type', 'submit');
+    const isClientAction = Boolean(act.dictate || act.activateTrigger || (Array.isArray(act.menu) && act.menu.length > 0));
+    btn.setAttribute('type', isClientAction ? 'button' : 'submit');
     setElementClass(btn, 'gfw-composer-action');
-    btn.setAttribute('formaction', composerActionEndpoint(route, act.id));
-    btn.setAttribute('formnovalidate', '');
+    if (isClientAction) {
+      btn.removeAttribute?.('formaction');
+      btn.removeAttribute?.('formnovalidate');
+    } else {
+      btn.setAttribute('formaction', composerActionEndpoint(route, act.id));
+      btn.setAttribute('formnovalidate', '');
+    }
     btn.setAttribute('value', act.id);
     btn.value = act.id;
     btn.setAttribute('aria-label', label);
@@ -1332,6 +1339,112 @@
       return;
     }
     renderComposerTriggerSheetList(root, state, form, input, listEl, latestTrigger, search?.value || '', { ...match, trigger: latestTrigger });
+  };
+
+  const closeComposerActionMenu = (root) => {
+    root?.querySelector?.('[data-gfw-composer-menu]')?.remove?.();
+  };
+
+  const activateComposerTrigger = (root, state, prefix) => {
+    const form = root?.querySelector?.('[data-gfw-composer]');
+    const input = form?.querySelector?.('[data-gfw-composer-input]');
+    const composer = state?.config?.composer;
+    if (!form || !input || !composer || composer.disabled || !prefix) return;
+    closeComposerActionMenu(root);
+    state.composerDismissedTriggerKey = '';
+    const raw = typeof input.value === 'string' ? input.value : '';
+    const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+    const needLead = cursor > 0 && !isComposerWS(raw[cursor - 1]);
+    const ins = (needLead ? ' ' : '') + prefix;
+    const nextVal = raw.slice(0, cursor) + ins + raw.slice(cursor);
+    const delta = ins.length;
+    state.composerTokens = (state.composerTokens || []).map(t => t.start >= cursor ? { ...t, start: t.start + delta, end: t.end + delta } : t);
+    input.value = nextVal;
+    state.composerPrevValue = nextVal;
+    const nextCursor = cursor + ins.length;
+    try { input.setSelectionRange?.(nextCursor, nextCursor); } catch {}
+    input.focus?.({ preventScroll: true });
+    renderComposerTokenPills(root, state, form, input);
+    resizeComposerInput(root, state, input);
+    syncComposerSend(root, state);
+    evaluateComposerTriggers(root, state, input, true);
+  };
+
+  const insertIntoComposer = (root, state, insert) => {
+    const form = root?.querySelector?.('[data-gfw-composer]');
+    const input = form?.querySelector?.('[data-gfw-composer-input]');
+    const composer = state?.config?.composer;
+    if (!form || !input || !composer || composer.disabled || !insert || typeof insert.text !== 'string' || !insert.text.trim()) return;
+    closeComposerActionMenu(root);
+    closeComposerTriggerPopover(root, state, false);
+    const raw = typeof input.value === 'string' ? input.value : '';
+    const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+    const needLead = cursor > 0 && !isComposerWS(raw[cursor - 1]);
+    const needTrail = cursor >= raw.length || !isComposerWS(raw[cursor]);
+    const tokenLabel = typeof insert.tokenLabel === 'string' ? insert.tokenLabel.trim() : '';
+    let inserted = '';
+    let newToken = null;
+    if (tokenLabel) {
+      const wire = insert.text.endsWith(' ') ? insert.text.slice(0, -1) : insert.text;
+      const lead = needLead ? ' ' : '';
+      const trail = needTrail ? ' ' : '';
+      const tokenStart = cursor + lead.length;
+      inserted = lead + tokenLabel + trail;
+      newToken = { label: tokenLabel, wire, tint: insert.tint || '', start: tokenStart, end: tokenStart + tokenLabel.length };
+    } else {
+      inserted = (needLead ? ' ' : '') + insert.text;
+    }
+    const nextVal = raw.slice(0, cursor) + inserted + raw.slice(cursor);
+    const delta = inserted.length;
+    const shifted = (state.composerTokens || []).map(t => t.start >= cursor ? { ...t, start: t.start + delta, end: t.end + delta } : t);
+    if (newToken) shifted.push(newToken);
+    state.composerTokens = shifted;
+    input.value = nextVal;
+    state.composerPrevValue = nextVal;
+    const nextCursor = cursor + inserted.length;
+    try { input.setSelectionRange?.(nextCursor, nextCursor); } catch {}
+    renderComposerTokenPills(root, state, form, input);
+    resizeComposerInput(root, state, input);
+    syncComposerSend(root, state);
+  };
+
+  const toggleComposerActionMenu = (root, state, form, act) => {
+    const existing = root?.querySelector?.('[data-gfw-composer-menu]');
+    if (existing) {
+      const same = existing.getAttribute('data-gfw-composer-menu') === act.id;
+      existing.remove();
+      if (same) return;
+    }
+    const menu = document.createElement('div');
+    setElementClass(menu, 'gfw-composer-trigger-popover gfw-composer-menu');
+    menu.setAttribute('data-gfw-composer-menu', act.id);
+    menu.setAttribute('role', 'menu');
+    for (const item of act.menu || []) {
+      const btn = document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('role', 'menuitem');
+      setElementClass(btn, 'gfw-composer-trigger-item');
+      btn.setAttribute('data-gfw-composer-menu-item', item.id || '');
+      btn.disabled = Boolean(item.disabled);
+      const svg = createComposerIconSVG(item.icon);
+      if (svg) btn.append(svg);
+      const lbl = document.createElement('span');
+      setElementClass(lbl, 'gfw-composer-trigger-label');
+      lbl.textContent = item.label || '';
+      btn.append(lbl);
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        closeComposerActionMenu(root);
+        if (item.disabled || state.busy) return;
+        if (item.activateTrigger) {
+          activateComposerTrigger(root, state, item.activateTrigger);
+        } else if (item.action) {
+          void dispatchComposerTriggerAction(root, state, item.action, item.values || {}, btn);
+        }
+      });
+      menu.append(btn);
+    }
+    form.insertBefore(menu, form.firstChild);
   };
 
   const selectComposerTriggerItem = (root, state, form, input, item, match) => {
@@ -2890,6 +3003,51 @@
     } else state?.live?.suspend();
   }, true);
 
+  document.addEventListener('click', (event) => {
+    const btn = event.target?.closest?.('[data-gfw-composer-action-btn]');
+    if (!btn || btn.getAttribute('type') !== 'button' || btn.disabled) return;
+    const root = btn.closest?.('[data-gfw-root]');
+    const state = root && screens.get(root);
+    const form = btn.closest?.('[data-gfw-composer]');
+    const composer = state?.config?.composer;
+    if (!state || !form || !composer || composer.disabled || state.busy) return;
+    const actionId = btn.dataset?.gfwComposerActionBtn || btn.getAttribute?.('data-gfw-composer-action-btn') || '';
+    const declared = [...(composer.leadingActions || []), ...(composer.trailingActions || [])].find(item => item && item.id === actionId);
+    if (!declared || declared.disabled) return;
+    event.preventDefault();
+    if (Array.isArray(declared.menu) && declared.menu.length > 0) {
+      toggleComposerActionMenu(root, state, form, declared);
+    } else if (declared.activateTrigger) {
+      activateComposerTrigger(root, state, declared.activateTrigger);
+    } else if (declared.dictate) {
+      if (declared.dictate.policy === 'requireOnDevice') {
+        status(root, 'On-device voice dictation is unavailable in this browser.', true);
+        return;
+      }
+      const SR = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
+      if (!SR) {
+        status(root, 'Voice dictation is unavailable in this browser.', true);
+        return;
+      }
+      if (state.composerDictation) {
+        try { state.composerDictation.stop(); } catch {}
+        state.composerDictation = null;
+        return;
+      }
+      const rec = new SR();
+      if (declared.dictate.language) rec.lang = declared.dictate.language;
+      rec.interimResults = false;
+      rec.onresult = (ev) => {
+        const text = ev?.results?.[0]?.[0]?.transcript || '';
+        if (text) insertIntoComposer(root, state, { text });
+      };
+      rec.onend = () => { state.composerDictation = null; };
+      rec.onerror = () => { state.composerDictation = null; status(root, 'Voice dictation could not complete.', true); };
+      state.composerDictation = rec;
+      try { rec.start(); } catch { state.composerDictation = null; status(root, 'Voice dictation could not start.', true); }
+    }
+  });
+
   document.addEventListener('click', async (event) => {
     const clickedCombobox = event.target?.closest?.('[data-gfw-combobox]');
     for (const openBox of document.querySelectorAll?.('[data-gfw-combobox]') || []) {
@@ -3420,6 +3578,9 @@
       // A Mac has no haptics to miss: say nothing there.
       if (!vibrated && !root.querySelector?.('[data-gfm-platform="macos"]')) messages.push('Haptic feedback is unavailable in this WebView.');
       acknowledge(root, state, requestId, 'haptic', reply.effectIds?.haptic, vibrated ? 'completed' : 'unsupported');
+    }
+    if (result.composerInsert) {
+      insertIntoComposer(root, state, result.composerInsert);
     }
     if (result.announcement) {
       messages.push(result.announcement);

@@ -514,6 +514,19 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 			return Response{}, errors.New("nativeui: a presentation cannot compete with navigation or sharing")
 		}
 	}
+	if result.ComposerInsert != nil {
+		ins := *result.ComposerInsert
+		if strings.TrimSpace(ins.Text) == "" || !uitext.Multiline(ins.Text, 4096) {
+			return Response{}, errors.New("nativeui: invalid composer insert text")
+		}
+		if ins.TokenLabel != "" && (strings.TrimSpace(ins.TokenLabel) == "" || !uitext.Plain(ins.TokenLabel, 96)) {
+			return Response{}, errors.New("nativeui: invalid composer insert tokenLabel")
+		}
+		if ins.Tint != "" && !validHexColorRGB(ins.Tint) {
+			return Response{}, fmt.Errorf("nativeui: invalid composer insert tint %q", ins.Tint)
+		}
+		response.ComposerInsert = &ins
+	}
 	if result.Saved != nil {
 		if form != nil {
 			for _, field := range form.Fields {
@@ -603,8 +616,8 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		if composer.MaxLength == 0 {
 			composer.MaxLength = DefaultComposerMaxLength
 		}
-		composer.LeadingActions = slices.Clone(composer.LeadingActions)
-		composer.TrailingActions = slices.Clone(composer.TrailingActions)
+		composer.LeadingActions = cloneComposerActions(composer.LeadingActions)
+		composer.TrailingActions = cloneComposerActions(composer.TrailingActions)
 		if composer.Header != nil {
 			header := cloneView(*composer.Header)
 			composer.Header = &header
@@ -1003,11 +1016,18 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if len(composer.TrailingActions) > MaxComposerActions {
 			return definitionPart("composer", fmt.Errorf("nativeui: composer trailingActions allows at most %d actions", MaxComposerActions))
 		}
+		if err := validateComposerTriggers(screen, composer, actions); err != nil {
+			return definitionPart("composer", err)
+		}
+		triggerPrefixes := make(map[string]bool, len(composer.Triggers))
+		for _, trig := range composer.Triggers {
+			triggerPrefixes[trig.Prefix] = true
+		}
 		composerActionIDs := map[string]bool{composer.Action: true}
 		for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
 			for _, act := range list {
-				if !behavior.SafeToken(act.ID) || actions[act.ID] == nil {
-					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q requires a declared route action", act.ID))
+				if !behavior.SafeToken(act.ID) {
+					return definitionPart("composer", fmt.Errorf("nativeui: invalid composer action id %q", act.ID))
 				}
 				if composerActionIDs[act.ID] {
 					return definitionPart("composer", fmt.Errorf("nativeui: duplicate composer action %q", act.ID))
@@ -1018,11 +1038,90 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 				if act.Icon != "" && knownIcon(act.Icon) == "" {
 					return definitionPart("composer", fmt.Errorf("nativeui: unsupported icon %q on composer action %q", act.Icon, act.ID))
 				}
-				if screen.List != nil && act.ID == screen.List.ReorderAction {
-					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the list reorder action", act.ID))
+				modeCount := 0
+				if act.Dictate != nil {
+					modeCount++
 				}
-				if screen.FileDropAction != "" && act.ID == screen.FileDropAction {
-					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the file drop action", act.ID))
+				if act.ActivateTrigger != "" {
+					modeCount++
+				}
+				if len(act.Menu) > 0 {
+					modeCount++
+				}
+				if modeCount > 1 {
+					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q may set at most one of dictate, activateTrigger, or menu", act.ID))
+				}
+				switch {
+				case act.Dictate != nil:
+					policy := act.Dictate.Policy
+					if policy == "" {
+						policy = speech.PreferOnDevice
+					}
+					if err := (speech.Request{
+						Operation: speech.Recognize,
+						Policy:    policy,
+						Language:  act.Dictate.Language,
+					}).Validate(); err != nil {
+						return definitionPart("composer", fmt.Errorf("nativeui: invalid composer dictation on %q: %w", act.ID, err))
+					}
+				case act.ActivateTrigger != "":
+					if !triggerPrefixes[act.ActivateTrigger] {
+						return definitionPart("composer", fmt.Errorf("nativeui: composer action %q references unknown trigger %q", act.ID, act.ActivateTrigger))
+					}
+				case len(act.Menu) > 0:
+					if len(act.Menu) > MaxComposerMenuItems {
+						return definitionPart("composer", fmt.Errorf("nativeui: composer action %q menu allows at most %d items", act.ID, MaxComposerMenuItems))
+					}
+					seenMenu := make(map[string]bool, len(act.Menu))
+					for _, item := range act.Menu {
+						if !behavior.SafeToken(item.ID) || seenMenu[item.ID] {
+							return definitionPart("composer", fmt.Errorf("nativeui: invalid or duplicate composer menu item id %q on %q", item.ID, act.ID))
+						}
+						seenMenu[item.ID] = true
+						if strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, 64) {
+							return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item label for %q", item.ID))
+						}
+						if item.Icon != "" && knownIcon(item.Icon) == "" {
+							return definitionPart("composer", fmt.Errorf("nativeui: unsupported icon %q on composer menu item %q", item.Icon, item.ID))
+						}
+						hasAction := item.Action != ""
+						hasTrigger := item.ActivateTrigger != ""
+						if hasAction == hasTrigger {
+							return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q must set either action or activateTrigger", item.ID))
+						}
+						if hasAction {
+							if err := validateComposerTriggerAction("menu item action", item.Action, screen, composer, actions); err != nil {
+								return definitionPart("composer", err)
+							}
+							if len(item.Values) > 0 {
+								if err := validateActionValues(item.Values); err != nil {
+									return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item values for %q: %w", item.ID, err))
+								}
+								for k, v := range item.Values {
+									if k == "row" || k == "_csrf" || k == "_gfw_selection" || !utf8.ValidString(v) {
+										return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item value %q for %q", k, item.ID))
+									}
+								}
+							}
+						} else {
+							if !triggerPrefixes[item.ActivateTrigger] {
+								return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q references unknown trigger %q", item.ID, item.ActivateTrigger))
+							}
+							if len(item.Values) > 0 {
+								return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q with activateTrigger cannot set values", item.ID))
+							}
+						}
+					}
+				default:
+					if actions[act.ID] == nil {
+						return definitionPart("composer", fmt.Errorf("nativeui: composer action %q requires a declared route action", act.ID))
+					}
+					if screen.List != nil && act.ID == screen.List.ReorderAction {
+						return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the list reorder action", act.ID))
+					}
+					if screen.FileDropAction != "" && act.ID == screen.FileDropAction {
+						return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the file drop action", act.ID))
+					}
 				}
 				composerActionIDs[act.ID] = true
 			}
@@ -1041,11 +1140,34 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 				return definitionPart("composer", errors.New("nativeui: composer header action cannot be the file drop action"))
 			}
 		}
-		if err := validateComposerTriggers(screen, composer, actions); err != nil {
-			return definitionPart("composer", err)
-		}
 	}
 	return nil
+}
+
+func cloneComposerActions(in []ComposerAction) []ComposerAction {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]ComposerAction, len(in))
+	for i, act := range in {
+		if act.Dictate != nil {
+			d := *act.Dictate
+			if d.Policy == "" {
+				d.Policy = speech.PreferOnDevice
+			}
+			act.Dictate = &d
+		}
+		if len(act.Menu) > 0 {
+			menu := make([]ComposerMenuItem, len(act.Menu))
+			for j, item := range act.Menu {
+				item.Values = maps.Clone(item.Values)
+				menu[j] = item
+			}
+			act.Menu = menu
+		}
+		out[i] = act
+	}
+	return out
 }
 
 func validComposerTriggerPrefix(prefix string) bool {
