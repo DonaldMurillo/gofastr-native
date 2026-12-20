@@ -1,6 +1,6 @@
 # Status
 
-## Unreleased
+## v0.9.0
 
 Multiline `Screen.Composer`, accessory action rails (`LeadingActions`,
 `TrailingActions`), and keyboard/growth scroll pinning across UIKit, native
