@@ -417,6 +417,9 @@ func omitSecureViewValue(screen Screen, action string, values map[string]string)
 	if screen.View != nil && viewHasSecureInput(*screen.View, action) {
 		delete(values, "value")
 	}
+	if screen.Composer != nil && !screen.Composer.Disabled && screen.Composer.Header != nil && viewHasSecureInput(*screen.Composer.Header, action) {
+		delete(values, "value")
+	}
 }
 
 // viewHasSecureInput reports whether the tree holds a secure text input
@@ -558,16 +561,57 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 		}
 		for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
 			for _, candidate := range list {
-				if candidate.ID == action {
-					if candidate.Disabled {
+				if candidate.Disabled {
+					if candidate.ID == action && candidate.Dictate == nil && candidate.ActivateTrigger == "" && len(candidate.Menu) == 0 {
 						return Action{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
 					}
+					continue
+				}
+				if len(candidate.Menu) > 0 {
+					for _, item := range candidate.Menu {
+						if !item.Disabled && item.Action != "" && item.Action == action {
+							return Action{ID: action, Label: item.Label}, nil
+						}
+					}
+					continue
+				}
+				if candidate.Dictate != nil || candidate.ActivateTrigger != "" {
+					continue
+				}
+				if candidate.ID == action {
 					return Action{ID: action, Label: candidate.Label}, nil
+				}
+			}
+		}
+		if composer.Header != nil && viewHasAction(*composer.Header, action) {
+			return Action{ID: action, Label: action}, nil
+		}
+		for _, trig := range composer.Triggers {
+			if trig.Action != "" && trig.Action == action {
+				label := trig.Label
+				if label == "" {
+					label = action
+				}
+				return Action{ID: action, Label: label}, nil
+			}
+			if trig.QueryAction != "" && trig.QueryAction == action {
+				label := trig.Label
+				if label == "" {
+					label = action
+				}
+				return Action{ID: action, Label: label}, nil
+			}
+			for _, item := range trig.Items {
+				if item.Action != "" && item.Action == action {
+					return Action{ID: action, Label: item.Label}, nil
 				}
 			}
 		}
 	}
 	if screen.View != nil && viewHasAction(*screen.View, action) {
+		return Action{ID: action, Label: action}, nil
+	}
+	if componentHasAction(screen, action) {
 		return Action{ID: action, Label: action}, nil
 	}
 	if screen.List != nil {

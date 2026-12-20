@@ -2,13 +2,18 @@ package dev.gofastr.blockeditor;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextWatcher;
+import android.text.style.ReplacementSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -20,15 +25,18 @@ import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import dev.gofastr.nativeui.ExtensionHost;
 import dev.gofastr.nativeui.Extensions;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -75,6 +83,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             throw new JSONException("Missing blockeditor payload");
         }
         try {
+            List<BlockEditorCore.Trigger> triggers = parseTriggers(json.optJSONArray("triggers"));
+            List<BlockEditorCore.ToolbarAction> toolbarActions = parseToolbarActions(json.optJSONArray("toolbarActions"));
             return new BlockEditorCore.DocumentData(
                 optStr(json, "id"),
                 optStr(json, "title"),
@@ -83,11 +93,77 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "markdown"),
                 json.optBoolean("readOnly", false),
                 optStr(json, "placeholder"),
-                optStr(json, "saveSession")
+                optStr(json, "saveSession"),
+                triggers,
+                toolbarActions
             );
         } catch (IllegalArgumentException error) {
             throw new JSONException(error.getMessage());
         }
+    }
+
+    private static List<BlockEditorCore.Trigger> parseTriggers(JSONArray arr) throws JSONException {
+        if (arr == null || arr.length() == 0) {
+            return Collections.emptyList();
+        }
+        List<BlockEditorCore.Trigger> out = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) {
+                throw new JSONException("Invalid blockeditor trigger entry");
+            }
+            JSONArray rawItems = obj.optJSONArray("items");
+            List<BlockEditorCore.TriggerItem> items = new ArrayList<>();
+            if (rawItems != null) {
+                for (int j = 0; j < rawItems.length(); j++) {
+                    JSONObject itemObj = rawItems.optJSONObject(j);
+                    if (itemObj == null) {
+                        throw new JSONException("Invalid blockeditor trigger item");
+                    }
+                    items.add(new BlockEditorCore.TriggerItem(
+                        optStr(itemObj, "id"),
+                        optStr(itemObj, "label"),
+                        optStr(itemObj, "subtitle"),
+                        optStr(itemObj, "badge"),
+                        optStr(itemObj, "tint"),
+                        optStr(itemObj, "keywords"),
+                        optStr(itemObj, "insertText"),
+                        optStr(itemObj, "tokenLabel"),
+                        optStr(itemObj, "event")
+                    ));
+                }
+            }
+            out.add(new BlockEditorCore.Trigger(
+                optStr(obj, "prefix"),
+                optStr(obj, "label"),
+                optStr(obj, "presentation"),
+                optStr(obj, "event"),
+                items
+            ));
+        }
+        return out;
+    }
+
+    private static List<BlockEditorCore.ToolbarAction> parseToolbarActions(JSONArray arr) throws JSONException {
+        if (arr == null || arr.length() == 0) {
+            return Collections.emptyList();
+        }
+        List<BlockEditorCore.ToolbarAction> out = new ArrayList<>(arr.length());
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject obj = arr.optJSONObject(i);
+            if (obj == null) {
+                throw new JSONException("Invalid blockeditor toolbarAction entry");
+            }
+            out.add(new BlockEditorCore.ToolbarAction(
+                optStr(obj, "id"),
+                optStr(obj, "label"),
+                optStr(obj, "icon"),
+                optStr(obj, "triggerPrefix"),
+                optStr(obj, "insertText"),
+                optStr(obj, "event")
+            ));
+        }
+        return out;
     }
 
     private static String optStr(JSONObject json, String key) {
@@ -121,18 +197,34 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private final EditText titleInput;
         private final TextView subtitleView;
         private final LinearLayout blocksContainer;
+        private final LinearLayout triggerTray;
+        private final TextView triggerTrayHeader;
+        private final LinearLayout triggerTrayList;
         private final HorizontalScrollView toolbarScroll;
+        private final LinearLayout customToolbarRow;
 
         private BlockEditorCore.DocumentData doc;
+        private Consumer<String> emit;
         private boolean disposed = false;
         private boolean rebuilding = false;
+        private boolean updatingBlockInput = false;
         private AlertDialog activeSlashDialog;
+        private AlertDialog activeTriggerDialog;
 
         private String currentTitle = "";
         private String savedTitle = "";
         private String savedMarkdown = "";
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
+        private final Map<BlockEditorCore.Block, SpannableStringBuilder> blockSpannables = new IdentityHashMap<>();
+        private BlockEditorCore.Block activeBlock;
+        private EditText activeBlockInput;
+        private BlockEditorCore.TriggerMatch activeTriggerMatch;
+        private BlockEditorCore.Block activeTriggerBlock;
+        private EditText activeTriggerInput;
+        private String dismissedTriggerKey = "";
+        private String lastActionTriggerKey = "";
+        private Runnable refreshTriggerSheet;
 
         EditorView(ExtensionHost host, BlockEditorCore.Bridge saveBridge) {
             this.host = host;
@@ -239,6 +331,44 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             blocksContainer.setOrientation(LinearLayout.VERTICAL);
             root.addView(blocksContainer);
 
+            triggerTray = new LinearLayout(activity);
+            triggerTray.setOrientation(LinearLayout.VERTICAL);
+            triggerTray.setBackground(roundedBox(surfaceTint(), host.dp(12), Math.max(1, host.dp(1)), dividerColor()));
+            triggerTray.setPadding(host.dp(10), host.dp(8), host.dp(10), host.dp(8));
+            triggerTray.setVisibility(View.GONE);
+            host.identifyView(triggerTray, "gofastr.blockeditor.trigger.tray");
+
+            LinearLayout trayHeaderRow = new LinearLayout(activity);
+            trayHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
+            trayHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
+            triggerTrayHeader = new TextView(activity);
+            triggerTrayHeader.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            triggerTrayHeader.setTypeface(Typeface.DEFAULT_BOLD);
+            triggerTrayHeader.setTextColor(host.muted());
+            trayHeaderRow.addView(triggerTrayHeader, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button trayDismiss = compactAction(activity, "\u00d7", "Dismiss suggestions", v -> dismissTriggerUI(true));
+            host.identifyView(trayDismiss, "gofastr.blockeditor.trigger.tray.dismiss");
+            trayHeaderRow.addView(trayDismiss);
+            triggerTray.addView(trayHeaderRow);
+
+            ScrollView trayScroll = new ScrollView(activity);
+            triggerTrayList = new LinearLayout(activity);
+            triggerTrayList.setOrientation(LinearLayout.VERTICAL);
+            trayScroll.addView(triggerTrayList);
+            LinearLayout.LayoutParams trayScrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            trayScrollLp.topMargin = host.dp(6);
+            triggerTray.addView(trayScroll, trayScrollLp);
+
+            LinearLayout.LayoutParams trayLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            trayLp.topMargin = host.dp(8);
+            root.addView(triggerTray, trayLp);
+
+            customToolbarRow = new LinearLayout(activity);
+            customToolbarRow.setOrientation(LinearLayout.HORIZONTAL);
+            customToolbarRow.setGravity(Gravity.CENTER_VERTICAL);
             toolbarScroll = buildQuickInsertToolbar(activity);
             LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -254,6 +384,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         @Override
         public void update(JSONObject payload, Consumer<String> emit) throws Exception {
             BlockEditorCore.DocumentData next = parsePayload(payload);
+            this.emit = emit;
 
             boolean sameDocument = doc != null && doc.id.equals(next.id);
             boolean modeChanged = doc != null && doc.readOnly != next.readOnly;
@@ -268,6 +399,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             applyChrome();
 
             if (sameDocument && !modeChanged && !next.readOnly && (dirty || editing || saveCoordinator.isSaving())) {
+                refreshOpenTriggerUI();
                 return;
             }
 
@@ -277,11 +409,16 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
             String nextMarkdown = BlockEditorCore.renderMarkdown(parsed);
             if (sameDocument && !modeChanged && next.title.equals(savedTitle) && nextMarkdown.equals(savedMarkdown)) {
+                refreshOpenTriggerUI();
                 return;
             }
 
             cancelInFlightSave();
             dismissSlashDialog();
+            dismissTriggerUI(false);
+            blockSpannables.clear();
+            activeBlock = null;
+            activeBlockInput = null;
             rebuilding = true;
             try {
                 currentTitle = next.title;
@@ -304,15 +441,19 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         public void suspend() {
             cancelInFlightSave();
             dismissSlashDialog();
+            dismissTriggerUI(false);
             updateStatus();
         }
 
         @Override
         public void dispose() {
             disposed = true;
+            emit = null;
             saveCoordinator.dispose();
             saveButton.setEnabled(false);
             dismissSlashDialog();
+            dismissTriggerUI(false);
+            blockSpannables.clear();
         }
 
         private void cancelInFlightSave() {
@@ -350,6 +491,77 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveButton.setVisibility(canSave ? View.VISIBLE : View.GONE);
             saveButton.setEnabled(canSave && !saveCoordinator.isSaving());
             toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
+            rebuildCustomToolbarActions();
+            if (doc.readOnly) {
+                dismissTriggerUI(false);
+            }
+        }
+
+        private void rebuildCustomToolbarActions() {
+            customToolbarRow.removeAllViews();
+            if (doc == null || doc.readOnly || doc.toolbarActions.isEmpty()) {
+                customToolbarRow.setVisibility(View.GONE);
+                return;
+            }
+            Activity activity = host.activity();
+            if (activity == null) return;
+            customToolbarRow.setVisibility(View.VISIBLE);
+            for (BlockEditorCore.ToolbarAction act : doc.toolbarActions) {
+                Button chip = new Button(activity);
+                String glyph = toolbarIconGlyph(act.icon);
+                chip.setText(glyph.isEmpty() ? act.label : glyph + " " + act.label);
+                chip.setContentDescription(act.label);
+                chip.setAllCaps(false);
+                chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                chip.setTypeface(Typeface.DEFAULT_BOLD);
+                chip.setTextColor(host.accent());
+                chip.setBackground(roundedBox(accentTint(), host.dp(16), Math.max(1, host.dp(1)), accentBorder()));
+                chip.setMinWidth(0);
+                chip.setMinimumWidth(0);
+                chip.setMinHeight(0);
+                chip.setMinimumHeight(0);
+                chip.setPadding(host.dp(11), host.dp(6), host.dp(11), host.dp(6));
+                host.identifyView(chip, "gofastr.blockeditor.action." + act.id);
+                chip.setOnClickListener(v -> handleCustomToolbarAction(act));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                lp.setMarginEnd(host.dp(6));
+                customToolbarRow.addView(chip, lp);
+            }
+            View sep = new View(activity);
+            sep.setBackgroundColor(dividerColor());
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(Math.max(1, host.dp(1)), host.dp(20));
+            slp.setMarginEnd(host.dp(6));
+            customToolbarRow.addView(sep, slp);
+        }
+
+        private static String toolbarIconGlyph(String icon) {
+            if (icon == null || icon.isEmpty()) return "";
+            switch (icon.toLowerCase(Locale.ROOT)) {
+                case "at":
+                case "mention":
+                    return "@";
+                case "hash":
+                case "tag":
+                case "channel":
+                    return "#";
+                case "doc":
+                case "document":
+                case "page":
+                case "note":
+                    return "\u00a7";
+                case "quote":
+                case "citation":
+                case "cite":
+                    return "\u201c";
+                case "plus":
+                case "add":
+                    return "+";
+                case "link":
+                    return "\u2197";
+                default:
+                    return "";
+            }
         }
 
         private void updateStatus() {
@@ -385,6 +597,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             LinearLayout row = new LinearLayout(activity);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(customToolbarRow);
 
             String[][] actions = {
                 {"+ Text", "paragraph", "Add text paragraph"},
@@ -535,7 +748,13 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             container.setGravity(Gravity.TOP);
 
             EditText input = new EditText(activity);
-            input.setText(block.text);
+            SpannableStringBuilder cached = blockSpannables.get(block);
+            if (cached != null && serializeEditable(cached).equals(block.text)) {
+                input.setText(new SpannableStringBuilder(cached));
+            } else {
+                blockSpannables.remove(block);
+                input.setText(block.text);
+            }
             input.setTextColor(host.ink());
             input.setHintTextColor(host.muted());
             input.setBackground(null);
@@ -687,40 +906,112 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
 
             if (editable) {
+                input.setOnFocusChangeListener((v, hasFocus) -> {
+                    if (hasFocus) {
+                        if (activeTriggerBlock != null && activeTriggerBlock != block) {
+                            dismissTriggerUI(false);
+                        }
+                        activeBlock = block;
+                        activeBlockInput = input;
+                    }
+                });
+                input.setOnKeyListener((v, keyCode, event) -> {
+                    if (keyCode == KeyEvent.KEYCODE_DEL
+                        && event != null
+                        && event.getAction() == KeyEvent.ACTION_DOWN) {
+                        Editable ed = input.getText();
+                        int selStart = input.getSelectionStart();
+                        int selEnd = input.getSelectionEnd();
+                        if (ed != null && selStart == selEnd && selStart > 0) {
+                            BlockTokenSpan[] spans = ed.getSpans(selStart - 1, selStart, BlockTokenSpan.class);
+                            if (spans != null && spans.length > 0) {
+                                int spanStart = ed.getSpanStart(spans[0]);
+                                int spanEnd = ed.getSpanEnd(spans[0]);
+                                if (spanStart >= 0 && spanEnd > spanStart) {
+                                    updatingBlockInput = true;
+                                    try {
+                                        ed.removeSpan(spans[0]);
+                                        ed.delete(spanStart, spanEnd);
+                                        input.setSelection(Math.min(spanStart, ed.length()));
+                                    } finally {
+                                        updatingBlockInput = false;
+                                    }
+                                    syncBlockTextFromInput(block, ed);
+                                    dismissTriggerUI(false);
+                                    updateStatus();
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    return false;
+                });
                 input.addTextChangedListener(new SimpleTextWatcher() {
                     private int insertStart = 0;
                     private int insertCount = 0;
 
                     @Override
                     public void onTextChanged(CharSequence s, int start, int before, int count) {
-                        if (rebuilding) return;
+                        if (rebuilding || updatingBlockInput) return;
                         insertStart = start;
                         insertCount = count;
                     }
 
                     @Override
                     public void afterTextChanged(Editable s) {
-                        if (rebuilding) return;
+                        if (rebuilding || updatingBlockInput) return;
                         int start = insertStart;
                         int count = insertCount;
                         insertStart = 0;
                         insertCount = 0;
 
-                        String value = s == null ? "" : s.toString();
+                        if (s != null) {
+                            cleanupDamagedTokens(s, input);
+                        }
+
                         int currentIdx = blocks.indexOf(block);
                         if (currentIdx < 0) return;
 
-                        BlockEditorCore.EnterEditResult split = BlockEditorCore.applyInsertedText(
-                            blocks, currentIdx, value, start, count
-                        );
-                        if (split.handled) {
-                            BlockEditorCore.Block focusTarget = split.insertedBlock != null ? split.insertedBlock : block;
-                            scheduleRebuild(focusTarget, split.cursorPosition);
-                            return;
+                        boolean hasTokens = s != null && !extractTokenBounds(s).isEmpty();
+                        String rawValue = s == null ? "" : s.toString();
+
+                        if (!hasTokens) {
+                            BlockEditorCore.EnterEditResult split = BlockEditorCore.applyInsertedText(
+                                blocks, currentIdx, rawValue, start, count
+                            );
+                            if (split.handled) {
+                                blockSpannables.remove(block);
+                                dismissTriggerUI(false);
+                                BlockEditorCore.Block focusTarget = split.insertedBlock != null ? split.insertedBlock : block;
+                                scheduleRebuild(focusTarget, split.cursorPosition);
+                                return;
+                            }
+                        } else if (count > 0 && !"code".equals(block.kind)) {
+                            int safeStart = Math.max(0, Math.min(start, rawValue.length()));
+                            int safeEnd = Math.max(safeStart, Math.min(start + count, rawValue.length()));
+                            int relNl = rawValue.substring(safeStart, safeEnd).indexOf('\n');
+                            if (relNl >= 0) {
+                                int nl = safeStart + relNl;
+                                SpannableStringBuilder beforeSp = new SpannableStringBuilder(s.subSequence(0, nl));
+                                SpannableStringBuilder afterSp = new SpannableStringBuilder(s.subSequence(nl + 1, s.length()));
+                                dismissTriggerUI(false);
+                                if (blocks.size() < BlockEditorCore.MAX_BLOCKS) {
+                                    block.text = serializeEditable(beforeSp);
+                                    blockSpannables.put(block, beforeSp);
+                                    String nextKind = BlockEditorCore.isListKind(block.kind) ? block.kind : "paragraph";
+                                    BlockEditorCore.Block nextBlock = new BlockEditorCore.Block(nextKind, serializeEditable(afterSp), false, "");
+                                    blockSpannables.put(nextBlock, afterSp);
+                                    blocks.add(currentIdx + 1, nextBlock);
+                                    scheduleRebuild(nextBlock, 0);
+                                    return;
+                                }
+                            }
                         }
 
-                        block.text = value;
-                        if ("/".equals(value) && !"code".equals(block.kind)) {
+                        syncBlockTextFromInput(block, s);
+                        boolean hasCustomSlash = doc != null && hasTriggerPrefix(doc.triggers, "/");
+                        if (!hasTokens && !hasCustomSlash && "/".equals(rawValue) && !"code".equals(block.kind)) {
+                            dismissTriggerUI(false);
                             final long expectedGen = saveCoordinator.generation();
                             host.post(() -> {
                                 if (disposed || saveCoordinator.generation() != expectedGen) return;
@@ -731,9 +1022,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                             updateStatus();
                             return;
                         }
-                        if (!"code".equals(block.kind) && applyShortcut(block, value)) {
+                        if (!hasTokens && !"code".equals(block.kind) && applyShortcut(block, rawValue)) {
+                            dismissTriggerUI(false);
                             return;
                         }
+                        evaluateTriggers(block, input, true);
                         updateStatus();
                     }
                 });
@@ -741,6 +1034,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
             blockInputs.add(input);
             if (requestFocus && editable) {
+                activeBlock = block;
+                activeBlockInput = input;
                 input.requestFocus();
                 int len = input.getText().length();
                 int pos = cursorPos < 0 ? len : Math.max(0, Math.min(cursorPos, len));
@@ -940,6 +1235,545 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 drawable.setStroke(strokePx, strokeColor);
             }
             return drawable;
+        }
+
+        // ---- Triggers, Custom Toolbar Actions & Inline Tokens ----
+
+        private static boolean hasTriggerPrefix(List<BlockEditorCore.Trigger> triggers, String prefix) {
+            if (triggers == null) return false;
+            for (BlockEditorCore.Trigger t : triggers) {
+                if (prefix.equals(t.prefix)) return true;
+            }
+            return false;
+        }
+
+        private static BlockEditorCore.Trigger findTriggerByPrefix(List<BlockEditorCore.Trigger> triggers, String prefix) {
+            if (triggers == null || prefix == null || prefix.isEmpty()) return null;
+            for (BlockEditorCore.Trigger t : triggers) {
+                if (prefix.equals(t.prefix)) return t;
+            }
+            return null;
+        }
+
+        private void emitEvent(String eventKey) {
+            if (disposed || eventKey == null || eventKey.isEmpty() || emit == null) return;
+            emit.accept(eventKey);
+        }
+
+        private void syncBlockTextFromInput(BlockEditorCore.Block block, Editable editable) {
+            if (editable == null) {
+                block.text = "";
+                blockSpannables.remove(block);
+                return;
+            }
+            block.text = serializeEditable(editable);
+            if (extractTokenBounds(editable).isEmpty()) {
+                blockSpannables.remove(block);
+            } else {
+                blockSpannables.put(block, new SpannableStringBuilder(editable));
+            }
+        }
+
+        private void cleanupDamagedTokens(Editable s, EditText input) {
+            BlockTokenSpan[] spans = s.getSpans(0, s.length(), BlockTokenSpan.class);
+            if (spans == null || spans.length == 0) return;
+            for (BlockTokenSpan span : spans) {
+                int spStart = s.getSpanStart(span);
+                int spEnd = s.getSpanEnd(span);
+                if (spStart < 0 || spEnd <= spStart || spEnd > s.length()) {
+                    s.removeSpan(span);
+                    continue;
+                }
+                String actual = s.subSequence(spStart, spEnd).toString();
+                if (!span.label.equals(actual)) {
+                    updatingBlockInput = true;
+                    try {
+                        s.removeSpan(span);
+                        s.delete(spStart, spEnd);
+                        input.setSelection(Math.min(spStart, s.length()));
+                    } finally {
+                        updatingBlockInput = false;
+                    }
+                }
+            }
+        }
+
+        private boolean ensureActiveEditableBlock() {
+            if (activeBlock != null && activeBlockInput != null && blocks.contains(activeBlock)) {
+                return true;
+            }
+            for (int i = blocks.size() - 1; i >= 0; i--) {
+                if (!"divider".equals(blocks.get(i).kind) && i < blockInputs.size() && blockInputs.get(i) != null) {
+                    activeBlock = blocks.get(i);
+                    activeBlockInput = blockInputs.get(i);
+                    activeBlockInput.requestFocus();
+                    activeBlockInput.setSelection(activeBlockInput.getText().length());
+                    return true;
+                }
+            }
+            if (blocks.size() < BlockEditorCore.MAX_BLOCKS) {
+                BlockEditorCore.Block p = new BlockEditorCore.Block("paragraph", "", false, "");
+                blocks.add(p);
+                rebuildBlocks(blocks.size() - 1, 0);
+                return activeBlock != null && activeBlockInput != null;
+            }
+            return false;
+        }
+
+        private void handleCustomToolbarAction(BlockEditorCore.ToolbarAction action) {
+            if (disposed || doc == null || doc.readOnly || action == null) return;
+
+            if (!action.triggerPrefix.isEmpty()) {
+                BlockEditorCore.Trigger trigger = findTriggerByPrefix(doc.triggers, action.triggerPrefix);
+                if (trigger != null && ensureActiveEditableBlock()) {
+                    EditText targetInput = activeBlockInput;
+                    BlockEditorCore.Block targetBlock = activeBlock;
+                    Editable ed = targetInput.getText();
+                    int selStart = Math.max(0, targetInput.getSelectionStart());
+                    int selEnd = Math.max(selStart, targetInput.getSelectionEnd());
+                    String pres = trigger.resolvedPresentation();
+                    if ("action".equals(pres)) {
+                        emitEvent(trigger.event);
+                    } else if ("sheet".equals(pres)) {
+                        BlockEditorCore.TriggerMatch match = new BlockEditorCore.TriggerMatch(
+                            trigger, trigger.prefix, "", selStart, selEnd
+                        );
+                        activeTriggerMatch = match;
+                        activeTriggerBlock = targetBlock;
+                        activeTriggerInput = targetInput;
+                        showTriggerSheet(match, targetBlock, targetInput);
+                    } else if (ed != null) {
+                        boolean needsSpace = selStart > 0 && !Character.isWhitespace(ed.charAt(selStart - 1));
+                        String insert = (needsSpace ? " " : "") + trigger.prefix;
+                        updatingBlockInput = true;
+                        try {
+                            ed.replace(selStart, selEnd, insert);
+                            targetInput.setSelection(Math.min(selStart + insert.length(), ed.length()));
+                        } finally {
+                            updatingBlockInput = false;
+                        }
+                        syncBlockTextFromInput(targetBlock, ed);
+                        dismissedTriggerKey = "";
+                        evaluateTriggers(targetBlock, targetInput, true);
+                        updateStatus();
+                    }
+                }
+            }
+
+            if (!action.insertText.isEmpty() && ensureActiveEditableBlock()) {
+                Editable ed = activeBlockInput.getText();
+                if (ed != null) {
+                    int selStart = Math.max(0, activeBlockInput.getSelectionStart());
+                    int selEnd = Math.max(selStart, activeBlockInput.getSelectionEnd());
+                    updatingBlockInput = true;
+                    try {
+                        ed.replace(selStart, selEnd, action.insertText);
+                        activeBlockInput.setSelection(Math.min(selStart + action.insertText.length(), ed.length()));
+                    } finally {
+                        updatingBlockInput = false;
+                    }
+                    syncBlockTextFromInput(activeBlock, ed);
+                    updateStatus();
+                }
+            }
+
+            if (!action.event.isEmpty()) {
+                emitEvent(action.event);
+            }
+        }
+
+        private void evaluateTriggers(BlockEditorCore.Block block, EditText input, boolean allowSideEffects) {
+            if (disposed || doc == null || doc.readOnly || doc.triggers.isEmpty()) {
+                dismissTriggerUI(false);
+                return;
+            }
+            Editable ed = input.getText();
+            if (ed == null) {
+                dismissTriggerUI(false);
+                return;
+            }
+            int cursor = input.getSelectionStart();
+            if (cursor < 0) cursor = ed.length();
+            List<int[]> tokenBounds = extractTokenBounds(ed);
+            BlockEditorCore.TriggerMatch match = BlockEditorCore.detectTrigger(doc.triggers, ed.toString(), cursor, tokenBounds);
+            if (match == null) {
+                dismissedTriggerKey = "";
+                lastActionTriggerKey = "";
+                dismissTriggerUI(false);
+                return;
+            }
+
+            String spanKey = System.identityHashCode(block) + ":" + match.prefix + "@" + match.start;
+            if (spanKey.equals(dismissedTriggerKey)) {
+                activeTriggerMatch = null;
+                activeTriggerBlock = null;
+                activeTriggerInput = null;
+                triggerTray.setVisibility(View.GONE);
+                return;
+            }
+
+            activeTriggerMatch = match;
+            activeTriggerBlock = block;
+            activeTriggerInput = input;
+
+            String pres = match.trigger.resolvedPresentation();
+            if ("action".equals(pres)) {
+                triggerTray.setVisibility(View.GONE);
+                if (allowSideEffects && !spanKey.equals(lastActionTriggerKey) && !match.trigger.event.isEmpty()) {
+                    lastActionTriggerKey = spanKey;
+                    try {
+                        updatingBlockInput = true;
+                        try {
+                            int s = Math.max(0, Math.min(match.start, ed.length()));
+                            int e = Math.max(s, Math.min(match.end, ed.length()));
+                            ed.delete(s, e);
+                            input.setSelection(Math.min(s, ed.length()));
+                        } finally {
+                            updatingBlockInput = false;
+                        }
+                        syncBlockTextFromInput(block, ed);
+                        activeTriggerMatch = null;
+                        activeTriggerBlock = null;
+                        activeTriggerInput = null;
+                        updateStatus();
+                        emitEvent(match.trigger.event);
+                    } finally {
+                        lastActionTriggerKey = "";
+                    }
+                }
+            } else if ("sheet".equals(pres)) {
+                triggerTray.setVisibility(View.GONE);
+                if (allowSideEffects) {
+                    showTriggerSheet(match, block, input);
+                }
+            } else {
+                renderTriggerPopover(match, block, input);
+            }
+        }
+
+        private void renderTriggerPopover(BlockEditorCore.TriggerMatch match, BlockEditorCore.Block block, EditText input) {
+            Activity activity = host.activity();
+            if (activity == null) return;
+            String title = match.trigger.label.isEmpty() ? "Suggestions (" + match.prefix + ")" : match.trigger.label;
+            triggerTrayHeader.setText(title);
+            triggerTrayList.removeAllViews();
+
+            List<BlockEditorCore.TriggerItem> filtered = BlockEditorCore.filterTriggerItems(match.trigger, match.query);
+            if (filtered.isEmpty()) {
+                TextView empty = new TextView(activity);
+                empty.setText("No matching items");
+                empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                empty.setTextColor(host.muted());
+                empty.setPadding(host.dp(6), host.dp(8), host.dp(6), host.dp(8));
+                triggerTrayList.addView(empty);
+            } else {
+                int limit = Math.min(filtered.size(), 50);
+                for (int i = 0; i < limit; i++) {
+                    BlockEditorCore.TriggerItem item = filtered.get(i);
+                    triggerTrayList.addView(buildTriggerItemRow(activity, item, () -> applyTriggerItem(item, match, block, input)));
+                }
+            }
+            triggerTray.setVisibility(View.VISIBLE);
+        }
+
+        private View buildTriggerItemRow(Activity activity, BlockEditorCore.TriggerItem item, Runnable onClick) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBackground(roundedBox(host.background(), host.dp(10), 0, 0));
+            row.setPadding(host.dp(10), host.dp(8), host.dp(10), host.dp(8));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setContentDescription(item.label + (item.subtitle.isEmpty() ? "" : ", " + item.subtitle));
+            host.identifyView(row, "gofastr.blockeditor.trigger.item." + item.id);
+            row.setOnClickListener(v -> onClick.run());
+
+            int accent = BlockEditorCore.parseHexColorRGB(item.tint, host.accent());
+            View dot = new View(activity);
+            dot.setBackground(roundedBox(accent, host.dp(4), 0, 0));
+            LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(host.dp(8), host.dp(8));
+            dlp.setMarginEnd(host.dp(10));
+            row.addView(dot, dlp);
+
+            LinearLayout col = new LinearLayout(activity);
+            col.setOrientation(LinearLayout.VERTICAL);
+            TextView lbl = new TextView(activity);
+            lbl.setText(item.label);
+            lbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+            lbl.setTypeface(Typeface.DEFAULT_BOLD);
+            lbl.setTextColor(host.ink());
+            col.addView(lbl);
+            if (!item.subtitle.isEmpty()) {
+                TextView sub = new TextView(activity);
+                sub.setText(item.subtitle);
+                sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+                sub.setTextColor(host.muted());
+                col.addView(sub);
+            }
+            row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (!item.badge.isEmpty()) {
+                TextView badge = new TextView(activity);
+                badge.setText(item.badge);
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+                badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                badge.setTextColor(accent);
+                badge.setBackground(roundedBox((accent & 0x00FFFFFF) | 0x24000000, host.dp(6), 0, 0));
+                badge.setPadding(host.dp(6), host.dp(2), host.dp(6), host.dp(2));
+                row.addView(badge);
+            }
+
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.bottomMargin = host.dp(4);
+            row.setLayoutParams(rlp);
+            return row;
+        }
+
+        private void showTriggerSheet(BlockEditorCore.TriggerMatch match, BlockEditorCore.Block block, EditText input) {
+            if (disposed || doc == null || doc.readOnly) return;
+            if (activeTriggerDialog != null && activeTriggerDialog.isShowing()) return;
+            Activity activity = host.activity();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+
+            LinearLayout container = new LinearLayout(activity);
+            container.setOrientation(LinearLayout.VERTICAL);
+            container.setPadding(host.dp(16), host.dp(10), host.dp(16), host.dp(8));
+
+            EditText search = new EditText(activity);
+            search.setHint("Search\u2026");
+            search.setText(match.query);
+            search.setSingleLine(true);
+            search.setTextColor(host.ink());
+            search.setHintTextColor(host.muted());
+            host.identifyView(search, "gofastr.blockeditor.trigger.sheet.search");
+            container.addView(search);
+
+            ScrollView scroll = new ScrollView(activity);
+            LinearLayout list = new LinearLayout(activity);
+            list.setOrientation(LinearLayout.VERTICAL);
+            scroll.addView(list);
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, host.dp(260));
+            slp.topMargin = host.dp(8);
+            container.addView(scroll, slp);
+
+            final String triggerPrefix = match.prefix;
+            final Runnable populate = () -> {
+                list.removeAllViews();
+                BlockEditorCore.Trigger latest = findTriggerByPrefix(doc != null ? doc.triggers : null, triggerPrefix);
+                if (latest == null) latest = match.trigger;
+                String q = search.getText() == null ? "" : search.getText().toString();
+                List<BlockEditorCore.TriggerItem> filtered = BlockEditorCore.filterTriggerItems(latest, q);
+                if (filtered.isEmpty()) {
+                    TextView empty = new TextView(activity);
+                    empty.setText("No matching items");
+                    empty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+                    empty.setTextColor(host.muted());
+                    empty.setPadding(host.dp(6), host.dp(12), host.dp(6), host.dp(12));
+                    list.addView(empty);
+                    return;
+                }
+                for (BlockEditorCore.TriggerItem item : filtered) {
+                    list.addView(buildTriggerItemRow(activity, item, () -> {
+                        dismissTriggerUI(false);
+                        applyTriggerItem(item, match, block, input);
+                    }));
+                }
+            };
+            refreshTriggerSheet = populate;
+            search.addTextChangedListener(new SimpleTextWatcher() {
+                @Override
+                public void afterTextChanged(Editable s) {
+                    populate.run();
+                }
+            });
+            populate.run();
+
+            String title = match.trigger.label.isEmpty() ? "Insert " + match.prefix : match.trigger.label;
+            AlertDialog dialog = new AlertDialog.Builder(activity)
+                .setTitle(title)
+                .setView(container)
+                .setNegativeButton("Cancel", (d, which) -> dismissTriggerUI(true))
+                .setOnDismissListener(d -> {
+                    if (activeTriggerDialog == d) {
+                        activeTriggerDialog = null;
+                        refreshTriggerSheet = null;
+                    }
+                })
+                .create();
+            activeTriggerDialog = dialog;
+            dialog.show();
+        }
+
+        private void applyTriggerItem(
+            BlockEditorCore.TriggerItem item,
+            BlockEditorCore.TriggerMatch match,
+            BlockEditorCore.Block targetBlock,
+            EditText targetInput
+        ) {
+            dismissTriggerUI(false);
+            dismissedTriggerKey = "";
+            lastActionTriggerKey = "";
+
+            if (targetBlock != null && targetInput != null && blocks.contains(targetBlock)) {
+                Editable ed = targetInput.getText();
+                if (ed != null) {
+                    int start = Math.max(0, Math.min(match.start, ed.length()));
+                    int end = Math.max(start, Math.min(match.end, ed.length()));
+                    updatingBlockInput = true;
+                    try {
+                        if (!item.insertText.isEmpty() && !item.tokenLabel.isEmpty()) {
+                            boolean endsWithSpace = item.insertText.endsWith(" ");
+                            String wire = endsWithSpace
+                                ? item.insertText.substring(0, item.insertText.length() - 1)
+                                : item.insertText;
+                            int fg = BlockEditorCore.parseHexColorRGB(item.tint, host.accent());
+                            int bg = (fg & 0x00FFFFFF) | 0x26000000;
+                            SpannableStringBuilder token = new SpannableStringBuilder(item.tokenLabel);
+                            token.setSpan(
+                                new BlockTokenSpan(item.tokenLabel, wire, fg, bg, host.dp(6), host.dp(6)),
+                                0,
+                                item.tokenLabel.length(),
+                                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                            );
+                            boolean nextIsWs = end < ed.length() && Character.isWhitespace(ed.charAt(end));
+                            if (endsWithSpace || (!item.insertText.endsWith("\n") && !nextIsWs)) {
+                                token.append(" ");
+                            }
+                            ed.replace(start, end, token);
+                            targetInput.setSelection(Math.min(start + token.length(), ed.length()));
+                        } else if (!item.insertText.isEmpty()) {
+                            ed.replace(start, end, item.insertText);
+                            targetInput.setSelection(Math.min(start + item.insertText.length(), ed.length()));
+                        } else {
+                            ed.delete(start, end);
+                            targetInput.setSelection(Math.min(start, ed.length()));
+                        }
+                    } finally {
+                        updatingBlockInput = false;
+                    }
+                    syncBlockTextFromInput(targetBlock, ed);
+                    updateStatus();
+                }
+            }
+
+            if (!item.event.isEmpty()) {
+                emitEvent(item.event);
+            }
+        }
+
+        private void refreshOpenTriggerUI() {
+            if (refreshTriggerSheet != null && activeTriggerDialog != null && activeTriggerDialog.isShowing()) {
+                refreshTriggerSheet.run();
+            }
+            if (triggerTray.getVisibility() == View.VISIBLE
+                && activeTriggerBlock != null
+                && activeTriggerInput != null
+                && blocks.contains(activeTriggerBlock)) {
+                evaluateTriggers(activeTriggerBlock, activeTriggerInput, false);
+            }
+        }
+
+        private void dismissTriggerUI(boolean rememberDismissed) {
+            if (rememberDismissed && activeTriggerMatch != null && activeTriggerBlock != null) {
+                dismissedTriggerKey = System.identityHashCode(activeTriggerBlock)
+                    + ":" + activeTriggerMatch.prefix + "@" + activeTriggerMatch.start;
+            }
+            activeTriggerMatch = null;
+            activeTriggerBlock = null;
+            activeTriggerInput = null;
+            refreshTriggerSheet = null;
+            triggerTray.setVisibility(View.GONE);
+            if (activeTriggerDialog != null) {
+                try {
+                    if (activeTriggerDialog.isShowing()) {
+                        activeTriggerDialog.dismiss();
+                    }
+                } catch (Exception ignored) {
+                }
+                activeTriggerDialog = null;
+            }
+        }
+
+        private static List<int[]> extractTokenBounds(CharSequence cs) {
+            if (!(cs instanceof Spanned)) return Collections.emptyList();
+            Spanned sp = (Spanned) cs;
+            BlockTokenSpan[] spans = sp.getSpans(0, sp.length(), BlockTokenSpan.class);
+            if (spans == null || spans.length == 0) return Collections.emptyList();
+            List<int[]> bounds = new ArrayList<>(spans.length);
+            for (BlockTokenSpan span : spans) {
+                int s = sp.getSpanStart(span);
+                int e = sp.getSpanEnd(span);
+                if (s >= 0 && e > s) {
+                    bounds.add(new int[]{s, e});
+                }
+            }
+            return bounds;
+        }
+
+        private static String serializeEditable(CharSequence cs) {
+            if (cs == null) return "";
+            if (!(cs instanceof Spanned)) return cs.toString();
+            Spanned sp = (Spanned) cs;
+            BlockTokenSpan[] spans = sp.getSpans(0, sp.length(), BlockTokenSpan.class);
+            if (spans == null || spans.length == 0) return cs.toString();
+            List<int[]> bounds = new ArrayList<>(spans.length);
+            List<String> wires = new ArrayList<>(spans.length);
+            for (BlockTokenSpan span : spans) {
+                int s = sp.getSpanStart(span);
+                int e = sp.getSpanEnd(span);
+                if (s >= 0 && e > s) {
+                    bounds.add(new int[]{s, e});
+                    wires.add(span.wireText);
+                }
+            }
+            return BlockEditorCore.serializeTokenizedText(cs.toString(), bounds, wires);
+        }
+    }
+
+    private static final class BlockTokenSpan extends ReplacementSpan {
+        final String label;
+        final String wireText;
+        final int fgColor;
+        final int bgColor;
+        final float padH;
+        final float radius;
+
+        BlockTokenSpan(String label, String wireText, int fgColor, int bgColor, float padH, float radius) {
+            this.label = label;
+            this.wireText = wireText;
+            this.fgColor = fgColor;
+            this.bgColor = bgColor;
+            this.padH = padH;
+            this.radius = radius;
+        }
+
+        @Override
+        public int getSize(Paint paint, CharSequence text, int start, int end, Paint.FontMetricsInt fm) {
+            boolean prevFakeBold = paint.isFakeBoldText();
+            paint.setFakeBoldText(true);
+            int width = Math.round(paint.measureText(label) + padH * 2f + 4f);
+            paint.setFakeBoldText(prevFakeBold);
+            return width;
+        }
+
+        @Override
+        public void draw(Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, Paint paint) {
+            int savedColor = paint.getColor();
+            boolean prevFakeBold = paint.isFakeBoldText();
+            paint.setFakeBoldText(true);
+            float textWidth = paint.measureText(label);
+            Paint.FontMetrics fm = paint.getFontMetrics();
+            float rectTop = y + fm.ascent - 2f;
+            float rectBottom = y + fm.descent + 2f;
+            RectF rect = new RectF(x + 2f, rectTop, x + 2f + textWidth + padH * 2f, rectBottom);
+            paint.setColor(bgColor);
+            canvas.drawRoundRect(rect, radius, radius, paint);
+            paint.setColor(fgColor);
+            canvas.drawText(label, x + 2f + padH, y, paint);
+            paint.setFakeBoldText(prevFakeBold);
+            paint.setColor(savedColor);
         }
     }
 

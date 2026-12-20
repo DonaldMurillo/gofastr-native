@@ -51,11 +51,63 @@ struct MobileForm: Decodable {
     let detailsTitle: String?
 }
 
+struct MobileComposerDictation: Decodable, Equatable {
+    let policy: String?
+    let language: String?
+}
+
+struct MobileComposerMenuItem: Decodable, Equatable {
+    let id: String
+    let label: String
+    let icon: String?
+    let action: String?
+    let values: [String: String]?
+    let activateTrigger: String?
+    let disabled: Bool?
+}
+
 struct MobileComposerAction: Decodable, Equatable {
     let id: String
     let label: String
     let icon: String?
     let disabled: Bool?
+    let dictate: MobileComposerDictation?
+    let activateTrigger: String?
+    let menu: [MobileComposerMenuItem]?
+}
+
+struct MobileComposerInsert: Decodable, Equatable {
+    let text: String
+    let tokenLabel: String?
+    let tint: String?
+}
+
+struct MobileComposerTriggerItem: Decodable, Equatable {
+    let id: String
+    let label: String
+    let subtitle: String?
+    let badge: String?
+    let icon: String?
+    let tint: String?
+    let keywords: String?
+    let insertText: String?
+    let tokenLabel: String?
+    let action: String?
+    let values: [String: String]?
+}
+
+struct MobileComposerTrigger: Decodable, Equatable {
+    let prefix: String
+    let label: String?
+    let presentation: String?
+    let action: String?
+    let queryAction: String?
+    let items: [MobileComposerTriggerItem]?
+
+    var resolvedPresentation: String {
+        guard let presentation, !presentation.isEmpty else { return "popover" }
+        return presentation
+    }
 }
 
 struct MobileComposer: Decodable {
@@ -69,6 +121,8 @@ struct MobileComposer: Decodable {
     let multiline: Bool?
     let leadingActions: [MobileComposerAction]?
     let trailingActions: [MobileComposerAction]?
+    let header: MobileViewNode?
+    let triggers: [MobileComposerTrigger]?
 
     /// Go defaults MaxLength to 2000 and caps it at 8192 code points.
     var resolvedMaxLength: Int {
@@ -77,7 +131,145 @@ struct MobileComposer: Decodable {
     }
 
     var usesCardLayout: Bool {
-        multiline == true || !(leadingActions ?? []).isEmpty || !(trailingActions ?? []).isEmpty
+        multiline == true || header != nil || !(leadingActions ?? []).isEmpty || !(trailingActions ?? []).isEmpty
+    }
+}
+
+extension NSAttributedString.Key {
+    static let composerTokenInsertText = NSAttributedString.Key("dev.gofastr.composerTokenInsertText")
+    static let composerTokenID = NSAttributedString.Key("dev.gofastr.composerTokenID")
+}
+
+/// Pure trigger detection and item filtering for MobileComposerBar.
+enum MobileComposerTriggerEngine {
+    struct Match: Equatable {
+        let trigger: MobileComposerTrigger
+        let query: String
+        let replaceRange: NSRange
+    }
+
+    private static func isWhitespace(_ unit: unichar) -> Bool {
+        unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D
+    }
+
+    private static func intersectsToken(_ attributed: NSAttributedString?, range: NSRange) -> Bool {
+        guard let attributed, range.location != NSNotFound, NSMaxRange(range) <= attributed.length else { return false }
+        var hit = false
+        attributed.enumerateAttribute(.composerTokenInsertText, in: range, options: []) { value, _, stop in
+            if value != nil {
+                hit = true
+                stop.pointee = true
+            }
+        }
+        return hit
+    }
+
+    static func detect(
+        in text: NSString,
+        attributedText: NSAttributedString? = nil,
+        cursorLocation: Int,
+        triggers: [MobileComposerTrigger]
+    ) -> Match? {
+        guard !triggers.isEmpty else { return nil }
+        let cursor = max(0, min(cursorLocation, text.length))
+        // Find start of current line before cursor.
+        var lineStart = cursor
+        while lineStart > 0 {
+            let ch = text.character(at: lineStart - 1)
+            if ch == 0x0A || ch == 0x0D { break }
+            lineStart -= 1
+        }
+        // Find start of current whitespace-delimited token before cursor.
+        var wordStart = cursor
+        while wordStart > lineStart {
+            if isWhitespace(text.character(at: wordStart - 1)) { break }
+            wordStart -= 1
+        }
+
+        var best: Match?
+        for trigger in triggers {
+            let prefixNS = trigger.prefix as NSString
+            let prefixLen = prefixNS.length
+            guard prefixLen > 0 else { continue }
+
+            let candidate: Match?
+            if trigger.prefix == "[[" {
+                // Allow spaces inside [[... until ]] or newline.
+                let searchRange = NSRange(location: lineStart, length: cursor - lineStart)
+                let found = text.range(of: "[[", options: .backwards, range: searchRange)
+                if found.location != NSNotFound {
+                    let prefixStart = found.location
+                    let afterPrefix = prefixStart + prefixLen
+                    let queryRange = NSRange(location: afterPrefix, length: cursor - afterPrefix)
+                    let closed = text.range(of: "]]", options: [], range: queryRange)
+                    let boundaryOK = prefixStart == lineStart || isWhitespace(text.character(at: prefixStart - 1))
+                    if closed.location == NSNotFound && boundaryOK {
+                        let replaceRange = NSRange(location: prefixStart, length: cursor - prefixStart)
+                        if !intersectsToken(attributedText, range: replaceRange) {
+                            let query = text.substring(with: queryRange)
+                            candidate = Match(trigger: trigger, query: query, replaceRange: replaceRange)
+                        } else {
+                            candidate = nil
+                        }
+                    } else {
+                        candidate = nil
+                    }
+                } else {
+                    candidate = nil
+                }
+            } else {
+                if wordStart + prefixLen <= cursor {
+                    let prefixRange = NSRange(location: wordStart, length: prefixLen)
+                    if text.substring(with: prefixRange) == trigger.prefix {
+                        let replaceRange = NSRange(location: wordStart, length: cursor - wordStart)
+                        if !intersectsToken(attributedText, range: replaceRange) {
+                            let query = text.substring(with: NSRange(location: wordStart + prefixLen, length: cursor - wordStart - prefixLen))
+                            candidate = Match(trigger: trigger, query: query, replaceRange: replaceRange)
+                        } else {
+                            candidate = nil
+                        }
+                    } else {
+                        candidate = nil
+                    }
+                } else {
+                    candidate = nil
+                }
+            }
+
+            if let candidate {
+                if let currentBest = best {
+                    if candidate.replaceRange.location > currentBest.replaceRange.location ||
+                       (candidate.replaceRange.location == currentBest.replaceRange.location &&
+                        candidate.trigger.prefix.count > currentBest.trigger.prefix.count) {
+                        best = candidate
+                    }
+                } else {
+                    best = candidate
+                }
+            }
+        }
+        return best
+    }
+
+    static func filter(items: [MobileComposerTriggerItem], query: String) -> [MobileComposerTriggerItem] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return items }
+        var prefixMatches: [MobileComposerTriggerItem] = []
+        var otherMatches: [MobileComposerTriggerItem] = []
+        for item in items {
+            let labelLower = item.label.lowercased()
+            if labelLower.hasPrefix(q) {
+                prefixMatches.append(item)
+                continue
+            }
+            if labelLower.contains(q) ||
+               (item.subtitle?.lowercased().contains(q) == true) ||
+               (item.badge?.lowercased().contains(q) == true) ||
+               (item.keywords?.lowercased().contains(q) == true) {
+                otherMatches.append(item)
+            }
+        }
+        return prefixMatches + otherMatches
     }
 }
 
@@ -223,6 +415,7 @@ struct MobileResponse: Decodable {
     let announcement: String?
     let clearDraft: Bool?
     let saved: MobileSaved?
+    let composerInsert: MobileComposerInsert?
     let presentation: MobilePresentation?
     let files: MobileFiles?
     let service: MobileServiceRequest?
@@ -1011,6 +1204,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private let status = UILabel()
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
+    private var composerTriggerTray: MobileComposerTriggerTray?
+    private weak var activeTriggerSheet: MobileComposerTriggerSheetController?
     private var keyboardObservers: [NSObjectProtocol] = []
     private var currentKeyboardOverlap: CGFloat = 0
     private var baseScrollBottomInset: CGFloat?
@@ -1236,6 +1431,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
+        composerBar?.stopDictationIfActive()
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -1286,6 +1482,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let plan = MobileToolbarPlan(actions)
         func symbol(_ action: MobileAction) -> UIImage? {
             let symbols = [
+                "add": "plus",
                 "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
                 "file": "doc.text", "photo": "photo", "audio": "waveform", "notes": "note.text",
                 "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox"
@@ -1600,6 +1797,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
         applyFormChromeToInputs()
         composerBar?.applyTheme(screen.theme)
+        composerTriggerTray?.applyTheme(screen.theme)
+        activeTriggerSheet?.applyTheme(screen.theme)
     }
 
     private var isModalPresentation: Bool {
@@ -1651,6 +1850,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         viewTreeHost?.applyTheme(theme)
         applyFormChromeToInputs()
         composerBar?.applyTheme(theme)
+        composerTriggerTray?.applyTheme(theme)
+        activeTriggerSheet?.applyTheme(theme)
     }
 
     private func applyFormChromeToInputs() {
@@ -1693,10 +1894,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         hostView.onDestination = { [weak self] destination in
             self?.openDestination(destination)
         }
-        hostView.onComponentEvent = { [weak self] event in
-            guard let self, self.liveVisible, self.view.window != nil,
-                  let destination = event.destination else { return }
-            self.openDestination(destination)
+        hostView.onComponentEvent = { [weak self, weak hostView] event in
+            guard let self, let hostView, self.liveVisible, self.view.window != nil,
+                  hostView.containsComponentEvent(event) else { return }
+            if let action = event.action {
+                self.performViewAction(action)
+                return
+            }
+            guard let destination = event.destination else { return }
+            self.openDestination(destination) { [weak self, weak hostView] in
+                self?.liveVisible == true && hostView?.containsComponentEvent(event) == true
+            }
         }
         view.addSubview(hostView)
         let defaultBottom = screen.theme?.fullBleed == true ? view.bottomAnchor : view.safeAreaLayoutGuide.bottomAnchor
@@ -2737,7 +2945,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         screen.components = nil
         screen.actions = nil
         composerBar?.clearText()
+        composerBar?.dispose()
         composerBar = nil
+        composerTriggerTray?.removeFromSuperview()
+        composerTriggerTray = nil
+        activeTriggerSheet?.dismiss(animated: false)
+        activeTriggerSheet = nil
         composerAutoScrollPending = false
         if isViewLoaded { view.subviews.forEach { $0.removeFromSuperview() } }
         finishCheckpointDeferral(discarded: true)
@@ -2773,6 +2986,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
+        if !preservePermissionPrompts {
+            composerBar?.stopDictationIfActive()
+        }
         attachmentList?.stop()
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
@@ -3381,6 +3597,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             bar.isHidden = true
             bar.endEditing(true)
             bar.setUnavailable()
+            hideComposerTriggerUI()
         }
         if let scroll = activeScrollView {
             applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
@@ -3614,6 +3831,40 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bar.onAction = { [weak self] actionID in
             self?.perform(actionID)
         }
+        bar.onMenuAction = { [weak self] actionID, values in
+            self?.performViewAction(actionID, extraValues: values)
+        }
+        bar.onDictationStatus = { [weak self] message in
+            guard let self, !message.isEmpty else { return }
+            if self.screen.form == nil { self.status.text = message }
+            UIAccessibility.post(notification: .announcement, argument: message)
+        }
+        bar.onHeaderAction = { [weak self] actionID, values in
+            self?.performViewAction(actionID, extraValues: values)
+        }
+        bar.onHeaderDestination = { [weak self] destination in
+            self?.openDestination(destination)
+        }
+        bar.onTriggerAction = { [weak self] actionID, values in
+            self?.performViewAction(actionID, extraValues: values)
+        }
+        bar.onTriggerQuery = { [weak self] actionID, values in
+            self?.performComposerTriggerQuery(actionID, extraValues: values)
+        }
+        bar.onTriggerPopoverUpdate = { [weak self] match, items in
+            self?.updateComposerTriggerPopover(match: match, items: items)
+        }
+        bar.onTriggerSheetRequest = { [weak self] match, items in
+            self?.presentComposerTriggerSheet(match: match, items: items)
+        }
+        bar.onTriggerSheetUpdate = { [weak self] triggers in
+            guard let self, let sheet = self.activeTriggerSheet else { return }
+            guard let trigger = triggers.first(where: { $0.prefix == sheet.triggerPrefix && $0.resolvedPresentation == "sheet" }) else {
+                self.hideComposerTriggerUI()
+                return
+            }
+            sheet.update(trigger: trigger, items: trigger.items ?? [])
+        }
         bar.onHeightChange = { [weak self] in
             self?.handleComposerHeightChange()
         }
@@ -3626,6 +3877,90 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         ])
         composerBar = bar
         return bar.topAnchor
+    }
+
+    private func hideComposerTriggerUI() {
+        composerTriggerTray?.isHidden = true
+        if let sheet = activeTriggerSheet {
+            activeTriggerSheet = nil
+            sheet.dismiss(animated: false)
+        }
+    }
+
+    private func performComposerTriggerQuery(_ action: String, extraValues: [String: String]) {
+        guard !navigationBlocked, !listLoading else { return }
+        if let presented = presentedViewController, presented !== activeTriggerSheet { return }
+        perform(action, extraValues: extraValues, allowDuringTriggerSheet: true)
+    }
+
+    private func updateComposerTriggerPopover(match: MobileComposerTriggerEngine.Match?, items: [MobileComposerTriggerItem]) {
+        guard let bar = composerBar, !bar.isHidden, let match, !items.isEmpty else {
+            composerTriggerTray?.isHidden = true
+            return
+        }
+        let tray: MobileComposerTriggerTray
+        if let existing = composerTriggerTray, existing.superview === view {
+            tray = existing
+        } else {
+            tray = MobileComposerTriggerTray()
+            tray.translatesAutoresizingMaskIntoConstraints = false
+            tray.onSelect = { [weak self] item in
+                self?.composerBar?.selectTriggerItem(item)
+            }
+            view.addSubview(tray)
+            NSLayoutConstraint.activate([
+                tray.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
+                tray.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+                tray.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -6)
+            ])
+            composerTriggerTray = tray
+        }
+        tray.applyTheme(screen.theme)
+        tray.update(trigger: match.trigger, items: items)
+        tray.isHidden = false
+        view.bringSubviewToFront(tray)
+    }
+
+    private func presentComposerTriggerSheet(match: MobileComposerTriggerEngine.Match, items: [MobileComposerTriggerItem]) {
+        composerTriggerTray?.isHidden = true
+        if let existing = activeTriggerSheet {
+            existing.update(trigger: match.trigger, items: match.trigger.items ?? [])
+            return
+        }
+        guard presentedViewController == nil else { return }
+        let sheet = MobileComposerTriggerSheetController(
+            trigger: match.trigger,
+            initialQuery: match.query,
+            theme: screen.theme
+        )
+        sheet.onQueryChange = { [weak self] query in
+            self?.composerBar?.dispatchTriggerQuery(trigger: match.trigger, query: query)
+        }
+        sheet.onSelect = { [weak self] item in
+            guard let self else { return }
+            let finishSelect = {
+                self.activeTriggerSheet = nil
+                self.composerBar?.selectTriggerItem(item, explicitMatch: match)
+            }
+            if sheet.presentingViewController != nil {
+                sheet.dismiss(animated: true, completion: finishSelect)
+            } else {
+                finishSelect()
+            }
+        }
+        sheet.onCancel = { [weak self] in
+            self?.activeTriggerSheet = nil
+            self?.composerBar?.dismissActiveTrigger()
+        }
+        activeTriggerSheet = sheet
+        sheet.modalPresentationStyle = .pageSheet
+        if #available(iOS 15.0, *), let detents = sheet.sheetPresentationController {
+            detents.detents = [.medium(), .large()]
+            detents.prefersGrabberVisible = true
+        }
+        if view.window != nil {
+            present(sheet, animated: true)
+        }
     }
 
     private func sendComposerText(_ text: String) {
@@ -3687,7 +4022,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let components = MobileComponentViews(compact: screen.form?.style == "document")
         components.open = { [weak self, weak components] event in
             guard let self, let components, self.liveVisible, self.view.window != nil,
-                  let destination = event.destination else { return }
+                  components.contains(event) else { return }
+            if let action = event.action {
+                self.perform(action)
+                return
+            }
+            guard let destination = event.destination else { return }
             self.openDestination(destination) { [weak self, weak components] in
                 self?.liveVisible == true && components?.contains(event) == true
             }
@@ -4035,8 +4375,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         perform(action, extraValues: extraValues)
     }
 
-    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, completion: ((Bool) -> Void)? = nil) {
-        guard !navigationBlocked, !listLoading, presentedViewController == nil else { completion?(false); return }
+    func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
+        let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
+        guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
@@ -4481,6 +4822,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             UIAccessibility.post(notification: .announcement, argument: announcement)
             receipt("announcement", request: request, ids: effectIDs, outcome: "completed")
         }
+        if let insert = response.composerInsert {
+            composerBar?.insertFromResult(insert)
+        }
         if let presentation = response.presentation {
             guard let presentationID, !presentationID.isEmpty else {
                 report(MobileFailure(code: "protocol", message: "The presentation instance identity is missing. No response was sent.", fields: nil))
@@ -4675,11 +5019,23 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onSend: ((String) -> Void)?
     var onFocus: (() -> Void)?
     var onAction: ((String) -> Void)?
+    var onMenuAction: ((String, [String: String]) -> Void)?
+    var onDictationStatus: ((String) -> Void)?
+    var dictationProviderFactory: (() -> MobileSpeechProviding)?
+    var dictationIsActiveOverride: (() -> Bool)?
+    var onHeaderAction: ((String, [String: String]) -> Void)?
+    var onHeaderDestination: ((String) -> Void)?
+    var onTriggerAction: ((String, [String: String]) -> Void)?
+    var onTriggerQuery: ((String, [String: String]) -> Void)?
+    var onTriggerPopoverUpdate: ((MobileComposerTriggerEngine.Match?, [MobileComposerTriggerItem]) -> Void)?
+    var onTriggerSheetRequest: ((MobileComposerTriggerEngine.Match, [MobileComposerTriggerItem]) -> Void)?
+    var onTriggerSheetUpdate: (([MobileComposerTrigger]) -> Void)?
     var onHeightChange: (() -> Void)?
 
     private let hairline = UIView()
     private let pill = UIView()
     private let cardStack = UIStackView()
+    private let headerHost = MobileViewTreeHost()
     private let singleLineRow = UIStackView()
     private let textField = UITextField()
     private let textViewContainer = UIView()
@@ -4700,10 +5056,22 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var usesCardLayout = false
     private var currentTheme: MobileScreenTheme?
     private var currentPlaceholder: String?
+    private var currentHeader: MobileViewNode?
     private var leadingActions: [MobileComposerAction] = []
     private var trailingActions: [MobileComposerAction] = []
+    private var triggers: [MobileComposerTrigger] = []
     private var actionButtons: [(action: MobileComposerAction, button: UIButton)] = []
     private var lastReportedTextViewHeight: CGFloat = 36
+    private(set) var activeTriggerMatch: MobileComposerTriggerEngine.Match?
+    private var dismissedTriggerKey: String?
+    private var lastActionTriggerKey: String?
+    private var queryDebounceWorkItem: DispatchWorkItem?
+    private var lastDispatchedQueryKey: String?
+    private var updatingAttributedText = false
+    private var inlineDictation: MobileInlineDictation?
+    private var dictatingActionID: String?
+    private var dictationRange: NSRange?
+    private var dictationNeedsLeadingSpace = false
 
     init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
@@ -4722,6 +5090,20 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         pill.layer.borderWidth = MobileFormChrome.borderWidth
         pill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         addSubview(pill)
+
+        headerHost.translatesAutoresizingMaskIntoConstraints = false
+        headerHost.accessibilityIdentifier = "native.composer.header"
+        headerHost.isHidden = true
+        headerHost.setContentHuggingPriority(.required, for: .vertical)
+        headerHost.setContentCompressionResistancePriority(.required, for: .vertical)
+        headerHost.onAction = { [weak self] action, values in
+            guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
+            self.onHeaderAction?(action, values)
+        }
+        headerHost.onDestination = { [weak self] destination in
+            guard let self, !self.sending, !self.isBusy, !self.isDisabled else { return }
+            self.onHeaderDestination?(destination)
+        }
 
         textField.translatesAutoresizingMaskIntoConstraints = false
         textField.font = .preferredFont(forTextStyle: .body)
@@ -4836,6 +5218,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         cardStack.axis = .vertical
         cardStack.alignment = .fill
         cardStack.spacing = 6
+        cardStack.addArrangedSubview(headerHost)
         cardStack.addArrangedSubview(singleLineRow)
         cardStack.addArrangedSubview(textViewContainer)
         cardStack.addArrangedSubview(accessoryRow)
@@ -4886,6 +5269,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func dispose() {
+        stopDictationIfActive()
+        queryDebounceWorkItem?.cancel()
+        queryDebounceWorkItem = nil
+        activeTriggerMatch = nil
+        headerHost.dispose()
+    }
+
     static func symbolName(for icon: String?) -> String? {
         guard let icon, !icon.isEmpty else { return nil }
         switch icon {
@@ -4903,6 +5294,27 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         case "build": return "shippingbox"
         default: return nil
         }
+    }
+
+    static func serializeAttributedText(_ attributed: NSAttributedString) -> String {
+        var out = ""
+        let full = NSRange(location: 0, length: attributed.length)
+        attributed.enumerateAttributes(in: full, options: []) { attrs, range, _ in
+            if let wire = attrs[.composerTokenInsertText] as? String {
+                out += wire
+            } else {
+                out += (attributed.string as NSString).substring(with: range)
+            }
+        }
+        return out
+    }
+
+    private var defaultTypingAttributes: [NSAttributedString.Key: Any] {
+        let chrome = MobileFormChrome(theme: currentTheme)
+        return [
+            .font: UIFont.preferredFont(forTextStyle: .body),
+            .foregroundColor: chrome.textColor
+        ]
     }
 
     override func layoutSubviews() {
@@ -4937,17 +5349,37 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         pill.backgroundColor = chrome.surface
         pill.layer.borderWidth = MobileFormChrome.borderWidth
         pill.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        headerHost.applyTheme(theme)
         textField.textColor = chrome.textColor
         textField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
         MobileFormChrome.setPlaceholder(textField, text: currentPlaceholder, color: chrome.placeholderColor)
         textView.textColor = chrome.textColor
+        textView.typingAttributes = defaultTypingAttributes
         textView.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        recolorPlainTextRuns(in: textView, color: chrome.textColor)
         placeholderLabel.textColor = chrome.placeholderColor
         tintColor = chrome.accentColor
         textField.tintColor = chrome.accentColor
         textView.tintColor = chrome.accentColor
         updateAccessoryButtonAppearance()
         updateSendButtonState()
+    }
+
+    private func recolorPlainTextRuns(in tv: UITextView, color: UIColor) {
+        guard let attr = tv.attributedText, attr.length > 0 else { return }
+        let selected = tv.selectedRange
+        let mutable = NSMutableAttributedString(attributedString: attr)
+        let full = NSRange(location: 0, length: mutable.length)
+        mutable.enumerateAttributes(in: full, options: []) { attrs, range, _ in
+            if attrs[.composerTokenInsertText] == nil {
+                mutable.addAttribute(.foregroundColor, value: color, range: range)
+            }
+        }
+        updatingAttributedText = true
+        tv.attributedText = mutable
+        tv.selectedRange = selected
+        tv.typingAttributes = defaultTypingAttributes
+        updatingAttributedText = false
     }
 
     func update(_ model: MobileComposer) {
@@ -4958,6 +5390,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         currentPlaceholder = model.placeholder
         isMultiline = model.multiline == true
         usesCardLayout = model.usesCardLayout
+        triggers = model.triggers ?? []
 
         let chrome = MobileFormChrome(theme: currentTheme)
         MobileFormChrome.setPlaceholder(textField, text: model.placeholder, color: chrome.placeholderColor)
@@ -4974,17 +5407,18 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             textView.accessibilityTraits.remove(.notEnabled)
         }
 
-        // Transfer text if layout mode switched between single-line and multiline.
+        // Transfer text (preserving tokens) if layout mode switched between single-line and multiline.
         if previousMultiline != isMultiline {
             if isMultiline {
-                if (textView.text ?? "").isEmpty, let existing = textField.text, !existing.isEmpty {
-                    textView.text = existing
-                    textField.text = ""
+                if (textView.text ?? "").isEmpty, let existing = textField.attributedText, existing.length > 0 {
+                    textView.attributedText = existing
+                    textField.attributedText = NSAttributedString(string: "")
                 }
             } else {
-                if (textField.text ?? "").isEmpty, let existing = textView.text, !existing.isEmpty {
-                    textField.text = existing.replacingOccurrences(of: "\n", with: " ")
-                    textView.text = ""
+                if (textField.text ?? "").isEmpty, let existing = textView.attributedText, existing.length > 0 {
+                    let wire = Self.serializeAttributedText(existing).replacingOccurrences(of: "\n", with: " ")
+                    textField.attributedText = NSAttributedString(string: wire, attributes: defaultTypingAttributes)
+                    textView.attributedText = NSAttributedString(string: "", attributes: defaultTypingAttributes)
                 }
             }
         }
@@ -4995,6 +5429,22 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         singleLineRow.isHidden = isMultiline
         textViewContainer.isHidden = !isMultiline
         accessoryRow.isHidden = !usesCardLayout
+
+        // Reconcile optional composer header view tree without touching draft text.
+        var headerChanged = false
+        if model.header != currentHeader {
+            currentHeader = model.header
+            headerChanged = true
+            if let header = model.header {
+                headerHost.isHidden = false
+                headerHost.applyTheme(currentTheme)
+                headerHost.reconcile(header, components: [])
+            } else {
+                headerHost.reconcile(nil, components: [])
+                headerHost.isHidden = true
+            }
+        }
+        updateHeaderInteractivity()
 
         // Place sendSlot in singleLineRow (classic pill) or trailingActionsStack (card layout).
         if usesCardLayout {
@@ -5025,12 +5475,25 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
         updateAccessoryButtonAppearance()
         updateSendButtonState()
+        // A presented sheet owns its search text independently of the composer.
+        onTriggerSheetUpdate?(isDisabled ? [] : triggers)
+        evaluateTriggers(allowSideEffects: false)
         if isMultiline {
-            updateTextViewHeight(notify: previousLayout != usesCardLayout || previousMultiline != isMultiline)
-        } else if previousLayout != usesCardLayout || previousMultiline != isMultiline {
+            updateTextViewHeight(notify: previousLayout != usesCardLayout || previousMultiline != isMultiline || headerChanged)
+            if headerChanged {
+                invalidateIntrinsicContentSize()
+                onHeightChange?()
+            }
+        } else if previousLayout != usesCardLayout || previousMultiline != isMultiline || headerChanged {
             invalidateIntrinsicContentSize()
             onHeightChange?()
         }
+    }
+
+    private func updateHeaderInteractivity() {
+        let enabled = !isDisabled && !sending && !isBusy
+        headerHost.isUserInteractionEnabled = enabled
+        headerHost.alpha = isDisabled ? 0.5 : 1.0
     }
 
     private func rebuildAccessoryButtons() {
@@ -5071,10 +5534,41 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
                 ])
             }
-            button.addAction(UIAction { [weak self] _ in
-                guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
-                self.onAction?(action.id)
-            }, for: .touchUpInside)
+            if let menuItems = action.menu, !menuItems.isEmpty {
+                let uiActions: [UIAction] = menuItems.map { item in
+                    let itemImage = Self.symbolName(for: item.icon).flatMap {
+                        UIImage(systemName: $0, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+                    }
+                    let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
+                    return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
+                        guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
+                        if let prefix = item.activateTrigger, !prefix.isEmpty {
+                            self.activateTrigger(prefix: prefix)
+                        } else if let actionID = item.action, !actionID.isEmpty {
+                            self.stopDictationIfActive()
+                            self.onMenuAction?(actionID, item.values ?? [:])
+                        }
+                    }
+                }
+                button.menu = UIMenu(children: uiActions)
+                button.showsMenuAsPrimaryAction = true
+            } else if let prefix = action.activateTrigger, !prefix.isEmpty {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
+                    self.activateTrigger(prefix: prefix)
+                }, for: .touchUpInside)
+            } else if let dictate = action.dictate {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isDisabled, action.disabled != true else { return }
+                    self.toggleDictation(actionID: action.id, config: dictate)
+                }, for: .touchUpInside)
+            } else {
+                button.addAction(UIAction { [weak self] _ in
+                    guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
+                    self.stopDictationIfActive()
+                    self.onAction?(action.id)
+                }, for: .touchUpInside)
+            }
             return button
         }
 
@@ -5096,52 +5590,496 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private func updateAccessoryButtonAppearance() {
         let chrome = MobileFormChrome(theme: currentTheme)
         for entry in actionButtons {
-            let enabled = entry.action.disabled != true && !sending && !isBusy && !isDisabled
+            let isDictating = inlineDictation != nil && dictatingActionID == entry.action.id
+            let enabled: Bool
+            if isDictating {
+                enabled = !sending && !isDisabled
+            } else {
+                enabled = entry.action.disabled != true && !sending && !isBusy && !isDisabled
+            }
             entry.button.isEnabled = enabled
-            entry.button.tintColor = enabled ? chrome.secondaryTextColor : .tertiaryLabel
-            entry.button.alpha = enabled ? 1.0 : 0.45
+            if isDictating {
+                let stopCfg = UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold)
+                entry.button.setImage(UIImage(systemName: "stop.circle.fill", withConfiguration: stopCfg), for: .normal)
+                entry.button.tintColor = .systemRed
+                entry.button.backgroundColor = UIColor.systemRed.withAlphaComponent(0.16)
+                entry.button.accessibilityLabel = "Stop \(entry.action.label)"
+                entry.button.alpha = 1.0
+            } else {
+                if entry.action.dictate != nil,
+                   let sym = Self.symbolName(for: entry.action.icon),
+                   let img = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)) {
+                    entry.button.setImage(img, for: .normal)
+                }
+                entry.button.backgroundColor = .clear
+                entry.button.accessibilityLabel = entry.action.label
+                entry.button.tintColor = enabled ? chrome.secondaryTextColor : .tertiaryLabel
+                entry.button.alpha = enabled ? 1.0 : 0.45
+            }
         }
     }
 
     func setSending(_ sending: Bool) {
         self.sending = sending
+        updateHeaderInteractivity()
         updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func setBusy(_ busy: Bool) {
         self.isBusy = busy
+        updateHeaderInteractivity()
         updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func setUnavailable() {
+        stopDictationIfActive()
         isDisabled = true
         sending = false
         textField.isEnabled = false
         textView.isEditable = false
         textView.isSelectable = false
         textView.accessibilityTraits.insert(.notEnabled)
+        dismissActiveTrigger()
+        updateHeaderInteractivity()
         updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func clearText() {
+        stopDictationIfActive()
+        updatingAttributedText = true
+        textField.attributedText = NSAttributedString(string: "", attributes: defaultTypingAttributes)
         textField.text = ""
-        textView.text = ""
+        textView.attributedText = NSAttributedString(string: "", attributes: defaultTypingAttributes)
+        textView.typingAttributes = defaultTypingAttributes
+        updatingAttributedText = false
         placeholderLabel.isHidden = false
+        activeTriggerMatch = nil
+        dismissedTriggerKey = nil
+        lastActionTriggerKey = nil
+        lastDispatchedQueryKey = nil
+        queryDebounceWorkItem?.cancel()
+        queryDebounceWorkItem = nil
+        onTriggerPopoverUpdate?(nil, [])
         updateSendButtonState()
         if isMultiline {
             updateTextViewHeight(notify: true)
         }
     }
 
-    private var currentRawText: String {
-        isMultiline ? (textView.text ?? "") : (textField.text ?? "")
+    var currentSerializedText: String {
+        if isMultiline {
+            return Self.serializeAttributedText(textView.attributedText ?? NSAttributedString())
+        }
+        if let attr = textField.attributedText, attr.length > 0 {
+            return Self.serializeAttributedText(attr)
+        }
+        return textField.text ?? ""
+    }
+
+    // MARK: - Inline Dictation, Trigger Activation & Result Insertion
+
+    var isDictating: Bool { inlineDictation != nil }
+
+    func stopDictationIfActive() {
+        guard let active = inlineDictation else { return }
+        inlineDictation = nil
+        dictatingActionID = nil
+        dictationRange = nil
+        dictationNeedsLeadingSpace = false
+        active.cancel()
+        updateAccessoryButtonAppearance()
+    }
+
+    private func currentRawNSString() -> NSString {
+        if isMultiline {
+            return (textView.text ?? "") as NSString
+        }
+        return (textField.text ?? "") as NSString
+    }
+
+    private func needsLeadingSpace(at location: Int, in raw: NSString) -> Bool {
+        guard location > 0, location <= raw.length else { return false }
+        let prev = raw.character(at: location - 1)
+        return prev != 0x20 && prev != 0x09 && prev != 0x0A && prev != 0x0D
+    }
+
+    private func needsTrailingSpace(at location: Int, in raw: NSString) -> Bool {
+        guard location >= 0, location < raw.length else { return true }
+        let next = raw.character(at: location)
+        return next != 0x20 && next != 0x09 && next != 0x0A && next != 0x0D
+    }
+
+    func toggleDictation(actionID: String, config: MobileComposerDictation) {
+        if let active = inlineDictation {
+            if dictatingActionID == actionID {
+                if active.phase == .listening {
+                    active.endInput()
+                } else {
+                    stopDictationIfActive()
+                }
+                return
+            }
+            stopDictationIfActive()
+        }
+        guard !isDisabled, !sending, !isBusy else { return }
+        if dictationProviderFactory == nil && !MobileInlineDictation.isRecognitionConfigured {
+            onDictationStatus?("Dictation requires microphone and speech recognition purpose text.")
+            return
+        }
+        let policy = config.policy.flatMap { MobileSpeechRequest.Policy(rawValue: $0) } ?? .preferOnDevice
+        let request = MobileSpeechRequest(operation: .recognize, text: nil, language: config.language, policy: policy)
+        dismissActiveTrigger()
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        dictationRange = NSRange(location: cursor, length: 0)
+        dictationNeedsLeadingSpace = needsLeadingSpace(at: cursor, in: raw)
+        dictatingActionID = actionID
+        let provider = dictationProviderFactory?() ?? GofastrSpeechProvider()
+        let controller = MobileInlineDictation(
+            request,
+            anchorView: self,
+            provider: provider,
+            isActive: dictationIsActiveOverride,
+            onPhase: { [weak self] _ in
+                self?.updateAccessoryButtonAppearance()
+            },
+            onPartial: { [weak self] partial in
+                self?.applyDictationText(partial)
+            },
+            onComplete: { [weak self] result in
+                guard let self else { return }
+                let hadStreamed = (self.dictationRange?.length ?? 0) > 0
+                if result.status == "completed", let transcript = result.transcript, !transcript.isEmpty {
+                    self.applyDictationText(transcript)
+                } else if result.status != "completed", !hadStreamed, let msg = result.message, !msg.isEmpty {
+                    self.onDictationStatus?(msg)
+                }
+                self.inlineDictation = nil
+                self.dictatingActionID = nil
+                self.dictationRange = nil
+                self.dictationNeedsLeadingSpace = false
+                self.updateAccessoryButtonAppearance()
+            }
+        )
+        inlineDictation = controller
+        updateAccessoryButtonAppearance()
+        controller.begin()
+    }
+
+    private func applyDictationText(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let raw = currentRawNSString()
+        let currentRange: NSRange
+        if let existing = dictationRange, existing.location != NSNotFound, NSMaxRange(existing) <= raw.length {
+            currentRange = existing
+        } else {
+            let cursor = currentCursorLocation()
+            dictationNeedsLeadingSpace = needsLeadingSpace(at: cursor, in: raw)
+            currentRange = NSRange(location: cursor, length: 0)
+        }
+        let formatted = (dictationNeedsLeadingSpace ? " " : "") + trimmed
+        let replacement = NSAttributedString(string: formatted, attributes: defaultTypingAttributes)
+        if replaceBufferRange(currentRange, with: replacement) {
+            dictationRange = NSRange(location: currentRange.location, length: (formatted as NSString).length)
+        }
+    }
+
+    func activateTrigger(prefix: String) {
+        guard !isDisabled, !sending, triggers.contains(where: { $0.prefix == prefix }) else { return }
+        stopDictationIfActive()
+        dismissedTriggerKey = nil
+        if isMultiline {
+            textView.becomeFirstResponder()
+        } else {
+            textField.becomeFirstResponder()
+        }
+        if activeTriggerMatch?.trigger.prefix == prefix {
+            evaluateTriggers(allowSideEffects: true)
+            return
+        }
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        let lead = needsLeadingSpace(at: cursor, in: raw) ? " " : ""
+        let replacement = NSAttributedString(string: lead + prefix, attributes: defaultTypingAttributes)
+        replaceBufferRange(NSRange(location: cursor, length: 0), with: replacement)
+        evaluateTriggers(allowSideEffects: true)
+    }
+
+    func insertFromResult(_ insert: MobileComposerInsert) {
+        guard !isDisabled, !sending else { return }
+        stopDictationIfActive()
+        dismissActiveTrigger()
+        let text = insert.text
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let raw = currentRawNSString()
+        let cursor = currentCursorLocation()
+        let lead = needsLeadingSpace(at: cursor, in: raw)
+        let trail = needsTrailingSpace(at: cursor, in: raw)
+        let replacement = NSMutableAttributedString()
+        if lead {
+            replacement.append(NSAttributedString(string: " ", attributes: defaultTypingAttributes))
+        }
+        let tokenLabel = insert.tokenLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !tokenLabel.isEmpty {
+            let wire = text.hasSuffix(" ") ? String(text.dropLast()) : text
+            replacement.append(tokenAttributedString(label: tokenLabel, wireText: wire, tintHex: insert.tint))
+            if trail {
+                replacement.append(NSAttributedString(string: " ", attributes: defaultTypingAttributes))
+            }
+        } else {
+            replacement.append(NSAttributedString(string: text, attributes: defaultTypingAttributes))
+        }
+        replaceBufferRange(NSRange(location: cursor, length: 0), with: replacement)
+    }
+
+    // MARK: - Triggers & Inline Tokens
+
+    func dismissActiveTrigger() {
+        if let match = activeTriggerMatch {
+            dismissedTriggerKey = "\(match.trigger.prefix)@\(match.replaceRange.location)"
+        }
+        activeTriggerMatch = nil
+        queryDebounceWorkItem?.cancel()
+        queryDebounceWorkItem = nil
+        onTriggerPopoverUpdate?(nil, [])
+    }
+
+    func dispatchTriggerQuery(trigger: MobileComposerTrigger, query: String) {
+        guard !isDisabled, !sending, let queryAction = trigger.queryAction, !queryAction.isEmpty else { return }
+        let key = "\(trigger.prefix)\u{0}\(query)"
+        guard key != lastDispatchedQueryKey else { return }
+        queryDebounceWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isDisabled, !self.sending else { return }
+            self.lastDispatchedQueryKey = key
+            self.onTriggerQuery?(queryAction, ["trigger": trigger.prefix, "query": query])
+        }
+        queryDebounceWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18, execute: work)
+    }
+
+    private func currentCursorLocation() -> Int {
+        if isMultiline {
+            let loc = textView.selectedRange.location
+            let len = (textView.text as NSString?)?.length ?? 0
+            return loc == NSNotFound ? len : min(loc, len)
+        }
+        let len = (textField.text as NSString?)?.length ?? 0
+        if let sel = textField.selectedTextRange {
+            let off = textField.offset(from: textField.beginningOfDocument, to: sel.start)
+            return max(0, min(off, len))
+        }
+        return len
+    }
+
+    private func evaluateTriggers(allowSideEffects: Bool) {
+        guard !isDisabled, !sending, !triggers.isEmpty else {
+            activeTriggerMatch = nil
+            onTriggerPopoverUpdate?(nil, [])
+            return
+        }
+        if isMultiline && textView.markedTextRange != nil { return }
+        if !isMultiline && textField.markedTextRange != nil { return }
+
+        let attr: NSAttributedString
+        let rawNS: NSString
+        if isMultiline {
+            attr = textView.attributedText ?? NSAttributedString()
+            rawNS = attr.string as NSString
+        } else {
+            attr = textField.attributedText ?? NSAttributedString(string: textField.text ?? "")
+            rawNS = attr.string as NSString
+        }
+        let cursor = currentCursorLocation()
+        guard let match = MobileComposerTriggerEngine.detect(in: rawNS, attributedText: attr, cursorLocation: cursor, triggers: triggers) else {
+            activeTriggerMatch = nil
+            dismissedTriggerKey = nil
+            lastActionTriggerKey = nil
+            lastDispatchedQueryKey = nil
+            queryDebounceWorkItem?.cancel()
+            queryDebounceWorkItem = nil
+            onTriggerPopoverUpdate?(nil, [])
+            return
+        }
+
+        let spanKey = "\(match.trigger.prefix)@\(match.replaceRange.location)"
+        if dismissedTriggerKey == spanKey {
+            activeTriggerMatch = nil
+            onTriggerPopoverUpdate?(nil, [])
+            return
+        }
+        activeTriggerMatch = match
+
+        switch match.trigger.resolvedPresentation {
+        case "action":
+            onTriggerPopoverUpdate?(nil, [])
+            guard allowSideEffects, !isBusy, lastActionTriggerKey != spanKey,
+                  let actionID = match.trigger.action, !actionID.isEmpty else { return }
+            lastActionTriggerKey = spanKey
+            replaceBufferRange(match.replaceRange, with: NSAttributedString())
+            activeTriggerMatch = nil
+            onTriggerAction?(actionID, ["trigger": match.trigger.prefix])
+        case "sheet":
+            onTriggerPopoverUpdate?(nil, [])
+            if allowSideEffects {
+                let filtered = MobileComposerTriggerEngine.filter(items: match.trigger.items ?? [], query: match.query)
+                onTriggerSheetRequest?(match, filtered)
+                dispatchTriggerQuery(trigger: match.trigger, query: match.query)
+            }
+        default: // "popover"
+            let filtered = MobileComposerTriggerEngine.filter(items: match.trigger.items ?? [], query: match.query)
+            onTriggerPopoverUpdate?(match, filtered)
+            if allowSideEffects {
+                dispatchTriggerQuery(trigger: match.trigger, query: match.query)
+            }
+        }
+    }
+
+    private func tokenAttributedString(label: String, wireText: String, tintHex: String?) -> NSAttributedString {
+        let chrome = MobileFormChrome(theme: currentTheme)
+        let accent: UIColor
+        if let tintHex, !tintHex.isEmpty {
+            accent = MobileViewTreeHost.color(hex: tintHex)
+        } else {
+            accent = chrome.accentColor ?? tintColor ?? .systemBlue
+        }
+        let baseFont = UIFont.preferredFont(forTextStyle: .body)
+        let boldFont = UIFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: boldFont,
+            .foregroundColor: accent,
+            .backgroundColor: accent.withAlphaComponent(0.18),
+            .composerTokenInsertText: wireText,
+            .composerTokenID: UUID().uuidString
+        ]
+        return NSAttributedString(string: "\u{2009}\(label)\u{2009}", attributes: attrs)
+    }
+
+    @discardableResult
+    private func replaceBufferRange(_ range: NSRange, with replacement: NSAttributedString) -> Bool {
+        if isMultiline {
+            let current = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
+            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
+            let preview = NSMutableAttributedString(attributedString: current)
+            preview.replaceCharacters(in: range, with: replacement)
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
+            current.replaceCharacters(in: range, with: replacement)
+            let newCursor = range.location + replacement.length
+            updatingAttributedText = true
+            textView.attributedText = current
+            textView.selectedRange = NSRange(location: newCursor, length: 0)
+            textView.typingAttributes = defaultTypingAttributes
+            updatingAttributedText = false
+            placeholderLabel.isHidden = current.length > 0
+            updateSendButtonState()
+            updateTextViewHeight(notify: true)
+            return true
+        } else {
+            let current = NSMutableAttributedString(attributedString: textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes))
+            guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
+            let preview = NSMutableAttributedString(attributedString: current)
+            preview.replaceCharacters(in: range, with: replacement)
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
+            current.replaceCharacters(in: range, with: replacement)
+            let newCursor = range.location + replacement.length
+            updatingAttributedText = true
+            textField.attributedText = current
+            if let pos = textField.position(from: textField.beginningOfDocument, offset: newCursor) {
+                textField.selectedTextRange = textField.textRange(from: pos, to: pos)
+            }
+            updatingAttributedText = false
+            updateSendButtonState()
+            return true
+        }
+    }
+
+    func selectTriggerItem(_ item: MobileComposerTriggerItem, explicitMatch: MobileComposerTriggerEngine.Match? = nil) {
+        guard !isDisabled, !sending, let match = explicitMatch ?? activeTriggerMatch else { return }
+        queryDebounceWorkItem?.cancel()
+        queryDebounceWorkItem = nil
+        activeTriggerMatch = nil
+        dismissedTriggerKey = nil
+        lastDispatchedQueryKey = nil
+        onTriggerPopoverUpdate?(nil, [])
+
+        let currentNS: NSString = isMultiline ? ((textView.text ?? "") as NSString) : ((textField.text ?? "") as NSString)
+        let afterIndex = NSMaxRange(match.replaceRange)
+        let nextIsWhitespace: Bool
+        if afterIndex < currentNS.length {
+            let ch = currentNS.character(at: afterIndex)
+            nextIsWhitespace = (ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D)
+        } else {
+            nextIsWhitespace = false
+        }
+
+        let insertText = item.insertText ?? ""
+        let tokenLabel = item.tokenLabel ?? ""
+
+        if !insertText.isEmpty {
+            let replacement = NSMutableAttributedString()
+            if !tokenLabel.isEmpty {
+                let endsWithSpace = insertText.hasSuffix(" ")
+                let wire = endsWithSpace ? String(insertText.dropLast()) : insertText
+                replacement.append(tokenAttributedString(label: tokenLabel, wireText: wire, tintHex: item.tint))
+                if endsWithSpace || (!insertText.hasSuffix("\n") && !nextIsWhitespace) {
+                    replacement.append(NSAttributedString(string: " ", attributes: defaultTypingAttributes))
+                }
+            } else {
+                replacement.append(NSAttributedString(string: insertText, attributes: defaultTypingAttributes))
+            }
+            replaceBufferRange(match.replaceRange, with: replacement)
+        } else {
+            // Action-only item: remove the trigger query cleanly from the buffer.
+            replaceBufferRange(match.replaceRange, with: NSAttributedString())
+        }
+
+        if let actionID = item.action, !actionID.isEmpty, !isBusy {
+            var payload = item.values ?? [:]
+            payload["trigger"] = match.trigger.prefix
+            payload["itemId"] = item.id
+            onTriggerAction?(actionID, payload)
+        }
+    }
+
+    private func expandedTokenRange(for range: NSRange, in attributed: NSAttributedString) -> NSRange? {
+        guard attributed.length > 0, range.location != NSNotFound, NSMaxRange(range) <= attributed.length else { return nil }
+        var union: NSRange?
+        let checkRange: NSRange
+        if range.length > 0 {
+            checkRange = range
+        } else if range.location < attributed.length {
+            // Typing directly inside a token expands only if strictly inside (not at boundaries).
+            var eff = NSRange(location: 0, length: 0)
+            if attributed.attribute(.composerTokenInsertText, at: range.location, effectiveRange: &eff) != nil,
+               range.location > eff.location && range.location < NSMaxRange(eff) {
+                return eff
+            }
+            return nil
+        } else {
+            return nil
+        }
+        var idx = checkRange.location
+        let end = NSMaxRange(checkRange)
+        while idx < end {
+            var eff = NSRange(location: 0, length: 0)
+            let val = attributed.attribute(.composerTokenInsertText, at: idx, effectiveRange: &eff)
+            if val != nil {
+                union = union.map { NSUnionRange($0, eff) } ?? eff
+            }
+            idx = max(idx + 1, NSMaxRange(eff))
+        }
+        return union
     }
 
     @objc private func textDidChange() {
+        guard !updatingAttributedText else { return }
+        stopDictationIfActive()
         updateSendButtonState()
+        evaluateTriggers(allowSideEffects: true)
     }
 
     private func updateTextViewHeight(notify: Bool) {
@@ -5169,7 +6107,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     private func updateSendButtonState() {
-        let hasText = !currentRawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let enabled = hasText && !sending && !isBusy && !isDisabled
         let chrome = MobileFormChrome(theme: currentTheme)
         sendButton.isEnabled = enabled
@@ -5191,18 +6129,31 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
     private func submitCurrentText() {
         guard !sending, !isBusy, !isDisabled else { return }
+        stopDictationIfActive()
         if isMultiline && textView.markedTextRange != nil { return }
-        let trimmed = currentRawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        dismissActiveTrigger()
         onSend?(trimmed)
     }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
         guard !sending && !isDisabled else { return false }
-        // UTF-16 length never counts fewer units than Go's code points.
-        let current = (textField.text ?? "") as NSString
-        guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
-        return current.length - range.length + (string as NSString).length <= maxLength
+        let attr = textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes)
+        guard range.location != NSNotFound, NSMaxRange(range) <= attr.length else { return false }
+        if let tokenRange = expandedTokenRange(for: range, in: attr) {
+            let target = NSUnionRange(range, tokenRange)
+            let replacement = NSAttributedString(string: string, attributes: defaultTypingAttributes)
+            let preview = NSMutableAttributedString(attributedString: attr)
+            preview.replaceCharacters(in: target, with: replacement)
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
+            replaceBufferRange(target, with: replacement)
+            evaluateTriggers(allowSideEffects: true)
+            return false
+        }
+        let preview = NSMutableAttributedString(attributedString: attr)
+        preview.replaceCharacters(in: range, with: NSAttributedString(string: string, attributes: defaultTypingAttributes))
+        return (Self.serializeAttributedText(preview) as NSString).length <= maxLength
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
@@ -5223,23 +6174,454 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         guard !sending && !isDisabled else { return false }
         if textView.markedTextRange != nil { return true }
+        let attr = textView.attributedText ?? NSAttributedString()
+        guard range.location != NSNotFound, NSMaxRange(range) <= attr.length else { return false }
+        // Atomic deletion/replacement when editing touches an inline token.
+        if let tokenRange = expandedTokenRange(for: range, in: attr) {
+            let target = NSUnionRange(range, tokenRange)
+            let replacement = NSAttributedString(string: text, attributes: defaultTypingAttributes)
+            let preview = NSMutableAttributedString(attributedString: attr)
+            preview.replaceCharacters(in: target, with: replacement)
+            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
+            replaceBufferRange(target, with: replacement)
+            evaluateTriggers(allowSideEffects: true)
+            return false
+        }
+        // Reset typing attributes so typing adjacent to a token stays plain text.
+        textView.typingAttributes = defaultTypingAttributes
         // Return inserts a newline in multiline mode; never submits.
-        let current = (textView.text ?? "") as NSString
-        guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
-        return current.length - range.length + (text as NSString).length <= maxLength
+        let preview = NSMutableAttributedString(attributedString: attr)
+        preview.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: defaultTypingAttributes))
+        return (Self.serializeAttributedText(preview) as NSString).length <= maxLength
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        guard !updatingAttributedText else { return }
+        let attr = textView.attributedText ?? NSAttributedString()
+        let sel = textView.selectedRange
+        if sel.length == 0, sel.location != NSNotFound, sel.location < attr.length {
+            var eff = NSRange(location: 0, length: 0)
+            if attr.attribute(.composerTokenInsertText, at: sel.location, effectiveRange: &eff) != nil,
+               sel.location > eff.location && sel.location < NSMaxRange(eff) {
+                let mid = eff.location + eff.length / 2
+                let snapped = sel.location <= mid ? eff.location : NSMaxRange(eff)
+                updatingAttributedText = true
+                textView.selectedRange = NSRange(location: snapped, length: 0)
+                updatingAttributedText = false
+            }
+        }
+        textView.typingAttributes = defaultTypingAttributes
+        evaluateTriggers(allowSideEffects: false)
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        guard !updatingAttributedText else { return }
+        stopDictationIfActive()
         if textView.markedTextRange == nil {
             let current = (textView.text ?? "") as NSString
             if current.length > maxLength {
                 let bounded = current.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: maxLength))
                 let cut = bounded.location + bounded.length <= maxLength ? bounded.location + bounded.length : maxLength
-                textView.text = current.substring(to: cut)
+                let attr = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
+                if cut < attr.length {
+                    attr.deleteCharacters(in: NSRange(location: cut, length: attr.length - cut))
+                    updatingAttributedText = true
+                    textView.attributedText = attr
+                    updatingAttributedText = false
+                }
             }
         }
+        textView.typingAttributes = defaultTypingAttributes
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
         updateSendButtonState()
         updateTextViewHeight(notify: true)
+        evaluateTriggers(allowSideEffects: true)
+    }
+}
+
+/// Floating suggestion popover shown directly above MobileComposerBar for
+/// popover-presented composer triggers.
+final class MobileComposerTriggerTray: UIView, UITableViewDataSource, UITableViewDelegate {
+    var onSelect: ((MobileComposerTriggerItem) -> Void)?
+
+    private let headerLabel = UILabel()
+    private let divider = UIView()
+    private let tableView = UITableView(frame: .zero, style: .plain)
+    private var heightConstraint: NSLayoutConstraint!
+    private var currentTheme: MobileScreenTheme?
+    private var items: [MobileComposerTriggerItem] = []
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        accessibilityIdentifier = "native.composer.trigger.popover"
+        layer.cornerRadius = 16
+        layer.cornerCurve = .continuous
+        layer.borderWidth = MobileFormChrome.borderWidth
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.16
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: -2)
+        clipsToBounds = false
+
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.layer.cornerRadius = 16
+        container.layer.cornerCurve = .continuous
+        container.clipsToBounds = true
+        addSubview(container)
+
+        headerLabel.translatesAutoresizingMaskIntoConstraints = false
+        headerLabel.font = .preferredFont(forTextStyle: .caption1)
+        headerLabel.adjustsFontForContentSizeCategory = true
+        headerLabel.isHidden = true
+
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        divider.isHidden = true
+
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.backgroundColor = .clear
+        tableView.separatorInset = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 46
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.register(MobileComposerTriggerItemCell.self, forCellReuseIdentifier: MobileComposerTriggerItemCell.reuseID)
+
+        let stack = UIStackView(arrangedSubviews: [headerLabel, divider, tableView])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .fill
+        stack.spacing = 0
+        container.addSubview(stack)
+
+        heightConstraint = tableView.heightAnchor.constraint(equalToConstant: 46)
+        heightConstraint.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            container.topAnchor.constraint(equalTo: topAnchor),
+            container.bottomAnchor.constraint(equalTo: bottomAnchor),
+            container.leadingAnchor.constraint(equalTo: leadingAnchor),
+            container.trailingAnchor.constraint(equalTo: trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: container.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+
+            divider.heightAnchor.constraint(equalToConstant: 0.5),
+            heightConstraint
+        ])
+        applyTheme(nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func applyTheme(_ theme: MobileScreenTheme?) {
+        currentTheme = theme
+        let chrome = MobileFormChrome(theme: theme)
+        overrideUserInterfaceStyle = chrome.interfaceStyle
+        backgroundColor = chrome.surface
+        layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        headerLabel.textColor = chrome.secondaryTextColor
+        divider.backgroundColor = chrome.divider
+        tableView.separatorColor = chrome.divider
+        tableView.reloadData()
+    }
+
+    func update(trigger: MobileComposerTrigger, items: [MobileComposerTriggerItem]) {
+        self.items = items
+        if let label = trigger.label, !label.isEmpty {
+            headerLabel.text = "  \(label)"
+            headerLabel.isHidden = false
+            divider.isHidden = false
+        } else {
+            headerLabel.isHidden = true
+            divider.isHidden = true
+        }
+        let estimated = min(220, max(46, CGFloat(items.count) * 48))
+        heightConstraint.constant = estimated
+        tableView.reloadData()
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previousTraitCollection) else { return }
+        applyTheme(currentTheme)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { items.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: MobileComposerTriggerItemCell.reuseID, for: indexPath) as! MobileComposerTriggerItemCell
+        cell.configure(items[indexPath.row], theme: currentTheme)
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.row < items.count else { return }
+        onSelect?(items[indexPath.row])
+    }
+}
+
+final class MobileComposerTriggerItemCell: UITableViewCell {
+    static let reuseID = "MobileComposerTriggerItemCell"
+
+    private let iconView = UIImageView()
+    private let titleLabel = UILabel()
+    private let subtitleLabel = UILabel()
+    private let badgeLabel = UILabel()
+    private let badgePill = UIView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconView.setContentHuggingPriority(.required, for: .horizontal)
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .preferredFont(forTextStyle: .subheadline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.numberOfLines = 1
+
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleLabel.font = .preferredFont(forTextStyle: .caption1)
+        subtitleLabel.adjustsFontForContentSizeCategory = true
+        subtitleLabel.numberOfLines = 1
+
+        let textStack = UIStackView(arrangedSubviews: [titleLabel, subtitleLabel])
+        textStack.translatesAutoresizingMaskIntoConstraints = false
+        textStack.axis = .vertical
+        textStack.spacing = 1
+
+        badgePill.translatesAutoresizingMaskIntoConstraints = false
+        badgePill.layer.cornerRadius = 8
+        badgePill.layer.cornerCurve = .continuous
+        badgePill.setContentHuggingPriority(.required, for: .horizontal)
+        badgePill.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        badgeLabel.translatesAutoresizingMaskIntoConstraints = false
+        badgeLabel.font = .preferredFont(forTextStyle: .caption2)
+        badgeLabel.adjustsFontForContentSizeCategory = true
+        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badgePill.addSubview(badgeLabel)
+
+        let row = UIStackView(arrangedSubviews: [iconView, textStack, badgePill])
+        row.translatesAutoresizingMaskIntoConstraints = false
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        contentView.addSubview(row)
+
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 20),
+            iconView.heightAnchor.constraint(equalToConstant: 20),
+            badgeLabel.topAnchor.constraint(equalTo: badgePill.topAnchor, constant: 2),
+            badgeLabel.bottomAnchor.constraint(equalTo: badgePill.bottomAnchor, constant: -2),
+            badgeLabel.leadingAnchor.constraint(equalTo: badgePill.leadingAnchor, constant: 7),
+            badgeLabel.trailingAnchor.constraint(equalTo: badgePill.trailingAnchor, constant: -7),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -12)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    func configure(_ item: MobileComposerTriggerItem, theme: MobileScreenTheme?) {
+        let chrome = MobileFormChrome(theme: theme)
+        accessibilityIdentifier = "native.composer.trigger.item.\(item.id)"
+        accessibilityLabel = item.label
+        let tintColor: UIColor
+        if let hex = item.tint, !hex.isEmpty {
+            tintColor = MobileViewTreeHost.color(hex: hex)
+        } else {
+            tintColor = chrome.accentColor ?? .systemBlue
+        }
+        if let sym = MobileComposerBar.symbolName(for: item.icon),
+           let img = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)) {
+            iconView.image = img
+            iconView.tintColor = tintColor
+            iconView.isHidden = false
+        } else {
+            iconView.image = nil
+            iconView.isHidden = true
+        }
+        titleLabel.text = item.label
+        titleLabel.textColor = chrome.textColor
+        if let sub = item.subtitle, !sub.isEmpty {
+            subtitleLabel.text = sub
+            subtitleLabel.textColor = chrome.secondaryTextColor
+            subtitleLabel.isHidden = false
+        } else {
+            subtitleLabel.text = nil
+            subtitleLabel.isHidden = true
+        }
+        if let badge = item.badge, !badge.isEmpty {
+            badgeLabel.text = badge
+            badgeLabel.textColor = tintColor
+            badgePill.backgroundColor = tintColor.withAlphaComponent(0.16)
+            badgePill.isHidden = false
+        } else {
+            badgeLabel.text = nil
+            badgePill.isHidden = true
+        }
+    }
+}
+
+/// Searchable modal sheet picker for composer triggers with presentation == "sheet".
+final class MobileComposerTriggerSheetController: UIViewController, UITableViewDataSource, UITableViewDelegate {
+    var onSelect: ((MobileComposerTriggerItem) -> Void)?
+    var onCancel: (() -> Void)?
+    var onQueryChange: ((String) -> Void)?
+
+    let triggerPrefix: String
+    private var trigger: MobileComposerTrigger
+    private var allItems: [MobileComposerTriggerItem]
+    private var filteredItems: [MobileComposerTriggerItem]
+    private var currentTheme: MobileScreenTheme?
+    private let titleLabel = UILabel()
+    private let cancelButton = UIButton(type: .system)
+    private let searchField = UITextField()
+    private let tableView = UITableView(frame: .zero, style: .plain)
+
+    init(trigger: MobileComposerTrigger, initialQuery: String, theme: MobileScreenTheme?) {
+        self.trigger = trigger
+        self.triggerPrefix = trigger.prefix
+        self.allItems = trigger.items ?? []
+        self.filteredItems = MobileComposerTriggerEngine.filter(items: self.allItems, query: initialQuery)
+        self.currentTheme = theme
+        super.init(nibName: nil, bundle: nil)
+        searchField.text = initialQuery
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.accessibilityIdentifier = "native.composer.trigger.sheet"
+
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.adjustsFontForContentSizeCategory = true
+        titleLabel.text = (trigger.label?.isEmpty == false) ? trigger.label : trigger.prefix
+
+        cancelButton.translatesAutoresizingMaskIntoConstraints = false
+        cancelButton.setTitle("Cancel", for: .normal)
+        cancelButton.accessibilityIdentifier = "native.composer.trigger.sheet.cancel"
+        cancelButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            if self.presentingViewController != nil {
+                self.dismiss(animated: true) { self.onCancel?() }
+            } else {
+                self.onCancel?()
+            }
+        }, for: .touchUpInside)
+
+        let topBar = UIStackView(arrangedSubviews: [titleLabel, cancelButton])
+        topBar.translatesAutoresizingMaskIntoConstraints = false
+        topBar.axis = .horizontal
+        topBar.alignment = .center
+        topBar.distribution = .equalSpacing
+
+        searchField.translatesAutoresizingMaskIntoConstraints = false
+        searchField.accessibilityIdentifier = "native.composer.trigger.sheet.search"
+        searchField.font = .preferredFont(forTextStyle: .body)
+        searchField.adjustsFontForContentSizeCategory = true
+        searchField.borderStyle = .none
+        searchField.layer.cornerRadius = 10
+        searchField.layer.cornerCurve = .continuous
+        searchField.layer.borderWidth = MobileFormChrome.borderWidth
+        let pad = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 36))
+        searchField.leftView = pad
+        searchField.leftViewMode = .always
+        searchField.clearButtonMode = .whileEditing
+        searchField.addTarget(self, action: #selector(searchChanged), for: .editingChanged)
+
+        tableView.translatesAutoresizingMaskIntoConstraints = false
+        tableView.backgroundColor = .clear
+        tableView.rowHeight = UITableView.automaticDimension
+        tableView.estimatedRowHeight = 52
+        tableView.dataSource = self
+        tableView.delegate = self
+        tableView.register(MobileComposerTriggerItemCell.self, forCellReuseIdentifier: MobileComposerTriggerItemCell.reuseID)
+
+        view.addSubview(topBar)
+        view.addSubview(searchField)
+        view.addSubview(tableView)
+
+        NSLayoutConstraint.activate([
+            topBar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            searchField.topAnchor.constraint(equalTo: topBar.bottomAnchor, constant: 12),
+            searchField.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            searchField.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            searchField.heightAnchor.constraint(equalToConstant: 38),
+
+            tableView.topAnchor.constraint(equalTo: searchField.bottomAnchor, constant: 8),
+            tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        ])
+
+        applyTheme(currentTheme)
+    }
+
+    func applyTheme(_ theme: MobileScreenTheme?) {
+        currentTheme = theme
+        let chrome = MobileFormChrome(theme: theme)
+        overrideUserInterfaceStyle = chrome.interfaceStyle
+        if let canvas = chrome.canvas {
+            view.backgroundColor = canvas
+        } else {
+            view.backgroundColor = .systemBackground
+        }
+        titleLabel.textColor = chrome.textColor
+        cancelButton.tintColor = chrome.accentColor ?? .systemBlue
+        searchField.backgroundColor = chrome.surface
+        searchField.textColor = chrome.textColor
+        searchField.tintColor = chrome.accentColor
+        searchField.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        searchField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        MobileFormChrome.setPlaceholder(searchField, text: "Search…", color: chrome.placeholderColor)
+        tableView.separatorColor = chrome.divider
+        tableView.reloadData()
+    }
+
+    func update(trigger: MobileComposerTrigger, items: [MobileComposerTriggerItem]) {
+        self.trigger = trigger
+        self.allItems = items
+        filteredItems = MobileComposerTriggerEngine.filter(items: allItems, query: searchField.text ?? "")
+        if isViewLoaded {
+            tableView.reloadData()
+        }
+    }
+
+    @objc private func searchChanged() {
+        let q = searchField.text ?? ""
+        filteredItems = MobileComposerTriggerEngine.filter(items: allItems, query: q)
+        tableView.reloadData()
+        onQueryChange?(q)
+    }
+
+    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { filteredItems.count }
+
+    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: MobileComposerTriggerItemCell.reuseID, for: indexPath) as! MobileComposerTriggerItemCell
+        cell.configure(filteredItems[indexPath.row], theme: currentTheme)
+        return cell
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.row < filteredItems.count else { return }
+        onSelect?(filteredItems[indexPath.row])
     }
 }

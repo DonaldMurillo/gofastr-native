@@ -610,3 +610,91 @@ func TestWebViewSingleLineComposerWithAccessoriesKeepsSendDefault(t *testing.T) 
 		}
 	}
 }
+
+func TestWebViewComposerHeaderAndTriggersSSR(t *testing.T) {
+	header := nativeui.HStack(8,
+		nativeui.TextNode("Replying to launch note", nil),
+		nativeui.View{Kind: nativeui.ViewButton, Label: "View", Destination: "/doc/1"},
+		nativeui.ButtonNode("Dismiss", "dismiss_header", nil),
+	)
+	app, err := nativeui.New("/chat",
+		nativeui.Route{
+			Path: "/chat",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Channel",
+					Text:  "Welcome",
+					Composer: &nativeui.Composer{
+						Action:    "send",
+						Multiline: true,
+						Header:    &header,
+						Triggers: []nativeui.ComposerTrigger{
+							{
+								Prefix:       "@",
+								Label:        "Mention",
+								Presentation: "popover",
+								QueryAction:  "search_mentions",
+								Items: []nativeui.ComposerTriggerItem{
+									{ID: "u1", Label: "Alice", Subtitle: "Design", Badge: "lead", Tint: "#3B82F6", InsertText: "<@u1>", TokenLabel: "@Alice"},
+								},
+							},
+						},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"send":            func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+				"dismiss_header":  func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+				"search_mentions": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			},
+		},
+		nativeui.Route{
+			Path: "/doc/{id}",
+			Screen: func(_ context.Context, req nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Doc " + req.Params["id"], Text: "Doc body"}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+
+	resp, err := http.Get(server.URL + "/chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(rawBody)
+	for _, want := range []string{
+		`data-gfw-composer-triggers="true"`,
+		`data-gfw-composer-header=""`,
+		`Replying to launch note`,
+		`data-gfw-view-action="dismiss_header"`,
+		`type="button"`,
+		`data-gfw-view-dest="/doc/1"`,
+		`search_mentions`,
+		`@Alice`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("composer SSR missing %q:\n%s", want, html)
+		}
+	}
+	headerIdx := strings.Index(html, `data-gfw-composer-header=""`)
+	inputIdx := strings.Index(html, `data-gfw-composer-input=""`)
+	if headerIdx < 0 || inputIdx < 0 || headerIdx >= inputIdx {
+		t.Fatalf("composer header must render inside composer card before input (headerIdx=%d inputIdx=%d)", headerIdx, inputIdx)
+	}
+}

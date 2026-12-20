@@ -418,6 +418,7 @@ func macStep(for response: MacResponse, from column: MacColumn) -> MacStep {
 /// SF Symbols for nativeui's semantic icons.
 func macSymbol(_ icon: String?) -> String? {
     switch icon {
+    case "add": return "plus"
     case "compose": return "square.and.pencil"
     case "info": return "info.circle"
     case "share": return "square.and.arrow.up"

@@ -762,3 +762,301 @@ test('WebView composer refresh navigates cleanly when Multiline toggles between 
   assert.equal(fixture.navigations.length, 1, 'toggling multiline triggers structural navigation');
   assert.equal(fixture.navigations[0][0], '/chat');
 });
+
+test('WebView composer header reconciles without clearing draft text and dispatches header button actions', async () => {
+  const dispatched = [];
+  let hasHeader = true;
+  const makeComposer = () => ({
+    action: 'send',
+    valueKey: 'body',
+    placeholder: 'Message',
+    sendLabel: 'Send',
+    multiline: true,
+    header: hasHeader ? {
+      kind: 'hstack',
+      id: 'quote_row',
+      children: [
+        { kind: 'text', id: 'quote_txt', text: 'Replying to message #1' },
+        { kind: 'button', id: 'quote_dismiss', label: 'Dismiss', action: 'clear_quote' },
+      ],
+    } : undefined,
+  });
+
+  const fixture2 = await connected(async payload => {
+    if (payload.kind === 'action') {
+      dispatched.push({ action: payload.action, values: payload.values });
+      if (payload.action === 'clear_quote') hasHeader = false;
+      return { response: { version: 1 } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1 } };
+    if (payload.kind === 'open' || payload.kind === 'render-screen') {
+      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send', 'clear_quote'] }],
+      composer: makeComposer(),
+    },
+    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() },
+    beforeRuntime: f => {
+      const { form: fm } = buildMultilineScreen(f, makeComposer());
+      const card = fm.children[0];
+      const hdr = f.document.createElement('div');
+      hdr.setAttribute('data-gfw-composer-header', '');
+      const btn = f.document.createElement('button');
+      btn.setAttribute('type', 'button');
+      btn.setAttribute('data-gfw-view-action', 'clear_quote');
+      btn.textContent = 'Dismiss';
+      hdr.append(btn);
+      card.insertBefore(hdr, card.children[0]);
+    },
+  });
+
+  const form2 = fixture2.screen.querySelector('[data-gfw-composer]');
+  const ta2 = form2.querySelector('[data-gfw-composer-input]');
+  ta2.value = 'Unsent draft message';
+  fixture2.document.dispatchEvent({ type: 'input', target: ta2 });
+
+  const dismissBtn = form2.querySelector('[data-gfw-composer-header]')?.querySelector('[data-gfw-view-action="clear_quote"]');
+  assert.ok(dismissBtn, 'header dismiss button present');
+  fixture2.document.dispatchEvent({ type: 'click', target: dismissBtn, preventDefault() {} });
+  await flush();
+  await flush();
+  await flush();
+
+  assert.ok(dispatched.some(d => d.action === 'clear_quote'), 'clicking header button dispatched clear_quote');
+  assert.equal(form2.querySelector('[data-gfw-composer-header]'), null, 'header removed on refresh');
+  assert.equal(ta2.value, 'Unsent draft message', 'draft text preserved across header removal');
+});
+
+test('WebView composer header retains local state and the mounted component across refreshes', async () => {
+  let revision = 0;
+  let mounts = 0;
+  const actions = [];
+  const component = () => ({ id: 'header-info', name: 'example.slot/v1', payload: String(revision) });
+  const composer = () => ({
+    action: 'send',
+    multiline: true,
+    header: {
+      kind: 'vstack', id: 'shared',
+      localState: { count: { type: 'number', number: 0 } },
+      children: [
+        { kind: 'button', id: 'increment', label: 'Increment', localMutation: { key: 'count', op: 'increment' } },
+        { kind: 'text', id: 'count', bindings: { textTemplate: 'Header {{count}}' } },
+        { kind: 'text', id: 'revision', text: 'Revision ' + revision },
+        { kind: 'slot', id: 'slot', componentId: 'header-info' },
+      ],
+    },
+  });
+  const screen = () => ({
+    route: '/chat', title: 'Chat', text: 'Welcome', composer: composer(), components: [component()],
+  });
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      actions.push(payload.action);
+      revision++;
+      return { response: { version: 1 } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1 } };
+    if (payload.kind === 'render-screen') return { screen: screen() };
+    return {};
+  }, {
+    config: {
+      route: '/chat', routes: [{ path: '/chat', actions: ['send', 'refresh_header'] }],
+      componentExtensions: ['example.slot/v1'], composer: composer(),
+    },
+    openScreen: screen(),
+    setup({ window }) {
+      window.__gofastr_component_extension_definitions = [{
+        name: 'example.slot/v1',
+        capabilities: () => ({ 'example.slot/v1': 'available' }),
+        mount(container, snapshot) {
+          mounts++;
+          const update = snapshot => { container.textContent = 'Component ' + snapshot.payload; };
+          update(snapshot);
+          return { update, dispose() {} };
+        },
+      }];
+    },
+    beforeRuntime(f) { buildMultilineScreen(f, composer()); },
+  });
+  const { document, root } = fixture;
+  const form = root.querySelector('[data-gfw-composer]');
+  const input = form.querySelector('[data-gfw-composer-input]');
+  const header = form.querySelector('[data-gfw-composer-header]');
+  const slot = header.querySelector('[data-gfw-component="header-info"]');
+  assert.match(header.textContent, /Header 0/);
+  assert.equal(slot.textContent, 'Component 0');
+  assert.equal(root.querySelectorAll('[data-gfw-component="header-info"]').length, 1);
+  assert.equal(mounts, 1);
+
+  input.value = 'Draft';
+  input.focus();
+  const increment = header.querySelector('button');
+  document.dispatchEvent({ type: 'click', target: increment, preventDefault() {} });
+  assert.deepEqual(actions, [], 'an increment stays local to the header');
+  assert.match(header.textContent, /Header 1/);
+
+  const refresh = document.createElement('button');
+  refresh.setAttribute('data-gfw-view-action', 'refresh_header');
+  root.append(refresh);
+  document.dispatchEvent({ type: 'click', target: refresh, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.deepEqual(actions, ['refresh_header']);
+  assert.match(header.textContent, /Header 1/);
+  assert.match(header.textContent, /Revision 1/);
+  assert.equal(header.querySelector('[data-gfw-component="header-info"]'), slot);
+  assert.equal(slot.textContent, 'Component 1');
+  assert.equal(mounts, 1);
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), input);
+  assert.equal(input.value, 'Draft');
+  assert.equal(document.activeElement, input);
+  fixture.depart();
+});
+
+test('WebView composer triggers: popover keyboard nav, inline token serialization, sheet, direct action, and queryAction', async () => {
+  const dispatched = [];
+  let serverItems = [
+    { id: 'u1', label: 'Alice Chen', subtitle: 'Design', badge: 'lead', tint: '#3B82F6', keywords: 'ui ux', insertText: '<@u1>', tokenLabel: '@Alice' },
+    { id: 'u2', label: 'Bob Lee', subtitle: 'Infra', badge: 'ops', action: 'invite_member', values: { role: 'editor' } },
+  ];
+  const makeComposer = () => ({
+    action: 'send',
+    valueKey: 'body',
+    placeholder: 'Message',
+    sendLabel: 'Send',
+    multiline: true,
+    triggers: [
+      { prefix: '@', label: 'Members', presentation: 'popover', queryAction: 'search_members', items: serverItems },
+      { prefix: '[[', label: 'Docs', presentation: 'sheet', items: [{ id: 'd1', label: 'Launch Plan', insertText: '[[d1]]', tokenLabel: 'Launch Plan', tint: '#10B981' }] },
+      { prefix: '/', label: 'Commands', presentation: 'action', action: 'open_commands' },
+    ],
+  });
+
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      dispatched.push({ action: payload.action, values: payload.values });
+      return { response: { version: 1 } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1 } };
+    if (payload.kind === 'open' || payload.kind === 'render-screen') {
+      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send', 'search_members', 'invite_member', 'open_commands'] }],
+      composer: makeComposer(),
+    },
+    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() },
+    beforeRuntime: f => { buildMultilineScreen(f, makeComposer()); },
+  });
+
+  const form = fixture.screen.querySelector('[data-gfw-composer]');
+  const textarea = form.querySelector('[data-gfw-composer-input]');
+  const send = form.querySelector('[data-gfw-composer-send]');
+
+  // 1. Popover opens on @, ArrowDown moves selection, ArrowUp returns, Enter inserts inline token.
+  textarea.value = 'Hi @';
+  textarea.selectionStart = 4;
+  textarea.selectionEnd = 4;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  let pop = form.querySelector('[data-gfw-composer-popover]');
+  assert.ok(pop, 'popover opens on @');
+  let opts = pop.querySelectorAll('[data-gfw-composer-trigger-item]');
+  assert.equal(opts.length, 2);
+  assert.equal(opts[0].getAttribute('aria-selected'), 'true');
+
+  let prevented = false;
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'ArrowDown', target: textarea, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  opts = form.querySelectorAll('[data-gfw-composer-trigger-item]');
+  assert.equal(opts[1].getAttribute('aria-selected'), 'true');
+
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'ArrowUp', target: textarea, preventDefault() {} });
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: textarea, preventDefault() {} });
+
+  assert.equal(form.querySelector('[data-gfw-composer-popover]'), null, 'Enter selects item and closes popover');
+  assert.equal(textarea.value, 'Hi @Alice ', 'display value uses tokenLabel');
+  assert.ok(form.querySelector('[data-gfw-composer-token="<@u1>"]'), 'token pill rendered with wire attribute');
+
+  // 2. Submitting form serializes inline token to exact wire insertText!
+  textarea.value = 'Hi @Alice please review';
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: send });
+  await flush();
+  await flush();
+  await flush();
+  const sent = dispatched.find(d => d.action === 'send');
+  assert.ok(sent, 'send action dispatched');
+  assert.equal(sent.values.body, 'Hi <@u1> please review', 'inline token serialized to wire insertText on submit');
+  assert.equal(textarea.value, '', 'input cleared after send');
+  assert.equal(form.querySelector('[data-gfw-composer-tokens]'), null, 'token pills cleared after send');
+
+  // 3. Action-only item removes trigger query and dispatches item.action with values + trigger + itemId.
+  textarea.value = 'Ask @ops';
+  textarea.selectionStart = 8;
+  textarea.selectionEnd = 8;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  opts = form.querySelectorAll('[data-gfw-composer-trigger-item]');
+  assert.equal(opts.length, 1);
+  assert.equal(opts[0].getAttribute('data-gfw-composer-trigger-item'), 'u2');
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: textarea, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.equal(textarea.value, 'Ask ', 'action-only item removes trigger query');
+  const invited = dispatched.find(d => d.action === 'invite_member');
+  assert.ok(invited, 'invite_member dispatched');
+  assert.equal(invited.values.role, 'editor');
+  assert.equal(invited.values.trigger, '@');
+  assert.equal(invited.values.itemId, 'u2');
+
+  // 4. Escape dismisses popover cleanly.
+  textarea.value = 'Ping @al';
+  textarea.selectionStart = 8;
+  textarea.selectionEnd = 8;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  assert.ok(form.querySelector('[data-gfw-composer-popover]'));
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Escape', target: textarea, preventDefault() {} });
+  assert.equal(form.querySelector('[data-gfw-composer-popover]'), null, 'Escape dismisses popover');
+
+  // 5. Sheet trigger [[ opens searchable modal sheet, Enter inserts token.
+  textarea.value = 'See [[Launch';
+  textarea.selectionStart = 12;
+  textarea.selectionEnd = 12;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  const sheet = fixture.root.querySelector('[data-gfw-composer-sheet]');
+  assert.ok(sheet, 'sheet opens on [[');
+  const search = sheet.querySelector('[data-gfw-composer-sheet-search]');
+  assert.equal(search.value, 'Launch');
+  fixture.document.dispatchEvent({ type: 'keydown', key: 'Enter', target: search, preventDefault() {} });
+  assert.equal(fixture.root.querySelector('[data-gfw-composer-sheet]'), null, 'sheet closes on Enter');
+  assert.equal(textarea.value, 'See Launch Plan ', 'sheet item inserted tokenLabel');
+
+  // 6. Direct action trigger / removes prefix and dispatches immediately without picker.
+  textarea.value = '/';
+  textarea.selectionStart = 1;
+  textarea.selectionEnd = 1;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  await flush();
+  await flush();
+  assert.equal(textarea.value, '', 'action trigger removes prefix');
+  assert.equal(form.querySelector('[data-gfw-composer-popover]'), null);
+  const cmd = dispatched.find(d => d.action === 'open_commands');
+  assert.ok(cmd && cmd.values.trigger === '/', 'direct action trigger dispatched with trigger=/');
+
+  // 7. Debounced queryAction dispatches {trigger, query}.
+  textarea.value = '@ali';
+  textarea.selectionStart = 4;
+  textarea.selectionEnd = 4;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  fixture.tick(180);
+  await flush();
+  await flush();
+  const queryCall = dispatched.find(d => d.action === 'search_members' && d.values.query === 'ali');
+  assert.ok(queryCall && queryCall.values.trigger === '@', 'debounced queryAction dispatched');
+});

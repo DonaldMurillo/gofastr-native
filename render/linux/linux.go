@@ -74,6 +74,7 @@ func rendererFor(filesAvailable bool) nativeframe.Renderer {
 // Icons map nativeui icons to symbolic icon names from the freedesktop
 // naming specification, as the Adwaita icon theme draws them.
 var Icons = map[nativeui.Icon]string{
+	nativeui.IconAdd:      "list-add-symbolic",
 	nativeui.IconCompose:  "document-edit-symbolic",
 	nativeui.IconInfo:     "help-about-symbolic",
 	nativeui.IconShare:    "send-to-symbolic",

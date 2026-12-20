@@ -23,6 +23,7 @@ type Icon string
 const (
 	IconBack     Icon = "back"
 	IconMore     Icon = "more"
+	IconAdd      Icon = "add"
 	IconCompose  Icon = "compose"
 	IconInfo     Icon = "info"
 	IconShare    Icon = "share"
@@ -40,6 +41,7 @@ const (
 var iconFiles = map[Icon]string{
 	IconBack:     "chevron-left.svg",
 	IconMore:     "ellipsis.svg",
+	IconAdd:      "plus.svg",
 	IconCompose:  "square-pen.svg",
 	IconInfo:     "info.svg",
 	IconShare:    "share.svg",

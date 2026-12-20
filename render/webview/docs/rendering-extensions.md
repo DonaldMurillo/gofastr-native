@@ -38,8 +38,9 @@ fallback decoded from component payloads.
 
 `Screen.Components` becomes JSON `components` in full-page and partial navigation
 config and subsequent command/open responses. Each snapshot contains `id`,
-`name`, `payload` (a JSON string, maximum 2 MiB UTF-8), and optional `destinations`
-mapping opaque event keys to validated local Go routes.
+`name`, `payload` (a JSON string, maximum 2 MiB UTF-8), optional `destinations`
+mapping opaque event keys to validated local Go routes, and optional `actions`
+mapping disjoint opaque event keys to declared Go route action IDs.
 
 `mount` and every `update` receive the whole snapshot, not just its payload.
 Libraries parse their own schema. The generic host keys instances by ID, retains
@@ -54,11 +55,14 @@ The [map adapter](../../../docs/maps.md#webview-provider-setup) receives the
 maximum zoom and visible attribution there. The provider URL stays in Go.
 
 Adapters call only `open(key)`. The host checks own-property membership in the
-latest snapshot's destination map, ignores disposed/stale callbacks, and uses
-existing leave/checkpoint, composition, pending/unknown, foreground-modal,
-local-route, and GoFastr navigation guards. A URL in a payload is never a
-navigation instruction. Compiled libraries are trusted code, not sandboxed
-arbitrary user plugins.
+latest snapshot's `actions` or `destinations` map and ignores disposed/stale
+callbacks. When `actions[key]` matches a declared route action, it dispatches
+that action through the existing command/complete/apply pipeline (honoring `pop`,
+`dismiss`, `push`, `sheet`, haptics, announcements, and refresh). Otherwise it
+resolves `destinations[key]` using existing leave/checkpoint, composition,
+pending/unknown, foreground-modal, local-route, and GoFastr navigation guards.
+A URL in a payload is never a navigation instruction. Compiled libraries are
+trusted code, not sandboxed arbitrary user plugins.
 
 ## Media pilot and selectors
 

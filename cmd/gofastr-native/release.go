@@ -229,8 +229,16 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 			return o, "", errors.New("--keystore must not live inside --out: output directories get cleaned and shared")
 		}
 	}
+	if c.platform == "ios-sim" || c.platform == "ios-device" {
+		if a.Icon != "" && inside(dir, a.Icon) {
+			return o, "", errors.New("--icon must not live inside --out: output directories get cleaned and shared")
+		}
+		if a.IOSPrivacyManifest != "" && inside(dir, a.IOSPrivacyManifest) {
+			return o, "", errors.New("--ios-privacy-manifest must not live inside --out: output directories get cleaned and shared")
+		}
+	}
 	if c.platform == "ios-device" {
-		for _, p := range []string{o.ios.appProfile, o.ios.shareProfile, o.ios.widgetProfile, o.ios.keychain, a.IOSPrivacyManifest} {
+		for _, p := range []string{o.ios.appProfile, o.ios.shareProfile, o.ios.widgetProfile, o.ios.keychain} {
 			if p != "" && inside(dir, p) {
 				return o, "", errors.New("signing inputs must not live inside --out: output directories get cleaned and shared")
 			}

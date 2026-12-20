@@ -13,7 +13,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
+	"github.com/DonaldMurillo/gofastr-native/extension/rtc"
 	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/render/webview"
@@ -327,5 +329,233 @@ func TestGalleryFormControlsProgressAndRichTextThroughWebViewContract(t *testing
 	rtNext := rendererCommand(t, renderer, context.Background(), nativeui.Command{Kind: "open", Connection: conn, Route: "/gallery/rich-text"})
 	if rtNext.Error != nil || rtNext.Screen == nil || !strings.Contains(rtNext.Screen.RichText.PlainText(), "Noon to 6 p.m.") {
 		t.Fatalf("reopen rich-text: %+v", rtNext)
+	}
+}
+
+func TestComponentActionsPropagateInWebViewConfigAndHTTPCommands(t *testing.T) {
+	session := rtc.Session{
+		ID:          "call-42",
+		Room:        "call-42",
+		Title:       "Standup",
+		Mode:        rtc.ModeHuddle,
+		Kind:        rtc.KindAudio,
+		State:       rtc.StateActive,
+		OfflineMode: true,
+		LeaveEvent:  "leave_call",
+		EndAllEvent: "end_all_call",
+	}
+	block, err := rtc.BlockWithActions("call_stage", session,
+		map[string]string{"end_all_call": "/calls"},
+		map[string]string{"leave_call": "leave_huddle"},
+	)
+	if err != nil {
+		t.Fatalf("rtc.BlockWithActions: %v", err)
+	}
+	leftCalls := 0
+	app, err := nativeui.NewWithExtensions("/calls", []extension.Definition{rtc.Definition()},
+		nativeui.Route{
+			Path: "/calls",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Calls", Text: "Active calls"}, nil
+			},
+		},
+		nativeui.Route{
+			Path: "/calls/42",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Standup", Components: []extension.Component{block}}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"leave_huddle": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					leftCalls++
+					return nativeui.Result{
+						Announcement: "Left standup.",
+						Navigation:   &nativeui.Navigation{Kind: "pop", Route: "/calls"},
+					}, nil
+				},
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+	f := &fixture{renderer: renderer, server: server}
+
+	for _, accept := range []string{"text/html", "partial"} {
+		status, _, markup := f.request(t, "GET", "/calls/42", "", accept, "")
+		if status != http.StatusOK {
+			t.Fatalf("GET /calls/42 (%s): %d %s", accept, status, markup)
+		}
+		match := regexp.MustCompile(`data-gfw-config="([^"]+)"`).FindStringSubmatch(markup)
+		if len(match) != 2 {
+			t.Fatalf("missing client config (%s)", accept)
+		}
+		var config struct {
+			Components []extension.Component `json:"components"`
+		}
+		if err := json.Unmarshal([]byte(html.UnescapeString(match[1])), &config); err != nil {
+			t.Fatal(err)
+		}
+		if len(config.Components) != 1 ||
+			config.Components[0].Actions["leave_call"] != "leave_huddle" ||
+			config.Components[0].Destinations["end_all_call"] != "/calls" {
+			t.Fatalf("component actions/destinations lost in %s config: %+v", accept, config.Components)
+		}
+	}
+
+	hello := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "webview",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+				nativeui.Capability(rtc.Name): nativeui.SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatalf("hello: %+v", hello.Error)
+	}
+	opened := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "open", Connection: hello.Connection, Route: "/calls/42",
+	})
+	if opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1 || opened.Screen.Components[0].Actions["leave_call"] != "leave_huddle" {
+		t.Fatalf("open: %+v", opened)
+	}
+	act := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "leave-1", Action: "leave_huddle",
+	})
+	if act.Error != nil {
+		t.Fatalf("action: %+v", act)
+	}
+	done := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "leave-1",
+	})
+	if done.Error != nil || done.Response == nil || done.Response.Navigation == nil || done.Response.Navigation.Kind != "pop" || done.Response.Announcement != "Left standup." {
+		t.Fatalf("complete: %+v", done)
+	}
+	if leftCalls != 1 {
+		t.Fatalf("leftCalls = %d, want 1", leftCalls)
+	}
+}
+
+func TestBlockEditorComponentActionsPropagateAndDispatchInWebView(t *testing.T) {
+	var published int
+	comp, err := blockeditor.BlockWithActions("editor", blockeditor.Document{
+		ID:       "doc-web",
+		Title:    "Release Notes",
+		Markdown: "# Intro",
+		Triggers: []blockeditor.Trigger{
+			{
+				Prefix:       ":",
+				Label:        "Commands",
+				Presentation: blockeditor.TriggerPresentationAction,
+				Event:        "open_cmds",
+			},
+		},
+		ToolbarActions: []blockeditor.ToolbarAction{
+			{ID: "pub", Label: "Publish", Icon: "doc", Event: "publish_doc"},
+		},
+	},
+		map[string]string{"open_cmds": "/commands"},
+		map[string]string{"publish_doc": "run_publish"},
+	)
+	if err != nil {
+		t.Fatalf("BlockWithActions: %v", err)
+	}
+	app, err := nativeui.NewWithExtensions("/doc", []extension.Definition{blockeditor.Definition()},
+		nativeui.Route{
+			Path: "/doc",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Notes", Components: []extension.Component{comp}}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"run_publish": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					published++
+					return nativeui.Result{Announcement: "Published."}, nil
+				},
+			},
+		},
+		nativeui.Route{
+			Path: "/commands",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Commands", Text: "Command list"}, nil
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+	f := &fixture{renderer: renderer, server: server}
+
+	status, _, markup := f.request(t, "GET", "/doc", "", "text/html", "")
+	if status != http.StatusOK {
+		t.Fatalf("GET /doc: %d %s", status, markup)
+	}
+	match := regexp.MustCompile(`data-gfw-config="([^"]+)"`).FindStringSubmatch(markup)
+	if len(match) != 2 {
+		t.Fatal("missing client config")
+	}
+	var config struct {
+		Components []extension.Component `json:"components"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(match[1])), &config); err != nil {
+		t.Fatal(err)
+	}
+	if len(config.Components) != 1 ||
+		config.Components[0].Actions["publish_doc"] != "run_publish" ||
+		config.Components[0].Destinations["open_cmds"] != "/commands" {
+		t.Fatalf("blockeditor component actions/destinations lost: %+v", config.Components)
+	}
+
+	hello := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "webview",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation:         nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:             nativeui.SupportAvailable,
+				nativeui.Capability(blockeditor.Name): nativeui.SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatalf("hello: %+v", hello.Error)
+	}
+	opened := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "open", Connection: hello.Connection, Route: "/doc",
+	})
+	if opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1 || opened.Screen.Components[0].Actions["publish_doc"] != "run_publish" {
+		t.Fatalf("open: %+v", opened)
+	}
+	act := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "pub-1", Action: "run_publish",
+	})
+	if act.Error != nil {
+		t.Fatalf("action: %+v", act)
+	}
+	done := rendererCommand(t, renderer, context.Background(), nativeui.Command{
+		Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "pub-1",
+	})
+	if done.Error != nil || done.Response == nil || done.Response.Announcement != "Published." || published != 1 {
+		t.Fatalf("complete: %+v published=%d", done, published)
 	}
 }

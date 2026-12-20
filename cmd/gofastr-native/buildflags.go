@@ -151,13 +151,13 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
 		return 2
 	}
+	if (sub != "build" && sub != "run") && (f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption")) {
+		fmt.Fprintln(stderr, "--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
+		return 2
+	}
 	if sub == "doctor" {
 		if f.given("icon") {
 			fmt.Fprintln(stderr, "--icon applies only to build and run")
-			return 2
-		}
-		if f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption") {
-			fmt.Fprintln(stderr, "--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
 			return 2
 		}
 		if f.given("arcore-aar") {
@@ -382,11 +382,11 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if f.given("ios-privacy-manifest") && *f.platform != "ios-sim" && *f.platform != "ios-device" {
+		fmt.Fprintln(stderr, "--ios-privacy-manifest applies only to --platform ios-sim or ios-device")
+		return 2
+	}
 	if *f.iosPrivacyManifest != "" {
-		if *f.platform != "ios-sim" && *f.platform != "ios-device" {
-			fmt.Fprintln(stderr, "--ios-privacy-manifest applies only to --platform ios-sim or ios-device")
-			return 2
-		}
 		resolved, err := checkIOSPrivacyManifest(*f.iosPrivacyManifest)
 		if err != nil {
 			fmt.Fprintln(stderr, err)

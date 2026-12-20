@@ -79,10 +79,13 @@ custom component write events and service result types are not silently implied.
   its capability, for example `gofastr.media/v1`.
 - Supply `Definition.ValidateComponent`, not file `Validate`/`Accept` callbacks.
   Validators must be bounded, concurrency-safe and free of OS/network effects.
-- `Component` carries `ID`, `Name`, JSON-string `Payload` and a `Destinations`
-  map. IDs and event keys are safe opaque tokens. Payloads are at most 2 MiB;
-  each screen permits 16 components and at most 2 MiB of combined payload/event
-  data. No asset paths or source code are in a component snapshot.
+- `Component` carries `ID`, `Name`, JSON-string `Payload`, an optional
+  `Destinations` map (event key to registered Go route), and an optional
+  `Actions` map (event key to declared Go route action ID). IDs, event keys,
+  and action IDs are safe opaque tokens; an event key cannot appear in both
+  `Destinations` and `Actions`. Payloads are at most 2 MiB; each screen permits
+  16 components and at most 2 MiB of combined payload/event data. No asset paths
+  or source code are in a component snapshot.
 - Explicitly register the definition with `nativeui.NewWithExtensions`. Static
   import/discovery packages code; it does not grant runtime permission.
 - For libraries with a WebView adapter, publish its metadata at package init with

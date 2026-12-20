@@ -344,3 +344,93 @@ final class MobileSpeechController: UIViewController {
         observers.removeAll()
     }
 }
+
+/// Runs speech-to-text recognition inline without presenting a modal screen,
+/// forwarding live partial updates and the final transcript directly to the
+/// active composer bar.
+final class MobileInlineDictation {
+    static var isRecognitionConfigured: Bool {
+        MobileSpeechCapabilities(
+            microphonePurpose: Bundle.main.object(forInfoDictionaryKey: "NSMicrophoneUsageDescription") as? String,
+            recognitionPurpose: Bundle.main.object(forInfoDictionaryKey: "NSSpeechRecognitionUsageDescription") as? String
+        ).recognitionConfigured
+    }
+
+    private weak var scene: UIWindowScene?
+    private weak var anchorView: UIView?
+    private var observers: [NSObjectProtocol] = []
+    private let session: MobileSpeechSession
+
+    var phase: MobileSpeechSession.Phase { session.phase }
+
+    init(
+        _ request: MobileSpeechRequest,
+        anchorView: UIView,
+        provider: MobileSpeechProviding = GofastrSpeechProvider(),
+        isActive: (() -> Bool)? = nil,
+        onPhase: @escaping (MobileSpeechSession.Phase) -> Void,
+        onPartial: @escaping (String) -> Void,
+        onComplete: @escaping (MobileServiceResult) -> Void
+    ) {
+        self.anchorView = anchorView
+        self.scene = anchorView.window?.windowScene
+        var completeRef: ((MobileServiceResult) -> Void)?
+        let activeCheck: () -> Bool = isActive ?? { [weak anchorView] in
+            guard let view = anchorView, view.window != nil else { return false }
+            return MobileSpeechController.isActive(view.window?.windowScene)
+        }
+        self.session = MobileSpeechSession(
+            request,
+            provider: provider,
+            isActive: activeCheck,
+            silenceSeconds: 3,
+            onPartial: onPartial,
+            update: onPhase,
+            completion: { result in
+                completeRef?(result)
+            }
+        )
+        completeRef = { [weak self] result in
+            self?.stopObserving()
+            onComplete(result)
+        }
+        observeLifecycle()
+    }
+
+    deinit { stopObserving() }
+
+    func begin() { session.begin() }
+    func endInput() { session.endInput() }
+    func cancel() { session.cancel() }
+
+    private func observeLifecycle() {
+        let center = NotificationCenter.default
+        let foreground = scene == nil ? UIApplication.didBecomeActiveNotification : UIScene.didActivateNotification
+        let deactivate = scene == nil ? UIApplication.willResignActiveNotification : UIScene.willDeactivateNotification
+        let background = scene == nil ? UIApplication.didEnterBackgroundNotification : UIScene.didEnterBackgroundNotification
+        observers.append(center.addObserver(forName: foreground, object: scene, queue: .main) { [weak self] _ in
+            self?.session.resumeAuthorization()
+        })
+        observers.append(center.addObserver(forName: deactivate, object: scene, queue: .main) { [weak self] _ in
+            self?.session.deactivate()
+        })
+        observers.append(center.addObserver(forName: background, object: scene, queue: .main) { [weak self] _ in
+            self?.session.background()
+        })
+        if let scene {
+            observers.append(center.addObserver(forName: UIScene.didDisconnectNotification, object: scene, queue: .main) { [weak self] _ in
+                self?.session.background()
+            })
+        }
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] notification in
+            guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                  AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
+            self?.session.deactivate()
+        })
+    }
+
+    private func stopObserving() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+    }
+}

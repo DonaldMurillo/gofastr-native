@@ -53,11 +53,14 @@ func TestWebViewRendersComposableViewAndComponentSlot(t *testing.T) {
 						nativeui.SlotNode("embedded"),
 					),
 				).WithID("root").WithAnimation(nativeui.ViewAnimation{Kind: "pulse"})
+				header := nativeui.SlotNode("composer_slot")
 				return nativeui.Screen{
-					Title: "View Test",
-					Theme: &nativeui.ScreenTheme{Appearance: "dark", Background: nativeui.Solid("#06070B"), FullBleed: true},
+					Title:    "View Test",
+					Composer: &nativeui.Composer{Action: "inc", Header: &header},
+					Theme:    &nativeui.ScreenTheme{Appearance: "dark", Background: nativeui.Solid("#06070B"), FullBleed: true},
 					Components: []extension.Component{
 						{ID: "embedded", Name: "example.viewslot/v1", Payload: `{"ok":true}`},
+						{ID: "composer_slot", Name: "example.viewslot/v1", Payload: "{}"},
 					},
 					View: &root,
 				}, nil
@@ -99,6 +102,9 @@ func TestWebViewRendersComposableViewAndComponentSlot(t *testing.T) {
 	}
 	if strings.Count(body, `data-gfw-component="embedded"`) != 1 {
 		t.Fatalf("expected slotted component to render exactly once, got %d", strings.Count(body, `data-gfw-component="embedded"`))
+	}
+	if strings.Count(body, "data-gfw-component=\"composer_slot\"") != 1 {
+		t.Fatal("expected the composer slot to render once, without a fallback host")
 	}
 }
 

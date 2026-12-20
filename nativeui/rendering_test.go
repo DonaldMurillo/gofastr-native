@@ -156,3 +156,267 @@ func TestRenderingRequirementsDoNotMutateApplicationDefinitions(t *testing.T) {
 		t.Fatal("requirements either mutated application memory or admitted a silent fallback")
 	}
 }
+
+func TestRenderingComponentActionsValidateAndDispatch(t *testing.T) {
+	dispatched := 0
+	component := extension.Component{
+		ID:           "stage",
+		Name:         "example.text/v1",
+		Payload:      `{"text":"Active call"}`,
+		Destinations: map[string]string{"details": "/detail"},
+		Actions:      map[string]string{"leave": "leave_call", "end": "end_call", "open_sheet": "open_detail_sheet"},
+	}
+	app, err := nativeui.NewWithExtensions("/", []extension.Definition{textComponentDefinition()},
+		nativeui.Route{
+			Path: "/",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{Title: "Stage", Components: []extension.Component{component}}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"leave_call": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					dispatched++
+					return nativeui.Result{
+						Announcement: "Left call.",
+						Haptic:       "success",
+						Navigation:   &nativeui.Navigation{Kind: "pop", Route: "/detail"},
+					}, nil
+				},
+				"end_call": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					dispatched++
+					return nativeui.Result{
+						Announcement: "Call ended.",
+						Navigation:   &nativeui.Navigation{Kind: "dismiss", Route: "/detail"},
+					}, nil
+				},
+				"open_detail_sheet": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					dispatched++
+					return nativeui.Result{
+						Navigation: &nativeui.Navigation{Kind: "sheet", Route: "/detail"},
+					}, nil
+				},
+				"unused_route_action": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{}, nil
+				},
+			},
+		},
+		nativeui.Route{Path: "/detail", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Detail", Text: "Authorized"}, nil
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Direct App.Dispatch admits component-referenced route actions and rejects unreferenced ones.
+	resp, err := app.Dispatch(context.Background(), "/", "leave_call", nil)
+	if err != nil {
+		t.Fatalf("Dispatch component action: %v", err)
+	}
+	if resp.Navigation == nil || resp.Navigation.Kind != "pop" || resp.Haptic != "success" || resp.Announcement != "Left call." {
+		t.Fatalf("unexpected leave_call response: %+v", resp)
+	}
+	if _, err := app.Dispatch(context.Background(), "/", "unused_route_action", nil); err == nil {
+		t.Fatal("unreferenced route action was admitted without screen or component binding")
+	}
+
+	// Full Runtime protocol round-trip: hello -> open -> action -> complete.
+	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hello := runtime.Handle(context.Background(), nativeui.Command{
+		Version: nativeui.ProtocolVersion,
+		Kind:    "hello",
+		Hello: &nativeui.Hello{
+			Minimum: 1, Maximum: 1, Renderer: "uikit",
+			Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
+				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
+				nativeui.CapabilitySheets:     nativeui.SupportAvailable,
+				nativeui.CapabilityHaptics:    nativeui.SupportAvailable,
+				"example.text/v1":             nativeui.SupportAvailable,
+			},
+		},
+	})
+	if hello.Error != nil {
+		t.Fatal(hello.Error)
+	}
+	opened := runtime.Handle(context.Background(), nativeui.Command{
+		Version: nativeui.ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/",
+	})
+	if opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1 || opened.Screen.Components[0].Actions["leave"] != "leave_call" {
+		t.Fatalf("open failed or dropped actions: %+v", opened)
+	}
+	for _, tc := range []struct {
+		reqID, action, navKind string
+	}{
+		{"req-end", "end_call", "dismiss"},
+		{"req-sheet", "open_detail_sheet", "sheet"},
+	} {
+		act := runtime.Handle(context.Background(), nativeui.Command{
+			Version: nativeui.ProtocolVersion, Kind: "action", Connection: hello.Connection,
+			Instance: opened.Instance, RequestID: tc.reqID, Action: tc.action,
+		})
+		if act.Error != nil {
+			t.Fatalf("action %s failed: %+v", tc.action, act)
+		}
+		done := runtime.Handle(context.Background(), nativeui.Command{
+			Version: nativeui.ProtocolVersion, Kind: "complete", Connection: hello.Connection,
+			Instance: opened.Instance, RequestID: tc.reqID,
+		})
+		if done.Error != nil || done.Response == nil || done.Response.Navigation == nil || done.Response.Navigation.Kind != tc.navKind {
+			t.Fatalf("complete %s failed: %+v", tc.action, done)
+		}
+	}
+	if dispatched != 3 {
+		t.Fatalf("dispatched = %d, want 3", dispatched)
+	}
+}
+
+func TestRenderingComponentActionValidationRules(t *testing.T) {
+	noop := func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil }
+	cases := []struct {
+		name   string
+		screen nativeui.Screen
+	}{
+		{
+			name: "undeclared route action",
+			screen: nativeui.Screen{
+				Title: "Invalid",
+				Components: []extension.Component{{
+					ID: "c", Name: "example.text/v1", Payload: `{"text":"x"}`,
+					Actions: map[string]string{"leave": "missing_action"},
+				}},
+			},
+		},
+		{
+			name: "overlap between destinations and actions",
+			screen: nativeui.Screen{
+				Title: "Overlap",
+				Components: []extension.Component{{
+					ID: "c", Name: "example.text/v1", Payload: `{"text":"x"}`,
+					Destinations: map[string]string{"leave": "/detail"},
+					Actions:      map[string]string{"leave": "ok"},
+				}},
+			},
+		},
+		{
+			name: "collides with list reorder action",
+			screen: nativeui.Screen{
+				Title: "Reorder",
+				List: &nativeui.List{
+					ReorderAction: "reorder",
+					Rows:          []nativeui.Row{{ID: "r1", Title: "Row 1"}},
+				},
+				Components: []extension.Component{{
+					ID: "c", Name: "example.text/v1", Payload: `{"text":"x"}`,
+					Actions: map[string]string{"tap": "reorder"},
+				}},
+			},
+		},
+		{
+			name: "collides with file drop action",
+			screen: nativeui.Screen{
+				Title:          "Drop",
+				Text:           "Body",
+				FileDropAction: "drop_file",
+				Actions:        []nativeui.Action{{ID: "drop_file", Label: "Drop"}},
+				Components: []extension.Component{{
+					ID: "c", Name: "example.text/v1", Payload: `{"text":"x"}`,
+					Actions: map[string]string{"tap": "drop_file"},
+				}},
+			},
+		},
+		{
+			name: "window action has no route handler",
+			screen: nativeui.Screen{
+				Title:   "Window",
+				Text:    "Body",
+				Actions: []nativeui.Action{{ID: "open_win", Label: "Window", WindowRoute: "/detail"}},
+				Components: []extension.Component{{
+					ID: "c", Name: "example.text/v1", Payload: `{"text":"x"}`,
+					Actions: map[string]string{"tap": "open_win"},
+				}},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := nativeui.NewWithExtensions("/", []extension.Definition{textComponentDefinition()},
+				nativeui.Route{
+					Path: "/",
+					Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+						return tc.screen, nil
+					},
+					Actions: map[string]nativeui.Handle{
+						"ok":        noop,
+						"reorder":   noop,
+						"drop_file": noop,
+					},
+				},
+				nativeui.Route{Path: "/detail", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					return nativeui.Screen{Title: "Detail", Text: "Detail"}, nil
+				}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.Render(context.Background(), "/", nil); err == nil {
+				t.Fatalf("expected render failure for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestRenderingComponentActionsInsideViewSlots(t *testing.T) {
+	makeApp := func(view nativeui.View) *nativeui.App {
+		t.Helper()
+		app, err := nativeui.NewWithExtensions("/", []extension.Definition{textComponentDefinition()},
+			nativeui.Route{
+				Path: "/",
+				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					v := view
+					return nativeui.Screen{
+						Title: "Slotted",
+						View:  &v,
+						Components: []extension.Component{{
+							ID:      "stage",
+							Name:    "example.text/v1",
+							Payload: `{"text":"Slotted component"}`,
+							Actions: map[string]string{"leave": "leave_call"},
+						}},
+					}, nil
+				},
+				Actions: map[string]nativeui.Handle{
+					"leave_call": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+						return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "pop"}}, nil
+					},
+				},
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return app
+	}
+
+	// Enabled slot admits action.
+	if resp, err := makeApp(nativeui.VStack(0, nativeui.SlotNode("stage"))).Dispatch(context.Background(), "/", "leave_call", nil); err != nil || resp.Navigation == nil || resp.Navigation.Kind != "pop" {
+		t.Fatalf("enabled slot component action failed: resp=%+v err=%v", resp, err)
+	}
+	// Disabled slot rejects action.
+	disabledSlot := nativeui.SlotNode("stage")
+	disabledSlot.Disabled = true
+	if _, err := makeApp(nativeui.VStack(0, disabledSlot)).Dispatch(context.Background(), "/", "leave_call", nil); err == nil {
+		t.Fatal("disabled slot component action was admitted")
+	}
+	// Closed non-bound overlay rejects action; open overlay admits it.
+	closedOverlay := nativeui.View{Kind: nativeui.ViewOverlay, Open: false, Children: []nativeui.View{nativeui.SlotNode("stage")}}
+	if _, err := makeApp(nativeui.VStack(0, closedOverlay)).Dispatch(context.Background(), "/", "leave_call", nil); err == nil {
+		t.Fatal("closed overlay slot component action was admitted")
+	}
+	openOverlay := nativeui.View{Kind: nativeui.ViewOverlay, Open: true, Children: []nativeui.View{nativeui.SlotNode("stage")}}
+	if resp, err := makeApp(nativeui.VStack(0, openOverlay)).Dispatch(context.Background(), "/", "leave_call", nil); err != nil || resp.Navigation == nil || resp.Navigation.Kind != "pop" {
+		t.Fatalf("open overlay slot component action failed: resp=%+v err=%v", resp, err)
+	}
+}

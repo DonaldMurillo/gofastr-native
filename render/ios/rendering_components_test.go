@@ -57,14 +57,20 @@ func TestRenderingComponentsHostContracts(test *testing.T) {
 		"GofastrNative.swift": {
 			`var components: [MobileComponent]?`, `MobileComponentExtensions.capabilities()`, `componentViews?.activate(screen.components ?? [])`,
 			`self.screen.components = model.components`, `self.componentViews?.reconcile(model.components ?? [])`,
-			`componentViews?.dispose()`, `let destination = event.destination`, `components?.contains(event) == true`,
+			`componentViews?.dispose()`, `if let action = event.action`, `self.perform(action)`, `self.performViewAction(action)`,
+			`hostView.containsComponentEvent(event)`, `let destination = event.destination`, `components?.contains(event) == true`,
 			`!self.navigationBlocked, stillValid()`, `self.openDestination(destination)`,
+		},
+		"GofastrViewTree.swift": {
+			`func containsComponentEvent(_ event: MobileComponentEvent) -> Bool`,
 		},
 		"GofastrComponentExtensions.swift": {
 			`protocol MobileComponentExtensionFactory`, `protocol MobileComponentExtensionView`, `static func install(`,
+			`let actions: [String: String]`, `var action: String? { component.actions[key] }`,
+			`Set(destinations.keys).isDisjoint(with: actions.keys)`,
 			`func update(payload: String, emit: @escaping (String) -> Void) throws`, `try component.update(payload: model.payload, emit: emit)`,
 			`factory.capabilities()[component.name] == "available"`, `entry.generation == generation`,
-			`entry.component.destinations[event] != nil`, `guard active else { return }`, `component.dispose()`,
+			`entry.component.actions[event] != nil || entry.component.destinations[event] != nil`, `guard active else { return }`, `component.dispose()`,
 		},
 		"GofastrImages.swift":      {`MobileKeyedResources<MobileImageControl>`, `if preview?.data != next.data`, `let action = UIAction { _ in open?(destination) }`},
 		"GofastrAttachments.swift": {`MobileKeyedResources<MobileAttachmentItem>`, `MobileRetainedResource<MobileAudioDocument, MobileAudioPreview>`, `playback.update(file.audio)`},
@@ -94,8 +100,12 @@ final class RenderingProbe {
 }
 
 @main struct RenderingChecks {
-    static func component(_ id: String, payload: String = "{}", name: String = "gofastr.media/v1", destinations: [String: String] = ["image.0": "/allowed"]) throws -> MobileComponent {
-        let bytes = try JSONSerialization.data(withJSONObject: ["id": id, "name": name, "payload": payload, "destinations": destinations])
+    static func component(_ id: String, payload: String = "{}", name: String = "gofastr.media/v1",
+                          destinations: [String: String] = ["image.0": "/allowed"],
+                          actions: [String: String]? = nil) throws -> MobileComponent {
+        var object: [String: Any] = ["id": id, "name": name, "payload": payload, "destinations": destinations]
+        if let actions { object["actions"] = actions }
+        let bytes = try JSONSerialization.data(withJSONObject: object)
         return try JSONDecoder().decode(MobileComponent.self, from: bytes)
     }
 
@@ -109,7 +119,7 @@ final class RenderingProbe {
         precondition(legacy.components == nil)
         let screenData = try JSONSerialization.data(withJSONObject: ["route": "/editor", "title": "Editor", "components": [["id": "media", "name": "gofastr.media/v1", "payload": "{}"]]])
         let screen = try JSONDecoder().decode(MobileScreen.self, from: screenData)
-        precondition(screen.components?.first?.destinations == [:] && screen.images == nil && screen.attachments == nil)
+        precondition(screen.components?.first?.destinations == [:] && screen.components?.first?.actions == [:] && screen.images == nil && screen.attachments == nil)
         let emptyMedia = try screen.components!.first!.decodePayload(GofastrMediaPayload.self)
         precondition(emptyMedia.images == nil)
 
@@ -124,6 +134,12 @@ final class RenderingProbe {
         rejects { _ = try component("routes", destinations: ["image.0": ""]) }
         rejects { _ = try component("routes", destinations: ["image.0": String(repeating: "x", count: 4097)]) }
         rejects { _ = try component("routes", destinations: Dictionary(uniqueKeysWithValues: (0..<201).map { ("event.\($0)", "/allowed") })) }
+        rejects { _ = try component("bad-action-key", destinations: [:], actions: ["../bad": "leave"]) }
+        rejects { _ = try component("bad-action-val", destinations: [:], actions: ["leave": ""]) }
+        rejects { _ = try component("bad-action-space", destinations: [:], actions: ["leave": "bad action"]) }
+        rejects { _ = try component("bad-action-len", destinations: [:], actions: ["leave": String(repeating: "a", count: 129)]) }
+        rejects { _ = try component("overlap", destinations: ["leave": "/done"], actions: ["leave": "leave_call"]) }
+        rejects { _ = try component("too-many-actions", destinations: [:], actions: Dictionary(uniqueKeysWithValues: (0..<201).map { ("act.\($0)", "run") })) }
         rejects { _ = try JSONDecoder().decode(MobileComponent.self, from: Data(#"{"id":"x","name":"gofastr.media/v1","payload":{}}"#.utf8)) }
         rejects { _ = try GofastrMediaPayload.decode(String(repeating: " ", count: limit + 1)) }
 
@@ -157,12 +173,30 @@ final class RenderingProbe {
         queuedBeforeRemap("image.0")
         precondition(events.count == countBeforeRemapCallback, "queued callbacks from the old route map are revoked")
         original.emit("image.0")
-        precondition(events.last!.destination == "/updated")
+        precondition(events.last!.destination == "/updated" && events.last!.action == nil)
+
+        // Action-bound events emit through MobileComponentEvent.action, and action-only updates rebind in place.
+        let withActions = try component("first", destinations: ["image.0": "/updated"], actions: ["leave": "leave_call"])
+        try reconciler.reconcile([withActions, second])
+        precondition(created.count == 2 && reconciler.resources[0] === original && original.disposals == 0)
+        original.emit("leave")
+        let leaveEvent = events.last!
+        precondition(leaveEvent.action == "leave_call" && leaveEvent.destination == nil && reconciler.contains(leaveEvent))
+        let queuedBeforeActionRebind = original.emit
+        let countBeforeActionRebind = events.count
+        let reboundActions = try component("first", destinations: ["image.0": "/updated"], actions: ["leave": "end_all_call"])
+        try reconciler.reconcile([reboundActions, second])
+        precondition(created.count == 2 && reconciler.resources[0] === original && original.disposals == 0)
+        precondition(!reconciler.contains(leaveEvent), "action map updates invalidate prior event generations")
+        queuedBeforeActionRebind("leave")
+        precondition(events.count == countBeforeActionRebind, "old emitter is revoked on action-only update")
+        original.emit("leave")
+        precondition(events.last!.action == "end_all_call" && events.last!.destination == nil)
         let queuedBeforeUpdate = original.emit
         let countBeforeUpdate = events.count
         try reconciler.reconcile([try component("first", payload: #"{"changed":true}"#), second])
         precondition(original.disposals == 0 && original.playing && created.count == 2)
-        precondition(reconciler.resources[0] === original && original.updates == 2 && created[1].updates == 0)
+        precondition(reconciler.resources[0] === original && original.updates == 4 && created[1].updates == 0)
         queuedBeforeUpdate("image.0")
         precondition(events.count == countBeforeUpdate, "payload updates revoke old queued emitters without replacing the resource")
         original.emit("image.0")

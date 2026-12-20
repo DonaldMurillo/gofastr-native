@@ -700,11 +700,15 @@ func validateScreenTheme(theme ScreenTheme) error {
 
 func validateViewTree(root View, actions map[string]Handle, componentIDs map[string]bool) error {
 	count := 0
+	return validateViewTreeWithCount(root, actions, componentIDs, &count)
+}
+
+func validateViewTreeWithCount(root View, actions map[string]Handle, componentIDs map[string]bool, count *int) error {
 	seenIDs := map[string]bool{}
 	var walk func(node View, depth int, scopes localScopes) error
 	walk = func(node View, depth int, scopes localScopes) error {
-		count++
-		if count > maxViewNodes {
+		*count++
+		if *count > maxViewNodes {
 			return fmt.Errorf("nativeui: view tree exceeds maximum %d nodes", maxViewNodes)
 		}
 		if depth > maxViewDepth {
@@ -1605,6 +1609,65 @@ func validRange(v, minVal, maxVal float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= minVal && v <= maxVal
 }
 
+func validHexColorRGB(s string) bool {
+	return len(s) == 7 && validHexColor(s)
+}
+
+func viewReferencesAction(node View, action string) bool {
+	if action == "" {
+		return false
+	}
+	if node.Animation != nil && node.Animation.OnCompleteAction == action {
+		return true
+	}
+	switch node.Kind {
+	case ViewButton, ViewSwitch, ViewSlider, ViewPicker:
+		if node.Action == action {
+			return true
+		}
+	case ViewTextInput:
+		if node.Action == action || node.ChangeAction == action {
+			return true
+		}
+	case ViewOverlay:
+		if node.DismissAction == action {
+			return true
+		}
+	}
+	if g := node.Gestures; g != nil {
+		if g.OnTap != nil && g.OnTap.Action == action {
+			return true
+		}
+		if g.OnHold != nil && g.OnHold.Action == action {
+			return true
+		}
+		if g.OnMultiTap != nil && g.OnMultiTap.Action == action {
+			return true
+		}
+		if g.OnSwipe != nil && g.OnSwipe.Action == action {
+			return true
+		}
+		if g.OnScrub != nil && (g.OnScrub.Action == action || (g.OnScrub.TapHoldAction != "" && g.OnScrub.TapHoldAction == action)) {
+			return true
+		}
+		if g.OnDraw != nil && g.OnDraw.Action == action {
+			return true
+		}
+		if g.DropTarget != nil && g.DropTarget.Action == action {
+			return true
+		}
+		if g.Motion != nil && g.Motion.OnSnap != nil && g.Motion.OnSnap.Action == action {
+			return true
+		}
+	}
+	for _, child := range node.Children {
+		if viewReferencesAction(child, action) {
+			return true
+		}
+	}
+	return false
+}
+
 func viewHasAction(node View, action string) bool {
 	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
 		// A closed overlay shows nothing, so neither it nor its content acts.
@@ -1671,4 +1734,46 @@ func viewDestinations(node View, out *[]string) {
 	for _, child := range node.Children {
 		viewDestinations(child, out)
 	}
+}
+
+func viewHasSlot(node View, componentID string) bool {
+	if node.Kind == ViewSlot && node.ComponentID == componentID {
+		return true
+	}
+	for _, child := range node.Children {
+		if viewHasSlot(child, componentID) {
+			return true
+		}
+	}
+	return false
+}
+
+func viewHasActiveSlot(node View, componentID string) bool {
+	if node.Kind == ViewOverlay && !node.Open && (node.Bindings == nil || node.Bindings.OpenKey == "") {
+		return false
+	}
+	if !node.Disabled && node.Kind == ViewSlot && node.ComponentID == componentID {
+		return true
+	}
+	for _, child := range node.Children {
+		if viewHasActiveSlot(child, componentID) {
+			return true
+		}
+	}
+	return false
+}
+
+func componentHasAction(screen Screen, action string) bool {
+	for _, component := range screen.Components {
+		for _, id := range component.Actions {
+			if id != action {
+				continue
+			}
+			if screen.View != nil && viewHasSlot(*screen.View, component.ID) && !viewHasActiveSlot(*screen.View, component.ID) {
+				continue
+			}
+			return true
+		}
+	}
+	return false
 }

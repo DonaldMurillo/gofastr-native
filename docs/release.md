@@ -163,22 +163,29 @@ The CLI decodes each profile with `security cms -D` and classifies it:
 App Store builds require `--profile release`, `--build-number`, an explicit
 (non-wildcard) App ID on every profile, and `--icon <1024x1024 opaque PNG>`.
 Every profile in one build must have the same kind (all ad hoc or all App Store).
+Increase `--build-number` (`CFBundleVersion`) for successive App Store Connect
+uploads.
 Enterprise distribution is out of scope.
 
 For iOS builds, `--icon` compiles an `AppIcon.appiconset` into `Assets.car`
 and legacy PNGs via `xcrun actool` and merges the icon dictionary into
 `Info.plist`. Each `.app` and `.appex` also receives a `PrivacyInfo.xcprivacy`
 manifest declaring the runtime's required-reason APIs (`UserDefaults`,
-`FileTimestamp`, and `SystemBootTime`); pass `--ios-privacy-manifest <path>` to
-supply your own manifest. Device builds record Xcode and SDK `DT*` metadata
-(`DTCompiler`, `DTPlatformBuild`, `DTPlatformVersion`, `DTSDKBuild`,
+`FileTimestamp`, and `SystemBootTime`). Pass `--ios-privacy-manifest <path>` to
+supply your own manifest. Keep the input icon and manifest outside `--out`
+because packaging cleans generated files there. Device builds record Xcode and
+SDK `DT*` metadata (`DTCompiler`, `DTPlatformBuild`, `DTPlatformVersion`, `DTSDKBuild`,
 `DTSDKName`, `DTXcode`, `DTXcodeBuild`, `BuildMachineOSBuild`) and
-`ITSAppUsesNonExemptEncryption` (default `false`; pass
-`--ios-non-exempt-encryption` to set `true`). App Store signing uses
-`codesign --timestamp` and includes `beta-reports-active` when granted by the
-profile. `run --platform ios-device` refuses App Store profiles because App
-Store IPAs install only through TestFlight or App Store Connect; validate and
-upload the built IPA with `xcrun altool` or Apple Transporter.
+`ITSAppUsesNonExemptEncryption`, which defaults to `false`. Determine the
+app's export-compliance declaration using Apple's guidance and the encryption
+used by the app and its dependencies, including any Go cryptography or TLS.
+Pass `--ios-non-exempt-encryption` when the app uses non-exempt encryption.
+
+Device packaging signs offline with `codesign --timestamp=none` and includes
+`beta-reports-active` for App Store profiles that grant it.
+`run --platform ios-device` refuses App Store profiles. Validate and upload
+the built IPA with `xcrun altool` or Apple Transporter for distribution
+through TestFlight or the App Store.
 
 Each profile must also match `--team-id`, be unexpired, cover `<prefix>.<id>`,
 include the signing certificate, and grant every entitlement the build asks

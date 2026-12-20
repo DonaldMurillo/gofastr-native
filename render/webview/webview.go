@@ -312,6 +312,8 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	if effects != nil {
 		config.Committed = effects.ClearDraft
 	}
+	slottedComponents := make(map[string]bool)
+	composerHTML := composerMarkup(ctx, screen, slottedComponents)
 	controls := []render.HTML{}
 	keys := make([]string, 0, len(screen.Values))
 	for key := range screen.Values {
@@ -377,7 +379,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 	}
 	if screen.Form != nil {
 		controls = append(controls, images, attachments)
-		controls = append(controls, componentMarkup(screen.Components))
+		controls = append(controls, componentMarkup(screen.Components, slottedComponents))
 		if len(details) != 0 {
 			heading := screen.Form.DetailsTitle
 			if heading == "" {
@@ -422,10 +424,11 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		content = append(content, images, attachments)
 		content = append(content, richTextMarkup(screen.RichText))
 	}
-	var slottedComponents map[string]bool
 	if screen.View != nil {
-		var viewHTML render.HTML
-		viewHTML, slottedComponents = viewMarkup(screen)
+		viewHTML, viewSlots := viewMarkup(screen)
+		for id := range viewSlots {
+			slottedComponents[id] = true
+		}
 		content = append(content, viewHTML)
 	}
 	if preview := screen.FilePreview; preview != nil {
@@ -444,18 +447,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		content = append(content, images)
 	}
 	if screen.Form == nil {
-		remaining := screen.Components
-		if len(slottedComponents) > 0 {
-			remaining = make([]extension.Component, 0, len(screen.Components))
-			for _, comp := range screen.Components {
-				if !slottedComponents[comp.ID] {
-					remaining = append(remaining, comp)
-				}
-			}
-		}
-		if len(remaining) > 0 || len(slottedComponents) == 0 {
-			content = append(content, componentMarkup(remaining))
-		}
+		content = append(content, componentMarkup(screen.Components, slottedComponents))
 	}
 	shareAttrs := map[string]string{"class": "gfw-share", "data-gfw-share": ""}
 	if shareText == "" {
@@ -467,9 +459,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		render.Tag("details", shareAttrs,
 			render.Tag("summary", nil, render.Text("Share text · select and copy")),
 			render.Tag("textarea", map[string]string{"readonly": "", "aria-label": "Text to share", "rows": "8"}, render.Text(shareText))))
-	if screen.Composer != nil {
-		content = append(content, composerMarkup(ctx, screen))
-	}
+	content = append(content, composerHTML)
 	if len(screen.Tabs) != 0 {
 		content = append(content, tabMarkup(screen))
 	}
@@ -610,11 +600,17 @@ func hidden(name, value string) render.HTML {
 	return render.VoidTag("input", map[string]string{"type": "hidden", "name": name, "value": value})
 }
 
-func componentMarkup(components []extension.Component) render.HTML {
+func componentMarkup(components []extension.Component, slotted map[string]bool) render.HTML {
 	children := make([]render.HTML, 0, len(components))
 	for _, snapshot := range components {
+		if slotted[snapshot.ID] {
+			continue
+		}
 		children = append(children, render.Tag("div", map[string]string{"data-gfw-component": snapshot.ID,
 			"data-gfw-component-name": snapshot.Name}, render.Text("Loading component…")))
+	}
+	if len(children) == 0 && len(slotted) > 0 {
+		return ""
 	}
 	return render.Tag("div", map[string]string{"data-gfw-components": ""}, children...)
 }
@@ -680,6 +676,8 @@ func valueInput(key, value, kind string) render.HTML {
 func composerActionSVG(icon nativeui.Icon) render.HTML {
 	path := ""
 	switch icon {
+	case nativeui.IconAdd:
+		path = "M12 5v14M5 12h14"
 	case nativeui.IconFile:
 		path = "M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"
 	case nativeui.IconAudio:
@@ -724,16 +722,21 @@ func composerSendArrowSVG() render.HTML {
 }
 
 func composerActionButton(route string, composerDisabled bool, act nativeui.ComposerAction) render.HTML {
-	endpoint := ActionPath + "?" + url.Values{"route": {route}, "action": {act.ID}}.Encode()
+	isClientAction := act.Dictate != nil || act.ActivateTrigger != "" || len(act.Menu) > 0
 	attrs := map[string]string{
 		"type":                         "submit",
 		"class":                        "gfw-composer-action",
-		"formaction":                   endpoint,
-		"formnovalidate":               "",
 		"value":                        act.ID,
 		"aria-label":                   act.Label,
 		"title":                        act.Label,
 		"data-gfw-composer-action-btn": act.ID,
+	}
+	if isClientAction {
+		attrs["type"] = "button"
+	} else {
+		endpoint := ActionPath + "?" + url.Values{"route": {route}, "action": {act.ID}}.Encode()
+		attrs["formaction"] = endpoint
+		attrs["formnovalidate"] = ""
 	}
 	if composerDisabled || act.Disabled {
 		attrs["disabled"] = ""
@@ -745,7 +748,7 @@ func composerActionButton(route string, composerDisabled bool, act nativeui.Comp
 	return render.Tag("button", attrs, content)
 }
 
-func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
+func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[string]bool) render.HTML {
 	composer := screen.Composer
 	if composer == nil {
 		return ""
@@ -766,7 +769,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	if ariaLabel == "" {
 		ariaLabel = "Message"
 	}
-	usesCard := composer.Multiline || len(composer.LeadingActions) > 0 || len(composer.TrailingActions) > 0
+	usesCard := composer.Multiline || composer.Header != nil || len(composer.LeadingActions) > 0 || len(composer.TrailingActions) > 0
 	endpoint := ActionPath + "?" + url.Values{"route": {screen.Route}, "action": {composer.Action}}.Encode()
 	formClass := "gfw-composer"
 	if usesCard {
@@ -785,6 +788,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	}
 	if composer.Multiline {
 		formAttrs["data-gfw-composer-multiline"] = "true"
+	}
+	if len(composer.Triggers) > 0 {
+		formAttrs["data-gfw-composer-triggers"] = "true"
 	}
 	children := []render.HTML{}
 	if token := middleware.TokenFromContext(ctx); token != "" {
@@ -880,7 +886,24 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-trailing", "data-gfw-composer-trailing": ""}, trailingBtns...))
 	rail := render.Tag("div", map[string]string{"class": "gfw-composer-rail", "data-gfw-composer-rail": ""}, railChildren...)
 
-	cardChildren := []render.HTML{inputNode}
+	cardChildren := make([]render.HTML, 0, 4)
+	if composer.Header != nil {
+		comps := make(map[string]extension.Component, len(screen.Components))
+		for _, c := range screen.Components {
+			comps[c.ID] = c
+		}
+		local := nativeui.NewLocalStore()
+		local.Sync(composer.Header)
+		headerAttrs := map[string]string{
+			"class":                    "gfw-composer-header",
+			"data-gfw-composer-header": "",
+		}
+		if composer.Disabled {
+			headerAttrs["data-gfw-disabled"] = "true"
+		}
+		cardChildren = append(cardChildren, render.Tag("div", headerAttrs, renderViewNode(*local.Resolve(composer.Header), comps, slotted)))
+	}
+	cardChildren = append(cardChildren, inputNode)
 	if !composer.Multiline {
 		// Place a non-tabbable, aria-hidden default submit button ahead of the
 		// accessory rail so single-line HTML implicit submission (Return) always

@@ -57,6 +57,17 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`"native.composer.action." + id`,
 		`observeComposerScrollLayout();`,
 		`viewTree.primaryVerticalScrollView()`,
+		`composerHeaderTree.bindNode(headerNode,`,
+		`identify(composerHeaderTree.view(), "native.composer.header");`,
+		`identify(composerTriggerTray, "native.composer.trigger.popover");`,
+		`identify(sheet, "native.composer.trigger.sheet");`,
+		`identify(search, "native.composer.trigger.sheet.search");`,
+		`"native.composer.trigger.item." + item.optString("id", "")`,
+		`static ComposerTriggerMatch composerDetectTrigger(`,
+		`static List<JSONObject> composerFilterTriggerItems(`,
+		`static String composerSerializeTokenizedText(`,
+		`ComposerTokenSpan`,
+		`composerSerializeEditable(composerInput.getText())`,
 	} {
 		if !strings.Contains(text, token) {
 			t.Errorf("GofastrActivity.java lost composer contract token: %s", token)
@@ -123,6 +134,35 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 				composer.TrailingActions = []nativeui.ComposerAction{
 					{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
 				}
+			case "header_triggers":
+				hdr := nativeui.HStack(8, nativeui.TextNode("Quoting note", nil), nativeui.ButtonNode("Clear", "clear_hdr", nil))
+				composer.Header = &hdr
+				composer.Triggers = []nativeui.ComposerTrigger{
+					{
+						Prefix:       "@",
+						Label:        "Members",
+						Presentation: "popover",
+						QueryAction:  "search_members",
+						Items: []nativeui.ComposerTriggerItem{
+							{ID: "u1", Label: "Alice Chen", Subtitle: "Design", Badge: "lead", Keywords: "ui ux", InsertText: "<@u1>", TokenLabel: "@Alice", Tint: "#3B82F6"},
+							{ID: "u2", Label: "Bob Lee", Subtitle: "Infra", Badge: "ops", Action: "pick_member", Values: map[string]string{"dept": "infra"}},
+						},
+					},
+					{
+						Prefix:       "[[",
+						Label:        "Docs",
+						Presentation: "sheet",
+						Items: []nativeui.ComposerTriggerItem{
+							{ID: "d1", Label: "Roadmap 2026", InsertText: "[[d1]]", TokenLabel: "Roadmap"},
+						},
+					},
+					{
+						Prefix:       "/",
+						Label:        "Commands",
+						Presentation: "action",
+						Action:       "run_cmd",
+					},
+				}
 			}
 			return nativeui.Screen{
 				Title:    "Chat",
@@ -134,9 +174,13 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 			"send": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: "Sent"}, nil
 			},
-			"attach": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
-			"locked": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
-			"voice":  func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"attach":         func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"locked":         func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"voice":          func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"clear_hdr":      func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"search_members": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"pick_member":    func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"run_cmd":        func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
 		},
 	})
 	if err != nil {
@@ -220,6 +264,7 @@ public class ComposerHelpersFixture {
         JSONObject custom = new JSONObject(` + renderComposer("custom") + `);
         JSONObject disabled = new JSONObject(` + renderComposer("disabled") + `);
         JSONObject multi = new JSONObject(` + renderComposer("multiline") + `);
+        JSONObject trig = new JSONObject(` + renderComposer("header_triggers") + `);
 
         check("body".equals(composerValueKey(def)), "default valueKey: " + composerValueKey(def));
         check("Send".equals(composerSendLabel(def)), "default sendLabel: " + composerSendLabel(def));
@@ -294,6 +339,38 @@ public class ComposerHelpersFixture {
         check(!composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 100, 64), "scrolled-up viewport shrink does not jump even when autoScroll=true");
         check(composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 560, 64), "near-bottom viewport shrink pins when autoScroll=true");
         check(!composerShouldPinOnViewportShrink(multi, 1200, 320, 600, 0, 560, 64), "viewport growth does not trigger shrink pin");
+
+        // Header forces card layout even on single-line composer.
+        check(composerUsesCardLayout(trig), "composer with header must use card layout");
+
+        // Trigger detection (@, [[ with spaces, ]], email ignored, / action, token overlap ignored).
+        ComposerTriggerMatch mAt = composerDetectTrigger(trig, "Hi @al", 6);
+        check(mAt != null && "@".equals(mAt.prefix) && "al".equals(mAt.query) && mAt.start == 3 && mAt.end == 6, "detect @ trigger");
+        check(composerDetectTrigger(trig, "email foo@bar", 13) == null, "mid-word @ must not trigger");
+        ComposerTriggerMatch mWiki = composerDetectTrigger(trig, "See [[Road map", 14);
+        check(mWiki != null && "[[".equals(mWiki.prefix) && "Road map".equals(mWiki.query) && mWiki.start == 4 && mWiki.end == 14, "[[ allows spaces");
+        check(composerDetectTrigger(trig, "See [[Road map]]", 16) == null, "closed ]] must not trigger");
+        ComposerTriggerMatch mSlash = composerDetectTrigger(trig, "/", 1);
+        check(mSlash != null && "/".equals(mSlash.prefix) && "action".equals(composerTriggerPresentation(mSlash.trigger)), "/ action trigger");
+        List<int[]> tokBounds = Collections.singletonList(new int[]{3, 9});
+        check(composerDetectTrigger(trig, "Hi @Alice", 9, tokBounds) == null, "existing token span must not re-trigger");
+
+        // Trigger item filtering & action/query payloads.
+        List<JSONObject> filtered = composerFilterTriggerItems(mAt.trigger, "ux");
+        check(filtered.size() == 1 && "u1".equals(filtered.get(0).optString("id", "")), "keyword filter matches Alice");
+        List<JSONObject> filteredOps = composerFilterTriggerItems(mAt.trigger, "ops");
+        check(filteredOps.size() == 1 && "u2".equals(filteredOps.get(0).optString("id", "")), "badge filter matches Bob");
+        Map<String, String> itemVals = composerTriggerItemActionValues("@", filteredOps.get(0));
+        check("infra".equals(itemVals.get("dept")) && "@".equals(itemVals.get("trigger")) && "u2".equals(itemVals.get("itemId")), "item action values: " + itemVals);
+        Map<String, String> qVals = composerTriggerQueryValues("@", "al");
+        check("@".equals(qVals.get("trigger")) && "al".equals(qVals.get("query")), "query values: " + qVals);
+
+        // Token serialization replaces display labels with exact wire insertText.
+        String serialized = composerSerializeTokenizedText(
+            "Ask @Alice about Roadmap please",
+            Arrays.asList(new int[]{4, 10}, new int[]{17, 24}),
+            Arrays.asList("<@u1>", "[[d1]]"));
+        check("Ask <@u1> about [[d1]] please".equals(serialized), "serialized tokens: " + serialized);
         System.out.println("PASS");
     }
 }
