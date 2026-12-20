@@ -342,13 +342,22 @@ final class ViewTree {
             BiConsumer<String, Map<String, String>> onAction,
             Consumer<String> onDestination,
             ComponentMount onMountComponent) {
+        JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
+        JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
+        bindNode(viewNode, theme, onAction, onDestination, onMountComponent);
+    }
+
+    void bindNode(
+            JSONObject viewNode,
+            JSONObject theme,
+            BiConsumer<String, Map<String, String>> onAction,
+            Consumer<String> onDestination,
+            ComponentMount onMountComponent) {
         this.onAction = onAction;
         this.onDestination = onDestination;
         this.onMountComponent = onMountComponent;
         watchAnimatorScale();
         watchWindow();
-        JSONObject viewNode = screen == null ? null : screen.optJSONObject("view");
-        JSONObject theme = screen == null ? null : screen.optJSONObject("theme");
         String themeKey = themeKey(theme);
         String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + themeKey;
         if (serialized.equals(lastSerialized) && (viewNode == null || rootMounted != null)) {

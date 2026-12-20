@@ -98,7 +98,7 @@ func TestAndroidDocumentScanHostWiring(t *testing.T) {
 		{"protected screen lock", string(activity), "private void lockProtectedFrames()", "private void reopenLocked()", `services.cancelDocumentScan();`},
 		{"files owner admission", string(activity), "private void apply(Frame ", "private void ack(", `services.files(id,response.optJSONObject("files"),admittedAction,f==current?f:null,`},
 		{"show owner loss", string(activity), "private void show(Frame ", "private void toolbar()", `services.ownerLost(current);`},
-		{"frame disposal owner loss", string(activity), "void dispose() {", "}", `services.ownerLost(this);`},
+		{"frame disposal owner loss", string(activity), "void dispose() {", "\n    }", `services.ownerLost(this);`},
 		{"Services files dispatch", string(services), "public void files(", "private void streamFiles(", `documentScan.start(id, scan.optLong("maxPages", -1), scan.optLong("maxBytes", -1), admittedAction, owner,`},
 		{"Services back", string(services), "boolean back()", "void resume()", `documentScan.cancel()`},
 		{"Services resume", string(services), "void resume()", "void pause()", `documentScan.resume();`},

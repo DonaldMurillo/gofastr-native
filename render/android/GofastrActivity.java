@@ -2294,9 +2294,167 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static boolean composerUsesCardLayout(JSONObject composer) {
         if (composer == null) return false;
         if (composer.optBoolean("multiline", false)) return true;
+        if (composer.optJSONObject("header") != null) return true;
         JSONArray leading = composer.optJSONArray("leadingActions");
         JSONArray trailing = composer.optJSONArray("trailingActions");
         return (leading != null && leading.length() > 0) || (trailing != null && trailing.length() > 0);
+    }
+    static final class ComposerTriggerMatch {
+        final JSONObject trigger;
+        final String prefix;
+        final String query;
+        final int start;
+        final int end;
+        ComposerTriggerMatch(JSONObject trigger, String prefix, String query, int start, int end) {
+            this.trigger = trigger;
+            this.prefix = prefix;
+            this.query = query;
+            this.start = start;
+            this.end = end;
+        }
+    }
+    static String composerTriggerPresentation(JSONObject trigger) {
+        if (trigger == null) return "popover";
+        String p = trigger.optString("presentation", "");
+        return p.isEmpty() ? "popover" : p;
+    }
+    private static boolean composerIsWhitespace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    }
+    private static boolean composerRangeOverlapsTokens(int start, int end, List<int[]> tokenBounds) {
+        if (tokenBounds == null) return false;
+        for (int[] b : tokenBounds) {
+            if (b != null && b.length >= 2 && start < b[1] && end > b[0]) return true;
+        }
+        return false;
+    }
+    static ComposerTriggerMatch composerDetectTrigger(JSONObject composer, String text, int cursor) {
+        return composerDetectTrigger(composer, text, cursor, null);
+    }
+    static ComposerTriggerMatch composerDetectTrigger(JSONObject composer, String text, int cursor, List<int[]> tokenBounds) {
+        if (composer == null || text == null) return null;
+        JSONArray triggers = composer.optJSONArray("triggers");
+        if (triggers == null || triggers.length() == 0) return null;
+        int cur = Math.max(0, Math.min(cursor, text.length()));
+        int lineStart = cur;
+        while (lineStart > 0) {
+            char c = text.charAt(lineStart - 1);
+            if (c == '\n' || c == '\r') break;
+            lineStart--;
+        }
+        int wordStart = cur;
+        while (wordStart > lineStart && !composerIsWhitespace(text.charAt(wordStart - 1))) {
+            wordStart--;
+        }
+        ComposerTriggerMatch best = null;
+        for (int i = 0; i < triggers.length(); i++) {
+            JSONObject trig = triggers.optJSONObject(i);
+            if (trig == null) continue;
+            String prefix = trig.optString("prefix", "");
+            if (prefix.isEmpty()) continue;
+            ComposerTriggerMatch candidate = null;
+            if ("[[".equals(prefix)) {
+                int idx = text.lastIndexOf("[[", cur - 1);
+                if (idx >= lineStart) {
+                    int after = idx + 2;
+                    if (after <= cur) {
+                        String query = text.substring(after, cur);
+                        boolean boundaryOk = idx == lineStart || composerIsWhitespace(text.charAt(idx - 1));
+                        if (boundaryOk && !query.contains("]]") && !composerRangeOverlapsTokens(idx, cur, tokenBounds)) {
+                            candidate = new ComposerTriggerMatch(trig, prefix, query, idx, cur);
+                        }
+                    }
+                }
+            } else {
+                if (wordStart + prefix.length() <= cur && text.startsWith(prefix, wordStart)) {
+                    if (!composerRangeOverlapsTokens(wordStart, cur, tokenBounds)) {
+                        String query = text.substring(wordStart + prefix.length(), cur);
+                        candidate = new ComposerTriggerMatch(trig, prefix, query, wordStart, cur);
+                    }
+                }
+            }
+            if (candidate != null) {
+                if (best == null || candidate.start > best.start
+                        || (candidate.start == best.start && candidate.prefix.length() > best.prefix.length())) {
+                    best = candidate;
+                }
+            }
+        }
+        return best;
+    }
+    static List<JSONObject> composerFilterTriggerItems(JSONObject trigger, String query) {
+        List<JSONObject> prefixMatches = new ArrayList<>();
+        List<JSONObject> otherMatches = new ArrayList<>();
+        if (trigger == null) return prefixMatches;
+        JSONArray items = trigger.optJSONArray("items");
+        if (items == null) return prefixMatches;
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            if (q.isEmpty()) {
+                prefixMatches.add(item);
+                continue;
+            }
+            String label = item.optString("label", "").toLowerCase(Locale.ROOT);
+            if (label.startsWith(q)) {
+                prefixMatches.add(item);
+                continue;
+            }
+            String sub = item.optString("subtitle", "").toLowerCase(Locale.ROOT);
+            String badge = item.optString("badge", "").toLowerCase(Locale.ROOT);
+            String kw = item.optString("keywords", "").toLowerCase(Locale.ROOT);
+            if (label.contains(q) || sub.contains(q) || badge.contains(q) || kw.contains(q)) {
+                otherMatches.add(item);
+            }
+        }
+        prefixMatches.addAll(otherMatches);
+        return prefixMatches;
+    }
+    static Map<String, String> composerTriggerItemActionValues(String prefix, JSONObject item) {
+        Map<String, String> out = new LinkedHashMap<>();
+        if (item != null) {
+            JSONObject vals = item.optJSONObject("values");
+            if (vals != null) {
+                Iterator<String> keys = vals.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = vals.optString(k, "");
+                    out.put(k, v);
+                }
+            }
+            out.put("itemId", item.optString("id", ""));
+        }
+        out.put("trigger", prefix == null ? "" : prefix);
+        return out;
+    }
+    static Map<String, String> composerTriggerQueryValues(String prefix, String query) {
+        Map<String, String> out = new LinkedHashMap<>();
+        out.put("trigger", prefix == null ? "" : prefix);
+        out.put("query", query == null ? "" : query);
+        return out;
+    }
+    static String composerSerializeTokenizedText(String displayText, List<int[]> tokenBounds, List<String> tokenWireValues) {
+        if (displayText == null) return "";
+        if (tokenBounds == null || tokenWireValues == null || tokenBounds.isEmpty()) return displayText;
+        int n = Math.min(tokenBounds.size(), tokenWireValues.size());
+        Integer[] order = new Integer[n];
+        for (int i = 0; i < n; i++) order[i] = i;
+        Arrays.sort(order, (a, b) -> Integer.compare(tokenBounds.get(a)[0], tokenBounds.get(b)[0]));
+        StringBuilder sb = new StringBuilder();
+        int pos = 0;
+        for (int idx : order) {
+            int[] bounds = tokenBounds.get(idx);
+            if (bounds == null || bounds.length < 2) continue;
+            int s = Math.max(pos, Math.min(bounds[0], displayText.length()));
+            int e = Math.max(s, Math.min(bounds[1], displayText.length()));
+            if (s > pos) sb.append(displayText, pos, s);
+            String wire = tokenWireValues.get(idx);
+            if (wire != null) sb.append(wire);
+            pos = e;
+        }
+        if (pos < displayText.length()) sb.append(displayText, pos, displayText.length());
+        return sb.toString();
     }
     static String composerAccessoryIconName(String icon) {
         if (icon == null || icon.isEmpty()) return "";
@@ -2370,8 +2528,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
-        Dialog routeDialog,comboboxDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
+        Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
+        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
+        ViewTree composerHeaderTree;
+        ComposerTriggerMatch composerActiveTrigger;
+        String composerDismissedTriggerKey = "", composerLastActionTriggerKey = "", composerLastQueryKey = "";
+        Runnable composerTriggerQueryTask, composerTriggerSheetRefresh;
+        boolean composerUpdatingInput;
         View.OnLayoutChangeListener composerScrollLayoutListener;
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
@@ -3122,6 +3285,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (composerCard != null && composerCardMode) {
                 composerCard.setBackground(appearance.shape(appearance.surface(), 22, appearance.border()));
             }
+            if (composerHeaderTree != null) {
+                composerHeaderTree.refreshTheme();
+            }
+            if (composerTriggerTray != null) {
+                composerTriggerTray.setBackground(appearance.shape(appearance.surface(), 16, appearance.border()));
+            }
             if (composerInput != null) {
                 composerInput.setTextColor(ink());
                 composerInput.setHintTextColor(muted());
@@ -3133,12 +3302,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             updateComposerSendState();
         }
+        private String composerSerializedInput() {
+            if (composerInput == null || composerInput.getText() == null) return "";
+            return composerSerializeEditable(composerInput.getText());
+        }
         void updateComposerSendState() {
             if (composerInput == null || composerSend == null) return;
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
             boolean disabled = composer == null || composer.optBoolean("disabled", false);
             composerInput.setEnabled(!disabled && !composerSending);
-            String currentText = composerInput.getText() == null ? "" : composerInput.getText().toString();
+            if (composerHeaderContainer != null) {
+                composerHeaderContainer.setAlpha(disabled ? 0.5f : 1.0f);
+            }
+            String currentText = composerSerializedInput();
             boolean canSend = composerCanSubmit(composer, currentText, canAct(this), composerSending);
             composerSend.setEnabled(canSend);
             if (composerCardMode) {
@@ -3170,8 +3346,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void submitComposer() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
-            String raw = composerInput == null || composerInput.getText() == null ? "" : composerInput.getText().toString();
+            String raw = composerSerializedInput();
             if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
+            dismissComposerTriggerUI(false);
             composerSending = true;
             updateComposerSendState();
             // Keep the text until complete confirms the send: a handler
@@ -3187,6 +3364,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     () -> {
                         composerSending = false;
                         if (composerInput != null) composerInput.setText("");
+                        composerActiveTrigger = null;
+                        composerDismissedTriggerKey = "";
+                        composerLastActionTriggerKey = "";
+                        composerLastQueryKey = "";
                         JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
                         if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
                             composerAutoScrollPending = true;
@@ -3198,12 +3379,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             View primary = fullBleedHost != null ? fullBleedHost : scroll;
             if (composer == null) {
                 composerAutoScrollPending = false;
+                dismissComposerTriggerUI(false);
                 detachComposerScrollListener();
+                if (composerHeaderTree != null) {
+                    composerHeaderTree.clear();
+                    composerHeaderTree = null;
+                }
                 if (composerHost != null) {
                     composerHost.removeAllViews();
                     composerHost = null;
                     composerBar = null;
                     composerCard = null;
+                    composerHeaderContainer = null;
+                    composerTriggerTray = null;
+                    composerTriggerList = null;
+                    composerTriggerHeader = null;
                     composerAccessoryRow = null;
                     composerLeadingRow = null;
                     composerTrailingRow = null;
@@ -3221,15 +3411,24 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             boolean wantCard = composerUsesCardLayout(composer);
             boolean wantMultiline = composerIsMultiline(composer);
-            String preservedDraft = "";
+            android.text.SpannableStringBuilder preservedDraft = null;
+            int preservedSelection = -1;
             if (composerHost != null && (composerCardMode != wantCard || composerMultilineMode != wantMultiline)) {
                 if (composerInput != null && composerInput.getText() != null) {
-                    preservedDraft = composerInput.getText().toString();
+                    preservedDraft = new android.text.SpannableStringBuilder(composerInput.getText());
+                    preservedSelection = composerInput.getSelectionStart();
+                }
+                if (composerHeaderTree != null && composerHeaderTree.view().getParent() instanceof ViewGroup) {
+                    ((ViewGroup) composerHeaderTree.view().getParent()).removeView(composerHeaderTree.view());
                 }
                 composerHost.removeAllViews();
                 composerHost = null;
                 composerBar = null;
                 composerCard = null;
+                composerHeaderContainer = null;
+                composerTriggerTray = null;
+                composerTriggerList = null;
+                composerTriggerHeader = null;
                 composerAccessoryRow = null;
                 composerLeadingRow = null;
                 composerTrailingRow = null;
@@ -3246,6 +3445,24 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 composerHost = column();
                 composerBar = column();
                 composerBar.setBackgroundColor(background());
+
+                composerTriggerTray = column();
+                composerTriggerTray.setBackground(appearance.shape(appearance.surface(), 16, appearance.border()));
+                composerTriggerTray.setVisibility(View.GONE);
+                identify(composerTriggerTray, "native.composer.trigger.popover");
+                composerTriggerHeader = text("", 12);
+                appearance.apply(composerTriggerHeader, Appearance.Tone.SECONDARY);
+                composerTriggerHeader.setPadding(dp(12), dp(8), dp(12), dp(4));
+                composerTriggerHeader.setVisibility(View.GONE);
+                composerTriggerTray.addView(composerTriggerHeader, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ScrollView trayScroll = new ScrollView(GofastrActivity.this);
+                composerTriggerList = column();
+                trayScroll.addView(composerTriggerList, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                composerTriggerTray.addView(trayScroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                LinearLayout.LayoutParams trayLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                trayLp.setMargins(dp(12), dp(6), dp(12), dp(4));
+                composerBar.addView(composerTriggerTray, trayLp);
+
                 composerDivider = new View(GofastrActivity.this);
                 composerDivider.setBackgroundColor(appearance.border());
                 composerBar.addView(composerDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
@@ -3275,10 +3492,37 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     }
                 }
                 identify(composerInput, "native.composer.input");
-                if (!preservedDraft.isEmpty()) {
+                if (preservedDraft != null && preservedDraft.length() > 0) {
+                    composerUpdatingInput = true;
                     composerInput.setText(preservedDraft);
+                    if (preservedSelection >= 0 && preservedSelection <= preservedDraft.length()) {
+                        composerInput.setSelection(preservedSelection);
+                    }
+                    composerUpdatingInput = false;
                 }
-                composerInput.addTextChangedListener(watcher(next -> updateComposerSendState()));
+                composerInput.addTextChangedListener(new TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+                    @Override public void afterTextChanged(Editable e) {
+                        if (composerUpdatingInput) return;
+                        // Atomic deletion of any partially edited inline token span.
+                        if (e != null) {
+                            ComposerTokenSpan[] spans = e.getSpans(0, e.length(), ComposerTokenSpan.class);
+                            for (ComposerTokenSpan span : spans) {
+                                int s = e.getSpanStart(span);
+                                int end = e.getSpanEnd(span);
+                                if (s >= 0 && end >= s && (end - s) != span.displayLength) {
+                                    composerUpdatingInput = true;
+                                    e.removeSpan(span);
+                                    if (end > s) e.delete(s, end);
+                                    composerUpdatingInput = false;
+                                }
+                            }
+                        }
+                        updateComposerSendState();
+                        evaluateComposerTriggers(true);
+                    }
+                });
                 composerInput.setOnEditorActionListener((v, actionId, event) -> {
                     if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
                             event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
@@ -3290,6 +3534,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     return false;
                 });
                 composerInput.setOnKeyListener((v, keyCode, event) -> {
+                    if (event != null && event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                            && keyCode == android.view.KeyEvent.KEYCODE_ESCAPE
+                            && composerTriggerTray != null && composerTriggerTray.getVisibility() == View.VISIBLE) {
+                        dismissComposerTriggerUI(true);
+                        return true;
+                    }
                     if (composerMultilineMode && event != null
                             && event.getAction() == android.view.KeyEvent.ACTION_DOWN
                             && keyCode == android.view.KeyEvent.KEYCODE_ENTER
@@ -3304,6 +3554,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerCard = column();
                     composerCard.setBackground(appearance.shape(appearance.surface(), 22, appearance.border()));
                     composerCard.setPadding(dp(12), dp(8), dp(10), dp(8));
+
+                    composerHeaderContainer = column();
+                    composerHeaderContainer.setVisibility(View.GONE);
+                    LinearLayout.LayoutParams headerLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    headerLp.bottomMargin = dp(4);
+                    composerCard.addView(composerHeaderContainer, headerLp);
+
                     composerInput.setBackground(null);
                     composerInput.setPadding(dp(4), dp(6), dp(4), dp(6));
                     composerCard.addView(composerInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -3346,6 +3603,46 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerSend.setPadding(dp(16), dp(10), dp(16), dp(10));
                     row.addView(composerSend, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                     composerBar.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            }
+            if (composerCardMode && composerHeaderContainer != null) {
+                JSONObject headerNode = composer.optJSONObject("header");
+                if (headerNode != null) {
+                    if (composerHeaderTree == null) {
+                        composerHeaderTree = new ViewTree(GofastrActivity.this);
+                        identify(composerHeaderTree.view(), "native.composer.header");
+                    }
+                    if (composerHeaderTree.view().getParent() != composerHeaderContainer) {
+                        if (composerHeaderTree.view().getParent() instanceof ViewGroup) {
+                            ((ViewGroup) composerHeaderTree.view().getParent()).removeView(composerHeaderTree.view());
+                        }
+                        composerHeaderContainer.removeAllViews();
+                        composerHeaderContainer.addView(composerHeaderTree.view(), new LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    }
+                    composerHeaderTree.bindNode(headerNode, screen == null ? null : screen.optJSONObject("theme"),
+                            (act, extra) -> {
+                                JSONObject cur = screen == null ? null : screen.optJSONObject("composer");
+                                if (this == current && !composerSending && cur != null && !cur.optBoolean("disabled", false)) {
+                                    viewAction(this, act, extra);
+                                }
+                            },
+                            dest -> {
+                                JSONObject cur = screen == null ? null : screen.optJSONObject("composer");
+                                if (this == current && !composerSending && cur != null && !cur.optBoolean("disabled", false)) {
+                                    navigate(dest);
+                                }
+                            },
+                            compId -> {
+                                ComponentSlot slot = components.get(compId);
+                                return slot == null ? null : slot.component.view();
+                            });
+                    composerHeaderContainer.setVisibility(View.VISIBLE);
+                } else {
+                    if (composerHeaderTree != null) {
+                        composerHeaderTree.clear();
+                    }
+                    composerHeaderContainer.setVisibility(View.GONE);
                 }
             }
             if (composerCardMode && composerLeadingRow != null && composerTrailingRow != null) {
@@ -3410,6 +3707,302 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             composerSend.setContentDescription(sendLabel);
             composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
             updateComposerSendState();
+            evaluateComposerTriggers(false);
+            if (composerTriggerSheetRefresh != null) {
+                composerTriggerSheetRefresh.run();
+            }
+        }
+        private int parseComposerTint(String hex) {
+            if (hex != null && hex.length() == 7 && hex.charAt(0) == '#') {
+                try { return Color.parseColor(hex); } catch (IllegalArgumentException ignored) {}
+            }
+            return accent();
+        }
+        private void dismissComposerTriggerUI(boolean rememberDismissed) {
+            if (rememberDismissed && composerActiveTrigger != null) {
+                composerDismissedTriggerKey = composerActiveTrigger.prefix + "@" + composerActiveTrigger.start;
+            }
+            composerActiveTrigger = null;
+            if (composerTriggerQueryTask != null) {
+                main.removeCallbacks(composerTriggerQueryTask);
+                composerTriggerQueryTask = null;
+            }
+            if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+            if (composerTriggerDialog != null) {
+                composerTriggerDialog.dismiss();
+                composerTriggerDialog = null;
+                composerTriggerSheetRefresh = null;
+            }
+        }
+        private void scheduleComposerTriggerQuery(JSONObject trigger, String query) {
+            if (trigger == null || composerSending) return;
+            String queryAction = trigger.optString("queryAction", "");
+            if (queryAction.isEmpty()) return;
+            String prefix = trigger.optString("prefix", "");
+            String key = prefix + "\0" + (query == null ? "" : query);
+            if (key.equals(composerLastQueryKey)) return;
+            if (composerTriggerQueryTask != null) main.removeCallbacks(composerTriggerQueryTask);
+            composerTriggerQueryTask = () -> {
+                composerTriggerQueryTask = null;
+                if (retired || this != current || composerSending) return;
+                composerLastQueryKey = key;
+                action(this, queryAction, composerTriggerQueryValues(prefix, query));
+            };
+            main.postDelayed(composerTriggerQueryTask, 180);
+        }
+        private void evaluateComposerTriggers(boolean allowSideEffects) {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            if (composer == null || composer.optBoolean("disabled", false) || composerSending || composerInput == null) {
+                if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+                composerActiveTrigger = null;
+                return;
+            }
+            Editable editable = composerInput.getText();
+            String text = editable == null ? "" : editable.toString();
+            int cursor = Math.max(0, composerInput.getSelectionStart());
+            List<int[]> tokenBounds = composerTokenBounds(editable);
+            ComposerTriggerMatch match = composerDetectTrigger(composer, text, cursor, tokenBounds);
+            if (match == null) {
+                composerActiveTrigger = null;
+                composerDismissedTriggerKey = "";
+                composerLastActionTriggerKey = "";
+                composerLastQueryKey = "";
+                if (composerTriggerQueryTask != null) {
+                    main.removeCallbacks(composerTriggerQueryTask);
+                    composerTriggerQueryTask = null;
+                }
+                if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+                return;
+            }
+            String spanKey = match.prefix + "@" + match.start;
+            if (spanKey.equals(composerDismissedTriggerKey)) {
+                composerActiveTrigger = null;
+                if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+                return;
+            }
+            composerActiveTrigger = match;
+            String presentation = composerTriggerPresentation(match.trigger);
+            if ("action".equals(presentation)) {
+                if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+                if (!allowSideEffects || !canAct(this) || spanKey.equals(composerLastActionTriggerKey)) return;
+                String act = match.trigger.optString("action", "");
+                if (act.isEmpty()) return;
+                composerLastActionTriggerKey = spanKey;
+                composerUpdatingInput = true;
+                if (editable != null && match.start >= 0 && match.end <= editable.length()) {
+                    editable.delete(match.start, match.end);
+                }
+                composerUpdatingInput = false;
+                composerActiveTrigger = null;
+                updateComposerSendState();
+                action(this, act, Collections.singletonMap("trigger", match.prefix));
+            } else if ("sheet".equals(presentation)) {
+                if (composerTriggerTray != null) composerTriggerTray.setVisibility(View.GONE);
+                if (allowSideEffects && composerTriggerDialog == null) {
+                    showComposerTriggerSheet(match);
+                    scheduleComposerTriggerQuery(match.trigger, match.query);
+                }
+            } else {
+                List<JSONObject> items = composerFilterTriggerItems(match.trigger, match.query);
+                renderComposerTriggerPopover(match, items);
+                if (allowSideEffects) {
+                    scheduleComposerTriggerQuery(match.trigger, match.query);
+                }
+            }
+        }
+        private View buildComposerTriggerRow(JSONObject item, Runnable onClick) {
+            LinearLayout itemRow = row();
+            itemRow.setGravity(Gravity.CENTER_VERTICAL);
+            itemRow.setPadding(dp(12), dp(9), dp(12), dp(9));
+            itemRow.setBackground(appearance.ripple(Color.TRANSPARENT, 10, 0));
+            identify(itemRow, "native.composer.trigger.item." + item.optString("id", ""));
+            int tintColor = parseComposerTint(item.optString("tint", ""));
+            String icon = composerAccessoryIconName(item.optString("icon", ""));
+            if (!icon.isEmpty()) {
+                ImageView iv = new ImageView(GofastrActivity.this);
+                iv.setImageDrawable(appearance.icon(icon, tintColor, 18));
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(20), dp(20));
+                ilp.rightMargin = dp(10);
+                itemRow.addView(iv, ilp);
+            }
+            LinearLayout copy = column();
+            TextView lbl = text(item.optString("label", ""), 15);
+            lbl.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            copy.addView(lbl);
+            String sub = item.optString("subtitle", "");
+            if (!sub.isEmpty()) {
+                TextView subView = text(sub, 12);
+                appearance.apply(subView, Appearance.Tone.SECONDARY);
+                copy.addView(subView);
+            }
+            itemRow.addView(copy, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            String badge = item.optString("badge", "");
+            if (!badge.isEmpty()) {
+                TextView badgeView = text(badge, 12);
+                badgeView.setTextColor(tintColor);
+                int bgTint = Color.argb(42, Color.red(tintColor), Color.green(tintColor), Color.blue(tintColor));
+                badgeView.setBackground(appearance.shape(bgTint, 8, 0));
+                badgeView.setPadding(dp(7), dp(2), dp(7), dp(2));
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                blp.leftMargin = dp(8);
+                itemRow.addView(badgeView, blp);
+            }
+            itemRow.setOnClickListener(v -> onClick.run());
+            return itemRow;
+        }
+        private void renderComposerTriggerPopover(ComposerTriggerMatch match, List<JSONObject> items) {
+            if (composerTriggerTray == null || composerTriggerList == null) return;
+            if (items.isEmpty()) {
+                composerTriggerTray.setVisibility(View.GONE);
+                return;
+            }
+            String label = match.trigger.optString("label", "");
+            if (composerTriggerHeader != null) {
+                if (!label.isEmpty()) {
+                    composerTriggerHeader.setText(label);
+                    composerTriggerHeader.setVisibility(View.VISIBLE);
+                } else {
+                    composerTriggerHeader.setVisibility(View.GONE);
+                }
+            }
+            composerTriggerList.removeAllViews();
+            int limit = Math.min(items.size(), 6);
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = items.get(i);
+                composerTriggerList.addView(buildComposerTriggerRow(item, () -> selectComposerTriggerItem(item, match)),
+                        new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            composerTriggerTray.setVisibility(View.VISIBLE);
+        }
+        private void showComposerTriggerSheet(ComposerTriggerMatch initialMatch) {
+            if (retired || composerTriggerDialog != null) return;
+            Dialog dialog = new Dialog(GofastrActivity.this);
+            composerTriggerDialog = dialog;
+            dialog.setOnDismissListener(d -> {
+                if (composerTriggerDialog == dialog) {
+                    composerTriggerDialog = null;
+                    composerTriggerSheetRefresh = null;
+                }
+            });
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            LinearLayout sheet = column();
+            sheet.setPadding(dp(16), dp(14), dp(16), dp(16));
+            sheet.setBackground(appearance.shape(background(), 18, 0));
+            identify(sheet, "native.composer.trigger.sheet");
+
+            LinearLayout top = row();
+            String title = initialMatch.trigger.optString("label", "");
+            if (title.isEmpty()) title = initialMatch.prefix;
+            TextView heading = text(title, 18);
+            heading.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            top.addView(heading, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            Button cancel = button("Cancel", "native.composer.trigger.sheet.cancel", v -> {
+                dismissComposerTriggerUI(true);
+            });
+            top.addView(cancel);
+            sheet.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            EditText search = new EditText(GofastrActivity.this);
+            search.setSingleLine(true);
+            search.setTextSize(16);
+            search.setHint("Search…");
+            search.setText(initialMatch.query);
+            search.setSelection(search.getText().length());
+            search.setPadding(dp(12), dp(10), dp(12), dp(10));
+            appearance.apply(search, Appearance.Tone.INPUT);
+            identify(search, "native.composer.trigger.sheet.search");
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            slp.topMargin = dp(10);
+            slp.bottomMargin = dp(8);
+            sheet.addView(search, slp);
+
+            ScrollView scroller = new ScrollView(GofastrActivity.this);
+            LinearLayout listBox = column();
+            scroller.addView(listBox, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            sheet.addView(scroller, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            Runnable rebuild = () -> {
+                if (retired) return;
+                JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
+                JSONObject latestTrigger = initialMatch.trigger;
+                if (currentComposer != null) {
+                    JSONArray arr = currentComposer.optJSONArray("triggers");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject cand = arr.optJSONObject(i);
+                            if (cand != null && initialMatch.prefix.equals(cand.optString("prefix", ""))) {
+                                latestTrigger = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+                String q = search.getText() == null ? "" : search.getText().toString();
+                List<JSONObject> filtered = composerFilterTriggerItems(latestTrigger, q);
+                listBox.removeAllViews();
+                for (JSONObject item : filtered) {
+                    listBox.addView(buildComposerTriggerRow(item, () -> {
+                        dialog.dismiss();
+                        selectComposerTriggerItem(item, initialMatch);
+                    }), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            };
+            composerTriggerSheetRefresh = rebuild;
+            search.addTextChangedListener(watcher(q -> {
+                rebuild.run();
+                scheduleComposerTriggerQuery(initialMatch.trigger, q);
+            }));
+            rebuild.run();
+
+            dialog.setContentView(sheet);
+            Window win = dialog.getWindow();
+            if (win != null) {
+                win.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, Math.min(dp(520), getResources().getDisplayMetrics().heightPixels * 3 / 4));
+            }
+            dialog.show();
+        }
+        private void selectComposerTriggerItem(JSONObject item, ComposerTriggerMatch match) {
+            if (item == null || match == null || composerInput == null) return;
+            dismissComposerTriggerUI(false);
+            composerDismissedTriggerKey = "";
+            composerLastQueryKey = "";
+            Editable editable = composerInput.getText();
+            if (editable == null) return;
+            int start = Math.max(0, Math.min(match.start, editable.length()));
+            int end = Math.max(start, Math.min(match.end, editable.length()));
+            boolean nextIsWs = end < editable.length() && composerIsWhitespace(editable.charAt(end));
+            String insertText = item.optString("insertText", "");
+            String tokenLabel = item.optString("tokenLabel", "");
+            composerUpdatingInput = true;
+            if (!insertText.isEmpty()) {
+                if (!tokenLabel.isEmpty()) {
+                    boolean endsWithSpace = insertText.endsWith(" ");
+                    String wire = endsWithSpace ? insertText.substring(0, insertText.length() - 1) : insertText;
+                    int tint = parseComposerTint(item.optString("tint", ""));
+                    int bg = Color.argb(46, Color.red(tint), Color.green(tint), Color.blue(tint));
+                    android.text.SpannableStringBuilder tokenText = new android.text.SpannableStringBuilder(tokenLabel);
+                    tokenText.setSpan(new ComposerTokenSpan(tokenLabel, wire, tint, bg, dp(6), dp(8)),
+                            0, tokenLabel.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    if (endsWithSpace || (!insertText.endsWith("\n") && !nextIsWs)) {
+                        tokenText.append(" ");
+                    }
+                    editable.replace(start, end, tokenText);
+                    composerInput.setSelection(Math.min(start + tokenText.length(), editable.length()));
+                } else {
+                    editable.replace(start, end, insertText);
+                    composerInput.setSelection(Math.min(start + insertText.length(), editable.length()));
+                }
+            } else {
+                editable.delete(start, end);
+                composerInput.setSelection(Math.min(start, editable.length()));
+            }
+            composerUpdatingInput = false;
+            updateComposerSendState();
+            String itemAction = item.optString("action", "");
+            if (!itemAction.isEmpty() && canAct(this)) {
+                action(this, itemAction, composerTriggerItemActionValues(match.prefix, item));
+            }
         }
         private View buildComposerAccessoryButton(JSONObject act) {
             String id = act.optString("id", "");
@@ -3507,7 +4100,79 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { detachComposerScrollListener(); queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+    }
+    private static final class ComposerTokenSpan extends android.text.style.ReplacementSpan {
+        final String label;
+        final String wireText;
+        final int displayLength;
+        final int fgColor;
+        final int bgColor;
+        final float padH;
+        final float radius;
+        ComposerTokenSpan(String label, String wireText, int fgColor, int bgColor, float padH, float radius) {
+            this.label = label;
+            this.wireText = wireText;
+            this.displayLength = label.length();
+            this.fgColor = fgColor;
+            this.bgColor = bgColor;
+            this.padH = padH;
+            this.radius = radius;
+        }
+        @Override public int getSize(android.graphics.Paint paint, CharSequence text, int start, int end, android.graphics.Paint.FontMetricsInt fm) {
+            boolean prevFakeBold = paint.isFakeBoldText();
+            paint.setFakeBoldText(true);
+            int width = Math.round(paint.measureText(label) + padH * 2f + 4f);
+            paint.setFakeBoldText(prevFakeBold);
+            return width;
+        }
+        @Override public void draw(android.graphics.Canvas canvas, CharSequence text, int start, int end, float x, int top, int y, int bottom, android.graphics.Paint paint) {
+            int savedColor = paint.getColor();
+            boolean prevFakeBold = paint.isFakeBoldText();
+            paint.setFakeBoldText(true);
+            float textWidth = paint.measureText(label);
+            android.graphics.Paint.FontMetrics fm = paint.getFontMetrics();
+            float rectTop = y + fm.ascent - 2f;
+            float rectBottom = y + fm.descent + 2f;
+            android.graphics.RectF rect = new android.graphics.RectF(x + 2f, rectTop, x + 2f + textWidth + padH * 2f, rectBottom);
+            paint.setColor(bgColor);
+            canvas.drawRoundRect(rect, radius, radius, paint);
+            paint.setColor(fgColor);
+            canvas.drawText(label, x + 2f + padH, y, paint);
+            paint.setColor(savedColor);
+            paint.setFakeBoldText(prevFakeBold);
+        }
+    }
+    private static List<int[]> composerTokenBounds(CharSequence text) {
+        if (!(text instanceof android.text.Spanned)) return Collections.emptyList();
+        android.text.Spanned spanned = (android.text.Spanned) text;
+        ComposerTokenSpan[] spans = spanned.getSpans(0, spanned.length(), ComposerTokenSpan.class);
+        if (spans == null || spans.length == 0) return Collections.emptyList();
+        List<int[]> bounds = new ArrayList<>(spans.length);
+        for (ComposerTokenSpan span : spans) {
+            int s = spanned.getSpanStart(span);
+            int e = spanned.getSpanEnd(span);
+            if (s >= 0 && e > s) bounds.add(new int[]{s, e});
+        }
+        return bounds;
+    }
+    private static String composerSerializeEditable(CharSequence text) {
+        if (text == null) return "";
+        if (!(text instanceof android.text.Spanned)) return text.toString();
+        android.text.Spanned spanned = (android.text.Spanned) text;
+        ComposerTokenSpan[] spans = spanned.getSpans(0, spanned.length(), ComposerTokenSpan.class);
+        if (spans == null || spans.length == 0) return text.toString();
+        List<int[]> bounds = new ArrayList<>(spans.length);
+        List<String> wires = new ArrayList<>(spans.length);
+        for (ComposerTokenSpan span : spans) {
+            int s = spanned.getSpanStart(span);
+            int e = spanned.getSpanEnd(span);
+            if (s >= 0 && e > s) {
+                bounds.add(new int[]{s, e});
+                wires.add(span.wireText);
+            }
+        }
+        return composerSerializeTokenizedText(text.toString(), bounds, wires);
     }
     private static class ComponentSlot {
         final String name;

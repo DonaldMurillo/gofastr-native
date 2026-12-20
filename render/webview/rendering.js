@@ -57,11 +57,12 @@
         const snapshot = snapshots.find(item => item.id === identifier);
         if (!snapshot || snapshot.name !== entry.snapshot.name) { release(entry); entries.delete(identifier); }
       }
-      const viewRoot = root.querySelector('[data-gfw-view]');
+      const viewRoots = Array.from(root.querySelectorAll('[data-gfw-view], [data-gfw-composer-header]'));
       const findSlottedHost = id => {
-        if (!viewRoot) return null;
-        for (const el of viewRoot.querySelectorAll('[data-gfw-component]')) {
-          if (el.getAttribute('data-gfw-component') === id) return el;
+        for (const viewRoot of viewRoots) {
+          for (const el of viewRoot.querySelectorAll('[data-gfw-component]')) {
+            if (el.getAttribute('data-gfw-component') === id) return el;
+          }
         }
         return null;
       };

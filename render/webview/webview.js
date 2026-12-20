@@ -364,6 +364,9 @@
     showImages(root, state, reply.screen?.images || []);
     showAttachments(root, state, reply.screen?.attachments || []);
     showComponents(root, state, reply.screen?.components || []);
+    if (reply.screen && (reply.screen.composer?.header || state.config.composer?.header)) {
+      showComposer(root, state, reply.screen.composer);
+    }
     if (reply.screen) {
       showProgress(root, state, reply.screen.progress);
       showRichText(root, state, reply.screen.richText);
@@ -908,16 +911,554 @@
     }
   };
 
+  const isValidComposerTint = (hex) => typeof hex === 'string' && /^#[0-9a-fA-F]{6}$/.test(hex);
+
+  const serializeComposerValue = (state, raw) => {
+    const text = typeof raw === 'string' ? raw : '';
+    const tokens = Array.isArray(state?.composerTokens) ? state.composerTokens : [];
+    if (!tokens.length) return text;
+    const sorted = [...tokens].sort((a, b) => a.start - b.start);
+    let out = '';
+    let pos = 0;
+    for (const tok of sorted) {
+      if (typeof tok.start !== 'number' || typeof tok.end !== 'number') continue;
+      if (tok.start < pos || tok.end > text.length || tok.end <= tok.start) continue;
+      if (text.slice(tok.start, tok.end) !== tok.label) continue;
+      if (tok.start > pos) out += text.slice(pos, tok.start);
+      out += tok.wire;
+      pos = tok.end;
+    }
+    if (pos < text.length) out += text.slice(pos);
+    return out;
+  };
+
+  const renderComposerTokenPills = (root, state, form, input) => {
+    if (!form) return;
+    const tokens = Array.isArray(state?.composerTokens) ? state.composerTokens : [];
+    const card = form.querySelector('.gfw-composer-card') || form;
+    let bar = form.querySelector('[data-gfw-composer-tokens]');
+    if (!tokens.length) {
+      if (bar) bar.remove();
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      setElementClass(bar, 'gfw-composer-tokens');
+      bar.setAttribute('data-gfw-composer-tokens', '');
+      const rail = card.querySelector('[data-gfw-composer-rail]');
+      if (rail && rail.parentElement === card) card.insertBefore(bar, rail);
+      else card.append(bar);
+    }
+    const pills = tokens.map((tok, index) => {
+      const chip = document.createElement('span');
+      setElementClass(chip, 'gfw-composer-token');
+      chip.setAttribute('data-gfw-composer-token', tok.wire);
+      if (isValidComposerTint(tok.tint)) {
+        chip.style ||= {};
+        if (typeof chip.style.setProperty === 'function') chip.style.setProperty('--gfw-token-tint', tok.tint);
+        else chip.style['--gfw-token-tint'] = tok.tint;
+      }
+      const lbl = document.createElement('span');
+      lbl.textContent = tok.label;
+      const rm = document.createElement('button');
+      rm.setAttribute('type', 'button');
+      setElementClass(rm, 'gfw-composer-token-remove');
+      rm.setAttribute('aria-label', 'Remove ' + tok.label);
+      rm.textContent = '×';
+      rm.addEventListener('click', (e) => {
+        e.preventDefault();
+        if (!input || state?.busy || state?.config?.composer?.disabled) return;
+        const cur = typeof input.value === 'string' ? input.value : '';
+        const s = tok.start;
+        let end = tok.end;
+        if (end < cur.length && cur[end] === ' ') end++;
+        const nextVal = cur.slice(0, s) + cur.slice(end);
+        const delta = -(end - s);
+        state.composerTokens = tokens
+          .filter((_, idx) => idx !== index)
+          .map(t => t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t);
+        input.value = nextVal;
+        state.composerPrevValue = nextVal;
+        renderComposerTokenPills(root, state, form, input);
+        resizeComposerInput(root, state, input);
+        syncComposerSend(root, state);
+        input.focus?.({ preventScroll: true });
+      });
+      chip.append(lbl, rm);
+      return chip;
+    });
+    bar.replaceChildren(...pills);
+  };
+
+  const syncComposerTokensOnEdit = (state, input) => {
+    if (!state || !input) return;
+    const next = typeof input.value === 'string' ? input.value : '';
+    const prev = typeof state.composerPrevValue === 'string' ? state.composerPrevValue : '';
+    const tokens = Array.isArray(state.composerTokens) ? state.composerTokens : [];
+    if (!tokens.length || next === prev) {
+      state.composerPrevValue = next;
+      return;
+    }
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (prefix < minLen && prev[prefix] === next[prefix]) prefix++;
+    let suffix = 0;
+    while (suffix < (minLen - prefix) && prev[prev.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
+    const editStart = prefix;
+    const editOldEnd = prev.length - suffix;
+    const editNewEnd = next.length - suffix;
+    const delta = editNewEnd - editOldEnd;
+
+    let adjustedValue = next;
+    let extraShift = 0;
+    const kept = [];
+    for (const tok of [...tokens].sort((a, b) => a.start - b.start)) {
+      if (tok.end <= editStart) {
+        kept.push({ ...tok, start: tok.start + extraShift, end: tok.end + extraShift });
+      } else if (tok.start >= editOldEnd) {
+        kept.push({ ...tok, start: tok.start + delta + extraShift, end: tok.end + delta + extraShift });
+      } else {
+        // Edit intersected this token: remove leftover token fragments outside
+        // the newly typed replacement [editStart, editNewEnd).
+        if (tok.end > editOldEnd) {
+          const sufStart = editNewEnd + extraShift;
+          const sufEnd = Math.min(adjustedValue.length, tok.end + delta + extraShift);
+          if (sufEnd > sufStart) {
+            adjustedValue = adjustedValue.slice(0, sufStart) + adjustedValue.slice(sufEnd);
+            extraShift -= (sufEnd - sufStart);
+          }
+        }
+        if (tok.start < editStart) {
+          const preStart = Math.max(0, tok.start + extraShift);
+          const preEnd = Math.min(adjustedValue.length, editStart + extraShift);
+          if (preEnd > preStart) {
+            adjustedValue = adjustedValue.slice(0, preStart) + adjustedValue.slice(preEnd);
+            extraShift -= (preEnd - preStart);
+          }
+        }
+      }
+    }
+    state.composerTokens = kept.filter(t => t.start >= 0 && t.end <= adjustedValue.length && adjustedValue.slice(t.start, t.end) === t.label);
+    if (adjustedValue !== next) {
+      input.value = adjustedValue;
+      const pos = Math.max(0, Math.min(editStart, adjustedValue.length));
+      try { input.setSelectionRange?.(pos, pos); } catch {}
+    }
+    state.composerPrevValue = adjustedValue;
+  };
+
+  const isComposerWS = (ch) => ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+
+  const detectComposerTrigger = (composer, text, cursor, tokens) => {
+    const triggers = Array.isArray(composer?.triggers) ? composer.triggers : [];
+    if (!triggers.length || typeof text !== 'string') return null;
+    const cur = Math.max(0, Math.min(typeof cursor === 'number' ? cursor : text.length, text.length));
+    let lineStart = cur;
+    while (lineStart > 0 && text[lineStart - 1] !== '\n' && text[lineStart - 1] !== '\r') lineStart--;
+    let wordStart = cur;
+    while (wordStart > lineStart && !isComposerWS(text[wordStart - 1])) wordStart--;
+    const overlapsToken = (s, e) => Array.isArray(tokens) && tokens.some(t => s < t.end && e > t.start);
+
+    let best = null;
+    for (const trigger of triggers) {
+      if (!trigger || typeof trigger.prefix !== 'string' || !trigger.prefix.length) continue;
+      const prefix = trigger.prefix;
+      let candidate = null;
+      if (prefix === '[[') {
+        const idx = text.lastIndexOf('[[', cur - 1);
+        if (idx >= lineStart && idx + 2 <= cur) {
+          const query = text.slice(idx + 2, cur);
+          const boundaryOk = idx === lineStart || isComposerWS(text[idx - 1]);
+          if (boundaryOk && !query.includes(']]') && !overlapsToken(idx, cur)) {
+            candidate = { trigger, prefix, query, start: idx, end: cur };
+          }
+        }
+      } else if (wordStart + prefix.length <= cur && text.slice(wordStart, wordStart + prefix.length) === prefix) {
+        if (!overlapsToken(wordStart, cur)) {
+          candidate = { trigger, prefix, query: text.slice(wordStart + prefix.length, cur), start: wordStart, end: cur };
+        }
+      }
+      if (candidate) {
+        if (!best || candidate.start > best.start || (candidate.start === best.start && candidate.prefix.length > best.prefix.length)) {
+          best = candidate;
+        }
+      }
+    }
+    return best;
+  };
+
+  const filterComposerTriggerItems = (trigger, query) => {
+    const items = Array.isArray(trigger?.items) ? trigger.items : [];
+    const q = (typeof query === 'string' ? query : '').trim().toLowerCase();
+    if (!q) return items;
+    const prefixMatches = [];
+    const otherMatches = [];
+    for (const item of items) {
+      if (!item || typeof item.label !== 'string') continue;
+      const lbl = item.label.toLowerCase();
+      if (lbl.startsWith(q)) {
+        prefixMatches.push(item);
+        continue;
+      }
+      const sub = typeof item.subtitle === 'string' ? item.subtitle.toLowerCase() : '';
+      const badge = typeof item.badge === 'string' ? item.badge.toLowerCase() : '';
+      const kw = typeof item.keywords === 'string' ? item.keywords.toLowerCase() : '';
+      if (lbl.includes(q) || sub.includes(q) || badge.includes(q) || kw.includes(q)) {
+        otherMatches.push(item);
+      }
+    }
+    return [...prefixMatches, ...otherMatches];
+  };
+
+  const closeComposerTriggerPopover = (root, state, rememberDismissed = false) => {
+    if (rememberDismissed && state?.composerTriggerMatch) {
+      state.composerDismissedTriggerKey = state.composerTriggerMatch.prefix + '@' + state.composerTriggerMatch.start;
+    }
+    if (state) {
+      state.composerTriggerMatch = null;
+      state.composerTriggerItems = [];
+      state.composerTriggerIndex = 0;
+    }
+    root?.querySelector?.('[data-gfw-composer-popover]')?.remove();
+  };
+
+  const closeComposerTriggerSheet = (root, state, rememberDismissed = false) => {
+    if (rememberDismissed && state?.composerTriggerSheetMatch) {
+      state.composerDismissedTriggerKey = state.composerTriggerSheetMatch.prefix + '@' + state.composerTriggerSheetMatch.start;
+    }
+    if (state) {
+      state.composerTriggerSheetMatch = null;
+      state.composerTriggerSheetItems = [];
+      state.composerTriggerSheetIndex = 0;
+    }
+    root?.querySelector?.('[data-gfw-composer-sheet]')?.remove();
+  };
+
+  const dispatchComposerTriggerAction = async (root, state, actionId, values, opener) => {
+    if (!root || !state || !actionId || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain) return;
+    if (state.config?.composer?.disabled) return;
+    const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+      state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+    if (!route?.actions.includes(actionId)) return;
+    const requestId = crypto.randomUUID();
+    state.actionExtra = values && typeof values === 'object' ? { ...values } : null;
+    const finish = beginResponse(state);
+    try {
+      await state.ready;
+      if (!current(state) || !root.isConnected) return;
+      clearTimeout(state.checkpointTimer);
+      const reply = await completeResponse(root, state, 'action', requestId, { action: actionId });
+      await applyResponse(root, state, requestId, reply, opener);
+    } catch (error) {
+      if (current(state)) status(root, error.message || 'Could not complete the action.', true);
+    } finally {
+      state.actionExtra = null;
+      finish();
+      if (current(state) && root.isConnected) syncComposerSend(root, state);
+    }
+  };
+
+  const scheduleComposerTriggerQuery = (root, state, trigger, query, opener) => {
+    const queryAction = trigger?.queryAction || '';
+    if (!queryAction || state?.config?.composer?.disabled) return;
+    const key = (trigger.prefix || '') + '\0' + (query || '');
+    if (state.composerLastQueryKey === key) return;
+    clearTimeout(state.composerQueryTimer);
+    state.composerQueryTimer = setTimeout(() => {
+      state.composerQueryTimer = null;
+      if (!current(state) || !root.isConnected || state.config?.composer?.disabled) return;
+      state.composerLastQueryKey = key;
+      void dispatchComposerTriggerAction(root, state, queryAction, { trigger: trigger.prefix, query: query || '' }, opener);
+    }, 180);
+  };
+
+  const buildComposerTriggerItemButton = (item, selected, onSelect) => {
+    const btn = document.createElement('button');
+    btn.setAttribute('type', 'button');
+    btn.setAttribute('role', 'option');
+    btn.setAttribute('aria-selected', selected ? 'true' : 'false');
+    setElementClass(btn, 'gfw-composer-trigger-item');
+    btn.setAttribute('data-gfw-composer-trigger-item', item.id || '');
+    if (isValidComposerTint(item.tint)) {
+      btn.style ||= {};
+      if (typeof btn.style.setProperty === 'function') btn.style.setProperty('--gfw-trigger-tint', item.tint);
+      else btn.style['--gfw-trigger-tint'] = item.tint;
+    }
+    const svg = createComposerIconSVG(item.icon);
+    if (svg) btn.append(svg);
+    const copy = document.createElement('span');
+    setElementClass(copy, 'gfw-composer-trigger-copy');
+    const lbl = document.createElement('span');
+    setElementClass(lbl, 'gfw-composer-trigger-label');
+    lbl.textContent = item.label || '';
+    copy.append(lbl);
+    if (item.subtitle) {
+      const sub = document.createElement('span');
+      setElementClass(sub, 'gfw-composer-trigger-subtitle');
+      sub.textContent = item.subtitle;
+      copy.append(sub);
+    }
+    btn.append(copy);
+    if (item.badge) {
+      const badge = document.createElement('span');
+      setElementClass(badge, 'gfw-composer-trigger-badge');
+      badge.textContent = item.badge;
+      btn.append(badge);
+    }
+    btn.addEventListener('click', (e) => {
+      e.preventDefault();
+      onSelect(item);
+    });
+    return btn;
+  };
+
+  const renderComposerTriggerPopover = (root, state, form, input, match, items) => {
+    if (!form || !match || !items.length) {
+      closeComposerTriggerPopover(root, state, false);
+      return;
+    }
+    state.composerTriggerMatch = match;
+    state.composerTriggerItems = items;
+    if (typeof state.composerTriggerIndex !== 'number' || state.composerTriggerIndex >= items.length || state.composerTriggerIndex < 0) {
+      state.composerTriggerIndex = 0;
+    }
+    let pop = form.querySelector('[data-gfw-composer-popover]');
+    if (!pop) {
+      pop = document.createElement('div');
+      setElementClass(pop, 'gfw-composer-popover');
+      pop.setAttribute('data-gfw-composer-popover', '');
+      pop.setAttribute('role', 'listbox');
+      form.append(pop);
+    }
+    const nodes = [];
+    if (match.trigger.label) {
+      const title = document.createElement('div');
+      setElementClass(title, 'gfw-composer-popover-title');
+      title.textContent = match.trigger.label;
+      nodes.push(title);
+    }
+    items.slice(0, 8).forEach((item, idx) => {
+      nodes.push(buildComposerTriggerItemButton(item, idx === state.composerTriggerIndex, (chosen) => {
+        selectComposerTriggerItem(root, state, form, input, chosen, match);
+      }));
+    });
+    pop.replaceChildren(...nodes);
+  };
+
+  const renderComposerTriggerSheetList = (root, state, form, input, listEl, trigger, query, match) => {
+    const filtered = filterComposerTriggerItems(trigger, query);
+    state.composerTriggerSheetItems = filtered;
+    if (typeof state.composerTriggerSheetIndex !== 'number' || state.composerTriggerSheetIndex >= filtered.length || state.composerTriggerSheetIndex < 0) {
+      state.composerTriggerSheetIndex = 0;
+    }
+    const nodes = filtered.map((item, idx) => buildComposerTriggerItemButton(item, idx === state.composerTriggerSheetIndex, (chosen) => {
+      closeComposerTriggerSheet(root, state, false);
+      selectComposerTriggerItem(root, state, form, input, chosen, match);
+    }));
+    listEl.replaceChildren(...nodes);
+  };
+
+  const openComposerTriggerSheet = (root, state, form, input, match) => {
+    closeComposerTriggerPopover(root, state, false);
+    if (root.querySelector('[data-gfw-composer-sheet]')) {
+      refreshComposerTriggerSheet(root, state);
+      return;
+    }
+    state.composerTriggerSheetMatch = match;
+    state.composerTriggerSheetIndex = 0;
+    const backdrop = document.createElement('div');
+    setElementClass(backdrop, 'gfw-composer-sheet-backdrop');
+    backdrop.setAttribute('data-gfw-composer-sheet', '');
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+
+    const sheet = document.createElement('div');
+    setElementClass(sheet, 'gfw-composer-sheet');
+
+    const header = document.createElement('div');
+    setElementClass(header, 'gfw-composer-sheet-header');
+    const title = document.createElement('span');
+    setElementClass(title, 'gfw-composer-sheet-title');
+    title.textContent = match.trigger.label || match.prefix;
+    const cancel = document.createElement('button');
+    cancel.setAttribute('type', 'button');
+    setElementClass(cancel, 'gfw-composer-sheet-cancel');
+    cancel.setAttribute('data-gfw-composer-sheet-cancel', '');
+    cancel.textContent = 'Cancel';
+    cancel.addEventListener('click', (e) => {
+      e.preventDefault();
+      closeComposerTriggerSheet(root, state, true);
+      input?.focus?.({ preventScroll: true });
+    });
+    header.append(title, cancel);
+
+    const search = document.createElement('input');
+    search.setAttribute('type', 'search');
+    setElementClass(search, 'gfw-composer-sheet-search');
+    search.setAttribute('data-gfw-composer-sheet-search', '');
+    search.setAttribute('placeholder', 'Search…');
+    search.value = match.query || '';
+
+    const listEl = document.createElement('div');
+    setElementClass(listEl, 'gfw-composer-sheet-list');
+    listEl.setAttribute('data-gfw-composer-sheet-list', '');
+    listEl.setAttribute('role', 'listbox');
+
+    search.addEventListener('input', () => {
+      state.composerTriggerSheetIndex = 0;
+      const latestTrigger = (state.config?.composer?.triggers || []).find(t => t && t.prefix === match.prefix) || match.trigger;
+      renderComposerTriggerSheetList(root, state, form, input, listEl, latestTrigger, search.value, match);
+      scheduleComposerTriggerQuery(root, state, latestTrigger, search.value, search);
+    });
+
+    sheet.append(header, search, listEl);
+    backdrop.append(sheet);
+    root.append(backdrop);
+    renderComposerTriggerSheetList(root, state, form, input, listEl, match.trigger, search.value, match);
+    search.focus?.({ preventScroll: true });
+  };
+
+  const refreshComposerTriggerSheet = (root, state) => {
+    const backdrop = root?.querySelector?.('[data-gfw-composer-sheet]');
+    const match = state?.composerTriggerSheetMatch;
+    if (!backdrop || !match) return;
+    const form = root.querySelector('[data-gfw-composer]');
+    const input = form?.querySelector?.('[data-gfw-composer-input]');
+    const search = backdrop.querySelector('[data-gfw-composer-sheet-search]');
+    const listEl = backdrop.querySelector('[data-gfw-composer-sheet-list]');
+    const latestTrigger = (state.config?.composer?.triggers || []).find(t => t && t.prefix === match.prefix);
+    if (!latestTrigger || !listEl) {
+      closeComposerTriggerSheet(root, state, false);
+      return;
+    }
+    renderComposerTriggerSheetList(root, state, form, input, listEl, latestTrigger, search?.value || '', { ...match, trigger: latestTrigger });
+  };
+
+  const selectComposerTriggerItem = (root, state, form, input, item, match) => {
+    if (!item || !match || !input || state?.config?.composer?.disabled) return;
+    clearTimeout(state.composerQueryTimer);
+    state.composerQueryTimer = null;
+    state.composerDismissedTriggerKey = '';
+    state.composerLastQueryKey = '';
+    closeComposerTriggerPopover(root, state, false);
+    closeComposerTriggerSheet(root, state, false);
+
+    const raw = typeof input.value === 'string' ? input.value : '';
+    const start = Math.max(0, Math.min(match.start, raw.length));
+    const end = Math.max(start, Math.min(match.end, raw.length));
+    const nextIsWs = end < raw.length && isComposerWS(raw[end]);
+    const insertText = typeof item.insertText === 'string' ? item.insertText : '';
+    const tokenLabel = typeof item.tokenLabel === 'string' ? item.tokenLabel : '';
+
+    let inserted = '';
+    let newToken = null;
+    if (insertText) {
+      if (tokenLabel) {
+        const endsWithSpace = insertText.endsWith(' ');
+        const wire = endsWithSpace ? insertText.slice(0, -1) : insertText;
+        const trailingSpace = (endsWithSpace || (!insertText.endsWith('\n') && !nextIsWs)) ? ' ' : '';
+        inserted = tokenLabel + trailingSpace;
+        newToken = { label: tokenLabel, wire, tint: item.tint || '', start, end: start + tokenLabel.length };
+      } else {
+        inserted = insertText;
+      }
+    }
+    const nextVal = raw.slice(0, start) + inserted + raw.slice(end);
+    const delta = inserted.length - (end - start);
+    const prevTokens = Array.isArray(state.composerTokens) ? state.composerTokens : [];
+    const shifted = prevTokens
+      .filter(t => t.end <= start || t.start >= end)
+      .map(t => t.start >= end ? { ...t, start: t.start + delta, end: t.end + delta } : t);
+    if (newToken) shifted.push(newToken);
+    state.composerTokens = shifted;
+    input.value = nextVal;
+    state.composerPrevValue = nextVal;
+    const nextCursor = start + inserted.length;
+    try { input.setSelectionRange?.(nextCursor, nextCursor); } catch {}
+    input.focus?.({ preventScroll: true });
+    renderComposerTokenPills(root, state, form, input);
+    resizeComposerInput(root, state, input);
+    syncComposerSend(root, state);
+
+    if (item.action) {
+      const payload = { ...(item.values && typeof item.values === 'object' ? item.values : {}), trigger: match.prefix, itemId: item.id || '' };
+      void dispatchComposerTriggerAction(root, state, item.action, payload, input);
+    }
+  };
+
+  const evaluateComposerTriggers = (root, state, input, allowSideEffects) => {
+    const form = root?.querySelector?.('[data-gfw-composer]');
+    const composer = state?.config?.composer;
+    if (!form || !input || !composer || composer.disabled) {
+      closeComposerTriggerPopover(root, state, false);
+      return;
+    }
+    const text = typeof input.value === 'string' ? input.value : '';
+    const cursor = typeof input.selectionStart === 'number' ? input.selectionStart : text.length;
+    const match = detectComposerTrigger(composer, text, cursor, state.composerTokens);
+    if (!match) {
+      state.composerDismissedTriggerKey = '';
+      state.composerLastActionTriggerKey = '';
+      state.composerLastQueryKey = '';
+      clearTimeout(state.composerQueryTimer);
+      state.composerQueryTimer = null;
+      closeComposerTriggerPopover(root, state, false);
+      return;
+    }
+    const spanKey = match.prefix + '@' + match.start;
+    if (state.composerDismissedTriggerKey === spanKey) {
+      closeComposerTriggerPopover(root, state, false);
+      return;
+    }
+    const presentation = match.trigger.presentation || 'popover';
+    if (presentation === 'action') {
+      closeComposerTriggerPopover(root, state, false);
+      if (!allowSideEffects || state.busy || state.composerLastActionTriggerKey === spanKey || !match.trigger.action) return;
+      state.composerLastActionTriggerKey = spanKey;
+      const nextVal = text.slice(0, match.start) + text.slice(match.end);
+      const delta = -(match.end - match.start);
+      state.composerTokens = (state.composerTokens || [])
+        .filter(t => t.end <= match.start || t.start >= match.end)
+        .map(t => t.start >= match.end ? { ...t, start: t.start + delta, end: t.end + delta } : t);
+      input.value = nextVal;
+      state.composerPrevValue = nextVal;
+      try { input.setSelectionRange?.(match.start, match.start); } catch {}
+      renderComposerTokenPills(root, state, form, input);
+      syncComposerSend(root, state);
+      void dispatchComposerTriggerAction(root, state, match.trigger.action, { trigger: match.prefix }, input);
+      return;
+    }
+    if (presentation === 'sheet') {
+      closeComposerTriggerPopover(root, state, false);
+      if (allowSideEffects) {
+        openComposerTriggerSheet(root, state, form, input, match);
+        scheduleComposerTriggerQuery(root, state, match.trigger, match.query, input);
+      }
+      return;
+    }
+    const filtered = filterComposerTriggerItems(match.trigger, match.query);
+    renderComposerTriggerPopover(root, state, form, input, match, filtered);
+    if (allowSideEffects) {
+      scheduleComposerTriggerQuery(root, state, match.trigger, match.query, input);
+    }
+  };
+
   const syncComposerSend = (root, state) => {
     const form = root?.querySelector?.('[data-gfw-composer]');
     if (!form) return;
     const input = form.querySelector('[data-gfw-composer-input]');
     const button = form.querySelector('[data-gfw-composer-send]');
     const defaultSubmit = form.querySelector('[data-gfw-composer-default-submit]');
+    const headerEl = form.querySelector('[data-gfw-composer-header]');
     const composer = state?.config?.composer;
     const disabled = !composer || Boolean(composer.disabled);
     if (input) input.disabled = disabled || Boolean(state?.busy);
-    const hasText = Boolean(input && typeof input.value === 'string' && input.value.trim().length > 0);
+    if (headerEl) {
+      if (disabled) headerEl.setAttribute('data-gfw-disabled', 'true');
+      else headerEl.removeAttribute('data-gfw-disabled');
+    }
+    const serialized = serializeComposerValue(state, input && typeof input.value === 'string' ? input.value : '');
+    const hasText = serialized.trim().length > 0;
     const sendDisabled = disabled || Boolean(state?.busy) || !hasText;
     if (button) button.disabled = sendDisabled;
     if (defaultSubmit) defaultSubmit.disabled = sendDisabled;
@@ -932,12 +1473,13 @@
     }
   };
 
-  const reconcileComposerChrome = (form, state, composer, sendLabel) => {
+  const reconcileComposerChrome = (root, form, state, composer, sendLabel) => {
     let input = form.querySelector('[data-gfw-composer-input]');
     const button = form.querySelector('[data-gfw-composer-send]');
     if (!input) return;
 
     const wantMultiline = Boolean(composer.multiline);
+    const wasNearBottom = isComposerNearBottom(root, 64);
     const wasFocused = document.activeElement === input;
     const selStart = typeof input.selectionStart === 'number' ? input.selectionStart : null;
     const selEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : null;
@@ -969,7 +1511,8 @@
 
     const leading = Array.isArray(composer.leadingActions) ? composer.leadingActions.filter(item => item && item.id) : [];
     const trailing = Array.isArray(composer.trailingActions) ? composer.trailingActions.filter(item => item && item.id) : [];
-    const usesCard = wantMultiline || leading.length > 0 || trailing.length > 0;
+    const hasHeader = Boolean(composer.header);
+    const usesCard = wantMultiline || hasHeader || leading.length > 0 || trailing.length > 0;
     const route = state.config.route || '';
     const action = composer.action || '';
     const composerDisabled = Boolean(composer.disabled);
@@ -999,6 +1542,24 @@
         setElementClass(card, 'gfw-composer-card');
         form.insertBefore(card, input);
         card.append(input);
+      }
+
+      // Reconcile the header separately from the live composer input.
+      let headerEl = card.querySelector('[data-gfw-composer-header]');
+      if (hasHeader) {
+        if (!headerEl) {
+          headerEl = document.createElement('div');
+          setElementClass(headerEl, 'gfw-composer-header');
+          headerEl.setAttribute('data-gfw-composer-header', '');
+          card.insertBefore(headerEl, card.children[0] || input);
+        } else if (headerEl.parentElement !== card || card.children[0] !== headerEl) {
+          card.insertBefore(headerEl, card.children[0] || input);
+        }
+        if (composerDisabled) headerEl.setAttribute('data-gfw-disabled', 'true');
+        else headerEl.removeAttribute('data-gfw-disabled');
+        renderComposerHeader(root, state, headerEl, wasNearBottom);
+      } else {
+        removeComposerHeader(root, state, headerEl);
       }
 
       let rail = card.querySelector('[data-gfw-composer-rail], .gfw-composer-rail') ||
@@ -1069,6 +1630,7 @@
     }
 
     setElementClass(form, 'gfw-composer');
+    removeComposerHeader(root, state, form.querySelector('[data-gfw-composer-header]'));
     form.querySelector('[data-gfw-composer-default-submit]')?.remove();
     for (const stale of existingById.values()) stale.remove();
     if (button) {
@@ -1093,8 +1655,11 @@
     const form = root?.querySelector?.('[data-gfw-composer]');
     if (!composer) {
       delete state.config.composer;
+      closeComposerTriggerPopover(root, state, false);
+      closeComposerTriggerSheet(root, state, false);
       if (form) {
         form.hidden = true;
+        removeComposerHeader(root, state, form.querySelector('[data-gfw-composer-header]'));
         syncComposerSend(root, state);
       }
       return;
@@ -1115,7 +1680,9 @@
     else delete form.dataset.gfwComposerAutoscroll;
     if (composer.multiline) form.dataset.gfwComposerMultiline = 'true';
     else delete form.dataset.gfwComposerMultiline;
-    reconcileComposerChrome(form, state, composer, sendLabel);
+    if (Array.isArray(composer.triggers) && composer.triggers.length) form.dataset.gfwComposerTriggers = 'true';
+    else delete form.dataset.gfwComposerTriggers;
+    reconcileComposerChrome(root, form, state, composer, sendLabel);
     const input = form.querySelector('[data-gfw-composer-input]');
     if (input) {
       input.name = valueKey;
@@ -1125,6 +1692,13 @@
       input.placeholder = composer.placeholder || '';
       input.setAttribute('aria-label', composer.placeholder || 'Message');
       resizeComposerInput(root, state, input);
+      if (composer.disabled) {
+        closeComposerTriggerPopover(root, state, false);
+        closeComposerTriggerSheet(root, state, false);
+      } else {
+        evaluateComposerTriggers(root, state, input, false);
+        refreshComposerTriggerSheet(root, state);
+      }
     }
     const button = form.querySelector('[data-gfw-composer-send]');
     if (button) {
@@ -2063,8 +2637,12 @@
       return;
     }
     if (state && event.target.matches('[data-gfw-composer-input]')) {
+      const form = event.target.closest?.('[data-gfw-composer]');
+      syncComposerTokensOnEdit(state, event.target);
+      renderComposerTokenPills(root, state, form, event.target);
       resizeComposerInput(root, state, event.target);
       syncComposerSend(root, state);
+      evaluateComposerTriggers(root, state, event.target, true);
       return;
     }
     if (state && event.target.matches('[data-gfw-field]')) {
@@ -2106,14 +2684,72 @@
     const root = event.target.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state || event.isComposing || state.composing?.size) return;
+    if (event.target.matches?.('[data-gfw-composer-sheet-search]')) {
+      const items = Array.isArray(state.composerTriggerSheetItems) ? state.composerTriggerSheetItems : [];
+      const backdrop = event.target.closest?.('[data-gfw-composer-sheet]');
+      const form = root?.querySelector?.('[data-gfw-composer]');
+      const input = form?.querySelector?.('[data-gfw-composer-input]');
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closeComposerTriggerSheet(root, state, true);
+        input?.focus?.({ preventScroll: true });
+        return;
+      }
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && items.length) {
+        event.preventDefault();
+        const dir = event.key === 'ArrowDown' ? 1 : -1;
+        state.composerTriggerSheetIndex = ((state.composerTriggerSheetIndex || 0) + dir + items.length) % items.length;
+        const listEl = backdrop?.querySelector?.('[data-gfw-composer-sheet-list]');
+        const match = state.composerTriggerSheetMatch;
+        if (listEl && match) {
+          const latestTrigger = (state.config?.composer?.triggers || []).find(t => t && t.prefix === match.prefix) || match.trigger;
+          renderComposerTriggerSheetList(root, state, form, input, listEl, latestTrigger, event.target.value || '', match);
+        }
+        return;
+      }
+      if (event.key === 'Enter' && items.length) {
+        event.preventDefault();
+        const chosen = items[state.composerTriggerSheetIndex || 0];
+        const match = state.composerTriggerSheetMatch;
+        if (chosen && match) {
+          closeComposerTriggerSheet(root, state, false);
+          selectComposerTriggerItem(root, state, form, input, chosen, match);
+        }
+        return;
+      }
+      return;
+    }
     if (event.target.matches?.('[data-gfw-composer-input]')) {
+      const form = event.target.closest?.('[data-gfw-composer]');
+      const pop = form?.querySelector?.('[data-gfw-composer-popover]');
+      const triggerItems = Array.isArray(state.composerTriggerItems) ? state.composerTriggerItems : [];
+      if (pop && triggerItems.length && state.composerTriggerMatch) {
+        const visibleCount = Math.min(triggerItems.length, 8);
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          event.preventDefault();
+          const dir = event.key === 'ArrowDown' ? 1 : -1;
+          state.composerTriggerIndex = ((state.composerTriggerIndex || 0) + dir + visibleCount) % visibleCount;
+          renderComposerTriggerPopover(root, state, form, event.target, state.composerTriggerMatch, triggerItems);
+          return;
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          event.preventDefault();
+          const chosen = triggerItems[state.composerTriggerIndex || 0];
+          if (chosen) selectComposerTriggerItem(root, state, form, event.target, chosen, state.composerTriggerMatch);
+          return;
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          closeComposerTriggerPopover(root, state, true);
+          return;
+        }
+      }
       const isTextarea = event.target.tagName === 'TEXTAREA';
       const shouldSubmit = isTextarea
         ? (event.key === 'Enter' && (event.metaKey || event.ctrlKey))
         : (event.key === 'Enter' && !event.altKey);
       if (shouldSubmit) {
         event.preventDefault();
-        const form = event.target.closest?.('[data-gfw-composer]');
         const send = form?.querySelector?.('[data-gfw-composer-send]');
         if (form && !send?.disabled) {
           if (typeof form.requestSubmit === 'function') form.requestSubmit(send || undefined);
@@ -2898,7 +3534,9 @@
         }
         return;
       }
-      const trimmed = (input.value || '').trim();
+      closeComposerTriggerPopover(root, state, false);
+      closeComposerTriggerSheet(root, state, false);
+      const trimmed = serializeComposerValue(state, input.value || '').trim();
       if (!trimmed) return;
       const action = composer.action || '';
       const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
@@ -2924,6 +3562,12 @@
         await applyResponse(root, state, requestId, reply, opener);
         if (current(state) && root.isConnected && !reply.error) {
           input.value = '';
+          state.composerTokens = [];
+          state.composerPrevValue = '';
+          state.composerDismissedTriggerKey = '';
+          state.composerLastActionTriggerKey = '';
+          state.composerLastQueryKey = '';
+          renderComposerTokenPills(root, state, form, input);
           resizeComposerInput(root, state, input);
         }
       } catch (error) {
@@ -3407,10 +4051,9 @@
     (Array.isArray(node.children) && node.children.some(viewUsesLocal)));
 
   // Builds the element for model as local state shows it.
-  const buildLocalViewElement = (state, model, compsById) => {
-    state.localStore ||= { scopes: new Map() };
-    syncLocalStore(state.localStore, model);
-    return buildViewElement(document, resolveLocalView(state.localStore, model), compsById);
+  const buildLocalViewElement = (store, model, compsById) => {
+    syncLocalStore(store, model);
+    return buildViewElement(document, resolveLocalView(store, model), compsById);
   };
 
   const hydrateLocalView = (root, state, viewRoot) => {
@@ -3421,12 +4064,10 @@
     syncViewSequences(root, state, viewRoot);
   };
 
-  // Shows the current model with the store's values in place.
-  const renderLocalView = (root, state) => {
-    const viewRoot = root?.querySelector?.('[data-gfw-view]');
-    if (!viewRoot || !state?.viewModel) return false;
+  // Shows a view tree with its own store's values in place.
+  const reconcileLocalView = (root, state, viewRoot, model, store) => {
     const comps = state.config.components || [];
-    const nextEl = buildLocalViewElement(state, state.viewModel, Object.fromEntries(comps.map(c => [c.id, c])));
+    const nextEl = buildLocalViewElement(store, model, Object.fromEntries(comps.map(c => [c.id, c])));
     const focused = document.activeElement;
     const hadFocus = focused && viewRoot.contains(focused);
     const curChild = viewRoot.children?.[0];
@@ -3441,18 +4082,54 @@
     return true;
   };
 
+  const renderLocalView = (root, state) => {
+    const viewRoot = root?.querySelector?.('[data-gfw-view]');
+    if (!viewRoot || !state?.viewModel) return false;
+    return reconcileLocalView(root, state, viewRoot, state.viewModel, state.localStore ||= { scopes: new Map() });
+  };
+
+  const renderComposerHeader = (root, state, headerEl, wasNearBottom = false) => {
+    const model = state.config.composer?.header;
+    if (!model) return false;
+    const before = Array.from(headerEl.querySelectorAll('[data-gfw-component]'));
+    const oldHeight = headerEl.offsetHeight;
+    reconcileLocalView(root, state, headerEl, model, state.composerHeaderStore ||= { scopes: new Map() });
+    const after = Array.from(headerEl.querySelectorAll('[data-gfw-component]'));
+    if (before.length !== after.length || before.some((el, i) => el !== after[i])) {
+      showComponents(root, state, state.config.components || []);
+    }
+    if (wasNearBottom && oldHeight !== headerEl.offsetHeight) scrollComposerToBottom(root);
+    return true;
+  };
+
+  const removeComposerHeader = (root, state, headerEl) => {
+    state.composerHeaderStore = null;
+    if (!headerEl) return;
+    const hadComponents = headerEl.querySelector('[data-gfw-component]');
+    headerEl.remove();
+    if (hadComponents) showComponents(root, state, state.config.components || []);
+  };
+
+  const applyViewLocal = (root, state, el, mutation, control) => {
+    if (!state) return false;
+    const header = el?.closest?.('[data-gfw-composer-header]');
+    if (header && state.config.composer?.disabled) return false;
+    const store = header ? state.composerHeaderStore : state.localStore;
+    if (!applyLocalMutation(store, mutation, control)) return false;
+    if (header) renderComposerHeader(root, state, header, isComposerNearBottom(root));
+    else renderLocalView(root, state);
+    return true;
+  };
+
   // Runs a LocalMutation carried by el in raw, with a control's new value,
   // and shows the result at once. It reports whether a value changed.
   const runViewLocal = (el, raw, control) => {
     if (!raw) return false;
     const root = el?.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (!state?.localStore) return false;
     let m;
     try { m = JSON.parse(raw); } catch (_) { return false; }
-    if (!applyLocalMutation(state.localStore, m, control)) return false;
-    renderLocalView(root, state);
-    return true;
+    return applyViewLocal(root, state, el, m, control);
   };
 
   // --- view/v1 animation sequences ---
@@ -3555,19 +4232,19 @@
   // Fires the completions of steps [from, to) and, when the last step is
   // among them, the animation's own.
   const seqComplete = (root, state, run, from, to) => {
-    const steps = run.anim.sequence;
+    const { anim, el } = run;
+    const steps = anim.sequence;
     for (let i = from; i < to; i++) {
-      if (steps[i]?.onComplete) runViewLocalIn(root, state, steps[i].onComplete);
+      if (steps[i]?.onComplete) runViewLocalIn(root, state, el, steps[i].onComplete);
     }
     if (to >= steps.length && from < to) {
-      if (run.anim.onComplete) runViewLocalIn(root, state, run.anim.onComplete);
+      if (anim.onComplete) runViewLocalIn(root, state, el, anim.onComplete);
       if (run.anim.onCompleteAction) sendSeqAction(root, state, run);
     }
   };
 
-  const runViewLocalIn = (root, state, m) => {
-    if (!current(state) || !state.localStore) return;
-    if (applyLocalMutation(state.localStore, m, null)) renderLocalView(root, state);
+  const runViewLocalIn = (root, state, el, m) => {
+    if (current(state) && el.isConnected) applyViewLocal(root, state, el, m, null);
   };
 
   const startSequence = (root, state, el, run) => {
@@ -4574,15 +5251,16 @@
     const autoScroll = shouldAutoScrollComposer(root, state, state.config.composer);
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
-    const nextEl = buildLocalViewElement(state, nextModel, compsById);
+    const nextEl = buildLocalViewElement(state.localStore ||= { scopes: new Map() }, nextModel, compsById);
     const curChild = viewRoot.children?.[0];
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     state.viewModel = nextModel;
     if (reply.dataVersion) state.dataVersion = reply.dataVersion;
     if (reply.componentsUpdated) {
-      state.config.components = comps;
       showComponents(root, state, comps);
+      const headerEl = root.querySelector('[data-gfw-composer-header]');
+      if (headerEl) renderComposerHeader(root, state, headerEl);
     }
     hydrateLocalView(root, state, viewRoot);
     state.viewRevision = reply.viewRevision;
@@ -5615,6 +6293,7 @@
       const state = root && initialized.get(root);
       if (state) {
         event.preventDefault();
+        if (destEl.closest('[data-gfw-composer-header]') && state.config?.composer?.disabled) return;
         navigate(root, state, destEl.dataset.gfwViewDest);
       }
       return;
@@ -5641,6 +6320,7 @@
     const state = root && initialized.get(root);
     if (!state) return;
     event.preventDefault();
+    if (actionEl.closest('[data-gfw-composer-header]') && state.config?.composer?.disabled) return;
     // Read the action and values before the local render, which can remove
     // or rebuild actionEl.
     const action = actionEl.dataset.gfwViewAction;

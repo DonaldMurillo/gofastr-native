@@ -66,6 +66,33 @@ type ComposerAction struct {
 	Disabled bool   `json:"disabled,omitempty"`
 }
 
+// ComposerTriggerItem describes one selectable suggestion inside a
+// ComposerTrigger picker.
+type ComposerTriggerItem struct {
+	ID         string            `json:"id"`
+	Label      string            `json:"label"`
+	Subtitle   string            `json:"subtitle,omitempty"`
+	Badge      string            `json:"badge,omitempty"`
+	Icon       Icon              `json:"icon,omitempty"`
+	Tint       string            `json:"tint,omitempty"`
+	Keywords   string            `json:"keywords,omitempty"`
+	InsertText string            `json:"insertText,omitempty"`
+	TokenLabel string            `json:"tokenLabel,omitempty"`
+	Action     string            `json:"action,omitempty"`
+	Values     map[string]string `json:"values,omitempty"`
+}
+
+// ComposerTrigger defines a prefix-activated inline picker or direct action in
+// a Composer (such as "@", "#", "[[", "/", or ":").
+type ComposerTrigger struct {
+	Prefix       string                `json:"prefix"`
+	Label        string                `json:"label,omitempty"`
+	Presentation string                `json:"presentation,omitempty"`
+	Action       string                `json:"action,omitempty"`
+	QueryAction  string                `json:"queryAction,omitempty"`
+	Items        []ComposerTriggerItem `json:"items,omitempty"`
+}
+
 // Composer pins an inline text composer bar to the bottom of the screen and
 // dispatches Action with the trimmed text under ValueKey, without navigating
 // away. Only UIKit, native Android and WebView draw it. Every other renderer
@@ -106,6 +133,12 @@ type Composer struct {
 	// TrailingActions places up to MaxComposerActions icon buttons on the
 	// bottom-right of the composer card's accessory rail, beside Send.
 	TrailingActions []ComposerAction `json:"trailingActions,omitempty"`
+	// Header renders an optional composable View tree inside the top of the
+	// composer card above the text input.
+	Header *View `json:"header,omitempty"`
+	// Triggers declares up to MaxComposerTriggers prefix-activated inline
+	// suggestion pickers or direct actions.
+	Triggers []ComposerTrigger `json:"triggers,omitempty"`
 }
 
 const (
@@ -116,6 +149,15 @@ const (
 	// MaxComposerActions is the maximum number of LeadingActions or
 	// TrailingActions a Composer may declare.
 	MaxComposerActions = 3
+	// MaxComposerTriggers is the maximum number of Triggers a Composer may
+	// declare.
+	MaxComposerTriggers = 8
+	// MaxComposerTriggerItems is the maximum number of Items a single
+	// ComposerTrigger may declare.
+	MaxComposerTriggerItems = 250
+	// MaxComposerTotalTriggerItems is the maximum total number of trigger
+	// items across all Triggers on a single Composer.
+	MaxComposerTotalTriggerItems = 500
 )
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app

@@ -47,8 +47,27 @@ nativeui.Route{
 | `Multiline` | `false` | When `true`, renders an auto-growing multiline input (up to roughly 5 visible lines) inside a rounded card where Return inserts a newline on mobile/touch keyboards while Cmd/Ctrl+Enter or the Send button submits. When `false`, retains single-line Return-to-send behavior. |
 | `LeadingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-left of the composer card's accessory rail. |
 | `TrailingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-right of the accessory rail beside the circular Send button. |
+| `Header` | `nil` | Optional composable `*nativeui.View` tree rendered inside the top of the composer card above the text input (for quote/reply banners, attached chips, or context cards). Validated with the standard view tree validator, shares the screen's `maxViewNodes` budget, and reconciles on live refreshes without clearing the user's draft text. Button actions and destinations inside `Header` are admitted as non-committing actions and refused when `Composer.Disabled` is `true`. |
+| `Triggers` | empty | Up to 8 (`nativeui.MaxComposerTriggers`) app-defined `ComposerTrigger` entries activated as the user types a 1–2 character printable ASCII prefix (such as `"@"`, `"#"`, `"[["`, `"/"`, or `":"`). |
 
 Each `ComposerAction` declares `ID`, plain-text `Label` (non-empty, at most 64 bytes), optional semantic `Icon` (validated against the same icon set as `Action.Icon`), and optional `Disabled`. Each `ID` must be a safe token naming a declared route action, cannot duplicate `Composer.Action` or another `ComposerAction.ID`, and cannot conflict with `List.ReorderAction` or `FileDropAction`. Enabled accessory actions run as non-committing actions so they may open pickers, presentations, or services; disabled actions (or any accessory action while `Composer.Disabled` is `true`) are refused by Go.
+
+### Triggers and inline tokens
+
+Each `ComposerTrigger` declares:
+
+- `Prefix`: 1–2 non-whitespace printable ASCII bytes, unique per composer. Standard prefixes (`@`, `#`, `:`, `/`, `$`, etc.) match at the start of a line or after whitespace; `[[` allows spaces inside the query until `]]` or a newline.
+- `Label`: optional plain text, at most 64 bytes.
+- `Presentation`: `""` / `"popover"` (floating suggestion tray directly above the composer card), `"sheet"` (searchable modal sheet picker), or `"action"` (immediately dispatches `Action` with `{"trigger": prefix}` without opening a picker).
+- `Action`: declared route action, required when `Presentation == "action"`, optional otherwise.
+- `QueryAction`: optional declared route action dispatched (debounced) with `{"trigger": prefix, "query": query}` for live Go-backed search. When Go refreshes the screen with updated `Items`, open pickers update in place without clearing the draft.
+- `Items`: up to 250 (`nativeui.MaxComposerTriggerItems`) `ComposerTriggerItem` entries per trigger, and at most 500 (`nativeui.MaxComposerTotalTriggerItems`) total across a composer.
+
+Each `ComposerTriggerItem` declares a unique `ID` (safe token), plain-text `Label` (<= 128 bytes), optional `Subtitle` (<= 160 bytes), `Badge` (<= 32 bytes), known `Icon`, optional `#RRGGBB` `Tint`, `Keywords` (<= 160 bytes, used alongside `Label`, `Subtitle`, and `Badge` for local filtering), `InsertText` (<= 512 bytes), `TokenLabel` (<= 96 bytes), `Action` (optional declared route action), and bounded `Values` (`map[string]string`).
+
+- When both `TokenLabel` and `InsertText` are set, renderers display a styled inline token labeled `TokenLabel` (with atomic deletion on backspace) and serialize each token to its exact `InsertText` wire value when the user sends.
+- When `Action` is set on an item, selecting it dispatches `Action` with `Values` plus `"trigger"` and `"itemId"`. If `InsertText` is empty, the trigger query is removed cleanly from the input buffer.
+- Every referenced `Action`, `QueryAction`, and `Item.Action` must be declared on the route, cannot collide with `Composer.Action`, `List.ReorderAction`, or `FileDropAction`, and runs as a non-committing action refused when `Composer.Disabled` is `true`.
 
 `App.Render` fills in the defaults, so the screen your app receives back and
 the screen renderers decode both carry `ValueKey`, `SendLabel` and
@@ -120,30 +139,43 @@ the same handler through a form or a screen `Action`.
 
 ## Accessibility identifiers
 
-UIKit and Android use `native.composer.input`, `native.composer.send`, and
-`native.composer.action.<id>` for each accessory action. The WebView marks the
-elements with `data-gfw-composer-input`, `data-gfw-composer-send`, and
-`data-gfw-composer-action-btn="<id>"`.
+UIKit and Android use `native.composer.input`, `native.composer.send`,
+`native.composer.action.<id>`, `native.composer.header`,
+`native.composer.trigger.popover`, `native.composer.trigger.sheet`,
+`native.composer.trigger.sheet.search`, and `native.composer.trigger.item.<id>`.
+The WebView marks the elements with `data-gfw-composer-input`,
+`data-gfw-composer-send`, `data-gfw-composer-action-btn="<id>"`,
+`data-gfw-composer-header`, `data-gfw-composer-popover`,
+`data-gfw-composer-sheet`, `data-gfw-composer-sheet-search`,
+`data-gfw-composer-trigger-item="<id>"`, and `data-gfw-composer-tokens`.
 
 ## Verification
 
 Go tests cover defaults, validation, multiline newline and whitespace checks,
-accessory action bounds/duplicates/disabled refusal, the length limit, commit
-semantics and runtime round trips (`nativeui`). The WebView has SSR and
-protocol tests (including single-line default Send submission ahead of
-accessory buttons), Node DOM tests covering multiline `<textarea>` auto-grow,
-Enter newline vs Cmd/Ctrl+Enter submit, single-line Return-to-send with enabled
-and disabled accessories, in-place accessory rail reconciliation on refresh,
+accessory action bounds/duplicates/disabled refusal, `Header` view validation,
+shared `maxViewNodes` budget enforcement, `Triggers` and `ComposerTriggerItem`
+bounds/collisions/non-committing admission/disabled refusal, the length limit,
+commit semantics and runtime round trips (`nativeui`). The WebView has SSR and
+protocol tests (including `Header` rendering, trigger metadata, and single-line
+default Send submission ahead of accessory buttons), Node DOM tests covering
+multiline `<textarea>` auto-grow, Enter newline vs Cmd/Ctrl+Enter submit,
+single-line Return-to-send with enabled and disabled accessories, in-place
+accessory rail and header reconciliation on refresh, trigger detection
+(`popover`, `sheet`, `action`, debounced `queryAction`), keyboard navigation
+(`ArrowUp`/`ArrowDown`/`Enter`/`Escape`), inline token serialization on submit,
 `Multiline` toggle refresh handling, accessory dispatch, XSS safety and
 `visualViewport` scroll pinning (`render/webview/composer.test.cjs`), plus a
 headless Chromium test of sending, rejection, refreshed text set as text,
 `maxlength` and IME composition (`render/webview`). Android has source checks,
-SDK compilation checks, and a JVM fixture of its multiline, accessory, and
-viewport-shrink scroll-pinning helpers fed with runtime replies
-(`render/android`). UIKit has a Mac Catalyst runtime check,
-`TestUIKitComposerRuntime` (`render/ios`), covering single-line and multiline
-`UITextView` input, accessory actions, and keyboard/growth scroll pinning on
-`ViewScroll`.
+SDK compilation checks, and a JVM fixture of its multiline, accessory, header,
+trigger detection/filtering, token serialization, and viewport-shrink
+scroll-pinning helpers fed with runtime replies (`render/android`). UIKit has a
+Mac Catalyst runtime check, `TestUIKitComposerRuntime` (`render/ios`), covering
+single-line and multiline `UITextView` input, accessory actions, composer
+`Header` views and actions, `Triggers` (`popover`, `sheet`, `action`, debounced
+`queryAction`), styled inline tokens with custom `NSAttributedString.Key`,
+atomic backspace deletion, wire `insertText` serialization, and keyboard/growth
+scroll pinning on `ViewScroll`.
 
 NOT RUN: iOS Simulator, Android emulator, physical hardware devices, real
 keyboards and IME composition on a device, VoiceOver and TalkBack.
