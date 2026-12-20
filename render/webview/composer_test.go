@@ -267,3 +267,346 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 		t.Fatalf("expected render-screen to include new message, got %+v", refreshed)
 	}
 }
+
+func TestWebViewMultilineComposerAndAccessories(t *testing.T) {
+	var mu sync.Mutex
+	messages := []string{"Start"}
+	attached := 0
+	voice := 0
+
+	app, err := nativeui.New("/chat", nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			mu.Lock()
+			body := strings.Join(messages, "\n")
+			mu.Unlock()
+			return nativeui.Screen{
+				Title: "Assistant",
+				Text:  body,
+				Composer: &nativeui.Composer{
+					Action:      "send",
+					Placeholder: "Ask <script>anything</script>",
+					SendLabel:   "Send message",
+					AutoScroll:  true,
+					Multiline:   true,
+					MaxLength:   500,
+					LeadingActions: []nativeui.ComposerAction{
+						{ID: "attach", Label: "Attach <file>", Icon: nativeui.IconFile},
+						{ID: "locked", Label: "Locked", Icon: nativeui.IconPhoto, Disabled: true},
+					},
+					TrailingActions: []nativeui.ComposerAction{
+						{ID: "voice", Label: "Voice input", Icon: nativeui.IconAudio},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				messages = append(messages, req.Values["body"])
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Sent"}, nil
+			},
+			"attach": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				attached++
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Attached"}, nil
+			},
+			"locked": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				t.Fatal("disabled accessory action must not run")
+				return nativeui.Result{}, nil
+			},
+			"voice": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				voice++
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Listening"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+
+	// 1. SSR renders rounded card, <textarea>, leading/trailing rail, circular send button, and escaped attributes.
+	resp, err := http.Get(server.URL + "/chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(rawBody)
+	for _, want := range []string{
+		`class="gfw-composer gfw-composer--card"`,
+		`data-gfw-composer-multiline="true"`,
+		`<div class="gfw-composer-card">`,
+		`<textarea `,
+		`data-gfw-composer-input=""`,
+		`maxlength="500"`,
+		`data-gfw-composer-leading=""`,
+		`data-gfw-composer-trailing=""`,
+		`data-gfw-composer-action-btn="attach"`,
+		`data-gfw-composer-action-btn="locked"`,
+		`data-gfw-composer-action-btn="voice"`,
+		`class="gfw-composer-send gfw-composer-send--circle"`,
+		`aria-label="Send message"`,
+		`aria-label="Attach &lt;file&gt;"`,
+		`placeholder="Ask &lt;script&gt;anything&lt;/script&gt;"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("multiline chat HTML missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, "<script>anything</script>") {
+		t.Fatalf("raw script tag leaked into composer HTML:\n%s", html)
+	}
+	if strings.Contains(html, `data-gfw-composer-default-submit=""`) {
+		t.Fatalf("multiline composer must not emit single-line default submit button:\n%s", html)
+	}
+
+	// 2. Multiline POST preserves embedded newline, and accessory POST dispatches declared action.
+	sendEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"send"}}.Encode()
+	post := func(endpoint string, vals url.Values) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+endpoint, strings.NewReader(vals.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", server.URL)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.StatusCode, string(b)
+	}
+
+	code, body := post(sendEndpoint, url.Values{"body": {"First line\nSecond line"}})
+	if code != http.StatusOK || !strings.Contains(body, "First line\nSecond line") {
+		t.Fatalf("multiline POST failed: status=%d body=%s", code, body)
+	}
+	code, _ = post(sendEndpoint, url.Values{"body": {"  \n\t  "}})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("whitespace-only multiline POST: status %d, want 422", code)
+	}
+
+	attachEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"attach"}}.Encode()
+	code, _ = post(attachEndpoint, url.Values{})
+	if code != http.StatusOK {
+		t.Fatalf("attach accessory POST: status %d, want 200", code)
+	}
+	lockedEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"locked"}}.Encode()
+	code, _ = post(lockedEndpoint, url.Values{})
+	if code == http.StatusOK {
+		t.Fatalf("disabled accessory POST must not succeed, got status %d", code)
+	}
+	mu.Lock()
+	gotAttached, gotVoice := attached, voice
+	mu.Unlock()
+	if gotAttached != 1 || gotVoice != 0 {
+		t.Fatalf("attached=%d voice=%d, want 1, 0", gotAttached, gotVoice)
+	}
+}
+
+func TestWebViewSingleLineComposerWithAccessoriesKeepsSendDefault(t *testing.T) {
+	noop := func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		return nativeui.Result{}, nil
+	}
+	app, err := nativeui.New("/single-enabled",
+		nativeui.Route{
+			Path: "/single-enabled",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Single Enabled",
+					Text:  "Hello",
+					Composer: &nativeui.Composer{
+						Action:      "send",
+						Placeholder: "Message",
+						Multiline:   false,
+						LeadingActions: []nativeui.ComposerAction{
+							{ID: "attach", Label: "Attach", Icon: nativeui.IconFile},
+						},
+						TrailingActions: []nativeui.ComposerAction{
+							{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
+						},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{"send": noop, "attach": noop, "voice": noop},
+		},
+		nativeui.Route{
+			Path: "/single-first-disabled",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Single First Disabled",
+					Text:  "Hello",
+					Composer: &nativeui.Composer{
+						Action:    "send",
+						Multiline: false,
+						LeadingActions: []nativeui.ComposerAction{
+							{ID: "locked", Label: "Locked", Icon: nativeui.IconPhoto, Disabled: true},
+							{ID: "attach", Label: "Attach", Icon: nativeui.IconFile},
+						},
+						TrailingActions: []nativeui.ComposerAction{
+							{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
+						},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{"send": noop, "locked": noop, "attach": noop, "voice": noop},
+		},
+		nativeui.Route{
+			Path: "/single-trailing-only",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Single Trailing Only",
+					Text:  "Hello",
+					Composer: &nativeui.Composer{
+						Action:    "send",
+						Multiline: false,
+						TrailingActions: []nativeui.ComposerAction{
+							{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
+						},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{"send": noop, "voice": noop},
+		},
+		nativeui.Route{
+			Path: "/single-disabled",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Single Disabled",
+					Text:  "Hello",
+					Composer: &nativeui.Composer{
+						Action:    "send",
+						Multiline: false,
+						Disabled:  true,
+						LeadingActions: []nativeui.ComposerAction{
+							{ID: "attach", Label: "Attach", Icon: nativeui.IconFile},
+						},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{"send": noop, "attach": noop},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+
+	fetchHTML := func(path string) string {
+		t.Helper()
+		resp, err := http.Get(server.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+
+	extractButtonTag := func(html, marker string) string {
+		t.Helper()
+		idx := strings.Index(html, marker)
+		if idx < 0 {
+			t.Fatalf("marker %q not found in HTML:\n%s", marker, html)
+		}
+		start := strings.LastIndex(html[:idx], "<button")
+		end := strings.Index(html[idx:], ">")
+		if start < 0 || end < 0 {
+			t.Fatalf("could not extract <button> tag for %q", marker)
+		}
+		return html[start : idx+end+1]
+	}
+
+	for _, tc := range []struct {
+		path             string
+		firstAccessoryID string
+		wantLeadingRail  bool
+		wantDisabled     bool
+	}{
+		{path: "/single-enabled", firstAccessoryID: "attach", wantLeadingRail: true, wantDisabled: false},
+		{path: "/single-first-disabled", firstAccessoryID: "locked", wantLeadingRail: true, wantDisabled: false},
+		{path: "/single-trailing-only", firstAccessoryID: "voice", wantLeadingRail: false, wantDisabled: false},
+		{path: "/single-disabled", firstAccessoryID: "attach", wantLeadingRail: true, wantDisabled: true},
+	} {
+		html := fetchHTML(tc.path)
+		formMarker := `data-gfw-composer=""`
+		formMarkerIdx := strings.Index(html, formMarker)
+		if formMarkerIdx < 0 {
+			t.Fatalf("%s: composer form missing", tc.path)
+		}
+		formStart := strings.LastIndex(html[:formMarkerIdx], "<form")
+		formEnd := strings.Index(html[formMarkerIdx:], "</form>")
+		if formStart < 0 || formEnd < 0 {
+			t.Fatalf("%s: could not slice composer form", tc.path)
+		}
+		composerForm := html[formStart : formMarkerIdx+formEnd+len("</form>")]
+		if strings.Contains(composerForm, "<textarea ") || strings.Contains(composerForm, `data-gfw-composer-multiline="true"`) {
+			t.Fatalf("%s: single-line composer rendered textarea/multiline:\n%s", tc.path, composerForm)
+		}
+		defaultMarker := `data-gfw-composer-default-submit=""`
+		firstAccessoryMarker := `data-gfw-composer-action-btn="` + tc.firstAccessoryID + `"`
+		defaultIdx := strings.Index(composerForm, defaultMarker)
+		accIdx := strings.Index(composerForm, firstAccessoryMarker)
+		if defaultIdx < 0 || accIdx < 0 || defaultIdx >= accIdx {
+			t.Fatalf("%s: default submit button must precede first accessory %q (defaultIdx=%d accIdx=%d):\n%s",
+				tc.path, tc.firstAccessoryID, defaultIdx, accIdx, composerForm)
+		}
+		defaultTag := extractButtonTag(composerForm, defaultMarker)
+		for _, want := range []string{
+			`type="submit"`,
+			`value="send"`,
+			`tabindex="-1"`,
+			`aria-hidden="true"`,
+		} {
+			if !strings.Contains(defaultTag, want) {
+				t.Fatalf("%s: default submit tag missing %q: %s", tc.path, want, defaultTag)
+			}
+		}
+		if strings.Contains(defaultTag, "formaction=") {
+			t.Fatalf("%s: default submit button must use form action (Send), not formaction: %s", tc.path, defaultTag)
+		}
+		hasDisabled := strings.Contains(defaultTag, `disabled=""`)
+		if hasDisabled != tc.wantDisabled {
+			t.Fatalf("%s: default submit disabled=%v, want %v (tag: %s)", tc.path, hasDisabled, tc.wantDisabled, defaultTag)
+		}
+		hasLeading := strings.Contains(composerForm, `data-gfw-composer-leading=""`)
+		if hasLeading != tc.wantLeadingRail {
+			t.Fatalf("%s: data-gfw-composer-leading present=%v, want %v", tc.path, hasLeading, tc.wantLeadingRail)
+		}
+	}
+}

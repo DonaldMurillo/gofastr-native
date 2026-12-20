@@ -51,6 +51,13 @@ struct MobileForm: Decodable {
     let detailsTitle: String?
 }
 
+struct MobileComposerAction: Decodable, Equatable {
+    let id: String
+    let label: String
+    let icon: String?
+    let disabled: Bool?
+}
+
 struct MobileComposer: Decodable {
     let action: String
     let valueKey: String?
@@ -59,11 +66,62 @@ struct MobileComposer: Decodable {
     let disabled: Bool?
     let autoScroll: Bool?
     let maxLength: Int?
+    let multiline: Bool?
+    let leadingActions: [MobileComposerAction]?
+    let trailingActions: [MobileComposerAction]?
 
     /// Go defaults MaxLength to 2000 and caps it at 8192 code points.
     var resolvedMaxLength: Int {
         guard let maxLength, maxLength > 0 else { return 2000 }
         return min(maxLength, 8192)
+    }
+
+    var usesCardLayout: Bool {
+        multiline == true || !(leadingActions ?? []).isEmpty || !(trailingActions ?? []).isEmpty
+    }
+}
+
+/// Pure scroll-pinning math for keeping the bottom of a chat/transcript
+/// scrollable container pinned above the composer bar and soft keyboard.
+enum MobileComposerScrollPolicy {
+    static let breathingRoom: CGFloat = 8
+
+    static func isNearBottom(
+        contentOffsetY: CGFloat,
+        contentHeight: CGFloat,
+        viewportHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        threshold: CGFloat = 64
+    ) -> Bool {
+        let pinned = pinnedContentOffsetY(
+            contentHeight: contentHeight,
+            viewportHeight: viewportHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+        return (pinned - contentOffsetY) <= threshold
+    }
+
+    static func bottomInset(
+        composerHeight: CGFloat,
+        keyboardOverlap: CGFloat,
+        safeAreaBottom: CGFloat
+    ) -> CGFloat {
+        let keyboardExtra = max(0, keyboardOverlap - safeAreaBottom)
+        let composer = max(0, composerHeight)
+        let total = composer + keyboardExtra
+        return total > 0 ? total + breathingRoom : 0
+    }
+
+    static func pinnedContentOffsetY(
+        contentHeight: CGFloat,
+        viewportHeight: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat
+    ) -> CGFloat {
+        let minY = -topInset
+        return max(minY, contentHeight - viewportHeight + bottomInset)
     }
 }
 
@@ -919,6 +977,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private let status = UILabel()
     private var contentScroll: UIScrollView?
     private var composerBar: MobileComposerBar?
+    private var keyboardObservers: [NSObjectProtocol] = []
+    private var currentKeyboardOverlap: CGFloat = 0
+    private var baseScrollBottomInset: CGFloat?
+    private weak var trackedScrollView: UIScrollView?
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
     private var progressView: MobileProgressView?
@@ -1021,6 +1083,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     deinit {
+        for observer in keyboardObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        keyboardObservers.removeAll()
         secureStore.clearAll()
     }
 
@@ -3212,13 +3278,18 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private var activeScrollView: UIScrollView? {
-        contentScroll ?? table ?? collectionGrid?.collectionView ?? sortableTable?.tableView
+        contentScroll ?? viewTreeHost?.primaryVerticalScrollView ?? table ?? collectionGrid?.collectionView ?? sortableTable?.tableView
     }
 
-    private func isScrollNearBottom(_ scroll: UIScrollView, threshold: CGFloat = 80) -> Bool {
-        let minY = -scroll.adjustedContentInset.top
-        let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
-        return (maxY - scroll.contentOffset.y) <= threshold
+    private func isScrollNearBottom(_ scroll: UIScrollView, threshold: CGFloat = 64) -> Bool {
+        MobileComposerScrollPolicy.isNearBottom(
+            contentOffsetY: scroll.contentOffset.y,
+            contentHeight: scroll.contentSize.height,
+            viewportHeight: scroll.bounds.height,
+            topInset: scroll.adjustedContentInset.top,
+            bottomInset: scroll.adjustedContentInset.bottom,
+            threshold: threshold
+        )
     }
 
     private func shouldAutoScrollOnRefresh(_ composer: MobileComposer?) -> Bool {
@@ -3251,10 +3322,128 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             bar.endEditing(true)
             bar.setUnavailable()
         }
+        if let scroll = activeScrollView {
+            applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+        }
+    }
+
+    private func observeComposerKeyboardIfNeeded() {
+        guard keyboardObservers.isEmpty else { return }
+        let center = NotificationCenter.default
+        let changeObserver = center.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            self?.handleKeyboardNotification(notification, hiding: false)
+        }
+        let hideObserver = center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            self?.handleKeyboardNotification(notification, hiding: true)
+        }
+        keyboardObservers = [changeObserver, hideObserver]
+    }
+
+    private func applyComposerScrollInsets(to scroll: UIScrollView, keyboardOverlap: CGFloat) {
+        if trackedScrollView !== scroll {
+            trackedScrollView = scroll
+            baseScrollBottomInset = scroll.contentInset.bottom
+        }
+        let base = baseScrollBottomInset ?? 0
+        guard let bar = composerBar, !bar.isHidden else {
+            scroll.contentInset.bottom = base
+            scroll.verticalScrollIndicatorInsets.bottom = base
+            return
+        }
+        let scrollFrameInView = scroll.convert(scroll.bounds, to: view)
+        let composerOverlap: CGFloat
+        let uncompensatedKeyboard: CGFloat
+        if view.window != nil && bar.frame.maxY > 0 {
+            composerOverlap = max(0, scrollFrameInView.maxY - bar.frame.minY)
+            let keyboardTopInView = view.bounds.maxY - keyboardOverlap
+            uncompensatedKeyboard = max(0, bar.frame.maxY - keyboardTopInView)
+        } else {
+            composerOverlap = 0
+            uncompensatedKeyboard = keyboardOverlap
+        }
+        let policyInset = MobileComposerScrollPolicy.bottomInset(
+            composerHeight: composerOverlap,
+            keyboardOverlap: uncompensatedKeyboard,
+            safeAreaBottom: uncompensatedKeyboard > 0 ? view.safeAreaInsets.bottom : 0
+        )
+        let extra = max(policyInset, MobileComposerScrollPolicy.breathingRoom)
+        let targetBottom = base + extra
+        scroll.contentInset.bottom = targetBottom
+        scroll.verticalScrollIndicatorInsets.bottom = targetBottom
+    }
+
+    func handleKeyboardNotification(_ notification: Notification, hiding: Bool) {
+        guard let bar = composerBar, !bar.isHidden, let scroll = activeScrollView else { return }
+        if trackedScrollView !== scroll {
+            trackedScrollView = scroll
+            baseScrollBottomInset = scroll.contentInset.bottom
+        }
+        let wasNearBottom = isScrollNearBottom(scroll)
+        let info = notification.userInfo ?? [:]
+        let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
+        let curveRaw = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 7
+        let keyboardOverlap: CGFloat
+        if hiding {
+            keyboardOverlap = 0
+        } else if let endFrame = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
+            let localEnd = view.window != nil ? view.convert(endFrame, from: nil) : endFrame
+            keyboardOverlap = max(0, view.bounds.maxY - localEnd.minY)
+        } else {
+            keyboardOverlap = 0
+        }
+        currentKeyboardOverlap = keyboardOverlap
+        let shouldPin = wasNearBottom || (!hiding && screen.composer?.autoScroll == true)
+        let apply = {
+            self.view.layoutIfNeeded()
+            scroll.layoutIfNeeded()
+            self.applyComposerScrollInsets(to: scroll, keyboardOverlap: keyboardOverlap)
+            let targetY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+                contentHeight: scroll.contentSize.height,
+                viewportHeight: scroll.bounds.height,
+                topInset: scroll.adjustedContentInset.top,
+                bottomInset: scroll.adjustedContentInset.bottom
+            )
+            if shouldPin || scroll.contentOffset.y > targetY {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+            }
+        }
+        if duration > 0 {
+            let options = UIView.AnimationOptions(rawValue: curveRaw << 16).union(.beginFromCurrentState)
+            UIView.animate(withDuration: duration, delay: 0, options: options, animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    func handleComposerHeightChange() {
+        guard let bar = composerBar, !bar.isHidden, let scroll = activeScrollView else { return }
+        let wasNearBottom = isScrollNearBottom(scroll)
+        let shouldPin = wasNearBottom || screen.composer?.autoScroll == true
+        view.layoutIfNeeded()
+        scroll.layoutIfNeeded()
+        applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+        let targetY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: scroll.contentSize.height,
+            viewportHeight: scroll.bounds.height,
+            topInset: scroll.adjustedContentInset.top,
+            bottomInset: scroll.adjustedContentInset.bottom
+        )
+        if shouldPin || scroll.contentOffset.y > targetY {
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+        }
     }
 
     private func attachComposerBar(defaultBottom: NSLayoutYAxisAnchor) -> NSLayoutYAxisAnchor {
         guard let composer = screen.composer else { return defaultBottom }
+        observeComposerKeyboardIfNeeded()
         if let existing = composerBar, existing.superview === view {
             existing.isHidden = false
             existing.update(composer)
@@ -3267,8 +3456,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bar.onSend = { [weak self] text in
             self?.sendComposerText(text)
         }
+        bar.onAction = { [weak self] actionID in
+            self?.perform(actionID)
+        }
+        bar.onHeightChange = { [weak self] in
+            self?.handleComposerHeightChange()
+        }
         bar.onFocus = { [weak self] in
-            guard self?.screen.composer?.autoScroll == true else { return }
+            guard let self, self.screen.composer?.autoScroll == true else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 guard let self, self.screen.composer?.autoScroll == true else { return }
                 self.scrollContentToBottom(animated: true)
@@ -3309,8 +3504,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, let scroll else { return }
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
-            let minY = -scroll.adjustedContentInset.top
-            let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
+            self.applyComposerScrollInsets(to: scroll, keyboardOverlap: self.currentKeyboardOverlap)
+            let maxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+                contentHeight: scroll.contentSize.height,
+                viewportHeight: scroll.bounds.height,
+                topInset: scroll.adjustedContentInset.top,
+                bottomInset: scroll.adjustedContentInset.bottom
+            )
             scroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: animated)
         }
     }
@@ -4304,21 +4504,53 @@ extension UIViewController {
     }
 }
 
-final class MobileComposerBar: UIView, UITextFieldDelegate {
+final class ComposerTextView: UITextView {
+    var onCommandReturn: (() -> Void)?
+
+    override var keyCommands: [UIKeyCommand]? {
+        let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
+        send.wantsPriorityOverSystemBehavior = true
+        return [send]
+    }
+
+    @objc private func handleCommandReturn() {
+        onCommandReturn?()
+    }
+}
+
+final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onSend: ((String) -> Void)?
     var onFocus: (() -> Void)?
+    var onAction: ((String) -> Void)?
+    var onHeightChange: (() -> Void)?
 
     private let hairline = UIView()
     private let pill = UIView()
+    private let cardStack = UIStackView()
+    private let singleLineRow = UIStackView()
     private let textField = UITextField()
+    private let textViewContainer = UIView()
+    private let textView = ComposerTextView()
+    private let placeholderLabel = UILabel()
+    private var textViewHeightConstraint: NSLayoutConstraint!
+    private let accessoryRow = UIStackView()
+    private let leadingActionsStack = UIStackView()
+    private let trailingActionsStack = UIStackView()
+    private let sendSlot = UIView()
     private let sendButton = UIButton(type: .system)
     private let spinner = UIActivityIndicatorView(style: .medium)
     private var sending = false
     private var isDisabled = false
     private var isBusy = false
     private var maxLength = 2000
+    private var isMultiline = false
+    private var usesCardLayout = false
     private var currentTheme: MobileScreenTheme?
     private var currentPlaceholder: String?
+    private var leadingActions: [MobileComposerAction] = []
+    private var trailingActions: [MobileComposerAction] = []
+    private var actionButtons: [(action: MobileComposerAction, button: UIButton)] = []
+    private var lastReportedTextViewHeight: CGFloat = 36
 
     init(_ model: MobileComposer, protected: Bool = false) {
         super.init(frame: .zero)
@@ -4334,7 +4566,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         pill.backgroundColor = .secondarySystemBackground
         pill.layer.cornerRadius = 22
         pill.layer.cornerCurve = .continuous
-        pill.layer.borderWidth = 0.5
+        pill.layer.borderWidth = MobileFormChrome.borderWidth
         pill.layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
         addSubview(pill)
 
@@ -4344,27 +4576,66 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         textField.textColor = .label
         textField.returnKeyType = .send
         textField.enablesReturnKeyAutomatically = true
+        textField.autocapitalizationType = .sentences
+        textField.delegate = self
+        textField.addTarget(self, action: #selector(textDidChange), for: .editingChanged)
+
+        textViewContainer.translatesAutoresizingMaskIntoConstraints = false
+
+        textView.translatesAutoresizingMaskIntoConstraints = false
+        textView.font = .preferredFont(forTextStyle: .body)
+        textView.adjustsFontForContentSizeCategory = true
+        textView.textColor = .label
+        textView.backgroundColor = .clear
+        textView.returnKeyType = .default
+        textView.enablesReturnKeyAutomatically = false
+        textView.autocapitalizationType = .sentences
+        textView.isScrollEnabled = false
+        textView.textContainerInset = UIEdgeInsets(top: 6, left: 2, bottom: 4, right: 2)
+        textView.textContainer.lineFragmentPadding = 0
+        textView.delegate = self
+        textView.onCommandReturn = { [weak self] in
+            self?.submitCurrentText()
+        }
+
+        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
+        placeholderLabel.font = .preferredFont(forTextStyle: .body)
+        placeholderLabel.adjustsFontForContentSizeCategory = true
+        placeholderLabel.textColor = .placeholderText
+        placeholderLabel.numberOfLines = 1
+        placeholderLabel.lineBreakMode = .byTruncatingTail
+        placeholderLabel.isUserInteractionEnabled = false
+        placeholderLabel.isAccessibilityElement = false
+
         if protected {
             textField.autocorrectionType = .no
             textField.spellCheckingType = .no
             textField.textContentType = nil
+            textView.autocorrectionType = .no
+            textView.spellCheckingType = .no
+            textView.textContentType = nil
             if #available(iOS 17.0, *) {
                 textField.inlinePredictionType = .no
+                textView.inlinePredictionType = .no
             }
         } else {
             textField.autocorrectionType = .yes
+            textView.autocorrectionType = .yes
         }
-        textField.autocapitalizationType = .sentences
-        textField.delegate = self
-        textField.accessibilityIdentifier = "native.composer.input"
-        textField.addTarget(self, action: #selector(textDidChange), for: .editingChanged)
 
-        let symbolConfig = UIImage.SymbolConfiguration(pointSize: 28, weight: .semibold)
+        textViewContainer.addSubview(textView)
+        textViewContainer.addSubview(placeholderLabel)
+        textViewHeightConstraint = textView.heightAnchor.constraint(equalToConstant: 36)
+        textViewHeightConstraint.priority = .defaultHigh
+
         sendButton.translatesAutoresizingMaskIntoConstraints = false
-        sendButton.setImage(UIImage(systemName: "arrow.up.circle.fill", withConfiguration: symbolConfig), for: .normal)
         sendButton.accessibilityIdentifier = "native.composer.send"
         sendButton.setContentHuggingPriority(.required, for: .horizontal)
         sendButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sendButton.layer.cornerRadius = 17
+        sendButton.layer.cornerCurve = .continuous
+        let sendSymbolConfig = UIImage.SymbolConfiguration(pointSize: 15, weight: .bold)
+        sendButton.setImage(UIImage(systemName: "arrow.up", withConfiguration: sendSymbolConfig), for: .normal)
         sendButton.addAction(UIAction { [weak self] _ in
             self?.submitCurrentText()
         }, for: .touchUpInside)
@@ -4372,13 +4643,51 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
 
-        let row = UIStackView(arrangedSubviews: [textField, sendButton])
-        row.translatesAutoresizingMaskIntoConstraints = false
-        row.axis = .horizontal
-        row.alignment = .center
-        row.spacing = 8
-        pill.addSubview(row)
-        pill.addSubview(spinner)
+        sendSlot.translatesAutoresizingMaskIntoConstraints = false
+        sendSlot.setContentHuggingPriority(.required, for: .horizontal)
+        sendSlot.setContentCompressionResistancePriority(.required, for: .horizontal)
+        sendSlot.addSubview(sendButton)
+        sendSlot.addSubview(spinner)
+
+        singleLineRow.translatesAutoresizingMaskIntoConstraints = false
+        singleLineRow.axis = .horizontal
+        singleLineRow.alignment = .center
+        singleLineRow.spacing = 8
+        singleLineRow.addArrangedSubview(textField)
+        singleLineRow.addArrangedSubview(sendSlot)
+
+        leadingActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        leadingActionsStack.axis = .horizontal
+        leadingActionsStack.alignment = .center
+        leadingActionsStack.spacing = 6
+
+        trailingActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        trailingActionsStack.axis = .horizontal
+        trailingActionsStack.alignment = .center
+        trailingActionsStack.spacing = 6
+
+        let spacer = UIView()
+        spacer.translatesAutoresizingMaskIntoConstraints = false
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        accessoryRow.translatesAutoresizingMaskIntoConstraints = false
+        accessoryRow.axis = .horizontal
+        accessoryRow.alignment = .center
+        accessoryRow.spacing = 6
+        accessoryRow.addArrangedSubview(leadingActionsStack)
+        accessoryRow.addArrangedSubview(spacer)
+        accessoryRow.addArrangedSubview(trailingActionsStack)
+
+        cardStack.translatesAutoresizingMaskIntoConstraints = false
+        cardStack.axis = .vertical
+        cardStack.alignment = .fill
+        cardStack.spacing = 6
+        cardStack.addArrangedSubview(singleLineRow)
+        cardStack.addArrangedSubview(textViewContainer)
+        cardStack.addArrangedSubview(accessoryRow)
+
+        pill.addSubview(cardStack)
 
         NSLayoutConstraint.activate([
             hairline.topAnchor.constraint(equalTo: topAnchor),
@@ -4391,17 +4700,32 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
             pill.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             pill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
 
-            row.topAnchor.constraint(equalTo: pill.topAnchor, constant: 6),
-            row.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -6),
-            row.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -6),
+            cardStack.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
+            cardStack.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
+            cardStack.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 12),
+            cardStack.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -8),
 
-            textField.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
-            sendButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 32),
-            sendButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 32),
+            textField.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
 
-            spinner.centerXAnchor.constraint(equalTo: sendButton.centerXAnchor),
-            spinner.centerYAnchor.constraint(equalTo: sendButton.centerYAnchor)
+            textView.topAnchor.constraint(equalTo: textViewContainer.topAnchor),
+            textView.bottomAnchor.constraint(equalTo: textViewContainer.bottomAnchor),
+            textView.leadingAnchor.constraint(equalTo: textViewContainer.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: textViewContainer.trailingAnchor),
+            textViewHeightConstraint,
+
+            placeholderLabel.topAnchor.constraint(equalTo: textView.topAnchor, constant: 6),
+            placeholderLabel.leadingAnchor.constraint(equalTo: textView.leadingAnchor, constant: 2),
+            placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: textView.trailingAnchor, constant: -2),
+
+            sendSlot.widthAnchor.constraint(equalToConstant: 34),
+            sendSlot.heightAnchor.constraint(equalToConstant: 34),
+            sendButton.topAnchor.constraint(equalTo: sendSlot.topAnchor),
+            sendButton.bottomAnchor.constraint(equalTo: sendSlot.bottomAnchor),
+            sendButton.leadingAnchor.constraint(equalTo: sendSlot.leadingAnchor),
+            sendButton.trailingAnchor.constraint(equalTo: sendSlot.trailingAnchor),
+
+            spinner.centerXAnchor.constraint(equalTo: sendSlot.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: sendSlot.centerYAnchor)
         ])
 
         update(model)
@@ -4409,10 +4733,32 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    static func symbolName(for icon: String?) -> String? {
+        guard let icon, !icon.isEmpty else { return nil }
+        switch icon {
+        case "add", "plus": return "plus"
+        case "compose": return "square.and.pencil"
+        case "file": return "paperclip"
+        case "photo": return "photo"
+        case "audio", "mic": return "mic"
+        case "info": return "info.circle"
+        case "share": return "square.and.arrow.up"
+        case "notes": return "note.text"
+        case "settings": return "gearshape"
+        case "refresh": return "arrow.clockwise"
+        case "device": return "iphone"
+        case "build": return "shippingbox"
+        default: return nil
+        }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         let chrome = MobileFormChrome(theme: currentTheme)
         pill.layer.borderColor = chrome.border.resolvedColor(with: traitCollection).cgColor
+        if isMultiline {
+            updateTextViewHeight(notify: false)
+        }
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -4441,31 +4787,178 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         textField.textColor = chrome.textColor
         textField.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
         MobileFormChrome.setPlaceholder(textField, text: currentPlaceholder, color: chrome.placeholderColor)
+        textView.textColor = chrome.textColor
+        textView.keyboardAppearance = MobileFormChrome.resolvedKeyboardAppearance(chrome, traits: traitCollection)
+        placeholderLabel.textColor = chrome.placeholderColor
         tintColor = chrome.accentColor
         textField.tintColor = chrome.accentColor
+        textView.tintColor = chrome.accentColor
+        updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func update(_ model: MobileComposer) {
+        let previousLayout = usesCardLayout
+        let previousMultiline = isMultiline
         isDisabled = model.disabled == true
         maxLength = model.resolvedMaxLength
         currentPlaceholder = model.placeholder
+        isMultiline = model.multiline == true
+        usesCardLayout = model.usesCardLayout
+
         let chrome = MobileFormChrome(theme: currentTheme)
         MobileFormChrome.setPlaceholder(textField, text: model.placeholder, color: chrome.placeholderColor)
-        textField.accessibilityLabel = model.placeholder ?? "Message"
+        placeholderLabel.text = model.placeholder
+        let a11yLabel = model.placeholder?.isEmpty == false ? model.placeholder! : "Message"
+        textField.accessibilityLabel = a11yLabel
+        textView.accessibilityLabel = a11yLabel
         textField.isEnabled = !isDisabled
+        textView.isEditable = !isDisabled
+        textView.isSelectable = !isDisabled
+        if isDisabled {
+            textView.accessibilityTraits.insert(.notEnabled)
+        } else {
+            textView.accessibilityTraits.remove(.notEnabled)
+        }
+
+        // Transfer text if layout mode switched between single-line and multiline.
+        if previousMultiline != isMultiline {
+            if isMultiline {
+                if (textView.text ?? "").isEmpty, let existing = textField.text, !existing.isEmpty {
+                    textView.text = existing
+                    textField.text = ""
+                }
+            } else {
+                if (textField.text ?? "").isEmpty, let existing = textView.text, !existing.isEmpty {
+                    textField.text = existing.replacingOccurrences(of: "\n", with: " ")
+                    textView.text = ""
+                }
+            }
+        }
+
+        textField.accessibilityIdentifier = isMultiline ? nil : "native.composer.input"
+        textView.accessibilityIdentifier = isMultiline ? "native.composer.input" : nil
+
+        singleLineRow.isHidden = isMultiline
+        textViewContainer.isHidden = !isMultiline
+        accessoryRow.isHidden = !usesCardLayout
+
+        // Place sendSlot in singleLineRow (classic pill) or trailingActionsStack (card layout).
+        if usesCardLayout {
+            if sendSlot.superview === singleLineRow {
+                singleLineRow.removeArrangedSubview(sendSlot)
+                sendSlot.removeFromSuperview()
+            }
+        } else {
+            if sendSlot.superview !== singleLineRow {
+                trailingActionsStack.removeArrangedSubview(sendSlot)
+                sendSlot.removeFromSuperview()
+                singleLineRow.addArrangedSubview(sendSlot)
+            }
+        }
+
+        let newLeading = model.leadingActions ?? []
+        let newTrailing = model.trailingActions ?? []
+        if newLeading != leadingActions || newTrailing != trailingActions || previousLayout != usesCardLayout {
+            leadingActions = newLeading
+            trailingActions = newTrailing
+            rebuildAccessoryButtons()
+        } else if usesCardLayout && sendSlot.superview !== trailingActionsStack {
+            trailingActionsStack.addArrangedSubview(sendSlot)
+        }
+
         let label = model.sendLabel?.isEmpty == false ? model.sendLabel! : "Send"
         sendButton.accessibilityLabel = label
+        placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
+        updateAccessoryButtonAppearance()
         updateSendButtonState()
+        if isMultiline {
+            updateTextViewHeight(notify: previousLayout != usesCardLayout || previousMultiline != isMultiline)
+        } else if previousLayout != usesCardLayout || previousMultiline != isMultiline {
+            invalidateIntrinsicContentSize()
+            onHeightChange?()
+        }
+    }
+
+    private func rebuildAccessoryButtons() {
+        for sub in leadingActionsStack.arrangedSubviews {
+            leadingActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        for sub in trailingActionsStack.arrangedSubviews {
+            trailingActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        actionButtons.removeAll()
+
+        let makeButton: (MobileComposerAction) -> UIButton = { [weak self] action in
+            let button = UIButton(type: .system)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.accessibilityLabel = action.label
+            button.accessibilityIdentifier = "native.composer.action.\(action.id)"
+            button.layer.cornerRadius = 17
+            button.layer.cornerCurve = .continuous
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+            if let sym = Self.symbolName(for: action.icon),
+               let image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)) {
+                button.setImage(image, for: .normal)
+                NSLayoutConstraint.activate([
+                    button.widthAnchor.constraint(equalToConstant: 34),
+                    button.heightAnchor.constraint(equalToConstant: 34)
+                ])
+            } else {
+                button.setTitle(action.label, for: .normal)
+                button.titleLabel?.font = .preferredFont(forTextStyle: .subheadline)
+                button.titleLabel?.adjustsFontForContentSizeCategory = true
+                var config = UIButton.Configuration.plain()
+                config.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10)
+                button.configuration = config
+                NSLayoutConstraint.activate([
+                    button.heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+                ])
+            }
+            button.addAction(UIAction { [weak self] _ in
+                guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true else { return }
+                self.onAction?(action.id)
+            }, for: .touchUpInside)
+            return button
+        }
+
+        for action in leadingActions {
+            let button = makeButton(action)
+            leadingActionsStack.addArrangedSubview(button)
+            actionButtons.append((action, button))
+        }
+        for action in trailingActions {
+            let button = makeButton(action)
+            trailingActionsStack.addArrangedSubview(button)
+            actionButtons.append((action, button))
+        }
+        if usesCardLayout {
+            trailingActionsStack.addArrangedSubview(sendSlot)
+        }
+    }
+
+    private func updateAccessoryButtonAppearance() {
+        let chrome = MobileFormChrome(theme: currentTheme)
+        for entry in actionButtons {
+            let enabled = entry.action.disabled != true && !sending && !isBusy && !isDisabled
+            entry.button.isEnabled = enabled
+            entry.button.tintColor = enabled ? chrome.secondaryTextColor : .tertiaryLabel
+            entry.button.alpha = enabled ? 1.0 : 0.45
+        }
     }
 
     func setSending(_ sending: Bool) {
         self.sending = sending
+        updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func setBusy(_ busy: Bool) {
         self.isBusy = busy
+        updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
@@ -4473,24 +4966,69 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
         isDisabled = true
         sending = false
         textField.isEnabled = false
+        textView.isEditable = false
+        textView.isSelectable = false
+        textView.accessibilityTraits.insert(.notEnabled)
+        updateAccessoryButtonAppearance()
         updateSendButtonState()
     }
 
     func clearText() {
         textField.text = ""
+        textView.text = ""
+        placeholderLabel.isHidden = false
         updateSendButtonState()
+        if isMultiline {
+            updateTextViewHeight(notify: true)
+        }
+    }
+
+    private var currentRawText: String {
+        isMultiline ? (textView.text ?? "") : (textField.text ?? "")
     }
 
     @objc private func textDidChange() {
         updateSendButtonState()
     }
 
+    private func updateTextViewHeight(notify: Bool) {
+        let lineHeight = textView.font?.lineHeight ?? 22
+        let verticalInset = textView.textContainerInset.top + textView.textContainerInset.bottom
+        let minHeight: CGFloat = max(34, ceil(lineHeight) + verticalInset)
+        let maxHeight: CGFloat = ceil(lineHeight * 5) + verticalInset
+        let width = textView.bounds.width > 20 ? textView.bounds.width : max(200, bounds.width - 44)
+        let fitting = textView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let clamped = min(maxHeight, max(minHeight, ceil(fitting)))
+        let needsScroll = fitting > maxHeight + 1
+        if textView.isScrollEnabled != needsScroll {
+            textView.isScrollEnabled = needsScroll
+        }
+        if abs(textViewHeightConstraint.constant - clamped) > 0.5 {
+            textViewHeightConstraint.constant = clamped
+            invalidateIntrinsicContentSize()
+            if notify && abs(lastReportedTextViewHeight - clamped) > 0.5 {
+                lastReportedTextViewHeight = clamped
+                onHeightChange?()
+            } else {
+                lastReportedTextViewHeight = clamped
+            }
+        }
+    }
+
     private func updateSendButtonState() {
-        let hasText = !(textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText = !currentRawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let enabled = hasText && !sending && !isBusy && !isDisabled
+        let chrome = MobileFormChrome(theme: currentTheme)
         sendButton.isEnabled = enabled
         sendButton.alpha = sending ? 0 : 1
-        sendButton.tintColor = enabled ? tintColor : .tertiaryLabel
+        if enabled {
+            let accent = tintColor ?? .systemBlue
+            sendButton.backgroundColor = accent
+            sendButton.tintColor = MobileFormChrome.isDarkColor(accent, appearance: nil) ? .white : .black
+        } else {
+            sendButton.backgroundColor = chrome.border.withAlphaComponent(0.35)
+            sendButton.tintColor = .tertiaryLabel
+        }
         if sending {
             spinner.startAnimating()
         } else {
@@ -4500,7 +5038,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
 
     private func submitCurrentText() {
         guard !sending, !isBusy, !isDisabled else { return }
-        let trimmed = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if isMultiline && textView.markedTextRange != nil { return }
+        let trimmed = currentRawText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         onSend?(trimmed)
     }
@@ -4520,5 +5059,34 @@ final class MobileComposerBar: UIView, UITextFieldDelegate {
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         submitCurrentText()
         return false
+    }
+
+    // MARK: - UITextViewDelegate (multiline composer)
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        onFocus?()
+    }
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        guard !sending && !isDisabled else { return false }
+        if textView.markedTextRange != nil { return true }
+        // Return inserts a newline in multiline mode; never submits.
+        let current = (textView.text ?? "") as NSString
+        guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
+        return current.length - range.length + (text as NSString).length <= maxLength
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        if textView.markedTextRange == nil {
+            let current = (textView.text ?? "") as NSString
+            if current.length > maxLength {
+                let bounded = current.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: maxLength))
+                let cut = bounded.location + bounded.length <= maxLength ? bounded.location + bounded.length : maxLength
+                textView.text = current.substring(to: cut)
+            }
+        }
+        placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
+        updateSendButtonState()
+        updateTextViewHeight(notify: true)
     }
 }
