@@ -267,3 +267,159 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 		t.Fatalf("expected render-screen to include new message, got %+v", refreshed)
 	}
 }
+
+func TestWebViewMultilineComposerAndAccessories(t *testing.T) {
+	var mu sync.Mutex
+	messages := []string{"Start"}
+	attached := 0
+	voice := 0
+
+	app, err := nativeui.New("/chat", nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			mu.Lock()
+			body := strings.Join(messages, "\n")
+			mu.Unlock()
+			return nativeui.Screen{
+				Title: "Assistant",
+				Text:  body,
+				Composer: &nativeui.Composer{
+					Action:      "send",
+					Placeholder: "Ask <script>anything</script>",
+					SendLabel:   "Send message",
+					AutoScroll:  true,
+					Multiline:   true,
+					MaxLength:   500,
+					LeadingActions: []nativeui.ComposerAction{
+						{ID: "attach", Label: "Attach <file>", Icon: nativeui.IconFile},
+						{ID: "locked", Label: "Locked", Icon: nativeui.IconPhoto, Disabled: true},
+					},
+					TrailingActions: []nativeui.ComposerAction{
+						{ID: "voice", Label: "Voice input", Icon: nativeui.IconAudio},
+					},
+				},
+			}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				messages = append(messages, req.Values["body"])
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Sent"}, nil
+			},
+			"attach": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				attached++
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Attached"}, nil
+			},
+			"locked": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				t.Fatal("disabled accessory action must not run")
+				return nativeui.Result{}, nil
+			},
+			"voice": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				voice++
+				mu.Unlock()
+				return nativeui.Result{Announcement: "Listening"}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	renderer, err := webview.New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := router.New()
+	routes.Post(webview.ActionPath, renderer.Actions())
+	renderer.UIHost().Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(server.Close)
+
+	// 1. SSR renders rounded card, <textarea>, leading/trailing rail, circular send button, and escaped attributes.
+	resp, err := http.Get(server.URL + "/chat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := string(rawBody)
+	for _, want := range []string{
+		`class="gfw-composer gfw-composer--card"`,
+		`data-gfw-composer-multiline="true"`,
+		`<div class="gfw-composer-card">`,
+		`<textarea `,
+		`data-gfw-composer-input=""`,
+		`maxlength="500"`,
+		`data-gfw-composer-leading=""`,
+		`data-gfw-composer-trailing=""`,
+		`data-gfw-composer-action-btn="attach"`,
+		`data-gfw-composer-action-btn="locked"`,
+		`data-gfw-composer-action-btn="voice"`,
+		`class="gfw-composer-send gfw-composer-send--circle"`,
+		`aria-label="Send message"`,
+		`aria-label="Attach &lt;file&gt;"`,
+		`placeholder="Ask &lt;script&gt;anything&lt;/script&gt;"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Fatalf("multiline chat HTML missing %q:\n%s", want, html)
+		}
+	}
+	if strings.Contains(html, "<script>anything</script>") {
+		t.Fatalf("raw script tag leaked into composer HTML:\n%s", html)
+	}
+
+	// 2. Multiline POST preserves embedded newline, and accessory POST dispatches declared action.
+	sendEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"send"}}.Encode()
+	post := func(endpoint string, vals url.Values) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, server.URL+endpoint, strings.NewReader(vals.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", server.URL)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r.StatusCode, string(b)
+	}
+
+	code, body := post(sendEndpoint, url.Values{"body": {"First line\nSecond line"}})
+	if code != http.StatusOK || !strings.Contains(body, "First line\nSecond line") {
+		t.Fatalf("multiline POST failed: status=%d body=%s", code, body)
+	}
+	code, _ = post(sendEndpoint, url.Values{"body": {"  \n\t  "}})
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("whitespace-only multiline POST: status %d, want 422", code)
+	}
+
+	attachEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"attach"}}.Encode()
+	code, _ = post(attachEndpoint, url.Values{})
+	if code != http.StatusOK {
+		t.Fatalf("attach accessory POST: status %d, want 200", code)
+	}
+	lockedEndpoint := webview.ActionPath + "?" + url.Values{"route": {"/chat"}, "action": {"locked"}}.Encode()
+	code, _ = post(lockedEndpoint, url.Values{})
+	if code == http.StatusOK {
+		t.Fatalf("disabled accessory POST must not succeed, got status %d", code)
+	}
+	mu.Lock()
+	gotAttached, gotVoice := attached, voice
+	mu.Unlock()
+	if gotAttached != 1 || gotVoice != 0 {
+		t.Fatalf("attached=%d voice=%d, want 1, 0", gotAttached, gotVoice)
+	}
+}

@@ -9,6 +9,19 @@ This repository holds two Go modules, tagged separately:
 
 ### Added
 
+- Extend `nativeui.Composer` with `Multiline`, `LeadingActions`, and
+  `TrailingActions` (`nativeui.ComposerAction`, up to `nativeui.MaxComposerActions`
+  3 per side) plus keyboard-aware and growth-aware bottom scroll pinning across
+  UIKit, native Android, and WebView. Multiline composers render an auto-growing
+  input (up to ~5 visible lines) inside a `22pt`/`22dp`/`22px` rounded card
+  where Return inserts a newline on mobile/touch keyboards while Cmd/Ctrl+Enter
+  or the circular `↑` Send button submits, paired with a bottom accessory rail
+  for declared non-committing icon actions. Scroll pinning tracks `ViewScroll`
+  containers inside `Screen.View` as well as list, table, text, and form scroll
+  views so opening the keyboard or growing the composer while near the bottom
+  keeps the final message visible above the bar. Desktop GPU, AppKit, Linux
+  GTK, Win32, `nativeframe`, and the TUI continue to ignore `Screen.Composer`.
+  See `docs/composer.md`.
 - Add `nativeui.FieldCombobox` (`Kind: "combobox"`) for searchable
   single-selection form and filter fields backed by bounded `Options` (up to
   `nativeui.MaxComboboxOptions`, 500), with plain-text label/placeholder/option

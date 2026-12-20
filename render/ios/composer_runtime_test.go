@@ -14,6 +14,7 @@ import UIKit
 final class ComposerBackend {
     private let lock = NSLock()
     private var sent: [String] = []
+    private var actionsFired: [String] = []
     private var kinds: [String] = []
     private var replies: [String: String] = [:]
     private var transcript = "Welcome"
@@ -22,6 +23,7 @@ final class ComposerBackend {
     func removeComposer() { lock.withLock { dropComposer = true } }
 
     var bodies: [String] { lock.withLock { sent } }
+    var firedActions: [String] { lock.withLock { actionsFired } }
     var commands: [String] { lock.withLock { kinds } }
 
     func command(_ wire: String) throws -> String {
@@ -37,7 +39,7 @@ final class ComposerBackend {
                 var reply = #"{"version":1,"revision":0,"response":{"version":1}}"#
                 if action == "send" {
                     sent.append(body)
-                    if body == "reject" {
+                    if body == "reject" || body == "reject\nline2" {
                         // The runtime answers a handler validation error with
                         // both a response and an error, on action and complete.
                         reply = #"{"version":1,"revision":0,"response":{"version":0},"error":{"code":"validation","message":"Rejected."}}"#
@@ -48,6 +50,8 @@ final class ComposerBackend {
                     }
                 } else if action == "cancel" {
                     reply = #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"pop"}}}"#
+                } else if !action.isEmpty {
+                    actionsFired.append(action)
                 }
                 replies[requestID] = reply
                 return reply
@@ -228,6 +232,155 @@ enum ComposerChecks {
         revealHost.mutationRevision += 1
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
+
+        // Pure scroll-pinning policy math.
+        precondition(MobileComposerScrollPolicy.bottomInset(composerHeight: 0, keyboardOverlap: 0, safeAreaBottom: 34) == 0)
+        precondition(MobileComposerScrollPolicy.bottomInset(composerHeight: 56, keyboardOverlap: 300, safeAreaBottom: 34) == 56 + (300 - 34) + 8)
+        precondition(MobileComposerScrollPolicy.pinnedContentOffsetY(contentHeight: 1200, viewportHeight: 500, topInset: 0, bottomInset: 308) == 1008)
+        precondition(MobileComposerScrollPolicy.pinnedContentOffsetY(contentHeight: 120, viewportHeight: 500, topInset: 44, bottomInset: 8) == -44)
+        precondition(MobileComposerScrollPolicy.isNearBottom(contentOffsetY: 960, contentHeight: 1200, viewportHeight: 500, topInset: 0, bottomInset: 308, threshold: 64))
+        precondition(!MobileComposerScrollPolicy.isNearBottom(contentOffsetY: 200, contentHeight: 1200, viewportHeight: 500, topInset: 0, bottomInset: 308, threshold: 64))
+
+        // Multiline composer with leading/trailing accessories on a Screen.View with ViewScroll.
+        let multiBackend = ComposerBackend()
+        let multiHost = host(multiBackend, root: "/chat")
+        let multiReply = try decoder.decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"chat-multi","screen":{
+              "route":"/chat","title":"Tally","view":{
+                "kind":"scroll","id":"chat-scroll","axis":"vertical","children":[
+                  {"kind":"text","text":"First message"},
+                  {"kind":"spacer","style":{"height":1200}},
+                  {"kind":"text","text":"Latest message at bottom"}
+                ]
+              },
+              "composer":{
+                "action":"send","valueKey":"body","placeholder":"Message Tally…","sendLabel":"Send",
+                "autoScroll":true,"maxLength":24,"multiline":true,
+                "leadingActions":[
+                  {"id":"attach","label":"Attach file","icon":"file"},
+                  {"id":"locked","label":"Locked action","icon":"photo","disabled":true}
+                ],
+                "trailingActions":[
+                  {"id":"voice","label":"Voice input","icon":"audio"}
+                ]
+              }
+            }}
+            """#.utf8))
+        let multiController = NativeScreenController(multiReply.screen!, host: multiHost, reply: multiReply)
+        multiController.loadViewIfNeeded()
+        multiController.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        multiController.view.layoutIfNeeded()
+
+        let multiBar = multiController.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+        let textView = find(UITextView.self, "native.composer.input", in: multiBar)!
+        let multiSend = find(UIButton.self, "native.composer.send", in: multiBar)!
+        let attachBtn = find(UIButton.self, "native.composer.action.attach", in: multiBar)!
+        let lockedBtn = find(UIButton.self, "native.composer.action.locked", in: multiBar)!
+        let voiceBtn = find(UIButton.self, "native.composer.action.voice", in: multiBar)!
+        let placeholder = textView.superview!.subviews.compactMap { $0 as? UILabel }.first(where: { $0.text == "Message Tally…" })!
+
+        precondition(textView.returnKeyType == .default, "multiline composer must use .default return key so Return inserts newline")
+        precondition(textView.accessibilityLabel == "Message Tally…")
+        precondition(!placeholder.isHidden, "placeholder visible when empty")
+        precondition(!multiSend.isEnabled)
+        precondition(attachBtn.accessibilityLabel == "Attach file" && attachBtn.isEnabled)
+        precondition(lockedBtn.accessibilityLabel == "Locked action" && !lockedBtn.isEnabled)
+        precondition(voiceBtn.accessibilityLabel == "Voice input" && voiceBtn.isEnabled)
+
+        // Protected multiline screen opts UITextView out of autocorrection.
+        let protectedMultiBar = MobileComposerBar(multiReply.screen!.composer!, protected: true)
+        let protectedTV = find(UITextView.self, "native.composer.input", in: protectedMultiBar)!
+        precondition(protectedTV.autocorrectionType == .no && protectedTV.spellCheckingType == .no)
+
+        // Typing a newline inserts '\n' and does NOT send.
+        precondition(multiBar.textView(textView, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementText: "Hello"))
+        textView.text = "Hello"
+        multiBar.textViewDidChange(textView)
+        precondition(placeholder.isHidden, "placeholder hides once text is entered")
+        precondition(multiBar.textView(textView, shouldChangeTextIn: NSRange(location: 5, length: 0), replacementText: "\n"))
+        textView.text = "Hello\nWorld"
+        multiBar.textViewDidChange(textView)
+        settle()
+        precondition(multiBackend.bodies.isEmpty, "inserting newline in multiline composer must not dispatch send")
+        precondition(multiSend.isEnabled)
+
+        // maxLength stops over-long multiline edits.
+        precondition(!multiBar.textView(textView, shouldChangeTextIn: NSRange(location: 11, length: 0), replacementText: String(repeating: "x", count: 14)), "multiline input stops at maxLength")
+        precondition(multiBar.textView(textView, shouldChangeTextIn: NSRange(location: 11, length: 0), replacementText: String(repeating: "x", count: 13)), "exact maxLength fits")
+
+        // Rejected multiline send keeps text; confirmed multiline send preserves '\n' and clears.
+        textView.text = "reject\nline2"
+        multiBar.textViewDidChange(textView)
+        multiSend.sendActions(for: .touchUpInside)
+        wait("Rejected multiline send did not settle") { multiBackend.bodies.count == 1 && !multiController.navigationBlocked }
+        settle()
+        precondition(textView.text == "reject\nline2", "rejected multiline send must keep text")
+
+        textView.text = "Line 1\nLine 2"
+        multiBar.textViewDidChange(textView)
+        multiSend.sendActions(for: .touchUpInside)
+        wait("Confirmed multiline send did not clear") { textView.text == "" && !multiController.navigationBlocked }
+        precondition(multiBackend.bodies == ["reject\nline2", "Line 1\nLine 2"], "multiline send must preserve newlines")
+        precondition(!placeholder.isHidden, "placeholder reappears after clear")
+
+        // Accessory actions respect busy/disabled and dispatch declared route action IDs.
+        multiBar.setBusy(true)
+        precondition(!attachBtn.isEnabled && !voiceBtn.isEnabled)
+        multiBar.setBusy(false)
+        precondition(attachBtn.isEnabled && !lockedBtn.isEnabled && voiceBtn.isEnabled)
+        attachBtn.sendActions(for: .touchUpInside)
+        wait("Attach accessory action did not dispatch") { multiBackend.firedActions == ["attach"] && !multiController.navigationBlocked }
+        voiceBtn.sendActions(for: .touchUpInside)
+        wait("Voice accessory action did not dispatch") { multiBackend.firedActions == ["attach", "voice"] && !multiController.navigationBlocked }
+
+        // Live scroll pinning on ViewScroll when keyboard opens and when multiline composer grows.
+        let viewScroll = multiController.view.subviews.compactMap { v -> UIScrollView? in
+            func findScroll(_ root: UIView) -> UIScrollView? {
+                if let sv = root as? UIScrollView, !(sv is UITextView) { return sv }
+                for s in root.subviews { if let f = findScroll(s) { return f } }
+                return nil
+            }
+            return findScroll(v)
+        }.first!
+        viewScroll.layoutIfNeeded()
+        precondition(viewScroll.contentSize.height >= 1200, "scroll content must overflow viewport")
+        let initialPinned = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: viewScroll.contentSize.height,
+            viewportHeight: viewScroll.bounds.height,
+            topInset: viewScroll.adjustedContentInset.top,
+            bottomInset: viewScroll.adjustedContentInset.bottom
+        )
+        viewScroll.contentOffset = CGPoint(x: 0, y: initialPinned)
+
+        let kbNote = Notification(
+            name: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardFrameEndUserInfoKey: NSValue(cgRect: CGRect(x: 0, y: 544, width: 390, height: 300)),
+                UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0),
+                UIResponder.keyboardAnimationCurveUserInfoKey: NSNumber(value: 7)
+            ]
+        )
+        multiController.handleKeyboardNotification(kbNote, hiding: false)
+        precondition(viewScroll.contentInset.bottom >= 260, "keyboard notification must expand bottom inset when keyboard overlaps viewport")
+        precondition(viewScroll.contentOffset.y > initialPinned + 200, "keyboard show while near bottom must pin latest message above keyboard")
+
+        // Multiline composer height growth keeps content pinned above the growing card.
+        let offsetBeforeGrow = viewScroll.contentOffset.y
+        textView.text = "Line 1\nLine 2\nLine 3\nLine 4"
+        multiBar.textViewDidChange(textView)
+        multiController.view.layoutIfNeeded()
+        precondition(viewScroll.contentOffset.y >= offsetBeforeGrow, "multiline composer growth must keep bottom message pinned")
+
+        let kbHide = Notification(
+            name: UIResponder.keyboardWillHideNotification,
+            object: nil,
+            userInfo: [
+                UIResponder.keyboardAnimationDurationUserInfoKey: NSNumber(value: 0.0)
+            ]
+        )
+        multiController.handleKeyboardNotification(kbHide, hiding: true)
+        precondition(viewScroll.contentInset.bottom < 40, "keyboard hide must restore bottom inset")
     }
 }
 `)

@@ -601,6 +601,8 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		if composer.MaxLength == 0 {
 			composer.MaxLength = DefaultComposerMaxLength
 		}
+		composer.LeadingActions = slices.Clone(composer.LeadingActions)
+		composer.TrailingActions = slices.Clone(composer.TrailingActions)
 		screen.Composer = &composer
 	}
 	if err := validateScreen(screen, route.Actions); err != nil {
@@ -960,6 +962,36 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		}
 		if screen.FileDropAction != "" && composer.Action == screen.FileDropAction {
 			return definitionPart("composer", errors.New("nativeui: composer action cannot be the file drop action"))
+		}
+		if len(composer.LeadingActions) > MaxComposerActions {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer leadingActions allows at most %d actions", MaxComposerActions))
+		}
+		if len(composer.TrailingActions) > MaxComposerActions {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer trailingActions allows at most %d actions", MaxComposerActions))
+		}
+		composerActionIDs := map[string]bool{composer.Action: true}
+		for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
+			for _, act := range list {
+				if !behavior.SafeToken(act.ID) || actions[act.ID] == nil {
+					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q requires a declared route action", act.ID))
+				}
+				if composerActionIDs[act.ID] {
+					return definitionPart("composer", fmt.Errorf("nativeui: duplicate composer action %q", act.ID))
+				}
+				if strings.TrimSpace(act.Label) == "" || !uitext.Plain(act.Label, 64) {
+					return definitionPart("composer", fmt.Errorf("nativeui: invalid composer action label for %q", act.ID))
+				}
+				if act.Icon != "" && knownIcon(act.Icon) == "" {
+					return definitionPart("composer", fmt.Errorf("nativeui: unsupported icon %q on composer action %q", act.Icon, act.ID))
+				}
+				if screen.List != nil && act.ID == screen.List.ReorderAction {
+					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the list reorder action", act.ID))
+				}
+				if screen.FileDropAction != "" && act.ID == screen.FileDropAction {
+					return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the file drop action", act.ID))
+				}
+				composerActionIDs[act.ID] = true
+			}
 		}
 	}
 	return nil

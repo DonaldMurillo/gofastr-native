@@ -675,6 +675,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (f != null && f.composerBar != null) {
                 f.composerBar.setBackgroundColor(bg);
                 if (f.composerDivider != null) f.composerDivider.setBackgroundColor(appearance.border());
+                f.refreshComposerTheme();
             }
             if (f != null && f.viewTree != null) f.viewTree.refreshTheme();
             statusBar.themeChanged();
@@ -698,6 +699,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (frame.composerBar != null) {
                 frame.composerBar.setBackgroundColor(bg);
                 if (frame.composerDivider != null) frame.composerDivider.setBackgroundColor(appearance.border());
+                frame.refreshComposerTheme();
             }
             if (frame.viewTree != null) frame.viewTree.refreshTheme();
         } finally {
@@ -2262,8 +2264,39 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String placeholder = composer == null ? "" : composer.optString("placeholder", "");
         return placeholder.isEmpty() ? "Message" : placeholder;
     }
+    static boolean composerIsMultiline(JSONObject composer) {
+        return composer != null && composer.optBoolean("multiline", false);
+    }
+    static boolean composerUsesCardLayout(JSONObject composer) {
+        if (composer == null) return false;
+        if (composer.optBoolean("multiline", false)) return true;
+        JSONArray leading = composer.optJSONArray("leadingActions");
+        JSONArray trailing = composer.optJSONArray("trailingActions");
+        return (leading != null && leading.length() > 0) || (trailing != null && trailing.length() > 0);
+    }
+    static String composerAccessoryIconName(String icon) {
+        if (icon == null || icon.isEmpty()) return "";
+        switch (icon) {
+            case "file": return "paperclip";
+            case "audio": return "mic";
+            default: return icon;
+        }
+    }
     static boolean composerEditorActionSubmits(int actionId, int sendActionId, boolean enterKeyDown) {
         return actionId == sendActionId || enterKeyDown;
+    }
+    static boolean composerEditorActionSubmits(int actionId, int sendActionId, boolean enterKeyDown, boolean multiline) {
+        if (multiline) return false;
+        return composerEditorActionSubmits(actionId, sendActionId, enterKeyDown);
+    }
+    static boolean composerActionCanRun(JSONObject composer, JSONObject action, boolean canAct, boolean sending) {
+        return composer != null
+                && !composer.optBoolean("disabled", false)
+                && action != null
+                && !action.optBoolean("disabled", false)
+                && !action.optString("id", "").isEmpty()
+                && canAct
+                && !sending;
     }
     // The runtime's reply to a rejected action carries both response and
     // error, so only a reply with a response and no error confirms a send.
@@ -2284,9 +2317,24 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     static Map<String, String> composerActionValues(JSONObject composer, String raw) {
         return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
     }
+    static int composerPinnedScrollY(int contentBottom, int scrollHeight, int paddingBottom) {
+        return Math.max(0, contentBottom - scrollHeight + paddingBottom);
+    }
     static boolean composerIsNearBottom(int contentBottom, int scrollHeight, int paddingBottom, int scrollY, int thresholdPx) {
-        int maxY = Math.max(0, contentBottom - scrollHeight + paddingBottom);
+        int maxY = composerPinnedScrollY(contentBottom, scrollHeight, paddingBottom);
         return (maxY - scrollY) <= thresholdPx;
+    }
+    static boolean composerShouldPinOnViewportShrink(
+            JSONObject composer,
+            int contentBottom,
+            int oldScrollHeight,
+            int newScrollHeight,
+            int paddingBottom,
+            int oldScrollY,
+            int thresholdPx) {
+        if (composer == null || newScrollHeight <= 0 || newScrollHeight >= oldScrollHeight) return false;
+        return composerIsNearBottom(contentBottom, oldScrollHeight, paddingBottom, oldScrollY, thresholdPx)
+                || composer.optBoolean("autoScroll", false);
     }
     static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
         if (composer == null || !composer.optBoolean("autoScroll", false)) return false;
@@ -2300,8 +2348,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
-        boolean composerSending, didInitialAutoScroll, composerAutoScrollPending;
+        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView; EditText composerInput; Button detailsToggle,composerSend;
+        View.OnLayoutChangeListener composerScrollLayoutListener;
+        final List<JSONObject> composerActionModels = new ArrayList<>();
+        final List<View> composerActionViews = new ArrayList<>();
+        String composerActionsSignature = "";
+        boolean composerSending, didInitialAutoScroll, composerAutoScrollPending, composerCardMode, composerMultilineMode;
         View displayRoot() {
             if (composerHost != null) return composerHost;
             return fullBleedHost != null ? fullBleedHost : scroll;
@@ -2969,11 +3021,53 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             return false;
         }
+        ScrollView activeComposerScrollView() {
+            if (viewTree != null) {
+                ScrollView vtScroll = viewTree.primaryVerticalScrollView();
+                if (vtScroll != null) return vtScroll;
+            }
+            return fullBleedHost == null ? scroll : null;
+        }
+        void detachComposerScrollListener() {
+            if (composerScrollObserved != null && composerScrollLayoutListener != null) {
+                composerScrollObserved.removeOnLayoutChangeListener(composerScrollLayoutListener);
+            }
+            composerScrollObserved = null;
+            composerScrollLayoutListener = null;
+        }
+        void observeComposerScrollLayout() {
+            ScrollView target = activeComposerScrollView();
+            if (target == composerScrollObserved) return;
+            detachComposerScrollListener();
+            if (target == null) return;
+            composerScrollObserved = target;
+            composerScrollLayoutListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (retired || composerBar == null || composerBar.getVisibility() != View.VISIBLE) return;
+                int oldHeight = oldBottom - oldTop;
+                int newHeight = bottom - top;
+                if (oldHeight <= 0 || newHeight <= 0 || newHeight >= oldHeight) return;
+                View child = target.getChildAt(0);
+                if (child == null) return;
+                JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+                if (composerShouldPinOnViewportShrink(composer, child.getBottom(), oldHeight, newHeight, target.getPaddingBottom(), target.getScrollY(), dp(64))) {
+                    target.post(() -> {
+                        if (!retired && target.getChildCount() > 0) {
+                            View c = target.getChildAt(0);
+                            if (c != null) {
+                                target.scrollTo(0, composerPinnedScrollY(c.getBottom(), target.getHeight(), target.getPaddingBottom()));
+                            }
+                        }
+                    });
+                }
+            };
+            target.addOnLayoutChangeListener(composerScrollLayoutListener);
+        }
         boolean isScrollNearBottom() {
-            if (scroll == null || fullBleedHost != null) return false;
-            View child = scroll.getChildAt(0);
+            ScrollView target = activeComposerScrollView();
+            if (target == null) return false;
+            View child = target.getChildAt(0);
             if (child == null) return true;
-            return composerIsNearBottom(child.getBottom(), scroll.getHeight(), scroll.getPaddingBottom(), scroll.getScrollY(), dp(80));
+            return composerIsNearBottom(child.getBottom(), target.getHeight(), target.getPaddingBottom(), target.getScrollY(), dp(80));
         }
         boolean shouldAutoScrollOnRefresh(JSONObject composer) {
             if (composer == null || !composer.optBoolean("autoScroll", false)) {
@@ -2990,15 +3084,31 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return should;
         }
         void scrollContentToBottom() {
-            if (scroll == null || fullBleedHost != null) return;
-            scroll.post(() -> {
-                if (!retired && scroll != null && fullBleedHost == null) {
-                    View child = scroll.getChildAt(0);
+            ScrollView target = activeComposerScrollView();
+            if (target == null) return;
+            target.post(() -> {
+                if (!retired && target.getChildCount() > 0) {
+                    View child = target.getChildAt(0);
                     if (child != null) {
-                        scroll.scrollTo(0, Math.max(0, child.getBottom() - scroll.getHeight() + scroll.getPaddingBottom()));
+                        target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
                     }
                 }
             });
+        }
+        void refreshComposerTheme() {
+            if (composerCard != null && composerCardMode) {
+                composerCard.setBackground(appearance.shape(appearance.surface(), 22, appearance.border()));
+            }
+            if (composerInput != null) {
+                composerInput.setTextColor(ink());
+                composerInput.setHintTextColor(muted());
+                if (!composerCardMode) {
+                    appearance.apply(composerInput, Appearance.Tone.INPUT);
+                } else {
+                    composerInput.setBackground(null);
+                }
+            }
+            updateComposerSendState();
         }
         void updateComposerSendState() {
             if (composerInput == null || composerSend == null) return;
@@ -3006,7 +3116,34 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             boolean disabled = composer == null || composer.optBoolean("disabled", false);
             composerInput.setEnabled(!disabled && !composerSending);
             String currentText = composerInput.getText() == null ? "" : composerInput.getText().toString();
-            composerSend.setEnabled(composerCanSubmit(composer, currentText, canAct(this), composerSending));
+            boolean canSend = composerCanSubmit(composer, currentText, canAct(this), composerSending);
+            composerSend.setEnabled(canSend);
+            if (composerCardMode) {
+                int bgColor = canSend ? accent() : appearance.subtle();
+                composerSend.setBackground(appearance.ripple(bgColor, 18, 0));
+                composerSend.setTextColor(canSend ? appearance.onAccent() : muted());
+                composerSend.setAlpha(canSend ? 1.0f : 0.6f);
+            } else {
+                composerSend.setAlpha(canSend ? 1.0f : 0.45f);
+            }
+            for (int i = 0; i < composerActionModels.size() && i < composerActionViews.size(); i++) {
+                JSONObject act = composerActionModels.get(i);
+                View btn = composerActionViews.get(i);
+                boolean enabled = composerActionCanRun(composer, act, canAct(this), composerSending);
+                btn.setEnabled(enabled);
+                btn.setAlpha(enabled ? 1.0f : 0.42f);
+                if (btn instanceof ImageButton) {
+                    String iconName = composerAccessoryIconName(act.optString("icon", ""));
+                    ((ImageButton) btn).setImageDrawable(appearance.icon(iconName, enabled ? muted() : appearance.border(), 18));
+                } else if (btn instanceof Button) {
+                    ((Button) btn).setTextColor(enabled ? muted() : appearance.border());
+                }
+            }
+        }
+        void performComposerAction(JSONObject actionModel) {
+            JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
+            if (!composerActionCanRun(composer, actionModel, canAct(this), composerSending)) return;
+            action(this, actionModel.optString("id", ""), null);
         }
         void submitComposer() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
@@ -3038,33 +3175,74 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             View primary = fullBleedHost != null ? fullBleedHost : scroll;
             if (composer == null) {
                 composerAutoScrollPending = false;
+                detachComposerScrollListener();
                 if (composerHost != null) {
                     composerHost.removeAllViews();
                     composerHost = null;
                     composerBar = null;
+                    composerCard = null;
+                    composerAccessoryRow = null;
+                    composerLeadingRow = null;
+                    composerTrailingRow = null;
                     composerDivider = null;
                     composerInput = null;
                     composerSend = null;
+                    composerActionModels.clear();
+                    composerActionViews.clear();
+                    composerActionsSignature = "";
+                    composerCardMode = false;
+                    composerMultilineMode = false;
                     composerSending = false;
                 }
                 return;
             }
+            boolean wantCard = composerUsesCardLayout(composer);
+            boolean wantMultiline = composerIsMultiline(composer);
+            String preservedDraft = "";
+            if (composerHost != null && composerCardMode != wantCard) {
+                if (composerInput != null && composerInput.getText() != null) {
+                    preservedDraft = composerInput.getText().toString();
+                }
+                composerHost.removeAllViews();
+                composerHost = null;
+                composerBar = null;
+                composerCard = null;
+                composerAccessoryRow = null;
+                composerLeadingRow = null;
+                composerTrailingRow = null;
+                composerDivider = null;
+                composerInput = null;
+                composerSend = null;
+                composerActionModels.clear();
+                composerActionViews.clear();
+                composerActionsSignature = "";
+            }
             if (composerHost == null) {
+                composerCardMode = wantCard;
+                composerMultilineMode = wantMultiline;
                 composerHost = column();
                 composerBar = column();
                 composerBar.setBackgroundColor(background());
                 composerDivider = new View(GofastrActivity.this);
                 composerDivider.setBackgroundColor(appearance.border());
                 composerBar.addView(composerDivider, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
-                LinearLayout row = row();
-                row.setPadding(dp(12), dp(8), dp(12), dp(8));
                 composerInput = new EditText(GofastrActivity.this);
-                composerInput.setSingleLine(true);
                 composerInput.setTextSize(16);
                 composerInput.setTextColor(ink());
                 composerInput.setHintTextColor(muted());
-                composerInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
-                composerInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+                if (wantMultiline) {
+                    composerInput.setSingleLine(false);
+                    composerInput.setMinLines(1);
+                    composerInput.setMaxLines(5);
+                    composerInput.setHorizontallyScrolling(false);
+                    composerInput.setGravity(Gravity.TOP | Gravity.START);
+                    composerInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+                    composerInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_NONE);
+                } else {
+                    composerInput.setSingleLine(true);
+                    composerInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                    composerInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+                }
                 if (screen.has("protection")) {
                     composerInput.setInputType(composerInput.getInputType() | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                     composerInput.setSaveEnabled(false);
@@ -3073,14 +3251,26 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         composerInput.setImeOptions(composerInput.getImeOptions() | android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
                     }
                 }
-                appearance.apply(composerInput, Appearance.Tone.INPUT);
-                composerInput.setPadding(dp(14), dp(10), dp(14), dp(10));
                 identify(composerInput, "native.composer.input");
+                if (!preservedDraft.isEmpty()) {
+                    composerInput.setText(preservedDraft);
+                }
                 composerInput.addTextChangedListener(watcher(next -> updateComposerSendState()));
                 composerInput.setOnEditorActionListener((v, actionId, event) -> {
                     if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,
                             event != null && event.getKeyCode() == android.view.KeyEvent.KEYCODE_ENTER
-                                && event.getAction() == android.view.KeyEvent.ACTION_DOWN)) {
+                                && event.getAction() == android.view.KeyEvent.ACTION_DOWN,
+                            composerIsMultiline(screen == null ? null : screen.optJSONObject("composer")))) {
+                        submitComposer();
+                        return true;
+                    }
+                    return false;
+                });
+                composerInput.setOnKeyListener((v, keyCode, event) -> {
+                    if (composerMultilineMode && event != null
+                            && event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                            && keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                            && (event.isCtrlPressed() || event.isMetaPressed())) {
                         submitComposer();
                         return true;
                     }
@@ -3092,14 +3282,96 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         scrollContentToBottom();
                     }
                 });
-                LinearLayout.LayoutParams inputLayout = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-                inputLayout.rightMargin = dp(8);
-                row.addView(composerInput, inputLayout);
                 composerSend = button(composerSendLabel(composer), "native.composer.send", v -> submitComposer());
-                appearance.apply(composerSend, Appearance.Tone.PRIMARY);
-                composerSend.setPadding(dp(16), dp(10), dp(16), dp(10));
-                row.addView(composerSend, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-                composerBar.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                if (wantCard) {
+                    composerCard = column();
+                    composerCard.setBackground(appearance.shape(appearance.surface(), 22, appearance.border()));
+                    composerCard.setPadding(dp(12), dp(8), dp(10), dp(8));
+                    composerInput.setBackground(null);
+                    composerInput.setPadding(dp(4), dp(6), dp(4), dp(6));
+                    composerCard.addView(composerInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                    composerAccessoryRow = row();
+                    composerAccessoryRow.setGravity(Gravity.CENTER_VERTICAL);
+                    composerLeadingRow = row();
+                    composerLeadingRow.setGravity(Gravity.CENTER_VERTICAL);
+                    composerTrailingRow = row();
+                    composerTrailingRow.setGravity(Gravity.CENTER_VERTICAL);
+                    composerAccessoryRow.addView(composerLeadingRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    composerAccessoryRow.addView(new View(GofastrActivity.this), new LinearLayout.LayoutParams(0, 1, 1f));
+                    composerAccessoryRow.addView(composerTrailingRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    railLp.topMargin = dp(4);
+                    composerCard.addView(composerAccessoryRow, railLp);
+
+                    composerSend.setAllCaps(false);
+                    composerSend.setTextSize(16);
+                    composerSend.setMinWidth(0);
+                    composerSend.setMinimumWidth(0);
+                    composerSend.setMinHeight(0);
+                    composerSend.setMinimumHeight(0);
+                    composerSend.setPadding(0, 0, 0, 0);
+                    composerSend.setGravity(Gravity.CENTER);
+                    composerSend.setText("\u2191");
+
+                    LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    cardLp.setMargins(dp(12), dp(8), dp(12), dp(8));
+                    composerBar.addView(composerCard, cardLp);
+                } else {
+                    LinearLayout row = row();
+                    row.setPadding(dp(12), dp(8), dp(12), dp(8));
+                    appearance.apply(composerInput, Appearance.Tone.INPUT);
+                    composerInput.setPadding(dp(14), dp(10), dp(14), dp(10));
+                    LinearLayout.LayoutParams inputLayout = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                    inputLayout.rightMargin = dp(8);
+                    row.addView(composerInput, inputLayout);
+                    appearance.apply(composerSend, Appearance.Tone.PRIMARY);
+                    composerSend.setPadding(dp(16), dp(10), dp(16), dp(10));
+                    row.addView(composerSend, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                    composerBar.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                }
+            }
+            if (composerCardMode && composerLeadingRow != null && composerTrailingRow != null) {
+                JSONArray leading = composer.optJSONArray("leadingActions");
+                JSONArray trailing = composer.optJSONArray("trailingActions");
+                String sig = (leading == null ? "[]" : leading.toString()) + "|" + (trailing == null ? "[]" : trailing.toString());
+                if (!sig.equals(composerActionsSignature)) {
+                    composerActionsSignature = sig;
+                    composerLeadingRow.removeAllViews();
+                    composerTrailingRow.removeAllViews();
+                    composerActionModels.clear();
+                    composerActionViews.clear();
+                    if (leading != null) {
+                        for (int i = 0; i < leading.length(); i++) {
+                            JSONObject act = leading.optJSONObject(i);
+                            if (act == null) continue;
+                            View btn = buildComposerAccessoryButton(act);
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                    act.optString("icon", "").isEmpty() ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(36), dp(36));
+                            if (i > 0) lp.leftMargin = dp(4);
+                            composerLeadingRow.addView(btn, lp);
+                            composerActionModels.add(act);
+                            composerActionViews.add(btn);
+                        }
+                    }
+                    if (trailing != null) {
+                        for (int i = 0; i < trailing.length(); i++) {
+                            JSONObject act = trailing.optJSONObject(i);
+                            if (act == null) continue;
+                            View btn = buildComposerAccessoryButton(act);
+                            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                                    act.optString("icon", "").isEmpty() ? ViewGroup.LayoutParams.WRAP_CONTENT : dp(36), dp(36));
+                            lp.rightMargin = dp(6);
+                            composerTrailingRow.addView(btn, lp);
+                            composerActionModels.add(act);
+                            composerActionViews.add(btn);
+                        }
+                    }
+                    if (composerSend.getParent() instanceof ViewGroup) {
+                        ((ViewGroup) composerSend.getParent()).removeView(composerSend);
+                    }
+                    composerTrailingRow.addView(composerSend, new LinearLayout.LayoutParams(dp(36), dp(36)));
+                }
             }
             if (primary != null && (composerHost.getChildCount() != 2 || composerHost.getChildAt(0) != primary || composerHost.getChildAt(1) != composerBar)) {
                 composerHost.removeAllViews();
@@ -3108,16 +3380,51 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 composerHost.addView(primary, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
                 composerHost.addView(composerBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
+            observeComposerScrollLayout();
             String placeholder = composer.optString("placeholder", "");
             composerInput.setHint(placeholder);
             composerInput.setContentDescription(composerInputDescription(composer));
             // LengthFilter counts UTF-16 units, never more code points than Go allows.
             composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});
             String sendLabel = composerSendLabel(composer);
-            composerSend.setText(sendLabel);
+            if (!composerCardMode) {
+                composerSend.setText(sendLabel);
+            }
             composerSend.setContentDescription(sendLabel);
             composerBar.setVisibility(inPictureInPictureMode ? View.GONE : View.VISIBLE);
             updateComposerSendState();
+        }
+        private View buildComposerAccessoryButton(JSONObject act) {
+            String id = act.optString("id", "");
+            String label = act.optString("label", "");
+            String icon = composerAccessoryIconName(act.optString("icon", ""));
+            View btn;
+            if (!icon.isEmpty()) {
+                ImageButton ib = new ImageButton(GofastrActivity.this);
+                ib.setScaleType(ImageView.ScaleType.CENTER);
+                ib.setBackground(appearance.ripple(Color.TRANSPARENT, 18, 0));
+                ib.setImageDrawable(appearance.icon(icon, muted(), 18));
+                ib.setContentDescription(label);
+                ib.setOnClickListener(v -> performComposerAction(act));
+                btn = ib;
+            } else {
+                Button b = new Button(GofastrActivity.this);
+                b.setAllCaps(false);
+                b.setText(label);
+                b.setTextSize(14);
+                b.setTextColor(muted());
+                b.setBackground(appearance.ripple(Color.TRANSPARENT, 18, 0));
+                b.setPadding(dp(10), 0, dp(10), 0);
+                b.setMinWidth(0);
+                b.setMinimumWidth(0);
+                b.setMinHeight(0);
+                b.setMinimumHeight(0);
+                b.setContentDescription(label);
+                b.setOnClickListener(v -> performComposerAction(act));
+                btn = b;
+            }
+            identify(btn, "native.composer.action." + id);
+            return btn;
         }
         private boolean componentsVisible;
         void reconcileComponents() {
@@ -3175,7 +3482,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerHost=null;composerBar=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static class ComponentSlot {
         final String name;
