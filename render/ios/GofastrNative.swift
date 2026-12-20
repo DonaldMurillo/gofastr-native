@@ -123,6 +123,40 @@ enum MobileComposerScrollPolicy {
         let minY = -topInset
         return max(minY, contentHeight - viewportHeight + bottomInset)
     }
+
+    /// Computes the target contentOffset.y when a scroll view's viewport height
+    /// changes from `oldViewportHeight` to `newViewportHeight`.
+    /// Returns a non-nil pinned offset ONLY when the viewport shrank AND the
+    /// scroll view was already near the bottom at `oldViewportHeight`.
+    static func pinnedOffsetOnViewportResize(
+        oldViewportHeight: CGFloat,
+        newViewportHeight: CGFloat,
+        contentHeight: CGFloat,
+        contentOffsetY: CGFloat,
+        topInset: CGFloat,
+        bottomInset: CGFloat,
+        threshold: CGFloat = 64
+    ) -> CGFloat? {
+        guard oldViewportHeight > 0, newViewportHeight > 0, newViewportHeight < oldViewportHeight - 0.5 else {
+            return nil
+        }
+        guard isNearBottom(
+            contentOffsetY: contentOffsetY,
+            contentHeight: contentHeight,
+            viewportHeight: oldViewportHeight,
+            topInset: topInset,
+            bottomInset: bottomInset,
+            threshold: threshold
+        ) else {
+            return nil
+        }
+        return pinnedContentOffsetY(
+            contentHeight: contentHeight,
+            viewportHeight: newViewportHeight,
+            topInset: topInset,
+            bottomInset: bottomInset
+        )
+    }
 }
 
 /// Decides which revealed screens re-read after navigation. Only committing
@@ -981,6 +1015,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var currentKeyboardOverlap: CGFloat = 0
     private var baseScrollBottomInset: CGFloat?
     private weak var trackedScrollView: UIScrollView?
+    private weak var lastObservedComposerScroll: UIScrollView?
+    private var lastComposerScrollHeight: CGFloat = 0
+    private var lastComposerScrollBottomInset: CGFloat = 0
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
     private var progressView: MobileProgressView?
@@ -1149,6 +1186,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidLayoutSubviews()
         sizeListHeader()
         sizeListFooter()
+        attachComposerScrollObserverIfNeeded()
+        if let scroll = activeScrollView {
+            syncComposerScrollViewportIfNeeded(scroll)
+        }
         if !didInitialAutoScroll, screen.composer?.autoScroll == true,
            let scroll = activeScrollView, scroll.bounds.height > 0, scroll.contentSize.height > 0 {
             didInitialAutoScroll = true
@@ -1678,6 +1719,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         hostView.applyTheme(screen.theme)
         hostView.reconcile(rootNode, components: screen.components ?? [])
         viewTreeHost = hostView
+        attachComposerScrollObserverIfNeeded()
     }
 
     @discardableResult
@@ -1728,6 +1770,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             if let dv = reply.dataVersion { self.liveVersion = dv }
                             self.liveReadRecovery.reset()
                             self.renderedMutationRevision = self.host.mutationRevision
+                            self.attachComposerScrollObserverIfNeeded()
                             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                             self.startWatch()
                             return
@@ -1747,6 +1790,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.applyChrome()
                         self.syncComposer(model.composer)
                         self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                        self.attachComposerScrollObserverIfNeeded()
                         if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
                         self.startWatch()
                         return
@@ -1792,6 +1836,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.applyChrome()
             self.syncComposer(model.composer)
             self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+            self.attachComposerScrollObserverIfNeeded()
             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             self.startWatch()
         }) { return }
@@ -1807,6 +1852,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 self.applyChrome()
                 self.syncComposer(model.composer)
                 self.viewTreeHost?.reconcile(rootNode, components: model.components ?? [])
+                self.attachComposerScrollObserverIfNeeded()
                 if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
             }
         }
@@ -3330,6 +3376,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             bar.isHidden = false
             bar.update(composer)
             bar.setBusy(busy)
+            attachComposerScrollObserverIfNeeded()
         } else {
             bar.isHidden = true
             bar.endEditing(true)
@@ -3337,6 +3384,108 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
         if let scroll = activeScrollView {
             applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+            if !bar.isHidden {
+                lastObservedComposerScroll = scroll
+                if scroll.bounds.height > 0 {
+                    lastComposerScrollHeight = scroll.bounds.height
+                }
+                lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
+            }
+        }
+    }
+
+    private func attachComposerScrollObserverIfNeeded() {
+        guard composerBar != nil, let scroll = activeScrollView as? MobileScrollView else { return }
+        scroll.onBoundsHeightChange = { [weak self, weak scroll] oldHeight, _ in
+            guard let self, let scroll, self.activeScrollView === scroll else { return }
+            self.syncComposerScrollViewportIfNeeded(scroll, previousHeight: oldHeight)
+        }
+    }
+
+    private func syncComposerScrollViewportIfNeeded(
+        _ scroll: UIScrollView,
+        previousHeight: CGFloat? = nil,
+        allowPin: Bool = true
+    ) {
+        guard let bar = composerBar, !bar.isHidden else { return }
+        let sameScroll = lastObservedComposerScroll === scroll
+        let oldHeight: CGFloat
+        let oldBottomInset: CGFloat
+        if sameScroll && lastComposerScrollHeight > 0 {
+            oldHeight = lastComposerScrollHeight
+            oldBottomInset = lastComposerScrollBottomInset
+        } else {
+            oldHeight = previousHeight ?? 0
+            oldBottomInset = scroll.adjustedContentInset.bottom
+        }
+
+        let currentHeight = scroll.bounds.height
+        lastObservedComposerScroll = scroll
+        if currentHeight > 0 {
+            lastComposerScrollHeight = currentHeight
+        }
+
+        applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+        let newBottomInset = scroll.adjustedContentInset.bottom
+        lastComposerScrollBottomInset = newBottomInset
+
+        let insetDelta = newBottomInset - oldBottomInset
+        let hasHeightTransition = currentHeight > 0 && oldHeight > 0
+        let hasInsetTransition = abs(insetDelta) >= 0.5 && (sameScroll || previousHeight != nil || abs(insetDelta) > MobileComposerScrollPolicy.breathingRoom + 0.5)
+        guard hasHeightTransition || hasInsetTransition else { return }
+        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
+        guard !userScrolling else { return }
+
+        let topInset = scroll.adjustedContentInset.top
+        let contentHeight = scroll.contentSize.height
+
+        if allowPin {
+            let targetY: CGFloat?
+            if hasHeightTransition && abs(insetDelta) < 0.5 {
+                targetY = MobileComposerScrollPolicy.pinnedOffsetOnViewportResize(
+                    oldViewportHeight: oldHeight,
+                    newViewportHeight: currentHeight,
+                    contentHeight: contentHeight,
+                    contentOffsetY: scroll.contentOffset.y,
+                    topInset: topInset,
+                    bottomInset: newBottomInset
+                )
+            } else {
+                let baselineHeight = oldHeight > 0 ? oldHeight : currentHeight
+                let oldVisible = baselineHeight - oldBottomInset
+                let newVisible = currentHeight - newBottomInset
+                if newVisible < oldVisible - 0.5,
+                   MobileComposerScrollPolicy.isNearBottom(
+                       contentOffsetY: scroll.contentOffset.y,
+                       contentHeight: contentHeight,
+                       viewportHeight: baselineHeight,
+                       topInset: topInset,
+                       bottomInset: oldBottomInset
+                   ) {
+                    targetY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+                        contentHeight: contentHeight,
+                        viewportHeight: currentHeight,
+                        topInset: topInset,
+                        bottomInset: newBottomInset
+                    )
+                } else {
+                    targetY = nil
+                }
+            }
+            if let targetY {
+                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
+                return
+            }
+        }
+
+        let maxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: contentHeight,
+            viewportHeight: currentHeight,
+            topInset: topInset,
+            bottomInset: newBottomInset
+        )
+        if scroll.contentOffset.y > maxY + 0.5 {
+            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: maxY)
         }
     }
 
@@ -3375,9 +3524,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let composerOverlap: CGFloat
         let uncompensatedKeyboard: CGFloat
         if view.window != nil && bar.frame.maxY > 0 {
-            composerOverlap = max(0, scrollFrameInView.maxY - bar.frame.minY)
-            let keyboardTopInView = view.bounds.maxY - keyboardOverlap
-            uncompensatedKeyboard = max(0, bar.frame.maxY - keyboardTopInView)
+            if scrollFrameInView.maxY <= bar.frame.minY + 1 {
+                composerOverlap = 0
+                uncompensatedKeyboard = 0
+            } else {
+                composerOverlap = max(0, scrollFrameInView.maxY - bar.frame.minY)
+                let keyboardTopInView = view.bounds.maxY - keyboardOverlap
+                uncompensatedKeyboard = max(0, bar.frame.maxY - keyboardTopInView)
+            }
         } else {
             composerOverlap = 0
             uncompensatedKeyboard = keyboardOverlap
@@ -3399,7 +3553,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             trackedScrollView = scroll
             baseScrollBottomInset = scroll.contentInset.bottom
         }
-        let wasNearBottom = isScrollNearBottom(scroll)
         let info = notification.userInfo ?? [:]
         let duration = (info[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0.25
         let curveRaw = (info[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 7
@@ -3413,23 +3566,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             keyboardOverlap = 0
         }
         currentKeyboardOverlap = keyboardOverlap
-        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
-        let shouldPin = !hiding && wasNearBottom && !userScrolling
+        let heightBeforeLayout = scroll.bounds.height > 0 ? scroll.bounds.height : nil
         let apply = {
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
-            self.applyComposerScrollInsets(to: scroll, keyboardOverlap: keyboardOverlap)
-            let targetY = MobileComposerScrollPolicy.pinnedContentOffsetY(
-                contentHeight: scroll.contentSize.height,
-                viewportHeight: scroll.bounds.height,
-                topInset: scroll.adjustedContentInset.top,
-                bottomInset: scroll.adjustedContentInset.bottom
+            self.syncComposerScrollViewportIfNeeded(
+                scroll,
+                previousHeight: heightBeforeLayout,
+                allowPin: !hiding
             )
-            if shouldPin {
-                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
-            } else if !scroll.isTracking && !scroll.isDragging && scroll.contentOffset.y > targetY {
-                scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
-            }
         }
         if duration > 0 {
             let options = UIView.AnimationOptions(rawValue: curveRaw << 16).union(.beginFromCurrentState)
@@ -3441,23 +3586,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func handleComposerHeightChange() {
         guard let bar = composerBar, !bar.isHidden, let scroll = activeScrollView else { return }
-        let wasNearBottom = isScrollNearBottom(scroll)
-        let userScrolling = scroll.isTracking || scroll.isDragging || scroll.isDecelerating
-        let shouldPin = wasNearBottom && !userScrolling
+        let heightBeforeLayout = scroll.bounds.height > 0 ? scroll.bounds.height : nil
         view.layoutIfNeeded()
         scroll.layoutIfNeeded()
-        applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
-        let targetY = MobileComposerScrollPolicy.pinnedContentOffsetY(
-            contentHeight: scroll.contentSize.height,
-            viewportHeight: scroll.bounds.height,
-            topInset: scroll.adjustedContentInset.top,
-            bottomInset: scroll.adjustedContentInset.bottom
+        syncComposerScrollViewportIfNeeded(
+            scroll,
+            previousHeight: heightBeforeLayout,
+            allowPin: true
         )
-        if shouldPin {
-            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
-        } else if !scroll.isTracking && !scroll.isDragging && scroll.contentOffset.y > targetY {
-            scroll.contentOffset = CGPoint(x: scroll.contentOffset.x, y: targetY)
-        }
     }
 
     private func attachComposerBar(defaultBottom: NSLayoutYAxisAnchor) -> NSLayoutYAxisAnchor {
@@ -3517,6 +3653,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
             self.applyComposerScrollInsets(to: scroll, keyboardOverlap: self.currentKeyboardOverlap)
+            self.lastObservedComposerScroll = scroll
+            if scroll.bounds.height > 0 {
+                self.lastComposerScrollHeight = scroll.bounds.height
+            }
+            self.lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
             let maxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
                 contentHeight: scroll.contentSize.height,
                 viewportHeight: scroll.bounds.height,
