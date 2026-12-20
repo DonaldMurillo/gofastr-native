@@ -22,11 +22,14 @@ Android, and WebView:
   IME guard, and protected-screen autocorrect opt-out), bottom accessory rail
   (`native.composer.action.<id>` icon/text buttons respecting `disabled`/`busy`/`sending`),
   and circular `34pt` accent `arrow.up` send button. Exposes
-  `MobileViewTreeHost.primaryVerticalScrollView` and `MobileComposerScrollPolicy`
-  and observes `keyboardWillChangeFrameNotification`,
-  `keyboardWillHideNotification`, and multiline height changes so the active
-  scroll container keeps the final message pinned above the composer without
-  fighting a scrolled-up reader when `AutoScroll` is false.
+  `MobileViewTreeHost.primaryVerticalScrollView`,
+  `MobileScrollView.onBoundsHeightChange`, and `MobileComposerScrollPolicy`
+  (`pinnedOffsetOnViewportResize`), and observes viewport resizes,
+  `keyboardWillChangeFrameNotification`, `keyboardWillHideNotification`, and
+  multiline height changes so the active scroll container keeps the final
+  message pinned above the composer only when already near the bottom (even
+  when `AutoScroll` is true, and never double-counting `keyboardLayoutGuide`
+  overlap or jumping a scrolled-up reader).
 - **Native Android (`render/android/GofastrActivity.java`, `ViewTree.java`,
   `Appearance.java`)**: renders a `22dp` rounded card with an auto-growing
   multiline `EditText` (`maxLines = 5`, `TYPE_TEXT_FLAG_MULTI_LINE`,
@@ -35,8 +38,9 @@ Android, and WebView:
   tags, and circular `↑` send button. Exposes
   `ViewTree.primaryVerticalScrollView()` and attaches an
   `OnLayoutChangeListener` that pins the bottom message on viewport shrink
-  (soft keyboard or composer growth) when near the bottom or `AutoScroll` is
-  set.
+  (soft keyboard or composer growth) only when already near the bottom, without
+  jumping a scrolled-up reader on focus or viewport shrink even when
+  `AutoScroll` is set.
 - **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
   renders a `22px` rounded card with an auto-growing `<textarea>` (plain Enter
   inserts `\n`, Cmd/Ctrl+Enter submits) or single-line `<input>` with a

@@ -254,6 +254,60 @@ test('WebView visualViewport shrink does not jump scrolled-up reader when autoSc
   assert.equal(scroller.scrollTop, 100, 'scrolled-up reader with autoScroll=false is not jumped to bottom');
 });
 
+test('WebView scrolled-up reader with autoScroll=true stays scrolled up on growth and visualViewport shrink', async () => {
+  const composer = { action: 'send', multiline: true, autoScroll: true };
+  let visualViewport;
+  const fixture = await connected(async () => ({}), {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send'] }],
+      composer,
+    },
+    beforeRuntime: f => {
+      visualViewport = new Target();
+      visualViewport.height = 800;
+      f.window.visualViewport = visualViewport;
+      buildMultilineScreen(f, composer, { scrollHeight: 1600, clientHeight: 600, scrollTop: 100 });
+    },
+  });
+
+  const scroller = fixture.screen.querySelector('[data-gfw-scroll-id]');
+  const textarea = fixture.screen.querySelector('[data-gfw-composer-input]');
+
+  // Initial open auto-scrolls to bottom; now simulate the user scrolling up into history.
+  assert.equal(scroller.scrollTop, 1600, 'initial open with autoScroll=true scrolls to bottom once');
+  scroller.scrollTop = 100;
+
+  // Growing the multiline textarea while scrolled up must not jump to bottom.
+  textarea.value = 'Line 1\nLine 2\nLine 3';
+  textarea.scrollHeight = 96;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  assert.equal(textarea.style.height, '96px');
+  assert.equal(scroller.scrollTop, 100, 'scrolled-up reader with autoScroll=true stays scrolled up on textarea growth');
+
+  // Shrinking visualViewport while scrolled up must not jump to bottom.
+  scroller.clientHeight = 350;
+  visualViewport.height = 550;
+  visualViewport.dispatchEvent({ type: 'resize' });
+  assert.equal(scroller.scrollTop, 100, 'scrolled-up reader with autoScroll=true stays scrolled up on visualViewport shrink');
+
+  // Once the reader scrolls back near bottom, both textarea growth and viewport shrink pin to bottom.
+  scroller.clientHeight = 600;
+  visualViewport.height = 800;
+  visualViewport.dispatchEvent({ type: 'resize' });
+  scroller.scrollTop = 980; // 1600 - 600 - 980 = 20 <= 64
+  textarea.value = 'Line 1\nLine 2\nLine 3\nLine 4\nLine 5';
+  textarea.scrollHeight = 120;
+  fixture.document.dispatchEvent({ type: 'input', target: textarea });
+  assert.equal(scroller.scrollTop, 1600, 'near-bottom reader with autoScroll=true pins on textarea growth');
+
+  scroller.scrollTop = 980;
+  scroller.clientHeight = 350;
+  visualViewport.height = 550;
+  visualViewport.dispatchEvent({ type: 'resize' });
+  assert.equal(scroller.scrollTop, 1600, 'near-bottom reader with autoScroll=true pins on visualViewport shrink');
+});
+
 const buildSingleLineScreen = (fixture, composer) => {
   const { document, screen } = fixture;
   const transcript = document.createElement('pre');
