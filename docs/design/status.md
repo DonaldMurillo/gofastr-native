@@ -1,5 +1,24 @@
 # Status
 
+## v0.11.0
+
+Zero-modal `Screen.Composer` dictation, native action menus, `IconAdd`, and
+`Result.ComposerInsert`:
+- **`IconAdd` across all renderers (`nativeui`, UIKit, Android, Desktop, GTK,
+  Win32, macOS, WebView)**: registers semantic `"add"` icon cleanly so `+`
+  composer buttons render as native platform icons matching `mic`/`compose`.
+- **Inline composer dictation (`nativeui`, UIKit, WebView)**: adds
+  `ComposerAction.Dictate` (`*ComposerDictation`) so UIKit streams live partial
+  and final speech recognition transcripts directly into `MobileComposerBar` on
+  the active screen without presenting a modal controller.
+- **Native composer action menus and trigger activation (`nativeui`, UIKit,
+  Android, WebView)**: adds `ComposerAction.Menu` (`UIMenu` / `PopupMenu` /
+  popover) and `ActivateTrigger` so `+` menus can invoke route actions or open
+  inline `ComposerTrigger` pickers directly above the composer.
+- **Direct composer insertion (`nativeui`, UIKit, Android, WebView)**: adds
+  `Result.ComposerInsert` so route actions and file/photo continuations can
+  insert plain text or styled inline tokens straight into the active composer.
+
 ## v0.10.0
 
 Composable `Component.Actions`, `Screen.Composer` headers/triggers/tokens,
