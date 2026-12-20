@@ -7,6 +7,8 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.9.0 (2026-12-19)
+
 ### Added
 
 - Extend `nativeui.Composer` with `Multiline`, `LeadingActions`, and
@@ -124,6 +126,48 @@ This repository holds two Go modules, tagged separately:
     CSP-safe `data-gfw-vstyle` variables (including dark `--color-danger` and
     WCAG-derived `--gfw-composer-send-fg`) and synchronizes them across live
     screen refreshes.
+- Pin scroll position on composer keyboard appearance and multiline growth only
+  when the reader is already near the bottom (even when `AutoScroll` is set)
+  across UIKit, native Android, and WebView: avoid UIKit `keyboardLayoutGuide`
+  overlap double-counting and viewport-resize pinning races, and remove Android
+  focus-triggered auto-scroll jumps so a reader scrolled up into history stays
+  in place.
+
+### Terminal apps (`tui/v0.9.0`)
+
+The terminal library API and behavior are unchanged since `tui/v0.5.0`.
+
+### Devices and verification
+
+- `go run ./internal/release check v0.9.0` checks `go mod tidy -diff`,
+  `gofmt -l`, `go vet`, `go test` across every module (`GOWORK=off`),
+  `internal/repocheck`, `node --test render/webview/*.test.cjs`, headless
+  Chromium `internal/simtest` and `render/webview` browser runs, and dependency
+  license compliance.
+- Linux CI runs Go unit and race tests across core and extension packages
+  (including `nativeui`, `render/webview`, `extension/blockeditor`, and
+  `extension/rtc`), Node WebView DOM and adapter tests
+  (`render/webview/*.test.cjs`, `extension/blockeditor` `TestWebViewAdapterRuns`,
+  and `extension/rtc` `TestWebViewAdapterRuns`), and host JVM fixtures for
+  `render/android`, `extension/blockeditor` (`TestAndroidCoreOnJVM`), and
+  `extension/rtc` (`TestAndroidCoreOnJVM`).
+- macOS CI runs desktop GPU checks, AppKit checks, the UIKit Swift compilation
+  and Mac Catalyst/Foundation runtime suites (including
+  `TestUIKitComposerRuntime`, `TestUIKitFormAndProgressRuntime`, and the
+  `view/v1` runtime checks), and the iOS extension simulator compile/link and
+  Foundation runtime suites (`extension/blockeditor` and `extension/rtc`).
+- Native Android compiles against Android SDK 35
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`, plus
+  `TestAndroidAdapterCompilesAgainstSDK` in `extension/blockeditor` and
+  `extension/rtc` when `android.jar` is present).
+- **NOT RUN** for v0.9.0 — physical Android phone acceptance, full Gallery and
+  Notes physical iPhone acceptance (the recorded [physical iPhone results](docs/ios-device-acceptance.md)
+  remain at **v0.4.0**), interactive iOS Simulator and Android emulator
+  walkthroughs exercising `Screen.Composer`, `FieldCombobox`, themed form
+  chrome, `extension/blockeditor`, or `extension/rtc`, live WebRTC media and
+  camera/microphone permission prompts, on-device keyboard/IME composition,
+  Dynamic Type at accessibility sizes, RTL layout, and VoiceOver/TalkBack
+  audits.
 
 ## v0.8.0 (2026-12-18)
 
