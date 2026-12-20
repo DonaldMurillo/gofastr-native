@@ -3199,7 +3199,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             boolean wantCard = composerUsesCardLayout(composer);
             boolean wantMultiline = composerIsMultiline(composer);
             String preservedDraft = "";
-            if (composerHost != null && composerCardMode != wantCard) {
+            if (composerHost != null && (composerCardMode != wantCard || composerMultilineMode != wantMultiline)) {
                 if (composerInput != null && composerInput.getText() != null) {
                     preservedDraft = composerInput.getText().toString();
                 }

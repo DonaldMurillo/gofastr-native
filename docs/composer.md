@@ -40,9 +40,9 @@ nativeui.Route{
 | `Action` | none | Required. Must name a handler declared on the route. It cannot be the screen's `List.ReorderAction` or `FileDropAction`. |
 | `ValueKey` | `"body"` | The key the text arrives under in `Request.Values`. A safe token; `row`, `_csrf` and `_gfw_selection` are reserved and rejected. |
 | `Placeholder` | empty | Plain text, at most 256 bytes. Renderers also use it as the field's accessibility label, or `"Message"` when it is empty. |
-| `SendLabel` | `"Send"` | Plain text, at most 64 bytes. UIKit draws an icon-only send button and uses `SendLabel` only as its VoiceOver label; Android and WebView show it as the button text. |
+| `SendLabel` | `"Send"` | Plain text, at most 64 bytes. UIKit always draws an icon-only send button and uses `SendLabel` as its VoiceOver label; Android and WebView show `SendLabel` as button text in plain single-line mode and use it as the accessible label (`contentDescription` / `aria-label` and `title`) on the circular `↑` button when `Multiline` or accessory actions are present. |
 | `Disabled` | `false` | Shows the bar but refuses input, and Go rejects the action. |
-| `AutoScroll` | `false` | See [AutoScroll](#autoscroll). |
+| `AutoScroll` | `false` | See [AutoScroll and keyboard pinning](#autoscroll-and-keyboard-pinning). |
 | `MaxLength` | `2000` (`nativeui.DefaultComposerMaxLength`) | Unicode code points, `0`–`8192` (`nativeui.MaxComposerLength`). Anything else fails screen validation. |
 | `Multiline` | `false` | When `true`, renders an auto-growing multiline input (up to roughly 5 visible lines) inside a rounded card where Return inserts a newline on mobile/touch keyboards while Cmd/Ctrl+Enter or the Send button submits. When `false`, retains single-line Return-to-send behavior. |
 | `LeadingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-left of the composer card's accessory rail. |
@@ -130,8 +130,11 @@ elements with `data-gfw-composer-input`, `data-gfw-composer-send`, and
 Go tests cover defaults, validation, multiline newline and whitespace checks,
 accessory action bounds/duplicates/disabled refusal, the length limit, commit
 semantics and runtime round trips (`nativeui`). The WebView has SSR and
-protocol tests, Node DOM tests covering multiline `<textarea>` auto-grow,
-Enter newline vs Cmd/Ctrl+Enter submit, accessory dispatch, XSS safety and
+protocol tests (including single-line default Send submission ahead of
+accessory buttons), Node DOM tests covering multiline `<textarea>` auto-grow,
+Enter newline vs Cmd/Ctrl+Enter submit, single-line Return-to-send with enabled
+and disabled accessories, in-place accessory rail reconciliation on refresh,
+`Multiline` toggle refresh handling, accessory dispatch, XSS safety and
 `visualViewport` scroll pinning (`render/webview/composer.test.cjs`), plus a
 headless Chromium test of sending, rejection, refreshed text set as text,
 `maxlength` and IME composition (`render/webview`). Android has source checks,

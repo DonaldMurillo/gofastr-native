@@ -56,6 +56,14 @@ claim that a renderer implements a control, gesture, or accessibility behavior.
   distinct action declared by the same screen and uses a plain-text label.
 - `nativeui.Screen.RichText` holds read-only, ordered text spans with optional
   bold emphasis. Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `rich-text/v1`.
+- `nativeui.Screen.Composer` pins a bottom text composer (`Action`, `ValueKey`,
+  `Placeholder`, `SendLabel`, `Disabled`, `AutoScroll`, `MaxLength`, `Multiline`,
+  `LeadingActions`, and `TrailingActions`). Each accessory entry is a
+  `nativeui.ComposerAction` (`ID`, `Label`, `Icon`, `Disabled`), capped at
+  `nativeui.MaxComposerActions` (3) per side. UIKit, native Android, and WebView
+  draw the composer; Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and
+  the TUI ignore `Screen.Composer`. See [inline text composer](#inline-text-composer)
+  and [`docs/composer.md`](../composer.md).
 - `nativeui.Screen.Video` holds a bounded `*video.Player` (`device/video`) for
   foreground playback of either a relative app-private `.mp4`/`.webm`/`.m4v`
   file or a credential-free `https://` stream, with optional opt-in
@@ -285,6 +293,43 @@ or presentation continuations. A draft still recovers the other fields.
 Keep submitted values out of application logs, returned messages and any
 application storage that should exclude them. Masking changes the display.
 The live control and submitted request hold plaintext in process memory.
+
+### Inline text composer
+
+`Screen.Composer` pins an inline text composer bar to the bottom of a screen.
+`App.Render` fills defaults for `ValueKey` (`"body"`), `SendLabel` (`"Send"`),
+and `MaxLength` (`nativeui.DefaultComposerMaxLength`, 2000; hard cap
+`nativeui.MaxComposerLength`, 8192).
+
+- **Validation**: `Composer.Action` is required, must be a `behavior.SafeToken`
+  naming a declared route action, and cannot conflict with `List.ReorderAction`
+  or `FileDropAction`. `ValueKey` is a safe token and rejects reserved keys
+  (`row`, `_csrf`, `_gfw_selection`). `Placeholder` is plain text up to 256
+  bytes; `SendLabel` is plain text up to 64 bytes. `LeadingActions` and
+  `TrailingActions` each hold at most `nativeui.MaxComposerActions` (3)
+  `ComposerAction` entries. Each `ComposerAction` requires a safe-token `ID`
+  naming a declared route action, a non-blank plain-text `Label` (at most 64
+  bytes), and an optional semantic `Icon` validated against the known `nativeui.Icon`
+  set; IDs cannot duplicate `Composer.Action` or another accessory action and
+  cannot conflict with `List.ReorderAction` or `FileDropAction`.
+- **Submission and dispatch**: `Composer.Action` is admitted as a committing
+  action (`Commit: true`); enabled `ComposerAction` buttons are admitted as
+  non-committing actions so they may open pickers, presentations, or services.
+  Go refuses disabled accessory actions and refuses both send and accessory
+  actions whenever `Composer.Disabled` is `true`. Go rejects invalid UTF-8 and
+  text exceeding `MaxLength` code points before the handler runs; when
+  `Multiline` is `true`, embedded `\n` newlines are preserved and empty or
+  whitespace-only text is rejected with a `validation` error on `ValueKey`.
+- **Keyboard and scroll pinning**: When `Multiline` is `true`, mobile/touch
+  Return inserts a newline while Cmd/Ctrl+Enter or the Send button submits. When
+  `Multiline` is `false`, Return submits Send (never an accessory button).
+  Across UIKit, native Android, and WebView, scrollable content (including
+  vertical `ViewScroll` containers in `Screen.View`) pins the bottom message
+  above the composer when the keyboard opens or the multiline composer grows
+  while the reader is near the bottom (or when `AutoScroll` is set), without
+  moving a scrolled-up reader when `AutoScroll` is `false`.
+- **Renderer coverage**: Drawn on UIKit, native Android, and WebView. Ignored
+  on Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and the TUI.
 
 ### Sliders
 
