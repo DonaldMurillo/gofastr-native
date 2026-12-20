@@ -287,7 +287,8 @@ public class ComposerHelpersFixture {
         check(composerPinnedScrollY(200, 500, 0) == 0, "short content clamps scroll Y to 0");
         check(composerShouldPinOnViewportShrink(legacy, 1200, 600, 320, 0, 560, 64), "near-bottom viewport shrink pins even with autoScroll=false");
         check(!composerShouldPinOnViewportShrink(legacy, 1200, 600, 320, 0, 100, 64), "scrolled-up viewport shrink does not jump when autoScroll=false");
-        check(composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 100, 64), "autoScroll=true pins on keyboard/composer shrink");
+        check(!composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 100, 64), "scrolled-up viewport shrink does not jump even when autoScroll=true");
+        check(composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 560, 64), "near-bottom viewport shrink pins when autoScroll=true");
         check(!composerShouldPinOnViewportShrink(multi, 1200, 320, 600, 0, 560, 64), "viewport growth does not trigger shrink pin");
         System.out.println("PASS");
     }

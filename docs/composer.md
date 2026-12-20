@@ -98,9 +98,9 @@ With `AutoScroll` set, the content scrolls to the bottom:
 Across UIKit, native Android, and WebView, scrollable content (including
 vertical `ViewScroll` containers inside `Screen.View`) also pins the bottom
 message above the composer when the soft keyboard appears or when a multiline
-composer grows taller while the reader is near the bottom (or when `AutoScroll`
-is set). A reader scrolled up into history without `AutoScroll` is left in
-place.
+composer grows taller, only while the reader is already near the bottom. A
+reader scrolled up into history keeps their scroll position across keyboard
+show/hide, composer focus, and composer growth, even when `AutoScroll` is set.
 
 The scroll never moves keyboard focus.
 
