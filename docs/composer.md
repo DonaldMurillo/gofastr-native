@@ -44,6 +44,11 @@ nativeui.Route{
 | `Disabled` | `false` | Shows the bar but refuses input, and Go rejects the action. |
 | `AutoScroll` | `false` | See [AutoScroll](#autoscroll). |
 | `MaxLength` | `2000` (`nativeui.DefaultComposerMaxLength`) | Unicode code points, `0`–`8192` (`nativeui.MaxComposerLength`). Anything else fails screen validation. |
+| `Multiline` | `false` | When `true`, renders an auto-growing multiline input (up to roughly 5 visible lines) inside a rounded card where Return inserts a newline on mobile/touch keyboards while Cmd/Ctrl+Enter or the Send button submits. When `false`, retains single-line Return-to-send behavior. |
+| `LeadingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-left of the composer card's accessory rail. |
+| `TrailingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-right of the accessory rail beside the circular Send button. |
+
+Each `ComposerAction` declares `ID`, plain-text `Label` (non-empty, at most 64 bytes), optional semantic `Icon` (validated against the same icon set as `Action.Icon`), and optional `Disabled`. Each `ID` must be a safe token naming a declared route action, cannot duplicate `Composer.Action` or another `ComposerAction.ID`, and cannot conflict with `List.ReorderAction` or `FileDropAction`. Enabled accessory actions run as non-committing actions so they may open pickers, presentations, or services; disabled actions (or any accessory action while `Composer.Disabled` is `true`) are refused by Go.
 
 `App.Render` fills in the defaults, so the screen your app receives back and
 the screen renderers decode both carry `ValueKey`, `SendLabel` and
@@ -52,8 +57,11 @@ the screen renderers decode both carry `ValueKey`, `SendLabel` and
 ## What the handler receives
 
 - Renderers trim leading and trailing whitespace and never send empty or
-  whitespace-only text. Do not rely on that: a plain form POST to the WebView
-  action endpoint can carry anything, so check for empty text yourself.
+  whitespace-only text. When `Multiline` is `true`, embedded `\n` newlines are
+  preserved and Go rejects empty or whitespace-only text with a `validation`
+  error on `ValueKey` before the handler runs. In single-line mode, do not rely
+  on client trimming alone: a plain form POST to the WebView action endpoint
+  can carry anything, so check for empty text yourself.
 - Go rejects text longer than `MaxLength` code points, or text that is not
   valid UTF-8, with a `validation` error on the `ValueKey` field before your
   handler runs. Renderers stop input at the limit. They count UTF-16 units,
@@ -78,14 +86,21 @@ survive that refresh. On UIKit a pop or dismiss returned by a committing
 action, including a composer send, also makes the revealed screen re-read
 itself; a non-committing action such as Cancel does not.
 
-## AutoScroll
+## AutoScroll and keyboard pinning
 
 With `AutoScroll` set, the content scrolls to the bottom:
 
 - when the screen first opens;
 - after a confirmed send;
-- on a refresh, only if the reader was already within about 80 points or
-  pixels of the bottom, so a reader scrolled up into history is not moved.
+- on a refresh, only if the reader was already near the bottom, so a reader
+  scrolled up into history is not moved.
+
+Across UIKit, native Android, and WebView, scrollable content (including
+vertical `ViewScroll` containers inside `Screen.View`) also pins the bottom
+message above the composer when the soft keyboard appears or when a multiline
+composer grows taller while the reader is near the bottom (or when `AutoScroll`
+is set). A reader scrolled up into history without `AutoScroll` is left in
+place.
 
 The scroll never moves keyboard focus.
 
@@ -105,19 +120,27 @@ the same handler through a form or a screen `Action`.
 
 ## Accessibility identifiers
 
-UIKit and Android use `native.composer.input` and `native.composer.send`. The
-WebView marks the elements with `data-gfw-composer-input` and
-`data-gfw-composer-send`.
+UIKit and Android use `native.composer.input`, `native.composer.send`, and
+`native.composer.action.<id>` for each accessory action. The WebView marks the
+elements with `data-gfw-composer-input`, `data-gfw-composer-send`, and
+`data-gfw-composer-action-btn="<id>"`.
 
 ## Verification
 
-Go tests cover defaults, validation, the length limit, commit semantics and
-runtime round trips (`nativeui`). The WebView has SSR and protocol tests plus a
+Go tests cover defaults, validation, multiline newline and whitespace checks,
+accessory action bounds/duplicates/disabled refusal, the length limit, commit
+semantics and runtime round trips (`nativeui`). The WebView has SSR and
+protocol tests, Node DOM tests covering multiline `<textarea>` auto-grow,
+Enter newline vs Cmd/Ctrl+Enter submit, accessory dispatch, XSS safety and
+`visualViewport` scroll pinning (`render/webview/composer.test.cjs`), plus a
 headless Chromium test of sending, rejection, refreshed text set as text,
-`maxlength` and IME composition (`render/webview`). Android has source checks
-and a JVM fixture of its composer helpers fed with runtime replies
+`maxlength` and IME composition (`render/webview`). Android has source checks,
+SDK compilation checks, and a JVM fixture of its multiline, accessory, and
+viewport-shrink scroll-pinning helpers fed with runtime replies
 (`render/android`). UIKit has a Mac Catalyst runtime check,
-`TestUIKitComposerRuntime` (`render/ios`).
+`TestUIKitComposerRuntime` (`render/ios`), covering single-line and multiline
+`UITextView` input, accessory actions, and keyboard/growth scroll pinning on
+`ViewScroll`.
 
-NOT RUN: iOS Simulator, Android emulator, hardware devices, real keyboards and
-IME composition on a device, VoiceOver and TalkBack.
+NOT RUN: iOS Simulator, Android emulator, physical hardware devices, real
+keyboards and IME composition on a device, VoiceOver and TalkBack.

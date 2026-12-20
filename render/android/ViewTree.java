@@ -314,6 +314,25 @@ final class ViewTree {
         return root;
     }
 
+    ScrollView primaryVerticalScrollView() {
+        return findPrimaryVerticalScrollView(rootMounted);
+    }
+
+    private static ScrollView findPrimaryVerticalScrollView(MountedNode node) {
+        if (node == null) return null;
+        if (node.view instanceof ScrollView) {
+            return (ScrollView) node.view;
+        }
+        if (node.sidewaysInner instanceof ScrollView) {
+            return (ScrollView) node.sidewaysInner;
+        }
+        for (MountedNode child : node.children) {
+            ScrollView found = findPrimaryVerticalScrollView(child);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
     JSONObject currentTree() {
         return currentTree;
     }

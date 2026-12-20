@@ -721,9 +721,18 @@
     state.config.richText = spans;
   };
 
+  const composerScroller = (root) => {
+    if (!root) return document.scrollingElement || document.documentElement;
+    const viewScrolls = root.querySelectorAll?.('[data-gfw-scroll-id]') || [];
+    for (const candidate of viewScrolls) {
+      if (candidate?.style?.flexDirection !== 'row') return candidate;
+    }
+    return root.querySelector?.('.gfm-main') || document.scrollingElement || document.documentElement;
+  };
+
   const isComposerNearBottom = (root, threshold = 80) => {
     if (!root) return false;
-    const scroller = root.querySelector('.gfm-main') || document.scrollingElement || document.documentElement;
+    const scroller = composerScroller(root);
     if (scroller && typeof scroller.scrollHeight === 'number' && typeof scroller.clientHeight === 'number' && typeof scroller.scrollTop === 'number') {
       if (scroller.scrollHeight > scroller.clientHeight) {
         return (scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) <= threshold;
@@ -757,12 +766,29 @@
 
   const scrollComposerToBottom = (root) => {
     if (!root) return;
-    const scroller = root.querySelector('.gfm-main') || document.scrollingElement || document.documentElement;
+    const scroller = composerScroller(root);
     if (scroller && typeof scroller.scrollHeight === 'number') {
       scroller.scrollTop = scroller.scrollHeight;
     }
     if (typeof window?.scrollTo === 'function' && typeof document?.documentElement?.scrollHeight === 'number') {
       window.scrollTo(0, document.documentElement.scrollHeight);
+    }
+  };
+
+  const resizeComposerInput = (root, state, input) => {
+    if (!input || input.tagName !== 'TEXTAREA') return;
+    const wasNearBottom = isComposerNearBottom(root, 64);
+    const prevHeight = Number.parseFloat(input.style?.height) || input.offsetHeight || 0;
+    const maxHeight = 120;
+    if (input.style) {
+      input.style.height = 'auto';
+      const measured = typeof input.scrollHeight === 'number' && input.scrollHeight > 0 ? input.scrollHeight : 28;
+      const nextHeight = Math.min(maxHeight, Math.max(28, measured));
+      input.style.height = nextHeight + 'px';
+      input.style.overflowY = measured > maxHeight ? 'auto' : 'hidden';
+      if (nextHeight > prevHeight && (wasNearBottom || state?.config?.composer?.autoScroll)) {
+        scrollComposerToBottom(root);
+      }
     }
   };
 
@@ -777,6 +803,15 @@
     if (button) {
       const hasText = Boolean(input && typeof input.value === 'string' && input.value.trim().length > 0);
       button.disabled = disabled || Boolean(state?.busy) || !hasText;
+    }
+    const actionsById = new Map();
+    for (const item of [...(composer?.leadingActions || []), ...(composer?.trailingActions || [])]) {
+      if (item && item.id) actionsById.set(item.id, item);
+    }
+    for (const btn of form.querySelectorAll?.('[data-gfw-composer-action-btn]') || []) {
+      const id = btn.dataset?.gfwComposerActionBtn || btn.getAttribute?.('data-gfw-composer-action-btn') || '';
+      const model = actionsById.get(id);
+      btn.disabled = disabled || Boolean(state?.busy) || !model || Boolean(model.disabled);
     }
   };
 
@@ -813,6 +848,8 @@
     }
     if (composer.autoScroll) form.dataset.gfwComposerAutoscroll = 'true';
     else delete form.dataset.gfwComposerAutoscroll;
+    if (composer.multiline) form.dataset.gfwComposerMultiline = 'true';
+    else delete form.dataset.gfwComposerMultiline;
     const input = form.querySelector('[data-gfw-composer-input]');
     if (input) {
       input.name = valueKey;
@@ -821,12 +858,16 @@
       input.maxLength = composer.maxLength > 0 ? composer.maxLength : 2000;
       input.placeholder = composer.placeholder || '';
       input.setAttribute('aria-label', composer.placeholder || 'Message');
+      resizeComposerInput(root, state, input);
     }
     const button = form.querySelector('[data-gfw-composer-send]');
     if (button) {
       button.value = action;
-      button.textContent = sendLabel;
+      if (!button.classList?.contains?.('gfw-composer-send--circle')) {
+        button.textContent = sendLabel;
+      }
       button.setAttribute('aria-label', sendLabel);
+      button.setAttribute('title', sendLabel);
     }
     syncComposerSend(root, state);
   };
@@ -1550,6 +1591,23 @@
     }
   };
   const viewportWatch = viewports?.watch({ win: window, doc: document, onChange: (next, previous) => void viewportChanged(next, previous) });
+  if (typeof window?.visualViewport?.addEventListener === 'function') {
+    let lastVisualHeight = typeof window.visualViewport.height === 'number' ? window.visualViewport.height : 0;
+    window.visualViewport.addEventListener('resize', () => {
+      const nextHeight = typeof window.visualViewport.height === 'number' ? window.visualViewport.height : 0;
+      const shrink = lastVisualHeight > 0 && nextHeight > 0 ? Math.max(0, lastVisualHeight - nextHeight) : 0;
+      lastVisualHeight = nextHeight;
+      if (shrink <= 0) return;
+      for (const state of activeScreens) {
+        if (!current(state) || !state.root.isConnected || !state.config.composer || state.config.composer.disabled) continue;
+        const form = state.root.querySelector?.('[data-gfw-composer]');
+        if (!form || form.hidden) continue;
+        if (isComposerNearBottom(state.root, 64 + shrink) || state.config.composer.autoScroll) {
+          scrollComposerToBottom(state.root);
+        }
+      }
+    });
+  }
 
   window.__gofastr_webview = {
     async openRoute(destination) {
@@ -1741,6 +1799,7 @@
       return;
     }
     if (state && event.target.matches('[data-gfw-composer-input]')) {
+      resizeComposerInput(root, state, event.target);
       syncComposerSend(root, state);
       return;
     }
@@ -1783,6 +1842,18 @@
     const root = event.target.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
     if (!state || event.isComposing) return;
+    if (event.target.matches?.('[data-gfw-composer-input]') && event.target.tagName === 'TEXTAREA') {
+      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault();
+        const form = event.target.closest?.('[data-gfw-composer]');
+        const send = form?.querySelector?.('[data-gfw-composer-send]');
+        if (form && !send?.disabled) {
+          if (typeof form.requestSubmit === 'function') form.requestSubmit(send || undefined);
+          else form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+        }
+      }
+      return;
+    }
     const comboInput = event.target.closest?.('[data-gfw-combobox-input]');
     if (comboInput && !comboInput.disabled) {
       const box = comboInput.closest('[data-gfw-combobox]');
@@ -2529,6 +2600,36 @@
       const composer = state.config.composer;
       const input = form.querySelector('[data-gfw-composer-input]');
       if (!composer || composer.disabled || !input) return;
+      const accessoryBtn = event.submitter?.hasAttribute?.('data-gfw-composer-action-btn') ? event.submitter : null;
+      if (accessoryBtn) {
+        const actionId = accessoryBtn.dataset?.gfwComposerActionBtn || accessoryBtn.getAttribute?.('data-gfw-composer-action-btn') || '';
+        const declared = [...(composer.leadingActions || []), ...(composer.trailingActions || [])].find(item => item && item.id === actionId);
+        if (!declared || declared.disabled || accessoryBtn.disabled) return;
+        const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
+          state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
+        if (!route?.actions.includes(actionId)) {
+          status(root, 'Choose an available action.', true);
+          return;
+        }
+        const requestId = crypto.randomUUID();
+        const finish = beginResponse(state);
+        status(root, 'Working…');
+        try {
+          await state.ready;
+          if (!current(state) || !root.isConnected) return;
+          clearTimeout(state.checkpointTimer);
+          const reply = await completeResponse(root, state, 'action', requestId, { action: actionId });
+          await applyResponse(root, state, requestId, reply, accessoryBtn);
+        } catch (error) {
+          if (current(state)) {
+            status(root, error.message || 'Could not complete the action.', true);
+          }
+        } finally {
+          finish();
+          if (current(state) && root.isConnected) syncComposerSend(root, state);
+        }
+        return;
+      }
       const trimmed = (input.value || '').trim();
       if (!trimmed) return;
       const action = composer.action || '';
@@ -2555,6 +2656,7 @@
         await applyResponse(root, state, requestId, reply, opener);
         if (current(state) && root.isConnected && !reply.error) {
           input.value = '';
+          resizeComposerInput(root, state, input);
         }
       } catch (error) {
         if (current(state)) {

@@ -56,6 +56,16 @@ type Progress struct {
 	Max   int32  `json:"max"`
 }
 
+// ComposerAction describes an icon button placed inside the composer card's
+// accessory rail, either on the leading (bottom-left) or trailing
+// (bottom-right, next to Send) side.
+type ComposerAction struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Icon     Icon   `json:"icon,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
+}
+
 // Composer pins an inline text composer bar to the bottom of the screen and
 // dispatches Action with the trimmed text under ValueKey, without navigating
 // away. Only UIKit, native Android and WebView draw it. Every other renderer
@@ -77,14 +87,25 @@ type Composer struct {
 	// Disabled shows the bar but refuses input and dispatch.
 	Disabled bool `json:"disabled,omitempty"`
 	// AutoScroll scrolls the content to the bottom when the screen opens,
-	// after a successful send, and on refreshes while the reader is already
-	// near the bottom.
+	// after a successful send, on keyboard/height changes while near the
+	// bottom, and on refreshes while the reader is already near the bottom.
 	AutoScroll bool `json:"autoScroll,omitempty"`
 	// MaxLength caps the submitted text in Unicode code points. Zero means
 	// DefaultComposerMaxLength; the hard cap is MaxComposerLength. Renderers
 	// stop input at the limit and Go rejects a longer submission with a
 	// validation error before the handler runs.
 	MaxLength int `json:"maxLength,omitempty"`
+	// Multiline renders an auto-growing multiline text field (up to roughly
+	// five visible lines) where Return inserts a newline on mobile/touch
+	// keyboards while Cmd/Ctrl+Enter or the Send button submits. When false,
+	// the composer retains single-line Return-to-send behavior.
+	Multiline bool `json:"multiline,omitempty"`
+	// LeadingActions places up to MaxComposerActions icon buttons on the
+	// bottom-left of the composer card's accessory rail.
+	LeadingActions []ComposerAction `json:"leadingActions,omitempty"`
+	// TrailingActions places up to MaxComposerActions icon buttons on the
+	// bottom-right of the composer card's accessory rail, beside Send.
+	TrailingActions []ComposerAction `json:"trailingActions,omitempty"`
 }
 
 const (
@@ -92,6 +113,9 @@ const (
 	DefaultComposerMaxLength = 2000
 	// MaxComposerLength is the largest Composer.MaxLength a screen may set.
 	MaxComposerLength = 8192
+	// MaxComposerActions is the maximum number of LeadingActions or
+	// TrailingActions a Composer may declare.
+	MaxComposerActions = 3
 )
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app

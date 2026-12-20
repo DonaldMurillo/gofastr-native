@@ -47,6 +47,16 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`composerInput.setContentDescription(composerInputDescription(composer));`,
 		`if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,`,
 		`composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});`,
+		`static boolean composerIsMultiline(JSONObject composer)`,
+		`static boolean composerUsesCardLayout(JSONObject composer)`,
+		`static boolean composerActionCanRun(JSONObject composer, JSONObject action, boolean canAct, boolean sending)`,
+		`static int composerPinnedScrollY(int contentBottom, int scrollHeight, int paddingBottom)`,
+		`static boolean composerShouldPinOnViewportShrink(`,
+		`InputType.TYPE_TEXT_FLAG_MULTI_LINE`,
+		`EditorInfo.IME_ACTION_NONE`,
+		`"native.composer.action." + id`,
+		`observeComposerScrollLayout();`,
+		`viewTree.primaryVerticalScrollView()`,
 	} {
 		if !strings.Contains(text, token) {
 			t.Errorf("GofastrActivity.java lost composer contract token: %s", token)
@@ -100,6 +110,15 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 				composer.MaxLength = 40
 			case "disabled":
 				composer.Disabled = true
+			case "multiline":
+				composer.Multiline = true
+				composer.LeadingActions = []nativeui.ComposerAction{
+					{ID: "attach", Label: "Attach", Icon: nativeui.IconFile},
+					{ID: "locked", Label: "Locked", Icon: nativeui.IconPhoto, Disabled: true},
+				}
+				composer.TrailingActions = []nativeui.ComposerAction{
+					{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
+				}
 			}
 			return nativeui.Screen{
 				Title:    "Chat",
@@ -111,6 +130,9 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 			"send": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Announcement: "Sent"}, nil
 			},
+			"attach": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"locked": func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
+			"voice":  func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, nil },
 		},
 	})
 	if err != nil {
@@ -193,6 +215,7 @@ public class ComposerHelpersFixture {
         JSONObject def = new JSONObject(` + renderComposer("") + `);
         JSONObject custom = new JSONObject(` + renderComposer("custom") + `);
         JSONObject disabled = new JSONObject(` + renderComposer("disabled") + `);
+        JSONObject multi = new JSONObject(` + renderComposer("multiline") + `);
 
         check("body".equals(composerValueKey(def)), "default valueKey: " + composerValueKey(def));
         check("Send".equals(composerSendLabel(def)), "default sendLabel: " + composerSendLabel(def));
@@ -239,6 +262,33 @@ public class ComposerHelpersFixture {
         check(composerEditorActionSubmits(4, 4, false), "the keyboard Send action submits");
         check(!composerEditorActionSubmits(6, 4, false), "other editor actions do not submit");
         check(composerEditorActionSubmits(0, 4, true), "a hardware Enter key press submits");
+
+        check(!composerIsMultiline(def) && !composerUsesCardLayout(def), "single-line composer keeps classic layout");
+        check(composerIsMultiline(multi) && composerUsesCardLayout(multi), "multiline composer uses card layout");
+        check(!composerEditorActionSubmits(4, 4, false, true), "multiline composer never submits on IME action");
+        check(!composerEditorActionSubmits(0, 4, true, true), "multiline composer Enter inserts newline instead of sending");
+        Map<String, String> multiValues = composerActionValues(multi, "  Line 1\nLine 2  ");
+        check("Line 1\nLine 2".equals(multiValues.get("body")), "multiline payload preserves internal newline: " + multiValues);
+        check(!composerCanSubmit(multi, " \n\t\n ", true, false), "whitespace/newline-only multiline text must not submit");
+
+        JSONObject attach = multi.optJSONArray("leadingActions").optJSONObject(0);
+        JSONObject locked = multi.optJSONArray("leadingActions").optJSONObject(1);
+        JSONObject voice = multi.optJSONArray("trailingActions").optJSONObject(0);
+        check("paperclip".equals(composerAccessoryIconName(attach.optString("icon", ""))), "file maps to paperclip");
+        check("mic".equals(composerAccessoryIconName(voice.optString("icon", ""))), "audio maps to mic");
+        check(composerActionCanRun(multi, attach, true, false), "enabled leading action can run");
+        check(composerActionCanRun(multi, voice, true, false), "enabled trailing action can run");
+        check(!composerActionCanRun(multi, locked, true, false), "disabled accessory action must not run");
+        check(!composerActionCanRun(multi, attach, false, false), "blocked frame must not run accessory action");
+        check(!composerActionCanRun(multi, attach, true, true), "in-flight send must not run accessory action");
+        check(!composerActionCanRun(disabled, attach, true, false), "disabled composer must not run accessory action");
+
+        check(composerPinnedScrollY(1200, 500, 16) == 716, "pinned scroll Y math");
+        check(composerPinnedScrollY(200, 500, 0) == 0, "short content clamps scroll Y to 0");
+        check(composerShouldPinOnViewportShrink(legacy, 1200, 600, 320, 0, 560, 64), "near-bottom viewport shrink pins even with autoScroll=false");
+        check(!composerShouldPinOnViewportShrink(legacy, 1200, 600, 320, 0, 100, 64), "scrolled-up viewport shrink does not jump when autoScroll=false");
+        check(composerShouldPinOnViewportShrink(multi, 1200, 600, 320, 0, 100, 64), "autoScroll=true pins on keyboard/composer shrink");
+        check(!composerShouldPinOnViewportShrink(multi, 1200, 320, 600, 0, 560, 64), "viewport growth does not trigger shrink pin");
         System.out.println("PASS");
     }
 }

@@ -2,6 +2,60 @@
 
 ## Unreleased
 
+Multiline `Screen.Composer`, accessory action rails (`LeadingActions`,
+`TrailingActions`), and keyboard/growth scroll pinning across UIKit, native
+Android, and WebView:
+- **Go (`nativeui/screen.go`, `nativeui/app.go`, `nativeui/components.go`)**:
+  adds `ComposerAction` (`ID`, `Label`, `Icon`, `Disabled`) and `Multiline`,
+  `LeadingActions`, and `TrailingActions` on `Composer` (capped at
+  `MaxComposerActions` = 3 per side). Validates action tokens, declared route
+  handlers, plain-text labels (<= 64 bytes), known icons, duplicates against
+  `Composer.Action` and sibling accessory actions, and conflicts with
+  `List.ReorderAction` and `FileDropAction`. Admits enabled accessory actions
+  as non-committing actions, refuses disabled actions and actions on a disabled
+  composer, preserves embedded `\n` newlines in multiline submissions, and
+  rejects empty or whitespace-only multiline bodies before the handler runs.
+- **UIKit (`render/ios/GofastrNative.swift`, `render/ios/GofastrViewTree.swift`)**:
+  renders a rounded `22pt` card with an auto-growing `UITextView` (up to ~5
+  lines, `returnKeyType = .default` so Return inserts a newline, `Cmd+Return`
+  shortcut submits, aligned placeholder label, `maxLength`, `markedTextRange`
+  IME guard, and protected-screen autocorrect opt-out), bottom accessory rail
+  (`native.composer.action.<id>` icon/text buttons respecting `disabled`/`busy`/`sending`),
+  and circular `34pt` accent `arrow.up` send button. Exposes
+  `MobileViewTreeHost.primaryVerticalScrollView` and `MobileComposerScrollPolicy`
+  and observes `keyboardWillChangeFrameNotification`,
+  `keyboardWillHideNotification`, and multiline height changes so the active
+  scroll container keeps the final message pinned above the composer without
+  fighting a scrolled-up reader when `AutoScroll` is false.
+- **Native Android (`render/android/GofastrActivity.java`, `ViewTree.java`,
+  `Appearance.java`)**: renders a `22dp` rounded card with an auto-growing
+  multiline `EditText` (`maxLines = 5`, `TYPE_TEXT_FLAG_MULTI_LINE`,
+  `IME_ACTION_NONE` so Enter inserts a newline, Ctrl/Meta+Enter submits),
+  bottom accessory rail with `contentDescription` and `native.composer.action.<id>`
+  tags, and circular `↑` send button. Exposes
+  `ViewTree.primaryVerticalScrollView()` and attaches an
+  `OnLayoutChangeListener` that pins the bottom message on viewport shrink
+  (soft keyboard or composer growth) when near the bottom or `AutoScroll` is
+  set.
+- **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
+  renders a `22px` rounded card with an auto-growing `<textarea>` (plain Enter
+  inserts `\n`, Cmd/Ctrl+Enter submits), bottom accessory rail with
+  progressive-enhancement `formaction` buttons (`data-gfw-composer-action-btn`)
+  and circular `↑` send button, and `visualViewport` resize + textarea-growth
+  scroll pinning for `ViewScroll` and `.gfm-main` containers.
+- **Renderer gaps**: Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and
+  the TUI continue to ignore `Screen.Composer`.
+- **Verification**: `gofmt`, `go mod tidy -diff`, `go vet`,
+  `internal/repocheck`, `nativeui` Go tests, `render/webview` Go/SSR/Chromium
+  and Node DOM tests (`render/webview/*.test.cjs`), `render/android` Go/JVM
+  unit tests and Android SDK compilation
+  (`TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings`,
+  `TestAndroidViewTreeSwipeAndTapMultiply`), and `render/ios` source-contract,
+  `-O` UIKit simulator compile/link, and Mac Catalyst UIKit runtime checks
+  (`TestUIKitComposerRuntime`, `TestUIKitFormAndProgressRuntime`). Physical
+  iOS/Android devices, iOS Simulator, Android emulator, VoiceOver, TalkBack,
+  and on-device IME composition are **NOT RUN**.
+
 Searchable `combobox` fields (`nativeui.FieldCombobox`, `Kind: "combobox"`) and
 refined form chrome across UIKit, native Android, and WebView:
 - **Go (`nativeui/screen.go`, `nativeui/components.go`)**: accepts

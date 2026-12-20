@@ -511,8 +511,15 @@ func checkSubmittedSelection(selection *Selection, available map[string]bool, va
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
 	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
 		// Render has already applied the ValueKey and MaxLength defaults.
-		if text, ok := values[composer.ValueKey]; ok && (!utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength) {
-			return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})
+		if text, ok := values[composer.ValueKey]; ok {
+			if !utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength {
+				return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})
+			}
+			if composer.Multiline && strings.TrimSpace(text) == "" {
+				return Action{}, invalidComponents(map[string]string{composer.ValueKey: "Type a message."})
+			}
+		} else if composer.Multiline {
+			return Action{}, invalidComponents(map[string]string{composer.ValueKey: "Type a message."})
 		}
 	}
 	if screen.isReorderAction(action) {
@@ -541,12 +548,24 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 			return definition, nil
 		}
 	}
-	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
-		label := composer.SendLabel
-		if label == "" {
-			label = "Send"
+	if composer := screen.Composer; composer != nil && !composer.Disabled {
+		if composer.Action == action {
+			label := composer.SendLabel
+			if label == "" {
+				label = "Send"
+			}
+			return Action{ID: action, Label: label, Commit: true}, nil
 		}
-		return Action{ID: action, Label: label, Commit: true}, nil
+		for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
+			for _, candidate := range list {
+				if candidate.ID == action {
+					if candidate.Disabled {
+						return Action{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
+					}
+					return Action{ID: action, Label: candidate.Label}, nil
+				}
+			}
+		}
 	}
 	if screen.View != nil && viewHasAction(*screen.View, action) {
 		return Action{ID: action, Label: action}, nil
