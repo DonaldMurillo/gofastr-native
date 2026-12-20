@@ -15,10 +15,11 @@ This repository holds two Go modules, tagged separately:
   SF Symbol `plus`, Android `add`, Desktop Lucide `plus.svg`, GTK
   `list-add-symbolic`, Win32 `0xE710`, macOS `plus`, and WebView SVG).
 - Extend `nativeui.ComposerAction` with inline voice-to-text `Dictate`
-  (`*ComposerDictation`), native popup `Menu` (`[]ComposerMenuItem`, bounded by
-  `MaxComposerMenuItems`), and inline `ActivateTrigger` across Go, UIKit,
-  native Android, and WebView so dictation and add-menus stay on the active
-  screen without presenting modal sheets.
+  (`*ComposerDictation`, streaming inline on UIKit and WebView, with a keyboard
+  microphone hint on native Android), native popup `Menu` (`[]ComposerMenuItem`,
+  bounded by `MaxComposerMenuItems`), and inline `ActivateTrigger` across Go,
+  UIKit, native Android, and WebView so dictation and add-menus stay on the
+  active screen without presenting modal sheets.
 - Add `nativeui.Result.ComposerInsert` (`*ComposerInsert`) so route actions and
   file/photo continuations can insert plain text or styled inline tokens
   directly into the active screen's `Composer` input.
