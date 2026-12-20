@@ -4815,6 +4815,11 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         textField.isEnabled = !isDisabled
         textView.isEditable = !isDisabled
         textView.isSelectable = !isDisabled
+        if isDisabled {
+            textView.accessibilityTraits.insert(.notEnabled)
+        } else {
+            textView.accessibilityTraits.remove(.notEnabled)
+        }
 
         // Transfer text if layout mode switched between single-line and multiline.
         if previousMultiline != isMultiline {
@@ -4963,6 +4968,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         textField.isEnabled = false
         textView.isEditable = false
         textView.isSelectable = false
+        textView.accessibilityTraits.insert(.notEnabled)
         updateAccessoryButtonAppearance()
         updateSendButtonState()
     }

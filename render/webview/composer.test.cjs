@@ -253,3 +253,458 @@ test('WebView visualViewport shrink does not jump scrolled-up reader when autoSc
   visualViewport.dispatchEvent({ type: 'resize' });
   assert.equal(scroller.scrollTop, 100, 'scrolled-up reader with autoScroll=false is not jumped to bottom');
 });
+
+const buildSingleLineScreen = (fixture, composer) => {
+  const { document, screen } = fixture;
+  const transcript = document.createElement('pre');
+  transcript.setAttribute('data-gfw-text', '');
+  transcript.textContent = 'Welcome';
+  screen.append(transcript);
+
+  const form = document.createElement('form');
+  form.setAttribute('data-gfw-composer', '');
+  form.setAttribute('data-gfw-composer-action', composer.action);
+  form.setAttribute('data-gfw-composer-key', composer.valueKey || 'body');
+
+  const leadingActions = composer.leadingActions || [];
+  const trailingActions = composer.trailingActions || [];
+  const usesCard = Boolean(composer.multiline) || leadingActions.length > 0 || trailingActions.length > 0;
+
+  const input = document.createElement('input');
+  input.setAttribute('type', 'text');
+  input.setAttribute('data-gfw-composer-input', '');
+
+  const send = document.createElement('button');
+  send.setAttribute('type', 'submit');
+  send.setAttribute('data-gfw-composer-send', '');
+  send.setAttribute('aria-label', composer.sendLabel || 'Send');
+
+  if (!usesCard) {
+    form.className = 'gfw-composer';
+    form.setAttribute('class', 'gfw-composer');
+    send.className = 'gfw-composer-send';
+    send.setAttribute('class', 'gfw-composer-send');
+    send.textContent = composer.sendLabel || 'Send';
+    form.append(input, send);
+    screen.append(form);
+    return { transcript, form, input, send };
+  }
+
+  form.className = 'gfw-composer gfw-composer--card';
+  form.setAttribute('class', 'gfw-composer gfw-composer--card');
+  const card = document.createElement('div');
+  card.className = 'gfw-composer-card';
+  card.setAttribute('class', 'gfw-composer-card');
+
+  const defaultSubmit = document.createElement('button');
+  defaultSubmit.setAttribute('type', 'submit');
+  defaultSubmit.className = 'gfw-composer-default-submit';
+  defaultSubmit.setAttribute('class', 'gfw-composer-default-submit');
+  defaultSubmit.setAttribute('value', composer.action);
+  defaultSubmit.setAttribute('tabindex', '-1');
+  defaultSubmit.setAttribute('aria-hidden', 'true');
+  defaultSubmit.setAttribute('data-gfw-composer-default-submit', '');
+
+  const rail = document.createElement('div');
+  rail.className = 'gfw-composer-rail';
+  rail.setAttribute('class', 'gfw-composer-rail');
+  rail.setAttribute('data-gfw-composer-rail', '');
+
+  if (leadingActions.length > 0) {
+    const leading = document.createElement('div');
+    leading.setAttribute('data-gfw-composer-leading', '');
+    for (const act of leadingActions) {
+      const btn = document.createElement('button');
+      btn.setAttribute('type', 'submit');
+      btn.setAttribute('data-gfw-composer-action-btn', act.id);
+      btn.setAttribute('aria-label', act.label);
+      if (act.disabled) btn.disabled = true;
+      leading.append(btn);
+    }
+    rail.append(leading);
+  }
+
+  const trailing = document.createElement('div');
+  trailing.setAttribute('data-gfw-composer-trailing', '');
+  for (const act of trailingActions) {
+    const btn = document.createElement('button');
+    btn.setAttribute('type', 'submit');
+    btn.setAttribute('data-gfw-composer-action-btn', act.id);
+    btn.setAttribute('aria-label', act.label);
+    if (act.disabled) btn.disabled = true;
+    trailing.append(btn);
+  }
+  send.className = 'gfw-composer-send gfw-composer-send--circle';
+  send.setAttribute('class', 'gfw-composer-send gfw-composer-send--circle');
+  trailing.append(send);
+  rail.append(trailing);
+
+  card.append(input, defaultSubmit, rail);
+  form.append(card);
+  screen.append(form);
+  return { transcript, form, input, send, defaultSubmit };
+};
+
+test('WebView single-line composer with enabled and disabled accessories submits Send on Enter', async () => {
+  for (const scenario of [
+    {
+      name: 'enabled leading + trailing accessories',
+      leadingActions: [{ id: 'attach', label: 'Attach', icon: 'file' }],
+      trailingActions: [{ id: 'voice', label: 'Voice', icon: 'audio' }],
+    },
+    {
+      name: 'disabled first leading accessory + enabled accessories',
+      leadingActions: [
+        { id: 'locked', label: 'Locked', icon: 'photo', disabled: true },
+        { id: 'attach', label: 'Attach', icon: 'file' },
+      ],
+      trailingActions: [{ id: 'voice', label: 'Voice', icon: 'audio' }],
+    },
+  ]) {
+    const dispatched = [];
+    let transcriptText = 'Welcome';
+    const composer = {
+      action: 'send',
+      valueKey: 'body',
+      placeholder: 'Reply',
+      sendLabel: 'Send',
+      multiline: false,
+      leadingActions: scenario.leadingActions,
+      trailingActions: scenario.trailingActions,
+    };
+    const fixture = await connected(async payload => {
+      if (payload.kind === 'action') {
+        dispatched.push({ action: payload.action, values: payload.values });
+        if (payload.action === 'send') transcriptText += '\n' + (payload.values?.body || '');
+        return { response: { version: 1, announcement: 'Sent' } };
+      }
+      if (payload.kind === 'complete') return { response: { version: 1, announcement: 'Sent' } };
+      if (payload.kind === 'open' || payload.kind === 'render-screen') {
+        return { screen: { route: '/chat', title: 'Chat', text: transcriptText, composer } };
+      }
+      return {};
+    }, {
+      config: {
+        route: '/chat',
+        routes: [{ path: '/chat', actions: ['send', 'locked', 'attach', 'voice'] }],
+        composer,
+      },
+      openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer },
+      beforeRuntime: f => { buildSingleLineScreen(f, composer); },
+    });
+
+    const form = fixture.screen.querySelector('[data-gfw-composer]');
+    const input = form.querySelector('[data-gfw-composer-input]');
+    const send = form.querySelector('[data-gfw-composer-send]');
+    const defaultSubmit = form.querySelector('[data-gfw-composer-default-submit]');
+    const submitters = [];
+    form.requestSubmit = submitter => {
+      submitters.push(submitter);
+      fixture.document.dispatchEvent({ type: 'submit', target: form, submitter });
+    };
+
+    // Empty input: both send and defaultSubmit are disabled; Enter prevents default and submits nothing.
+    assert.equal(send.disabled, true, `${scenario.name}: empty input disables send`);
+    assert.equal(defaultSubmit.disabled, true, `${scenario.name}: empty input disables default submit`);
+    const emptyEnter = { type: 'keydown', target: input, key: 'Enter' };
+    fixture.document.dispatchEvent(emptyEnter);
+    assert.equal(emptyEnter.defaultPrevented, true, `${scenario.name}: empty Enter prevents implicit submit`);
+    assert.equal(submitters.length, 0);
+
+    // Typed text: IME composition blocks Enter submission.
+    input.value = 'Hello single line';
+    fixture.document.dispatchEvent({ type: 'input', target: input });
+    assert.equal(send.disabled, false);
+    assert.equal(defaultSubmit.disabled, false);
+    const composingEnter = { type: 'keydown', target: input, key: 'Enter', isComposing: true };
+    fixture.document.dispatchEvent(composingEnter);
+    assert.equal(Boolean(composingEnter.defaultPrevented), false, `${scenario.name}: isComposing Enter must not submit`);
+    assert.equal(submitters.length, 0);
+
+    // Non-composing Enter submits Send (never a leading or trailing accessory).
+    const enter = { type: 'keydown', target: input, key: 'Enter' };
+    fixture.document.dispatchEvent(enter);
+    assert.equal(enter.defaultPrevented, true, `${scenario.name}: Enter prevents default browser submission`);
+    assert.equal(submitters.length, 1);
+    assert.equal(submitters[0], send, `${scenario.name}: Enter targets Send button explicitly`);
+    await flush();
+    await flush();
+    assert.equal(dispatched.length, 1);
+    assert.equal(dispatched[0].action, 'send', `${scenario.name}: dispatched primary send action`);
+    assert.equal(dispatched[0].values.body, 'Hello single line');
+    assert.equal(input.value, '');
+
+    // Implicit submission with defaultSubmit (e.g. virtual keyboard Send) also dispatches Send.
+    input.value = 'Implicit submit';
+    fixture.document.dispatchEvent({ type: 'input', target: input });
+    fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: defaultSubmit });
+    await flush();
+    await flush();
+    assert.equal(dispatched.length, 2);
+    assert.equal(dispatched[1].action, 'send', `${scenario.name}: defaultSubmit dispatches primary send`);
+    assert.equal(dispatched[1].values.body, 'Implicit submit');
+  }
+});
+
+test('WebView composer refresh reconciles accessory rails while preserving live input focus and value', async () => {
+  const dispatched = [];
+  let currentComposer = {
+    action: 'send',
+    valueKey: 'body',
+    placeholder: 'Message',
+    sendLabel: 'Send',
+    multiline: true,
+    leadingActions: [
+      { id: 'attach', label: 'Attach file', icon: 'file' },
+    ],
+    trailingActions: [],
+  };
+
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      dispatched.push(payload.action);
+      if (payload.action === 'attach') {
+        // Server replaces attach (leading) with voice (trailing) on refresh.
+        currentComposer = {
+          ...currentComposer,
+          leadingActions: [],
+          trailingActions: [
+            { id: 'voice', label: 'Record voice', icon: 'audio' },
+          ],
+        };
+      } else if (payload.action === 'voice') {
+        // Server adds two leading actions and updates voice label, icon, and disabled state.
+        currentComposer = {
+          ...currentComposer,
+          leadingActions: [
+            { id: 'photo', label: 'Add photo', icon: 'photo' },
+            { id: 'notes', label: 'Add note', icon: 'notes' },
+          ],
+          trailingActions: [
+            { id: 'voice', label: 'Voice muted', icon: 'settings', disabled: true },
+          ],
+        };
+      } else if (payload.action === 'photo') {
+        // Server reorders leading actions and switches notes to a text-only button.
+        currentComposer = {
+          ...currentComposer,
+          leadingActions: [
+            { id: 'notes', label: 'Quick note', icon: '' },
+            { id: 'photo', label: 'Camera roll', icon: 'photo' },
+          ],
+          trailingActions: [],
+        };
+      }
+      return { response: { version: 1, announcement: 'Updated' } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1, announcement: 'Updated' } };
+    if (payload.kind === 'open' || payload.kind === 'render-screen') {
+      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: currentComposer } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send', 'attach', 'voice', 'photo', 'notes'] }],
+      composer: currentComposer,
+    },
+    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: currentComposer },
+    beforeRuntime: f => { buildMultilineScreen(f, currentComposer); },
+  });
+
+  const form = fixture.screen.querySelector('[data-gfw-composer]');
+  const liveTextarea = form.querySelector('[data-gfw-composer-input]');
+  liveTextarea.focus();
+  liveTextarea.value = 'Draft stays intact';
+  fixture.document.dispatchEvent({ type: 'input', target: liveTextarea });
+
+  // 1. Trigger attach -> server replaces attach with voice and empties leading rail.
+  const attachBtn = form.querySelector('[data-gfw-composer-action-btn="attach"]');
+  assert.ok(attachBtn);
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: attachBtn });
+  await flush();
+  await flush();
+
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), liveTextarea, 'same textarea instance preserved');
+  assert.equal(fixture.document.activeElement, liveTextarea, 'textarea keeps focus across refresh');
+  assert.equal(liveTextarea.value, 'Draft stays intact', 'textarea draft preserved');
+  assert.equal(form.querySelector('[data-gfw-composer-action-btn="attach"]'), null, 'old attach button removed');
+  assert.equal(form.querySelector('[data-gfw-composer-leading]'), null, 'empty leading rail removed');
+
+  const voiceBtn = form.querySelector('[data-gfw-composer-action-btn="voice"]');
+  assert.ok(voiceBtn, 'new voice button inserted');
+  assert.equal(voiceBtn.disabled, false);
+  assert.equal(voiceBtn.getAttribute('aria-label'), 'Record voice');
+  assert.equal(voiceBtn.getAttribute('title'), 'Record voice');
+  assert.equal(voiceBtn.querySelector('svg')?.getAttribute('data-gfw-composer-icon'), 'audio');
+  const trailingButtons = Array.from(form.querySelector('[data-gfw-composer-trailing]').children);
+  assert.equal(trailingButtons[0], voiceBtn, 'voice precedes send in trailing rail');
+  assert.equal(trailingButtons[1], form.querySelector('[data-gfw-composer-send]'));
+
+  // 2. Newly inserted voice button is clickable and dispatches; refresh adds leading rail and updates voice.
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: voiceBtn });
+  await flush();
+  await flush();
+  assert.deepEqual(dispatched, ['attach', 'voice']);
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), liveTextarea);
+  assert.equal(fixture.document.activeElement, liveTextarea);
+  assert.equal(liveTextarea.value, 'Draft stays intact');
+
+  const leadingRail = form.querySelector('[data-gfw-composer-leading]');
+  assert.ok(leadingRail, 'leading rail created when actions added');
+  assert.deepEqual(
+    leadingRail.querySelectorAll('[data-gfw-composer-action-btn]').map(b => b.getAttribute('data-gfw-composer-action-btn')),
+    ['photo', 'notes'],
+  );
+  const updatedVoice = form.querySelector('[data-gfw-composer-action-btn="voice"]');
+  assert.equal(updatedVoice, voiceBtn, 'existing button updated in place');
+  assert.equal(updatedVoice.disabled, true, 'disabled state updated');
+  assert.equal(updatedVoice.getAttribute('aria-label'), 'Voice muted');
+  assert.equal(updatedVoice.getAttribute('title'), 'Voice muted');
+  assert.equal(updatedVoice.querySelector('svg')?.getAttribute('data-gfw-composer-icon'), 'settings');
+
+  // Disabled voice button must not dispatch.
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: updatedVoice });
+  await flush();
+  assert.deepEqual(dispatched, ['attach', 'voice']);
+
+  // 3. Trigger photo -> server reorders leading actions, drops icon on notes, and removes voice.
+  const photoBtn = form.querySelector('[data-gfw-composer-action-btn="photo"]');
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: photoBtn });
+  await flush();
+  await flush();
+  assert.deepEqual(dispatched, ['attach', 'voice', 'photo']);
+  assert.equal(form.querySelector('[data-gfw-composer-action-btn="voice"]'), null, 'removed trailing action pruned');
+  const reorderedLeading = form.querySelector('[data-gfw-composer-leading]').querySelectorAll('[data-gfw-composer-action-btn]');
+  assert.deepEqual(reorderedLeading.map(b => b.getAttribute('data-gfw-composer-action-btn')), ['notes', 'photo']);
+  assert.equal(reorderedLeading[0].querySelector('svg'), null, 'iconless action renders plain text');
+  assert.equal(reorderedLeading[0].textContent, 'Quick note');
+  assert.equal(reorderedLeading[1].getAttribute('aria-label'), 'Camera roll');
+  assert.equal(fixture.document.activeElement, liveTextarea);
+  assert.equal(liveTextarea.value, 'Draft stays intact');
+});
+
+test('WebView single-line composer adds and removes card rails on refresh while preserving live input', async () => {
+  let step = 0;
+  let currentComposer = {
+    action: 'send',
+    valueKey: 'body',
+    placeholder: 'Message',
+    sendLabel: 'Send',
+    multiline: false,
+  };
+
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      step++;
+      if (step === 1) {
+        currentComposer = {
+          ...currentComposer,
+          leadingActions: [{ id: 'attach', label: 'Attach', icon: 'file' }],
+          trailingActions: [{ id: 'voice', label: 'Voice', icon: 'audio' }],
+        };
+      } else if (step === 2) {
+        currentComposer = {
+          ...currentComposer,
+          leadingActions: [],
+          trailingActions: [],
+        };
+      }
+      return { response: { version: 1, announcement: 'OK' } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1, announcement: 'OK' } };
+    if (payload.kind === 'open' || payload.kind === 'render-screen') {
+      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: currentComposer } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send', 'attach', 'voice'] }],
+      composer: currentComposer,
+    },
+    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: currentComposer },
+    beforeRuntime: f => { buildSingleLineScreen(f, currentComposer); },
+  });
+
+  const form = fixture.screen.querySelector('[data-gfw-composer]');
+  const liveInput = form.querySelector('[data-gfw-composer-input]');
+  const send = form.querySelector('[data-gfw-composer-send]');
+
+  assert.equal(form.querySelector('[data-gfw-composer-rail]'), null, 'plain bar starts without rail');
+  liveInput.focus();
+  liveInput.value = 'First message';
+  fixture.document.dispatchEvent({ type: 'input', target: liveInput });
+
+  // 1. Send refreshes composer from plain single-line bar -> single-line card with rails.
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: send });
+  await flush();
+  await flush();
+
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), liveInput, 'same live input preserved on upgrade');
+  assert.equal(fixture.document.activeElement, liveInput, 'focus restored on upgrade');
+  assert.ok(form.querySelector('[data-gfw-composer-rail]'), 'rail container added');
+  assert.ok(form.querySelector('[data-gfw-composer-default-submit]'), 'default submit added for single-line card');
+  assert.ok(form.querySelector('[data-gfw-composer-action-btn="attach"]'));
+  assert.ok(form.querySelector('[data-gfw-composer-action-btn="voice"]'));
+  assert.ok(send.querySelector('svg'), 'send upgraded to circular arrow icon');
+
+  // 2. Keep typing, trigger accessory action -> server clears all accessories back to plain bar.
+  liveInput.value = 'Draft kept across downgrade';
+  fixture.document.dispatchEvent({ type: 'input', target: liveInput });
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: form.querySelector('[data-gfw-composer-action-btn="attach"]') });
+  await flush();
+  await flush();
+
+  assert.equal(form.querySelector('[data-gfw-composer-input]'), liveInput, 'same live input preserved on downgrade');
+  assert.equal(fixture.document.activeElement, liveInput, 'focus restored on downgrade');
+  assert.equal(liveInput.value, 'Draft kept across downgrade');
+  assert.equal(form.querySelector('[data-gfw-composer-rail]'), null, 'rail removed when cleared');
+  assert.equal(form.querySelector('[data-gfw-composer-leading]'), null);
+  assert.equal(form.querySelector('[data-gfw-composer-trailing]'), null);
+  assert.equal(form.querySelector('[data-gfw-composer-default-submit]'), null);
+  assert.equal(send.textContent, 'Send', 'send restored to text label');
+});
+
+test('WebView composer refresh navigates cleanly when Multiline toggles between false and true', async () => {
+  let multiline = false;
+  const makeComposer = () => ({
+    action: 'send',
+    valueKey: 'body',
+    placeholder: 'Message',
+    sendLabel: 'Send',
+    multiline,
+  });
+
+  const fixture = await connected(async payload => {
+    if (payload.kind === 'action') {
+      multiline = true;
+      return { response: { version: 1, announcement: 'Switched' } };
+    }
+    if (payload.kind === 'complete') return { response: { version: 1, announcement: 'Switched' } };
+    if (payload.kind === 'open' || payload.kind === 'render-screen') {
+      return { screen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/chat',
+      routes: [{ path: '/chat', actions: ['send'] }],
+      composer: makeComposer(),
+    },
+    openScreen: { route: '/chat', title: 'Chat', text: 'Welcome', composer: makeComposer() },
+    beforeRuntime: f => { buildSingleLineScreen(f, makeComposer()); },
+  });
+
+  const form = fixture.screen.querySelector('[data-gfw-composer]');
+  const input = form.querySelector('[data-gfw-composer-input]');
+  const send = form.querySelector('[data-gfw-composer-send]');
+  input.value = 'Switch mode';
+  fixture.document.dispatchEvent({ type: 'input', target: input });
+  fixture.document.dispatchEvent({ type: 'submit', target: form, submitter: send });
+  await flush();
+  await flush();
+
+  assert.equal(fixture.navigations.length, 1, 'toggling multiline triggers structural navigation');
+  assert.equal(fixture.navigations[0][0], '/chat');
+});

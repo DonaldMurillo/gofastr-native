@@ -343,6 +343,7 @@
   const screenShell = (screen = {}) => {
     const { progress, richText, text, composer, images, attachments, components, requires, ...shell } = screen;
     shell.hasComposer = Boolean(composer);
+    shell.composerMultiline = Boolean(composer?.multiline);
     if (!shell.table) return JSON.stringify(shell);
     const { table, live, values, ...layout } = shell;
     return JSON.stringify({ ...layout, tableSelection: table.selection?.key, live: !!live });
@@ -567,7 +568,9 @@
         const commit = () => {
           if (!allowed() || signal.aborted || before !== identity()) { discard(); return ''; }
           const screen = reply.screen;
-          if (screenContentKind(screen) !== 'list' || !!screen.list.selection !== !!state.config.list.selection) {
+          if (screenContentKind(screen) !== 'list' || !!screen.list.selection !== !!state.config.list.selection ||
+              Boolean(screen.composer) !== Boolean(state.config.composer) ||
+              Boolean(screen.composer?.multiline) !== Boolean(state.config.composer?.multiline)) {
             discard();
             navigate(root, state, screen.route || destination, { replace: true, force: true });
             return state.dataVersion;
@@ -792,18 +795,96 @@
     }
   };
 
+  const COMPOSER_ICON_PATHS = {
+    file: 'M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48',
+    audio: 'M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3zM19 10v2a7 7 0 0 1-14 0v-2M12 19v3M8 22h8',
+    photo: 'M4 3h16v18H4zM4 16l5-5 4 4 3-3 4 4M16 7h.01',
+    compose: 'M13 5H5v14h14v-8M15 5l4-4 4 4-11 11-5 1 1-5 7-7',
+    info: 'M12 11v6M12 7v.01M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
+    share: 'M12 16V2M7 7l5-5 5 5M5 12v9h14v-9',
+    notes: 'M5 3h14v18H5zM8 8h8M8 12h8M8 16h5',
+    settings: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M12 2v3m0 14v3M2 12h3m14 0h3',
+    refresh: 'M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6',
+    device: 'M8 2h8a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1M10 18h4',
+    build: 'M3 7l9-4 9 4-9 4zM3 7v10l9 4 9-4V7M12 11v10',
+  };
+
+  const createComposerSVG = (size, strokeWidth, pathData, iconName) => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(size));
+    svg.setAttribute('height', String(size));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', String(strokeWidth));
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    if (iconName) svg.setAttribute('data-gfw-composer-icon', iconName);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathData);
+    svg.append(path);
+    return svg;
+  };
+
+  const createComposerIconSVG = (icon) => {
+    if (typeof icon !== 'string' || !Object.hasOwn(COMPOSER_ICON_PATHS, icon)) return null;
+    return createComposerSVG(18, '1.8', COMPOSER_ICON_PATHS[icon], icon);
+  };
+
+  const createComposerSendArrowSVG = () => createComposerSVG(16, '2.4', 'M12 19V5M6 11l6-6 6 6', '');
+
+  const composerActionEndpoint = (route, actionId) => {
+    const params = new URLSearchParams();
+    params.set('action', actionId || '');
+    params.set('route', route || '');
+    return '/_mobile/actions?' + params.toString();
+  };
+
+  const setElementClass = (el, className) => {
+    if (!el) return;
+    el.className = className;
+    el.setAttribute('class', className);
+  };
+
+  const updateComposerActionButton = (btn, route, act, composerDisabled, busy) => {
+    const label = typeof act.label === 'string' ? act.label : '';
+    btn.setAttribute('type', 'submit');
+    setElementClass(btn, 'gfw-composer-action');
+    btn.setAttribute('formaction', composerActionEndpoint(route, act.id));
+    btn.setAttribute('formnovalidate', '');
+    btn.setAttribute('value', act.id);
+    btn.value = act.id;
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+    btn.setAttribute('data-gfw-composer-action-btn', act.id);
+    btn.disabled = Boolean(composerDisabled || busy || act.disabled);
+    const iconName = typeof act.icon === 'string' ? act.icon : '';
+    const svg = createComposerIconSVG(iconName);
+    if (svg) {
+      const currentIcon = btn.querySelector?.('svg')?.getAttribute?.('data-gfw-composer-icon') || '';
+      if (currentIcon !== iconName || btn.childNodes.length !== 1) {
+        btn.replaceChildren(svg);
+      }
+    } else if (btn.querySelector?.('svg') || btn.textContent !== label) {
+      btn.textContent = label;
+    }
+  };
+
   const syncComposerSend = (root, state) => {
     const form = root?.querySelector?.('[data-gfw-composer]');
     if (!form) return;
     const input = form.querySelector('[data-gfw-composer-input]');
     const button = form.querySelector('[data-gfw-composer-send]');
+    const defaultSubmit = form.querySelector('[data-gfw-composer-default-submit]');
     const composer = state?.config?.composer;
     const disabled = !composer || Boolean(composer.disabled);
     if (input) input.disabled = disabled || Boolean(state?.busy);
-    if (button) {
-      const hasText = Boolean(input && typeof input.value === 'string' && input.value.trim().length > 0);
-      button.disabled = disabled || Boolean(state?.busy) || !hasText;
-    }
+    const hasText = Boolean(input && typeof input.value === 'string' && input.value.trim().length > 0);
+    const sendDisabled = disabled || Boolean(state?.busy) || !hasText;
+    if (button) button.disabled = sendDisabled;
+    if (defaultSubmit) defaultSubmit.disabled = sendDisabled;
     const actionsById = new Map();
     for (const item of [...(composer?.leadingActions || []), ...(composer?.trailingActions || [])]) {
       if (item && item.id) actionsById.set(item.id, item);
@@ -812,6 +893,157 @@
       const id = btn.dataset?.gfwComposerActionBtn || btn.getAttribute?.('data-gfw-composer-action-btn') || '';
       const model = actionsById.get(id);
       btn.disabled = disabled || Boolean(state?.busy) || !model || Boolean(model.disabled);
+    }
+  };
+
+  const reconcileComposerChrome = (form, state, composer, sendLabel) => {
+    let input = form.querySelector('[data-gfw-composer-input]');
+    const button = form.querySelector('[data-gfw-composer-send]');
+    if (!input) return;
+
+    const wantMultiline = Boolean(composer.multiline);
+    const wasFocused = document.activeElement === input;
+    const selStart = typeof input.selectionStart === 'number' ? input.selectionStart : null;
+    const selEnd = typeof input.selectionEnd === 'number' ? input.selectionEnd : null;
+    const selDir = input.selectionDirection;
+    const restoreFocus = (target) => {
+      if (!wasFocused || !target) return;
+      target.focus?.({ preventScroll: true });
+      if (selStart !== null && selEnd !== null) {
+        try { target.setSelectionRange?.(selStart, selEnd, selDir); } catch {}
+      }
+    };
+
+    if (wantMultiline !== (input.tagName === 'TEXTAREA')) {
+      const replacement = document.createElement(wantMultiline ? 'textarea' : 'input');
+      if (wantMultiline) {
+        setElementClass(replacement, 'gfw-composer-input gfw-composer-textarea');
+        replacement.setAttribute('rows', '1');
+      } else {
+        replacement.setAttribute('type', 'text');
+        setElementClass(replacement, 'gfw-composer-input');
+      }
+      replacement.setAttribute('autocomplete', 'off');
+      replacement.setAttribute('data-gfw-composer-input', '');
+      replacement.value = typeof input.value === 'string' ? input.value : '';
+      input.replaceWith(replacement);
+      input = replacement;
+      restoreFocus(input);
+    }
+
+    const leading = Array.isArray(composer.leadingActions) ? composer.leadingActions.filter(item => item && item.id) : [];
+    const trailing = Array.isArray(composer.trailingActions) ? composer.trailingActions.filter(item => item && item.id) : [];
+    const usesCard = wantMultiline || leading.length > 0 || trailing.length > 0;
+    const route = state.config.route || '';
+    const action = composer.action || '';
+    const composerDisabled = Boolean(composer.disabled);
+    const busy = Boolean(state?.busy);
+    const existingById = new Map();
+    for (const btn of form.querySelectorAll?.('[data-gfw-composer-action-btn]') || []) {
+      const id = btn.dataset?.gfwComposerActionBtn || btn.getAttribute?.('data-gfw-composer-action-btn') || '';
+      if (id && !existingById.has(id)) existingById.set(id, btn);
+      else btn.remove();
+    }
+    const takeActionButton = (act) => {
+      let btn = existingById.get(act.id);
+      if (btn) existingById.delete(act.id);
+      else btn = document.createElement('button');
+      updateComposerActionButton(btn, route, act, composerDisabled, busy);
+      return btn;
+    };
+
+    let card = form.querySelector('.gfw-composer-card') ||
+      (input.parentElement && input.parentElement !== form ? input.parentElement : null);
+
+    if (usesCard) {
+      setElementClass(form, 'gfw-composer gfw-composer--card');
+      const hadCard = Boolean(card);
+      if (!card) {
+        card = document.createElement('div');
+        setElementClass(card, 'gfw-composer-card');
+        form.insertBefore(card, input);
+        card.append(input);
+      }
+
+      let rail = card.querySelector('[data-gfw-composer-rail], .gfw-composer-rail') ||
+        card.querySelector('[data-gfw-composer-trailing]')?.parentElement ||
+        card.querySelector('[data-gfw-composer-leading]')?.parentElement || null;
+      if (rail === card) rail = null;
+      if (!rail) {
+        rail = document.createElement('div');
+        setElementClass(rail, 'gfw-composer-rail');
+        rail.setAttribute('data-gfw-composer-rail', '');
+        card.append(rail);
+      } else {
+        rail.setAttribute('data-gfw-composer-rail', '');
+      }
+
+      const existingDefault = form.querySelector('[data-gfw-composer-default-submit]');
+      if (!wantMultiline) {
+        const defaultSubmit = existingDefault || document.createElement('button');
+        defaultSubmit.setAttribute('type', 'submit');
+        setElementClass(defaultSubmit, 'gfw-composer-default-submit');
+        defaultSubmit.setAttribute('value', action);
+        defaultSubmit.value = action;
+        defaultSubmit.setAttribute('tabindex', '-1');
+        defaultSubmit.setAttribute('aria-hidden', 'true');
+        defaultSubmit.setAttribute('data-gfw-composer-default-submit', '');
+        const cardChildren = Array.from(card.children);
+        const railIndex = cardChildren.indexOf(rail);
+        if (defaultSubmit.parentElement !== card || cardChildren.indexOf(defaultSubmit) !== railIndex - 1) {
+          card.insertBefore(defaultSubmit, rail);
+        }
+      } else if (existingDefault) {
+        existingDefault.remove();
+      }
+
+      let leadingEl = rail.querySelector('[data-gfw-composer-leading]');
+      if (leading.length > 0) {
+        if (!leadingEl) {
+          leadingEl = document.createElement('div');
+          setElementClass(leadingEl, 'gfw-composer-leading');
+          leadingEl.setAttribute('data-gfw-composer-leading', '');
+          rail.insertBefore(leadingEl, rail.children[0] || null);
+        }
+        leadingEl.replaceChildren(...leading.map(takeActionButton));
+      } else if (leadingEl) {
+        leadingEl.remove();
+      }
+
+      let trailingEl = rail.querySelector('[data-gfw-composer-trailing]');
+      if (!trailingEl) {
+        trailingEl = document.createElement('div');
+        setElementClass(trailingEl, 'gfw-composer-trailing');
+        trailingEl.setAttribute('data-gfw-composer-trailing', '');
+        rail.append(trailingEl);
+      }
+      const trailingNodes = trailing.map(takeActionButton);
+      if (button) {
+        setElementClass(button, 'gfw-composer-send gfw-composer-send--circle');
+        if (!button.querySelector?.('svg')) {
+          button.replaceChildren(createComposerSendArrowSVG());
+        }
+        trailingNodes.push(button);
+      }
+      trailingEl.replaceChildren(...trailingNodes);
+
+      for (const stale of existingById.values()) stale.remove();
+      if (!hadCard) restoreFocus(input);
+      return;
+    }
+
+    setElementClass(form, 'gfw-composer');
+    form.querySelector('[data-gfw-composer-default-submit]')?.remove();
+    for (const stale of existingById.values()) stale.remove();
+    if (button) {
+      setElementClass(button, 'gfw-composer-send');
+      button.textContent = sendLabel;
+    }
+    if (card) {
+      form.insertBefore(input, card);
+      if (button) form.insertBefore(button, card);
+      card.remove();
+      restoreFocus(input);
     }
   };
 
@@ -839,10 +1071,7 @@
     const action = composer.action || '';
     form.dataset.gfwComposerAction = action;
     form.dataset.gfwComposerKey = valueKey;
-    const params = new URLSearchParams();
-    params.set('action', action);
-    params.set('route', state.config.route || '');
-    const nextAction = '/_mobile/actions?' + params.toString();
+    const nextAction = composerActionEndpoint(state.config.route || '', action);
     if (form.getAttribute?.('action') !== nextAction) {
       form.setAttribute?.('action', nextAction);
     }
@@ -850,6 +1079,7 @@
     else delete form.dataset.gfwComposerAutoscroll;
     if (composer.multiline) form.dataset.gfwComposerMultiline = 'true';
     else delete form.dataset.gfwComposerMultiline;
+    reconcileComposerChrome(form, state, composer, sendLabel);
     const input = form.querySelector('[data-gfw-composer-input]');
     if (input) {
       input.name = valueKey;
@@ -863,9 +1093,7 @@
     const button = form.querySelector('[data-gfw-composer-send]');
     if (button) {
       button.value = action;
-      if (!button.classList?.contains?.('gfw-composer-send--circle')) {
-        button.textContent = sendLabel;
-      }
+      button.setAttribute('value', action);
       button.setAttribute('aria-label', sendLabel);
       button.setAttribute('title', sendLabel);
     }
@@ -1841,9 +2069,13 @@
   document.addEventListener('keydown', async (event) => {
     const root = event.target.closest?.('[data-gfw-screen]');
     const state = root && initialized.get(root);
-    if (!state || event.isComposing) return;
-    if (event.target.matches?.('[data-gfw-composer-input]') && event.target.tagName === 'TEXTAREA') {
-      if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+    if (!state || event.isComposing || state.composing?.size) return;
+    if (event.target.matches?.('[data-gfw-composer-input]')) {
+      const isTextarea = event.target.tagName === 'TEXTAREA';
+      const shouldSubmit = isTextarea
+        ? (event.key === 'Enter' && (event.metaKey || event.ctrlKey))
+        : (event.key === 'Enter' && !event.altKey);
+      if (shouldSubmit) {
         event.preventDefault();
         const form = event.target.closest?.('[data-gfw-composer]');
         const send = form?.querySelector?.('[data-gfw-composer-send]');

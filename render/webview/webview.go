@@ -710,6 +710,7 @@ func composerActionSVG(icon nativeui.Icon) render.HTML {
 		"fill": "none", "stroke": "currentColor", "stroke-width": "1.8",
 		"stroke-linecap": "round", "stroke-linejoin": "round",
 		"aria-hidden": "true", "focusable": "false",
+		"data-gfw-composer-icon": string(icon),
 	}, render.Tag("path", map[string]string{"d": path}))
 }
 
@@ -872,11 +873,34 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen) render.HTML {
 	}
 	trailingBtns = append(trailingBtns, render.Tag("button", sendAttrs, composerSendArrowSVG()))
 
-	rail := render.Tag("div", map[string]string{"class": "gfw-composer-rail"},
-		render.Tag("div", map[string]string{"class": "gfw-composer-leading", "data-gfw-composer-leading": ""}, leadingBtns...),
-		render.Tag("div", map[string]string{"class": "gfw-composer-trailing", "data-gfw-composer-trailing": ""}, trailingBtns...),
-	)
-	card := render.Tag("div", map[string]string{"class": "gfw-composer-card"}, inputNode, rail)
+	railChildren := make([]render.HTML, 0, 2)
+	if len(leadingBtns) > 0 {
+		railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-leading", "data-gfw-composer-leading": ""}, leadingBtns...))
+	}
+	railChildren = append(railChildren, render.Tag("div", map[string]string{"class": "gfw-composer-trailing", "data-gfw-composer-trailing": ""}, trailingBtns...))
+	rail := render.Tag("div", map[string]string{"class": "gfw-composer-rail", "data-gfw-composer-rail": ""}, railChildren...)
+
+	cardChildren := []render.HTML{inputNode}
+	if !composer.Multiline {
+		// Place a non-tabbable, aria-hidden default submit button ahead of the
+		// accessory rail so single-line HTML implicit submission (Return) always
+		// runs Send instead of the first leading or trailing accessory button,
+		// without changing visual layout or keyboard Tab order.
+		defaultSendAttrs := map[string]string{
+			"type":                             "submit",
+			"class":                            "gfw-composer-default-submit",
+			"value":                            composer.Action,
+			"tabindex":                         "-1",
+			"aria-hidden":                      "true",
+			"data-gfw-composer-default-submit": "",
+		}
+		if composer.Disabled {
+			defaultSendAttrs["disabled"] = ""
+		}
+		cardChildren = append(cardChildren, render.Tag("button", defaultSendAttrs))
+	}
+	cardChildren = append(cardChildren, rail)
+	card := render.Tag("div", map[string]string{"class": "gfw-composer-card"}, cardChildren...)
 	children = append(children, card)
 	return render.Tag("form", formAttrs, children...)
 }

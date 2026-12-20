@@ -39,10 +39,15 @@ Android, and WebView:
   set.
 - **WebView (`render/webview/webview.go`, `webview.js`, `webview.css`)**:
   renders a `22px` rounded card with an auto-growing `<textarea>` (plain Enter
-  inserts `\n`, Cmd/Ctrl+Enter submits), bottom accessory rail with
-  progressive-enhancement `formaction` buttons (`data-gfw-composer-action-btn`)
-  and circular `↑` send button, and `visualViewport` resize + textarea-growth
-  scroll pinning for `ViewScroll` and `.gfm-main` containers.
+  inserts `\n`, Cmd/Ctrl+Enter submits) or single-line `<input>` with a
+  non-tabbable `aria-hidden` default Send submit button ahead of the accessory
+  rail plus keydown Enter-to-Send handling so Return never triggers an accessory
+  button, bottom accessory rail with progressive-enhancement `formaction`
+  buttons (`data-gfw-composer-action-btn`) and circular `↑` send button,
+  in-place accessory rail reconciliation on refresh while preserving the live
+  input and focus (plus clean navigation if `Multiline` toggles), and
+  `visualViewport` resize + textarea-growth scroll pinning for `ViewScroll` and
+  `.gfm-main` containers.
 - **Renderer gaps**: Desktop GPU, AppKit, Linux GTK, Win32, `nativeframe`, and
   the TUI continue to ignore `Screen.Composer`.
 - **Verification**: `gofmt`, `go mod tidy -diff`, `go vet`,
