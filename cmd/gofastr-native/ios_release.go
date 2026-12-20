@@ -35,7 +35,7 @@ type deviceBundle struct {
 type deviceSigner struct {
 	identity, keychain string // identity is a SHA-1 once resolved
 	work               string
-	appStore           bool // App Store distribution uses --timestamp and store checks
+	appStore           bool // App Store distribution requires store checks
 	bundles            map[string]*deviceBundle
 	order              []string // bundle IDs in signing order
 }
@@ -70,11 +70,8 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 	if s.keychain != "" {
 		args = append(args, "--keychain", s.keychain)
 	}
-	timestampFlag := "--timestamp=none"
-	if s.appStore {
-		timestampFlag = "--timestamp"
-	}
-	args = append(args, "--entitlements", entitlements, "--generate-entitlement-der", timestampFlag, bundle)
+	// Packaging must work without reaching a timestamp server.
+	args = append(args, "--entitlements", entitlements, "--generate-entitlement-der", "--timestamp=none", bundle)
 	return r.run("sign the "+label+" with the owner identity", "codesign", args...)
 }
 

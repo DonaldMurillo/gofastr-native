@@ -143,6 +143,8 @@ func TestProvisioningProfileCheck(t *testing.T) {
 		fn(&f)
 		return parsedFake(t, f)
 	}
+	releaseReq := req
+	releaseReq.wantKind = profileAdHoc
 	for _, tc := range []struct {
 		name string
 		p    provisioningProfile
@@ -150,9 +152,10 @@ func TestProvisioningProfileCheck(t *testing.T) {
 		want string
 	}{
 		{"ad hoc for debug", mutate(func(f *fakeProfile) { f.getTaskAllow = false }), req, "needs a development profile"},
-		{"development for release", parsedFake(t, base), func() profileRequirement { r := req; r.wantKind = profileAdHoc; return r }(), "needs an ad hoc or App Store distribution profile"},
+		{"development for release", parsedFake(t, base), releaseReq, "needs an ad hoc or App Store distribution profile"},
 		{"app store for debug", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false }), req, "this is an app-store profile; --profile debug needs a development profile"},
-		{"app store wildcard", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false; f.appID = testTeam + ".*" }), func() profileRequirement { r := req; r.wantKind = profileAdHoc; return r }(), "App Store distribution cannot use a wildcard App ID"},
+		{"app store grants debugging", mutate(func(f *fakeProfile) { f.devices = nil }), releaseReq, "App Store profile must not grant get-task-allow"},
+		{"app store wildcard", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false; f.appID = testTeam + ".*" }), releaseReq, "App Store distribution cannot use a wildcard App ID"},
 		{"enterprise", mutate(func(f *fakeProfile) { f.allDevices = true; f.devices = nil }), req, "enterprise"},
 		{"expired", mutate(func(f *fakeProfile) { f.expiry = now.AddDate(0, 0, -1) }), req, "expired"},
 		{"wrong team", mutate(func(f *fakeProfile) { f.team = "ZZZZZ99999" }), req, "does not match --team-id"},
@@ -329,16 +332,18 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	}
 	profileDecoderInjected = true
 	out := t.TempDir()
-	code, stdout, stderr := runCLI(t, "build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
+	args := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
 		"--id", id, "--out", out, "--team-id", testTeam, "--sign-identity", app.sha1(),
 		"--provisioning-profile", paths["app"], "--receive-shares", "--share-provisioning-profile", paths["share"],
 		"--widgets", "--url-scheme", "notes-release", "--widget-provisioning-profile", paths["widget"],
 		"--app-group", group, "--secure-storage", "--biometric-usage", "Unlock your notes",
-		"--app-link-hosts", "links.example.org,links.example.net")
+		"--app-link-hosts", "links.example.org,links.example.net"}
+	code, stdout, stderr := runCLI(t, args...)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
 	plan := planText(stdout)
+	checkIOSSigningPlan(t, plan, 3, false)
 	if len(decoded) != 3 {
 		t.Fatalf("decoded %v", decoded)
 	}
@@ -367,6 +372,30 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 		"--provisioning-profile", paths["app"], "--profile", "release", "--build-number", "4")
 	if code == 0 || !strings.Contains(stderr, "needs an ad hoc or App Store distribution profile") {
 		t.Fatalf("release with a development profile: exit %d\n%s", code, stderr)
+	}
+	for path, profile := range profiles {
+		profile.getTaskAllow = false
+		profiles[path] = profile
+	}
+	code, stdout, stderr = runCLI(t, append(args, "--profile", "release", "--build-number", "4")...)
+	if code != 0 {
+		t.Fatalf("ad hoc release: exit %d\n%s\n%s", code, stdout, stderr)
+	}
+	checkIOSSigningPlan(t, planText(stdout), 3, false)
+}
+
+func checkIOSSigningPlan(t *testing.T, plan string, wantBundles int, appStore bool) {
+	t.Helper()
+	if got := strings.Count(plan, "--generate-entitlement-der --timestamp=none "); got != wantBundles {
+		t.Errorf("plan contains %d offline signing commands, want %d:\n%s", got, wantBundles, plan)
+	}
+	if strings.Contains(plan, "--timestamp ") {
+		t.Errorf("plan requests an online timestamp:\n%s", plan)
+	}
+	for _, hint := range []string{"xcrun altool --validate-app", "xcrun altool --upload-app"} {
+		if strings.Contains(plan, hint) != appStore {
+			t.Errorf("plan contains %q = %t, want %t:\n%s", hint, !appStore, appStore, plan)
+		}
 	}
 }
 

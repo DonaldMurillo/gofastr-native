@@ -347,7 +347,7 @@ func TestWireDatesAndTimes(t *testing.T) {
 }
 
 func TestIconsCoverEveryIcon(t *testing.T) {
-	for _, icon := range []nativeui.Icon{nativeui.IconCompose, nativeui.IconInfo, nativeui.IconShare, nativeui.IconFile, nativeui.IconPhoto,
+	for _, icon := range []nativeui.Icon{nativeui.IconAdd, nativeui.IconCompose, nativeui.IconInfo, nativeui.IconShare, nativeui.IconFile, nativeui.IconPhoto,
 		nativeui.IconAudio, nativeui.IconNotes, nativeui.IconSettings, nativeui.IconRefresh, nativeui.IconDevice, nativeui.IconBuild} {
 		if name := Icons[icon]; !strings.HasSuffix(name, "-symbolic") {
 			t.Errorf("%s: icon name %q is not a symbolic icon", icon, name)

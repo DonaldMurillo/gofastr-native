@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"flag"
 	"image"
 	"image/color"
 	"image/png"
@@ -197,6 +198,66 @@ func TestIOSPrivacyManifestDefaultAndCustom(t *testing.T) {
 	}
 }
 
+func TestIOSPackagingFlagValidation(t *testing.T) {
+	for _, option := range []string{"--ios-privacy-manifest=PrivacyInfo.xcprivacy", "--ios-non-exempt-encryption"} {
+		for _, tc := range []struct {
+			command, platform, message string
+		}{
+			{"build", "android-emu", "applies only to --platform ios-sim or ios-device"},
+			{"doctor", "ios-device", "apply only to build and run"},
+			{"dev", "ios-sim", "apply only to build and run"},
+		} {
+			t.Run(tc.command+"/"+option, func(t *testing.T) {
+				code, _, stderr := runCLI(t, tc.command, "--platform", tc.platform, "--pkg", nativePkg, "--dry-run", option)
+				if code != 2 || !strings.Contains(stderr, tc.message) {
+					t.Fatalf("exit %d, stderr=%s", code, stderr)
+				}
+			})
+		}
+	}
+}
+
+func TestIOSDeviceEncryptionPlist(t *testing.T) {
+	for _, tc := range []struct {
+		name, option, want string
+	}{
+		{"default", "", "false"},
+		{"opt in", "--ios-non-exempt-encryption", "true"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := registerBuildFlags(flag.NewFlagSet("build", flag.ContinueOnError))
+			args := []string{"--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run"}
+			if tc.option != "" {
+				args = append(args, tc.option)
+			}
+			if err := flags.fs.Parse(args); err != nil {
+				t.Fatal(err)
+			}
+			var stderr, stdout bytes.Buffer
+			if code := flags.validate("build", &stderr); code != 0 {
+				t.Fatal(stderr.String())
+			}
+			r := &runner{ctx: context.Background(), out: &stdout, dryRun: true}
+			a, code := flags.resolveApp(r, &stderr)
+			if code != 0 {
+				t.Fatal(stderr.String())
+			}
+			a.applyProfile(releaseOptions{profile: profileRelease, buildNumber: 7}, "ios-device")
+			plist, err := render("templates/ios/Info.plist.tmpl", a.forIOS())
+			if err != nil {
+				t.Fatal(err)
+			}
+			root, err := plistRoot(plist)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := root.field("ITSAppUsesNonExemptEncryption").XMLName.Local; got != tc.want {
+				t.Errorf("ITSAppUsesNonExemptEncryption = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAppStoreEntitlementsAndInspectProvisioning(t *testing.T) {
 	now := time.Now()
 	store := newFakeProfile("dev.gofastr.store")
@@ -218,6 +279,11 @@ func TestAppStoreEntitlementsAndInspectProvisioning(t *testing.T) {
 	}
 	if err := ent.allowedBy(p); err != nil {
 		t.Fatalf("App Store entitlements rejected by own profile: %v", err)
+	}
+	withoutBeta := store
+	withoutBeta.betaReportsActive = false
+	if err := ent.allowedBy(parsedFake(t, withoutBeta)); err == nil || !strings.Contains(err.Error(), "beta-reports-active=true not granted") {
+		t.Fatalf("profile without beta-reports-active grant returned %v", err)
 	}
 
 	// doctor mode (allowAppStore=false) must refuse direct device install of an App Store profile.
@@ -307,13 +373,14 @@ func TestIOSAppStoreDryRunPlan(t *testing.T) {
 		t.Fatalf("mixed profile kinds: exit %d, stderr=%s", code, stderr)
 	}
 
-	// Complete App Store dry run succeeds with actool, PrivacyInfo.xcprivacy, DT* probes, --timestamp, and altool guidance.
+	// Complete App Store dry run plans the icon, privacy manifest, SDK metadata, signing, and upload guidance.
 	out := t.TempDir()
-	code, stdout, stderr := runCLI(t, "build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
+	args := []string{"build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
 		"--profile", "release", "--build-number", "7", "--icon", iconPath,
 		"--id", id, "--out", out, "--team-id", testTeam, "--sign-identity", appProf.sha1(),
 		"--provisioning-profile", appPath,
-		"--receive-shares", "--app-group", group, "--share-provisioning-profile", sharePath)
+		"--receive-shares", "--app-group", group, "--share-provisioning-profile", sharePath}
+	code, stdout, stderr := runCLI(t, args...)
 	if code != 0 {
 		t.Fatalf("App Store dry run failed: exit %d\n%s\n%s", code, stdout, stderr)
 	}
@@ -325,16 +392,27 @@ func TestIOSAppStoreDryRunPlan(t *testing.T) {
 		"xcrun actool",
 		"--app-icon AppIcon",
 		"PrivacyInfo.xcprivacy",
-		"--generate-entitlement-der --timestamp ",
-		"xcrun altool --validate-app",
-		"xcrun altool --upload-app",
 	} {
 		if !strings.Contains(plan, want) {
 			t.Errorf("App Store plan lacks %q:\n%s", want, plan)
 		}
 	}
-	if strings.Contains(plan, "--timestamp=none") {
-		t.Errorf("App Store signing plan should use --timestamp, not --timestamp=none:\n%s", plan)
+	checkIOSSigningPlan(t, plan, 2, true)
+
+	manifest := filepath.Join(out, "PrivacyInfo.xcprivacy")
+	if err := os.WriteFile(manifest, []byte(`<plist version="1.0"><dict/></plist>`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	insideIcon := filepath.Join(out, "icon.png")
+	writeTestPNG(t, insideIcon, 1024, 1024, color.NRGBA{A: 255})
+	for _, tc := range []struct{ option, path string }{
+		{"--ios-privacy-manifest", manifest},
+		{"--icon", insideIcon},
+	} {
+		code, _, stderr = runCLI(t, append(args, tc.option, tc.path)...)
+		if code != 2 || !strings.Contains(stderr, tc.option+" must not live inside --out") {
+			t.Fatalf("%s inside --out: exit %d, stderr=%s", tc.option, code, stderr)
+		}
 	}
 }
 
@@ -386,6 +464,17 @@ func TestIOSAppStoreRealActoolAndBundleVerification(t *testing.T) {
 	}
 	if out, err := exec.Command("plutil", "-lint", filepath.Join(appDir, "PrivacyInfo.xcprivacy")).CombinedOutput(); err != nil {
 		t.Fatalf("plutil -lint PrivacyInfo.xcprivacy failed: %v\n%s", err, out)
+	}
+	plist, err := os.ReadFile(filepath.Join(appDir, "Info.plist"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := plistRoot(plist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := root.field("ITSAppUsesNonExemptEncryption").XMLName.Local; got != "false" {
+		t.Errorf("App Store ITSAppUsesNonExemptEncryption = %q, want false", got)
 	}
 	rep := newReleaseReport(a, "ios-device")
 	if err := verifyAppStoreBundle(appDir, rep); err != nil {

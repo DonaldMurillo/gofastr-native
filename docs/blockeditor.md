@@ -46,11 +46,56 @@ app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
 | `ReadOnly` | `readOnly` | Disables editing, hides the insert toolbar and save button, and shows `"Read only"`. |
 | `Placeholder` | `placeholder` | Plain single-line UTF-8, no control characters, at most 256 bytes. |
 | `SaveSession` | `saveSession` | Optional opaque Go save session token (`blk-...`, validated as `behavior.SafeToken`). |
+| `Triggers` | `triggers` | Optional slice of up to 8 (`MaxTriggers`) app-defined `Trigger` entries activated as the user types a 1–2 byte printable ASCII prefix (such as `"@"`, `"#"`, `"[["`, `":"`, or `">"`). |
+| `ToolbarActions` | `toolbarActions` | Optional slice of up to 8 (`MaxToolbarActions`) custom `ToolbarAction` buttons rendered on the editor's formatting toolbar strip. |
 
-`Block` validates the component identity, `Document`, optional destination map
-entries (safe token keys, non-empty routes up to 4096 bytes, at most 200
-entries), and the 2 MiB component payload cap (`extension.MaxComponentPayload`).
-Unknown JSON fields are rejected on decode.
+`Block(id, doc, destinations)` validates the component identity, `Document`,
+optional destination map entries (safe token keys, non-empty routes up to 4096
+bytes, at most 200 entries), and the 2 MiB component payload cap
+(`extension.MaxComponentPayload`). `BlockWithActions(id, doc, destinations,
+actions)` additionally binds component events to declared route action IDs in
+`extension.Component.Actions` (at most 200 entries, safe token keys and action
+IDs). Every event referenced by `Trigger.Event`, `TriggerItem.Event`, or
+`ToolbarAction.Event` must be bound in either `destinations` or `actions` (never
+both, and never unbound), and every key in `actions` must be referenced by the
+document. Unknown JSON fields are rejected on decode.
+
+## Triggers, toolbar actions, and inline tokens
+
+Each `Trigger` declares:
+
+- `Prefix`: 1–2 printable non-whitespace ASCII bytes, unique per `Document`.
+  Standard prefixes (`@`, `#`, `:`, `>`, etc.) match at the start of a line or
+  after whitespace; `[[` allows spaces inside the query until `]]` or a newline.
+- `Label`: optional plain single-line UTF-8, at most 64 bytes.
+- `Presentation`: `""` / `"popover"` (floating suggestion tray), `"sheet"`
+  (searchable modal picker), or `"action"` (removes the typed prefix and emits
+  `Event` immediately).
+- `Event`: optional safe token (`<= 128` bytes), required when `Presentation == "action"`.
+- `Items`: up to 250 (`MaxTriggerItems`) `TriggerItem` entries per trigger and
+  at most 500 (`MaxTotalTriggerItems`) total across a `Document`.
+
+Each `TriggerItem` declares a unique `ID` (safe token), non-empty plain-text
+`Label` (`<= 128` bytes), optional `Subtitle` (`<= 160` bytes), `Badge` (`<= 32`
+bytes), `#RRGGBB` `Tint`, `Keywords` (`<= 160` bytes, matched alongside label,
+subtitle, and badge during local filtering), `InsertText` (multiline UTF-8, `<=
+1024` bytes, supporting inline references or multi-line blockquote citations),
+`TokenLabel` (`<= 96` bytes), and optional `Event` (safe token).
+
+- When both `TokenLabel` and `InsertText` are set, UIKit, native Android, and
+  WebView display a styled inline token labeled `TokenLabel` with atomic
+  deletion on backspace and serialize every token to its exact `InsertText`
+  value in Markdown on save.
+- When `Event` is set on a selected item, the adapter emits that event key
+  through the component bridge after applying any text insertion.
+
+Each `ToolbarAction` declares a unique `ID` (safe token), non-empty plain-text
+`Label` (`<= 32` bytes), optional `Icon` (safe token such as `"at"`, `"hash"`,
+`"doc"`, `"quote"`, `"plus"`, `"link"`), optional `TriggerPrefix` (must match a
+declared `Trigger.Prefix`), optional `InsertText` (`<= 1024` bytes), and
+optional `Event` (safe token). Tapping a toolbar action activates the matching
+trigger picker at the active block's caret, inserts `InsertText`, and/or emits
+`Event` through the component bridge.
 
 ## Markdown codec
 

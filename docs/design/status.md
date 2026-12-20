@@ -9,7 +9,7 @@ iOS App Store distribution packaging (`cmd/gofastr-native`):
   `get-task-allow=false`) alongside ad hoc profiles, requires explicit
   non-wildcard App IDs, enforces one distribution kind across app and extension
   profiles, enables `beta-reports-active` when granted by the profile, signs
-  App Store bundles with `codesign --timestamp`, refuses `run` on App Store
+  device bundles offline with `codesign --timestamp=none`, refuses `run` on App Store
   profiles, and prints `xcrun altool` validation/upload commands without
   contacting Apple. `doctor --platform ios-device` keeps refusing App Store
   profiles for direct device installation.
@@ -25,12 +25,54 @@ iOS App Store distribution packaging (`cmd/gofastr-native`):
   keys, `ITSAppUsesNonExemptEncryption` (default `false`;
   `--ios-non-exempt-encryption` sets `true`), and four-orientation
   `UISupportedInterfaceOrientations~ipad`.
-- **Verification**: `GOWORK=off go test -race`, `go vet`, `gofmt`, and
-  `internal/repocheck` pass on macOS, including real `xcrun actool` compilation,
-  `plutil -lint`, and `verifyAppStoreBundle` checks against Xcode's `iphoneos`
-  SDK metadata (`TestIOSAppStoreRealActoolAndBundleVerification`). Real Apple
-  Distribution certificate signing, `xcrun altool --validate-app`, and App Store
-  Connect / TestFlight upload remain **NOT RUN**.
+- **Verification**: macOS `xcrun actool`, `plutil -lint`, and
+  `verifyAppStoreBundle` checks against the Xcode `iphoneos` SDK
+  (`TestIOSAppStoreRealActoolAndBundleVerification`) are **NOT RUN** on this
+  revision. Real Apple Distribution certificate signing,
+  `xcrun altool --validate-app`, and App Store Connect / TestFlight upload are
+  also **NOT RUN**.
+
+## v0.11.0
+
+Zero-modal `Screen.Composer` dictation, native action menus, `IconAdd`, and
+`Result.ComposerInsert`:
+- **`IconAdd` across all renderers (`nativeui`, UIKit, Android, Desktop, GTK,
+  Win32, macOS, WebView)**: registers semantic `"add"` icon cleanly so `+`
+  composer buttons render as native platform icons matching `mic`/`compose`.
+- **Inline composer dictation (`nativeui`, UIKit, WebView)**: adds
+  `ComposerAction.Dictate` (`*ComposerDictation`) so UIKit streams live partial
+  and final speech recognition transcripts directly into `MobileComposerBar` on
+  the active screen without presenting a modal controller.
+- **Native composer action menus and trigger activation (`nativeui`, UIKit,
+  Android, WebView)**: adds `ComposerAction.Menu` (`UIMenu` / `PopupMenu` /
+  popover) and `ActivateTrigger` so `+` menus can invoke route actions or open
+  inline `ComposerTrigger` pickers directly above the composer.
+- **Direct composer insertion (`nativeui`, UIKit, Android, WebView)**: adds
+  `Result.ComposerInsert` so route actions and file/photo continuations can
+  insert plain text or styled inline tokens straight into the active composer.
+
+## v0.10.0
+
+Composable `Component.Actions`, `Screen.Composer` headers/triggers/tokens,
+`extension/blockeditor` triggers/toolbar actions/tokens, and `tui/widget`
+`TextArea` boundary arrow polish:
+- **Component route actions (`extension`, `nativeui`, `extension/rtc`, UIKit,
+  Android, WebView)**: adds `Component.Actions` (disjoint from `Destinations`,
+  validated against declared route actions) and `rtc.BlockWithActions` so
+  component events like `leave_call` and `end_all_call` can trigger route
+  actions (including `Navigation{Kind: "pop"}`) directly.
+- **Composer headers, triggers, and inline tokens (`nativeui`, UIKit, Android,
+  WebView)**: adds `Composer.Header *View` (reconciled without wiping draft
+  text), `Composer.Triggers` (`popover`, `sheet`, `action`, local `Items` or
+  debounced `QueryAction`), and styled inline tokens with atomic deletion and
+  wire `InsertText` serialization on submit.
+- **BlockEditor triggers, toolbar actions, and inline tokens
+  (`extension/blockeditor`, UIKit, Android, WebView)**: adds `BlockWithActions`,
+  `Document.Triggers`, custom `Document.ToolbarActions` (`TriggerPrefix`,
+  `InsertText`, or `Event`), and styled inline tokens with wire serialization on
+  save.
+- **Terminal (`tui/v0.10.0`)**: `widget.TextArea` moves the cursor to line end
+  on `Down` at the last line and line start on `Up` at the first line.
 
 ## v0.9.0
 

@@ -54,7 +54,8 @@ event writes in this contract.
 ## Wire, reconciliation, and navigation
 
 `MobileScreen.components` is optional. `MobileComponent` decodes `id`, `name`, a
-JSON **string** `payload` bounded to 2 MiB of UTF-8, and optional `destinations`.
+JSON **string** `payload` bounded to 2 MiB of UTF-8, optional `destinations`,
+and optional `actions` (disjoint event keys mapped to declared route action IDs).
 The DTO and `MobileComponentReconciler` are Foundation-only. Standalone wire tests
 extract the wire section of `GofastrNative.swift`; explicitly include the new
 `GofastrComponentExtensions.swift` in any source list used by such tests.
@@ -69,11 +70,14 @@ rather than trap. Stale/reentrant callbacks are generation-fenced; pending
 navigation also checks the full current descriptor and resource generation after
 checkpoint. An old callback cannot revive when identical content reappears.
 
-The host resolves only the **current** `destinations[eventKey]`, then uses the
-existing attachment navigation path. Dirty forms checkpoint before navigating;
-pending/unknown saves, inactive hosts, replaced components and hidden controllers
-cannot navigate. The Go runtime remains authoritative for registered route and
-payload validation. Payload route fields are never used for navigation.
+The host resolves the **current** `actions[eventKey]` first and dispatches it
+through the route action path (supporting `pop`, `dismiss`, `push`, `sheet`,
+haptics, announcements, and refresh). When no action matches, it falls back to
+`destinations[eventKey]` through the existing attachment navigation path. Dirty
+forms checkpoint before navigating; pending/unknown saves, inactive hosts,
+replaced components and hidden controllers cannot navigate. The Go runtime
+remains authoritative for registered route, action, and payload validation.
+Payload route fields are never used for navigation.
 
 Component stacks appear in list headers, forms, text screens and component-only
 screens. Refresh does not reconstruct editor controls or sessions. Disappearance,

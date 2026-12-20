@@ -222,6 +222,11 @@ final class MobileViewTreeHost: UIView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    func containsComponentEvent(_ event: MobileComponentEvent) -> Bool {
+        guard active, let host = slotHostsByID[event.component.id] else { return false }
+        return host.contains(event)
+    }
+
     func activate(_ tree: MobileViewNode?, components: [MobileComponent]) {
         active = true
         let effectiveTree = lastPatchedTree ?? tree
@@ -3355,6 +3360,7 @@ final class MobileViewTreeHost: UIView {
 
     static func systemSymbol(_ icon: String) -> String? {
         let symbols = [
+            "add": "plus",
             "compose": "square.and.pencil", "info": "info.circle", "share": "square.and.arrow.up",
             "file": "doc.text", "photo": "photo", "audio": "waveform", "notes": "note.text",
             "settings": "gearshape", "refresh": "arrow.clockwise", "device": "iphone", "build": "shippingbox"

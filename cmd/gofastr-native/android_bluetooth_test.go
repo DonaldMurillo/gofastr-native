@@ -77,7 +77,7 @@ func TestAndroidBluetoothLEHostOwnership(t *testing.T) {
 		{"stop cancel", string(services), "void stopped()", "void ownerLost(", "bluetoothLE.cancel()"},
 		{"stop sessions", string(services), "void stopped()", "void ownerLost(", "bluetoothLE.closeSessions()"},
 		{"owner loss", string(services), "void ownerLost(", "void save(", "bluetoothLE.ownerLost(owner)"},
-		{"frame disposal", string(activity), "void dispose() {", "}", "services.ownerLost(this)"},
+		{"frame disposal", string(activity), "void dispose() {", "\n    }", "services.ownerLost(this)"},
 		{"current frame", string(activity), "private void apply(Frame ", "private void ack(", `services.run(service,admittedAction,f==current?f:null,`},
 		{"hello operations", string(activity), "Map<String,List<String>> operations =", "JSONObject reply = connect(caps, operations);", "BluetoothLE.operations()"},
 	} {

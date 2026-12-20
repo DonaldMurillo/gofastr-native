@@ -12,9 +12,50 @@ struct GofastrBlockEditorSaveResult: Decodable {
     let error: String?
 }
 
+struct GofastrBlockTriggerItem: Decodable, Equatable {
+    let id: String
+    let label: String
+    let subtitle: String?
+    let badge: String?
+    let tint: String?
+    let keywords: String?
+    let insertText: String?
+    let tokenLabel: String?
+    let event: String?
+}
+
+struct GofastrBlockTrigger: Decodable, Equatable {
+    let prefix: String
+    let label: String?
+    let presentation: String?
+    let event: String?
+    let items: [GofastrBlockTriggerItem]?
+
+    var resolvedPresentation: String {
+        guard let presentation, !presentation.isEmpty else { return "popover" }
+        return presentation
+    }
+}
+
+struct GofastrBlockToolbarAction: Decodable, Equatable {
+    let id: String
+    let label: String
+    let icon: String?
+    let triggerPrefix: String?
+    let insertText: String?
+    let event: String?
+}
+
 struct GofastrBlockEditorDocument: Decodable, Equatable {
     static let maximumMarkdownBytes = 1024 * 1024
     static let maximumBlocks = 2000
+    static let maximumTriggers = 8
+    static let maximumTriggerItems = 250
+    static let maximumTotalTriggerItems = 500
+    static let maximumInsertTextBytes = 1024
+    static let maximumTokenLabelBytes = 96
+    static let maximumToolbarActions = 8
+    static let maximumToolbarActionLabelBytes = 32
 
     let id: String
     let title: String?
@@ -24,6 +65,8 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     let readOnly: Bool?
     let placeholder: String?
     let saveSession: String?
+    let triggers: [GofastrBlockTrigger]?
+    let toolbarActions: [GofastrBlockToolbarAction]?
 
     var isReadOnly: Bool { readOnly ?? false }
     var canSave: Bool { !isReadOnly && !(saveSession ?? "").isEmpty }
@@ -41,6 +84,22 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
 
     static func isValidSaveSession(_ session: String) -> Bool {
         session.hasPrefix("blk-") && session.count > 4 && isSafeToken(session)
+    }
+
+    static func isValidTriggerPrefix(_ prefix: String) -> Bool {
+        let bytes = Array(prefix.utf8)
+        guard bytes.count >= 1 && bytes.count <= 2 else { return false }
+        return bytes.allSatisfy { $0 >= 0x21 && $0 <= 0x7E }
+    }
+
+    static func isValidHexColorRGB(_ hex: String) -> Bool {
+        let bytes = Array(hex.utf8)
+        guard bytes.count == 7, bytes[0] == 0x23 else { return false }
+        for b in bytes[1...] {
+            let ok = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x46) || (b >= 0x61 && b <= 0x66)
+            if !ok { return false }
+        }
+        return true
     }
 
     static func decode(_ payload: String) throws -> Self {
@@ -63,7 +122,320 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
                 throw MobileComponentFailure.invalidPayload
             }
         }
+        var declaredPrefixes = Set<String>()
+        if let triggers = doc.triggers {
+            guard triggers.count <= Self.maximumTriggers else {
+                throw MobileComponentFailure.invalidPayload
+            }
+            var totalItems = 0
+            for trig in triggers {
+                guard Self.isValidTriggerPrefix(trig.prefix),
+                      declaredPrefixes.insert(trig.prefix).inserted,
+                      (trig.label?.utf8.count ?? 0) <= 64 else {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                let pres = trig.resolvedPresentation
+                guard pres == "popover" || pres == "sheet" || pres == "action" else {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if let ev = trig.event, !ev.isEmpty, !Self.isSafeToken(ev) {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if pres == "action", (trig.event ?? "").isEmpty {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if let items = trig.items {
+                    guard items.count <= Self.maximumTriggerItems else {
+                        throw MobileComponentFailure.invalidPayload
+                    }
+                    totalItems += items.count
+                    guard totalItems <= Self.maximumTotalTriggerItems else {
+                        throw MobileComponentFailure.invalidPayload
+                    }
+                    var seenItemIDs = Set<String>()
+                    for item in items {
+                        guard Self.isSafeToken(item.id),
+                              seenItemIDs.insert(item.id).inserted,
+                              !item.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                              item.label.utf8.count <= 128,
+                              (item.subtitle?.utf8.count ?? 0) <= 160,
+                              (item.badge?.utf8.count ?? 0) <= 32,
+                              (item.keywords?.utf8.count ?? 0) <= 160,
+                              (item.insertText?.utf8.count ?? 0) <= Self.maximumInsertTextBytes else {
+                            throw MobileComponentFailure.invalidPayload
+                        }
+                        if let tint = item.tint, !tint.isEmpty, !Self.isValidHexColorRGB(tint) {
+                            throw MobileComponentFailure.invalidPayload
+                        }
+                        if let tok = item.tokenLabel, !tok.isEmpty {
+                            guard !tok.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                  tok.utf8.count <= Self.maximumTokenLabelBytes else {
+                                throw MobileComponentFailure.invalidPayload
+                            }
+                        }
+                        if let ev = item.event, !ev.isEmpty, !Self.isSafeToken(ev) {
+                            throw MobileComponentFailure.invalidPayload
+                        }
+                    }
+                }
+            }
+        }
+        if let toolbarActions = doc.toolbarActions {
+            guard toolbarActions.count <= Self.maximumToolbarActions else {
+                throw MobileComponentFailure.invalidPayload
+            }
+            var seenActionIDs = Set<String>()
+            for act in toolbarActions {
+                guard Self.isSafeToken(act.id),
+                      seenActionIDs.insert(act.id).inserted,
+                      !act.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      act.label.utf8.count <= Self.maximumToolbarActionLabelBytes,
+                      (act.insertText?.utf8.count ?? 0) <= Self.maximumInsertTextBytes else {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if let icon = act.icon, !icon.isEmpty, (!Self.isSafeToken(icon) || icon.utf8.count > 64) {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if let tp = act.triggerPrefix, !tp.isEmpty, !declaredPrefixes.contains(tp) {
+                    throw MobileComponentFailure.invalidPayload
+                }
+                if let ev = act.event, !ev.isEmpty, !Self.isSafeToken(ev) {
+                    throw MobileComponentFailure.invalidPayload
+                }
+            }
+        }
         return doc
+    }
+}
+
+extension NSAttributedString.Key {
+    static let blockEditorTokenInsertText = NSAttributedString.Key("dev.gofastr.blockEditorTokenInsertText")
+    static let blockEditorTokenID = NSAttributedString.Key("dev.gofastr.blockEditorTokenID")
+    static let blockEditorTokenTint = NSAttributedString.Key("dev.gofastr.blockEditorTokenTint")
+}
+
+/// Pure-Foundation codec for styled inline tokens inside block attributed strings.
+enum GofastrBlockTokenCodec {
+    static func serialize(_ attributed: NSAttributedString?) -> String {
+        guard let attributed, attributed.length > 0 else { return "" }
+        var out = ""
+        let ns = attributed.string as NSString
+        let full = NSRange(location: 0, length: attributed.length)
+        var pos = 0
+        while pos < full.length {
+            var effective = NSRange(location: 0, length: 0)
+            let attrs = attributed.attributes(at: pos, effectiveRange: &effective)
+            if let wire = attrs[.blockEditorTokenInsertText] as? String {
+                // Consume the full contiguous run sharing the same token ID.
+                let tokenID = attrs[.blockEditorTokenID] as? String
+                var end = NSMaxRange(effective)
+                while end < full.length {
+                    var nextRange = NSRange(location: 0, length: 0)
+                    let nextAttrs = attributed.attributes(at: end, effectiveRange: &nextRange)
+                    if let nextWire = nextAttrs[.blockEditorTokenInsertText] as? String,
+                       nextWire == wire,
+                       (nextAttrs[.blockEditorTokenID] as? String) == tokenID {
+                        end = NSMaxRange(nextRange)
+                    } else {
+                        break
+                    }
+                }
+                out += wire
+                pos = end
+            } else {
+                out += ns.substring(with: effective)
+                pos = NSMaxRange(effective)
+            }
+        }
+        return out
+    }
+
+    static func tokenRanges(in attributed: NSAttributedString?) -> [NSRange] {
+        guard let attributed, attributed.length > 0 else { return [] }
+        var ranges: [NSRange] = []
+        var pos = 0
+        while pos < attributed.length {
+            var effective = NSRange(location: 0, length: 0)
+            let attrs = attributed.attributes(at: pos, effectiveRange: &effective)
+            if let wire = attrs[.blockEditorTokenInsertText] as? String {
+                let tokenID = attrs[.blockEditorTokenID] as? String
+                var end = NSMaxRange(effective)
+                while end < attributed.length {
+                    var nextRange = NSRange(location: 0, length: 0)
+                    let nextAttrs = attributed.attributes(at: end, effectiveRange: &nextRange)
+                    if (nextAttrs[.blockEditorTokenInsertText] as? String) == wire,
+                       (nextAttrs[.blockEditorTokenID] as? String) == tokenID {
+                        end = NSMaxRange(nextRange)
+                    } else {
+                        break
+                    }
+                }
+                ranges.append(NSRange(location: pos, length: end - pos))
+                pos = end
+            } else {
+                pos = NSMaxRange(effective)
+            }
+        }
+        return ranges
+    }
+
+    static func tokenRange(in attributed: NSAttributedString?, containing index: Int) -> NSRange? {
+        guard let attributed, index >= 0, index < attributed.length else { return nil }
+        for r in tokenRanges(in: attributed) {
+            if NSLocationInRange(index, r) {
+                return r
+            }
+        }
+        return nil
+    }
+
+    static func expandedRange(in attributed: NSAttributedString?, intersecting range: NSRange) -> NSRange? {
+        guard let attributed, range.location != NSNotFound, NSMaxRange(range) <= attributed.length else { return nil }
+        let tokens = tokenRanges(in: attributed)
+        guard !tokens.isEmpty else { return nil }
+        var start = range.location
+        var end = NSMaxRange(range)
+        var changed = false
+        for tok in tokens {
+            let tokStart = tok.location
+            let tokEnd = NSMaxRange(tok)
+            if range.length == 0 {
+                if range.location > tokStart && range.location < tokEnd {
+                    start = min(start, tokStart)
+                    end = max(end, tokEnd)
+                    changed = true
+                }
+            } else if start < tokEnd && end > tokStart {
+                if tokStart < start { start = tokStart; changed = true }
+                if tokEnd > end { end = tokEnd; changed = true }
+            }
+        }
+        return changed ? NSRange(location: start, length: end - start) : nil
+    }
+}
+
+/// Pure-Foundation trigger detection and filtering for block editor text views.
+enum GofastrBlockTriggerEngine {
+    struct Match: Equatable {
+        let trigger: GofastrBlockTrigger
+        let query: String
+        let replaceRange: NSRange
+    }
+
+    private static func isWhitespace(_ unit: unichar) -> Bool {
+        unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D
+    }
+
+    private static func intersects(_ ranges: [NSRange], range: NSRange) -> Bool {
+        guard range.location != NSNotFound else { return false }
+        let s = range.location
+        let e = NSMaxRange(range)
+        return ranges.contains { s < NSMaxRange($0) && e > $0.location }
+    }
+
+    static func detect(
+        in text: NSString,
+        tokenRanges: [NSRange] = [],
+        cursorLocation: Int,
+        triggers: [GofastrBlockTrigger]
+    ) -> Match? {
+        guard !triggers.isEmpty else { return nil }
+        let cursor = max(0, min(cursorLocation, text.length))
+        var lineStart = cursor
+        while lineStart > 0 {
+            let ch = text.character(at: lineStart - 1)
+            if ch == 0x0A || ch == 0x0D { break }
+            lineStart -= 1
+        }
+        var wordStart = cursor
+        while wordStart > lineStart {
+            if isWhitespace(text.character(at: wordStart - 1)) { break }
+            wordStart -= 1
+        }
+
+        var best: Match?
+        for trigger in triggers {
+            let prefixNS = trigger.prefix as NSString
+            let prefixLen = prefixNS.length
+            guard prefixLen > 0 else { continue }
+
+            let candidate: Match?
+            if trigger.prefix == "[[" {
+                let searchRange = NSRange(location: lineStart, length: cursor - lineStart)
+                let found = text.range(of: "[[", options: .backwards, range: searchRange)
+                if found.location != NSNotFound {
+                    let prefixStart = found.location
+                    let afterPrefix = prefixStart + prefixLen
+                    let queryRange = NSRange(location: afterPrefix, length: cursor - afterPrefix)
+                    let closed = text.range(of: "]]", options: [], range: queryRange)
+                    let boundaryOK = prefixStart == lineStart || isWhitespace(text.character(at: prefixStart - 1))
+                    if closed.location == NSNotFound && boundaryOK {
+                        let replaceRange = NSRange(location: prefixStart, length: cursor - prefixStart)
+                        if !intersects(tokenRanges, range: replaceRange) {
+                            let query = text.substring(with: queryRange)
+                            candidate = Match(trigger: trigger, query: query, replaceRange: replaceRange)
+                        } else {
+                            candidate = nil
+                        }
+                    } else {
+                        candidate = nil
+                    }
+                } else {
+                    candidate = nil
+                }
+            } else {
+                if wordStart + prefixLen <= cursor {
+                    let prefixRange = NSRange(location: wordStart, length: prefixLen)
+                    if text.substring(with: prefixRange) == trigger.prefix {
+                        let replaceRange = NSRange(location: wordStart, length: cursor - wordStart)
+                        if !intersects(tokenRanges, range: replaceRange) {
+                            let query = text.substring(with: NSRange(location: wordStart + prefixLen, length: cursor - wordStart - prefixLen))
+                            candidate = Match(trigger: trigger, query: query, replaceRange: replaceRange)
+                        } else {
+                            candidate = nil
+                        }
+                    } else {
+                        candidate = nil
+                    }
+                } else {
+                    candidate = nil
+                }
+            }
+
+            if let candidate {
+                if let currentBest = best {
+                    if candidate.replaceRange.location > currentBest.replaceRange.location ||
+                       (candidate.replaceRange.location == currentBest.replaceRange.location &&
+                        candidate.trigger.prefix.count > currentBest.trigger.prefix.count) {
+                        best = candidate
+                    }
+                } else {
+                    best = candidate
+                }
+            }
+        }
+        return best
+    }
+
+    static func filter(items: [GofastrBlockTriggerItem], query: String) -> [GofastrBlockTriggerItem] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return items }
+        var prefixMatches: [GofastrBlockTriggerItem] = []
+        var otherMatches: [GofastrBlockTriggerItem] = []
+        for item in items {
+            let labelLower = item.label.lowercased()
+            if labelLower.hasPrefix(q) {
+                prefixMatches.append(item)
+                continue
+            }
+            if labelLower.contains(q) ||
+               (item.subtitle?.lowercased().contains(q) == true) ||
+               (item.badge?.lowercased().contains(q) == true) ||
+               (item.keywords?.lowercased().contains(q) == true) {
+                otherMatches.append(item)
+            }
+        }
+        return prefixMatches + otherMatches
     }
 }
 
@@ -614,10 +986,113 @@ private enum GofastrInlineStyler {
         return attrs
     }
 
+    static func color(hex: String?) -> UIColor? {
+        guard let hex, GofastrBlockEditorDocument.isValidHexColorRGB(hex) else { return nil }
+        let start = hex.index(after: hex.startIndex)
+        guard let value = UInt32(hex[start...], radix: 16) else { return nil }
+        let r = CGFloat((value >> 16) & 0xFF) / 255.0
+        let g = CGFloat((value >> 8) & 0xFF) / 255.0
+        let b = CGFloat(value & 0xFF) / 255.0
+        return UIColor(red: r, green: g, blue: b, alpha: 1.0)
+    }
+
+    static func symbolName(for icon: String?) -> String? {
+        guard let icon, !icon.isEmpty else { return nil }
+        let mapped: String
+        switch icon.lowercased() {
+        case "at", "mention": mapped = "at"
+        case "hash", "tag", "channel": mapped = "number"
+        case "doc", "document", "page", "note": mapped = "doc.text"
+        case "quote", "citation", "cite": mapped = "text.quote"
+        case "plus", "add": mapped = "plus"
+        case "link": mapped = "link"
+        case "search": mapped = "magnifyingglass"
+        case "calendar", "date": mapped = "calendar"
+        case "person", "user", "people": mapped = "person"
+        case "sparkle", "sparkles": mapped = "sparkles"
+        case "check", "checklist", "todo": mapped = "checklist"
+        case "code": mapped = "chevron.left.forwardslash.chevron.right"
+        case "image", "photo": mapped = "photo"
+        case "paperclip", "attachment", "attach": mapped = "paperclip"
+        case "folder": mapped = "folder"
+        case "star": mapped = "star"
+        case "bookmark": mapped = "bookmark"
+        default: mapped = icon
+        }
+        return UIImage(systemName: mapped) != nil ? mapped : nil
+    }
+
+    static func tokenAttributes(
+        wireText: String,
+        tokenID: String,
+        tintHex: String?,
+        kind: GofastrBlockKind,
+        checked: Bool,
+        accent: UIColor
+    ) -> [NSAttributedString.Key: Any] {
+        let base = baseFont(for: kind)
+        let tokenFont = UIFont.systemFont(ofSize: base.pointSize, weight: .semibold)
+        let resolvedTint = color(hex: tintHex) ?? accent
+        let para = NSMutableParagraphStyle()
+        para.lineSpacing = kind == .code ? 3.5 : (kind == .heading1 || kind == .heading2 ? 2.5 : 4.5)
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: tokenFont,
+            .foregroundColor: checked && kind == .todo ? resolvedTint.withAlphaComponent(0.6) : resolvedTint,
+            .backgroundColor: resolvedTint.withAlphaComponent(0.16),
+            .paragraphStyle: para,
+            .blockEditorTokenInsertText: wireText,
+            .blockEditorTokenID: tokenID
+        ]
+        if let tintHex, !tintHex.isEmpty {
+            attrs[.blockEditorTokenTint] = tintHex
+        }
+        if kind == .todo && checked {
+            attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attrs[.strikethroughColor] = resolvedTint.withAlphaComponent(0.5)
+        }
+        return attrs
+    }
+
+    static func makeTokenAttributedString(
+        label: String,
+        wireText: String,
+        tintHex: String?,
+        kind: GofastrBlockKind,
+        checked: Bool,
+        accent: UIColor
+    ) -> NSAttributedString {
+        let attrs = tokenAttributes(
+            wireText: wireText,
+            tokenID: UUID().uuidString,
+            tintHex: tintHex,
+            kind: kind,
+            checked: checked,
+            accent: accent
+        )
+        return NSAttributedString(string: "\u{2009}\(label)\u{2009}", attributes: attrs)
+    }
+
     static func styleLive(textStorage: NSTextStorage, kind: GofastrBlockKind, checked: Bool, accent: UIColor) {
         let text = textStorage.string
         let full = NSRange(location: 0, length: (text as NSString).length)
         let base = baseAttributes(for: kind, checked: checked)
+
+        // Preserve any existing inline tokens before restyling plain runs.
+        var savedTokens: [(range: NSRange, wire: String, id: String, tint: String?)] = []
+        for tokRange in GofastrBlockTokenCodec.tokenRanges(in: textStorage) {
+            let attrs = textStorage.attributes(at: tokRange.location, effectiveRange: nil)
+            if let wire = attrs[.blockEditorTokenInsertText] as? String {
+                let id = (attrs[.blockEditorTokenID] as? String) ?? UUID().uuidString
+                let tint = attrs[.blockEditorTokenTint] as? String
+                savedTokens.append((tokRange, wire, id, tint))
+            }
+        }
+        let tokenRanges = savedTokens.map(\.range)
+        func intersectsToken(_ range: NSRange) -> Bool {
+            let s = range.location
+            let e = NSMaxRange(range)
+            return tokenRanges.contains { s < NSMaxRange($0) && e > $0.location }
+        }
 
         textStorage.beginEditing()
         textStorage.setAttributes(base, range: full)
@@ -626,21 +1101,21 @@ private enum GofastrInlineStyler {
             let font = baseFont(for: kind)
             let syntaxColor = UIColor.tertiaryLabel.withAlphaComponent(0.6)
 
-            for m in boldRegex.matches(in: text, range: full) {
+            for m in boldRegex.matches(in: text, range: full) where !intersectsToken(m.range) {
                 let inner = m.range(at: 1)
                 textStorage.addAttribute(.font, value: fontWithTrait(font, trait: .traitBold), range: inner)
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location, length: 2))
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location + m.range.length - 2, length: 2))
             }
 
-            for m in italicRegex.matches(in: text, range: full) {
+            for m in italicRegex.matches(in: text, range: full) where !intersectsToken(m.range) {
                 let inner = m.range(at: 1)
                 textStorage.addAttribute(.font, value: fontWithTrait(font, trait: .traitItalic), range: inner)
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location, length: 1))
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location + m.range.length - 1, length: 1))
             }
 
-            for m in strikeRegex.matches(in: text, range: full) {
+            for m in strikeRegex.matches(in: text, range: full) where !intersectsToken(m.range) {
                 let inner = m.range(at: 1)
                 textStorage.addAttributes([
                     .strikethroughStyle: NSUnderlineStyle.single.rawValue,
@@ -652,7 +1127,7 @@ private enum GofastrInlineStyler {
             }
 
             let monoFont = UIFont.monospacedSystemFont(ofSize: max(13, font.pointSize - 1.5), weight: .medium)
-            for m in codeRegex.matches(in: text, range: full) {
+            for m in codeRegex.matches(in: text, range: full) where !intersectsToken(m.range) {
                 let inner = m.range(at: 1)
                 textStorage.addAttributes([
                     .font: monoFont,
@@ -662,6 +1137,18 @@ private enum GofastrInlineStyler {
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location, length: 1))
                 textStorage.addAttribute(.foregroundColor, value: syntaxColor, range: NSRange(location: m.range.location + m.range.length - 1, length: 1))
             }
+        }
+
+        for tok in savedTokens {
+            let tokAttrs = tokenAttributes(
+                wireText: tok.wire,
+                tokenID: tok.id,
+                tintHex: tok.tint,
+                kind: kind,
+                checked: checked,
+                accent: accent
+            )
+            textStorage.setAttributes(tokAttrs, range: tok.range)
         }
 
         textStorage.endEditing()
@@ -688,6 +1175,7 @@ private final class GofastrBorderedContainerView: UIView {
 
 private final class GofastrBlockTextView: UITextView {
     var onBackspaceAtStart: (() -> Void)?
+    var onAtomicTokenDelete: ((NSRange) -> Bool)?
     private let placeholderLabel = UILabel()
 
     var placeholderText: String? {
@@ -738,6 +1226,11 @@ private final class GofastrBlockTextView: UITextView {
     override func deleteBackward() {
         if selectedRange.location == 0 && selectedRange.length == 0, let onBackspaceAtStart {
             onBackspaceAtStart()
+            return
+        }
+        if selectedRange.length == 0 && selectedRange.location > 0,
+           let tokRange = GofastrBlockTokenCodec.tokenRange(in: attributedText, containing: selectedRange.location - 1),
+           let onAtomicTokenDelete, onAtomicTokenDelete(tokRange) {
             return
         }
         super.deleteBackward()
@@ -914,6 +1407,438 @@ private final class GofastrSlashMenuController: UIViewController {
     }
 }
 
+private final class GofastrBlockTriggerTray: UIView {
+    var onSelect: ((GofastrBlockTriggerItem) -> Void)?
+    var onDismiss: (() -> Void)?
+
+    private let headerLabel = UILabel()
+    private let listStack = UIStackView()
+    private let scrollView = UIScrollView()
+    private var heightConstraint: NSLayoutConstraint?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 14
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor.separator.cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.08
+        layer.shadowOffset = CGSize(width: 0, height: 3)
+        layer.shadowRadius = 8
+        accessibilityIdentifier = "gofastr.blockeditor.trigger.tray"
+        isHidden = true
+
+        headerLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+        headerLabel.textColor = .secondaryLabel
+
+        let closeButton = UIButton(type: .system)
+        closeButton.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .medium)), for: .normal)
+        closeButton.tintColor = .tertiaryLabel
+        closeButton.accessibilityIdentifier = "gofastr.blockeditor.trigger.tray.dismiss"
+        closeButton.accessibilityLabel = "Dismiss suggestions"
+        closeButton.addAction(UIAction { [weak self] _ in self?.onDismiss?() }, for: .touchUpInside)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let header = UIStackView(arrangedSubviews: [headerLabel, spacer, closeButton])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 6
+        header.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(header)
+
+        let hairline = UIView()
+        hairline.backgroundColor = .separator
+        hairline.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hairline)
+
+        scrollView.showsVerticalScrollIndicator = true
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+
+        listStack.axis = .vertical
+        listStack.spacing = 4
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.addSubview(listStack)
+
+        let scrollHeight = scrollView.heightAnchor.constraint(equalToConstant: 0)
+        scrollHeight.priority = .defaultHigh
+        self.heightConstraint = scrollHeight
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            header.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+
+            hairline.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
+            hairline.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hairline.heightAnchor.constraint(equalToConstant: 0.5),
+
+            scrollView.topAnchor.constraint(equalTo: hairline.bottomAnchor, constant: 4),
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
+            scrollHeight,
+
+            listStack.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor, constant: 2),
+            listStack.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor, constant: -2),
+            listStack.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor, constant: 8),
+            listStack.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor, constant: -8),
+            listStack.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor, constant: -16)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        layer.borderColor = UIColor.separator.resolvedColor(with: traitCollection).cgColor
+    }
+
+    func update(title: String, items: [GofastrBlockTriggerItem]) {
+        headerLabel.text = title
+        for sub in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        if items.isEmpty {
+            let empty = UILabel()
+            empty.text = "No matching items"
+            empty.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+            empty.textColor = .tertiaryLabel
+            empty.textAlignment = .center
+            empty.heightAnchor.constraint(equalToConstant: 36).isActive = true
+            listStack.addArrangedSubview(empty)
+            heightConstraint?.constant = 42
+        } else {
+            let visibleLimit = min(items.count, 50)
+            for item in items.prefix(visibleLimit) {
+                listStack.addArrangedSubview(makeRow(item: item))
+            }
+            let rowHeight: CGFloat = 46
+            let desired = min(CGFloat(min(items.count, 5)) * rowHeight + 8, 232)
+            heightConstraint?.constant = desired
+        }
+        isHidden = false
+    }
+
+    func hide() {
+        isHidden = true
+    }
+
+    private func makeRow(item: GofastrBlockTriggerItem) -> UIControl {
+        let card = UIControl()
+        card.backgroundColor = .tertiarySystemBackground
+        card.layer.cornerRadius = 10
+        card.layer.cornerCurve = .continuous
+        card.accessibilityIdentifier = "gofastr.blockeditor.trigger.item.\(item.id)"
+        card.accessibilityLabel = [item.label, item.subtitle, item.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        card.accessibilityTraits = .button
+        card.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onSelect?(item)
+        }, for: .touchUpInside)
+
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 9
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        let accentColor = GofastrInlineStyler.color(hex: item.tint) ?? tintColor ?? .systemBlue
+        let dot = UIView()
+        dot.backgroundColor = accentColor
+        dot.layer.cornerRadius = 4
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 8),
+            dot.heightAnchor.constraint(equalToConstant: 8)
+        ])
+        row.addArrangedSubview(dot)
+
+        let nameLabel = UILabel()
+        nameLabel.text = item.label
+        nameLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .semibold)
+        nameLabel.textColor = .label
+        nameLabel.lineBreakMode = .byTruncatingTail
+
+        let textStack = UIStackView(arrangedSubviews: [nameLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 1
+        textStack.isUserInteractionEnabled = false
+        if let sub = item.subtitle, !sub.isEmpty {
+            let subLabel = UILabel()
+            subLabel.text = sub
+            subLabel.font = UIFont.systemFont(ofSize: 12, weight: .regular)
+            subLabel.textColor = .secondaryLabel
+            subLabel.lineBreakMode = .byTruncatingTail
+            textStack.addArrangedSubview(subLabel)
+        }
+        row.addArrangedSubview(textStack)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        if let badge = item.badge, !badge.isEmpty {
+            let badgeView = UILabel()
+            badgeView.text = " \(badge) "
+            badgeView.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .semibold)
+            badgeView.textColor = accentColor
+            badgeView.backgroundColor = accentColor.withAlphaComponent(0.14)
+            badgeView.layer.cornerRadius = 6
+            badgeView.layer.masksToBounds = true
+            badgeView.setContentHuggingPriority(.required, for: .horizontal)
+            row.addArrangedSubview(badgeView)
+        }
+
+        card.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -8),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10)
+        ])
+        return card
+    }
+}
+
+private final class GofastrBlockTriggerSheetController: UIViewController, UISearchBarDelegate {
+    private var trigger: GofastrBlockTrigger
+    private var queryText: String
+    private let onSelect: (GofastrBlockTriggerItem) -> Void
+    private let onCancel: () -> Void
+    private var didComplete = false
+
+    private let titleLabel = UILabel()
+    private let searchBar = UISearchBar()
+    private let listStack = UIStackView()
+
+    init(
+        trigger: GofastrBlockTrigger,
+        initialQuery: String,
+        onSelect: @escaping (GofastrBlockTriggerItem) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.trigger = trigger
+        self.queryText = initialQuery
+        self.onSelect = onSelect
+        self.onCancel = onCancel
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.medium(), .large()]
+            sheet.prefersGrabberVisible = true
+            sheet.preferredCornerRadius = 20
+        }
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    var prefix: String { trigger.prefix }
+
+    func refresh(trigger next: GofastrBlockTrigger) {
+        self.trigger = next
+        titleLabel.text = (next.label?.isEmpty == false) ? next.label! : "Insert \(next.prefix)"
+        rebuildRows()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed && !didComplete {
+            didComplete = true
+            onCancel()
+        }
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+
+        titleLabel.text = (trigger.label?.isEmpty == false) ? trigger.label! : "Insert \(trigger.prefix)"
+        titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .bold)
+        titleLabel.textColor = .label
+
+        let closeButton = UIButton(type: .system)
+        closeButton.setImage(UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium)), for: .normal)
+        closeButton.tintColor = .tertiaryLabel
+        closeButton.accessibilityIdentifier = "gofastr.blockeditor.trigger.sheet.close"
+        closeButton.accessibilityLabel = "Close picker"
+        closeButton.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.didComplete = true
+            self.dismiss(animated: true) { self.onCancel() }
+        }, for: .touchUpInside)
+
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let header = UIStackView(arrangedSubviews: [titleLabel, spacer, closeButton])
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 8
+        header.translatesAutoresizingMaskIntoConstraints = false
+
+        searchBar.searchBarStyle = .minimal
+        searchBar.placeholder = "Search…"
+        searchBar.text = queryText
+        searchBar.delegate = self
+        searchBar.accessibilityIdentifier = "gofastr.blockeditor.trigger.sheet.search"
+        searchBar.translatesAutoresizingMaskIntoConstraints = false
+
+        let scroll = UIScrollView()
+        scroll.keyboardDismissMode = .onDrag
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        listStack.axis = .vertical
+        listStack.spacing = 8
+        listStack.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(listStack)
+
+        view.addSubview(header)
+        view.addSubview(searchBar)
+        view.addSubview(scroll)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 18),
+            header.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18),
+            header.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18),
+
+            searchBar.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
+            searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 10),
+            searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -10),
+
+            scroll.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 6),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            listStack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 4),
+            listStack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -28),
+            listStack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 16),
+            listStack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -16),
+            listStack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor, constant: -32)
+        ])
+
+        rebuildRows()
+    }
+
+    func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
+        queryText = searchText
+        rebuildRows()
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        let filtered = GofastrBlockTriggerEngine.filter(items: trigger.items ?? [], query: queryText)
+        if let first = filtered.first {
+            didComplete = true
+            dismiss(animated: true) { self.onSelect(first) }
+        } else {
+            searchBar.resignFirstResponder()
+        }
+    }
+
+    private func rebuildRows() {
+        for sub in listStack.arrangedSubviews {
+            listStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        let items = GofastrBlockTriggerEngine.filter(items: trigger.items ?? [], query: queryText)
+        if items.isEmpty {
+            let empty = UILabel()
+            empty.text = "No matching items"
+            empty.font = UIFont.systemFont(ofSize: 14, weight: .regular)
+            empty.textColor = .tertiaryLabel
+            empty.textAlignment = .center
+            empty.heightAnchor.constraint(equalToConstant: 48).isActive = true
+            listStack.addArrangedSubview(empty)
+            return
+        }
+        for item in items {
+            listStack.addArrangedSubview(makeCard(item: item))
+        }
+    }
+
+    private func makeCard(item: GofastrBlockTriggerItem) -> UIControl {
+        let card = UIControl()
+        card.backgroundColor = .secondarySystemBackground
+        card.layer.cornerRadius = 12
+        card.layer.cornerCurve = .continuous
+        card.accessibilityIdentifier = "gofastr.blockeditor.trigger.sheet.item.\(item.id)"
+        card.accessibilityLabel = [item.label, item.subtitle, item.badge].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", ")
+        card.accessibilityTraits = .button
+        card.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            self.didComplete = true
+            self.dismiss(animated: true) { self.onSelect(item) }
+        }, for: .touchUpInside)
+
+        let accent = GofastrInlineStyler.color(hex: item.tint) ?? view.tintColor ?? .systemBlue
+        let dot = UIView()
+        dot.backgroundColor = accent
+        dot.layer.cornerRadius = 5
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 10),
+            dot.heightAnchor.constraint(equalToConstant: 10)
+        ])
+
+        let nameLabel = UILabel()
+        nameLabel.text = item.label
+        nameLabel.font = UIFont.systemFont(ofSize: 15, weight: .semibold)
+        nameLabel.textColor = .label
+
+        let textStack = UIStackView(arrangedSubviews: [nameLabel])
+        textStack.axis = .vertical
+        textStack.spacing = 2
+        textStack.isUserInteractionEnabled = false
+        if let sub = item.subtitle, !sub.isEmpty {
+            let subLabel = UILabel()
+            subLabel.text = sub
+            subLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .regular)
+            subLabel.textColor = .secondaryLabel
+            subLabel.numberOfLines = 2
+            textStack.addArrangedSubview(subLabel)
+        }
+
+        let spacer = UIView()
+        spacer.isUserInteractionEnabled = false
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let row = UIStackView(arrangedSubviews: [dot, textStack, spacer])
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 10
+        row.isUserInteractionEnabled = false
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        if let badge = item.badge, !badge.isEmpty {
+            let badgeLabel = UILabel()
+            badgeLabel.text = " \(badge) "
+            badgeLabel.font = UIFont.monospacedSystemFont(ofSize: 11.5, weight: .semibold)
+            badgeLabel.textColor = accent
+            badgeLabel.backgroundColor = accent.withAlphaComponent(0.14)
+            badgeLabel.layer.cornerRadius = 6
+            badgeLabel.layer.masksToBounds = true
+            badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+            row.addArrangedSubview(badgeLabel)
+        }
+
+        card.addSubview(row)
+        NSLayoutConstraint.activate([
+            row.topAnchor.constraint(equalTo: card.topAnchor, constant: 11),
+            row.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -11),
+            row.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 13),
+            row.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -13)
+        ])
+        return card
+    }
+}
+
 private final class GofastrBlockEditorToolbar: UIInputView {
     var onSlashMenu: (() -> Void)?
     var onCycleHeading: (() -> Void)?
@@ -928,13 +1853,17 @@ private final class GofastrBlockEditorToolbar: UIInputView {
     var onMoveDown: (() -> Void)?
     var onDeleteBlock: (() -> Void)?
     var onDone: (() -> Void)?
+    var onCustomAction: ((GofastrBlockToolbarAction) -> Void)?
 
+    private let customActionsStack = UIStackView()
+    private let customDivider = UIView()
     private var headingButton: UIButton?
     private var todoButton: UIButton?
     private var bulletButton: UIButton?
     private var quoteButton: UIButton?
     private var calloutButton: UIButton?
     private var blockActionButtons: [UIButton] = []
+    private var currentCustomActions: [GofastrBlockToolbarAction] = []
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 46), inputViewStyle: .keyboard)
@@ -975,6 +1904,22 @@ private final class GofastrBlockEditorToolbar: UIInputView {
         let upBtn = makeToolButton(title: nil, icon: "arrow.up", id: "gofastr.blockeditor.tool.up", label: "Move block up") { [weak self] in self?.onMoveUp?() }
         let downBtn = makeToolButton(title: nil, icon: "arrow.down", id: "gofastr.blockeditor.tool.down", label: "Move block down") { [weak self] in self?.onMoveDown?() }
         let delBtn = makeToolButton(title: nil, icon: "trash", id: "gofastr.blockeditor.tool.delete", label: "Delete block") { [weak self] in self?.onDeleteBlock?() }
+
+        customActionsStack.axis = .horizontal
+        customActionsStack.alignment = .center
+        customActionsStack.spacing = 6
+        customActionsStack.isHidden = true
+
+        customDivider.backgroundColor = .separator
+        customDivider.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            customDivider.widthAnchor.constraint(equalToConstant: 0.75),
+            customDivider.heightAnchor.constraint(equalToConstant: 20)
+        ])
+        customDivider.isHidden = true
+
+        stack.addArrangedSubview(customActionsStack)
+        stack.addArrangedSubview(customDivider)
 
         blockActionButtons = [hBtn, bBtn, iBtn, codeBtn, todoBtn, bulletBtn, quoteBtn, calloutBtn, upBtn, downBtn, delBtn]
         for b in [plusBtn, hBtn, bBtn, iBtn, codeBtn, todoBtn, bulletBtn, quoteBtn, calloutBtn, upBtn, downBtn, delBtn] {
@@ -1025,6 +1970,46 @@ private final class GofastrBlockEditorToolbar: UIInputView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func setCustomActions(_ actions: [GofastrBlockToolbarAction]) {
+        guard actions != currentCustomActions else { return }
+        currentCustomActions = actions
+        for sub in customActionsStack.arrangedSubviews {
+            customActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        let hasActions = !actions.isEmpty
+        customActionsStack.isHidden = !hasActions
+        customDivider.isHidden = !hasActions
+        for action in actions {
+            customActionsStack.addArrangedSubview(makeCustomPillButton(action))
+        }
+    }
+
+    private func makeCustomPillButton(_ action: GofastrBlockToolbarAction) -> UIButton {
+        let button = UIButton(type: .system)
+        var cfg = UIButton.Configuration.tinted()
+        cfg.title = action.label
+        cfg.cornerStyle = .capsule
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 10)
+        if let sym = GofastrInlineStyler.symbolName(for: action.icon) {
+            cfg.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+            cfg.imagePadding = 4
+        }
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            return out
+        }
+        button.configuration = cfg
+        button.accessibilityIdentifier = "gofastr.blockeditor.tool.custom.\(action.id)"
+        button.accessibilityLabel = action.label
+        button.addAction(UIAction { [weak self] _ in
+            UISelectionFeedbackGenerator().selectionChanged()
+            self?.onCustomAction?(action)
+        }, for: .touchUpInside)
+        return button
+    }
 
     func updateActiveKind(_ kind: GofastrBlockKind) {
         let headingTitle: String
@@ -1115,6 +2100,7 @@ private final class GofastrBlockRowView: UIView {
     private var onToggleCheck: () -> Void
     private var onDeleteDivider: () -> Void
     private var onBackspaceAtStart: () -> Void
+    private var onAtomicTokenDelete: (NSRange) -> Bool
 
     init(
         block: GofastrEditorBlock,
@@ -1126,13 +2112,15 @@ private final class GofastrBlockRowView: UIView {
         delegate: UITextViewDelegate,
         onToggleCheck: @escaping () -> Void,
         onDeleteDivider: @escaping () -> Void,
-        onBackspaceAtStart: @escaping () -> Void
+        onBackspaceAtStart: @escaping () -> Void,
+        onAtomicTokenDelete: @escaping (NSRange) -> Bool
     ) {
         self.blockID = block.id
         self.kind = block.kind
         self.onToggleCheck = onToggleCheck
         self.onDeleteDivider = onDeleteDivider
         self.onBackspaceAtStart = onBackspaceAtStart
+        self.onAtomicTokenDelete = onAtomicTokenDelete
         super.init(frame: .zero)
 
         reconfigure(
@@ -1219,13 +2207,14 @@ private final class GofastrBlockRowView: UIView {
         }
 
         let previousRange = tv.selectedRange
-        if tv.text != block.text {
+        if GofastrBlockTokenCodec.serialize(tv.attributedText) != block.text {
             tv.text = block.text
         }
         tv.isEditable = editable
         tv.delegate = delegate
         tv.inputAccessoryView = editable ? toolbar : nil
         tv.onBackspaceAtStart = onBackspaceAtStart
+        tv.onAtomicTokenDelete = onAtomicTokenDelete
         tv.accessibilityIdentifier = "gofastr.blockeditor.block.\(block.kind.rawValue)"
         tv.accessibilityLabel = block.kind.menuTitle
         if block.kind == .heading1 || block.kind == .heading2 || block.kind == .heading3 {
@@ -1424,9 +2413,18 @@ private final class GofastrBlockRowView: UIView {
 
     func updateTextInPlace(_ text: String, checked: Bool) {
         guard let tv = textView else { return }
-        if tv.text != text {
+        if GofastrBlockTokenCodec.serialize(tv.attributedText) != text {
             tv.text = text
         }
+        GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: kind, checked: checked, accent: tintColor)
+        tv.typingAttributes = GofastrInlineStyler.baseAttributes(for: kind, checked: checked)
+        tv.updatePlaceholder()
+        tv.invalidateIntrinsicContentSize()
+    }
+
+    func updateAttributedTextInPlace(_ attributed: NSAttributedString, checked: Bool) {
+        guard let tv = textView else { return }
+        tv.attributedText = attributed
         GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: kind, checked: checked, accent: tintColor)
         tv.typingAttributes = GofastrInlineStyler.baseAttributes(for: kind, checked: checked)
         tv.updatePlaceholder()
@@ -1548,6 +2546,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private let titleView = GofastrBlockTextView()
     private let subtitleLabel = UILabel()
     private let blocksStack = UIStackView()
+    private let triggerTray = GofastrBlockTriggerTray()
+    private let customActionsScroll = UIScrollView()
+    private let customActionsStack = UIStackView()
     private let addRow = UIStackView()
     private let toolbar = GofastrBlockEditorToolbar()
 
@@ -1564,6 +2565,14 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var savedMarkdown: String
     private var isPresentingSlash = false
     private weak var activeSlashMenu: GofastrSlashMenuController?
+    private var activeTriggerMatch: GofastrBlockTriggerEngine.Match?
+    private var activeTriggerBlockID: UUID?
+    private var dismissedTriggerKey: String?
+    private var lastActionTriggerKey: String?
+    private var isPresentingTriggerSheet = false
+    private weak var activeTriggerSheet: GofastrBlockTriggerSheetController?
+    private var updatingBlockText = false
+    private var renderedCustomActions: [GofastrBlockToolbarAction] = []
 
     var view: UIView { root }
 
@@ -1617,6 +2626,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         applyChrome()
 
         if sameDocument && !modeChanged && !next.isReadOnly && (dirty || currentlyEditing || saveCoordinator.isSaving) {
+            refreshOpenTriggerPresentation()
             return
         }
 
@@ -1625,11 +2635,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let nextMarkdown = GofastrBlockMarkdown.render(nextBlocks)
 
         if sameDocument && !modeChanged && nextTitle == savedTitle && nextMarkdown == savedMarkdown {
+            refreshOpenTriggerPresentation()
             return
         }
 
         cancelInFlightSave()
         dismissSlashMenuIfNeeded()
+        dismissTriggerUI(rememberDismissed: false)
         currentTitle = nextTitle
         savedTitle = nextTitle
         blocks = nextBlocks
@@ -1651,6 +2663,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         saveCoordinator.dispose(bridge: GofastrBlockEditorComponent.bridge)
         saveButton.isEnabled = false
         dismissSlashMenuIfNeeded()
+        dismissTriggerUI(rememberDismissed: false)
         root.endEditing(true)
         emit = { _ in }
     }
@@ -1660,18 +2673,22 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         NotificationCenter.default.removeObserver(self)
         saveCoordinator.dispose(bridge: GofastrBlockEditorComponent.bridge)
         let presentedMenu = activeSlashMenu
+        let presentedTriggerSheet = activeTriggerSheet
         activeSlashMenu = nil
-        if let presentedMenu {
+        activeTriggerSheet = nil
+        let dismissPresented = {
+            if let presentedMenu, presentedMenu.presentingViewController != nil {
+                presentedMenu.dismiss(animated: false)
+            }
+            if let presentedTriggerSheet, presentedTriggerSheet.presentingViewController != nil {
+                presentedTriggerSheet.dismiss(animated: false)
+            }
+        }
+        if presentedMenu != nil || presentedTriggerSheet != nil {
             if Thread.isMainThread {
-                if presentedMenu.presentingViewController != nil {
-                    presentedMenu.dismiss(animated: false)
-                }
+                dismissPresented()
             } else {
-                DispatchQueue.main.async {
-                    if presentedMenu.presentingViewController != nil {
-                        presentedMenu.dismiss(animated: false)
-                    }
-                }
+                DispatchQueue.main.async(execute: dismissPresented)
             }
         }
     }
@@ -1802,6 +2819,33 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         blocksStack.spacing = 6
         root.addArrangedSubview(blocksStack)
 
+        triggerTray.onSelect = { [weak self] item in
+            guard let self, let match = self.activeTriggerMatch, let blockID = self.activeTriggerBlockID else { return }
+            self.applyTriggerItem(item, match: match, blockID: blockID)
+        }
+        triggerTray.onDismiss = { [weak self] in
+            self?.dismissTriggerUI(rememberDismissed: true)
+        }
+        root.addArrangedSubview(triggerTray)
+
+        customActionsScroll.showsHorizontalScrollIndicator = false
+        customActionsScroll.accessibilityIdentifier = "gofastr.blockeditor.toolbar.actions"
+        customActionsScroll.isHidden = true
+        customActionsStack.axis = .horizontal
+        customActionsStack.alignment = .center
+        customActionsStack.spacing = 8
+        customActionsStack.translatesAutoresizingMaskIntoConstraints = false
+        customActionsScroll.addSubview(customActionsStack)
+        NSLayoutConstraint.activate([
+            customActionsScroll.heightAnchor.constraint(equalToConstant: 36),
+            customActionsStack.topAnchor.constraint(equalTo: customActionsScroll.contentLayoutGuide.topAnchor),
+            customActionsStack.bottomAnchor.constraint(equalTo: customActionsScroll.contentLayoutGuide.bottomAnchor),
+            customActionsStack.leadingAnchor.constraint(equalTo: customActionsScroll.contentLayoutGuide.leadingAnchor),
+            customActionsStack.trailingAnchor.constraint(equalTo: customActionsScroll.contentLayoutGuide.trailingAnchor),
+            customActionsStack.heightAnchor.constraint(equalTo: customActionsScroll.frameLayoutGuide.heightAnchor)
+        ])
+        root.addArrangedSubview(customActionsScroll)
+
         let addBtn = UIButton(type: .system)
         var addCfg = UIButton.Configuration.tinted()
         addCfg.title = "Add block"
@@ -1849,6 +2893,47 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         saveButton.isHidden = !hasSave
         saveButton.isEnabled = hasSave && !saveCoordinator.isSaving
         addRow.isHidden = document.isReadOnly
+
+        let customActions = document.isReadOnly ? [] : (document.toolbarActions ?? [])
+        toolbar.setCustomActions(customActions)
+        rebuildInlineCustomActions(customActions)
+        if document.isReadOnly {
+            dismissTriggerUI(rememberDismissed: false)
+        }
+    }
+
+    private func rebuildInlineCustomActions(_ actions: [GofastrBlockToolbarAction]) {
+        customActionsScroll.isHidden = actions.isEmpty
+        guard actions != renderedCustomActions else { return }
+        renderedCustomActions = actions
+        for sub in customActionsStack.arrangedSubviews {
+            customActionsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+        for act in actions {
+            let btn = UIButton(type: .system)
+            var cfg = UIButton.Configuration.tinted()
+            cfg.title = act.label
+            cfg.cornerStyle = .capsule
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 11, bottom: 6, trailing: 12)
+            if let sym = GofastrInlineStyler.symbolName(for: act.icon) {
+                cfg.image = UIImage(systemName: sym, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+                cfg.imagePadding = 5
+            }
+            cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+                var out = incoming
+                out.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+                return out
+            }
+            btn.configuration = cfg
+            btn.accessibilityIdentifier = "gofastr.blockeditor.action.\(act.id)"
+            btn.accessibilityLabel = act.label
+            btn.addAction(UIAction { [weak self] _ in
+                UISelectionFeedbackGenerator().selectionChanged()
+                self?.handleCustomToolbarAction(act)
+            }, for: .touchUpInside)
+            customActionsStack.addArrangedSubview(btn)
+        }
     }
 
     private func updateDirtyStatus() {
@@ -1896,6 +2981,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             self.deleteBlock(blockID: self.blocks[idx].id)
         }
         toolbar.onDone = { [weak self] in self?.root.endEditing(true) }
+        toolbar.onCustomAction = { [weak self] action in self?.handleCustomToolbarAction(action) }
     }
 
     // MARK: - Save Support
@@ -1955,7 +3041,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             delegate: self,
             onToggleCheck: { [weak self] in self?.toggleCheck(blockID: block.id) },
             onDeleteDivider: { [weak self] in self?.deleteBlock(blockID: block.id) },
-            onBackspaceAtStart: { [weak self] in self?.handleBackspaceAtStart(blockID: block.id) }
+            onBackspaceAtStart: { [weak self] in self?.handleBackspaceAtStart(blockID: block.id) },
+            onAtomicTokenDelete: { [weak self] tokenRange in
+                self?.deleteTokenRange(blockID: block.id, range: tokenRange) ?? false
+            }
         )
     }
 
@@ -2089,9 +3178,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if textView === titleView {
             activeBlockID = nil
             toolbar.setBlockControlsEnabled(false)
+            dismissTriggerUI(rememberDismissed: false)
             return
         }
         if let idx = index(for: textView) {
+            if activeTriggerBlockID != blocks[idx].id {
+                dismissTriggerUI(rememberDismissed: false)
+            }
             activeBlockID = blocks[idx].id
             toolbar.setBlockControlsEnabled(true)
             toolbar.updateActiveKind(blocks[idx].kind)
@@ -2131,18 +3224,37 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             return false
         }
 
-        if text == "\n", textView.markedTextRange == nil, let idx = index(for: textView) {
-            let block = blocks[idx]
-            if block.kind == .code {
-                return true
+        if let idx = index(for: textView) {
+            if textView.markedTextRange == nil,
+               let expanded = GofastrBlockTokenCodec.expandedRange(in: textView.attributedText, intersecting: range) {
+                let mutable = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
+                let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+                let rep = NSAttributedString(string: text, attributes: baseAttrs)
+                mutable.replaceCharacters(in: expanded, with: rep)
+                updatingBlockText = true
+                textView.attributedText = mutable
+                let newLoc = expanded.location + rep.length
+                textView.selectedRange = NSRange(location: newLoc, length: 0)
+                textView.typingAttributes = baseAttrs
+                updatingBlockText = false
+                textViewDidChange(textView)
+                return false
             }
-            handleEnter(at: idx, textView: textView, range: range)
-            return false
+
+            if text == "\n", textView.markedTextRange == nil {
+                let block = blocks[idx]
+                if block.kind == .code {
+                    return true
+                }
+                handleEnter(at: idx, textView: textView, range: range)
+                return false
+            }
         }
         return true
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        if updatingBlockText { return }
         if textView === titleView {
             currentTitle = textView.text ?? ""
             titleView.updatePlaceholder()
@@ -2151,18 +3263,23 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
 
         guard let idx = index(for: textView) else { return }
+        let serialized = GofastrBlockTokenCodec.serialize(textView.attributedText)
         let raw = textView.text ?? ""
-        blocks[idx].text = raw
+        blocks[idx].text = serialized
         (textView as? GofastrBlockTextView)?.updatePlaceholder()
 
         if textView.markedTextRange == nil {
-            if raw == "/" && blocks[idx].kind != .code && !isPresentingSlash {
+            let hasCustomSlash = (document.triggers ?? []).contains(where: { $0.prefix == "/" })
+            if raw == "/" && !hasCustomSlash && blocks[idx].kind != .code && !isPresentingSlash {
+                dismissTriggerUI(rememberDismissed: false)
                 presentSlashMenu(replacingSlash: true)
                 updateDirtyStatus()
                 return
             }
 
-            if blocks[idx].kind != .code, applyLiveShortcutIfMatched(at: idx, raw: raw) {
+            let hasTokens = !GofastrBlockTokenCodec.tokenRanges(in: textView.attributedText).isEmpty
+            if !hasTokens && blocks[idx].kind != .code, applyLiveShortcutIfMatched(at: idx, raw: raw) {
+                dismissTriggerUI(rememberDismissed: false)
                 updateDirtyStatus()
                 return
             }
@@ -2176,6 +3293,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             )
             textView.selectedRange = savedRange
             textView.typingAttributes = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+
+            evaluateTriggers(for: textView, blockIndex: idx, allowSideEffects: true)
         }
 
         textView.invalidateIntrinsicContentSize()
@@ -2187,9 +3306,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func handleEnter(at idx: Int, textView: UITextView, range: NSRange) {
         let block = blocks[idx]
-        let nsText = (textView.text ?? "") as NSString
+        let attr = textView.attributedText ?? NSAttributedString()
+        let fullLen = attr.length
 
-        if nsText.length == 0 && block.kind != .paragraph {
+        if fullLen == 0 && block.kind != .paragraph {
             blocks[idx].kind = .paragraph
             blocks[idx].checked = false
             reconfigureRowInPlace(at: idx, cursorLocation: 0, focus: true)
@@ -2197,18 +3317,24 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             return
         }
 
-        let before = nsText.substring(to: min(range.location, nsText.length))
-        let afterStart = min(range.location + range.length, nsText.length)
-        let after = nsText.substring(from: afterStart)
+        let beforeLen = min(max(0, range.location), fullLen)
+        let afterStart = min(max(beforeLen, range.location + range.length), fullLen)
+        let beforeAttr = attr.attributedSubstring(from: NSRange(location: 0, length: beforeLen))
+        let afterAttr = attr.attributedSubstring(from: NSRange(location: afterStart, length: fullLen - afterStart))
         guard blocks.count < GofastrBlockMarkdown.maximumBlocks else {
             return
         }
-        blocks[idx].text = before
-        rowViews[block.id]?.updateTextInPlace(before, checked: blocks[idx].checked)
+        dismissTriggerUI(rememberDismissed: false)
+        blocks[idx].text = GofastrBlockTokenCodec.serialize(beforeAttr)
+        rowViews[block.id]?.updateAttributedTextInPlace(beforeAttr, checked: blocks[idx].checked)
 
         let nextKind: GofastrBlockKind = block.kind.isListKind ? block.kind : .paragraph
-        let newBlock = GofastrEditorBlock(kind: nextKind, text: after, checked: false)
+        let newBlock = GofastrEditorBlock(kind: nextKind, text: GofastrBlockTokenCodec.serialize(afterAttr), checked: false)
         insertRowInPlace(block: newBlock, at: idx + 1, focus: true, cursorLocation: 0)
+        if afterAttr.length > 0 && !GofastrBlockTokenCodec.tokenRanges(in: afterAttr).isEmpty {
+            rowViews[newBlock.id]?.updateAttributedTextInPlace(afterAttr, checked: false)
+            rowViews[newBlock.id]?.textView?.selectedRange = NSRange(location: 0, length: 0)
+        }
         updateDirtyStatus()
     }
 
@@ -2238,9 +3364,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
 
         let prevID = blocks[idx - 1].id
-        let joinOffset = (blocks[idx - 1].text as NSString).length
-        blocks[idx - 1].text += block.text
-        rowViews[prevID]?.updateTextInPlace(blocks[idx - 1].text, checked: blocks[idx - 1].checked)
+        let prevAttr = rowViews[prevID]?.textView?.attributedText ?? NSAttributedString(string: blocks[idx - 1].text)
+        let curAttr = rowViews[block.id]?.textView?.attributedText ?? NSAttributedString(string: block.text)
+        let joinOffset = prevAttr.length
+        let combined = NSMutableAttributedString(attributedString: prevAttr)
+        combined.append(curAttr)
+        blocks[idx - 1].text = GofastrBlockTokenCodec.serialize(combined)
+        rowViews[prevID]?.updateAttributedTextInPlace(combined, checked: blocks[idx - 1].checked)
         focusRow(blockID: prevID, cursorLocation: joinOffset)
         removeRowInPlace(at: idx)
         updateDirtyStatus()
@@ -2350,20 +3480,311 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func wrapSelection(with delim: String) {
         guard let idx = activeBlockIndex(), let tv = rowViews[blocks[idx].id]?.textView else { return }
-        let ns = (tv.text ?? "") as NSString
+        let current = NSMutableAttributedString(attributedString: tv.attributedText ?? NSAttributedString())
         let sel = tv.selectedRange
-        let selected = ns.substring(with: sel)
-        let replacement = delim + selected + delim
-        let updated = ns.replacingCharacters(in: sel, with: replacement)
-        blocks[idx].text = updated
-        tv.text = updated
+        guard sel.location != NSNotFound, NSMaxRange(sel) <= current.length else { return }
+        let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+        let delimAttr = NSAttributedString(string: delim, attributes: baseAttrs)
+        let selectedAttr = current.attributedSubstring(from: sel)
+        let replacement = NSMutableAttributedString()
+        replacement.append(delimAttr)
+        replacement.append(selectedAttr)
+        replacement.append(delimAttr)
+        current.replaceCharacters(in: sel, with: replacement)
+        updatingBlockText = true
+        tv.attributedText = current
         GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: blocks[idx].kind, checked: blocks[idx].checked, accent: root.tintColor)
         let newCursor = sel.length > 0
-            ? sel.location + (replacement as NSString).length
-            : sel.location + (delim as NSString).length
+            ? sel.location + replacement.length
+            : sel.location + delimAttr.length
         tv.selectedRange = NSRange(location: newCursor, length: 0)
+        tv.typingAttributes = baseAttrs
+        updatingBlockText = false
+        blocks[idx].text = GofastrBlockTokenCodec.serialize(tv.attributedText)
         tv.updatePlaceholder()
         updateDirtyStatus()
+    }
+
+    // MARK: - Triggers, Custom Toolbar Actions & Inline Tokens
+
+    private func deleteTokenRange(blockID: UUID, range: NSRange) -> Bool {
+        guard let idx = blocks.firstIndex(where: { $0.id == blockID }),
+              let tv = rowViews[blockID]?.textView else { return false }
+        let mutable = NSMutableAttributedString(attributedString: tv.attributedText ?? NSAttributedString())
+        guard range.location != NSNotFound, NSMaxRange(range) <= mutable.length else { return false }
+        let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+        mutable.replaceCharacters(in: range, with: NSAttributedString())
+        updatingBlockText = true
+        tv.attributedText = mutable
+        GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: blocks[idx].kind, checked: blocks[idx].checked, accent: root.tintColor)
+        tv.selectedRange = NSRange(location: range.location, length: 0)
+        tv.typingAttributes = baseAttrs
+        updatingBlockText = false
+        blocks[idx].text = GofastrBlockTokenCodec.serialize(tv.attributedText)
+        tv.updatePlaceholder()
+        tv.invalidateIntrinsicContentSize()
+        dismissTriggerUI(rememberDismissed: false)
+        updateDirtyStatus()
+        return true
+    }
+
+    private func ensureActiveEditableBlock() -> (Int, GofastrBlockTextView)? {
+        if let idx = activeBlockIndex(), let tv = rowViews[blocks[idx].id]?.textView {
+            return (idx, tv)
+        }
+        if let idx = blocks.lastIndex(where: { $0.kind != .divider }),
+           let tv = rowViews[blocks[idx].id]?.textView {
+            focusRow(blockID: blocks[idx].id, cursorLocation: (tv.text as NSString?)?.length ?? 0)
+            return (idx, tv)
+        }
+        guard blocks.count < GofastrBlockMarkdown.maximumBlocks else { return nil }
+        let newBlock = GofastrEditorBlock(kind: .paragraph)
+        insertRowInPlace(block: newBlock, at: blocks.count, focus: true, cursorLocation: 0)
+        if let tv = rowViews[newBlock.id]?.textView {
+            return (blocks.count - 1, tv)
+        }
+        return nil
+    }
+
+    private func handleCustomToolbarAction(_ action: GofastrBlockToolbarAction) {
+        guard !disposed, !document.isReadOnly else { return }
+
+        if let prefix = action.triggerPrefix, !prefix.isEmpty,
+           let trigger = (document.triggers ?? []).first(where: { $0.prefix == prefix }) {
+            guard let (idx, tv) = ensureActiveEditableBlock() else { return }
+            let blockID = blocks[idx].id
+            let sel = tv.selectedRange
+            let caret = min(max(0, sel.location), (tv.text as NSString?)?.length ?? 0)
+            switch trigger.resolvedPresentation {
+            case "action":
+                if let ev = trigger.event, !ev.isEmpty {
+                    emit(ev)
+                }
+            case "sheet":
+                let match = GofastrBlockTriggerEngine.Match(
+                    trigger: trigger,
+                    query: "",
+                    replaceRange: NSRange(location: caret, length: sel.length)
+                )
+                activeTriggerMatch = match
+                activeTriggerBlockID = blockID
+                presentTriggerSheet(match: match, blockID: blockID)
+            default:
+                let ns = (tv.text ?? "") as NSString
+                let needsSpace = caret > 0 && {
+                    let ch = ns.character(at: caret - 1)
+                    return ch != 0x20 && ch != 0x09 && ch != 0x0A && ch != 0x0D
+                }()
+                let insertion = (needsSpace ? " " : "") + prefix
+                insertTextAtRange(blockIndex: idx, textView: tv, range: sel, plainText: insertion)
+                dismissedTriggerKey = nil
+                evaluateTriggers(for: tv, blockIndex: idx, allowSideEffects: true)
+            }
+        }
+
+        if let text = action.insertText, !text.isEmpty {
+            if let (idx, tv) = ensureActiveEditableBlock() {
+                insertTextAtRange(blockIndex: idx, textView: tv, range: tv.selectedRange, plainText: text)
+            }
+        }
+
+        if let ev = action.event, !ev.isEmpty {
+            emit(ev)
+        }
+    }
+
+    private func insertTextAtRange(blockIndex idx: Int, textView tv: GofastrBlockTextView, range: NSRange, plainText: String) {
+        let current = NSMutableAttributedString(attributedString: tv.attributedText ?? NSAttributedString())
+        let loc = min(max(0, range.location), current.length)
+        let len = min(max(0, range.length), current.length - loc)
+        let safeRange = NSRange(location: loc, length: len)
+        let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+        let replacement = NSAttributedString(string: plainText, attributes: baseAttrs)
+        current.replaceCharacters(in: safeRange, with: replacement)
+        updatingBlockText = true
+        tv.attributedText = current
+        GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: blocks[idx].kind, checked: blocks[idx].checked, accent: root.tintColor)
+        tv.selectedRange = NSRange(location: loc + replacement.length, length: 0)
+        tv.typingAttributes = baseAttrs
+        updatingBlockText = false
+        blocks[idx].text = GofastrBlockTokenCodec.serialize(tv.attributedText)
+        tv.updatePlaceholder()
+        tv.invalidateIntrinsicContentSize()
+        updateDirtyStatus()
+        scrollCaretIntoView(tv)
+    }
+
+    private func evaluateTriggers(for textView: UITextView, blockIndex idx: Int, allowSideEffects: Bool) {
+        guard !disposed, !document.isReadOnly else {
+            dismissTriggerUI(rememberDismissed: false)
+            return
+        }
+        let triggers = document.triggers ?? []
+        guard !triggers.isEmpty else {
+            dismissTriggerUI(rememberDismissed: false)
+            return
+        }
+        let ns = (textView.text ?? "") as NSString
+        let cursor = textView.selectedRange.location
+        let tokenRanges = GofastrBlockTokenCodec.tokenRanges(in: textView.attributedText)
+        guard let match = GofastrBlockTriggerEngine.detect(in: ns, tokenRanges: tokenRanges, cursorLocation: cursor, triggers: triggers) else {
+            dismissedTriggerKey = nil
+            lastActionTriggerKey = nil
+            dismissTriggerUI(rememberDismissed: false)
+            return
+        }
+
+        let blockID = blocks[idx].id
+        let spanKey = "\(blockID.uuidString):\(match.trigger.prefix)@\(match.replaceRange.location)"
+        if dismissedTriggerKey == spanKey {
+            activeTriggerMatch = nil
+            activeTriggerBlockID = nil
+            triggerTray.hide()
+            return
+        }
+
+        activeTriggerMatch = match
+        activeTriggerBlockID = blockID
+
+        switch match.trigger.resolvedPresentation {
+        case "action":
+            triggerTray.hide()
+            guard allowSideEffects, lastActionTriggerKey != spanKey,
+                  let ev = match.trigger.event, !ev.isEmpty else { return }
+            lastActionTriggerKey = spanKey
+            defer { lastActionTriggerKey = nil }
+            if let blockTV = textView as? GofastrBlockTextView {
+                insertTextAtRange(blockIndex: idx, textView: blockTV, range: match.replaceRange, plainText: "")
+            }
+            activeTriggerMatch = nil
+            activeTriggerBlockID = nil
+            emit(ev)
+        case "sheet":
+            triggerTray.hide()
+            if allowSideEffects {
+                presentTriggerSheet(match: match, blockID: blockID)
+            }
+        default:
+            let filtered = GofastrBlockTriggerEngine.filter(items: match.trigger.items ?? [], query: match.query)
+            let heading = (match.trigger.label?.isEmpty == false) ? match.trigger.label! : "Suggestions (\(match.trigger.prefix))"
+            triggerTray.update(title: heading, items: filtered)
+        }
+    }
+
+    private func presentTriggerSheet(match: GofastrBlockTriggerEngine.Match, blockID: UUID) {
+        guard !disposed, !document.isReadOnly, !isPresentingTriggerSheet else { return }
+        guard let presenter = nearestViewController(), presenter.presentedViewController == nil else { return }
+        isPresentingTriggerSheet = true
+
+        let sheet = GofastrBlockTriggerSheetController(
+            trigger: match.trigger,
+            initialQuery: match.query,
+            onSelect: { [weak self] item in
+                guard let self, !self.disposed else { return }
+                self.isPresentingTriggerSheet = false
+                self.activeTriggerSheet = nil
+                self.applyTriggerItem(item, match: match, blockID: blockID)
+            },
+            onCancel: { [weak self] in
+                guard let self, !self.disposed else { return }
+                self.isPresentingTriggerSheet = false
+                self.activeTriggerSheet = nil
+                self.dismissedTriggerKey = "\(blockID.uuidString):\(match.trigger.prefix)@\(match.replaceRange.location)"
+                self.rowViews[blockID]?.textView?.becomeFirstResponder()
+            }
+        )
+        activeTriggerSheet = sheet
+        presenter.present(sheet, animated: true)
+    }
+
+    private func applyTriggerItem(_ item: GofastrBlockTriggerItem, match: GofastrBlockTriggerEngine.Match, blockID: UUID) {
+        dismissTriggerUI(rememberDismissed: false)
+        dismissedTriggerKey = nil
+        lastActionTriggerKey = nil
+
+        if let idx = blocks.firstIndex(where: { $0.id == blockID }),
+           let tv = rowViews[blockID]?.textView {
+            let current = NSMutableAttributedString(attributedString: tv.attributedText ?? NSAttributedString())
+            let loc = min(max(0, match.replaceRange.location), current.length)
+            let len = min(max(0, match.replaceRange.length), current.length - loc)
+            let safeRange = NSRange(location: loc, length: len)
+            let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+
+            let insertText = item.insertText ?? ""
+            let tokenLabel = item.tokenLabel ?? ""
+
+            let replacement = NSMutableAttributedString()
+            if !insertText.isEmpty && !tokenLabel.isEmpty {
+                let endsWithSpace = insertText.hasSuffix(" ")
+                let wire = endsWithSpace ? String(insertText.dropLast()) : insertText
+                replacement.append(GofastrInlineStyler.makeTokenAttributedString(
+                    label: tokenLabel,
+                    wireText: wire,
+                    tintHex: item.tint,
+                    kind: blocks[idx].kind,
+                    checked: blocks[idx].checked,
+                    accent: root.tintColor
+                ))
+                let afterPos = NSMaxRange(safeRange)
+                let nextIsWS: Bool = {
+                    guard afterPos < current.length else { return false }
+                    let ch = (current.string as NSString).character(at: afterPos)
+                    return ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D
+                }()
+                if endsWithSpace || (!insertText.hasSuffix("\n") && !nextIsWS) {
+                    replacement.append(NSAttributedString(string: " ", attributes: baseAttrs))
+                }
+            } else if !insertText.isEmpty {
+                replacement.append(NSAttributedString(string: insertText, attributes: baseAttrs))
+            }
+
+            current.replaceCharacters(in: safeRange, with: replacement)
+            updatingBlockText = true
+            tv.attributedText = current
+            GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: blocks[idx].kind, checked: blocks[idx].checked, accent: root.tintColor)
+            let newCursor = loc + replacement.length
+            tv.selectedRange = NSRange(location: newCursor, length: 0)
+            tv.typingAttributes = baseAttrs
+            updatingBlockText = false
+
+            blocks[idx].text = GofastrBlockTokenCodec.serialize(tv.attributedText)
+            tv.updatePlaceholder()
+            tv.invalidateIntrinsicContentSize()
+            updateDirtyStatus()
+            focusRow(blockID: blockID, cursorLocation: newCursor)
+        }
+
+        if let ev = item.event, !ev.isEmpty {
+            emit(ev)
+        }
+    }
+
+    private func refreshOpenTriggerPresentation() {
+        if let sheet = activeTriggerSheet,
+           let updated = (document.triggers ?? []).first(where: { $0.prefix == sheet.prefix }) {
+            sheet.refresh(trigger: updated)
+        }
+        if !triggerTray.isHidden, let blockID = activeTriggerBlockID,
+           let idx = blocks.firstIndex(where: { $0.id == blockID }),
+           let tv = rowViews[blockID]?.textView {
+            evaluateTriggers(for: tv, blockIndex: idx, allowSideEffects: false)
+        }
+    }
+
+    private func dismissTriggerUI(rememberDismissed: Bool) {
+        if rememberDismissed, let match = activeTriggerMatch, let blockID = activeTriggerBlockID {
+            dismissedTriggerKey = "\(blockID.uuidString):\(match.trigger.prefix)@\(match.replaceRange.location)"
+        }
+        activeTriggerMatch = nil
+        activeTriggerBlockID = nil
+        triggerTray.hide()
+        isPresentingTriggerSheet = false
+        if let sheet = activeTriggerSheet {
+            activeTriggerSheet = nil
+            if sheet.presentingViewController != nil {
+                sheet.dismiss(animated: false)
+            }
+        }
     }
 
     private func moveActiveBlock(delta: Int) {

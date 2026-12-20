@@ -313,3 +313,186 @@ test('detail composition nests photo and attachment previews without resetting u
   assert.equal(fixture.root.querySelectorAll('[data-gfw-image]').length, 1);
   fixture.host.dispose();
 });
+
+test('generic host validates component actions bounds, rejects overlaps, and forwards action-bound events', () => {
+  const fixture = harness();
+  const callbacks = [];
+  const descriptor = {
+    name: 'example.action/v1',
+    capabilities: () => ({ 'example.action/v1': 'available' }),
+    mount(_container, _component, context) {
+      callbacks.push(context.open);
+      return { update() {}, dispose() {} };
+    },
+  };
+  fixture.window.__gofastr_component_extension_definitions = [descriptor];
+  const host = fixture.window.__gofastr_rendering.create(fixture.root);
+  const emitted = [];
+  const options = { names: ['example.action/v1'], open: (component, key) => emitted.push([component, key]) };
+
+  const valid = {
+    id: 'stage',
+    name: 'example.action/v1',
+    payload: '{}',
+    destinations: { detail: '/items' },
+    actions: { leave: 'leave_call' },
+  };
+  host.reconcile([valid], options);
+  callbacks[0]('leave');
+  callbacks[0]('detail');
+  callbacks[0]('unknown');
+  callbacks[0]('__proto__');
+  assert.deepEqual(emitted.map(([, key]) => key), ['leave', 'detail']);
+
+  const tooMany = Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`act.${i}`, 'run']));
+  for (const bad of [
+    { ...valid, actions: { detail: 'leave_call' } },
+    { ...valid, actions: { '../bad': 'leave_call' } },
+    { ...valid, actions: { leave: '' } },
+    { ...valid, actions: { leave: 'bad action' } },
+    { ...valid, actions: { leave: 'a'.repeat(129) } },
+    { ...valid, actions: tooMany },
+    { ...valid, actions: ['not-a-map'] },
+  ]) {
+    assert.throws(() => host.reconcile([bad], options), /Invalid or oversized/);
+  }
+  host.dispose();
+});
+
+test('component actions dispatch declared route actions with pop/dismiss/push/sheet/haptics/announcements and fall back to destinations', async () => {
+  const actionCompName = 'example.stage/v1';
+  const emitMap = {};
+  const loadStage = value => {
+    (value.window.__gofastr_component_extension_definitions ||= []).push({
+      name: actionCompName,
+      capabilities: () => ({ [actionCompName]: 'available' }),
+      mount(_container, component, { open }) {
+        emitMap[component.id] = open;
+        return { update() {}, dispose() { delete emitMap[component.id]; } };
+      },
+    });
+  };
+  const stageSnapshot = {
+    id: 'call_stage',
+    name: actionCompName,
+    payload: '{"active":true}',
+    destinations: { details: '/items' },
+    actions: { ping: 'ping_call', leave: 'leave_call', end_all: 'end_all_call', open_sheet: 'open_sheet', undeclared: 'secret_action' },
+  };
+  let backCalls = 0;
+  const fixture = await connected(async command => {
+    if (command.kind === 'action') {
+      return { response: { ok: true } };
+    }
+    if (command.kind === 'complete') {
+      const actionCmd = fixture.commands.findLast(item => item.kind === 'action' && item.requestId === command.requestId);
+      if (actionCmd?.action === 'ping_call') {
+        return {
+          response: {
+            announcement: 'Pinged.',
+            haptic: 'success',
+          },
+          effectIds: { announcement: 'eff-ann-0', haptic: 'eff-hap-0' },
+        };
+      }
+      if (actionCmd?.action === 'leave_call') {
+        return {
+          response: {
+            announcement: 'Left call.',
+            haptic: 'success',
+            navigation: { kind: 'pop', route: '/items' },
+          },
+          effectIds: { navigation: 'eff-nav-1', announcement: 'eff-ann-1', haptic: 'eff-hap-1' },
+        };
+      }
+      if (actionCmd?.action === 'end_all_call') {
+        return {
+          response: {
+            announcement: 'Ended for all.',
+            navigation: { kind: 'dismiss', route: '/items' },
+          },
+          effectIds: { navigation: 'eff-nav-2', announcement: 'eff-ann-2' },
+        };
+      }
+      if (actionCmd?.action === 'open_sheet') {
+        return {
+          response: {
+            navigation: { kind: 'sheet', route: '/detail' },
+          },
+          effectIds: { navigation: 'eff-nav-3' },
+        };
+      }
+    }
+    if (command.kind === 'leave') {
+      return { editor: { canLeave: true } };
+    }
+    return {};
+  }, {
+    config: {
+      route: '/call',
+      routes: [
+        { path: '/items', actions: ['show'] },
+        { path: '/detail', actions: [] },
+        { path: '/call', actions: ['ping_call', 'leave_call', 'end_all_call', 'open_sheet'] },
+      ],
+      componentExtensions: [actionCompName],
+    },
+    openScreen: { route: '/call', components: [stageSnapshot] },
+    beforeRuntime(value) {
+      loadStage(value);
+      value.context.history.back = () => { backCalls++; };
+    },
+  });
+
+  // In-place action applies announcement + haptic without leaving the screen.
+  emitMap.call_stage('ping');
+  await flush();
+  assert.equal(fixture.commands.some(c => c.kind === 'action' && c.action === 'ping_call'), true);
+  assert.equal(fixture.commands.some(c => c.kind === 'leave'), false);
+  assert.match(fixture.status.textContent, /Pinged\./);
+  assert.equal(fixture.navigations.length, 0);
+
+  // Action-bound key with pop dispatches declared route action (NOT leave) and navigates to fallback route when no history entry exists.
+  emitMap.call_stage('leave');
+  await flush();
+  assert.equal(fixture.commands.some(c => c.kind === 'action' && c.action === 'leave_call'), true);
+  assert.equal(fixture.commands.some(c => c.kind === 'leave'), false);
+  assert.equal(fixture.navigations.at(-1)[0], '/items');
+
+  // Dismiss action with an earlier app screen in history calls history.back() and announces.
+  fixture.context.history.state = { gfwAnnotated: true, gfwPrevious: '/items' };
+  emitMap.call_stage('end_all');
+  await flush();
+  assert.equal(fixture.commands.some(c => c.kind === 'action' && c.action === 'end_all_call'), true);
+  assert.match(fixture.status.textContent, /Ended for all\./);
+  assert.equal(backCalls, 1);
+
+  // Sheet action dispatches open_sheet and navigates to /detail.
+  emitMap.call_stage('open_sheet');
+  await flush();
+  assert.equal(fixture.commands.some(c => c.kind === 'action' && c.action === 'open_sheet'), true);
+  assert.equal(fixture.navigations.at(-1)[0], '/detail');
+
+  // Undeclared route action in tampered component.actions is rejected locally without sending action.
+  const countBeforeBad = fixture.commands.length;
+  emitMap.call_stage('undeclared');
+  await flush();
+  assert.equal(fixture.commands.length, countBeforeBad);
+  assert.match(fixture.status.textContent, /Choose an available action/);
+
+  // Active IME composition blocks component action dispatch until compositionend.
+  const countBeforeIME = fixture.commands.length;
+  fixture.document.dispatchEvent({ type: 'compositionstart', target: fixture.field });
+  emitMap.call_stage('leave');
+  await flush();
+  assert.equal(fixture.commands.length, countBeforeIME);
+  fixture.document.dispatchEvent({ type: 'compositionend', target: fixture.field });
+
+  // Destination-bound key falls back to leave guard + navigate.
+  emitMap.call_stage('details');
+  await flush();
+  assert.equal(fixture.commands.some(c => c.kind === 'leave'), true);
+  assert.equal(fixture.navigations.at(-1)[0], '/items');
+
+  fixture.depart();
+});

@@ -62,31 +62,89 @@ const (
 
 // Validation limits enforced by Validate, ValidateBlocks, and Save.
 const (
-	MaxIDBytes           = 128
-	MaxTitleBytes        = 512
-	MaxSubtitleBytes     = 512
-	MaxBadgeBytes        = 64
-	MaxPlaceholderBytes  = 256
-	MaxMarkdownBytes     = 1024 * 1024
-	MaxBlocks            = 2000
-	MaxBlockTextBytes    = 64 * 1024
-	MaxLanguageBytes     = 64
-	MaxDestinationRoute  = 4096
-	MaxDestinations      = 200
-	MaxSaveErrorBytes    = 256
-	MaxActiveSaveSession = 64
+	MaxIDBytes             = 128
+	MaxTitleBytes          = 512
+	MaxSubtitleBytes       = 512
+	MaxBadgeBytes          = 64
+	MaxPlaceholderBytes    = 256
+	MaxMarkdownBytes       = 1024 * 1024
+	MaxBlocks              = 2000
+	MaxBlockTextBytes      = 64 * 1024
+	MaxLanguageBytes       = 64
+	MaxDestinationRoute    = 4096
+	MaxDestinations        = 200
+	MaxActions             = 200
+	MaxEventKeyBytes       = 128
+	MaxSaveErrorBytes      = 256
+	MaxActiveSaveSession   = 64
+	MaxTriggers            = 8
+	MaxTriggerLabelBytes   = 64
+	MaxTriggerItems        = 250
+	MaxTotalTriggerItems   = 500
+	MaxTriggerItemLabel    = 128
+	MaxTriggerItemSubtitle = 160
+	MaxTriggerItemBadge    = 32
+	MaxTriggerItemKeywords = 160
+	MaxInsertTextBytes     = 1024
+	MaxTokenLabelBytes     = 96
+	MaxToolbarActions      = 8
+	MaxToolbarActionLabel  = 32
+	MaxToolbarActionIcon   = 64
 )
+
+// Supported Trigger presentation styles.
+const (
+	TriggerPresentationPopover = "popover"
+	TriggerPresentationSheet   = "sheet"
+	TriggerPresentationAction  = "action"
+)
+
+// TriggerItem describes one selectable entry inside a Trigger suggestion picker.
+type TriggerItem struct {
+	ID         string `json:"id"`
+	Label      string `json:"label"`
+	Subtitle   string `json:"subtitle,omitempty"`
+	Badge      string `json:"badge,omitempty"`
+	Tint       string `json:"tint,omitempty"`
+	Keywords   string `json:"keywords,omitempty"`
+	InsertText string `json:"insertText,omitempty"`
+	TokenLabel string `json:"tokenLabel,omitempty"`
+	Event      string `json:"event,omitempty"`
+}
+
+// Trigger defines an app-defined prefix-activated inline picker or action in
+// the block editor (for example "@", "#", "[[", ":", or ">").
+type Trigger struct {
+	Prefix       string        `json:"prefix"`
+	Label        string        `json:"label,omitempty"`
+	Presentation string        `json:"presentation,omitempty"`
+	Event        string        `json:"event,omitempty"`
+	Items        []TriggerItem `json:"items,omitempty"`
+}
+
+// ToolbarAction defines a custom button rendered on the editor's formatting
+// toolbar strip.
+type ToolbarAction struct {
+	ID            string `json:"id"`
+	Label         string `json:"label"`
+	Icon          string `json:"icon,omitempty"`
+	TriggerPrefix string `json:"triggerPrefix,omitempty"`
+	InsertText    string `json:"insertText,omitempty"`
+	Event         string `json:"event,omitempty"`
+}
 
 // Document configures one block-editor component instance.
 type Document struct {
-	ID          string `json:"id"`
-	Title       string `json:"title,omitempty"`
-	Subtitle    string `json:"subtitle,omitempty"`
-	Badge       string `json:"badge,omitempty"`
-	Markdown    string `json:"markdown,omitempty"`
-	ReadOnly    bool   `json:"readOnly,omitempty"`
-	Placeholder string `json:"placeholder,omitempty"`
-	SaveSession string `json:"saveSession,omitempty"`
+	ID             string          `json:"id"`
+	Title          string          `json:"title,omitempty"`
+	Subtitle       string          `json:"subtitle,omitempty"`
+	Badge          string          `json:"badge,omitempty"`
+	Markdown       string          `json:"markdown,omitempty"`
+	ReadOnly       bool            `json:"readOnly,omitempty"`
+	Placeholder    string          `json:"placeholder,omitempty"`
+	SaveSession    string          `json:"saveSession,omitempty"`
+	Triggers       []Trigger       `json:"triggers,omitempty"`
+	ToolbarActions []ToolbarAction `json:"toolbarActions,omitempty"`
 }
 
 // ContentBlock is one structured block produced by ParseMarkdown and consumed
@@ -125,13 +183,22 @@ func Definition() extension.Definition {
 // Block validates doc and destinations and freezes them into a keyed rendering
 // component.
 func Block(id string, doc Document, destinations map[string]string) (extension.Component, error) {
+	return BlockWithActions(id, doc, destinations, nil)
+}
+
+// BlockWithActions validates doc, destinations, and route actions and freezes
+// them into a keyed rendering component. Every event referenced by Triggers,
+// TriggerItems, or ToolbarActions must be bound in either destinations or
+// actions (never both, and never unbound). Every key in actions must be
+// referenced by the document.
+func BlockWithActions(id string, doc Document, destinations, actions map[string]string) (extension.Component, error) {
 	if !behavior.SafeToken(id) {
 		return extension.Component{}, errors.New("blockeditor: invalid component identity")
 	}
 	if err := Validate(doc); err != nil {
 		return extension.Component{}, err
 	}
-	if err := checkDestinations(destinations); err != nil {
+	if err := checkEventBindings(doc, destinations, actions); err != nil {
 		return extension.Component{}, err
 	}
 	data, err := json.Marshal(doc)
@@ -146,6 +213,7 @@ func Block(id string, doc Document, destinations map[string]string) (extension.C
 		Name:         Name,
 		Payload:      string(data),
 		Destinations: maps.Clone(destinations),
+		Actions:      maps.Clone(actions),
 	}, nil
 }
 
@@ -160,12 +228,15 @@ func validate(component extension.Component) error {
 	if err := Validate(doc); err != nil {
 		return err
 	}
-	return checkDestinations(component.Destinations)
+	return checkEventBindings(doc, component.Destinations, component.Actions)
 }
 
-func checkDestinations(destinations map[string]string) error {
+func checkEventBindings(doc Document, destinations, actions map[string]string) error {
 	if len(destinations) > MaxDestinations {
 		return fmt.Errorf("blockeditor: expected at most %d destinations", MaxDestinations)
+	}
+	if len(actions) > MaxActions {
+		return fmt.Errorf("blockeditor: expected at most %d actions", MaxActions)
 	}
 	for key, route := range destinations {
 		if !behavior.SafeToken(key) {
@@ -173,6 +244,54 @@ func checkDestinations(destinations map[string]string) error {
 		}
 		if route == "" || len(route) > MaxDestinationRoute {
 			return fmt.Errorf("blockeditor: invalid destination route for %q", key)
+		}
+		if _, overlap := actions[key]; overlap {
+			return fmt.Errorf("blockeditor: event %q cannot bind to both a destination and an action", key)
+		}
+	}
+	referenced := make(map[string]struct{})
+	checkBound := func(field, key string) error {
+		if key == "" {
+			return nil
+		}
+		referenced[key] = struct{}{}
+		_, inDest := destinations[key]
+		_, inAction := actions[key]
+		if inDest && inAction {
+			return fmt.Errorf("blockeditor: %s event %q cannot bind to both a destination and an action", field, key)
+		}
+		if !inDest && !inAction {
+			return fmt.Errorf("blockeditor: %s event %q has no destination or action", field, key)
+		}
+		return nil
+	}
+	for _, trig := range doc.Triggers {
+		if err := checkBound("trigger", trig.Event); err != nil {
+			return err
+		}
+		for _, item := range trig.Items {
+			if err := checkBound("trigger item", item.Event); err != nil {
+				return err
+			}
+		}
+	}
+	for _, act := range doc.ToolbarActions {
+		if err := checkBound("toolbarAction", act.Event); err != nil {
+			return err
+		}
+	}
+	for key, actionID := range actions {
+		if !behavior.SafeToken(key) {
+			return fmt.Errorf("blockeditor: invalid action key %q", key)
+		}
+		if !behavior.SafeToken(actionID) {
+			return fmt.Errorf("blockeditor: invalid action id for %q", key)
+		}
+		if _, overlap := destinations[key]; overlap {
+			return fmt.Errorf("blockeditor: event %q cannot bind to both a destination and an action", key)
+		}
+		if _, used := referenced[key]; !used {
+			return fmt.Errorf("blockeditor: action %q is not referenced by any trigger or toolbar action", key)
 		}
 	}
 	return nil
@@ -204,6 +323,120 @@ func Validate(doc Document) error {
 	}
 	if doc.SaveSession != "" && !validSaveSession(doc.SaveSession) {
 		return errors.New("blockeditor: invalid saveSession")
+	}
+	seenPrefixes, err := validateTriggers(doc.Triggers)
+	if err != nil {
+		return err
+	}
+	if err := validateToolbarActions(doc.ToolbarActions, seenPrefixes); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateTriggers(triggers []Trigger) (map[string]struct{}, error) {
+	if len(triggers) > MaxTriggers {
+		return nil, fmt.Errorf("blockeditor: expected at most %d triggers", MaxTriggers)
+	}
+	seenPrefixes := make(map[string]struct{}, len(triggers))
+	totalItems := 0
+	for i, trig := range triggers {
+		if !validTriggerPrefix(trig.Prefix) {
+			return nil, fmt.Errorf("blockeditor: trigger %d has invalid prefix %q", i, trig.Prefix)
+		}
+		if _, dup := seenPrefixes[trig.Prefix]; dup {
+			return nil, fmt.Errorf("blockeditor: duplicate trigger prefix %q", trig.Prefix)
+		}
+		seenPrefixes[trig.Prefix] = struct{}{}
+		if !plainLine(trig.Label, MaxTriggerLabelBytes) {
+			return nil, fmt.Errorf("blockeditor: trigger %q has invalid label", trig.Prefix)
+		}
+		switch trig.Presentation {
+		case "", TriggerPresentationPopover, TriggerPresentationSheet, TriggerPresentationAction:
+		default:
+			return nil, fmt.Errorf("blockeditor: trigger %q has unsupported presentation %q", trig.Prefix, trig.Presentation)
+		}
+		if trig.Event != "" && (!behavior.SafeToken(trig.Event) || len(trig.Event) > MaxEventKeyBytes) {
+			return nil, fmt.Errorf("blockeditor: trigger %q has invalid event %q", trig.Prefix, trig.Event)
+		}
+		if trig.Presentation == TriggerPresentationAction && trig.Event == "" {
+			return nil, fmt.Errorf("blockeditor: trigger %q with action presentation requires event", trig.Prefix)
+		}
+		if len(trig.Items) > MaxTriggerItems {
+			return nil, fmt.Errorf("blockeditor: trigger %q allows at most %d items", trig.Prefix, MaxTriggerItems)
+		}
+		totalItems += len(trig.Items)
+		if totalItems > MaxTotalTriggerItems {
+			return nil, fmt.Errorf("blockeditor: triggers allow at most %d total items", MaxTotalTriggerItems)
+		}
+		seenItems := make(map[string]struct{}, len(trig.Items))
+		for j, item := range trig.Items {
+			if !behavior.SafeToken(item.ID) || len(item.ID) > MaxIDBytes {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %d has invalid id", trig.Prefix, j)
+			}
+			if _, dup := seenItems[item.ID]; dup {
+				return nil, fmt.Errorf("blockeditor: trigger %q has duplicate item id %q", trig.Prefix, item.ID)
+			}
+			seenItems[item.ID] = struct{}{}
+			if strings.TrimSpace(item.Label) == "" || !plainLine(item.Label, MaxTriggerItemLabel) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid label", trig.Prefix, item.ID)
+			}
+			if !plainLine(item.Subtitle, MaxTriggerItemSubtitle) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid subtitle", trig.Prefix, item.ID)
+			}
+			if !plainLine(item.Badge, MaxTriggerItemBadge) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid badge", trig.Prefix, item.ID)
+			}
+			if item.Tint != "" && !validHexColorRGB(item.Tint) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid tint %q", trig.Prefix, item.ID, item.Tint)
+			}
+			if !plainLine(item.Keywords, MaxTriggerItemKeywords) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid keywords", trig.Prefix, item.ID)
+			}
+			if !multilineText(item.InsertText, MaxInsertTextBytes) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid insertText", trig.Prefix, item.ID)
+			}
+			if item.TokenLabel != "" && (strings.TrimSpace(item.TokenLabel) == "" || !plainLine(item.TokenLabel, MaxTokenLabelBytes)) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid tokenLabel", trig.Prefix, item.ID)
+			}
+			if item.Event != "" && (!behavior.SafeToken(item.Event) || len(item.Event) > MaxEventKeyBytes) {
+				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid event %q", trig.Prefix, item.ID, item.Event)
+			}
+		}
+	}
+	return seenPrefixes, nil
+}
+
+func validateToolbarActions(actions []ToolbarAction, declaredPrefixes map[string]struct{}) error {
+	if len(actions) > MaxToolbarActions {
+		return fmt.Errorf("blockeditor: expected at most %d toolbarActions", MaxToolbarActions)
+	}
+	seenIDs := make(map[string]struct{}, len(actions))
+	for i, act := range actions {
+		if !behavior.SafeToken(act.ID) || len(act.ID) > MaxIDBytes {
+			return fmt.Errorf("blockeditor: toolbarAction %d has invalid id", i)
+		}
+		if _, dup := seenIDs[act.ID]; dup {
+			return fmt.Errorf("blockeditor: duplicate toolbarAction id %q", act.ID)
+		}
+		seenIDs[act.ID] = struct{}{}
+		if strings.TrimSpace(act.Label) == "" || !plainLine(act.Label, MaxToolbarActionLabel) {
+			return fmt.Errorf("blockeditor: toolbarAction %q has invalid label", act.ID)
+		}
+		if act.Icon != "" && (!behavior.SafeToken(act.Icon) || len(act.Icon) > MaxToolbarActionIcon) {
+			return fmt.Errorf("blockeditor: toolbarAction %q has invalid icon %q", act.ID, act.Icon)
+		}
+		if act.TriggerPrefix != "" {
+			if _, ok := declaredPrefixes[act.TriggerPrefix]; !ok {
+				return fmt.Errorf("blockeditor: toolbarAction %q references undeclared triggerPrefix %q", act.ID, act.TriggerPrefix)
+			}
+		}
+		if !multilineText(act.InsertText, MaxInsertTextBytes) {
+			return fmt.Errorf("blockeditor: toolbarAction %q has invalid insertText", act.ID)
+		}
+		if act.Event != "" && (!behavior.SafeToken(act.Event) || len(act.Event) > MaxEventKeyBytes) {
+			return fmt.Errorf("blockeditor: toolbarAction %q has invalid event %q", act.ID, act.Event)
+		}
 	}
 	return nil
 }
@@ -703,4 +936,41 @@ func validText(value string, limit int) bool {
 		return false
 	}
 	return !strings.ContainsRune(value, 0)
+}
+
+func multilineText(value string, limit int) bool {
+	if !utf8.ValidString(value) || len(value) > limit {
+		return false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
+func validTriggerPrefix(prefix string) bool {
+	if len(prefix) < 1 || len(prefix) > 2 {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		if prefix[i] < 0x21 || prefix[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func validHexColorRGB(s string) bool {
+	if len(s) != 7 || s[0] != '#' {
+		return false
+	}
+	for i := 1; i < 7; i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
 }
