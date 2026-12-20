@@ -25,6 +25,7 @@ type fakeProfile struct {
 	devices           []string
 	allDevices        bool
 	getTaskAllow      bool
+	betaReportsActive bool
 	keychain, groups  []string
 	appleSignIn       []string
 	associatedDomains []string
@@ -78,6 +79,9 @@ func (f fakeProfile) xml() []byte {
 	fmt.Fprintf(&b, "<key>application-identifier</key><string>%s</string>", f.appID)
 	fmt.Fprintf(&b, "<key>com.apple.developer.team-identifier</key><string>%s</string>", f.team)
 	fmt.Fprintf(&b, "<key>get-task-allow</key>%s", boolean(f.getTaskAllow))
+	if f.betaReportsActive {
+		b.WriteString("<key>beta-reports-active</key><true/>")
+	}
 	if f.keychain != nil {
 		fmt.Fprintf(&b, "<key>keychain-access-groups</key>%s", arr(f.keychain))
 	}
@@ -146,8 +150,9 @@ func TestProvisioningProfileCheck(t *testing.T) {
 		want string
 	}{
 		{"ad hoc for debug", mutate(func(f *fakeProfile) { f.getTaskAllow = false }), req, "needs a development profile"},
-		{"development for release", parsedFake(t, base), func() profileRequirement { r := req; r.wantKind = profileAdHoc; return r }(), "needs an ad hoc distribution profile"},
-		{"app store", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false }), req, "App Store profiles are not supported yet"},
+		{"development for release", parsedFake(t, base), func() profileRequirement { r := req; r.wantKind = profileAdHoc; return r }(), "needs an ad hoc or App Store distribution profile"},
+		{"app store for debug", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false }), req, "this is an app-store profile; --profile debug needs a development profile"},
+		{"app store wildcard", mutate(func(f *fakeProfile) { f.devices = nil; f.getTaskAllow = false; f.appID = testTeam + ".*" }), func() profileRequirement { r := req; r.wantKind = profileAdHoc; return r }(), "App Store distribution cannot use a wildcard App ID"},
 		{"enterprise", mutate(func(f *fakeProfile) { f.allDevices = true; f.devices = nil }), req, "enterprise"},
 		{"expired", mutate(func(f *fakeProfile) { f.expiry = now.AddDate(0, 0, -1) }), req, "expired"},
 		{"wrong team", mutate(func(f *fakeProfile) { f.team = "ZZZZZ99999" }), req, "does not match --team-id"},
@@ -360,7 +365,7 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 	code, _, stderr = runCLI(t, "build", "--platform", "ios-device", "--pkg", nativePkg, "--renderer", "native", "--dry-run",
 		"--id", id, "--out", t.TempDir(), "--team-id", testTeam, "--sign-identity", app.sha1(),
 		"--provisioning-profile", paths["app"], "--profile", "release", "--build-number", "4")
-	if code == 0 || !strings.Contains(stderr, "needs an ad hoc distribution profile") {
+	if code == 0 || !strings.Contains(stderr, "needs an ad hoc or App Store distribution profile") {
 		t.Fatalf("release with a development profile: exit %d\n%s", code, stderr)
 	}
 }

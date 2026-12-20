@@ -1,5 +1,37 @@
 # Status
 
+## Unreleased
+
+iOS App Store distribution packaging (`cmd/gofastr-native`):
+- **Provisioning and signing (`ios_provisioning.go`, `ios_release.go`,
+  `doctor_ios_device.go`)**: `--platform ios-device --profile release` now
+  accepts App Store distribution profiles (`app-store`, no `ProvisionedDevices`,
+  `get-task-allow=false`) alongside ad hoc profiles, requires explicit
+  non-wildcard App IDs, enforces one distribution kind across app and extension
+  profiles, enables `beta-reports-active` when granted by the profile, signs
+  App Store bundles with `codesign --timestamp`, refuses `run` on App Store
+  profiles, and prints `xcrun altool` validation/upload commands without
+  contacting Apple. `doctor --platform ios-device` keeps refusing App Store
+  profiles for direct device installation.
+- **Asset-catalog icon, privacy manifest, and `DT*` metadata
+  (`ios_appstore.go`, `buildflags.go`, `templates/ios/`)**: `--icon` now
+  accepts square opaque PNGs (`>= 1024x1024`) on `ios-sim` and `ios-device`
+  (required for App Store profiles), writes a 1024x1024 24-bit RGB PNG without
+  alpha, compiles `Assets.car` and legacy icon PNGs with `xcrun actool`, and
+  merges `actool`'s partial plist into `Info.plist`. Every iOS app and
+  extension embeds `PrivacyInfo.xcprivacy` (defaulting to runtime
+  `UserDefaults`, `FileTimestamp`, and `SystemBootTime` declarations, with
+  `--ios-privacy-manifest` override). Device builds populate Xcode/SDK `DT*`
+  keys, `ITSAppUsesNonExemptEncryption` (default `false`;
+  `--ios-non-exempt-encryption` sets `true`), and four-orientation
+  `UISupportedInterfaceOrientations~ipad`.
+- **Verification**: `GOWORK=off go test -race`, `go vet`, `gofmt`, and
+  `internal/repocheck` pass on macOS, including real `xcrun actool` compilation,
+  `plutil -lint`, and `verifyAppStoreBundle` checks against Xcode's `iphoneos`
+  SDK metadata (`TestIOSAppStoreRealActoolAndBundleVerification`). Real Apple
+  Distribution certificate signing, `xcrun altool --validate-app`, and App Store
+  Connect / TestFlight upload remain **NOT RUN**.
+
 ## v0.9.0
 
 Multiline `Screen.Composer`, accessory action rails (`LeadingActions`,
