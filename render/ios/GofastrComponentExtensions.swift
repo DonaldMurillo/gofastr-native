@@ -6,8 +6,9 @@ struct MobileComponent: Decodable, Equatable {
     let name: String
     let payload: String
     let destinations: [String: String]
+    let actions: [String: String]
 
-    private enum CodingKeys: String, CodingKey { case id, name, payload, destinations }
+    private enum CodingKeys: String, CodingKey { case id, name, payload, destinations, actions }
 
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -15,11 +16,24 @@ struct MobileComponent: Decodable, Equatable {
         name = try values.decode(String.self, forKey: .name)
         payload = try values.decode(String.self, forKey: .payload)
         destinations = try values.decodeIfPresent([String: String].self, forKey: .destinations) ?? [:]
+        actions = try values.decodeIfPresent([String: String].self, forKey: .actions) ?? [:]
         guard !id.isEmpty, !name.isEmpty, !payload.isEmpty,
-              payload.utf8.count <= Self.maximumPayloadBytes, destinations.count <= 200,
+              payload.utf8.count <= Self.maximumPayloadBytes,
+              destinations.count <= 200, actions.count <= 200,
               destinations.allSatisfy({ !$0.key.isEmpty && !$0.value.isEmpty && $0.value.utf8.count <= 4096 }),
+              actions.allSatisfy({ Self.validToken($0.key) && Self.validToken($0.value) }),
+              Set(destinations.keys).isDisjoint(with: actions.keys),
               (try? JSONSerialization.jsonObject(with: Data(payload.utf8), options: [.fragmentsAllowed])) != nil else {
             throw MobileComponentFailure.invalidPayload
+        }
+    }
+
+    private static func validToken(_ token: String) -> Bool {
+        let bytes = token.utf8
+        guard !bytes.isEmpty, bytes.count <= 128, token != ".", token != ".." else { return false }
+        return bytes.allSatisfy { byte in
+            (byte >= 97 && byte <= 122) || (byte >= 65 && byte <= 90) || (byte >= 48 && byte <= 57) ||
+            byte == 45 || byte == 95 || byte == 46 || byte == 58
         }
     }
 
@@ -47,6 +61,7 @@ struct MobileComponentEvent {
     let component: MobileComponent
     let key: String
     fileprivate let generation: UUID
+    var action: String? { component.actions[key] }
     var destination: String? { component.destinations[key] }
 }
 
@@ -168,7 +183,7 @@ final class MobileComponentReconciler<Resource> {
     private func emitter(for identifier: String, generation: UUID) -> (String) -> Void {
         { [weak self] event in
             guard let self, let entry = self.entries[identifier], entry.generation == generation,
-                  entry.component.destinations[event] != nil else { return }
+                  entry.component.actions[event] != nil || entry.component.destinations[event] != nil else { return }
             self.emit(MobileComponentEvent(component: entry.component, key: event, generation: generation))
         }
     }

@@ -1693,10 +1693,17 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         hostView.onDestination = { [weak self] destination in
             self?.openDestination(destination)
         }
-        hostView.onComponentEvent = { [weak self] event in
-            guard let self, self.liveVisible, self.view.window != nil,
-                  let destination = event.destination else { return }
-            self.openDestination(destination)
+        hostView.onComponentEvent = { [weak self, weak hostView] event in
+            guard let self, let hostView, self.liveVisible, self.view.window != nil,
+                  hostView.containsComponentEvent(event) else { return }
+            if let action = event.action {
+                self.performViewAction(action)
+                return
+            }
+            guard let destination = event.destination else { return }
+            self.openDestination(destination) { [weak self, weak hostView] in
+                self?.liveVisible == true && hostView?.containsComponentEvent(event) == true
+            }
         }
         view.addSubview(hostView)
         let defaultBottom = screen.theme?.fullBleed == true ? view.bottomAnchor : view.safeAreaLayoutGuide.bottomAnchor
@@ -3687,7 +3694,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let components = MobileComponentViews(compact: screen.form?.style == "document")
         components.open = { [weak self, weak components] event in
             guard let self, let components, self.liveVisible, self.view.window != nil,
-                  let destination = event.destination else { return }
+                  components.contains(event) else { return }
+            if let action = event.action {
+                self.perform(action)
+                return
+            }
+            guard let destination = event.destination else { return }
             self.openDestination(destination) { [weak self, weak components] in
                 self?.liveVisible == true && components?.contains(event) == true
             }

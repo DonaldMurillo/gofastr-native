@@ -267,6 +267,7 @@
   const mount = (container, component, { open }) => {
     let session = parsePayload(component);
     let destinations = component.destinations || {};
+    let actions = component.actions || {};
     let disposed = false;
 
     const root = el('section', '', { 'data-gfw-rtc': component.id, 'data-session-id': session.id });
@@ -1620,7 +1621,11 @@
       S.phase = 'ended';
       teardownEngine();
       syncUI();
-      if (eventKey && Object.prototype.hasOwnProperty.call(destinations, eventKey) && destinations[eventKey] && typeof open === 'function') {
+      const hasBinding = eventKey && (
+        (Object.prototype.hasOwnProperty.call(actions, eventKey) && actions[eventKey]) ||
+        (Object.prototype.hasOwnProperty.call(destinations, eventKey) && destinations[eventKey])
+      );
+      if (hasBinding && typeof open === 'function') {
         open(eventKey);
       }
     };
@@ -1636,6 +1641,7 @@
         if (disposed) return;
         const parsed = parsePayload(next);
         destinations = next.destinations || {};
+        actions = next.actions || {};
         const sameSession = parsed.id === session.id
           && parsed.wsUrl === session.wsUrl
           && parsed.signalingSession === session.signalingSession

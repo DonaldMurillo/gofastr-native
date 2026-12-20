@@ -570,6 +570,9 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 	if screen.View != nil && viewHasAction(*screen.View, action) {
 		return Action{ID: action, Label: action}, nil
 	}
+	if componentHasAction(screen, action) {
+		return Action{ID: action, Label: action}, nil
+	}
 	if screen.List != nil {
 		for _, row := range screen.List.OrderedRows() {
 			for _, candidates := range [][]RowAction{row.LeadingActions, row.TrailingActions} {
