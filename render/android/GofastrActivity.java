@@ -3275,12 +3275,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     }
                     return false;
                 });
-                composerInput.setOnFocusChangeListener((v, hasFocus) -> {
-                    JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
-                    if (hasFocus && currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
-                        scrollContentToBottom();
-                    }
-                });
                 composerSend = button(composerSendLabel(composer), "native.composer.send", v -> submitComposer());
                 if (wantCard) {
                     composerCard = column();

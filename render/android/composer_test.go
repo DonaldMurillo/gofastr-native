@@ -74,6 +74,10 @@ func TestAndroidComposerContracts(t *testing.T) {
 	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
 		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
 	}
+	syncBar := javaSectionBetween(t, text, "        void syncComposerBar(", "        void reconcileComponents()")
+	if strings.Contains(syncBar, "composerInput.setOnFocusChangeListener(") {
+		t.Errorf("syncComposerBar must not register a focus-change scroll listener that jumps a scrolled-up reader")
+	}
 }
 
 // TestAndroidComposerHelpersJVM runs GofastrActivity.java's static composer
