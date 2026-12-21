@@ -22,6 +22,7 @@ View trees and live reads, on iOS (`render/ios`) unless noted:
 - **Android**: a returning screen no longer watches its old instance while the
   new one opens. The refusal was harmless but its message stayed on the screen.
   A view picker's labels follow the screen's theme instead of the phone's.
+  A closed menu picker's arrow still follows the phone theme.
 - **Desktop**: `render/desktop` caps a sheet at 90% of the window height but its
   panel does not scroll, so content past the cap is unreachable. It also drops
   scroll offsets when a view host is replaced. Both predate this change.
@@ -40,7 +41,9 @@ View trees and live reads, on iOS (`render/ios`) unless noted:
   the change and on none of five after. On an API 24 emulator a file picked in the
   composer was sent, and sends, edits, reactions and deletes from another client
   arrived after returning from a thread. The nested list on a simulator and a
-  physical device are **NOT RUN**.
+  physical device are **NOT RUN**. `TestAndroidThemeFormControlsJVM` checks
+  stored picker label colors on light and dark screens with the opposite system
+  theme. Visual picker color checks on an emulator or device are **NOT RUN**.
 
 ## v0.12.0
 

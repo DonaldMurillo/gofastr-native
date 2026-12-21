@@ -6081,10 +6081,7 @@ final class ViewTree {
             String tintHex = node.optString("tintHex", "");
             int nextTint = tintHex.isEmpty() ? 0xFF3B82F6 : parseHexColor(tintHex, 0xFF3B82F6);
             boolean rebuild = !nextValues.equals(values) || !nextLabels.equals(labels) || nextTint != tint;
-            // The screen's theme can differ from the phone's, which the widget defaults follow.
-            int nextInk = isThemeDark(currentTheme) ? 0xffeeeae3 : 0xff24231f;
-            rebuild |= nextInk != ink;
-            ink = nextInk;
+            rebuild |= updateInk();
             values.clear();
             values.addAll(nextValues);
             labels.clear();
@@ -6120,6 +6117,14 @@ final class ViewTree {
             } finally {
                 updating = false;
             }
+        }
+
+        private boolean updateInk() {
+            // The screen's theme can differ from the phone's, which the widget defaults follow.
+            int nextInk = isThemeDark(currentTheme) ? 0xffeeeae3 : 0xff24231f;
+            boolean changed = ink != nextInk;
+            ink = nextInk;
+            return changed;
         }
 
         private void buildSegments() {
