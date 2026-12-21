@@ -43,7 +43,9 @@ View trees and live reads, on iOS (`render/ios`) unless noted:
   arrived after returning from a thread. The nested list on a simulator and a
   physical device are **NOT RUN**. `TestAndroidThemeFormControlsJVM` checks
   stored picker label colors on light and dark screens with the opposite system
-  theme. Visual picker color checks on an emulator or device are **NOT RUN**.
+  theme. On the API 34 emulator in light mode, a dark screen's unselected segment
+  was black before the change and light after it. A light screen on a phone in
+  dark mode, the menu picker's colors and a physical phone are **NOT RUN**.
 
 ## v0.12.0
 
