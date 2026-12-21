@@ -2217,6 +2217,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         f.viewRevision = nextRevision;
                         JSONObject patchedTree = f.viewTree.currentTree();
                         if (patchedTree != null) put(f.screen, "view", patchedTree);
+                        if (f.shouldAutoScrollOnRefresh(f.screen.optJSONObject("composer"))) f.scrollContentToBottom();
                         if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
                         stopWatch();
                         if (foreground && !f.busy) watch(f);
@@ -2518,6 +2519,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (composer == null || newScrollHeight <= 0 || newScrollHeight >= oldScrollHeight) return false;
         return composerIsNearBottom(contentBottom, oldScrollHeight, paddingBottom, oldScrollY, thresholdPx);
     }
+    static final long COMPOSER_SETTLE_MS = 1500;
+    static boolean composerPrefersInnerScroll(int innerContent, int innerHeight, int outerContent, int outerHeight) {
+        if (innerContent > innerHeight) return true;
+        return outerContent <= outerHeight;
+    }
+    static boolean composerHoldsBottom(long now, long settleUntil, int scrollY, int pinnedY, int slopPx) {
+        return now <= settleUntil && Math.abs(scrollY - pinnedY) <= slopPx;
+    }
     static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
         if (composer == null || !composer.optBoolean("autoScroll", false)) return false;
         if (pendingSendScroll || !didInitialAutoScroll) return true;
@@ -2537,6 +2546,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Runnable composerTriggerQueryTask, composerTriggerSheetRefresh;
         boolean composerUpdatingInput;
         View.OnLayoutChangeListener composerScrollLayoutListener;
+        ScrollView composerSettlePinned;
+        View.OnLayoutChangeListener composerSettleListener;
+        final List<View> composerSettleViews = new ArrayList<>();
+        long composerSettleUntil;
+        int composerSettleY;
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
         String composerActionsSignature = "";
@@ -3209,11 +3223,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return false;
         }
         ScrollView activeComposerScrollView() {
-            if (viewTree != null) {
-                ScrollView vtScroll = viewTree.primaryVerticalScrollView();
-                if (vtScroll != null) return vtScroll;
-            }
-            return fullBleedHost == null ? scroll : null;
+            ScrollView outer = fullBleedHost == null ? scroll : null;
+            ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
+            if (inner == null || outer == null) return inner != null ? inner : outer;
+            View innerChild = inner.getChildAt(0), outerChild = outer.getChildAt(0);
+            int innerContent = innerChild == null ? 0 : innerChild.getBottom() + inner.getPaddingBottom();
+            int outerContent = outerChild == null ? 0 : outerChild.getBottom() + outer.getPaddingBottom();
+            return composerPrefersInnerScroll(innerContent, inner.getHeight(), outerContent, outer.getHeight()) ? inner : outer;
         }
         void detachComposerScrollListener() {
             if (composerScrollObserved != null && composerScrollLayoutListener != null) {
@@ -3273,14 +3289,51 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void scrollContentToBottom() {
             ScrollView target = activeComposerScrollView();
             if (target == null) return;
-            target.post(() -> {
-                if (!retired && target.getChildCount() > 0) {
-                    View child = target.getChildAt(0);
-                    if (child != null) {
-                        target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
-                    }
+            settleComposerScroll(target);
+            target.post(() -> pinComposerScroll(activeComposerScrollView()));
+        }
+        void pinComposerScroll(ScrollView target) {
+            if (retired || target == null || target.getChildCount() == 0) return;
+            View child = target.getChildAt(0);
+            if (child == null) return;
+            target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
+            if (composerSettleListener != null) {
+                composerSettlePinned = target;
+                composerSettleY = target.getScrollY();
+            }
+        }
+        void settleComposerScroll(ScrollView target) {
+            releaseComposerSettle();
+            composerSettlePinned = target;
+            composerSettleUntil = android.os.SystemClock.uptimeMillis() + COMPOSER_SETTLE_MS;
+            composerSettleY = target.getScrollY();
+            composerSettleListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                ScrollView pinned = composerSettlePinned;
+                if (retired || pinned == null
+                        || !composerHoldsBottom(android.os.SystemClock.uptimeMillis(), composerSettleUntil, pinned.getScrollY(), composerSettleY, dp(2))) {
+                    releaseComposerSettle();
+                    return;
                 }
-            });
+                observeComposerScrollLayout();
+                pinComposerScroll(activeComposerScrollView());
+            };
+            ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
+            for (ScrollView candidate : new ScrollView[]{target, fullBleedHost == null ? scroll : null, inner}) {
+                if (candidate == null) continue;
+                for (View watched : new View[]{candidate, candidate.getChildAt(0)}) {
+                    if (watched == null || composerSettleViews.contains(watched)) continue;
+                    watched.addOnLayoutChangeListener(composerSettleListener);
+                    composerSettleViews.add(watched);
+                }
+            }
+        }
+        void releaseComposerSettle() {
+            if (composerSettleListener != null) {
+                for (View watched : composerSettleViews) watched.removeOnLayoutChangeListener(composerSettleListener);
+            }
+            composerSettleViews.clear();
+            composerSettlePinned = null;
+            composerSettleListener = null;
         }
         void refreshComposerTheme() {
             if (composerCard != null && composerCardMode) {
@@ -4187,7 +4240,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { detachComposerScrollListener(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static final class ComposerTokenSpan extends android.text.style.ReplacementSpan {
         final String label;
