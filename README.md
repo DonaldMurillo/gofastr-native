@@ -105,7 +105,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 
 ## The gofastr version
 
-`go.mod` requires gofastr v0.100.0. The module uses gofastr's public API only:
+`go.mod` requires gofastr v0.101.0. The module uses gofastr's public API only:
 Go's `internal/` rule goes by import path, so this repository sees exactly
 what any other app sees. When it needs something the framework does not
 expose, the fix goes into gofastr as a public seam, not a copy here.
@@ -115,6 +115,7 @@ expose, the fix goes into gofastr as a public seam, not a copy here.
 | `framework.App.Run(ctx, framework.ServicesHost())` | Runs the service-only lifecycle without a listener, HTTP server or HTTP client. |
 | `framework.App.ServicesReady()` | Reports service readiness after all boot phases succeed. |
 | `framework.App.Serve(net.Listener)` | Runs the WebView app's full lifecycle on the in-memory listener. |
+| `framework.App.WrapServer` | Marks every request the in-memory listener serves as TLS, so the app treats the WebView's secure origin as HTTPS. |
 | `window.__gofastr_transport` (core-ui runtime) | Every runtime request goes through it, so `bridge.js` can carry requests over the native message channel. |
 | `framework/localapp` | Opens the data directory: SQLite DB, session secret, the installation's owner id. Shared with the desktop and service batteries. |
 | `App.NoteAuthenticator` and the banner | The startup banner prints paths for a listener with no `host:port`, and the host quiets the "No auth is wired" warning. |
