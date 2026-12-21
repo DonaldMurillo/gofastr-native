@@ -37,8 +37,10 @@ View trees and live reads, on iOS (`render/ios`) unless noted:
   after each return, where it had passed 3,000; and a message sent, edited,
   reacted to or deleted elsewhere showed up in under 0.7 s. On an API 34
   emulator the leftover refusal message showed on five of five returns before
-  the change and on none of five after. The nested list on a simulator, API 24
-  and a physical device are **NOT RUN**.
+  the change and on none of five after. On an API 24 emulator a file picked in the
+  composer was sent, and sends, edits, reactions and deletes from another client
+  arrived after returning from a thread. The nested list on a simulator and a
+  physical device are **NOT RUN**.
 
 ## v0.12.0
 
