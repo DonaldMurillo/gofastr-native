@@ -10,9 +10,16 @@ iOS view trees (`render/ios`):
   screen covers it and mounts it again on return. The tree now restores each
   named scroll view's offset, and a chat left at the newest message returns to
   the newest message. Before, every return landed at the top.
+- **Reading again after an action navigates**: an action that opens another
+  screen can also change the one it came from, such as closing its menu. The
+  view tree now reads its screen again on return. The old tree still shows until
+  that read finishes.
 - **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet height and
-  the restored offset, and needs macOS. It is **NOT RUN** on this change yet, and
-  neither is a simulator check.
+  the restored offset and passes on macOS. Checked on an iPhone 17 Pro simulator:
+  a nine-row sheet shows every row in full and scrolls, a chat comes back at the
+  newest message after an edit, and a scrolled thread list and home page come
+  back in place. The read after an action navigates is **NOT RUN** on a
+  simulator.
 
 ## v0.12.0
 
