@@ -14,7 +14,8 @@ This repository holds two Go modules, tagged separately:
   it, and a chat left at the newest message returns to the newest message. Both
   came back at the top.
 - UIKit: a composable view reads its screen again on return when its own action
-  opened the other screen, so a menu that action closed does not stay open.
+  opened the other screen, so a menu that action closed neither
+  stays open nor flashes open.
 
 ## v0.12.0 (2026-12-21)
 
