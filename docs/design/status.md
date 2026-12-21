@@ -16,12 +16,15 @@ iOS view trees (`render/ios`):
   screen can also change the one it came from, such as closing its menu. The
   view tree now reads its screen again on return, and keeps its overlays closed
   until that read settles. An overlay that is still open then shows again.
+- **Refused live reads**: Go retires a screen's instance when another opens, and
+  refuses to watch it afterwards. The view tree now opens a new instance, once.
+  Before, it patched the retired instance and watched it again without a limit.
 - **Desktop**: `render/desktop` caps a sheet at 90% of the window height but its
   panel does not scroll, so content past the cap is unreachable. It also drops
   scroll offsets when a view host is replaced. Both predate this change.
 - **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet, the nested
   list, the restored offsets and the held overlays. `TestUIKitComposerRuntime` covers a chat left at
-  the bottom and one left in history. Both need macOS. Checked on an iPhone 17
+  the bottom, one left in history and a refused live read. Both need macOS. Checked on an iPhone 17
   Pro simulator: a nine-row sheet shows every row in full and scrolls, a chat
   comes back at the newest message after an edit, and a scrolled chat and home
   page come back in place. The nested list and the read after an action

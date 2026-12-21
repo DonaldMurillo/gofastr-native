@@ -104,6 +104,51 @@ final class ComposerBackend {
     }
 }
 
+// Answers like a runtime that retired the first instance when another screen
+// opened: refresh-view still works on it, watch does not.
+final class RetiredBackend {
+    private let lock = NSLock()
+    private var kinds: [String] = []
+    private var watched: [String] = []
+    private var opened = 0
+    private let refusesEveryWatch: Bool
+
+    init(refusesEveryWatch: Bool) { self.refusesEveryWatch = refusesEveryWatch }
+
+    func count(_ kind: String) -> Int { lock.withLock { kinds.filter { $0 == kind }.count } }
+    var watchedInstances: [String] { lock.withLock { watched } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        let kind = request["kind"] as? String ?? ""
+        let instance = request["instance"] as? String ?? ""
+        return lock.withLock { () -> String in
+            kinds.append(kind)
+            switch kind {
+            case "hello":
+                return #"{"version":1,"connection":"c","contract":{"capabilities":{"view/v1":"available","view-patch/v1":"available","live/v1":"available"}}}"#
+            case "refresh-view":
+                return #"{"version":1,"changed":false,"viewRevision":1,"dataVersion":"v1"}"#
+            case "open":
+                opened += 1
+                return Self.screen("chat-\(opened)", text: "Fresh")
+            case "watch":
+                watched.append(instance)
+                if refusesEveryWatch || instance == "chat-0" {
+                    return #"{"version":1,"error":{"code":"stale","message":"This live read belongs to an obsolete screen."}}"#
+                }
+                return #"{"version":1,"changed":false,"dataVersion":"v1"}"#
+            default:
+                return #"{"version":1}"#
+            }
+        }
+    }
+
+    static func screen(_ instance: String, text: String) -> String {
+        #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}}}"#
+    }
+}
+
 @main
 enum ComposerChecks {
     static func wait(_ message: String, for ready: () -> Bool) {
@@ -265,6 +310,34 @@ enum ComposerChecks {
         revealHost.mutationRevision += 1
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
+
+        // A returning view screen whose instance was retired opens a new one and
+        // watches that. If Go refuses the new one too, reading stops.
+        for refusesEveryWatch in [false, true] {
+            let retired = RetiredBackend(refusesEveryWatch: refusesEveryWatch)
+            let retiredHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: retired.command))
+            var connected = false
+            retiredHost.connect(MobileHelloNegotiation(capabilities: ["view/v1": "available", "view-patch/v1": "available", "live/v1": "available"], operations: [:])) { _ in connected = true }
+            wait("The retired backend did not connect") { connected }
+            precondition(retiredHost.supports("view-patch/v1"), "the check needs a host that patches views")
+            let retiredReply = try decoder.decode(MobileReply.self, from: Data(RetiredBackend.screen("chat-0", text: "Old").utf8))
+            let returning = NativeScreenController(retiredReply.screen!, host: retiredHost, reply: retiredReply)
+            returning.loadViewIfNeeded()
+            returning.viewWillAppear(false)
+            returning.viewDidAppear(false)
+            wait("A refused watch must open the screen again") { retired.count("open") > 0 && retired.watchedInstances.contains("chat-1") }
+            for _ in 0..<4 { settle() }
+            precondition(retired.count("open") == 1, "a refused watch reopens the screen once, got \(retired.count("open"))")
+            precondition(retired.count("refresh-view") == 0, "a retired instance must not be patched and watched again")
+            precondition(retired.watchedInstances.filter { $0 == "chat-0" }.count == 1, "a retired instance must be watched once")
+            let watches = retired.watchedInstances.filter { $0 == "chat-1" }.count
+            precondition(refusesEveryWatch ? watches == 1 : watches > 1,
+                         "a refused replacement stops and an accepted one keeps watching, got \(watches) watches")
+            returning.viewWillDisappear(false)
+            returning.viewDidDisappear(false)
+        }
 
         // Pure scroll-pinning policy math.
         precondition(MobileComposerScrollPolicy.bottomInset(composerHeight: 0, keyboardOverlap: 0, safeAreaBottom: 34) == 0)
