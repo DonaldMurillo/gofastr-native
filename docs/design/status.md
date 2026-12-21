@@ -20,6 +20,11 @@ Native Android composer `AutoScroll` (`render/android`):
   while scrolled to the top leaves the reader there, a send from the top lands
   at the bottom. `scripts/android_smoke.py --services` passed all 13 checks on
   the same API 34 emulator. API 24 on an emulator or device is **NOT RUN**.
+- **Sheet surface**: an overlay panel without its own background takes its
+  colour from the screen theme's canvas, as text inputs already did, instead of
+  the system `colorBackground`. A dark-themed app on a phone in light mode no
+  longer shows a white frame around its sheets. Checked on the API 34 emulator
+  in light mode.
 
 iOS App Store distribution packaging (`cmd/gofastr-native`):
 - **Provisioning and signing (`ios_provisioning.go`, `ios_release.go`,
