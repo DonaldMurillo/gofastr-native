@@ -7,6 +7,21 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Upgrading
+
+- **BREAKING:** `go.mod` requires gofastr v0.101.0 and Go 1.27.5. A module
+  that imports this one builds with gofastr v0.101.0, whose breaking changes
+  include `ui.ActionListItem.Do` renamed to `Action`, typed `ui.DataTable`
+  columns, GET `ui.Form`s submitting through the client router, durable OAuth
+  state storage, and `X-Forwarded-Proto` honoured only from `TrustedProxies`
+  peers (see gofastr's CHANGELOG and run `gofastr upgrade`). Nothing in this
+  repository used the renamed or retyped APIs.
+- `render/tui` requires `github.com/DonaldMurillo/gofastr-native/tui` v0.7.0.
+- `go.mod` requires cdproto v0.162.1, which removes the
+  `audits.UserReidentification*` names. A module that imports `browsersim`
+  builds with that version, so its own chromedp code must stop using them.
+  `browsersim` did not use them.
+
 ### Added
 
 - Build App Store IPAs with `build --platform ios-device --profile release` and
@@ -20,6 +35,15 @@ This repository holds two Go modules, tagged separately:
 - Embed a default privacy manifest in iOS app and extension bundles.
 - Include Xcode and SDK metadata, the export-compliance Boolean, and iPad
   supported orientations in the device app's `Info.plist`.
+
+### Fixed
+
+- Apps served through `mobilehost` are treated as HTTPS again. gofastr
+  v0.101.0 ignores `X-Forwarded-Proto` from a peer outside `TrustedProxies`,
+  and the in-memory pipe has no address to list, so the app lost HSTS, the
+  `Secure` and `__Host-` CSRF cookie and `handler.IsHTTPS`. The host now
+  wraps the server with `framework.App.WrapServer` and marks each request it
+  serves as arriving over TLS.
 
 ## v0.11.0 (2026-12-20)
 

@@ -3,6 +3,7 @@ package mobilehost
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	appui "github.com/DonaldMurillo/gofastr/core-ui/app"
+	"github.com/DonaldMurillo/gofastr/core/handler"
+	"github.com/DonaldMurillo/gofastr/core/middleware"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
 	"github.com/DonaldMurillo/gofastr/framework/owner"
@@ -172,5 +175,25 @@ func TestStartNeedsAUIHost(t *testing.T) {
 func TestNewNeedsData(t *testing.T) {
 	if _, err := New(framework.NewApp(), Config{}); err == nil {
 		t.Fatal("New with no Data succeeded")
+	}
+}
+
+// The app sees an https request, not only the header: gofastr honours
+// X-Forwarded-Proto only from a trusted proxy, and a pipe peer is none.
+func TestAppSeesHTTPS(t *testing.T) {
+	h := testHost(t, func(app *framework.App) {
+		app.Router().Get("/scheme", middleware.SecurityHeaders(middleware.SecurityHeadersConfig{})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = fmt.Fprintf(w, "%t", handler.IsHTTPS(r))
+		})))
+	})
+	r, err := h.Do(context.Background(), &Request{URL: DefaultOrigin + "/scheme", Header: http.Header{"X-Forwarded-Proto": {"http"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(r.Body) != "true" {
+		t.Fatalf("handler.IsHTTPS = %s, want true", r.Body)
+	}
+	if got := r.Header.Get("Strict-Transport-Security"); got == "" {
+		t.Fatal("no Strict-Transport-Security: SecurityHeaders read the request as plaintext")
 	}
 }
