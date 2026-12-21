@@ -5,7 +5,7 @@ import "testing"
 // TestUIKitComposerRuntime runs MobileComposerBar and NativeScreenController
 // on Mac Catalyst: send enabling, accessibility labels, the length limit,
 // clearing only after a confirmed send, composer actions committing, and
-// which revealed screens re-read after navigation.
+// which revealed screens re-read after navigation and when overlays reappear.
 func TestUIKitComposerRuntime(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, `
@@ -104,6 +104,94 @@ final class ComposerBackend {
     }
 }
 
+// Answers like a runtime that retired the first instance when another screen
+// opened: refresh-view still works on it, watch does not.
+final class RetiredBackend {
+    private let lock = NSLock()
+    private var kinds: [String] = []
+    private var watched: [String] = []
+    private var opened = 0
+    private let refusesEveryWatch: Bool
+
+    init(refusesEveryWatch: Bool) { self.refusesEveryWatch = refusesEveryWatch }
+
+    func count(_ kind: String) -> Int { lock.withLock { kinds.filter { $0 == kind }.count } }
+    var watchedInstances: [String] { lock.withLock { watched } }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        let kind = request["kind"] as? String ?? ""
+        let instance = request["instance"] as? String ?? ""
+        return lock.withLock { () -> String in
+            kinds.append(kind)
+            switch kind {
+            case "hello":
+                return #"{"version":1,"connection":"c","contract":{"capabilities":{"view/v1":"available","view-patch/v1":"available","live/v1":"available"}}}"#
+            case "refresh-view":
+                return #"{"version":1,"changed":false,"viewRevision":1,"dataVersion":"v1"}"#
+            case "open":
+                opened += 1
+                return Self.screen("chat-\(opened)", text: "Fresh")
+            case "watch":
+                watched.append(instance)
+                if refusesEveryWatch || instance == "chat-0" {
+                    return #"{"version":1,"error":{"code":"stale","message":"This live read belongs to an obsolete screen."}}"#
+                }
+                return #"{"version":1,"changed":false,"dataVersion":"v1"}"#
+            default:
+                return #"{"version":1}"#
+            }
+        }
+    }
+
+    static func screen(_ instance: String, text: String) -> String {
+        #"{"version":1,"instance":"\#(instance)","viewRevision":1,"dataVersion":"v1","screen":{"route":"/chat","title":"Chat","live":{"version":"v1"},"view":{"kind":"text","text":"\#(text)"}}}"#
+    }
+}
+
+final class OverlayReturnBackend {
+    private let lock = NSLock()
+    private let releaseReply = DispatchSemaphore(value: 0)
+    private var reads = 0
+    private let menuRemainsOpen: Bool
+
+    init(menuRemainsOpen: Bool) { self.menuRemainsOpen = menuRemainsOpen }
+
+    var returnReads: Int { lock.withLock { reads } }
+
+    func finishReturnRead() { releaseReply.signal() }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "action", "complete":
+            return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"push","route":"/detail"}}}"#
+        case "open":
+            switch request["route"] as? String {
+            case "/detail":
+                return #"{"version":1,"instance":"detail","screen":{"route":"/detail","title":"Detail","text":"Detail"}}"#
+            case "/menu":
+                lock.withLock { reads += 1 }
+                precondition(releaseReply.wait(timeout: .now() + 12) == .success, "the fixture did not release the return read")
+                return Self.screen("menu-return", title: "Returned", open: menuRemainsOpen)
+            default:
+                preconditionFailure("unexpected open route")
+            }
+        default:
+            return #"{"version":1}"#
+        }
+    }
+
+    static func screen(_ instance: String, title: String, open: Bool) -> String {
+        #"""
+        {"version":1,"instance":"\#(instance)","screen":{"route":"/menu","title":"\#(title)",
+         "view":{"kind":"vstack","children":[
+           {"id":"return-menu","kind":"overlay","overlayStyle":"sheet","open":\#(open),"children":[
+             {"id":"return-menu-row","kind":"box","style":{"height":40}}]}]}}}
+        """#
+    }
+}
+
 @main
 enum ComposerChecks {
     static func wait(_ message: String, for ready: () -> Bool) {
@@ -130,6 +218,56 @@ enum ComposerChecks {
         MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { root },
             render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
             command: backend.command))
+    }
+
+    static func checkOverlayOnReturn(_ decoder: JSONDecoder) throws {
+        for menuRemainsOpen in [false, true] {
+            let backend = OverlayReturnBackend(menuRemainsOpen: menuRemainsOpen)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/menu" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: backend.command))
+            let initial = OverlayReturnBackend.screen("menu-start", title: "Menu", open: true)
+            let reply = try decoder.decode(MobileReply.self, from: Data(initial.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            let navigation = UINavigationController(rootViewController: controller)
+            controller.loadViewIfNeeded()
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+
+            func menuShows() -> Bool {
+                var next = find(UIView.self, "return-menu-row", in: controller.view)
+                while let view = next {
+                    if view.isHidden { return false }
+                    if view === controller.view { return true }
+                    next = view.superview
+                }
+                return false
+            }
+
+            precondition(menuShows(), "the menu must be open before the action")
+            let mutationRevision = host.mutationRevision
+            controller.perform("open-detail")
+            wait("the action must push the detail controller") { navigation.topViewController?.title == "Detail" }
+            precondition(backend.returnReads == 0, "the source should read again only on return")
+            precondition(host.mutationRevision == mutationRevision, "the action must exercise the refresh flag without a host mutation")
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+            navigation.popViewController(animated: false)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("the returning controller must read its source screen again") { backend.returnReads == 1 }
+            precondition(!menuShows(), "the old menu must stay hidden while the return read is blocked")
+
+            backend.finishReturnRead()
+            wait("the return reply must be applied") { controller.title == "Returned" }
+            if menuRemainsOpen {
+                wait("the hold must release an overlay that the return reply keeps open") { menuShows() }
+            } else {
+                settle()
+                precondition(!menuShows(), "the overlay must stay closed when the reply closes it")
+            }
+            precondition(backend.returnReads == 1, "the controller must read the source once")
+        }
     }
 
     static func main() throws {
@@ -265,6 +403,36 @@ enum ComposerChecks {
         revealHost.mutationRevision += 1
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
+
+        try checkOverlayOnReturn(decoder)
+
+        // A returning view screen whose instance was retired opens a new one and
+        // watches that. If Go refuses the new one too, reading stops.
+        for refusesEveryWatch in [false, true] {
+            let retired = RetiredBackend(refusesEveryWatch: refusesEveryWatch)
+            let retiredHost = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/chat" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: retired.command))
+            var connected = false
+            retiredHost.connect(MobileHelloNegotiation(capabilities: ["view/v1": "available", "view-patch/v1": "available", "live/v1": "available"], operations: [:])) { _ in connected = true }
+            wait("The retired backend did not connect") { connected }
+            precondition(retiredHost.supports("view-patch/v1"), "the check needs a host that patches views")
+            let retiredReply = try decoder.decode(MobileReply.self, from: Data(RetiredBackend.screen("chat-0", text: "Old").utf8))
+            let returning = NativeScreenController(retiredReply.screen!, host: retiredHost, reply: retiredReply)
+            returning.loadViewIfNeeded()
+            returning.viewWillAppear(false)
+            returning.viewDidAppear(false)
+            wait("A refused watch must open the screen again") { retired.count("open") > 0 && retired.watchedInstances.contains("chat-1") }
+            for _ in 0..<4 { settle() }
+            precondition(retired.count("open") == 1, "a refused watch reopens the screen once, got \(retired.count("open"))")
+            precondition(retired.count("refresh-view") == 0, "a retired instance must not be patched and watched again")
+            precondition(retired.watchedInstances.filter { $0 == "chat-0" }.count == 1, "a retired instance must be watched once")
+            let watches = retired.watchedInstances.filter { $0 == "chat-1" }.count
+            precondition(refusesEveryWatch ? watches == 1 : watches > 1,
+                         "a refused replacement stops and an accepted one keeps watching, got \(watches) watches")
+            returning.viewWillDisappear(false)
+            returning.viewDidDisappear(false)
+        }
 
         // Pure scroll-pinning policy math.
         precondition(MobileComposerScrollPolicy.bottomInset(composerHeight: 0, keyboardOverlap: 0, safeAreaBottom: 34) == 0)
@@ -500,6 +668,39 @@ enum ComposerChecks {
             bottomInset: viewScroll.adjustedContentInset.bottom
         )
         precondition(viewScroll.contentOffset.y >= pinnedAfterSend - 2, "sending a message on Screen.View with autoScroll=true must scroll to bottom after refresh (got \(viewScroll.contentOffset.y), expected >= \(pinnedAfterSend - 2))")
+
+        // Covering a chat disposes its tree. On return a chat left at the newest
+        // message is pinned there again, and a reader in history stays put.
+        func chatScroll() -> UIScrollView {
+            func search(_ root: UIView) -> UIScrollView? {
+                if let sv = root as? UIScrollView, !(sv is UITextView) { return sv }
+                return root.subviews.lazy.compactMap(search).first
+            }
+            return multiController.view.subviews.lazy.compactMap(search).first!
+        }
+        let coveredAtBottom = chatScroll()
+        multiController.viewWillDisappear(false)
+        // A smaller viewport on return tells a new pin from the restored offset.
+        multiController.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        multiController.viewWillAppear(false)
+        multiController.view.layoutIfNeeded()
+        settle()
+        let returned = chatScroll()
+        precondition(returned !== coveredAtBottom, "covering the chat must remount its scroll view")
+        let returnedPin = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: returned.contentSize.height,
+            viewportHeight: returned.bounds.height,
+            topInset: returned.adjustedContentInset.top,
+            bottomInset: returned.adjustedContentInset.bottom
+        )
+        precondition(abs(returned.contentOffset.y - returnedPin) < 2, "a chat left at the bottom must return to the bottom (got \(returned.contentOffset.y), expected \(returnedPin))")
+
+        returned.contentOffset = CGPoint(x: 0, y: 100)
+        multiController.viewWillDisappear(false)
+        multiController.viewWillAppear(false)
+        multiController.view.layoutIfNeeded()
+        settle()
+        precondition(abs(chatScroll().contentOffset.y - 100) < 1, "a chat left in history must return to the same place (got \(chatScroll().contentOffset.y))")
 
         // Real-device keyboardLayoutGuide viewport-resize regression suite.
         // Replaces bar.bottomAnchor == keyboardLayoutGuide.topAnchor with an

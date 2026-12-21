@@ -121,7 +121,7 @@ func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
 			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, (screen.list != nil || screen.view != nil)", "watchGeneration.accepts(token)",
 			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "selection.reconcile(list.orderedRows)",
 			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
-			"liveReadRecovery.recover(error.code)", "self.reloadLiveContent()", "else { refreshViewTree() }",
+			"liveReadRecovery.recover(error.code)", "self.reloadLiveContent(reopen: true)", "else { refreshViewTree(reopen: reopen) }",
 			"liveReadRecovery.reset()", `openReadOnlyRefresh(keeping: \.view, values: query`, "self.liveVersion = reply.dataVersion ?? model.live?.version",
 			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
 		},

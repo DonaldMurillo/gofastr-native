@@ -393,6 +393,115 @@ enum ViewPrimitiveChecks {
                      "shrinking the overlay must restore the top and disable scrolling")
         overlayHost.dispose()
 
+        // A sheet taller than its limit scrolls; its text keeps its height.
+        let sheetHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        sheetHost.reducesMotion = { true }
+        let rows = (0..<12).map {
+            #"{"id":"row-\#($0)","kind":"vstack","children":[{"kind":"text","text":"Row \#($0)"},{"kind":"text","text":"Row detail"}]}"#
+        }.joined(separator: ",")
+        sheetHost.reconcile(node("""
+        {"id":"root","kind":"vstack","children":[
+          {"id":"menu","kind":"overlay","overlayStyle":"sheet","open":true,"children":[
+            {"id":"card","kind":"vstack","spacing":10,"children":[\(rows)]}]}]}
+        """), components: [])
+        sheetHost.layoutIfNeeded()
+        guard let sheetScroll = all(sheetHost).compactMap({ $0 as? MobileScrollView }).first else {
+            fatalError("sheet scroll view must mount")
+        }
+        sheetScroll.layoutIfNeeded()
+        let rowLabels = all(sheetScroll).compactMap { $0 as? UILabel }.filter { $0.text?.hasPrefix("Row") == true }
+        precondition(rowLabels.count == 24, "sheet rows = \(rowLabels.count)")
+        precondition(rowLabels.allSatisfy { $0.bounds.height >= $0.intrinsicContentSize.height - 1 },
+                     "a tall sheet must not flatten its text")
+        precondition(sheetScroll.contentSize.height > sheetScroll.bounds.height && sheetScroll.isScrollEnabled,
+                     "a tall sheet must scroll")
+        sheetHost.dispose()
+
+        // A MaxHeight list inside a full sheet shrinks; the header and button stay in view.
+        let nestedHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        nestedHost.reducesMotion = { true }
+        nestedHost.reconcile(node("""
+        {"id":"root","kind":"vstack","children":[
+          {"id":"picker","kind":"overlay","overlayStyle":"sheet","open":true,"children":[
+            {"id":"head","kind":"box","style":{"height":40}},
+            {"id":"options","kind":"scroll","style":{"maxHeight":280},"children":[
+              {"id":"long","kind":"box","style":{"height":600}}]},
+            {"id":"foot","kind":"box","style":{"height":40}}]}]}
+        """), components: [])
+        nestedHost.layoutIfNeeded()
+        let nestedScrolls = all(nestedHost).compactMap { $0 as? MobileScrollView }
+        guard let outer = nestedScrolls.first(where: { candidate in nestedScrolls.contains { $0 !== candidate && $0.isDescendant(of: candidate) } }),
+              let inner = nestedScrolls.first(where: { $0 !== outer }) else {
+            fatalError("the sheet and its list must both mount a scroll view")
+        }
+        outer.layoutIfNeeded()
+        inner.layoutIfNeeded()
+        precondition(outer.contentSize.height <= outer.bounds.height + 1 && !outer.isScrollEnabled,
+                     "the panel must not scroll while its list can shrink: \(outer.contentSize.height) in \(outer.bounds.height)")
+        precondition(inner.bounds.height > 0 && inner.bounds.height < 280 && inner.contentSize.height >= 600,
+                     "the list must give up the height, got \(inner.bounds.height)")
+        nestedHost.dispose()
+
+        // A returning screen holds its overlays closed until its own read settles.
+        let heldHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        heldHost.reducesMotion = { true }
+        let heldTree = node("""
+        {"id":"root","kind":"vstack","children":[
+          {"id":"held-menu","kind":"overlay","overlayStyle":"sheet","open":true,"children":[
+            {"id":"held-row","kind":"box","style":{"height":40}}]}]}
+        """)
+        func menuShows() -> Bool {
+            // The overlay's placeholder in the page has the panel's ID, so look for a row.
+            var next: UIView? = find("held-row", UIView.self, in: heldHost)
+            while let view = next, view !== heldHost {
+                if view.isHidden { return false }
+                next = view.superview
+            }
+            return true
+        }
+        heldHost.reconcile(heldTree, components: [])
+        precondition(menuShows(), "an open overlay must show")
+        heldHost.dispose()
+        heldHost.holdsOverlays = true
+        heldHost.activate(heldTree, components: [])
+        precondition(!menuShows(), "a held overlay must stay closed on return")
+        heldHost.holdsOverlays = false
+        precondition(menuShows(), "releasing the hold must show an overlay that is still open")
+        heldHost.dispose()
+
+        // Covering a screen disposes its tree; returning restores the scroll position.
+        let returnHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        let returnTree = node("""
+        {"id":"page","kind":"scroll","children":[{"id":"tall","kind":"box","style":{"height":900}}]}
+        """)
+        returnHost.reconcile(returnTree, components: [])
+        returnHost.layoutIfNeeded()
+        guard let before = returnHost.primaryVerticalScrollView else { fatalError("page scroll must mount") }
+        before.layoutIfNeeded()
+        let topOffset = before.contentOffset.y
+        returnHost.dispose()
+        returnHost.activate(returnTree, components: [])
+        returnHost.layoutIfNeeded()
+        guard let atTop = returnHost.primaryVerticalScrollView, atTop !== before else { fatalError("activate must remount the page") }
+        precondition(atTop.contentOffset.y == topOffset, "a page left at the top must return to the top")
+        atTop.contentOffset = CGPoint(x: 0, y: 240)
+        returnHost.dispose()
+        returnHost.activate(returnTree, components: [])
+        returnHost.layoutIfNeeded()
+        precondition(returnHost.primaryVerticalScrollView?.contentOffset.y == 240,
+                     "a scrolled page must return to its place, got \(String(describing: returnHost.primaryVerticalScrollView?.contentOffset.y))")
+        returnHost.dispose()
+        returnHost.activate(node("""
+        {"id":"page","kind":"scroll","children":[{"id":"tall","kind":"box","style":{"height":400}}]}
+        """), components: [])
+        returnHost.layoutIfNeeded()
+        if let shorter = returnHost.primaryVerticalScrollView {
+            let end = shorter.contentSize.height - shorter.bounds.height + shorter.adjustedContentInset.bottom
+            precondition(end < 240 && abs(shorter.contentOffset.y - end) < 1,
+                         "a page that got shorter must return at its end, got \(shorter.contentOffset.y) of \(end)")
+        }
+        returnHost.dispose()
+
         // Supply the hit for the delegate check without synthesizing UIKit touches.
         final class CanvasHitScrollView: MobileScrollView {
             let canvas = MobileDrawOverlayView(frame: .zero)
