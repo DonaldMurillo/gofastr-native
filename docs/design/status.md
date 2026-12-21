@@ -1,5 +1,19 @@
 # Status
 
+## Unreleased
+
+iOS view trees (`render/ios`):
+- **Tall sheets**: an overlay panel at its height limit now scrolls. The panel's
+  height constraint outranked label compression resistance, so a sheet with nine
+  or more rows flattened its text instead.
+- **Returning to a covered screen**: a screen disposes its view tree when another
+  screen covers it and mounts it again on return. The tree now restores each
+  named scroll view's offset, and a chat left at the newest message returns to
+  the newest message. Before, every return landed at the top.
+- **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet height and
+  the restored offset, and needs macOS. It is **NOT RUN** on this change yet, and
+  neither is a simulator check.
+
 ## v0.12.0
 
 Native Android composer `AutoScroll` (`render/android`):

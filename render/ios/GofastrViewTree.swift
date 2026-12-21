@@ -369,7 +369,9 @@ final class MobileViewTreeHost: UIView {
                     if let saved = savedScrollOffsets[scrollID] {
                         let maxY = max(0, sv.contentSize.height - sv.bounds.height)
                         let maxX = max(0, sv.contentSize.width - sv.bounds.width)
-                        sv.contentOffset = CGPoint(x: min(max(0, saved.x), maxX), y: min(max(0, saved.y), maxY))
+                        // An offset at or above the top keeps the new view's own inset position.
+                        sv.contentOffset = CGPoint(x: saved.x > 0 ? min(saved.x, maxX) : sv.contentOffset.x,
+                                                   y: saved.y > 0 ? min(saved.y, maxY) : sv.contentOffset.y)
                     }
                 }
             }
@@ -404,8 +406,9 @@ final class MobileViewTreeHost: UIView {
         if let root = rootMounted { cancelDrawSubtree(root) }
         interactiveHoldViews.forEach { $0.cancelPendingTouch() }
         interactiveHoldViews.removeAll()
+        // A covered screen is disposed and activated again on return; keep its place.
+        for (scrollID, sv) in scrollViewsByID { savedScrollOffsets[scrollID] = sv.contentOffset }
         scrollViewsByID.removeAll()
-        savedScrollOffsets.removeAll()
         mountedOneShotAnims.removeAll()
         seenOneShotAnimIDs.removeAll()
         mountedByID.removeAll()
@@ -4706,8 +4709,10 @@ private final class MobileViewOverlayLayer: UIView {
 
         let safe = safeAreaLayoutGuide
         let panelSafe = panel.safeAreaLayoutGuide
+        // Below UILabel's vertical compression resistance, so a panel at its
+        // height limit scrolls instead of flattening its text.
         let hug = scroll.heightAnchor.constraint(equalTo: scroll.contentLayoutGuide.heightAnchor)
-        hug.priority = UILayoutPriority(999)
+        hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)
         stackInsets = [
             stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),

@@ -1215,6 +1215,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var lastComposerScrollBottomInset: CGFloat = 0
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
+    private var composerReturnsToBottom = false
     private var progressView: MobileProgressView?
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
@@ -1346,6 +1347,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if host.active {
             componentViews?.activate(screen.components ?? [])
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            if composerReturnsToBottom {
+                composerReturnsToBottom = false
+                attachComposerScrollObserverIfNeeded()
+                scrollContentToBottom(animated: false)
+            }
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
@@ -1436,6 +1442,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
         componentViews?.dispose()
+        if viewTreeHost != nil, screen.composer?.autoScroll == true, let scroll = activeScrollView {
+            composerReturnsToBottom = isScrollNearBottom(scroll)
+        }
         viewTreeHost?.dispose()
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(false, animated: animated)
