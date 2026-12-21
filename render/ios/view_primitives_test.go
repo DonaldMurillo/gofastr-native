@@ -451,8 +451,13 @@ enum ViewPrimitiveChecks {
             {"id":"held-row","kind":"box","style":{"height":40}}]}]}
         """)
         func menuShows() -> Bool {
-            guard let panel = all(heldHost).first(where: { $0.accessibilityIdentifier == "held-menu" && $0.superview?.isUserInteractionEnabled == true }) else { return false }
-            return panel.superview?.isHidden == false
+            // The overlay's placeholder in the page has the panel's ID, so look for a row.
+            var next: UIView? = find("held-row", UIView.self, in: heldHost)
+            while let view = next, view !== heldHost {
+                if view.isHidden { return false }
+                next = view.superview
+            }
+            return true
         }
         heldHost.reconcile(heldTree, components: [])
         precondition(menuShows(), "an open overlay must show")
