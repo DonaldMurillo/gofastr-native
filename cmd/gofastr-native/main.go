@@ -122,6 +122,9 @@ Flags (build, run):
   --play-billing-config     Play Billing public key and non-consumable catalog JSON
                             (Android native; with --play-billing-libraries)
   --play-billing-libraries  directory filled by gofastr-native play-billing-libraries
+  --icon        app icon PNG: square >=512px (macos) or square >=1024px opaque (ios-sim, ios-device; required for App Store)
+  --ios-privacy-manifest  optional PrivacyInfo.xcprivacy XML plist override (ios-sim, ios-device)
+  --ios-non-exempt-encryption  set ITSAppUsesNonExemptEncryption=true in iOS Info.plist (default false)
   --dry-run     print every step without running it
   --debug-trace enable redacted Go runtime traces in instrumented native apps
                 (debug builds only; see docs/debugging.md)
@@ -143,7 +146,7 @@ Flags (ios-device signing):
   --team-id     your 10-character Apple team ID
   --sign-identity  codesigning identity: SHA-1 (recommended) or exact name
   --keychain    keychain holding the identity (optional; never unlocked)
-  --provisioning-profile  app profile: development (debug) or ad hoc (release)
+  --provisioning-profile  app profile: development (debug), or ad hoc / App Store (release)
   --share-provisioning-profile   profile for <id>.Share (with --receive-shares)
   --widget-provisioning-profile  profile for <id>.Widget (with --widgets)
 

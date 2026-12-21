@@ -48,6 +48,10 @@ func (node provisioningNode) field(name string) provisioningNode {
 }
 
 func inspectProvisioning(content []byte, bundleID, team string, devices []devicekit.Device, now time.Time) (string, error) {
+	return inspectProvisioningMode(content, bundleID, team, devices, now, false)
+}
+
+func inspectProvisioningMode(content []byte, bundleID, team string, devices []devicekit.Device, now time.Time, allowAppStore bool) (string, error) {
 	if len(content) > 4<<20 {
 		return "oversized decoded profile", errors.New("profile exceeds 4 MiB")
 	}
@@ -70,7 +74,16 @@ func inspectProvisioning(content []byte, bundleID, team string, devices []device
 	if team == "" || !matches || entitlements.field("com.apple.developer.team-identifier").Text != team {
 		return "profile app/team mismatch", errors.New("profile identity mismatch")
 	}
-	for _, allowed := range profile.field("ProvisionedDevices").Children {
+	provisionedDevices := profile.field("ProvisionedDevices").Children
+	allDevices := profile.field("ProvisionsAllDevices").boolean()
+	getTaskAllow := entitlements.field("get-task-allow").boolean()
+	if len(provisionedDevices) == 0 && !allDevices {
+		if allowAppStore && !getTaskAllow && application == pattern {
+			return "unexpired until " + expiry.UTC().Format(time.RFC3339) + "; app/team match; App Store distribution profile", nil
+		}
+		return "App Store distribution profile (installs only through TestFlight or the App Store)", errors.New("App Store profile cannot install directly on a device")
+	}
+	for _, allowed := range provisionedDevices {
 		for _, device := range devices {
 			if allowed.XMLName.Local == "string" && allowed.Text == device.UDID {
 				return "unexpired until " + expiry.UTC().Format(time.RFC3339) + "; app/team match; usable device allowed", nil
@@ -80,8 +93,8 @@ func inspectProvisioning(content []byte, bundleID, team string, devices []device
 	return "no selected usable device in profile allowlist", errors.New("device provisioning not established")
 }
 
-// Profile kinds the CLI recognises. Only development and ad-hoc builds
-// are produced; the other two are refused with what is missing.
+// Profile kinds the CLI recognises. Development, ad-hoc and App Store
+// builds are produced; enterprise is refused.
 const (
 	profileDevelopment = "development"
 	profileAdHoc       = "ad-hoc"
@@ -92,20 +105,21 @@ const (
 // provisioningProfile is the part of a decoded .mobileprovision the build
 // checks. It never holds the profile's raw contents.
 type provisioningProfile struct {
-	APSEnvironment  string
-	Name, UUID      string
-	TeamIDs         []string
-	Prefix          string
-	AppIdentifier   string
-	TeamEntitled    string
-	Expiry          time.Time
-	Devices         []string
-	AllDevices      bool
-	GetTaskAllow    bool
-	KeychainGroups  []string
-	AppGroups       []string
-	SignInWithApple []string
-	CertSHA1s       []string
+	APSEnvironment    string
+	Name, UUID        string
+	TeamIDs           []string
+	Prefix            string
+	AppIdentifier     string
+	TeamEntitled      string
+	Expiry            time.Time
+	Devices           []string
+	AllDevices        bool
+	GetTaskAllow      bool
+	BetaReportsActive bool
+	KeychainGroups    []string
+	AppGroups         []string
+	SignInWithApple   []string
+	CertSHA1s         []string
 
 	AssociatedDomains []string
 }
@@ -160,6 +174,7 @@ func parseProvisioningProfile(content []byte) (provisioningProfile, error) {
 	p.AppIdentifier = strings.TrimSpace(entitlements.field("application-identifier").Text)
 	p.TeamEntitled = strings.TrimSpace(entitlements.field("com.apple.developer.team-identifier").Text)
 	p.GetTaskAllow = entitlements.field("get-task-allow").boolean()
+	p.BetaReportsActive = entitlements.field(entBetaReportsActive).boolean()
 	p.KeychainGroups = entitlements.field("keychain-access-groups").strings()
 	p.AppGroups = entitlements.field("com.apple.security.application-groups").strings()
 	p.SignInWithApple = entitlements.field(entSignInWithApple).strings()
@@ -220,11 +235,16 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 	case kind == profileEnterprise:
 		problems = append(problems, "enterprise (ProvisionsAllDevices) profiles are not supported")
 	case kind == profileAppStore:
-		problems = append(problems, "App Store profiles are not supported yet: that path also needs an asset-catalog app icon (actool), a privacy manifest, DT* build metadata and an upload tool")
+		if req.wantKind != profileAdHoc && req.wantKind != profileAppStore {
+			problems = append(problems, "this is an app-store profile; --profile debug needs a development profile")
+		}
+		if p.GetTaskAllow {
+			problems = append(problems, "App Store profile must not grant get-task-allow")
+		}
 	case kind != req.wantKind:
 		want := "--profile debug needs a development profile"
-		if req.wantKind == profileAdHoc {
-			want = "--profile release needs an ad hoc distribution profile"
+		if req.wantKind == profileAdHoc || req.wantKind == profileAppStore {
+			want = "--profile release needs an ad hoc or App Store distribution profile"
 		}
 		problems = append(problems, fmt.Sprintf("this is a %s profile; %s", kind, want))
 	}
@@ -235,9 +255,14 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 		problems = append(problems, "profile expired on "+p.Expiry.UTC().Format("2006-01-02"))
 	}
 	wantApp := p.Prefix + "." + req.bundleID
+	requireExact := req.exact || p.kind() == profileAppStore
 	switch {
-	case strings.HasSuffix(p.AppIdentifier, "*") && req.exact:
-		problems = append(problems, fmt.Sprintf("wildcard App ID %s cannot carry the requested capabilities; use an explicit App ID for %s", p.AppIdentifier, req.bundleID))
+	case strings.HasSuffix(p.AppIdentifier, "*") && requireExact:
+		if p.kind() == profileAppStore {
+			problems = append(problems, fmt.Sprintf("App Store distribution cannot use a wildcard App ID %s; use an explicit App ID for %s", p.AppIdentifier, req.bundleID))
+		} else {
+			problems = append(problems, fmt.Sprintf("wildcard App ID %s cannot carry the requested capabilities; use an explicit App ID for %s", p.AppIdentifier, req.bundleID))
+		}
 	case !patternMatches(p.AppIdentifier, wantApp):
 		problems = append(problems, fmt.Sprintf("profile App ID %s does not cover %s", p.AppIdentifier, wantApp))
 	}
@@ -267,12 +292,13 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 type entitlementSet map[string]any
 
 const (
-	entApplicationID   = "application-identifier"
-	entTeamID          = "com.apple.developer.team-identifier"
-	entGetTaskAllow    = "get-task-allow"
-	entKeychainGroups  = "keychain-access-groups"
-	entAppGroups       = "com.apple.security.application-groups"
-	entSignInWithApple = "com.apple.developer.applesignin"
+	entApplicationID     = "application-identifier"
+	entTeamID            = "com.apple.developer.team-identifier"
+	entGetTaskAllow      = "get-task-allow"
+	entBetaReportsActive = "beta-reports-active"
+	entKeychainGroups    = "keychain-access-groups"
+	entAppGroups         = "com.apple.security.application-groups"
+	entSignInWithApple   = "com.apple.developer.applesignin"
 
 	entAssociatedDomains = "com.apple.developer.associated-domains"
 )
@@ -286,6 +312,9 @@ func deviceEntitlements(p provisioningProfile, bundleID, teamID, appGroup string
 		entApplicationID: p.Prefix + "." + bundleID,
 		entTeamID:        teamID,
 		entGetTaskAllow:  p.GetTaskAllow,
+	}
+	if p.kind() == profileAppStore && p.BetaReportsActive {
+		e[entBetaReportsActive] = true
 	}
 	if keychain {
 		e[entKeychainGroups] = []string{p.Prefix + "." + bundleID}
@@ -319,7 +348,16 @@ func (e entitlementSet) allowedBy(p provisioningProfile) error {
 				problems = append(problems, key+" is not a known entitlement")
 			}
 		case bool:
-			if key != entGetTaskAllow || v != p.GetTaskAllow {
+			switch key {
+			case entGetTaskAllow:
+				if v != p.GetTaskAllow {
+					problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
+				}
+			case entBetaReportsActive:
+				if v != p.BetaReportsActive {
+					problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
+				}
+			default:
 				problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
 			}
 		case []string:

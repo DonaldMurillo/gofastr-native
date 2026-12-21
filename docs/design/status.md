@@ -1,5 +1,38 @@
 # Status
 
+## Unreleased
+
+iOS App Store distribution packaging (`cmd/gofastr-native`):
+- **Provisioning and signing (`ios_provisioning.go`, `ios_release.go`,
+  `doctor_ios_device.go`)**: `--platform ios-device --profile release` now
+  accepts App Store distribution profiles (`app-store`, no `ProvisionedDevices`,
+  `get-task-allow=false`) alongside ad hoc profiles, requires explicit
+  non-wildcard App IDs, enforces one distribution kind across app and extension
+  profiles, enables `beta-reports-active` when granted by the profile, signs
+  device bundles offline with `codesign --timestamp=none`, refuses `run` on App Store
+  profiles, and prints `xcrun altool` validation/upload commands without
+  contacting Apple. `doctor --platform ios-device` keeps refusing App Store
+  profiles for direct device installation.
+- **Asset-catalog icon, privacy manifest, and `DT*` metadata
+  (`ios_appstore.go`, `buildflags.go`, `templates/ios/`)**: `--icon` now
+  accepts square opaque PNGs (`>= 1024x1024`) on `ios-sim` and `ios-device`
+  (required for App Store profiles), writes a 1024x1024 24-bit RGB PNG without
+  alpha, compiles `Assets.car` and legacy icon PNGs with `xcrun actool`, and
+  merges `actool`'s partial plist into `Info.plist`. Every iOS app and
+  extension embeds `PrivacyInfo.xcprivacy` (defaulting to runtime
+  `UserDefaults`, `FileTimestamp`, and `SystemBootTime` declarations, with
+  `--ios-privacy-manifest` override). Device builds populate Xcode/SDK `DT*`
+  keys, `ITSAppUsesNonExemptEncryption` (default `false`;
+  `--ios-non-exempt-encryption` sets `true`), and four-orientation
+  `UISupportedInterfaceOrientations~ipad`.
+- **Verification**: `TestIOSAppStoreRealActoolAndBundleVerification` passed
+  on `acee6656`, exercising `xcrun actool`, `plutil -lint`, and
+  `verifyAppStoreBundle` with the Xcode 26.6 `iphoneos` SDK.
+  Real Apple Distribution certificate signing, `xcrun altool --validate-app`,
+  App Store Connect / TestFlight upload, and ad hoc installation on a
+  registered device are **NOT RUN**.
+  [macOS iOS extensions CI](https://github.com/DonaldMurillo/gofastr-native/actions/runs/50696288721/job/156434934375)
+
 ## v0.11.0
 
 Zero-modal `Screen.Composer` dictation, native action menus, `IconAdd`, and

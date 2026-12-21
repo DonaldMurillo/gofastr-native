@@ -74,7 +74,9 @@ type app struct {
 	Origin                    string
 	Host                      string
 	HostTemplate              string
-	Icon                      string // absolute path of a square PNG app icon (macOS)
+	Icon                      string // absolute path of a square PNG app icon (macOS, iOS)
+	IOSPrivacyManifest        string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
+	IOSNonExemptEncryption    bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
 	Renderer                  string
 	CameraUsage               string
 	MicrophoneUsage           string
@@ -141,13 +143,14 @@ type app struct {
 
 	// Build profile (release.go). The defaults reproduce the debug,
 	// simulator output every template rendered before profiles existed.
-	Profile              string   // debug or release
-	Debuggable           bool     // WebView inspection hooks compiled in
-	DebugTrace           bool     // opt-in tracing in instrumented debug native apps
-	ABIs                 []string // Android ABIs packaged
-	IOSPlatform          string   // DTPlatformName: iphonesimulator or iphoneos
-	IOSSupportedPlatform string   // CFBundleSupportedPlatforms: iPhoneSimulator or iPhoneOS
-	IOSDevice            bool     // physical-device Info.plist keys
+	Profile              string           // debug or release
+	Debuggable           bool             // WebView inspection hooks compiled in
+	DebugTrace           bool             // opt-in tracing in instrumented debug native apps
+	ABIs                 []string         // Android ABIs packaged
+	IOSPlatform          string           // DTPlatformName: iphonesimulator or iphoneos
+	IOSSupportedPlatform string           // CFBundleSupportedPlatforms: iPhoneSimulator or iPhoneOS
+	IOSDevice            bool             // physical-device Info.plist keys
+	IOSBuildMetadata     iosBuildMetadata // Xcode/SDK DT* Info.plist keys for device builds
 }
 
 var (

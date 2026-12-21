@@ -7,6 +7,20 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+### Added
+
+- Build App Store IPAs with `build --platform ios-device --profile release` and
+  App Store distribution profiles for the app and all bundled extensions.
+- Compile iOS app icons from `--icon` with Xcode's asset catalog compiler.
+- Override the default iOS privacy manifest with `--ios-privacy-manifest` and
+  set the device app's export-compliance declaration with `--ios-non-exempt-encryption`.
+
+### Changed
+
+- Embed a default privacy manifest in iOS app and extension bundles.
+- Include Xcode and SDK metadata, the export-compliance Boolean, and iPad
+  supported orientations in the device app's `Info.plist`.
+
 ## v0.11.0 (2026-12-20)
 
 ### Added
