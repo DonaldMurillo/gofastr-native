@@ -112,7 +112,9 @@ With `AutoScroll` set, the content scrolls to the bottom:
 - when the screen first opens;
 - after a confirmed send;
 - on a refresh, only if the reader was already near the bottom, so a reader
-  scrolled up into history is not moved.
+  scrolled up into history is not moved;
+- on UIKit, when the reader comes back from a screen that covered it, only if
+  they left it near the bottom.
 
 Across UIKit, native Android, and WebView, scrollable content (including
 vertical `ViewScroll` containers inside `Screen.View`) also pins the bottom
