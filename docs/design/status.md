@@ -26,8 +26,10 @@ View trees and live reads, on iOS (`render/ios`) unless noted:
   panel does not scroll, so content past the cap is unreachable. It also drops
   scroll offsets when a view host is replaced. Both predate this change.
 - **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet, the nested
-  list, the restored offsets and the held overlays. `TestUIKitComposerRuntime` covers a chat left at
-  the bottom, one left in history and a refused live read. Both need macOS. Checked on an iPhone 17
+  list, the restored offsets and the held overlays. `TestUIKitComposerRuntime`
+  covers a chat left at the bottom or in history, recovery from a refused live
+  read, and the controller's overlay hold and release during a read on return.
+  Both need macOS. Checked on an iPhone 17
   Pro simulator with a live chat: a nine-row sheet shows every row in full and
   scrolls; a chat comes back at the newest message, or at its place in history,
   after a thread, an edit and a tab change; a closed menu stayed closed in all

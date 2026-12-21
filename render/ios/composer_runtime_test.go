@@ -5,7 +5,7 @@ import "testing"
 // TestUIKitComposerRuntime runs MobileComposerBar and NativeScreenController
 // on Mac Catalyst: send enabling, accessibility labels, the length limit,
 // clearing only after a confirmed send, composer actions committing, and
-// which revealed screens re-read after navigation.
+// which revealed screens re-read after navigation and when overlays reappear.
 func TestUIKitComposerRuntime(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, `
@@ -149,6 +149,49 @@ final class RetiredBackend {
     }
 }
 
+final class OverlayReturnBackend {
+    private let lock = NSLock()
+    private let releaseReply = DispatchSemaphore(value: 0)
+    private var reads = 0
+    private let menuRemainsOpen: Bool
+
+    init(menuRemainsOpen: Bool) { self.menuRemainsOpen = menuRemainsOpen }
+
+    var returnReads: Int { lock.withLock { reads } }
+
+    func finishReturnRead() { releaseReply.signal() }
+
+    func command(_ wire: String) throws -> String {
+        let request = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as! [String: Any]
+        switch request["kind"] as? String {
+        case "action", "complete":
+            return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"push","route":"/detail"}}}"#
+        case "open":
+            switch request["route"] as? String {
+            case "/detail":
+                return #"{"version":1,"instance":"detail","screen":{"route":"/detail","title":"Detail","text":"Detail"}}"#
+            case "/menu":
+                lock.withLock { reads += 1 }
+                precondition(releaseReply.wait(timeout: .now() + 12) == .success, "the fixture did not release the return read")
+                return Self.screen("menu-return", title: "Returned", open: menuRemainsOpen)
+            default:
+                preconditionFailure("unexpected open route")
+            }
+        default:
+            return #"{"version":1}"#
+        }
+    }
+
+    static func screen(_ instance: String, title: String, open: Bool) -> String {
+        #"""
+        {"version":1,"instance":"\#(instance)","screen":{"route":"/menu","title":"\#(title)",
+         "view":{"kind":"vstack","children":[
+           {"id":"return-menu","kind":"overlay","overlayStyle":"sheet","open":\#(open),"children":[
+             {"id":"return-menu-row","kind":"box","style":{"height":40}}]}]}}}
+        """#
+    }
+}
+
 @main
 enum ComposerChecks {
     static func wait(_ message: String, for ready: () -> Bool) {
@@ -175,6 +218,56 @@ enum ComposerChecks {
         MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { root },
             render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
             command: backend.command))
+    }
+
+    static func checkOverlayOnReturn(_ decoder: JSONDecoder) throws {
+        for menuRemainsOpen in [false, true] {
+            let backend = OverlayReturnBackend(menuRemainsOpen: menuRemainsOpen)
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/menu" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: backend.command))
+            let initial = OverlayReturnBackend.screen("menu-start", title: "Menu", open: true)
+            let reply = try decoder.decode(MobileReply.self, from: Data(initial.utf8))
+            let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+            let navigation = UINavigationController(rootViewController: controller)
+            controller.loadViewIfNeeded()
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+
+            func menuShows() -> Bool {
+                var next = find(UIView.self, "return-menu-row", in: controller.view)
+                while let view = next {
+                    if view.isHidden { return false }
+                    if view === controller.view { return true }
+                    next = view.superview
+                }
+                return false
+            }
+
+            precondition(menuShows(), "the menu must be open before the action")
+            let mutationRevision = host.mutationRevision
+            controller.perform("open-detail")
+            wait("the action must push the detail controller") { navigation.topViewController?.title == "Detail" }
+            precondition(backend.returnReads == 0, "the source should read again only on return")
+            precondition(host.mutationRevision == mutationRevision, "the action must exercise the refresh flag without a host mutation")
+            controller.viewWillDisappear(false)
+            controller.viewDidDisappear(false)
+            navigation.popViewController(animated: false)
+            controller.viewWillAppear(false)
+            controller.viewDidAppear(false)
+            wait("the returning controller must read its source screen again") { backend.returnReads == 1 }
+            precondition(!menuShows(), "the old menu must stay hidden while the return read is blocked")
+
+            backend.finishReturnRead()
+            wait("the return reply must be applied") { controller.title == "Returned" }
+            if menuRemainsOpen {
+                wait("the hold must release an overlay that the return reply keeps open") { menuShows() }
+            } else {
+                settle()
+                precondition(!menuShows(), "the overlay must stay closed when the reply closes it")
+            }
+            precondition(backend.returnReads == 1, "the controller must read the source once")
+        }
     }
 
     static func main() throws {
@@ -310,6 +403,8 @@ enum ComposerChecks {
         revealHost.mutationRevision += 1
         revealed.viewWillAppear(false)
         wait("Re-appearing after a mutation must re-read the screen") { revealBackend.commands.contains("render-screen") }
+
+        try checkOverlayOnReturn(decoder)
 
         // A returning view screen whose instance was retired opens a new one and
         // watches that. If Go refuses the new one too, reading stops.
