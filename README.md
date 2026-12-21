@@ -42,7 +42,7 @@ go tool gofastr-native dev --platform android-emu --renderer native --pkg ./hell
 for whatever is missing. `init` creates a module with Go screens, a private
 item store, durable drafts, tests, and the CLI pinned as a `go tool`. It
 never writes into an existing directory. Run from this checkout, the new
-`go.mod` uses it through a `replace`. Pass `--native v0.12.0` to require the
+`go.mod` uses it through a `replace`. Pass `--native v0.12.1` to require the
 release instead. `dev` rebuilds, reinstalls and restarts the app after each
 change. Use `--platform ios-sim` for the iOS simulator or
 [`--platform android-device`](docs/developer-workflow.md#develop-on-an-android-phone)
@@ -154,7 +154,8 @@ signature-exact Android stubs when a working `javac` (JDK 17+) is on
 
 ## Status
 
-See [v0.12.0 status](docs/design/status.md#v0120),
+See [v0.12.1 status](docs/design/status.md#v0121),
+[v0.12.0 status](docs/design/status.md#v0120),
 [v0.11.0 status](docs/design/status.md#v0110),
 [v0.10.0 status](docs/design/status.md#v0100),
 [v0.9.0 status](docs/design/status.md#v090),
@@ -171,7 +172,7 @@ The phone side has run on the iOS simulator, on Android emulators and
 in the Chromium phone simulator. Chord Harp built, installed, launched and
 played sound on a physical iPhone running iOS 27.2.1. The [Gallery and Notes
 deployment checks](docs/ios-device-acceptance.md) used v0.4.0. Full physical
-iPhone and Android acceptance for v0.5.0, v0.6.0, v0.7.0, v0.8.0, v0.9.0, v0.10.0, v0.11.0 and v0.12.0 changes is **NOT RUN**.
+iPhone and Android acceptance for v0.5.0, v0.6.0, v0.7.0, v0.8.0, v0.9.0, v0.10.0, v0.11.0, v0.12.0 and v0.12.1 changes is **NOT RUN**.
 The terminal library has tests against an in-memory terminal emulator
 and real ptys on macOS. Its Go tests passed on Windows. Interactive
 Windows console checks are **NOT RUN**. What has been checked, what has not,

@@ -1,6 +1,6 @@
 # Status
 
-## Unreleased
+## v0.12.1
 
 View trees and live reads, on iOS (`render/ios`) unless noted:
 - **Tall sheets**: an overlay panel taller than its limit now scrolls. The
