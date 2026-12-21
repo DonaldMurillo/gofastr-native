@@ -4956,6 +4956,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         return
                     }
                     let controller = NativeScreenController(model, host: self.host, reply: reply)
+                    // The action may have changed this screen, such as closing the menu it came from.
+                    if self.screen.view != nil { self.viewNeedsRefresh = true }
                     if navigation.kind == "push" {
                         self.navigationController?.pushViewController(controller, animated: true)
                         self.navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
