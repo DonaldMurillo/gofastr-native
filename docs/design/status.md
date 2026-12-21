@@ -1,5 +1,52 @@
 # Status
 
+## v0.12.1
+
+View trees and live reads, on iOS (`render/ios`) unless noted:
+- **Tall sheets**: an overlay panel taller than its limit now scrolls. The
+  panel's height constraint outranked label compression resistance, so the text
+  was squashed instead. A `MaxHeight` scroll inside the panel still shrinks
+  before the panel scrolls.
+- **Returning to a covered screen**: a screen disposes its view tree when another
+  screen covers it and mounts it again on return. The tree now restores the
+  offset of each scroll node, and a chat left at the newest message returns to
+  the newest message. Before, every return landed at the top. An open overlay
+  panel's own scroll offset is not restored.
+- **Reading again after an action navigates**: an action that opens another
+  screen can also change the one it came from, such as closing its menu. The
+  view tree now reads its screen again on return, and keeps its overlays closed
+  until that read settles. An overlay that is still open then shows again.
+- **Refused live reads**: Go retires a screen's instance when another opens, and
+  refuses to watch it afterwards. The view tree now opens a new instance, once.
+  Before, it patched the retired instance and watched it again without a limit.
+- **Android**: a returning screen no longer watches its old instance while the
+  new one opens. The refusal was harmless but its message stayed on the screen.
+  A view picker's labels follow the screen's theme instead of the phone's.
+  A closed menu picker's arrow still follows the phone theme.
+- **Desktop**: `render/desktop` caps a sheet at 90% of the window height but its
+  panel does not scroll, so content past the cap is unreachable. It also drops
+  scroll offsets when a view host is replaced. Both predate this change.
+- **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet, the nested
+  list, the restored offsets and the held overlays. `TestUIKitComposerRuntime`
+  covers a chat left at the bottom or in history, recovery from a refused live
+  read, and the controller's overlay hold and release during a read on return.
+  Both need macOS. Checked on an iPhone 17
+  Pro simulator with a live chat: a nine-row sheet shows every row in full and
+  scrolls; a chat comes back at the newest message, or at its place in history,
+  after a thread, an edit and a tab change; a closed menu stayed closed in all
+  2,515 recorded frames of ten returns; the app held two or three connections
+  after each return, where it had passed 3,000; and a message sent, edited,
+  reacted to or deleted elsewhere showed up in under 0.7 s. On an API 34
+  emulator the leftover refusal message showed on five of five returns before
+  the change and on none of five after. On an API 24 emulator a file picked in the
+  composer was sent, and sends, edits, reactions and deletes from another client
+  arrived after returning from a thread. The nested list on a simulator and a
+  physical device are **NOT RUN**. `TestAndroidThemeFormControlsJVM` checks
+  stored picker label colors on light and dark screens with the opposite system
+  theme. On the API 34 emulator in light mode, a dark screen's unselected segment
+  was black before the change and light after it. A light screen on a phone in
+  dark mode, the menu picker's colors and a physical phone are **NOT RUN**.
+
 ## v0.12.0
 
 Native Android composer `AutoScroll` (`render/android`):

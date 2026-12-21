@@ -5,6 +5,38 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.12.1 (2026-12-21)
+
+### Fixed
+
+- UIKit: a sheet taller than its limit scrolls. Its text was squashed to fit.
+- UIKit: a composable view keeps its scroll position while another screen covers
+  it, and a chat left at the newest message returns to the newest message. Both
+  came back at the top.
+- UIKit: a composable view reads its screen again on return when its own action
+  opened the other screen, so a menu that action closed neither
+  stays open nor flashes open.
+- UIKit: a composable view with live updates opens its screen again when Go
+  refuses to watch it, once. It used to read and watch the same retired screen
+  in a loop, thousands of requests in a few seconds after a return.
+- Android: returning to a screen with live updates no longer leaves "This live
+  read belongs to an obsolete screen." on it.
+- Android: a view picker's labels follow the screen's theme. On a dark screen
+  with the phone in light mode, the unselected ones were black.
+
+### Terminal apps (`tui/v0.12.1`)
+
+- No changes since `tui/v0.12.0`.
+
+### Devices and verification
+
+- The iOS fixes were checked on an iPhone 17 Pro simulator, and the Android
+  fixes on API 34 and API 24 emulators, with an app that has a live chat. The
+  v0.12.1 status has the results.
+- An app with these fixes was installed on a physical iPhone. Opening it there
+  is **NOT RUN**, and so is a physical Android phone. A `MaxHeight` list inside a
+  full sheet has a Mac Catalyst test and is **NOT RUN** on a simulator.
+
 ## v0.12.0 (2026-12-21)
 
 ### Upgrading

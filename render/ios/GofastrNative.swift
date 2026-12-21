@@ -1215,6 +1215,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var lastComposerScrollBottomInset: CGFloat = 0
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
+    private var composerReturnsToBottom = false
     private var progressView: MobileProgressView?
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
@@ -1240,7 +1241,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
-    private var viewLoading = false
+    private var viewLoading = false {
+        didSet {
+            guard oldValue, !viewLoading else { return }
+            // The reply is applied in this turn; release overlays after it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.viewLoading else { return }
+                self.viewTreeHost?.holdsOverlays = false
+            }
+        }
+    }
     /// A view read was dropped by disappearing or suspending before its
     /// reply arrived, so the next appearance reads the view again.
     private var viewNeedsRefresh = false
@@ -1345,13 +1355,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
+            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+            returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
             else if appeared && MobileRevealRefresh.refreshesComponents(screen, hasComponentViews: componentViews != nil, renderedRevision: renderedMutationRevision, currentRevision: host.mutationRevision) { refreshComponents() }
             else if appeared { refreshImages() }
+            if !viewLoading { viewTreeHost?.holdsOverlays = false }
         }
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(true, animated: animated)
@@ -1436,6 +1449,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         mediaRefreshGeneration.cancel()
         pdfPreview?.suspend()
         componentViews?.dispose()
+        if viewTreeHost != nil, screen.composer?.autoScroll == true, let scroll = activeScrollView {
+            composerReturnsToBottom = isScrollNearBottom(scroll)
+        }
         viewTreeHost?.dispose()
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(false, animated: animated)
@@ -1931,7 +1947,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     @discardableResult
-    private func refreshViewTree(viewportChange: Bool = false) -> Bool {
+    private func refreshViewTree(viewportChange: Bool = false, reopen: Bool = false) -> Bool {
         guard host.active, UIApplication.shared.applicationState == .active, !privacyRevoked, !busy,
               !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return false }
         var kind = "refresh-view"
@@ -1948,7 +1964,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let current = revision
         let query = values
         viewLoading = true
-        if instance != nil, host.supports("view-patch/v1") {
+        // A read that follows a refused watch keeps the recovery limit, so a
+        // screen refused again stops instead of reading in a loop.
+        if !reopen { liveReadRecovery.reset() }
+        // Go keeps refusing to watch an instance once it retires it, and a patch
+        // reads that same instance. Only a new one can be watched again.
+        if !reopen, instance != nil, host.supports("view-patch/v1") {
             let sourceInstance = instance
             let baseRevision = viewRevision
             extra["viewRevision"] = baseRevision
@@ -1960,7 +1981,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     if reply.changed == false, reply.viewRevision == baseRevision {
                         self.viewLoading = false
                         if let dv = reply.dataVersion { self.liveVersion = dv }
-                        self.liveReadRecovery.reset()
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.startWatch()
                         return
@@ -1976,7 +1996,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             self.viewRevision = nextRevision
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
-                            self.liveReadRecovery.reset()
                             self.renderedMutationRevision = self.host.mutationRevision
                             self.attachComposerScrollObserverIfNeeded()
                             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
@@ -1992,7 +2011,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.viewLoading = false
                         self.liveVersion = reply.dataVersion ?? model.live?.version
                         self.screen = model
-                        self.liveReadRecovery.reset()
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                         self.applyChrome()
@@ -2038,7 +2056,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.viewRevision = reply.viewRevision ?? 0
             self.liveVersion = reply.dataVersion ?? model.live?.version
             self.screen = model
-            self.liveReadRecovery.reset()
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
             self.applyChrome()
@@ -2268,9 +2285,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         reloadLiveContent()
     }
 
-    private func reloadLiveContent() {
+    private func reloadLiveContent(reopen: Bool = false) {
         if screen.list != nil { reloadList() }
-        else { refreshViewTree() }
+        else { refreshViewTree(reopen: reopen) }
     }
 
     private func reloadList() {
@@ -2454,7 +2471,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let reply):
                 if let error = reply.error {
                     if self.liveReadRecovery.recover(error.code) {
-                        self.reloadLiveContent()
+                        self.reloadLiveContent(reopen: true)
                         return
                     }
                     if self.liveReadRecovery.retry(error.code) {
@@ -3011,6 +3028,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
         viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+        returnComposerToBottomIfNeeded()
         liveReadRecovery.reset()
         if screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
         else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
@@ -3564,6 +3582,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             bottomInset: scroll.adjustedContentInset.bottom,
             threshold: threshold
         )
+    }
+
+    /// Pins a chat that was at its newest message when another screen covered it.
+    private func returnComposerToBottomIfNeeded() {
+        guard composerReturnsToBottom else { return }
+        composerReturnsToBottom = false
+        attachComposerScrollObserverIfNeeded()
+        scrollContentToBottom(animated: false)
     }
 
     private func shouldAutoScrollOnRefresh(_ composer: MobileComposer?) -> Bool {
@@ -4947,6 +4973,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         return
                     }
                     let controller = NativeScreenController(model, host: self.host, reply: reply)
+                    // The action may have changed this screen, such as closing the menu it came from.
+                    if self.screen.view != nil { self.viewNeedsRefresh = true }
                     if navigation.kind == "push" {
                         self.navigationController?.pushViewController(controller, animated: true)
                         self.navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
