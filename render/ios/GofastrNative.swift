@@ -1241,7 +1241,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var pendingFocusRowID: String?
     private var listHeaderLabel: UILabel?
     private var listLoading = false
-    private var viewLoading = false
+    private var viewLoading = false {
+        didSet {
+            guard oldValue, !viewLoading else { return }
+            // The reply is applied in this turn; release overlays after it.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.viewLoading else { return }
+                self.viewTreeHost?.holdsOverlays = false
+            }
+        }
+    }
     /// A view read was dropped by disappearing or suspending before its
     /// reply arrived, so the next appearance reads the view again.
     private var viewNeedsRefresh = false
@@ -1346,6 +1355,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         if host.active {
             componentViews?.activate(screen.components ?? [])
+            viewTreeHost?.holdsOverlays = appeared && viewNeedsRefresh
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
             returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
@@ -1354,6 +1364,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             else if appeared && screen.richText != nil && renderedMutationRevision != host.mutationRevision { refreshRichText() }
             else if appeared && MobileRevealRefresh.refreshesComponents(screen, hasComponentViews: componentViews != nil, renderedRevision: renderedMutationRevision, currentRevision: host.mutationRevision) { refreshComponents() }
             else if appeared { refreshImages() }
+            if !viewLoading { viewTreeHost?.holdsOverlays = false }
         }
         if screen.theme?.fullBleed == true {
             navigationController?.setNavigationBarHidden(true, animated: animated)

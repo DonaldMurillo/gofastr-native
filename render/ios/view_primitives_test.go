@@ -442,6 +442,28 @@ enum ViewPrimitiveChecks {
                      "the list must give up the height, got \(inner.bounds.height)")
         nestedHost.dispose()
 
+        // A returning screen holds its overlays closed until its own read settles.
+        let heldHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
+        heldHost.reducesMotion = { true }
+        let heldTree = node("""
+        {"id":"root","kind":"vstack","children":[
+          {"id":"held-menu","kind":"overlay","overlayStyle":"sheet","open":true,"children":[
+            {"id":"held-row","kind":"box","style":{"height":40}}]}]}
+        """)
+        func menuShows() -> Bool {
+            guard let panel = all(heldHost).first(where: { $0.accessibilityIdentifier == "held-menu" && $0.superview?.isUserInteractionEnabled == true }) else { return false }
+            return panel.superview?.isHidden == false
+        }
+        heldHost.reconcile(heldTree, components: [])
+        precondition(menuShows(), "an open overlay must show")
+        heldHost.dispose()
+        heldHost.holdsOverlays = true
+        heldHost.activate(heldTree, components: [])
+        precondition(!menuShows(), "a held overlay must stay closed on return")
+        heldHost.holdsOverlays = false
+        precondition(menuShows(), "releasing the hold must show an overlay that is still open")
+        heldHost.dispose()
+
         // Covering a screen disposes its tree; returning restores the scroll position.
         let returnHost = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 360))
         let returnTree = node("""

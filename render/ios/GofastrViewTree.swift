@@ -56,6 +56,14 @@ final class MobileViewTreeHost: UIView {
     private var accessibleWrappers: [MountedNode] = []
     private var scrollViewsByID: [String: UIScrollView] = [:]
     private var savedScrollOffsets: [String: CGPoint] = [:]
+    /// Keeps overlays closed while a returning screen reads itself again, so a
+    /// menu its last action closed does not flash open.
+    var holdsOverlays = false {
+        didSet {
+            guard holdsOverlays != oldValue, active, let rootMounted else { return }
+            syncOverlayVisibility(rootMounted, ancestorsOpen: true, newlyMounted: [])
+        }
+    }
     /// Overlay layers in tree order, mounted above the root view.
     private var overlayLayers: [MobileViewOverlayLayer] = []
     private var mountedOverlays: [MobileViewOverlayLayer] = []
@@ -1005,7 +1013,7 @@ final class MobileViewTreeHost: UIView {
     private func syncOverlayVisibility(_ m: MountedNode, ancestorsOpen: Bool, newlyMounted: Set<ObjectIdentifier>) {
         var nextAncestorsOpen = ancestorsOpen
         if let layer = m.overlay {
-            let effectiveOpen = ancestorsOpen && (m.node.open == true)
+            let effectiveOpen = ancestorsOpen && !holdsOverlays && (m.node.open == true)
             layer.setOpen(effectiveOpen, animated: !newlyMounted.contains(ObjectIdentifier(layer)))
             nextAncestorsOpen = effectiveOpen
         }
