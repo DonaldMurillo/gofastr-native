@@ -25,12 +25,13 @@ iOS App Store distribution packaging (`cmd/gofastr-native`):
   keys, `ITSAppUsesNonExemptEncryption` (default `false`;
   `--ios-non-exempt-encryption` sets `true`), and four-orientation
   `UISupportedInterfaceOrientations~ipad`.
-- **Verification**: macOS `xcrun actool`, `plutil -lint`, and
-  `verifyAppStoreBundle` checks against the Xcode `iphoneos` SDK
-  (`TestIOSAppStoreRealActoolAndBundleVerification`) are **NOT RUN** on this
-  revision. Real Apple Distribution certificate signing,
-  `xcrun altool --validate-app`, and App Store Connect / TestFlight upload are
-  also **NOT RUN**.
+- **Verification**: `TestIOSAppStoreRealActoolAndBundleVerification` passed
+  on `acee6656`, exercising `xcrun actool`, `plutil -lint`, and
+  `verifyAppStoreBundle` with the Xcode 26.6 `iphoneos` SDK.
+  Real Apple Distribution certificate signing, `xcrun altool --validate-app`,
+  App Store Connect / TestFlight upload, and ad hoc installation on a
+  registered device are **NOT RUN**.
+  [macOS iOS extensions CI](https://github.com/DonaldMurillo/gofastr-native/actions/runs/50696288721/job/156434934375)
 
 ## v0.11.0
 

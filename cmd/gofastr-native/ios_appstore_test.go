@@ -49,7 +49,12 @@ func TestParseXcodeVersion(t *testing.T) {
 			t.Errorf("parseXcodeVersion(%q) = (%q, %q, %v), want (%q, %q, nil)", tc.in, code, build, err, tc.wantCode, tc.wantBuild)
 		}
 	}
-	for _, bad := range []string{"", "Xcode 16\nBuild version 16A1\n", "Xcode 16.2\n"} {
+	for _, bad := range []string{
+		"",
+		"Xcode 16\nBuild version 16A1\n",
+		"Xcode 16.2\n",
+		"Xcode 16.10\nBuild version 16A1\n",
+	} {
 		if _, _, err := parseXcodeVersion(bad); err == nil {
 			t.Errorf("parseXcodeVersion(%q) succeeded, want error", bad)
 		}
