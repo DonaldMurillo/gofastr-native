@@ -15,6 +15,7 @@ package mobilehost
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	_ "embed"
 	"errors"
 	"fmt"
@@ -127,6 +128,7 @@ func New(app *framework.App, cfg Config) (*Host, error) {
 		}
 		h.jar = jar
 		h.ln = newMemListener()
+		app.WrapServer(markSecure)
 		//gofastr:allow(clienttimeout) the same client carries held SSE streams (Open), which a client-wide Timeout would cut; Do is bounded by its caller's context and a Stream by Close
 		h.client = &http.Client{
 			Transport: &http.Transport{
@@ -452,11 +454,9 @@ func (h *Host) roundTrip(ctx context.Context, req *Request) (*http.Response, err
 		}
 	}
 	// The page is a secure context (https on Android; a custom scheme the
-	// shell serves on iOS), but the pipe carries no TLS, so the app would
-	// read every request as plaintext and warn that its Secure session
-	// cookie will be dropped. Only this transport can reach the server,
-	// so the forwarded scheme is trustworthy here; the WebView's own
-	// value, if any, is replaced.
+	// shell serves on iOS). markSecure tells the app so on the server
+	// side; the header carries the same answer to code that reads it
+	// directly, replacing the WebView's own value, if any.
 	hr.Header.Set("X-Forwarded-Proto", "https")
 	jarURL := h.jarURL(ext)
 	for _, c := range h.jar.Cookies(jarURL) {
@@ -486,6 +486,25 @@ func hopByHop(k string) bool {
 		return true
 	}
 	return false
+}
+
+// markSecure marks every request the in-memory listener serves as
+// arriving over TLS. The page is a secure context, but the pipe carries
+// no TLS, so without it the app reads each request as plaintext: no HSTS,
+// no Secure or __Host- CSRF cookie, handler.IsHTTPS false. gofastr
+// honours X-Forwarded-Proto only from a TrustedProxies peer, and a pipe
+// peer has no IP address to list. Only this transport can reach the
+// server (there is no socket), so the TLS it reports is the one the
+// WebView's origin stands for. The state carries no peer certificates:
+// nothing was presented.
+func markSecure(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil {
+			r = r.WithContext(r.Context())
+			r.TLS = &tls.ConnectionState{HandshakeComplete: true}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // identityMiddleware hands every request the local identity. Unlike the

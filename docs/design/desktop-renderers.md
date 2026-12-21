@@ -686,11 +686,12 @@ Platform pieces, against what macOS and Windows have:
   window gets the committed text. Neither has been tried with a real
   input method.
 
-The checks ran under Xvfb in a Debian container with Mesa's software
-OpenGL. A container like it:
+The checks ran under Xvfb in a Debian container with Go 1.27.4 and
+Mesa's software OpenGL. The module now requires Go 1.27.5, so a container
+like it starts from the newer image:
 
 ```
-FROM golang:1.27.4-trixie
+FROM golang:1.27.5-trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libx11-6 libxrandr2 libxcursor1 libxinerama1 libxi6 libxrender1 \
     libxext6 libgl1 libegl1 libgl1-mesa-dri \
