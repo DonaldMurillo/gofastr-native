@@ -6505,6 +6505,9 @@ final class ViewTree {
         }
 
         private int surfaceColor() {
+            int canvas = themeCanvasColor(currentTheme);
+            if (canvas != 0) return adjustColorBrightness(canvas, isThemeDark(currentTheme) ? 0.08f : -0.03f);
+            if (isThemeDark(currentTheme)) return 0xff262522;
             TypedValue value = new TypedValue();
             if (context.getTheme().resolveAttribute(android.R.attr.colorBackground, value, true)
                     && value.type >= TypedValue.TYPE_FIRST_COLOR_INT && value.type <= TypedValue.TYPE_LAST_COLOR_INT) {
