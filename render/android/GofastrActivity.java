@@ -2106,7 +2106,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void stopWatch() { watchGeneration++; }
     private void watch(Frame f) {
-        if(destroyed || !foreground || f!=current || f.busy || presentation!=null || services.busy() || f.screen.has("form") || f.dataVersion.isEmpty() || f.watching)return;
+        // An open replaces this instance and watches the new one when it settles.
+        // Watching the old one meanwhile is refused and leaves an error on screen.
+        if(navigationPending || destroyed || !foreground || f!=current || f.busy || presentation!=null || services.busy() || f.screen.has("form") || f.dataVersion.isEmpty() || f.watching)return;
         int generation=watchGeneration; String instance=f.instance; JSONObject req=request(f,"watch");
         JSONObject query=new JSONObject(),list=f.screen.optJSONObject("list");
         if(list!=null){String search=list.optString("searchKey");if(!search.isEmpty())put(query,search,f.values.getOrDefault(search,""));JSONArray filters=JSON.array(list,"filters");for(int i=0;i<filters.length();i++){JSONObject field=filters.optJSONObject(i);put(query,field.optString("key"),f.values.getOrDefault(field.optString("key"),field.optString("value")));}JSONObject paging=list.optJSONObject("paging");if(paging!=null)put(query,paging.optString("key"),f.values.getOrDefault(paging.optString("key"),""));}

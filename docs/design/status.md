@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-iOS view trees (`render/ios`):
+View trees and live reads, on iOS (`render/ios`) unless noted:
 - **Tall sheets**: an overlay panel taller than its limit now scrolls. The
   panel's height constraint outranked label compression resistance, so the text
   was squashed instead. A `MaxHeight` scroll inside the panel still shrinks
@@ -19,16 +19,24 @@ iOS view trees (`render/ios`):
 - **Refused live reads**: Go retires a screen's instance when another opens, and
   refuses to watch it afterwards. The view tree now opens a new instance, once.
   Before, it patched the retired instance and watched it again without a limit.
+- **Android**: a returning screen no longer watches its old instance while the
+  new one opens. The refusal was harmless but its message stayed on the screen.
+  A view picker's labels follow the screen's theme instead of the phone's.
 - **Desktop**: `render/desktop` caps a sheet at 90% of the window height but its
   panel does not scroll, so content past the cap is unreachable. It also drops
   scroll offsets when a view host is replaced. Both predate this change.
 - **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet, the nested
   list, the restored offsets and the held overlays. `TestUIKitComposerRuntime` covers a chat left at
   the bottom, one left in history and a refused live read. Both need macOS. Checked on an iPhone 17
-  Pro simulator: a nine-row sheet shows every row in full and scrolls, a chat
-  comes back at the newest message after an edit, and a scrolled chat and home
-  page come back in place. The nested list and the read after an action
-  navigates are **NOT RUN** on a simulator.
+  Pro simulator with a live chat: a nine-row sheet shows every row in full and
+  scrolls; a chat comes back at the newest message, or at its place in history,
+  after a thread, an edit and a tab change; a closed menu stayed closed in all
+  2,515 recorded frames of ten returns; the app held two or three connections
+  after each return, where it had passed 3,000; and a message sent, edited,
+  reacted to or deleted elsewhere showed up in under 0.7 s. On an API 34
+  emulator the leftover refusal message showed on five of five returns before
+  the change and on none of five after. The nested list on a simulator, API 24
+  and a physical device are **NOT RUN**.
 
 ## v0.12.0
 

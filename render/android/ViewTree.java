@@ -5697,6 +5697,7 @@ final class ViewTree {
             }
             applyStyleAndGestures(m, m.node);
         }
+        if (m.picker != null) m.picker.configure(m.node);
         for (MountedNode child : m.children) {
             restyleTextInputs(child);
         }
@@ -6034,6 +6035,7 @@ final class ViewTree {
         int shownPosition = -1;
         boolean updating;
         int tint = 0xFF3B82F6;
+        int ink;
 
         PickerControl(boolean menu) {
             if (menu) {
@@ -6079,6 +6081,10 @@ final class ViewTree {
             String tintHex = node.optString("tintHex", "");
             int nextTint = tintHex.isEmpty() ? 0xFF3B82F6 : parseHexColor(tintHex, 0xFF3B82F6);
             boolean rebuild = !nextValues.equals(values) || !nextLabels.equals(labels) || nextTint != tint;
+            // The screen's theme can differ from the phone's, which the widget defaults follow.
+            int nextInk = isThemeDark(currentTheme) ? 0xffeeeae3 : 0xff24231f;
+            rebuild |= nextInk != ink;
+            ink = nextInk;
             values.clear();
             values.addAll(nextValues);
             labels.clear();
@@ -6091,7 +6097,14 @@ final class ViewTree {
             try {
                 if (spinner != null) {
                     if (rebuild) {
-                        ArrayAdapter<String> adapter = new ArrayAdapter<>(context, android.R.layout.simple_spinner_item, new ArrayList<>(labels));
+                        ArrayAdapter<String> adapter = new ArrayAdapter<String>(context, android.R.layout.simple_spinner_item, new ArrayList<>(labels)) {
+                            @Override
+                            public View getView(int position, View convertView, ViewGroup parent) {
+                                View shown = super.getView(position, convertView, parent);
+                                if (shown instanceof TextView) ((TextView) shown).setTextColor(ink);
+                                return shown;
+                            }
+                        };
                         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
                         spinner.setAdapter(adapter);
                     }
@@ -6131,10 +6144,9 @@ final class ViewTree {
                 background.addState(new int[] { android.R.attr.state_checked }, on);
                 background.addState(new int[0], new ColorDrawable(Color.TRANSPARENT));
                 segment.setBackground(background);
-                int normal = segment.getCurrentTextColor();
                 segment.setTextColor(new ColorStateList(
                         new int[][] { new int[] { android.R.attr.state_checked }, new int[0] },
-                        new int[] { contrastInk(tint), normal }));
+                        new int[] { contrastInk(tint), ink }));
                 group.addView(segment, new RadioGroup.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             }
         }
