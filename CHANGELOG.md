@@ -5,7 +5,7 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
+## v0.12.1 (2026-12-21)
 
 ### Fixed
 
@@ -23,6 +23,19 @@ This repository holds two Go modules, tagged separately:
   read belongs to an obsolete screen." on it.
 - Android: a view picker's labels follow the screen's theme. On a dark screen
   with the phone in light mode, the unselected ones were black.
+
+### Terminal apps (`tui/v0.12.1`)
+
+- No changes since `tui/v0.12.0`.
+
+### Devices and verification
+
+- The iOS fixes were checked on an iPhone 17 Pro simulator, and the Android
+  fixes on API 34 and API 24 emulators, with an app that has a live chat. The
+  v0.12.1 status has the results.
+- An app with these fixes was installed on a physical iPhone. Opening it there
+  is **NOT RUN**, and so is a physical Android phone. A `MaxHeight` list inside a
+  full sheet has a Mac Catalyst test and is **NOT RUN** on a simulator.
 
 ## v0.12.0 (2026-12-21)
 
