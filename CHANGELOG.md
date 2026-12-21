@@ -16,6 +16,9 @@ This repository holds two Go modules, tagged separately:
 - UIKit: a composable view reads its screen again on return when its own action
   opened the other screen, so a menu that action closed neither
   stays open nor flashes open.
+- UIKit: a composable view with live updates opens its screen again when Go
+  refuses to watch it, once. It used to read and watch the same retired screen
+  in a loop, thousands of requests in a few seconds after a return.
 
 ## v0.12.0 (2026-12-21)
 

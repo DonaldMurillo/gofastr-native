@@ -1947,7 +1947,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     @discardableResult
-    private func refreshViewTree(viewportChange: Bool = false) -> Bool {
+    private func refreshViewTree(viewportChange: Bool = false, reopen: Bool = false) -> Bool {
         guard host.active, UIApplication.shared.applicationState == .active, !privacyRevoked, !busy,
               !hasUncertainEditor, !host.foreground.isActive, screen.view != nil else { return false }
         var kind = "refresh-view"
@@ -1964,7 +1964,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let current = revision
         let query = values
         viewLoading = true
-        if instance != nil, host.supports("view-patch/v1") {
+        // A read that follows a refused watch keeps the recovery limit, so a
+        // screen refused again stops instead of reading in a loop.
+        if !reopen { liveReadRecovery.reset() }
+        // Go keeps refusing to watch an instance once it retires it, and a patch
+        // reads that same instance. Only a new one can be watched again.
+        if !reopen, instance != nil, host.supports("view-patch/v1") {
             let sourceInstance = instance
             let baseRevision = viewRevision
             extra["viewRevision"] = baseRevision
@@ -1976,7 +1981,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     if reply.changed == false, reply.viewRevision == baseRevision {
                         self.viewLoading = false
                         if let dv = reply.dataVersion { self.liveVersion = dv }
-                        self.liveReadRecovery.reset()
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.startWatch()
                         return
@@ -1992,7 +1996,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                             self.viewRevision = nextRevision
                             self.viewLoading = false
                             if let dv = reply.dataVersion { self.liveVersion = dv }
-                            self.liveReadRecovery.reset()
                             self.renderedMutationRevision = self.host.mutationRevision
                             self.attachComposerScrollObserverIfNeeded()
                             if shouldAutoScroll { self.scrollContentToBottom(animated: true) }
@@ -2008,7 +2011,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                         self.viewLoading = false
                         self.liveVersion = reply.dataVersion ?? model.live?.version
                         self.screen = model
-                        self.liveReadRecovery.reset()
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
                         self.applyChrome()
@@ -2054,7 +2056,6 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.viewRevision = reply.viewRevision ?? 0
             self.liveVersion = reply.dataVersion ?? model.live?.version
             self.screen = model
-            self.liveReadRecovery.reset()
             self.renderedMutationRevision = self.host.mutationRevision
             self.applyTheme(allowSharedChrome: self.liveVisible && self.view.window != nil)
             self.applyChrome()
@@ -2284,9 +2285,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         reloadLiveContent()
     }
 
-    private func reloadLiveContent() {
+    private func reloadLiveContent(reopen: Bool = false) {
         if screen.list != nil { reloadList() }
-        else { refreshViewTree() }
+        else { refreshViewTree(reopen: reopen) }
     }
 
     private func reloadList() {
@@ -2470,7 +2471,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             case .success(let reply):
                 if let error = reply.error {
                     if self.liveReadRecovery.recover(error.code) {
-                        self.reloadLiveContent()
+                        self.reloadLiveContent(reopen: true)
                         return
                     }
                     if self.liveReadRecovery.retry(error.code) {
