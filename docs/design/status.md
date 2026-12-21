@@ -1,6 +1,6 @@
 # Status
 
-## Unreleased
+## v0.12.0
 
 Native Android composer `AutoScroll` (`render/android`):
 - **Nested scroll target**: when a `Screen.View` puts a vertical `ViewScroll`
