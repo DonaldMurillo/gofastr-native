@@ -8,11 +8,11 @@
 // development against a gofastr checkout, see go.work.example.
 module github.com/DonaldMurillo/gofastr-native
 
-go 1.27.4
+go 1.27.5
 
 require (
-	github.com/DonaldMurillo/gofastr v0.100.0
-	github.com/DonaldMurillo/gofastr-native/tui v0.3.0
+	github.com/DonaldMurillo/gofastr v0.101.0
+	github.com/DonaldMurillo/gofastr-native/tui v0.7.0
 	github.com/chromedp/cdproto v0.162.1
 	github.com/chromedp/chromedp v0.24.8
 	github.com/ebitengine/purego v0.11.3
@@ -65,12 +65,12 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
-	golang.org/x/tools v0.53.0 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 	modernc.org/libc v1.80.1 // indirect
 	modernc.org/mathutil v1.7.1 // indirect
