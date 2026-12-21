@@ -33,7 +33,7 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 		t.Fatalf("ViewTree reconcileTree must restyle mounted text-input nodes when theme or night mode changes")
 	}
 	picker := javaSectionBetween(t, viewTree, "    private final class PickerControl {", "    private static int contrastInk(")
-	for _, want := range []string{"isThemeDark(currentTheme)", "rebuild |= nextInk != ink;", "contrastInk(tint), ink }", "setTextColor(ink)"} {
+	for _, want := range []string{"rebuild |= updateInk();", "contrastInk(tint), ink }", "setTextColor(ink)"} {
 		if !strings.Contains(picker, want) {
 			t.Fatalf("a picker must take its text color from the screen's theme, missing %q", want)
 		}
@@ -138,6 +138,7 @@ func TestAndroidThemeFormControlsJVM(t *testing.T) {
 	viewTreeInk := javaSectionBetween(t, string(viewTreeSrc), "    private void applyDefaultEditTextInk(", "    private void applyAccessibility(")
 	viewTreeParse := javaSectionBetween(t, string(viewTreeSrc), "    static int parseColorHex(", "    private int dp(double value) {")
 	viewTreeRemember := javaSectionBetween(t, string(viewTreeSrc), "    private void rememberNativeLook(", "\n    private ")
+	pickerInk := javaSectionBetween(t, string(viewTreeSrc), "        private boolean updateInk()", "        private void buildSegments()")
 
 	dir := t.TempDir()
 	writeJava := func(rel, content string) {
@@ -502,7 +503,7 @@ public class GofastrActivity {
 }
 `)
 
-	// Real ViewTree text-input chrome/restyle/rememberNativeLook + style restoration pipeline.
+	// Real ViewTree input styling, picker ink, and style restoration pipeline.
 	writeJava("dev/gofastr/nativeui/ViewTree.java", `package dev.gofastr.nativeui;
 import android.content.Context;
 import android.graphics.Color;
@@ -525,9 +526,15 @@ final class ViewTree {
         final EditText edit = new EditText();
     }
 
-    static final class PickerControl {
+    final class PickerControl {
         int configured;
-        void configure(JSONObject node) { configured++; }
+        int ink;
+        boolean inkChanged;
+        void configure(JSONObject node) {
+            configured++;
+            inkChanged = updateInk();
+        }
+`+pickerInk+`
     }
 
     static final class MountedNode {
@@ -736,14 +743,25 @@ public final class ThemeControlsFixture {
 
         // Theme change (dark solidHex with empty appearance) without node JSON change restyles mounted text-input.
         vt.currentTheme = theme("", "#0b0e14", "#6366f1");
-        ViewTree.PickerControl themedPicker = new ViewTree.PickerControl();
+        ViewTree.PickerControl themedPicker = vt.new PickerControl();
         vt.rootMounted.picker = themedPicker;
         vt.restyleAll();
         check(themedPicker.configured == 1, "a theme change must recolor a mounted picker");
+        check(themedPicker.inkChanged && themedPicker.ink == 0xffeeeae3,
+            "dark canvas in system light mode must store light picker text");
         GradientDrawable restyledBg = (GradientDrawable) edit.getBackground();
         check(restyledBg.fillColor == 0xff1f2127, "restyled dark solidHex surface = " + Integer.toHexString(restyledBg.fillColor));
         check(restyledBg.strokeColor == 0xff32353a, "restyled dark solidHex border = " + Integer.toHexString(restyledBg.strokeColor));
         check(edit.textColor == 0xffeeeae3, "applyDefaultEditTextInk unified with isThemeDark for dark solidHex");
+
+        ctx.resources.config.uiMode = Configuration.UI_MODE_NIGHT_YES;
+        vt.currentTheme = theme("", "#ffffff", "#0066cc");
+        vt.restyleAll();
+        check(themedPicker.inkChanged && themedPicker.ink == 0xff24231f,
+            "light canvas in system dark mode must store dark picker text");
+        vt.restyleAll();
+        check(!themedPicker.inkChanged && themedPicker.ink == 0xff24231f,
+            "the same picker ink must not trigger a rebuild");
 
         // System night mode flip with nil theme restyles mounted text-input.
         vt.currentTheme = null;
