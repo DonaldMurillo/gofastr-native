@@ -5,7 +5,7 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
+## v0.12.0 (2026-12-21)
 
 ### Upgrading
 
@@ -44,6 +44,32 @@ This repository holds two Go modules, tagged separately:
   `Secure` and `__Host-` CSRF cookie and `handler.IsHTTPS`. The host now
   wraps the server with `framework.App.WrapServer` and marks each request it
   serves as arriving over TLS.
+- Native Android: a `Composer.AutoScroll` screen whose `Screen.View` nests a
+  vertical `ViewScroll` inside the screen's scroll opens at the newest content.
+  The inner scroll is laid out at its full content height and cannot move, so
+  the renderer now pins whichever scroll view has content past its height, and
+  keeps pinning for 1.5 s while late content lays out, until the reader
+  scrolls.
+- Native Android: a live `viewPatch` follows the bottom when the reader is near
+  it, as a full refresh already did. A reader scrolled up stays put.
+- Native Android: a `Sheet` with no background of its own takes its surface
+  from the screen theme's canvas instead of the system `colorBackground`, so
+  a dark-themed app on a phone in light mode no longer shows a white frame.
+
+### Terminal apps (`tui/v0.12.0`)
+
+- No changes since `tui/v0.11.0`.
+
+### Devices and verification
+
+- The Android fixes were checked by hand on an API 34 emulator with an app
+  whose chat screen nests its scroll: opening at the newest message, a live
+  message at the bottom, a live message while scrolled up, a send from the
+  top, and the sheet surface in light mode. `scripts/android_smoke.py
+  --services` passed all 13 checks on the same emulator. API 24 is **NOT RUN**.
+- The App Store packaging checks are listed in the v0.12.0 status. Real Apple
+  Distribution signing, `altool` validation and App Store Connect upload are
+  **NOT RUN**.
 
 ## v0.11.0 (2026-12-20)
 
