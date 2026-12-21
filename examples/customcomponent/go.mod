@@ -1,20 +1,20 @@
 module github.com/DonaldMurillo/gofastr-native/examples/customcomponent
 
-go 1.27.4
+go 1.27.5
 
 require github.com/DonaldMurillo/gofastr-native v0.0.0
 
 require (
-	github.com/DonaldMurillo/gofastr v0.100.0 // indirect
+	github.com/DonaldMurillo/gofastr v0.101.0 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
 	golang.org/x/mod v0.44.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/text v0.45.0 // indirect
-	golang.org/x/tools v0.53.0 // indirect
+	golang.org/x/tools v0.54.0 // indirect
 	golang.org/x/xerrors v0.0.0-20200804184101-5ec99f83aff1 // indirect
 )
 
