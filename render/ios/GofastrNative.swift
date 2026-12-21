@@ -1347,11 +1347,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if host.active {
             componentViews?.activate(screen.components ?? [])
             viewTreeHost?.activate(screen.view, components: screen.components ?? [])
-            if composerReturnsToBottom {
-                composerReturnsToBottom = false
-                attachComposerScrollObserverIfNeeded()
-                scrollContentToBottom(animated: false)
-            }
+            returnComposerToBottomIfNeeded()
             if appeared && screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
             else if appeared && screen.list != nil && (!skipRefreshOnAppear || listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
             else if appeared && screen.table != nil && (tableNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshTable() }
@@ -3020,6 +3016,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         progressView?.update(screen.progress, animated: false)
         componentViews?.activate(screen.components ?? [])
         viewTreeHost?.activate(screen.view, components: screen.components ?? [])
+        returnComposerToBottomIfNeeded()
         liveReadRecovery.reset()
         if screen.view != nil && (readFailed || viewNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refreshViewTree() }
         else if screen.list != nil && !watchPaused && (listNeedsRefresh || renderedMutationRevision != host.mutationRevision) { refresh() }
@@ -3573,6 +3570,14 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             bottomInset: scroll.adjustedContentInset.bottom,
             threshold: threshold
         )
+    }
+
+    /// Pins a chat that was at its newest message when another screen covered it.
+    private func returnComposerToBottomIfNeeded() {
+        guard composerReturnsToBottom else { return }
+        composerReturnsToBottom = false
+        attachComposerScrollObserverIfNeeded()
+        scrollContentToBottom(animated: false)
     }
 
     private func shouldAutoScrollOnRefresh(_ composer: MobileComposer?) -> Bool {

@@ -501,6 +501,39 @@ enum ComposerChecks {
         )
         precondition(viewScroll.contentOffset.y >= pinnedAfterSend - 2, "sending a message on Screen.View with autoScroll=true must scroll to bottom after refresh (got \(viewScroll.contentOffset.y), expected >= \(pinnedAfterSend - 2))")
 
+        // Covering a chat disposes its tree. On return a chat left at the newest
+        // message is pinned there again, and a reader in history stays put.
+        func chatScroll() -> UIScrollView {
+            func search(_ root: UIView) -> UIScrollView? {
+                if let sv = root as? UIScrollView, !(sv is UITextView) { return sv }
+                return root.subviews.lazy.compactMap(search).first
+            }
+            return multiController.view.subviews.lazy.compactMap(search).first!
+        }
+        let coveredAtBottom = chatScroll()
+        multiController.viewWillDisappear(false)
+        // A smaller viewport on return tells a new pin from the restored offset.
+        multiController.view.frame = CGRect(x: 0, y: 0, width: 390, height: 600)
+        multiController.viewWillAppear(false)
+        multiController.view.layoutIfNeeded()
+        settle()
+        let returned = chatScroll()
+        precondition(returned !== coveredAtBottom, "covering the chat must remount its scroll view")
+        let returnedPin = MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: returned.contentSize.height,
+            viewportHeight: returned.bounds.height,
+            topInset: returned.adjustedContentInset.top,
+            bottomInset: returned.adjustedContentInset.bottom
+        )
+        precondition(abs(returned.contentOffset.y - returnedPin) < 2, "a chat left at the bottom must return to the bottom (got \(returned.contentOffset.y), expected \(returnedPin))")
+
+        returned.contentOffset = CGPoint(x: 0, y: 100)
+        multiController.viewWillDisappear(false)
+        multiController.viewWillAppear(false)
+        multiController.view.layoutIfNeeded()
+        settle()
+        precondition(abs(chatScroll().contentOffset.y - 100) < 1, "a chat left in history must return to the same place (got \(chatScroll().contentOffset.y))")
+
         // Real-device keyboardLayoutGuide viewport-resize regression suite.
         // Replaces bar.bottomAnchor == keyboardLayoutGuide.topAnchor with an
         // explicit controllable bottom offset constraint so we can drive real

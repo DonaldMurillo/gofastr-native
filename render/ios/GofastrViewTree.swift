@@ -367,8 +367,9 @@ final class MobileViewTreeHost: UIView {
                 layoutIfNeeded()
                 for (scrollID, sv) in scrollViewsByID where previousScrollViews[scrollID] !== sv {
                     if let saved = savedScrollOffsets[scrollID] {
-                        let maxY = max(0, sv.contentSize.height - sv.bounds.height)
-                        let maxX = max(0, sv.contentSize.width - sv.bounds.width)
+                        let inset = sv.adjustedContentInset
+                        let maxY = max(0, sv.contentSize.height - sv.bounds.height + inset.bottom)
+                        let maxX = max(0, sv.contentSize.width - sv.bounds.width + inset.right)
                         // An offset at or above the top keeps the new view's own inset position.
                         sv.contentOffset = CGPoint(x: saved.x > 0 ? min(saved.x, maxX) : sv.contentOffset.x,
                                                    y: saved.y > 0 ? min(saved.y, maxY) : sv.contentOffset.y)
@@ -1242,11 +1243,13 @@ final class MobileViewTreeHost: UIView {
                 : stack.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
         ]
         if !isHorizontal, let mh = node.style?.maxHeight, mh > 0 {
-            // Stay 1pt below UILabel's vertical compression resistance (.defaultHigh = 750)
-            // so overflowing content scrolls instead of compressing child labels, while
-            // staying well above .defaultLow (250) so short content still shrinks tightly.
+            // Stay below UILabel's vertical compression resistance (.defaultHigh = 750)
+            // so overflowing content scrolls instead of compressing child labels, and
+            // below an overlay panel's own height (749) so a list inside a full sheet
+            // shrinks before the panel scrolls. Well above .defaultLow (250), so short
+            // content still shrinks tightly.
             let hug = scroll.heightAnchor.constraint(equalTo: stack.heightAnchor)
-            hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)
+            hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 2)
             constraints.append(hug)
         }
         NSLayoutConstraint.activate(constraints)

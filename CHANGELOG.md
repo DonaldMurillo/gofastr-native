@@ -5,6 +5,17 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Fixed
+
+- UIKit: a sheet taller than its limit scrolls. Its text was squashed to fit.
+- UIKit: a composable view keeps its scroll position while another screen covers
+  it, and a chat left at the newest message returns to the newest message. Both
+  came back at the top.
+- UIKit: a composable view reads its screen again on return when its own action
+  opened the other screen, so a menu that action closed does not stay open.
+
 ## v0.12.0 (2026-12-21)
 
 ### Upgrading

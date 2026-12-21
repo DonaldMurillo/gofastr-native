@@ -3,23 +3,29 @@
 ## Unreleased
 
 iOS view trees (`render/ios`):
-- **Tall sheets**: an overlay panel at its height limit now scrolls. The panel's
-  height constraint outranked label compression resistance, so a sheet with nine
-  or more rows flattened its text instead.
+- **Tall sheets**: an overlay panel taller than its limit now scrolls. The
+  panel's height constraint outranked label compression resistance, so the text
+  was squashed instead. A `MaxHeight` scroll inside the panel still shrinks
+  before the panel scrolls.
 - **Returning to a covered screen**: a screen disposes its view tree when another
-  screen covers it and mounts it again on return. The tree now restores each
-  named scroll view's offset, and a chat left at the newest message returns to
-  the newest message. Before, every return landed at the top.
+  screen covers it and mounts it again on return. The tree now restores the
+  offset of each scroll node, and a chat left at the newest message returns to
+  the newest message. Before, every return landed at the top. An open overlay
+  panel's own scroll offset is not restored.
 - **Reading again after an action navigates**: an action that opens another
   screen can also change the one it came from, such as closing its menu. The
   view tree now reads its screen again on return. The old tree still shows until
   that read finishes.
-- **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet height and
-  the restored offset and passes on macOS. Checked on an iPhone 17 Pro simulator:
-  a nine-row sheet shows every row in full and scrolls, a chat comes back at the
-  newest message after an edit, and a scrolled thread list and home page come
-  back in place. The read after an action navigates is **NOT RUN** on a
-  simulator.
+- **Desktop**: `render/desktop` caps a sheet at 90% of the window height but its
+  panel does not scroll, so content past the cap is unreachable. It also drops
+  scroll offsets when a view host is replaced. Both predate this change.
+- **Verification**: `TestUIKitViewPrimitiveControls` covers the sheet, the nested
+  list and the restored offsets. `TestUIKitComposerRuntime` covers a chat left at
+  the bottom and one left in history. Both need macOS. Checked on an iPhone 17
+  Pro simulator: a nine-row sheet shows every row in full and scrolls, a chat
+  comes back at the newest message after an edit, and a scrolled chat and home
+  page come back in place. The nested list and the read after an action
+  navigates are **NOT RUN** on a simulator.
 
 ## v0.12.0
 

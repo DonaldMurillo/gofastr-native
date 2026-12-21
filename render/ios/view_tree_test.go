@@ -536,11 +536,13 @@ func TestUIKitViewStyleKeyboardAndTZSourceContracts(t *testing.T) {
 		t.Fatalf("applyStyle must call syncLayerGeometry() so patched gradient/blur layers resize without a bounds change")
 	}
 
-	// 2. Vertical MaxHeight scroll hug stays 1pt below UILabel compression resistance (749)
-	// and scroll views dismiss the keyboard on drag.
+	// 2. An overlay panel's height (749) and a vertical MaxHeight scroll's height (748)
+	// stay below UILabel compression resistance (750), in that order, and scroll views
+	// dismiss the keyboard on drag.
 	requireTokens(t, viewTree, "view tree scroll and keyboard dismissal contracts",
 		"scroll.keyboardDismissMode = .onDrag",
 		"hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 1)",
+		"hug.priority = UILayoutPriority(UILayoutPriority.defaultHigh.rawValue - 2)",
 		"self.endEditing(true)",
 		"window?.endEditing(true)",
 	)
