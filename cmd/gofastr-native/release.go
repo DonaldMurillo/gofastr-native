@@ -124,6 +124,7 @@ type androidSigning struct {
 type iosSigning struct {
 	teamID, identity, keychain              string
 	appProfile, shareProfile, widgetProfile string
+	forRun                                  bool
 }
 
 // releaseOptions is the validated profile and signing configuration.
@@ -226,6 +227,14 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	if android && o.release() {
 		if inside(dir, o.android.keystore) {
 			return o, "", errors.New("--keystore must not live inside --out: output directories get cleaned and shared")
+		}
+	}
+	if c.platform == "ios-sim" || c.platform == "ios-device" {
+		if a.Icon != "" && inside(dir, a.Icon) {
+			return o, "", errors.New("--icon must not live inside --out: output directories get cleaned and shared")
+		}
+		if a.IOSPrivacyManifest != "" && inside(dir, a.IOSPrivacyManifest) {
+			return o, "", errors.New("--ios-privacy-manifest must not live inside --out: output directories get cleaned and shared")
 		}
 	}
 	if c.platform == "ios-device" {
@@ -351,7 +360,8 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 
 func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) error {
 	s := iosSigning{teamID: f.teamID, identity: f.signIdentity, keychain: f.keychain,
-		appProfile: f.appProfile, shareProfile: f.shareProfile, widgetProfile: f.widgetProfile}
+		appProfile: f.appProfile, shareProfile: f.shareProfile, widgetProfile: f.widgetProfile,
+		forRun: c.sub == "run"}
 	switch {
 	case !teamIDRe.MatchString(s.teamID):
 		return errors.New("--platform ios-device requires --team-id (10 uppercase letters and digits)")

@@ -30,6 +30,8 @@ type buildFlags struct {
 	cameraUsage, microphoneUsage, urlScheme, biometricUsage         *string
 	photoLibraryUsage, speechUsage                                  *string
 	iosLocalNetworkUsage, iosBonjourServices                        *string
+	iosPrivacyManifest                                              *string
+	iosNonExemptEncryption                                          *bool
 	appGroup, device, shot, existingApp, require, icon              *string
 	pushConfig, pushLibraries                                       *string
 	playBillingConfig, playBillingLibs                              *string
@@ -82,6 +84,8 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		photoLibraryUsage:         fs.String("photo-library-usage", "", "iOS purpose text for browsing photo albums and items"),
 		iosLocalNetworkUsage:      fs.String("ios-local-network-usage", "", "iOS local network purpose text for peer-to-peer and LAN hosting"),
 		iosBonjourServices:        fs.String("ios-bonjour-services", "", "comma-separated Bonjour service types for iOS NSBonjourServices (e.g. _app._tcp,_app._udp)"),
+		iosPrivacyManifest:        fs.String("ios-privacy-manifest", "", "optional iOS PrivacyInfo.xcprivacy XML plist override"),
+		iosNonExemptEncryption:    fs.Bool("ios-non-exempt-encryption", false, "set ITSAppUsesNonExemptEncryption=true in iOS Info.plist (default false)"),
 		microphoneUsage:           fs.String("microphone-usage", "", "iOS microphone purpose string; empty disables recording"),
 		speechUsage:               fs.String("speech-usage", "", "iOS native speech recognition purpose text; requires --microphone-usage"),
 		urlScheme:                 fs.String("url-scheme", "", "application-specific deep-link scheme (native renderer)"),
@@ -110,7 +114,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		device:                    fs.String("device", "", "simulator / device / AVD"),
 		shot:                      fs.String("screenshot", "", "screenshot path"),
 		existingApp:               fs.String("app", "", "existing signed iOS device app (doctor only)"),
-		icon:                      fs.String("icon", "", "app icon: a square PNG at least 512 pixels wide (--platform macos only)"),
+		icon:                      fs.String("icon", "", "app icon: a square PNG (at least 512px for macOS, 1024px opaque for iOS)"),
 		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
 		require:                   fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:                   fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
@@ -145,6 +149,10 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	}
 	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || (*f.renderer != "native" && *f.renderer != "gpu")) {
 		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
+		return 2
+	}
+	if (sub != "build" && sub != "run") && (f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption")) {
+		fmt.Fprintln(stderr, "--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
 		return 2
 	}
 	if sub == "doctor" {
@@ -354,16 +362,41 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		}
 	}
 	if *f.icon != "" {
-		if *f.platform != "macos" {
-			fmt.Fprintln(stderr, "--icon applies only to --platform macos")
+		switch *f.platform {
+		case "macos":
+			resolved, err := checkIcon(*f.icon)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 2
+			}
+			*f.icon = resolved
+		case "ios-sim", "ios-device":
+			resolved, err := checkIOSIcon(*f.icon)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 2
+			}
+			*f.icon = resolved
+		default:
+			fmt.Fprintln(stderr, "--icon applies only to --platform macos, ios-sim, or ios-device")
 			return 2
 		}
-		resolved, err := checkIcon(*f.icon)
+	}
+	if f.given("ios-privacy-manifest") && *f.platform != "ios-sim" && *f.platform != "ios-device" {
+		fmt.Fprintln(stderr, "--ios-privacy-manifest applies only to --platform ios-sim or ios-device")
+		return 2
+	}
+	if *f.iosPrivacyManifest != "" {
+		resolved, err := checkIOSPrivacyManifest(*f.iosPrivacyManifest)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 2
 		}
-		*f.icon = resolved
+		*f.iosPrivacyManifest = resolved
+	}
+	if f.given("ios-non-exempt-encryption") && *f.platform != "ios-sim" && *f.platform != "ios-device" {
+		fmt.Fprintln(stderr, "--ios-non-exempt-encryption applies only to --platform ios-sim or ios-device")
+		return 2
 	}
 	if *f.hostTemplate != "" {
 		resolved, err := filepath.Abs(*f.hostTemplate)
@@ -402,6 +435,8 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.Contacts = *f.contacts
 	a.HostTemplate = *f.hostTemplate
 	a.Icon = *f.icon
+	a.IOSPrivacyManifest = *f.iosPrivacyManifest
+	a.IOSNonExemptEncryption = *f.iosNonExemptEncryption
 	a.NotificationAreaIcon = *f.notifyIcon
 	a.Renderer = *f.renderer
 	a.DebugTrace = *f.debugTrace

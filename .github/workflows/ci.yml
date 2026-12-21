@@ -891,6 +891,12 @@ jobs:
             -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car|Adapter|Foundation)'
           go test -v -count=1 -timeout=12m ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
 
+      - name: App Store bundle packaging
+        if: steps.gate.outputs.run_ext == 'true'
+        run: |
+          xcrun --find actool
+          go test -v -count=1 -timeout=5m ./cmd/gofastr-native -run '^TestIOSAppStoreRealActoolAndBundleVerification$'
+
       - name: Optimized UIKit WMO simulator compile
         if: steps.gate.outputs.run_uikit == 'true'
         run: go test -v -count=1 -timeout=12m ./render/ios -run '^TestFileStreamsUIKitSimulatorCompile$'

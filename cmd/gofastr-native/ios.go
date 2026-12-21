@@ -182,6 +182,12 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	}); err != nil {
 		return "", err
 	}
+	if err := addIOSIcon(r, a, work, appDir, t); err != nil {
+		return "", err
+	}
+	if err := addIOSPrivacyManifest(r, a, appDir); err != nil {
+		return "", err
+	}
 	if err := buildIOSExtensions(r, a, work, appDir, sdk, t, signer); err != nil {
 		return "", err
 	}
