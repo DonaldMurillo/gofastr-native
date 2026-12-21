@@ -2546,8 +2546,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Runnable composerTriggerQueryTask, composerTriggerSheetRefresh;
         boolean composerUpdatingInput;
         View.OnLayoutChangeListener composerScrollLayoutListener;
-        ScrollView composerSettleTarget, composerSettlePinned;
-        android.view.ViewTreeObserver.OnGlobalLayoutListener composerSettleListener;
+        ScrollView composerSettlePinned;
+        View.OnLayoutChangeListener composerSettleListener;
+        final List<View> composerSettleViews = new ArrayList<>();
         long composerSettleUntil;
         int composerSettleY;
         final List<JSONObject> composerActionModels = new ArrayList<>();
@@ -3296,18 +3297,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             View child = target.getChildAt(0);
             if (child == null) return;
             target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
-            if (composerSettleTarget != null) {
+            if (composerSettleListener != null) {
                 composerSettlePinned = target;
                 composerSettleY = target.getScrollY();
             }
         }
         void settleComposerScroll(ScrollView target) {
             releaseComposerSettle();
-            composerSettleTarget = target;
             composerSettlePinned = target;
             composerSettleUntil = android.os.SystemClock.uptimeMillis() + COMPOSER_SETTLE_MS;
             composerSettleY = target.getScrollY();
-            composerSettleListener = () -> {
+            composerSettleListener = (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
                 ScrollView pinned = composerSettlePinned;
                 if (retired || pinned == null
                         || !composerHoldsBottom(android.os.SystemClock.uptimeMillis(), composerSettleUntil, pinned.getScrollY(), composerSettleY, dp(2))) {
@@ -3317,14 +3317,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 observeComposerScrollLayout();
                 pinComposerScroll(activeComposerScrollView());
             };
-            target.getViewTreeObserver().addOnGlobalLayoutListener(composerSettleListener);
+            ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
+            for (ScrollView candidate : new ScrollView[]{target, fullBleedHost == null ? scroll : null, inner}) {
+                if (candidate == null) continue;
+                for (View watched : new View[]{candidate, candidate.getChildAt(0)}) {
+                    if (watched == null || composerSettleViews.contains(watched)) continue;
+                    watched.addOnLayoutChangeListener(composerSettleListener);
+                    composerSettleViews.add(watched);
+                }
+            }
         }
         void releaseComposerSettle() {
-            if (composerSettleTarget != null && composerSettleListener != null) {
-                android.view.ViewTreeObserver observer = composerSettleTarget.getViewTreeObserver();
-                if (observer.isAlive()) observer.removeOnGlobalLayoutListener(composerSettleListener);
+            if (composerSettleListener != null) {
+                for (View watched : composerSettleViews) watched.removeOnLayoutChangeListener(composerSettleListener);
             }
-            composerSettleTarget = null;
+            composerSettleViews.clear();
             composerSettlePinned = null;
             composerSettleListener = null;
         }
@@ -4233,7 +4240,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { detachComposerScrollListener(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static final class ComposerTokenSpan extends android.text.style.ReplacementSpan {
         final String label;
