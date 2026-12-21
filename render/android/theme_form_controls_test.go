@@ -32,6 +32,12 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	if !strings.Contains(viewTree, "if (themeChanged) {\n                    restyleTextInputs(rootMounted);") {
 		t.Fatalf("ViewTree reconcileTree must restyle mounted text-input nodes when theme or night mode changes")
 	}
+	picker := javaSectionBetween(t, viewTree, "    private final class PickerControl {", "    private static int contrastInk(")
+	for _, want := range []string{"isThemeDark(currentTheme)", "rebuild |= nextInk != ink;", "contrastInk(tint), ink }", "setTextColor(ink)"} {
+		if !strings.Contains(picker, want) {
+			t.Fatalf("a picker must take its text color from the screen's theme, missing %q", want)
+		}
+	}
 
 	activityBytes, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
@@ -519,11 +525,17 @@ final class ViewTree {
         final EditText edit = new EditText();
     }
 
+    static final class PickerControl {
+        int configured;
+        void configure(JSONObject node) { configured++; }
+    }
+
     static final class MountedNode {
         final String kind;
         JSONObject node;
         final View view;
         TextInputControl textInput;
+        PickerControl picker;
         Drawable nativeBackground;
         int[] nativePadding;
         final List<MountedNode> children = new ArrayList<>();
@@ -724,7 +736,10 @@ public final class ThemeControlsFixture {
 
         // Theme change (dark solidHex with empty appearance) without node JSON change restyles mounted text-input.
         vt.currentTheme = theme("", "#0b0e14", "#6366f1");
+        ViewTree.PickerControl themedPicker = new ViewTree.PickerControl();
+        vt.rootMounted.picker = themedPicker;
         vt.restyleAll();
+        check(themedPicker.configured == 1, "a theme change must recolor a mounted picker");
         GradientDrawable restyledBg = (GradientDrawable) edit.getBackground();
         check(restyledBg.fillColor == 0xff1f2127, "restyled dark solidHex surface = " + Integer.toHexString(restyledBg.fillColor));
         check(restyledBg.strokeColor == 0xff32353a, "restyled dark solidHex border = " + Integer.toHexString(restyledBg.strokeColor));

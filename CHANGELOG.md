@@ -19,6 +19,10 @@ This repository holds two Go modules, tagged separately:
 - UIKit: a composable view with live updates opens its screen again when Go
   refuses to watch it, once. It used to read and watch the same retired screen
   in a loop, thousands of requests in a few seconds after a return.
+- Android: returning to a screen with live updates no longer leaves "This live
+  read belongs to an obsolete screen." on it.
+- Android: a view picker's labels follow the screen's theme. On a dark screen
+  with the phone in light mode, the unselected ones were black.
 
 ## v0.12.0 (2026-12-21)
 
