@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+Native Android composer `AutoScroll` (`render/android`):
+- **Nested scroll target**: when a `Screen.View` puts a vertical `ViewScroll`
+  inside the screen's own scroll, the inner one is laid out at its full content
+  height and cannot move. The renderer now pins whichever of the two has
+  content past its height, so a chat screen opens at the newest message instead
+  of the oldest.
+- **Late layout**: the bottom pin repeats on each layout pass for 1.5 s after a
+  screen opens or a send lands, and stops as soon as the reader scrolls away.
+- **Live view patches**: a `viewPatch` from the live watch now follows the bottom
+  when the reader is near it, matching a full refresh. A reader scrolled up into
+  history stays put.
+- **Verification**: `TestAndroidComposerContracts` and
+  `TestAndroidComposerHelpersJVM` cover the new helpers and the patch path. Checked
+  by hand on an API 34 emulator with a 30-message channel: opens at the newest
+  message, a live message while at the bottom comes into view, a live message
+  while scrolled to the top leaves the reader there, a send from the top lands
+  at the bottom. `scripts/android_smoke.py --services` passed all 13 checks on
+  the same API 34 emulator. API 24 on an emulator or device is **NOT RUN**.
+
 iOS App Store distribution packaging (`cmd/gofastr-native`):
 - **Provisioning and signing (`ios_provisioning.go`, `ios_release.go`,
   `doctor_ios_device.go`)**: `--platform ios-device --profile release` now

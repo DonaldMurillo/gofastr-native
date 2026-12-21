@@ -52,6 +52,11 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`static boolean composerActionCanRun(JSONObject composer, JSONObject action, boolean canAct, boolean sending)`,
 		`static int composerPinnedScrollY(int contentBottom, int scrollHeight, int paddingBottom)`,
 		`static boolean composerShouldPinOnViewportShrink(`,
+		`static boolean composerHoldsBottom(long now, long settleUntil, int scrollY, int pinnedY, int slopPx)`,
+		`target.getViewTreeObserver().addOnGlobalLayoutListener(composerSettleListener);`,
+		`settleComposerScroll(target);`,
+		`static boolean composerPrefersInnerScroll(int innerContent, int innerHeight, int outerContent, int outerHeight)`,
+		`pinComposerScroll(activeComposerScrollView());`,
 		`InputType.TYPE_TEXT_FLAG_MULTI_LINE`,
 		`EditorInfo.IME_ACTION_NONE`,
 		`"native.composer.action." + id`,
@@ -84,6 +89,10 @@ func TestAndroidComposerContracts(t *testing.T) {
 	}
 	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
 		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
+	}
+	patched := javaSectionBetween(t, text, "                    if (f.viewTree.applyPatch(patch)) {", "                JSONObject updated = reply.optJSONObject(\"screen\");")
+	if !strings.Contains(patched, `if (f.shouldAutoScrollOnRefresh(f.screen.optJSONObject("composer"))) f.scrollContentToBottom();`) {
+		t.Errorf("a live view patch must follow the bottom like a full refresh does:\n%s", patched)
 	}
 	syncBar := javaSectionBetween(t, text, "        void syncComposerBar(", "        void reconcileComponents()")
 	if strings.Contains(syncBar, "composerInput.setOnFocusChangeListener(") {
@@ -294,6 +303,14 @@ public class ComposerHelpersFixture {
         check(composerShouldAutoScrollOnRefresh(def, true, false, true), "near-bottom refresh triggers autoScroll");
         check(!composerShouldAutoScrollOnRefresh(def, true, false, false), "scrolled-up refresh does not fight user scroll");
         check(!composerShouldAutoScrollOnRefresh(legacy, false, true, true), "autoScroll=false never auto-scrolls");
+        check(composerHoldsBottom(1000, 1500, 0, 0, 4), "content laid out after the first pin is pinned again");
+        check(composerHoldsBottom(1000, 1500, 902, 900, 4), "a clamped pin within slop still holds");
+        check(!composerHoldsBottom(1000, 1500, 300, 900, 4), "a reader who scrolled away is left alone");
+        check(!composerHoldsBottom(1600, 1500, 900, 900, 4), "the hold ends once the settle window passes");
+        check(composerPrefersInnerScroll(3000, 1200, 1300, 1600), "a bounded inner scroll with overflow is the one to pin");
+        check(!composerPrefersInnerScroll(8799, 8799, 8909, 1668), "an inner scroll as tall as its content yields to the outer screen scroll");
+        check(composerPrefersInnerScroll(0, 0, 0, 0), "before layout the inner scroll stays the default");
+        check(composerPrefersInnerScroll(500, 500, 600, 1600), "when nothing overflows the inner scroll stays the default");
 
         check(!composerSettledAccepted(new JSONObject(` + replies["reject-action"] + `)), "a rejected action reply must not clear the text");
         check(!composerSettledAccepted(new JSONObject(` + replies["reject-complete"] + `)), "a rejected complete reply must not clear the text");

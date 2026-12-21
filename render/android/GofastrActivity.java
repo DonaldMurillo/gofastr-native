@@ -2217,6 +2217,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         f.viewRevision = nextRevision;
                         JSONObject patchedTree = f.viewTree.currentTree();
                         if (patchedTree != null) put(f.screen, "view", patchedTree);
+                        if (f.shouldAutoScrollOnRefresh(f.screen.optJSONObject("composer"))) f.scrollContentToBottom();
                         if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
                         stopWatch();
                         if (foreground && !f.busy) watch(f);
@@ -2518,6 +2519,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (composer == null || newScrollHeight <= 0 || newScrollHeight >= oldScrollHeight) return false;
         return composerIsNearBottom(contentBottom, oldScrollHeight, paddingBottom, oldScrollY, thresholdPx);
     }
+    static final long COMPOSER_SETTLE_MS = 1500;
+    static boolean composerPrefersInnerScroll(int innerContent, int innerHeight, int outerContent, int outerHeight) {
+        if (innerContent > innerHeight) return true;
+        return outerContent <= outerHeight;
+    }
+    static boolean composerHoldsBottom(long now, long settleUntil, int scrollY, int pinnedY, int slopPx) {
+        return now <= settleUntil && Math.abs(scrollY - pinnedY) <= slopPx;
+    }
     static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom) {
         if (composer == null || !composer.optBoolean("autoScroll", false)) return false;
         if (pendingSendScroll || !didInitialAutoScroll) return true;
@@ -2537,6 +2546,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Runnable composerTriggerQueryTask, composerTriggerSheetRefresh;
         boolean composerUpdatingInput;
         View.OnLayoutChangeListener composerScrollLayoutListener;
+        ScrollView composerSettleTarget, composerSettlePinned;
+        android.view.ViewTreeObserver.OnGlobalLayoutListener composerSettleListener;
+        long composerSettleUntil;
+        int composerSettleY;
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
         String composerActionsSignature = "";
@@ -3209,11 +3222,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             return false;
         }
         ScrollView activeComposerScrollView() {
-            if (viewTree != null) {
-                ScrollView vtScroll = viewTree.primaryVerticalScrollView();
-                if (vtScroll != null) return vtScroll;
-            }
-            return fullBleedHost == null ? scroll : null;
+            ScrollView outer = fullBleedHost == null ? scroll : null;
+            ScrollView inner = viewTree == null ? null : viewTree.primaryVerticalScrollView();
+            if (inner == null || outer == null) return inner != null ? inner : outer;
+            View innerChild = inner.getChildAt(0), outerChild = outer.getChildAt(0);
+            int innerContent = innerChild == null ? 0 : innerChild.getBottom() + inner.getPaddingBottom();
+            int outerContent = outerChild == null ? 0 : outerChild.getBottom() + outer.getPaddingBottom();
+            return composerPrefersInnerScroll(innerContent, inner.getHeight(), outerContent, outer.getHeight()) ? inner : outer;
         }
         void detachComposerScrollListener() {
             if (composerScrollObserved != null && composerScrollLayoutListener != null) {
@@ -3273,14 +3288,45 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void scrollContentToBottom() {
             ScrollView target = activeComposerScrollView();
             if (target == null) return;
-            target.post(() -> {
-                if (!retired && target.getChildCount() > 0) {
-                    View child = target.getChildAt(0);
-                    if (child != null) {
-                        target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
-                    }
+            settleComposerScroll(target);
+            target.post(() -> pinComposerScroll(activeComposerScrollView()));
+        }
+        void pinComposerScroll(ScrollView target) {
+            if (retired || target == null || target.getChildCount() == 0) return;
+            View child = target.getChildAt(0);
+            if (child == null) return;
+            target.scrollTo(0, composerPinnedScrollY(child.getBottom(), target.getHeight(), target.getPaddingBottom()));
+            if (composerSettleTarget != null) {
+                composerSettlePinned = target;
+                composerSettleY = target.getScrollY();
+            }
+        }
+        void settleComposerScroll(ScrollView target) {
+            releaseComposerSettle();
+            composerSettleTarget = target;
+            composerSettlePinned = target;
+            composerSettleUntil = android.os.SystemClock.uptimeMillis() + COMPOSER_SETTLE_MS;
+            composerSettleY = target.getScrollY();
+            composerSettleListener = () -> {
+                ScrollView pinned = composerSettlePinned;
+                if (retired || pinned == null
+                        || !composerHoldsBottom(android.os.SystemClock.uptimeMillis(), composerSettleUntil, pinned.getScrollY(), composerSettleY, dp(2))) {
+                    releaseComposerSettle();
+                    return;
                 }
-            });
+                observeComposerScrollLayout();
+                pinComposerScroll(activeComposerScrollView());
+            };
+            target.getViewTreeObserver().addOnGlobalLayoutListener(composerSettleListener);
+        }
+        void releaseComposerSettle() {
+            if (composerSettleTarget != null && composerSettleListener != null) {
+                android.view.ViewTreeObserver observer = composerSettleTarget.getViewTreeObserver();
+                if (observer.isAlive()) observer.removeOnGlobalLayoutListener(composerSettleListener);
+            }
+            composerSettleTarget = null;
+            composerSettlePinned = null;
+            composerSettleListener = null;
         }
         void refreshComposerTheme() {
             if (composerCard != null && composerCardMode) {
