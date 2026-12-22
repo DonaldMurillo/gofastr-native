@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -90,10 +91,11 @@ func (d *tone) level(hertz float64) float64 {
 }
 
 type room struct {
-	server *httptest.Server
-	mu     sync.Mutex
-	status int
-	page   string
+	server  *httptest.Server
+	mu      sync.Mutex
+	status  int
+	page    string
+	sockets []net.Conn
 }
 
 func newRoom(t *testing.T) *room {
@@ -117,7 +119,15 @@ func newRoom(t *testing.T) *room {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = io.WriteString(w, r.page)
 	}))
-	r.server = httptest.NewServer(routes)
+	r.server = httptest.NewUnstartedServer(routes)
+	r.server.Config.ConnState = func(conn net.Conn, state http.ConnState) {
+		if state == http.StateHijacked {
+			r.mu.Lock()
+			r.sockets = append(r.sockets, conn)
+			r.mu.Unlock()
+		}
+	}
+	r.server.Start()
 	t.Cleanup(func() { signaler.Close(); r.server.Close() })
 	return r
 }
@@ -240,9 +250,29 @@ func TestTheServerComesBack(t *testing.T) {
 	r := newRoom(t)
 	ada, bo := &tone{hertz: 440}, &tone{hertz: 700}
 	a := r.join(t, "ada", ada)
-	r.join(t, "bo", bo)
+	b := r.join(t, "bo", bo)
 	eventually(t, "they hear each other", func() bool { return ada.level(700) > 3000 && bo.level(440) > 3000 })
-	r.server.CloseClientConnections()
+
+	// httptest does not close connections once the server has upgraded them.
+	r.mu.Lock()
+	sockets := append([]net.Conn(nil), r.sockets...)
+	r.status = http.StatusServiceUnavailable
+	r.mu.Unlock()
+	for _, conn := range sockets {
+		_ = conn.Close()
+	}
+	eventually(t, "both calls lose signaling", func() bool {
+		return a.State().Phase == voice.Reconnecting && b.State().Phase == voice.Reconnecting
+	})
+	r.mu.Lock()
+	r.status = 0
+	r.mu.Unlock()
+	eventually(t, "both calls use new signaling sockets", func() bool {
+		r.mu.Lock()
+		connected := len(r.sockets) >= len(sockets)+2
+		r.mu.Unlock()
+		return connected && a.State().Phase == voice.Connected && b.State().Phase == voice.Connected
+	})
 	eventually(t, "they hear each other again", func() bool {
 		s := a.State()
 		return s.Phase == voice.Connected && len(s.Peers) == 1 && s.Peers[0].Connected && ada.level(700) > 3000 && bo.level(440) > 3000

@@ -39,6 +39,7 @@ import (
 
 const (
 	maxMessageBytes = 64 * 1024
+	maxSignalQueue  = 64
 	maxPeers        = 16
 	maxPendingICE   = 64
 	maxRetries      = 8
@@ -129,7 +130,7 @@ type Call struct {
 	pending  []int16
 
 	// Owned by the run goroutine.
-	conn  *wsclient.Conn
+	conn  *signalingConn
 	self  peerInfo
 	peers map[string]*peer
 	ice   []webrtc.ICEServer
@@ -296,9 +297,6 @@ func (c *Call) run() {
 		}
 		c.report()
 	}
-	if c.conn != nil {
-		c.conn.CloseWithCode(1000, "hangup")
-	}
 	for _, p := range c.peers {
 		_ = p.pc.Close()
 	}
@@ -369,6 +367,42 @@ func (c *Call) fill(pcm []int16) {
 	c.guard.heard(rms(pcm))
 }
 
+type signalingConn struct {
+	socket   *wsclient.Conn
+	outbound chan string
+	writing  sync.Mutex
+}
+
+func (s *signalingConn) write(ctx context.Context, done <-chan struct{}) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case text := <-s.outbound:
+			s.writing.Lock()
+			err := s.socket.WriteText(text)
+			s.writing.Unlock()
+			if err != nil {
+				s.socket.CloseImmediate()
+				return
+			}
+		}
+	}
+}
+
+func (s *signalingConn) hangup() {
+	if !s.writing.TryLock() {
+		// An in-flight write can be waiting on the server. Close the socket
+		// directly to release it.
+		s.socket.CloseImmediate()
+		return
+	}
+	defer s.writing.Unlock()
+	s.socket.CloseWithCode(1000, "hangup")
+}
+
 // connect keeps the room's socket open. Sound goes on between people while it
 // reconnects.
 func (c *Call) connect() {
@@ -376,21 +410,31 @@ func (c *Call) connect() {
 		conn, err := wsclient.Dial(c.ctx, c.cfg.URL, c.cfg.AuthToken, maxMessageBytes)
 		code := 1006
 		if err == nil {
-			stop := context.AfterFunc(c.ctx, func() { conn.CloseWithCode(1000, "hangup") })
-			c.do(func() { c.conn = conn })
+			link := &signalingConn{socket: conn, outbound: make(chan string, maxSignalQueue)}
+			stop := context.AfterFunc(c.ctx, link.hangup)
+			connDone, writerDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(writerDone)
+				link.write(c.ctx, connDone)
+			}()
+			c.do(func() { c.conn = link })
 			for {
 				text, closed, readErr := conn.ReadText()
 				if readErr != nil {
 					code, err = closed, readErr
 					break
 				}
-				retry = 0
-				c.do(func() { c.receive(text) })
+				if message := decodeSignal(text); message != nil {
+					retry = 0
+					c.do(func() { c.receive(message) })
+				}
 			}
 			stop()
+			close(connDone)
 			conn.CloseImmediate()
+			<-writerDone
 			c.do(func() {
-				if c.conn == conn {
+				if c.conn == link {
 					c.conn = nil
 				}
 			})
@@ -408,10 +452,12 @@ func (c *Call) connect() {
 			c.fail(fmt.Errorf("voice: no connection to the call: %w", err))
 			return
 		}
-		c.update(func(s *State) {
-			if s.Phase == Connected {
-				s.Phase = Reconnecting
-			}
+		c.do(func() {
+			c.update(func(s *State) {
+				if s.Phase == Connected {
+					s.Phase = Reconnecting
+				}
+			})
 		})
 		select {
 		case <-c.ctx.Done():
@@ -446,8 +492,15 @@ func (c *Call) send(message map[string]any) {
 		return
 	}
 	data, err := json.Marshal(message)
-	if err == nil && c.conn.WriteText(string(data)) != nil {
-		c.conn.CloseImmediate()
+	if err != nil {
+		return
+	}
+	select {
+	case c.conn.outbound <- string(data):
+	default:
+		// Missing a signal can leave peers waiting for an answer. Reconnect
+		// for a fresh snapshot rather than dropping a message silently.
+		go c.conn.socket.CloseImmediate()
 		c.conn = nil
 	}
 }
@@ -461,28 +514,48 @@ func (c *Call) sendStatus() {
 	c.send(map[string]any{"kind": "status", "data": map[string]bool{"muted": s.Muted || s.Microphone != nil, "video": false, "sharing": false}})
 }
 
-func (c *Call) receive(text string) {
-	var message struct {
-		Type    string `json:"type"`
-		Payload struct {
-			peerInfo
-			Self       *peerInfo          `json:"self"`
-			Peers      []peerInfo         `json:"peers"`
-			ICEServers []webrtc.ICEServer `json:"iceServers"`
-			From       string             `json:"from"`
-			Type       string             `json:"type"`
-			Data       json.RawMessage    `json:"data"`
-		} `json:"payload"`
+type signalMessage struct {
+	Type    string `json:"type"`
+	Payload *struct {
+		peerInfo
+		Self       *peerInfo          `json:"self"`
+		Peers      []peerInfo         `json:"peers"`
+		ICEServers []webrtc.ICEServer `json:"iceServers"`
+		From       string             `json:"from"`
+		Type       string             `json:"type"`
+		Data       json.RawMessage    `json:"data"`
+	} `json:"payload"`
+}
+
+func decodeSignal(text string) *signalMessage {
+	var message signalMessage
+	if json.Unmarshal([]byte(text), &message) != nil || message.Payload == nil {
+		return nil
 	}
-	if json.Unmarshal([]byte(text), &message) != nil {
-		return
+	switch message.Type {
+	case "snapshot":
+		if message.Payload.Self == nil || message.Payload.Self.ID == "" {
+			return nil
+		}
+	case "join", "leave", "status":
+		if message.Payload.ID == "" {
+			return nil
+		}
+	case "signal":
+		if message.Payload.From == "" || message.Payload.Type == "" {
+			return nil
+		}
+	case "roster", "iceServers":
+	default:
+		return nil
 	}
+	return &message
+}
+
+func (c *Call) receive(message *signalMessage) {
 	p := message.Payload
 	switch message.Type {
 	case "snapshot":
-		if p.Self == nil {
-			return
-		}
 		if c.self.ID != "" && c.self.Order != p.Self.Order {
 			for id := range c.peers {
 				c.remove(id)
