@@ -166,6 +166,42 @@
     return out;
   };
 
+  // Shows each known link of a stored text as its label.
+  const tokenize = (text, known) => {
+    let displayText = '';
+    const tokens = [];
+    // Where each token is next, so no part of the text is searched twice.
+    const next = known.map(token => text.indexOf(token.text));
+    for (let pos = 0; pos < text.length;) {
+      let at = -1;
+      let found = null;
+      for (let n = 0; n < known.length; n++) {
+        const token = known[n];
+        if (next[n] >= 0 && next[n] < pos) next[n] = text.indexOf(token.text, pos);
+        const i = next[n];
+        if (i >= 0 && (at < 0 || i < at || (i === at && token.text.length > found.text.length))) { at = i; found = token; }
+      }
+      if (!found) { displayText += text.slice(pos); break; }
+      displayText += text.slice(pos, at);
+      tokens.push({ start: displayText.length, end: displayText.length + found.label.length, label: found.label, wire: found.text, tint: found.tint });
+      displayText += found.label;
+      pos = at + found.text.length;
+    }
+    return { displayText, tokens };
+  };
+
+  // Where an offset in the stored text is on screen. Inside a link it is after its label.
+  const shownOffset = (block, offset) => {
+    let shift = 0;
+    for (const token of block.tokens) {
+      const start = token.start + shift;
+      if (offset <= start) break;
+      if (offset < start + token.wire.length) return token.end;
+      shift += token.wire.length - token.label.length;
+    }
+    return offset - shift;
+  };
+
   const syncBlockTokensOnEdit = (block, input) => {
     const next = typeof input.value === 'string' ? input.value : '';
     const prev = typeof block.displayText === 'string' ? block.displayText : block.text;
@@ -534,6 +570,12 @@
       return markdown;
     };
     const markdown = checkedMarkdown(doc.markdown);
+    const tokens = (Array.isArray(doc.tokens) ? doc.tokens : []).map(token => {
+      if (!token || typeof token.label !== 'string' || !token.label.trim() || typeof token.text !== 'string' || !token.text.trim()) {
+        throw new Error('Invalid blockeditor token.');
+      }
+      return { label: token.label, text: token.text, tint: isValidHexColorRGB(token.tint) ? token.tint : '' };
+    });
     const draft = doc.draft && typeof doc.draft === 'object'
       ? { title: typeof doc.draft.title === 'string' ? doc.draft.title : '', markdown: checkedMarkdown(doc.draft.markdown) }
       : null;
@@ -656,6 +698,7 @@
       saveSession,
       revision,
       autoSave: Boolean(doc.autoSave),
+      tokens,
       draft,
       triggers,
       toolbarActions,
@@ -679,10 +722,9 @@
     const initBlock = b => ({
       kind: b.kind,
       text: b.text || '',
-      displayText: b.text || '',
       checked: Boolean(b.checked),
       language: b.language || '',
-      tokens: [],
+      ...(b.kind === 'code' ? { displayText: b.text || '', tokens: [] } : tokenize(b.text || '', doc.tokens)),
     });
     let blocks = parseMarkdown(doc.markdown).map(initBlock);
     if (!doc.readOnly && blocks.length === 0) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
@@ -1937,6 +1979,7 @@
         end = blockInputs[focused].selectionEnd;
         if (shown[target] !== block) {
           start = serializeBlockText({ ...block, displayText: blockInputs[focused].value.slice(0, start) }).length;
+          if (shown[target]) start = shownOffset(shown[target], start);
           end = start;
         }
       }

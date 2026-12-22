@@ -316,6 +316,7 @@ final class BlockEditorCore {
         final String revision;
         final boolean autoSave;
         final Draft draft;
+        final List<Token> tokens;
         final List<Trigger> triggers;
         final List<ToolbarAction> toolbarActions;
 
@@ -329,7 +330,7 @@ final class BlockEditorCore {
             String placeholder,
             String saveSession
         ) {
-            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", false, null, null, null);
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", false, null, null, null, null);
         }
 
         DocumentData(
@@ -344,6 +345,7 @@ final class BlockEditorCore {
             String revision,
             boolean autoSave,
             Draft draft,
+            List<Token> tokens,
             List<Trigger> triggers,
             List<ToolbarAction> toolbarActions
         ) {
@@ -375,6 +377,7 @@ final class BlockEditorCore {
             this.revision = rev;
             this.autoSave = autoSave;
             this.draft = draft;
+            this.tokens = tokens == null ? Collections.emptyList() : tokens;
             this.triggers = safeTriggers;
             this.toolbarActions = safeToolbarActions;
         }
@@ -589,6 +592,69 @@ final class BlockEditorCore {
         }
         prefixMatches.addAll(otherMatches);
         return prefixMatches;
+    }
+
+    /** A link the editor shows as its label. */
+    static final class Token {
+        final String label;
+        final String text;
+        final String tint;
+
+        Token(String label, String text, String tint) {
+            this.label = label == null ? "" : label;
+            this.text = text == null ? "" : text;
+            this.tint = tint == null ? "" : tint;
+            if (this.label.trim().isEmpty() || this.text.trim().isEmpty()) {
+                throw new IllegalArgumentException("Invalid blockeditor token");
+            }
+        }
+    }
+
+    /** A stored text as shown, with where each token is. */
+    static final class ShownText {
+        final StringBuilder text = new StringBuilder();
+        final List<Token> tokens = new ArrayList<>();
+        final List<Integer> starts = new ArrayList<>();
+
+        ShownText(String stored, List<Token> known) {
+            // Where each token is next, so no part of the text is searched twice.
+            int[] next = new int[known.size()];
+            for (int n = 0; n < next.length; n++) next[n] = stored.indexOf(known.get(n).text);
+            int pos = 0;
+            while (pos < stored.length()) {
+                int at = -1;
+                Token found = null;
+                for (int n = 0; n < next.length; n++) {
+                    Token token = known.get(n);
+                    if (next[n] >= 0 && next[n] < pos) next[n] = stored.indexOf(token.text, pos);
+                    int i = next[n];
+                    if (i >= 0 && (at < 0 || i < at || (i == at && token.text.length() > found.text.length()))) {
+                        at = i;
+                        found = token;
+                    }
+                }
+                if (found == null) break;
+                text.append(stored, pos, at);
+                tokens.add(found);
+                starts.add(text.length());
+                text.append(found.label);
+                pos = at + found.text.length();
+            }
+            text.append(stored, pos, stored.length());
+        }
+
+        /** Where an offset in the stored text is on screen. Inside a link it is after its label. */
+        int offset(int stored) {
+            int shift = 0;
+            for (int i = 0; i < tokens.size(); i++) {
+                Token token = tokens.get(i);
+                int start = starts.get(i) + shift;
+                if (stored <= start) break;
+                if (stored < start + token.text.length()) return starts.get(i) + token.label.length();
+                shift += token.text.length() - token.label.length();
+            }
+            return stored - shift;
+        }
     }
 
     static String serializeTokenizedText(String displayText, List<int[]> tokenBounds, List<String> tokenWireValues) {

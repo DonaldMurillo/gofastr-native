@@ -160,6 +160,52 @@ struct GofastrBlockToolbarAction: Decodable, Equatable {
     let event: String?
 }
 
+/// A link the editor shows as its label.
+struct GofastrBlockEditorToken: Decodable, Equatable {
+    let label: String
+    let text: String
+    let tint: String?
+
+    /// A stored text cut into plain text and tokens.
+    static func split(_ stored: String, known: [GofastrBlockEditorToken]) -> [(text: String, token: GofastrBlockEditorToken?)] {
+        var parts: [(text: String, token: GofastrBlockEditorToken?)] = []
+        var rest = stored[...]
+        // Where each token is next, so no part of the text is searched twice.
+        var next = known.map { stored.range(of: $0.text, options: .literal) }
+        while !rest.isEmpty {
+            var best: (range: Range<String.Index>, token: GofastrBlockEditorToken)?
+            for (n, token) in known.enumerated() {
+                if let last = next[n], last.lowerBound < rest.startIndex {
+                    next[n] = stored.range(of: token.text, options: .literal, range: rest.startIndex..<stored.endIndex)
+                }
+                guard let range = next[n] else { continue }
+                if let found = best, (range.lowerBound, found.token.text.utf8.count) >= (found.range.lowerBound, token.text.utf8.count) { continue }
+                best = (range, token)
+            }
+            guard let best else { break }
+            if best.range.lowerBound > rest.startIndex { parts.append((String(rest[..<best.range.lowerBound]), nil)) }
+            parts.append((best.token.text, best.token))
+            rest = rest[best.range.upperBound...]
+        }
+        if !rest.isEmpty { parts.append((String(rest), nil)) }
+        return parts
+    }
+
+    /// Where a UTF-16 offset in the stored text is on screen, given how long
+    /// each token is there. Inside a link it is after its label.
+    static func offset(_ stored: Int, in parts: [(text: String, token: GofastrBlockEditorToken?)], shownLength: (GofastrBlockEditorToken) -> Int) -> Int {
+        var left = stored
+        var shown = 0
+        for part in parts {
+            if left <= 0 { break }
+            let length = part.text.utf16.count
+            shown += part.token.map(shownLength) ?? min(left, length)
+            left -= length
+        }
+        return shown
+    }
+}
+
 /// Unsaved text a new editor opens with.
 struct GofastrBlockEditorDraft: Decodable, Equatable {
     let title: String?
@@ -188,6 +234,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     let saveSession: String?
     let autoSave: Bool?
     let draft: GofastrBlockEditorDraft?
+    let tokens: [GofastrBlockEditorToken]?
     let triggers: [GofastrBlockTrigger]?
     let toolbarActions: [GofastrBlockToolbarAction]?
 
@@ -231,7 +278,8 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
             throw MobileComponentFailure.invalidPayload
         }
         let doc = try JSONDecoder().decode(Self.self, from: Data(payload.utf8))
-        guard Self.isSafeToken(doc.id) else {
+        guard Self.isSafeToken(doc.id),
+              (doc.tokens ?? []).allSatisfy({ !$0.label.isEmpty && !$0.text.isEmpty }) else {
             throw MobileComponentFailure.invalidPayload
         }
         if let revision = doc.revision, !revision.isEmpty {
@@ -2373,6 +2421,7 @@ private final class GofastrBlockRowView: UIView {
     private var onDeleteDivider: () -> Void
     private var onBackspaceAtStart: () -> Void
     private var onAtomicTokenDelete: (NSRange) -> Bool
+    private let tokens: () -> [GofastrBlockEditorToken]
 
     init(
         block: GofastrEditorBlock,
@@ -2385,8 +2434,10 @@ private final class GofastrBlockRowView: UIView {
         onToggleCheck: @escaping () -> Void,
         onDeleteDivider: @escaping () -> Void,
         onBackspaceAtStart: @escaping () -> Void,
-        onAtomicTokenDelete: @escaping (NSRange) -> Bool
+        onAtomicTokenDelete: @escaping (NSRange) -> Bool,
+        tokens: @escaping () -> [GofastrBlockEditorToken]
     ) {
+        self.tokens = tokens
         self.blockID = block.id
         self.kind = block.kind
         self.onToggleCheck = onToggleCheck
@@ -2480,7 +2531,7 @@ private final class GofastrBlockRowView: UIView {
 
         let previousRange = tv.selectedRange
         if GofastrBlockTokenCodec.serialize(tv.attributedText) != block.text {
-            tv.text = block.text
+            show(block.text, in: tv, checked: block.checked)
         }
         tv.isEditable = editable
         tv.delegate = delegate
@@ -2683,10 +2734,29 @@ private final class GofastrBlockRowView: UIView {
         invalidateIntrinsicContentSize()
     }
 
+    /// Shows a stored text, with the links the document names as their labels.
+    private func show(_ stored: String, in tv: GofastrBlockTextView, checked: Bool) {
+        let parts = kind == .code ? [] : GofastrBlockEditorToken.split(stored, known: tokens())
+        guard parts.contains(where: { $0.token != nil }) else {
+            tv.text = stored
+            return
+        }
+        let shown = NSMutableAttributedString()
+        for part in parts {
+            if let token = part.token {
+                shown.append(GofastrInlineStyler.makeTokenAttributedString(
+                    label: token.label, wireText: token.text, tintHex: token.tint, kind: kind, checked: checked, accent: tintColor))
+            } else {
+                shown.append(NSAttributedString(string: part.text, attributes: GofastrInlineStyler.baseAttributes(for: kind, checked: checked)))
+            }
+        }
+        tv.attributedText = shown
+    }
+
     func updateTextInPlace(_ text: String, checked: Bool) {
         guard let tv = textView else { return }
         if GofastrBlockTokenCodec.serialize(tv.attributedText) != text {
-            tv.text = text
+            show(text, in: tv, checked: checked)
         }
         GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: kind, checked: checked, accent: tintColor)
         tv.typingAttributes = GofastrInlineStyler.baseAttributes(for: kind, checked: checked)
@@ -3024,7 +3094,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
            !kept.contains(old[at].id),
            let to = GofastrBlockEditorTextBase.follow(at, from: old, to: next) {
             let shown = textView.attributedText.attributedSubstring(from: NSRange(location: 0, length: textView.selectedRange.location))
-            focus = (next[to].id, (GofastrBlockTokenCodec.serialize(shown) as NSString).length)
+            let stored = (GofastrBlockTokenCodec.serialize(shown) as NSString).length
+            let known = next[to].kind == .code ? [] : document.tokens ?? []
+            focus = (next[to].id, GofastrBlockEditorToken.offset(stored, in: GofastrBlockEditorToken.split(next[to].text, known: known)) {
+                // The space a shown label takes.
+                GofastrInlineStyler.makeTokenAttributedString(
+                    label: $0.label, wireText: $0.text, tintHex: nil, kind: next[to].kind, checked: false, accent: .label).length
+            })
         }
         blocks = next
         // Stale rows leave the window last, so the keyboard stays up while the
@@ -3459,7 +3535,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             onBackspaceAtStart: { [weak self] in self?.handleBackspaceAtStart(blockID: block.id) },
             onAtomicTokenDelete: { [weak self] tokenRange in
                 self?.deleteTokenRange(blockID: block.id, range: tokenRange) ?? false
-            }
+            },
+            tokens: { [weak self] in self?.document.tokens ?? [] }
         )
     }
 
