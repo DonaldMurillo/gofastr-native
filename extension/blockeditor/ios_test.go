@@ -781,6 +781,16 @@ func runChecks(_ e: EditorDriver) {
     e.areas[2].insertText("x")
     check(e.texts == ["Zero", "One", "Oh Two x"], "the next word follows its space, got \(e.texts)")
 
+    for (id, space) in [("full-width-space", "\u{3000}"), ("no-break-space", "\u{00a0}")] {
+        e.open(id, "東京")
+        e.type(space, in: 0)
+        e.show("見出し\n\n東京", revision: "v2", id: id)
+        e.settle()
+        check(e.texts == ["見出し", "東京" + space] && e.focused == 1, "the typed space stays in its paragraph, got \(e.texts)")
+        e.areas[1].insertText("駅")
+        check(e.texts == ["見出し", "東京" + space + "駅"], "the next word follows its space, got \(e.texts)")
+    }
+
     // So is a new empty paragraph.
     e.open("enter", "One\n\nTwo")
     e.focus(1, cursor: 3)
