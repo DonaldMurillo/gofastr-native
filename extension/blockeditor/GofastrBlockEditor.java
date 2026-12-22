@@ -404,7 +404,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         private boolean keepsText() {
-            return !doc.readOnly && (saveCoordinator.isSaving() || isDirty()
+            // An open menu acts on a block of the text it was opened for.
+            boolean menu = activeSlashDialog != null || activeTriggerDialog != null;
+            return !doc.readOnly && (saveCoordinator.isSaving() || isDirty() || (menu && !doc.revision.isEmpty())
                 || (root.findFocus() != null && (doc.revision.isEmpty() || !base.settled(currentTitle, blocks))));
         }
 
@@ -1234,6 +1236,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     if (activeSlashDialog == d) {
                         activeSlashDialog = null;
                     }
+                    showWaitingText();
                 })
                 .create();
             activeSlashDialog = dialog;
@@ -1662,6 +1665,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         activeTriggerDialog = null;
                         refreshTriggerSheet = null;
                     }
+                    showWaitingText();
                 })
                 .create();
             activeTriggerDialog = dialog;

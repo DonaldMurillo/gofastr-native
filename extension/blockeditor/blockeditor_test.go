@@ -1454,6 +1454,33 @@ show('u3', 'Zero\n\nOne\n\nTwo more\n\nEnd');
 assert.deepEqual(caret(2), [true, 1]);
 show('u4', 'Zero\n\nOne\n\n---');
 assert.ok(areas().includes(document.activeElement));
+// An open suggestion sheet keeps the text it was opened for.
+document.activeElement = null;
+const withPeople = (revision, markdown) => instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({
+    id: 'doc-shared', revision, title: 'Shared', markdown, saveSession: 'blk-revision0001',
+    triggers: [{ prefix: '@', label: 'People', presentation: 'sheet', items: [{ id: 'p1', label: 'Alice', insertText: '@Alice' }] }],
+    toolbarActions: [{ id: 'mention', label: 'Mention', triggerPrefix: '@' }],
+  }),
+  destinations: {},
+});
+withPeople('v1', 'Before');
+const sheet = container.findAll(n => 'data-gfw-be-sheet-host' in n.attributes)[0];
+toolbarEl.children[0].dispatch('click');
+assert.equal(sheet.hidden, false);
+document.activeElement = null;
+withPeople('v2', 'Behind the sheet');
+await tick();
+assert.equal(sheet.hidden, false);
+assert.deepEqual(values(), ['Before']);
+assert.equal(statusEl.textContent, 'Newer version available');
+sheet.findAll(n => n.tagName === 'BUTTON')[0].dispatch('click');
+document.activeElement = null;
+await tick();
+assert.equal(sheet.hidden, true);
+assert.deepEqual(values(), ['Behind the sheet']);
 titleInput.focus();
 titleInput.setSelectionRange(2, 2);
 show('u5', 'Zero', 'Shared more');
