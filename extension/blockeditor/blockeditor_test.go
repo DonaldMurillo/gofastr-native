@@ -1423,19 +1423,19 @@ assert.deepEqual(values(), ['After the save']);
 assert.equal(statusEl.textContent, 'Saved');
 nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
 // The cursor stays with its paragraph, keeps a selection, and skips dividers.
-show('t1', 'One\n\nTwo');
+show('u1', 'One\n\nTwo');
 areas()[1].focus();
 areas()[1].setSelectionRange(1, 3);
-show('t2', 'Zero\n\nOne\n\nTwo');
+show('u2', 'Zero\n\nOne\n\nTwo');
 assert.deepEqual(caret(2), [true, 1]);
 assert.equal(areas()[2].selectionEnd, 3);
-show('t3', 'Zero\n\nOne\n\nTwo more\n\nEnd');
+show('u3', 'Zero\n\nOne\n\nTwo more\n\nEnd');
 assert.deepEqual(caret(2), [true, 1]);
-show('t4', 'Zero\n\nOne\n\n---');
+show('u4', 'Zero\n\nOne\n\n---');
 assert.ok(areas().includes(document.activeElement));
 titleInput.focus();
 titleInput.setSelectionRange(2, 2);
-show('t5', 'Zero', 'Shared more');
+show('u5', 'Zero', 'Shared more');
 assert.equal(titleInput.selectionStart, 2);
 document.activeElement = null;
 
