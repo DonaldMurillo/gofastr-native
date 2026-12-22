@@ -100,6 +100,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private FrameLayout viewport;
     private Frame current;
     private boolean destroyed, started, foreground, topResumed, navigationPending;
+    private final OpenGate opens = new OpenGate();
     private boolean videoPictureInPictureAllowed, inPictureInPictureMode;
     private VideoPlayer pipOwner;
     private Frame pipFrame;
@@ -922,7 +923,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
         }
         if(!found)return;
-        privacyGeneration++;navigationPending=false;privacyLockPending=true;
+        privacyGeneration++;cancelOpen();privacyLockPending=true;
         if(current!=null && current.retired) {
             pdfPreviews.closeActive();
             services.cancelOAuth();
@@ -1495,8 +1496,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             final JSONObject result=reply; main.post(() -> { if(!destroyed) done.accept(result); });
         });
     }
-    private void open(String route,Map<String,String> values,String kind,Frame reuse) {
-        if(navigationPending || destroyed) return;
+    private void open(String route,Map<String,String> values,String kind,Frame reuse) { open(route,values,kind,reuse,""); }
+    private void open(String route,Map<String,String> values,String kind,Frame reuse,String target) {
+        if(destroyed) return;
+        int id=opens.begin(reuse!=null);
+        if(id==0) return;
         clipboardGeneration++;
         navigationPending=true; stopWatch();
         if(current!=null) current.listRenderer.setInteractive(false);
@@ -1505,7 +1509,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         ScreenViewport openViewport = screenViewport;
         if (viewportEnabled && openViewport != null) { put(request, "viewport", openViewport.wire()); reportedViewport = openViewport; }
         shortCall(request, reply -> {
-            if(generation!=privacyGeneration){if(reply.has("instance"))retire(reply.optString("instance"));return;}
+            if(generation!=privacyGeneration || !opens.end(id)){if(reply.has("instance"))retire(reply.optString("instance"));return;}
             navigationPending=false;
             if(current!=null) current.listRenderer.setInteractive(canAct(current));
             if(current==null && kind.equals("root") && reply.has("error") && !route.equals(backend.root())) {
@@ -1529,6 +1533,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     String tab=f.screen.optString("activeTab", activeTab);
                     if(tab.isEmpty()) tab="root";
                     if(stacks.isEmpty() || kind.equals("root")) activeTab=tab;
+                    else if(!target.isEmpty()) activeTab=target;
                     ArrayList<Frame> stack=stacks.computeIfAbsent(activeTab,k->new ArrayList<>());
                     if(kind.equals("replace") && !stack.isEmpty()) close(stack.remove(stack.size()-1));
                     if(kind.equals("root")) { for(Frame old:stack) close(old); stack.clear(); }
@@ -1543,6 +1548,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             } catch(Exception e) { failure("The screen could not open.",e); }
         });
     }
+    private void cancelOpen() { opens.cancel(); navigationPending=false; }
+    private void cancelRefresh() { opens.cancelRefresh(); navigationPending=opens.pending(); }
     private void retire(String instance) {
         shortCall(JSON.object("kind","close","connection",connection,"instance",instance,"revision",0), r -> {});
     }
@@ -1568,6 +1575,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private void show(Frame frame) {
         if(frame.retired)return;
+        if(current!=null && current!=frame) cancelRefresh();
         if(current!=frame)clipboardGeneration++;
         if(current != frame) endForegroundScreen();
         if (current != frame) releaseOrientation();
@@ -1701,18 +1709,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         if(pending.busy || pending.uncertain || pending.settling){current.status("Finish the current action before leaving.");return;}
                     }
                     while(frames.size()>index+1)close(frames.remove(frames.size()-1));
-                    activeTab=entry.getKey();show(target);refresh(target);return;
+                    cancelOpen();activeTab=entry.getKey();show(target);refresh(target);return;
                 }
             }
             open(route,new LinkedHashMap<>(),"push",null);
         },true);
     }
     private void switchTab(JSONObject tab) {
-        if(tab.optString("id").equals(activeTab)) return;
+        String id=tab.optString("id");
+        if(id.equals(activeTab)) return;
         guard(() -> {
-            activeTab=tab.optString("id"); ArrayList<Frame> stack=stack();
-            if(stack.isEmpty()) open(tab.optString("route"),new LinkedHashMap<>(),"push",null);
-            else { stack.get(stack.size()-1).recovered=false;show(stack.get(stack.size()-1)); refresh(current); }
+            cancelOpen(); ArrayList<Frame> stack=stacks.get(id);
+            // The tab changes when its first screen arrives, so an open that fails leaves this one.
+            if(stack==null || stack.isEmpty()) open(tab.optString("route"),new LinkedHashMap<>(),"push",null,id);
+            else { activeTab=id; stack.get(stack.size()-1).recovered=false;show(stack.get(stack.size()-1)); refresh(current); }
         });
     }
     @Override public void onBackPressed() { if(services.back()) return; back(); }

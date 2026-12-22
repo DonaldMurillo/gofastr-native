@@ -219,6 +219,7 @@ public class StatusBarActivityChecks extends Activity {
     private final StatusBar statusBar = new StatusBar(window, () -> false);
     private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
 
+    void cancelRefresh() {}
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}
     void lockProtectedFrames() {}
