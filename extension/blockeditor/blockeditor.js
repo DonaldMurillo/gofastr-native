@@ -831,6 +831,8 @@
 
     const updateStatus = (customText = '') => {
       scheduleAutoSave();
+      // Saves that follow every pause would interrupt a screen reader.
+      statusEl.setAttribute('aria-live', savesItself() && !customText ? 'off' : 'polite');
       if (customText) { statusEl.textContent = customText; return; }
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
