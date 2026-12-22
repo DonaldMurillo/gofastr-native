@@ -4,20 +4,14 @@ import (
 	"context"
 	"crypto/tls"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/wsclient"
 )
 
 // SetTestTLSConfig overrides the TLS configuration used by wss:// signaling
 // dials in tests and returns a restore function.
 func SetTestTLSConfig(fn func() *tls.Config) func() {
-	testHooksMu.Lock()
-	prev := testTLSConfigHook
-	testTLSConfigHook = fn
-	testHooksMu.Unlock()
-	return func() {
-		testHooksMu.Lock()
-		testTLSConfigHook = prev
-		testHooksMu.Unlock()
-	}
+	return wsclient.SetTestTLSConfig(fn)
 }
 
 // SetTestReconnectDelay overrides the signaling reconnect base delay in tests
@@ -39,14 +33,14 @@ func BackoffDelay(attempt int) time.Duration {
 	return backoffDelay(attempt)
 }
 
-// TestWSClient wraps wsConn for RFC 6455 framing tests in rtc_test.
+// TestWSClient wraps wsclient.Conn for RFC 6455 framing tests in rtc_test.
 type TestWSClient struct {
-	c *wsConn
+	c *wsclient.Conn
 }
 
-// DialTestWS opens a raw WebSocket client connection using dialWS.
+// DialTestWS opens a raw WebSocket client connection using wsclient.Dial.
 func DialTestWS(ctx context.Context, rawURL, authToken string, maxFrameBytes int) (*TestWSClient, error) {
-	c, err := dialWS(ctx, rawURL, authToken, maxFrameBytes)
+	c, err := wsclient.Dial(ctx, rawURL, authToken, maxFrameBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -55,22 +49,22 @@ func DialTestWS(ctx context.Context, rawURL, authToken string, maxFrameBytes int
 
 // ReadTextMessage reads one text message from the test WebSocket connection.
 func (w *TestWSClient) ReadTextMessage() (string, int, error) {
-	return w.c.readTextMessage()
+	return w.c.ReadText()
 }
 
 // WriteText writes one text frame to the test WebSocket connection.
 func (w *TestWSClient) WriteText(text string) error {
-	return w.c.writeText(text)
+	return w.c.WriteText(text)
 }
 
 // CloseWithCode closes the test WebSocket connection with an RFC 6455 close code.
 func (w *TestWSClient) CloseWithCode(code uint16, reason string) {
-	w.c.closeWithCode(code, reason)
+	w.c.CloseWithCode(code, reason)
 }
 
 // CloseImmediate closes the underlying connection without sending a close frame.
 func (w *TestWSClient) CloseImmediate() {
-	w.c.closeImmediate()
+	w.c.CloseImmediate()
 }
 
 // EnqueueInboundAtGenDeltaForTest invokes enqueueInbound with the session's

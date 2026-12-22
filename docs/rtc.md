@@ -185,3 +185,40 @@ Desktop GPU (`render/desktop`), macOS AppKit (`render/macos`), Linux GTK 4
 and the terminal renderer (`render/tui` and the `tui` module) do not render
 `gofastr.rtc/v1` and treat it as an unsupported compiled component with no
 silent fallback.
+
+## Voice calls without a WebView
+
+`extension/rtc/voice` joins the same rooms from a Go program on a computer, such
+as a terminal app. It has no screen of its own.
+
+```go
+call, err := voice.Join(voice.Config{
+	URL:       rtc.BuildSignalWSURL("https://chat.example.com", "/rtc/signal?room=call-1"),
+	AuthToken: bearerToken,
+	OnChange:  func() { app.Post(redraw) },
+})
+if err != nil {
+	return err // the address or the token is not valid
+}
+defer call.Close()
+call.SetMuted(true)
+state := call.State() // phase, peers, who speaks, and why a device is not in use
+```
+
+- It needs no C compiler. Sound is G.711 at 8 kHz, which browsers must support
+  (RFC 7874), so a call sounds like a phone line.
+- It uses the wave API on Windows, Audio Queue Services on macOS, and PulseAudio
+  or PipeWire's PulseAudio server on Linux, with the default devices. Other
+  systems return `ErrNoAudio`. Pass your own `Audio` to use something else.
+- On macOS the terminal program asks for the microphone, not your app. If access
+  was refused, macOS sends silence and no error.
+- There is no echo removal. The microphone is turned down while the others are
+  louder than it, so someone on speakers does not send voices back. Headphones
+  work best.
+- Without a microphone the call goes on and the others see the person as muted.
+- Video that others send is refused, so their cameras send nothing to it.
+- The address must be `wss`, or `ws` to the same computer.
+- `State.Err` says why a call ended on its own: `ErrElsewhere` when the same
+  person joined from another device, `ErrFull`, `ErrOver`, `ErrRefused`, or the
+  last connection error after eight tries.
+- Do not link it into a phone app. It brings its own WebRTC stack.
