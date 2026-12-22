@@ -113,22 +113,6 @@ final class BlockEditorCore {
             return offered;
         }
 
-        /**
-         * Reports whether the editor shows exactly its saved text. Saving drops
-         * empty paragraphs and trailing spaces, so an editor can match its saved
-         * text while someone is between two words or two paragraphs.
-         */
-        boolean settled(String currentTitle, List<Block> blocks) {
-            if (!currentTitle.equals(title) || !currentTitle.equals(currentTitle.trim())) return false;
-            List<Block> saved = parseMarkdown(markdown);
-            if (saved.isEmpty()) saved.add(new Block("paragraph", "", false, ""));
-            if (saved.size() != blocks.size()) return false;
-            for (int i = 0; i < saved.size(); i++) {
-                if (!saved.get(i).matches(blocks.get(i))) return false;
-            }
-            return true;
-        }
-
         /** Returns next with every unchanged block replaced by the one already shown. */
         static List<Block> keep(List<Block> old, List<Block> next) {
             List<Block> out = new ArrayList<>(next);
@@ -152,6 +136,64 @@ final class BlockEditorCore {
                 }
             }
             return out;
+        }
+
+        /**
+         * Also keeps what a save drops from the block someone types in: spaces
+         * at the end of the text, or that the paragraph is still empty.
+         */
+        static List<Block> keep(List<Block> old, List<Block> next, int typing) {
+            if (typing < 0 || typing >= old.size()) return keep(old, next);
+            Block mine = old.get(typing);
+            String spaces = "code".equals(mine.kind) ? "" : endSpaces(mine.text);
+            for (int i = typing + 1; i < old.size(); i++) {
+                if (!isEmptyParagraph(old.get(i))) spaces = "";
+            }
+            Block stored = new Block(mine.kind, mine.text.substring(0, mine.text.length() - spaces.length()), mine.checked, mine.language);
+            List<Block> saved = new ArrayList<>(old);
+            saved.set(typing, stored);
+            List<Block> out = keep(saved, next);
+            int at = out.indexOf(stored);
+            if (at >= 0) {
+                out.set(at, mine);
+            } else if (isEmptyParagraph(mine)) {
+                if (old.size() > 1 && out.size() < MAX_BLOCKS) out.add(placeBelow(typing, old, out), mine);
+            } else if (!spaces.isEmpty()) {
+                int to = follow(typing, old, out);
+                if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(out.get(to).kind)) {
+                    out.get(to).text = withEndSpaces(out.get(to).text, spaces);
+                }
+            }
+            return out;
+        }
+
+        /** Where an old block goes in next, below what was above it and above what was below it. */
+        private static int placeBelow(int index, List<Block> old, List<Block> next) {
+            if (index == 0) return 0;
+            int above = next.indexOf(old.get(index - 1));
+            if (above >= 0) return above + 1;
+            int low = 0;
+            int high = next.size();
+            for (int i = 0; i < index; i++) low = Math.max(low, next.indexOf(old.get(i)) + 1);
+            for (int i = old.size() - 1; i > index; i--) {
+                int at = next.indexOf(old.get(i));
+                if (at >= 0) high = at;
+            }
+            return Math.min(high, Math.max(low, follow(index - 1, old, next) + 1));
+        }
+
+        private static boolean isEmptyParagraph(Block block) {
+            return "paragraph".equals(block.kind) && block.text.trim().isEmpty();
+        }
+
+        static String endSpaces(String text) {
+            int end = text.length();
+            while (end > 0 && (text.charAt(end - 1) == ' ' || text.charAt(end - 1) == '\t')) end--;
+            return text.substring(end);
+        }
+
+        static String withEndSpaces(String text, String spaces) {
+            return endSpaces(text).isEmpty() ? text + spaces : text;
         }
 
         /** Returns where the block at index went, or the closest block that takes text, or -1. */

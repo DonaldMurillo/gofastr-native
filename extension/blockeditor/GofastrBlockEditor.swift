@@ -76,16 +76,6 @@ struct GofastrBlockEditorTextBase {
         return offered
     }
 
-    /// Reports whether the editor shows exactly its saved text. Saving drops
-    /// empty paragraphs and trailing spaces, so an editor can match its saved
-    /// text while someone is between two words or two paragraphs.
-    func settled(title currentTitle: String, blocks: [GofastrEditorBlock]) -> Bool {
-        guard currentTitle == title,
-              currentTitle == currentTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
-        let saved = GofastrBlockMarkdown.parse(markdown, ensureNonEmpty: true)
-        return saved.count == blocks.count && zip(saved, blocks).allSatisfy { $0.matches($1) }
-    }
-
     /// Returns next with every unchanged block replaced by the one already shown.
     static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock]) -> [GofastrEditorBlock] {
         var out = next
@@ -109,6 +99,53 @@ struct GofastrBlockEditorTextBase {
             }
         }
         return out
+    }
+
+    /// Also keeps what a save drops from the block someone types in: spaces at
+    /// the end of the text, or that the paragraph is still empty.
+    static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock], typing: Int?) -> [GofastrEditorBlock] {
+        guard let typing, old.indices.contains(typing) else { return keep(old, in: next) }
+        let mine = old[typing]
+        let isLast = old[(typing + 1)...].allSatisfy(isEmptyParagraph)
+        let spaces = isLast && mine.kind != .code ? endSpaces(mine.text) : ""
+        let stored = GofastrEditorBlock(
+            kind: mine.kind, text: String(mine.text.dropLast(spaces.count)), checked: mine.checked, language: mine.language)
+        var saved = old
+        saved[typing] = stored
+        var out = keep(saved, in: next)
+        if let at = out.firstIndex(where: { $0.id == stored.id }) {
+            out[at] = mine
+        } else if isEmptyParagraph(mine) {
+            if old.count > 1, out.count < GofastrBlockMarkdown.maximumBlocks {
+                out.insert(mine, at: placeBelow(typing, old: old, next: out))
+            }
+        } else if !spaces.isEmpty, let to = follow(typing, from: old, to: out),
+                  out[to].kind != .code, !old.contains(where: { $0.id == out[to].id }) {
+            out[to].text = withEndSpaces(out[to].text, spaces)
+        }
+        return out
+    }
+
+    /// Where an old block goes in next, below what was above it and above what was below it.
+    private static func placeBelow(_ index: Int, old: [GofastrEditorBlock], next: [GofastrEditorBlock]) -> Int {
+        guard index > 0 else { return 0 }
+        func place(_ block: GofastrEditorBlock) -> Int? { next.firstIndex { $0.id == block.id } }
+        if let above = place(old[index - 1]) { return above + 1 }
+        let low = old[..<index].compactMap(place).max().map { $0 + 1 } ?? 0
+        let high = old[(index + 1)...].compactMap(place).min() ?? next.count
+        return min(high, max(low, (follow(index - 1, from: old, to: next) ?? -1) + 1))
+    }
+
+    private static func isEmptyParagraph(_ block: GofastrEditorBlock) -> Bool {
+        block.kind == .paragraph && block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    static func endSpaces(_ text: String) -> String {
+        String(text.reversed().prefix { $0 == " " || $0 == "\t" }.reversed())
+    }
+
+    static func withEndSpaces(_ text: String, _ spaces: String) -> String {
+        endSpaces(text).isEmpty ? text + spaces : text
     }
 
     /// Where the block at index went, or the closest block that takes text.
@@ -3065,7 +3102,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if isComposing() { return true }
         // An open menu acts on a block of the text it was opened for.
         if (isPresentingSlash || isPresentingTriggerSheet) && !(document.revision ?? "").isEmpty { return true }
-        return isActivelyEditing() && ((document.revision ?? "").isEmpty || !base.settled(title: currentTitle, blocks: blocks))
+        return isActivelyEditing() && (document.revision ?? "").isEmpty
     }
 
     private func showWaitingText() {
@@ -3097,6 +3134,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let suggesting = !triggerTray.isHidden && activeTriggerMatch != nil
         dismissTriggerUI(rememberDismissed: false)
         currentTitle = nextTitle
+        if !replacing, !next.isReadOnly, titleView.isFirstResponder {
+            currentTitle = GofastrBlockEditorTextBase.withEndSpaces(nextTitle, GofastrBlockEditorTextBase.endSpaces(titleView.text ?? ""))
+        }
         if replacing {
             blocks = nextBlocks
             showDraft()
@@ -3117,7 +3157,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             toolbar.setBlockControlsEnabled(false)
             rebuildBlockViews(focusID: nil)
         } else {
-            replaceChangedRows(with: GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks))
+            let typing = next.isReadOnly ? nil : blocks.firstIndex { rowViews[$0.id]?.textView?.isFirstResponder == true }
+            replaceChangedRows(with: GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks, typing: typing))
             // Suggestions stay open while the cursor is still behind their prefix.
             if suggesting, let idx = activeBlockIndex(), let textView = rowViews[blocks[idx].id]?.textView {
                 evaluateTriggers(for: textView, blockIndex: idx, allowSideEffects: false)

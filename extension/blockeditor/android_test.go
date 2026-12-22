@@ -414,14 +414,24 @@ public final class BlockEditorCoreTest {
         check(base.stopSaving() && !base.stopSaving(), "a refresh during a failed save is offered again once");
 
         base.set("T", "One\n\nTwo", "r1");
-        check(base.settled("T", BlockEditorCore.parseMarkdown("One\n\nTwo")), "loaded text is settled");
-        check(!base.settled("T ", BlockEditorCore.parseMarkdown("One\n\nTwo")), "a space after the title is not");
         List<BlockEditorCore.Block> typing = BlockEditorCore.parseMarkdown("One\n\nTwo");
         typing.get(1).text = "Two ";
-        check(!base.settled("T", typing), "a space after a word is not");
-        typing.get(1).text = "Two";
-        typing.add(new BlockEditorCore.Block("paragraph", "", false, ""));
-        check(!base.settled("T", typing), "a new empty paragraph is not");
+        List<BlockEditorCore.Block> got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo"), 1);
+        check(got.size() == 3 && got.get(2) == typing.get(1), "a space after the last word stays");
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One\n\nOh Two"), 1);
+        check("Oh Two ".equals(got.get(1).text), "also when its paragraph changed");
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
+        check(got.size() == 1 && got.get(0) == typing.get(0) && "One".equals(got.get(0).text), "but not in another paragraph");
+        BlockEditorCore.Block empty = new BlockEditorCore.Block("paragraph", "", false, "");
+        typing = BlockEditorCore.parseMarkdown("One\n\nTwo\n\nThree");
+        typing.add(2, empty);
+        String[][] placed = {{"Zero\n\nOne\n\nTwo\n\nThree", "3"}, {"One\n\nTwo more\n\nThree", "2"}, {"One\n\nThree", "1"}, {"Two", "1"}, {"Three", "0"}, {"", "0"}};
+        for (String[] c : placed) {
+            got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown(c[0]), 2);
+            check(got.indexOf(empty) == Integer.parseInt(c[1]), "a new empty paragraph stays in " + c[0] + ", got " + got.indexOf(empty));
+        }
+        got = BlockEditorCore.TextBase.keep(new ArrayList<>(java.util.Arrays.asList(empty)), BlockEditorCore.parseMarkdown("One"), 0);
+        check(got.size() == 1 && "One".equals(got.get(0).text), "an empty document takes the text");
 
         List<BlockEditorCore.Block> old = BlockEditorCore.parseMarkdown("One\n\nTwo");
         List<BlockEditorCore.Block> next = BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo");

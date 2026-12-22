@@ -1892,19 +1892,11 @@
       return out;
     };
 
-    // Saving drops empty paragraphs and trailing spaces, so an editor can match
-    // its saved text while someone is between two words or two paragraphs.
-    const isSettled = () => {
-      if (currentTitle !== savedTitle || currentTitle !== currentTitle.trim()) return false;
-      const saved = blocksFor(savedMarkdown);
-      return saved.length === blocks.length && saved.every((b, i) => sameBlock(b, blocks[i]));
-    };
-
     // An open sheet acts on a block of the text it was opened for.
     const sheetOpen = () => Boolean(doc.revision) && activeTriggerSheet !== null;
 
     const keepsText = () => !doc.readOnly &&
-      (saving || isDirty() || sheetOpen() || (isEditing() && (!doc.revision || !isSettled())));
+      (saving || isDirty() || sheetOpen() || (isEditing() && !doc.revision));
 
     const showWaitingText = () => {
       if (!waiting) return;
@@ -1951,6 +1943,43 @@
       return -1;
     };
 
+    const isEmptyParagraph = block => block.kind === 'paragraph' && !block.text.trim();
+    const endSpaces = text => /[ \t]*$/.exec(text)[0];
+    const withEndSpaces = (text, spaces) => (endSpaces(text) ? text : text + spaces);
+
+    // Where an old block goes in next, below what was above it and above what was below it.
+    const placeBelow = (index, old, next) => {
+      if (index === 0) return 0;
+      const above = next.indexOf(old[index - 1]);
+      if (above >= 0) return above + 1;
+      const low = Math.max(0, ...old.slice(0, index).map(b => next.indexOf(b) + 1));
+      const high = Math.min(next.length, ...old.slice(index + 1).map(b => next.indexOf(b)).filter(at => at >= 0));
+      return Math.min(high, Math.max(low, followBlock(index - 1, old, next) + 1));
+    };
+
+    // Also keeps what a save drops from the block someone types in: spaces at
+    // the end of the text, or that the paragraph is still empty.
+    const keepTyping = (old, next, typing) => {
+      const mine = old[typing];
+      if (!mine) return keepBlocks(old, next);
+      const isLast = old.slice(typing + 1).every(isEmptyParagraph);
+      const spaces = isLast && mine.kind !== 'code' ? endSpaces(mine.text) : '';
+      const stored = { ...mine, text: mine.text.slice(0, mine.text.length - spaces.length) };
+      const out = keepBlocks(old.map(b => (b === mine ? stored : b)), next);
+      const at = out.indexOf(stored);
+      if (at >= 0) {
+        out[at] = mine;
+      } else if (isEmptyParagraph(mine)) {
+        if (old.length > 1 && out.length < MAX_BLOCKS) out.splice(placeBelow(typing, old, out), 0, mine);
+      } else if (spaces) {
+        const to = followBlock(typing, old, out);
+        if (to >= 0 && !old.includes(out[to]) && out[to].kind !== 'code') {
+          out[to] = initBlock({ ...out[to], text: withEndSpaces(out[to].text, spaces) });
+        }
+      }
+      return out;
+    };
+
     // Where an offset in a text is after the text around it changed.
     const followOffset = (offset, old, next) => {
       const shared = Math.min(old.length, next.length);
@@ -1992,7 +2021,7 @@
       }
       cancelInFlightSave();
       const focused = replacing || doc.readOnly ? -1 : blockInputs.findIndex(input => input && input === document.activeElement);
-      const shown = replacing ? nextBlocks : keepBlocks(blocks, nextBlocks);
+      const shown = replacing ? nextBlocks : keepTyping(blocks, nextBlocks, focused);
       const target = followBlock(focused, blocks, shown);
       let start = null;
       let end = null;
@@ -2007,6 +2036,9 @@
         }
       }
       currentTitle = doc.title;
+      if (!replacing && !doc.readOnly && titleInput === document.activeElement) {
+        currentTitle = withEndSpaces(currentTitle, endSpaces(titleInput.value));
+      }
       blocks = shown;
       if (replacing) showDraft();
       activeBlockIndex = -1;

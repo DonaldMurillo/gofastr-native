@@ -432,7 +432,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             // An open menu acts on a block of the text it was opened for.
             boolean menu = activeSlashDialog != null || activeTriggerDialog != null;
             return !doc.readOnly && (saveCoordinator.isSaving() || isDirty() || (menu && !doc.revision.isEmpty())
-                || (root.findFocus() != null && (doc.revision.isEmpty() || !base.settled(currentTitle, blocks))));
+                || (root.findFocus() != null && doc.revision.isEmpty()));
         }
 
         private void showWaitingText() {
@@ -463,17 +463,22 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean suggesting = triggerTray.getVisibility() == View.VISIBLE;
             dismissTriggerUI(false);
             String shownTitle = next.title;
+            if (!replacing && !next.readOnly && titleInput.hasFocus()) {
+                shownTitle = BlockEditorCore.TextBase.withEndSpaces(shownTitle, BlockEditorCore.TextBase.endSpaces(currentTitle));
+            }
             if (replacing && next.draft != null && !next.readOnly) {
                 shownTitle = next.draft.title;
                 parsed = BlockEditorCore.parseMarkdown(next.draft.markdown);
                 if (parsed.isEmpty()) parsed.add(new BlockEditorCore.Block("paragraph", "", false, ""));
             }
-            List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed);
+            boolean typing = !replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput;
+            int typed = typing ? blocks.indexOf(activeBlock) : -1;
+            List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed, typed);
             int focus = -1;
             int start = -1;
             int end = -1;
-            if (!replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput) {
-                focus = BlockEditorCore.TextBase.follow(blocks.indexOf(activeBlock), blocks, shown);
+            if (typing) {
+                focus = BlockEditorCore.TextBase.follow(typed, blocks, shown);
                 start = Math.max(0, activeBlockInput.getSelectionStart());
                 end = Math.max(start, activeBlockInput.getSelectionEnd());
                 if (focus >= 0 && shown.get(focus) != activeBlock) {
