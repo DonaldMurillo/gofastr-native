@@ -170,11 +170,15 @@
   const tokenize = (text, known) => {
     let displayText = '';
     const tokens = [];
+    // Where each token is next, so no part of the text is searched twice.
+    const next = known.map(token => text.indexOf(token.text));
     for (let pos = 0; pos < text.length;) {
       let at = -1;
       let found = null;
-      for (const token of known) {
-        const i = text.indexOf(token.text, pos);
+      for (let n = 0; n < known.length; n++) {
+        const token = known[n];
+        if (next[n] >= 0 && next[n] < pos) next[n] = text.indexOf(token.text, pos);
+        const i = next[n];
         if (i >= 0 && (at < 0 || i < at || (i === at && token.text.length > found.text.length))) { at = i; found = token; }
       }
       if (!found) { displayText += text.slice(pos); break; }

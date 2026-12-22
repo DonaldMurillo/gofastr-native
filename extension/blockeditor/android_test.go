@@ -350,6 +350,16 @@ public final class BlockEditorCoreTest {
         check(shown.offset(3) == 3 && shown.offset(5) == 6 && shown.offset(stored.indexOf(',')) == 6, "offsets around a link");
         check(shown.offset(stored.length()) == shown.text.length(), "the end stays the end");
         check(new BlockEditorCore.ShownText("[@Al](/p/2)", known).tokens.isEmpty(), "other links stay as they are");
+        List<BlockEditorCore.Token> many = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 5000; i++) text.append("[a](/0) ");
+        for (int i = 0; i < 500; i++) {
+            many.add(new BlockEditorCore.Token("a" + i, "[a](/" + i + ")", ""));
+            text.append("[a](/").append(i).append(") ");
+        }
+        long began = System.nanoTime();
+        check(new BlockEditorCore.ShownText(text.toString(), many).tokens.size() == 5500, "every link is shown");
+        check(System.nanoTime() - began < 3_000_000_000L, "a long text with many links is not searched over and over");
     }
 
     static void testAutoSave() {

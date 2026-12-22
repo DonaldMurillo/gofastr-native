@@ -170,10 +170,15 @@ struct GofastrBlockEditorToken: Decodable, Equatable {
     static func split(_ stored: String, known: [GofastrBlockEditorToken]) -> [(text: String, token: GofastrBlockEditorToken?)] {
         var parts: [(text: String, token: GofastrBlockEditorToken?)] = []
         var rest = stored[...]
+        // Where each token is next, so no part of the text is searched twice.
+        var next = known.map { stored.range(of: $0.text, options: .literal) }
         while !rest.isEmpty {
-            var best: (range: Range<Substring.Index>, token: GofastrBlockEditorToken)?
-            for token in known {
-                guard let range = rest.range(of: token.text, options: .literal) else { continue }
+            var best: (range: Range<String.Index>, token: GofastrBlockEditorToken)?
+            for (n, token) in known.enumerated() {
+                if let last = next[n], last.lowerBound < rest.startIndex {
+                    next[n] = stored.range(of: token.text, options: .literal, range: rest.startIndex..<stored.endIndex)
+                }
+                guard let range = next[n] else { continue }
                 if let found = best, (range.lowerBound, found.token.text.utf8.count) >= (found.range.lowerBound, token.text.utf8.count) { continue }
                 best = (range, token)
             }

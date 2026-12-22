@@ -617,12 +617,17 @@ final class BlockEditorCore {
         final List<Integer> starts = new ArrayList<>();
 
         ShownText(String stored, List<Token> known) {
+            // Where each token is next, so no part of the text is searched twice.
+            int[] next = new int[known.size()];
+            for (int n = 0; n < next.length; n++) next[n] = stored.indexOf(known.get(n).text);
             int pos = 0;
             while (pos < stored.length()) {
                 int at = -1;
                 Token found = null;
-                for (Token token : known) {
-                    int i = stored.indexOf(token.text, pos);
+                for (int n = 0; n < next.length; n++) {
+                    Token token = known.get(n);
+                    if (next[n] >= 0 && next[n] < pos) next[n] = stored.indexOf(token.text, pos);
+                    int i = next[n];
                     if (i >= 0 && (at < 0 || i < at || (i == at && token.text.length() > found.text.length()))) {
                         at = i;
                         found = token;

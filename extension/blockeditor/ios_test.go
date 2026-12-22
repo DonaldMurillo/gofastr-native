@@ -333,6 +333,11 @@ let cut = GofastrBlockEditorToken.split(linked, known: known)
 expect(cut.map { $0.token?.label ?? $0.text } == ["Hi ", "@Al", ", see ", "ENG-1", "@Al", "!"], "labels are shown, got \(cut)")
 expect(cut.map(\.text).joined() == linked, "links are saved unchanged")
 expect(GofastrBlockEditorToken.split("[@Al](/p/2)", known: known).count == 1, "other links stay as they are")
+let many = (0..<500).map { GofastrBlockEditorToken(label: "a\($0)", text: "[a](/\($0))", tint: nil) }
+let began = Date()
+let crowded = GofastrBlockEditorToken.split(String(repeating: "[a](/0) ", count: 5000) + many.map(\.text).joined(separator: " "), known: many)
+expect(crowded.filter { $0.token != nil }.count == 5500, "every link is shown")
+expect(Date().timeIntervalSince(began) < 10, "a long text with many links is not searched over and over, took \(Date().timeIntervalSince(began))")
 expect([3, 5, 14, linked.utf16.count].map { GofastrBlockEditorToken.offset($0, in: cut) { $0.label.count } } == [3, 6, 6, 21], "offsets around a link")
 
 var base = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
