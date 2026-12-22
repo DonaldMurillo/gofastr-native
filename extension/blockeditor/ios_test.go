@@ -383,6 +383,20 @@ for old in ["r1", "r2"] {
 }
 expect(memory.current(try shared("r4", "Theirs"), opening: true).markdown == "Theirs", "a newer one is shown")
 
+// The answer to an earlier save can arrive after that of a later one.
+let late = GofastrBlockEditorMemory()
+late.saved(GofastrBlockEditorSentText(session: "blk-mem.b.10", revision: "r2", title: "T", markdown: "Three"), as: "r3")
+late.saved(GofastrBlockEditorSentText(session: "blk-mem.a.9", revision: "r1", title: "T", markdown: "Two"), as: "r2")
+for old in ["r1", "r2", "r3"] {
+    expect(late.current(try shared(old, "One"), opening: true).revision == "r3", "the later save stays the latest, from \(old)")
+}
+late.saved(GofastrBlockEditorSentText(session: "blk-mem.b.11", revision: "r3", title: "T", markdown: "Four"), as: "r4")
+expect(late.current(try shared("r3", "Three"), opening: true).markdown == "Four", "the next save is remembered")
+late.saved(GofastrBlockEditorSentText(session: "blk-mem.b.8", revision: "r3", title: "T", markdown: "Early"), as: "r3b")
+expect(late.current(try shared("r3b", "Early"), opening: true).markdown == "Four", "saves of one base are stored in order")
+late.saved(GofastrBlockEditorSentText(session: "blk-mem.c.7", revision: "r3", title: "T", markdown: "Other"), as: "r5")
+expect(late.current(try shared("r5", "Other"), opening: true).markdown == "Other", "those of two may not be")
+
 // The last text of an editor waits for the next one until a handler got it.
 var leaveAnswer = "{\"ok\":false,\"error\":\"invalid title\",\"unhandled\":true}"
 let answering = IOSBlockEditorBridge(save: { _, _, _, _ in leaveAnswer }, leave: { _, _, _, _ in leaveAnswer }, cancel: { _ in })

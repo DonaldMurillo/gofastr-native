@@ -404,6 +404,20 @@ public final class BlockEditorCoreTest {
         }
         check("Theirs".equals(memory.current(shared("r4", "Theirs"), true).markdown), "a newer one is shown");
 
+        // The answer to an earlier save can arrive after that of a later one.
+        BlockEditorCore.Memory late = BlockEditorCore.Memory.of(new BlockEditorCore.DocumentData("late", "T", "", "", "One", false, "", "blk-mem", "r1", true, null, null, null, null));
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.10", "r2", "T", "Three"), "r3");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.a.9", "r1", "T", "Two"), "r2");
+        for (String old : new String[] {"r1", "r2", "r3"}) {
+            check("r3".equals(late.current(shared(old, "One"), true).revision), "the later save stays the latest, from " + old);
+        }
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.11", "r3", "T", "Four"), "r4");
+        check("Four".equals(late.current(shared("r3", "Three"), true).markdown), "the next save is remembered");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.8", "r3", "T", "Early"), "r3b");
+        check("Four".equals(late.current(shared("r3b", "Early"), true).markdown), "saves of one base are stored in order");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.c.7", "r3", "T", "Other"), "r5");
+        check("Other".equals(late.current(shared("r5", "Other"), true).markdown), "those of two may not be");
+
         // The last text of an editor waits for the next one until a handler got it.
         java.util.ArrayDeque<Runnable> work = new java.util.ArrayDeque<>();
         String[] answer = {"{\"ok\":false,\"error\":\"invalid title\",\"unhandled\":true}"};

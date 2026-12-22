@@ -69,6 +69,24 @@ final class BlockEditorCore {
             this.title = title;
             this.markdown = markdown;
         }
+
+        /** The number of the save, which its session ends with. */
+        long number() {
+            try {
+                return Long.parseLong(session.substring(session.lastIndexOf('.') + 1));
+            } catch (NumberFormatException ignored) {
+                return 0L;
+            }
+        }
+
+        /** Both were sent for one revision of one editor. */
+        boolean sameBase(Leaving other) {
+            return base().equals(other.base());
+        }
+
+        private String base() {
+            return session.substring(0, Math.max(0, session.lastIndexOf('.')));
+        }
     }
 
     /** What the editors of a document leave behind when they close. Shared with the worker that saves. */
@@ -92,9 +110,19 @@ final class BlockEditorCore {
             }
         }
 
-        /** Records that a save replaced the text of its revision. */
+        /**
+         * Records that a save replaced the text of its revision. An earlier save
+         * can end after a later one, which stays the latest. Go stores the saves
+         * of one base in order, so the earlier text is older then.
+         */
         synchronized void saved(Leaving text, String stored) {
             if (stored.isEmpty() || text.revision.isEmpty() || stored.equals(text.revision)) return;
+            if (latest != null && text.number() < latest.number()) {
+                past.add(text.revision);
+                if (text.sameBase(latest)) past.add(stored);
+                past.remove(latest.revision);
+                return;
+            }
             past.add(text.revision);
             if (latest != null) past.add(latest.revision);
             past.remove(stored);

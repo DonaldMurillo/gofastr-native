@@ -33,6 +33,14 @@ struct GofastrBlockEditorSentText {
     }
 
     func isSame(as other: Self) -> Bool { id == other.id }
+
+    /// The number of the save, which its session ends with.
+    var number: Int { session.split(separator: ".").last.flatMap { Int($0) } ?? 0 }
+
+    /// Both were sent for one revision of one editor.
+    func hasSameBase(as other: Self) -> Bool {
+        session.split(separator: ".").dropLast() == other.session.split(separator: ".").dropLast()
+    }
 }
 
 /// What the editors of a document leave behind when they close. Shared with the
@@ -60,11 +68,19 @@ final class GofastrBlockEditorMemory {
         return memory
     }
 
-    /// Records that a save replaced the text of its revision.
+    /// Records that a save replaced the text of its revision. An earlier save
+    /// can end after a later one, which stays the latest. Go stores the saves of
+    /// one base in order, so the earlier text is older then.
     func saved(_ text: GofastrBlockEditorSentText, as stored: String) {
         lock.lock()
         defer { lock.unlock() }
         guard !stored.isEmpty, !text.revision.isEmpty, stored != text.revision else { return }
+        if let latest, text.number < latest.number {
+            past.insert(text.revision)
+            if text.hasSameBase(as: latest) { past.insert(stored) }
+            past.remove(latest.revision)
+            return
+        }
         past.insert(text.revision)
         if let latest { past.insert(latest.revision) }
         past.remove(stored)

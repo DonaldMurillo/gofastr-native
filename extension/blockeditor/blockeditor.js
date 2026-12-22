@@ -764,19 +764,29 @@
   const memoryOf = key => {
     let memory = memories.get(key);
     if (!memory) {
-      memory = { past: new Set(), latest: null, savedAt: 0, left: null };
+      memory = { past: new Set(), latest: null, base: '', number: 0, savedAt: 0, left: null };
       memories.set(key, memory);
       if (memories.size > 64) memories.delete(memories.keys().next().value);
     }
     return memory;
   };
-  // Records that a save replaced the text of revision from.
-  const rememberSaved = (memory, from, latest) => {
+  // Records that a save replaced the text of revision from. The answer to an
+  // earlier save can arrive after that of a later one, which stays the latest.
+  // Go stores the saves of one base in order, so the earlier text is older then.
+  const rememberSaved = (memory, base, number, from, latest) => {
     if (!latest.revision || !from || latest.revision === from) return;
+    if (number < memory.number) {
+      memory.past.add(from);
+      if (base === memory.base) memory.past.add(latest.revision);
+      memory.past.delete(memory.latest.revision);
+      return;
+    }
     memory.past.add(from);
     if (memory.latest) memory.past.add(memory.latest.revision);
     memory.past.delete(latest.revision);
     memory.latest = latest;
+    memory.base = base;
+    memory.number = number;
     memory.savedAt = Date.now();
   };
   // A document the app read before the last save is shown as that save left it.
@@ -991,8 +1001,10 @@
       clearTimeout(autoSaveTimer);
       autoSaveText = null;
       if (disposed || !savesItself() || !(saving || isDirty())) return;
-      const text = { session: doc.saveSession, base: `${base}.${++saves}`, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
+      const number = ++saves;
+      const text = { session: doc.saveSession, base: `${base}.${number}`, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
       const memory = memoryOf(memoryKey(doc));
+      const from = base;
       const left = { base, revision: savedRevision, title: text.title, markdown: text.markdown };
       memory.left = left;
       owesSave = false;
@@ -1013,7 +1025,7 @@
         for (let tries = 1; memory.left === left; tries++) {
           let result = null;
           try { result = await postSave(text); } catch { /* the app cannot be reached */ }
-          if (result && result.ok) rememberSaved(memory, text.revision, { title: text.title, markdown: text.markdown, revision: storedRevision(result) });
+          if (result && result.ok) rememberSaved(memory, from, number, text.revision, { title: text.title, markdown: text.markdown, revision: storedRevision(result) });
           if (result && !result.unhandled) return settled();
           if (result) return;
           await new Promise(resolve => setTimeout(resolve, retryDelay(tries)));
@@ -2015,6 +2027,8 @@
       const titleSnapshot = currentTitle;
       const rendered = renderMarkdown(blocks);
       const revision = savedRevision;
+      const from = base;
+      const number = ++saves;
       const memory = memoryOf(memoryKey(doc));
       const wasWaiting = waiting;
       const currentGen = generation;
@@ -2036,7 +2050,7 @@
       try {
         const result = await postSave({
           session,
-          base: `${base}.${++saves}`,
+          base: `${from}.${number}`,
           ...(revision ? { revision } : {}),
           title: titleSnapshot,
           markdown: rendered,
@@ -2044,7 +2058,7 @@
         const stored = storedRevision(result);
         const ok = Boolean(result) && result.ok;
         settle({ ok, revision: stored, title: titleSnapshot, markdown: rendered });
-        if (ok) rememberSaved(memory, revision, { title: titleSnapshot, markdown: rendered, revision: stored });
+        if (ok) rememberSaved(memory, from, number, revision, { title: titleSnapshot, markdown: rendered, revision: stored });
         if (disposed || generation !== currentGen) return;
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';

@@ -2029,6 +2029,26 @@ bodies();
 open({ id: 'f5', revision: 'r1', markdown: 'One' });
 assert.equal(area().value, 'Two');
 assert.equal(status(), 'Saved');
+// An answer that arrives after that of a later save does not undo that save.
+open({ id: 'g1', revision: 'r1', markdown: 'One' });
+type('AB');
+nextFetchHandler = () => new Promise(r => { release = r; });
+save();
+instance.dispose();
+open({ id: 'g1', revision: 'r2', markdown: 'AB' });
+nextFetchHandler = answer(true, 'r3');
+type('ABC');
+await fire();
+release(await answer(true, 'r2')());
+await settle();
+refresh({ id: 'g1', revision: 'r3', markdown: 'ABC' });
+assert.equal(area().value, 'ABC');
+for (const [revision, markdown] of [['r1', 'One'], ['r2', 'AB'], ['r3', 'ABC']]) {
+  instance.dispose();
+  open({ id: 'g1', revision, markdown });
+  assert.equal(area().value, 'ABC', 'opened from ' + revision);
+}
+bodies();
 // Only the save handler's own answer says that it got the text.
 for (const [code, headers] of [[401, new Map()], [429, new Map()], [200, new Map()], [403, undefined]]) {
   const id = 'f6-' + code;
