@@ -203,11 +203,13 @@ When a refresh brings new text for the same document:
 - An editor with unsaved changes, or a save in flight, keeps its text and its
   revision and shows `"Newer version available"`. Its next save carries the old
   revision, so the handler can refuse it.
-- A focused editor also waits while its text ends in something a save drops,
-  such as an empty paragraph or a trailing space. On iOS it waits for an
-  unfinished input method composition too. On Android and WebView such a
-  composition ends when newer text is shown. An open block menu or suggestion
-  sheet also holds newer text back.
+- A save drops empty paragraphs and spaces at the end of the text. The block or
+  title being typed in keeps them beside the newer text, so the next word goes
+  where the cursor is.
+- On iOS a focused editor waits for an unfinished input method composition. On
+  Android and WebView such a composition ends when newer text is shown. An open
+  block menu or suggestion sheet also holds newer text back. An open suggestion
+  list stays open while the cursor is still behind its prefix.
 - Text that waited appears once nothing holds it back, for example after the
   edit is undone or the field loses focus.
 - Text equal to what the editor already shows only updates the revision.

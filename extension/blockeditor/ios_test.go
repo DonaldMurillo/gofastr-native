@@ -375,10 +375,20 @@ _ = base.offer(title: "T", markdown: "Else", revision: "r15", currentTitle: "T",
 expect(base.stopSaving() && !base.stopSaving(), "a refresh during a failed save is offered again once")
 let oldBlocks = GofastrBlockMarkdown.parse("One\n\nTwo")
 let newBlocks = GofastrBlockMarkdown.parse("Zero\n\nOne\n\nTwo")
-let settledBase = GofastrBlockEditorTextBase(title: "T", markdown: "One\n\nTwo", revision: "r1")
-expect(settledBase.settled(title: "T", blocks: oldBlocks), "loaded text is settled")
-expect(!settledBase.settled(title: "T ", blocks: oldBlocks), "a space after the title is not")
-expect(!settledBase.settled(title: "T", blocks: oldBlocks + [GofastrEditorBlock(kind: .paragraph)]), "a new empty paragraph is not")
+var typing = oldBlocks
+typing[1].text = "Two "
+let spaced = GofastrBlockEditorTextBase.keep(typing, in: newBlocks, typing: 1)
+expect(spaced.count == 3 && spaced[2] == typing[1], "a space after the last word stays")
+expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One\n\nOh Two"), typing: 1)[1].text == "Oh Two ", "also when its paragraph changed")
+expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) == [typing[0]], "but not in another paragraph")
+let empty = GofastrEditorBlock(kind: .paragraph)
+var broken = GofastrBlockMarkdown.parse("One\n\nTwo\n\nThree")
+broken.insert(empty, at: 2)
+for (next, want) in [("Zero\n\nOne\n\nTwo\n\nThree", 3), ("One\n\nTwo more\n\nThree", 2), ("One\n\nThree", 1), ("Two", 1), ("Three", 0), ("", 0)] {
+    let at = GofastrBlockEditorTextBase.keep(broken, in: GofastrBlockMarkdown.parse(next), typing: 2).firstIndex { $0.id == empty.id }
+    expect(at == want, "a new empty paragraph stays in \(next), got \(String(describing: at))")
+}
+expect(GofastrBlockEditorTextBase.keep([empty], in: GofastrBlockMarkdown.parse("One"), typing: 0).map { $0.text } == ["One"], "an empty document takes the text")
 let keptBlocks = GofastrBlockEditorTextBase.keep(oldBlocks, in: newBlocks)
 expect(keptBlocks.count == 3 && keptBlocks[1].id == oldBlocks[0].id && keptBlocks[2].id == oldBlocks[1].id, "unchanged blocks are kept")
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: keptBlocks) == 2, "follows its block")
@@ -726,20 +736,17 @@ func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
 	const program = `
 func runChecks(_ e: EditorDriver) {
     let below = "Zero\n\nOne\n\nTwo"
-    let newer = "Newer version available"
 
     // A space after a word is not in the saved text, but it is being typed.
     e.open("space", "One\n\nTwo")
     e.type(" ", in: 1)
     e.show(below, revision: "v2", id: "space")
     e.settle()
-    check(e.texts == ["One", "Two "] && e.status == newer, "a typed space waits, got \(e.texts) \(e.status)")
-    e.areas[1].insertText("x")
-    check(e.texts == ["One", "Two x"], "the next word follows its space, got \(e.texts)")
-    e.areas[1].deleteBackward()
-    e.window.endEditing(true)
-    e.settle()
-    check(e.texts == ["Zero", "One", "Two"] && e.status == "Saved", "leaving the field shows the newer text, got \(e.texts) \(e.status)")
+    check(e.texts == ["Zero", "One", "Two "] && e.status == "Saved", "a typed space stays beside newer text, got \(e.texts) \(e.status)")
+    e.show("Zero\n\nOne\n\nOh Two", revision: "v3", id: "space")
+    check(e.texts == ["Zero", "One", "Oh Two "] && e.focused == 2, "also when its own block changed, got \(e.texts)")
+    e.areas[2].insertText("x")
+    check(e.texts == ["Zero", "One", "Oh Two x"], "the next word follows its space, got \(e.texts)")
 
     // So is a new empty paragraph.
     e.open("enter", "One\n\nTwo")
@@ -747,9 +754,9 @@ func runChecks(_ e: EditorDriver) {
     _ = e.areas[1].delegate?.textView?(e.areas[1], shouldChangeTextIn: NSRange(location: 3, length: 0), replacementText: "\n")
     e.show(below, revision: "v2", id: "enter")
     e.settle()
-    check(e.texts == ["One", "Two", ""] && e.focused == 2, "a new paragraph waits, got \(e.texts) \(String(describing: e.focused))")
-    e.areas[2].insertText("x")
-    check(e.texts == ["One", "Two", "x"], "typing stays in the new paragraph, got \(e.texts)")
+    check(e.texts == ["Zero", "One", "Two", ""] && e.focused == 3, "a new paragraph stays, got \(e.texts) \(String(describing: e.focused))")
+    e.areas[3].insertText("x")
+    check(e.texts == ["Zero", "One", "Two", "x"], "typing stays in the new paragraph, got \(e.texts)")
 
     // And a space after a word in the title.
     e.open("title-space", "One")
@@ -758,7 +765,7 @@ func runChecks(_ e: EditorDriver) {
     e.title.insertText(" ")
     e.show("One more", revision: "v2", id: "title-space")
     e.settle()
-    check(e.title.text == "Shared " && e.texts == ["One"], "a space in the title waits, got [\(e.title.text ?? "")] \(e.texts)")
+    check(e.title.text == "Shared " && e.texts == ["One more"], "a space in the title stays, got [\(e.title.text ?? "")] \(e.texts)")
 
     // A mention keeps its token and link when a block arrives above it.
     let people: [String: Any] = ["triggers": [["prefix": "@", "items": [["id": "u1", "label": "Alice", "insertText": "[@Alice](user:u1)", "tokenLabel": "@Alice"]]]]]
