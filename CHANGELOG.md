@@ -81,7 +81,8 @@ This repository holds two Go modules, tagged separately:
 - WebView block editor: one key press at a label such as `@Alice` changes no more
   than that label. It could delete letters around it. Links survive line breaks,
   undo, cut and paste within the page, Enter at the block limit, and deleting one
-  of two equal labels. Backspace beside a label can be undone.
+  of two equal labels. Backspace beside a label can be undone. Two links with the
+  same label stay apart when one is undone or pasted over the other.
 
 ### Added
 
@@ -128,8 +129,9 @@ See the [block editor guide](docs/blockeditor.md#known-limits) for details.
   typed space and in a new empty paragraph. The closing
   suggestions and the waiting text were found there. The fixes for lost, merged
   and unsent saves are **NOT RUN** there.
-- WebView labels: 28 cases of typing, deleting, Enter, undo, redo, cut, copy and
-  paste were run with real key presses in Chromium and Firefox. WebKit is
+- WebView labels: 37 cases of typing, deleting, Enter, undo, redo, cut, copy and
+  paste were run with real key presses in Chromium and Firefox. In one, Chromium
+  redid only the first of two steps, as it does in a plain text field. WebKit is
   **NOT RUN**.
 - Physical devices are **NOT RUN**.
 

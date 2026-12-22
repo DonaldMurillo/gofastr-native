@@ -273,10 +273,9 @@
         return block.tokens !== previousTokens;
       }
       if (next === prev) return false;
-      history.states.length = 0;
-      history.index = -1;
     }
-    if (next === prev || (!previousTokens.length && history.index < 0 && !pasted)) {
+    // A link pasted over one with the same label changes no text.
+    if ((next === prev && !pasted) || (!previousTokens.length && history.index < 0 && !pasted)) {
       block.displayText = next;
       block.text = serializeBlockText(block);
       return false;
@@ -299,9 +298,16 @@
       if (typeof input.setSelectionRange === 'function') input.setSelectionRange(at, at);
     }
     block.text = serializeBlockText(block);
+    const state = { text: block.displayText, tokens: block.tokens };
+    if (direction && history.index >= 0) {
+      // A text from before the first link. The states around it stay in reach.
+      if (direction > 0) history.index++;
+      history.states.splice(history.index, 0, state);
+      return JSON.stringify(block.tokens) !== JSON.stringify(tokens);
+    }
     history.states.length = history.index + 1;
     if (!history.states.length) history.states.push({ text: prev, tokens: previousTokens });
-    history.states.push({ text: block.displayText, tokens: block.tokens });
+    history.states.push(state);
     if (history.states.length > 200) history.states.shift();
     history.index = history.states.length - 1;
     return JSON.stringify(block.tokens) !== JSON.stringify(tokens);
