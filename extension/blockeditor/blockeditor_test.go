@@ -2204,6 +2204,54 @@ func TestCloseAfterLeaving(t *testing.T) {
 	}
 }
 
+func TestCloseAfterLeavingLetsSavesFinish(t *testing.T) {
+	for _, leaving := range []bool{true, false} {
+		arrived, release := make(chan string, 2), make(chan struct{})
+		session, done, err := blockeditor.RegisterRevisionSave("d", func(ctx context.Context, req blockeditor.SaveRequest) (string, error) {
+			arrived <- req.Markdown
+			select {
+			case <-release:
+				return "", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer done()
+		answers := make(chan string, 2)
+		save := blockeditorbind.Save
+		if leaving {
+			save = blockeditorbind.Leave
+		}
+		go func() { answers <- save(session+".a", "1", "T", "first") }()
+		if got := <-arrived; got != "first" {
+			t.Fatalf("first save = %q", got)
+		}
+		// The second save waits for the first one.
+		go func() { answers <- blockeditorbind.Leave(session+".b", "1", "T", "second") }()
+		time.Sleep(20 * time.Millisecond)
+		blockeditor.CloseAfterLeaving(session, time.Millisecond)
+		time.Sleep(50 * time.Millisecond)
+		if _, open := blockeditor.Status(session); !open {
+			t.Fatalf("leaving %v: the session closed during a save", leaving)
+		}
+		close(release)
+		for range 2 {
+			if got := <-answers; got != `{"ok":true}` {
+				t.Errorf("leaving %v: save = %s", leaving, got)
+			}
+		}
+		if got := <-arrived; got != "second" {
+			t.Errorf("leaving %v: second save = %q", leaving, got)
+		}
+		if _, open := blockeditor.Status(session); open {
+			t.Errorf("leaving %v: the session stayed open", leaving)
+		}
+	}
+}
+
 func TestBlockWithActionsTriggersAndToolbarActions(t *testing.T) {
 	doc := blockeditor.Document{
 		ID:       "doc-rich",

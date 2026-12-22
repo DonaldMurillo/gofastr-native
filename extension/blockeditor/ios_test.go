@@ -717,7 +717,7 @@ final class EditorDriver {
         var document: [String: Any] = ["id": id, "title": title, "markdown": markdown, "saveSession": "blk-revision0001"]
         document["revision"] = revision
         document.merge(extra) { $1 }
-        let payload = String(data: try! JSONSerialization.data(withJSONObject: document), encoding: .utf8)!
+        let payload = String(data: try! JSONSerialization.data(withJSONObject: document, options: .sortedKeys), encoding: .utf8)!
         let component: [String: Any] = ["id": "editor", "name": GofastrBlockEditorComponent.name, "payload": payload]
         let decoded = try! JSONDecoder().decode(MobileComponent.self, from: JSONSerialization.data(withJSONObject: component))
         views.reconcile([decoded])
@@ -1356,7 +1356,8 @@ func runChecks(_ e: EditorDriver) {
     e.show("Onex", revision: "v1", id: "session", extra: manual)
     e.wait("the text it owes must be tried") { e.saves.count == 8 && e.status == "Save failed" }
     e.answer(with: "{\"ok\":true}")
-    e.show("Onex", revision: "v1", id: "session", extra: manual)
+    // The renderer skips a component that is the same as before.
+    e.show("Onex", revision: "v1", id: "session", extra: manual.merging(["placeholder": "Again"]) { $1 })
     e.wait("the text it owes must be saved") { e.saves.count == 9 && e.status == "Saved" }
     check(e.saves.last?.markdown == "Onexyzw", "got \(String(describing: e.saves.last))")
     e.type("v", in: 0)

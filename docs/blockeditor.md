@@ -264,8 +264,8 @@ changes, the text is saved to the new session. When it is removed, the text goes
 to the old one.
 
 A failed save is tried again after 5 seconds, then after twice as long each time
-up to a minute, and at once after the next change or the next refresh of the
-document. If newer text is waiting, the editor stops trying until the person
+up to a minute, and at once after the next change or the next refresh that
+changes the document. If newer text is waiting, the editor stops trying until the person
 acts, because the handler would refuse the text again.
 
 Nobody sees the error of a `Leaving` save, so its handler should keep the text
@@ -291,7 +291,7 @@ keeps sending it by itself, after 5 seconds and then after longer waits up to a
 minute. This works while the app or page stays open and the document keeps its
 `ID` and `SaveSession`, so register one session per document and keep it across
 screens. When you must close the session with the screen, use
-`CloseAfterLeaving`. It waits for the last text:
+`CloseAfterLeaving`. It waits for the last text and for a save that is running:
 
 ```go
 blockeditor.CloseAfterLeaving(session, 30*time.Second)
