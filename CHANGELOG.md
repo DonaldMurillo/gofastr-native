@@ -114,7 +114,7 @@ See the [block editor guide](docs/blockeditor.md#known-limits) for details.
   typed space and in a new empty paragraph. The closing
   suggestions and the waiting text were found there. The fixes for lost, merged
   and unsent saves are **NOT RUN** there.
-- WebView labels: 24 cases of typing, deleting, Enter, undo, redo, cut, copy and
+- WebView labels: 28 cases of typing, deleting, Enter, undo, redo, cut, copy and
   paste were run with real key presses in Chromium and Firefox. WebKit is
   **NOT RUN**.
 - Physical devices are **NOT RUN**.

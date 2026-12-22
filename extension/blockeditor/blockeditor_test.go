@@ -2844,13 +2844,44 @@ edit('Please see  now', 11, 'deleteContentBackward', [11, 17]);
 assert.equal(await sent(), 'Please see  now');
 edit('Please see @Alice now', 17, 'historyUndo');
 assert.equal(await sent(), 'Please see ' + alice + ' now');
+const clipboard = () => {
+  const data = new Map();
+  return { getData: type => data.get(type) || '', setData: (type, value) => data.set(type, value) };
+};
+const execCommand = document.execCommand;
+document.execCommand = () => {
+  edit(ta.value.slice(0, ta.selectionStart) + ta.value.slice(ta.selectionEnd), ta.selectionStart, 'deleteContentBackward', [ta.selectionStart, ta.selectionEnd]);
+  return true;
+};
+const own = clipboard();
+let taken = false;
 ta.setSelectionRange(13, 21);
-ta.dispatch('cut', { type: 'cut' });
-assert.equal(ta.selectionStart, 11, 'a cut takes the whole label');
-edit('Please see ', 11, 'deleteByCut', [11, 21]);
+ta.dispatch('cut', { type: 'cut', clipboardData: own, preventDefault() { taken = true; } });
+document.execCommand = execCommand;
+assert.ok(taken && own.getData('text/plain') === '@Alice now', 'a cut takes the whole label');
 assert.equal(await sent(), 'Please see');
+ta.dispatch('paste', { clipboardData: own });
 edit('@Alice nowPlease see ', 10, 'insertFromPaste', [0, 0]);
 assert.equal(await sent(), alice + ' nowPlease see');
+// The same text from elsewhere is plain text, also in the next edit.
+const other = clipboard();
+other.setData('text/plain', '@Alice now');
+ta.dispatch('paste', { clipboardData: other });
+edit('@Alice nowPlease see @Alice now', 31, 'insertFromPaste', [21, 21]);
+assert.equal(await sent(), alice + ' nowPlease see @Alice now');
+ta.dispatch('paste', { clipboardData: own });
+edit('@Alice nowPlease see ', 21, 'deleteContentBackward', [21, 31]);
+edit('@Alice nowPlease see @Alice now', 31, 'insertFromPaste', [21, 21]);
+assert.equal(await sent(), alice + ' nowPlease see @Alice now');
+// Dragging keeps the link too. Copying plain text puts nothing of ours on the clipboard.
+const drag = clipboard();
+ta.setSelectionRange(0, 6);
+ta.dispatch('dragstart', { dataTransfer: drag });
+ta.dispatch('drop', { dataTransfer: drag });
+edit('@Alice nowPlease see @Alice', 27, 'insertFromDrop', [21, 31]);
+assert.equal(await sent(), alice + ' nowPlease see ' + alice);
+ta.setSelectionRange(7, 10);
+ta.dispatch('copy', { type: 'copy', clipboardData: other, preventDefault() { assert.fail('the browser copies plain text itself'); } });
 edit('@Alice now', 10);
 edit('@Alice', 6);
 savedBodies.length = 1;
