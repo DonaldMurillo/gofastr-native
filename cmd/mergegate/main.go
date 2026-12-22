@@ -1,6 +1,4 @@
-// Command mergegate answers a coding agent's pre-tool hook: it reads the
-// event on stdin and prints why a pull request merge must wait, or nothing.
-// scripts/merge-gate.sh runs it and turns the answer into a refusal.
+// Command mergegate prints why the merge in a pre-tool hook event must wait.
 package main
 
 import (
@@ -22,19 +20,24 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 	defer cancel()
+	run := func(name string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.WaitDelay = time.Second
+		return cmd.Output()
+	}
 	g := gate{
 		gh: func(args ...string) ([]byte, error) {
-			out, err := exec.CommandContext(ctx, "gh", args...).Output()
+			out, err := run("gh", args...)
 			if err != nil {
 				return nil, fmt.Errorf("gh %s: %w", strings.Join(args, " "), err)
 			}
 			return out, nil
 		},
 		origin: func(dir string) string {
-			if repo := os.Getenv("GH_REPO"); repo != "" {
-				return cleanRepo(repo)
+			out, err := run("git", "-C", dir, "remote", "get-url", "origin")
+			if err != nil {
+				return "" // unknown, which refuses the merge
 			}
-			out, _ := exec.CommandContext(ctx, "git", "-C", dir, "remote", "get-url", "origin").Output()
 			return repoFromURL(strings.TrimSpace(string(out)))
 		},
 	}
