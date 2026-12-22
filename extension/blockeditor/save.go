@@ -70,8 +70,11 @@ type saveSessionEntry struct {
 	leaving    bool
 	done       chan struct{}
 	bases      []*saveBase
-	// closeIdle ends the session once an editor has left.
-	closeIdle func()
+	// saves counts the calls to saveText that have not returned.
+	saves int
+	// closing is set by CloseAfterLeaving. left is set after the last text or
+	// when the wait for it is over. The session ends when no save is running.
+	closing, left bool
 }
 
 // maxSaveBases bounds the editors of one session whose last saves are known.
@@ -204,21 +207,32 @@ func RegisterRevisionSave(documentID string, handler RevisionSaveHandler) (sessi
 }
 
 // CloseAfterLeaving closes a session once the editor using it has sent its last
-// text, or after wait when it has none to send. Use it instead of the close
-// function of RegisterSave when the screen with the editor goes away.
+// text, or after wait when it has none to send. A save running at that time
+// finishes first. Use it instead of the close function of RegisterSave when the
+// screen with the editor goes away.
 func CloseAfterLeaving(session string, wait time.Duration) {
 	session, _ = splitSaveSession(session)
 	saveRegistry.mu.Lock()
 	defer saveRegistry.mu.Unlock()
 	entry, ok := saveRegistry.sessions[session]
-	if !ok || entry.closeIdle != nil {
+	if !ok || entry.closing {
 		return
 	}
-	var once sync.Once
-	entry.closeIdle = func() {
-		once.Do(func() { saveRegistry.close(session, entry) })
+	entry.closing = true
+	time.AfterFunc(wait, func() {
+		saveRegistry.mu.Lock()
+		defer saveRegistry.mu.Unlock()
+		entry.left = true
+		saveRegistry.closeLeft(session, entry)
+	})
+}
+
+// closeLeft unregisters a session its editor has left, unless a save is
+// running. The registry must be locked.
+func (r *saveSessions) closeLeft(id string, entry *saveSessionEntry) {
+	if entry.left && entry.saves == 0 && r.sessions[id] == entry {
+		delete(r.sessions, id)
 	}
-	time.AfterFunc(wait, entry.closeIdle)
 }
 
 // close cancels a save in flight and unregisters the session.
@@ -283,9 +297,21 @@ func saveText(session, base, revision, title, markdown string, leaving bool) str
 
 	saveRegistry.mu.Lock()
 	entry, ok := saveRegistry.sessions[session]
+	if !ok {
+		saveRegistry.mu.Unlock()
+		return unhandledSave("unknown save session")
+	}
+	entry.saves++
+	defer func() {
+		saveRegistry.mu.Lock()
+		defer saveRegistry.mu.Unlock()
+		entry.saves--
+		entry.left = entry.left || (leaving && entry.closing)
+		saveRegistry.closeLeft(session, entry)
+	}()
 	for ok && entry.cancel != nil && (leaving || entry.leaving) {
 		saveRegistry.free.Wait()
-		entry, ok = saveRegistry.sessions[session]
+		_, ok = saveRegistry.sessions[session]
 	}
 	if !ok {
 		saveRegistry.mu.Unlock()
@@ -294,16 +320,6 @@ func saveText(session, base, revision, title, markdown string, leaving bool) str
 	if entry.cancel != nil {
 		saveRegistry.mu.Unlock()
 		return unhandledSave("save already in flight")
-	}
-	if leaving {
-		defer func() {
-			saveRegistry.mu.Lock()
-			closeIdle := entry.closeIdle
-			saveRegistry.mu.Unlock()
-			if closeIdle != nil {
-				closeIdle()
-			}
-		}()
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.gen++
