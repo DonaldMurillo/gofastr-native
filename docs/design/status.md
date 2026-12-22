@@ -1,5 +1,21 @@
 # Status
 
+## v0.13.0
+
+Block editor revisions (`extension/blockeditor`), on UIKit, native Android and
+WebView:
+- **Newer text**: with `Document.Revision` set, an editor without unsaved
+  changes shows newer text from a refresh while it is focused, and keeps the
+  cursor in its block. Before, a focused editor ignored the refresh.
+- **Unsaved changes**: the editor keeps its text and the revision it started
+  from, shows "Newer version available", and sends that old revision with the
+  save, so the app can refuse to overwrite newer text.
+- **Without a revision**: a focused editor still ignores new text.
+- **Verification**: `TestRevisionTravelsWithTheText` and the Java and WebView editor tests cover the
+  revision, the text kept or replaced, and the cursor's block. The UIKit tests need macOS.
+  Runs on an iOS simulator, an Android emulator and physical devices are
+  **NOT RUN**.
+
 ## v0.12.1
 
 View trees and live reads, on iOS (`render/ios`) unless noted:
@@ -386,7 +402,7 @@ Compiled block rich-text editor (`extension/blockeditor`,
 `gofastr.blockeditor/v1`) provides a generic Notion-style block editor
 component across UIKit, native Android, and mobile WebView. Documents support
 a stable ID, title, subtitle, badge, Markdown body, read-only mode, custom
-placeholder, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
+placeholder, an optional `Revision`, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
 from `RegisterSave`. Component payloads carry zero raw URLs, HTTP headers, or
 credentials. `ParseMarkdown` and `RenderMarkdown` round-trip eleven block kinds
 (`heading1`, `heading2`, `heading3`, `paragraph`, `todo`, `bullet`, `numbered`,

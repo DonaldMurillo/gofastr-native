@@ -58,8 +58,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
     private static final BlockEditorCore.Bridge DEFAULT_BRIDGE = new BlockEditorCore.Bridge() {
         @Override
-        public String save(String session, String title, String markdown) {
-            return blockeditorbind.Blockeditorbind.save(session, title, markdown);
+        public String save(String session, String revision, String title, String markdown) {
+            return blockeditorbind.Blockeditorbind.save(session, revision, title, markdown);
         }
 
         @Override
@@ -94,6 +94,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 json.optBoolean("readOnly", false),
                 optStr(json, "placeholder"),
                 optStr(json, "saveSession"),
+                optStr(json, "revision"),
                 triggers,
                 toolbarActions
             );
@@ -212,8 +213,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private AlertDialog activeTriggerDialog;
 
         private String currentTitle = "";
-        private String savedTitle = "";
-        private String savedMarkdown = "";
+        private final BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
         private final Map<BlockEditorCore.Block, SpannableStringBuilder> blockSpannables = new IdentityHashMap<>();
@@ -389,8 +389,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean sameDocument = doc != null && doc.id.equals(next.id);
             boolean modeChanged = doc != null && doc.readOnly != next.readOnly;
             boolean sessionChanged = doc != null && !doc.saveSession.equals(next.saveSession);
-            boolean editing = root.findFocus() != null;
-            boolean dirty = isDirty();
+            boolean held = isDirty() || saveCoordinator.isSaving() || (root.findFocus() != null && next.revision.isEmpty());
 
             doc = next;
             if (sessionChanged && saveCoordinator.isSaving()) {
@@ -398,42 +397,50 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
             applyChrome();
 
-            if (sameDocument && !modeChanged && !next.readOnly && (dirty || editing || saveCoordinator.isSaving())) {
-                refreshOpenTriggerUI();
-                return;
-            }
+            showText(!sameDocument || modeChanged, held && !next.readOnly);
+        }
 
+        /** Shows the document's text unless the reader is changing the current one. */
+        private void showText(boolean replacing, boolean held) {
+            BlockEditorCore.DocumentData next = doc;
             List<BlockEditorCore.Block> parsed = BlockEditorCore.parseMarkdown(next.markdown);
             if (!next.readOnly && parsed.isEmpty()) {
                 parsed.add(new BlockEditorCore.Block("paragraph", "", false, ""));
             }
             String nextMarkdown = BlockEditorCore.renderMarkdown(parsed);
-            if (sameDocument && !modeChanged && next.title.equals(savedTitle) && nextMarkdown.equals(savedMarkdown)) {
+            boolean changed = base.take(next.title, nextMarkdown, next.revision,
+                currentTitle, BlockEditorCore.renderMarkdown(blocks), held && !replacing);
+            if (!changed && !replacing) {
                 refreshOpenTriggerUI();
+                updateStatus();
                 return;
             }
 
             cancelInFlightSave();
             dismissSlashDialog();
             dismissTriggerUI(false);
+            int focus = -1;
+            int cursor = -1;
+            if (!replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput) {
+                focus = BlockEditorCore.TextBase.follow(blocks.indexOf(activeBlock), blocks, parsed);
+                cursor = activeBlockInput.getSelectionStart();
+            }
             blockSpannables.clear();
             activeBlock = null;
             activeBlockInput = null;
             rebuilding = true;
             try {
                 currentTitle = next.title;
-                savedTitle = next.title;
-                savedMarkdown = nextMarkdown;
                 blocks.clear();
                 blocks.addAll(parsed);
-                titleInput.setText(currentTitle);
+                if (!titleInput.getText().toString().equals(currentTitle)) titleInput.setText(currentTitle);
                 titleInput.setEnabled(!next.readOnly);
                 titleInput.setFocusable(!next.readOnly);
                 titleInput.setFocusableInTouchMode(!next.readOnly);
             } finally {
                 rebuilding = false;
             }
-            rebuildBlocks(-1, -1);
+            rebuildBlocks(focus, cursor);
             updateStatus();
         }
 
@@ -475,8 +482,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private boolean isDirty() {
             if (doc == null) return false;
-            return !currentTitle.trim().equals(savedTitle.trim())
-                || !BlockEditorCore.renderMarkdown(blocks).equals(savedMarkdown);
+            return !currentTitle.trim().equals(base.title.trim())
+                || !BlockEditorCore.renderMarkdown(blocks).equals(base.markdown);
         }
 
         private void applyChrome() {
@@ -581,7 +588,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 statusView.setTextColor(host.muted());
                 return;
             }
-            if (isDirty()) {
+            if (base.outdated) {
+                statusView.setText("Newer version available");
+                statusView.setTextColor(0xFFD97706);
+            } else if (isDirty()) {
                 statusView.setText("Unsaved changes");
                 statusView.setTextColor(0xFFD97706);
             } else {
@@ -1187,6 +1197,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveCoordinator.startSave(
                 doc.readOnly,
                 doc.saveSession,
+                base.revision,
                 titleSnapshot,
                 rendered,
                 new BlockEditorCore.SaveCallback() {
@@ -1197,10 +1208,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     }
 
                     @Override
-                    public void onFinished(boolean ok, String title, String markdown) {
+                    public void onFinished(boolean ok, String title, String markdown, String revision) {
                         if (ok) {
-                            savedTitle = title;
-                            savedMarkdown = markdown;
+                            base.saved(title, markdown, revision);
                             updateStatus();
                         } else {
                             statusView.setText("Save failed");

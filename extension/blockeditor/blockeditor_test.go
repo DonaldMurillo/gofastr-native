@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -471,7 +472,7 @@ func TestSaveSessionLifecycleAndBounds(t *testing.T) {
 	}
 
 	// Success through blockeditorbind.Save.
-	resp := blockeditorbind.Save(session, "My Title", "# Hello")
+	resp := blockeditorbind.Save(session, "", "My Title", "# Hello")
 	if resp != `{"ok":true}` {
 		t.Fatalf("Save response = %s", resp)
 	}
@@ -824,14 +825,59 @@ func TestWebViewHandler(t *testing.T) {
 	}
 }
 
+// runNode runs source from a file, since Windows limits a command line and one
+// environment variable to about 32 KB.
+func runNode(t *testing.T, node, source string) ([]byte, error) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "harness.js")
+	if err := os.WriteFile(file, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return exec.Command(node, file).CombinedOutput()
+}
+
+func TestRevisionTravelsWithTheText(t *testing.T) {
+	if err := blockeditor.Validate(blockeditor.Document{ID: "d", Revision: "bad revision"}); err == nil {
+		t.Error("an unsafe revision was accepted")
+	}
+	if err := blockeditor.Validate(blockeditor.Document{ID: "d", Revision: "12"}); err != nil {
+		t.Error(err)
+	}
+	var based []string
+	stored := "13"
+	session, done, err := blockeditor.RegisterRevisionSave("d", func(_ context.Context, req blockeditor.SaveRequest) (string, error) {
+		based = append(based, req.Revision)
+		return stored, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	if got := blockeditorbind.Save(session, "12", "T", "M"); got != `{"ok":true,"revision":"13"}` {
+		t.Errorf("save = %s", got)
+	}
+	rec := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"session":%q,"revision":"13","title":"T","markdown":"M2"}`, session)
+	stored = "not a token"
+	blockeditor.WebViewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
+	if rec.Body.String() != `{"ok":true}` {
+		t.Errorf("an unusable revision should be dropped: %s", rec.Body)
+	}
+	if got := blockeditorbind.Save(session, "no spaces", "T", "M"); got != `{"ok":false,"error":"invalid revision"}` {
+		t.Errorf("save = %s", got)
+	}
+	if got := blockeditor.Save(session, "T", "M"); got != `{"ok":true}` {
+		t.Errorf("save without a revision = %s", got)
+	}
+	if fmt.Sprint(based) != "[12 13 ]" {
+		t.Errorf("saves were based on %q", based)
+	}
+}
+
 func TestWebViewAdapterRuns(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node unavailable")
-	}
-	script, err := os.ReadFile("blockeditor.js")
-	if err != nil {
-		t.Fatal(err)
 	}
 	harness := `'use strict';
 const assert = require('node:assert/strict');
@@ -921,7 +967,7 @@ const context = vm.createContext({
   JSON, Set, Object, Array, Boolean, Number, Error, Promise,
 });
 window.window = window;
-vm.runInContext(process.env.BLOCKEDITOR_JS, context);
+vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);
 
 (async () => {
 const defs = window.__gofastr_component_extension_definitions;
@@ -1290,7 +1336,48 @@ await new Promise(r => setImmediate(r));
 await new Promise(r => setImmediate(r));
 assert.equal(statusEl.textContent, 'Unsaved changes');
 
-// 11. Dispose while saving reports cancel to Go.
+// 11. Revisions: a clean editor shows newer text, a dirty one keeps its own.
+const show = (revision, markdown, title = 'Shared') => instance.update({
+  id: 'editor',
+  name: 'gofastr.blockeditor/v1',
+  payload: JSON.stringify({ id: 'doc-shared', revision, title, markdown, saveSession: 'blk-revision0001' }),
+  destinations: {},
+});
+const areas = () => container.findAll(n => n.tagName === 'TEXTAREA');
+const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r)); };
+const lastSave = () => JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body);
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 'r4' }) });
+show('r1', 'One\n\nTwo');
+areas()[1].focus();
+areas()[1].setSelectionRange(2, 2);
+show('r2', 'Zero\n\nOne\n\nTwo');
+assert.deepEqual(areas().map(a => a.value), ['Zero', 'One', 'Two']);
+assert.equal(document.activeElement, areas()[2]);
+assert.equal(areas()[2].selectionStart, 2);
+assert.equal(statusEl.textContent, 'Saved');
+areas()[2].value = 'Two mine';
+areas()[2].dispatch('input', {});
+show('r3', 'Theirs');
+assert.equal(areas()[2].value, 'Two mine');
+assert.equal(statusEl.textContent, 'Newer version available');
+saveBtn.dispatch('click');
+assert.equal(lastSave().revision, 'r2');
+await settle();
+assert.equal(statusEl.textContent, 'Saved');
+saveBtn.dispatch('click');
+assert.equal(lastSave().revision, 'r4');
+await settle();
+// A save that landed without an answer: the app sends the same text back.
+areas()[0].value = 'Landed';
+areas()[0].dispatch('input', {});
+show('r5', 'Landed\n\nOne\n\nTwo mine');
+assert.equal(statusEl.textContent, 'Saved');
+saveBtn.dispatch('click');
+assert.equal(lastSave().revision, 'r5');
+await settle();
+assert.throws(() => show('bad revision', 'x'));
+
+// 12. Dispose while saving reports cancel to Go.
 let resolveDisposeSave;
 nextFetchHandler = () => new Promise(res => { resolveDisposeSave = res; });
 instance.update({
@@ -1313,9 +1400,7 @@ resolveDisposeSave({ ok: true, status: 200, type: 'basic', json: async () => ({ 
 await new Promise(r => setImmediate(r));
 })().catch(err => { console.error(err); process.exit(1); });
 `
-	cmd := exec.Command(node, "-e", harness)
-	cmd.Env = append(os.Environ(), "BLOCKEDITOR_JS="+string(script))
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if output, err := runNode(t, node, harness); err != nil {
 		t.Fatalf("WebView adapter test: %v\n%s", err, output)
 	}
 }
@@ -1703,10 +1788,6 @@ func TestWebViewTriggersActionsAndTokens(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	script, err := os.ReadFile("blockeditor.js")
-	if err != nil {
-		t.Fatal(err)
-	}
 	harness := `'use strict';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -1774,7 +1855,7 @@ const context = vm.createContext({
   JSON, Set, Object, Array, Boolean, Number, Error, Promise,
 });
 window.window = window;
-vm.runInContext(process.env.BLOCKEDITOR_JS, context);
+vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);
 
 (async () => {
 const def = window.__gofastr_component_extension_definitions[0];
@@ -1957,9 +2038,7 @@ assert.throws(() => def.mount(new MockNode('div'), {
 instance.dispose();
 })().catch(err => { console.error(err); process.exit(1); });
 `
-	cmd := exec.Command(node, "-e", harness)
-	cmd.Env = append(os.Environ(), "BLOCKEDITOR_JS="+string(script))
-	if output, err := cmd.CombinedOutput(); err != nil {
+	if output, err := runNode(t, node, harness); err != nil {
 		t.Fatalf("WebView triggers/actions/tokens test: %v\n%s", err, output)
 	}
 }

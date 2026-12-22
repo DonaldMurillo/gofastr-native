@@ -3,13 +3,53 @@ import Foundation
 // MARK: - Foundation Wire DTOs, Save Coordinator & Markdown Codec
 
 struct IOSBlockEditorBridge {
-    let save: (String, String, String) -> String
+    /// Session, revision, title and Markdown.
+    let save: (String, String, String, String) -> String
     let cancel: (String) -> Void
 }
 
 struct GofastrBlockEditorSaveResult: Decodable {
     let ok: Bool
     let error: String?
+    let revision: String?
+}
+
+/// The text the editor last loaded or saved, and the revision it belongs to.
+struct GofastrBlockEditorTextBase {
+    private(set) var title: String
+    private(set) var markdown: String
+    private(set) var revision: String
+    /// Newer text arrived while this one had unsaved changes.
+    private(set) var outdated = false
+
+    /// Where the block at index went when the text changed.
+    static func follow(_ index: Int, from old: [GofastrEditorBlock], to new: [GofastrEditorBlock]) -> Int? {
+        guard old.indices.contains(index), !new.isEmpty else { return nil }
+        let same = new.indices.filter { new[$0].kind == old[index].kind && new[$0].text == old[index].text }
+        return same.min { abs($0 - index) < abs($1 - index) } ?? min(index, new.count - 1)
+    }
+
+    init(title: String, markdown: String, revision: String) {
+        self.title = title
+        self.markdown = markdown
+        self.revision = revision
+    }
+
+    /// Takes text sent by the app. Returns true when the editor must show it.
+    mutating func take(title: String, markdown: String, revision: String, currentTitle: String, currentMarkdown: String, held: Bool) -> Bool {
+        let known = (title == self.title && markdown == self.markdown)
+            || (title == currentTitle && markdown == currentMarkdown)
+        if held && !known {
+            outdated = !revision.isEmpty && revision != self.revision
+            return false
+        }
+        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision)
+        return !known
+    }
+
+    mutating func saved(title: String, markdown: String, revision: String) {
+        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision.isEmpty ? self.revision : revision)
+    }
 }
 
 struct GofastrBlockTriggerItem: Decodable, Equatable {
@@ -58,6 +98,7 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     static let maximumToolbarActionLabelBytes = 32
 
     let id: String
+    let revision: String?
     let title: String?
     let subtitle: String?
     let badge: String?
@@ -110,6 +151,11 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
         guard Self.isSafeToken(doc.id),
               (doc.markdown?.utf8.count ?? 0) <= Self.maximumMarkdownBytes else {
             throw MobileComponentFailure.invalidPayload
+        }
+        if let revision = doc.revision, !revision.isEmpty {
+            guard Self.isSafeToken(revision) else {
+                throw MobileComponentFailure.invalidPayload
+            }
         }
         if let md = doc.markdown, !md.isEmpty {
             let parsedCount = GofastrBlockMarkdown.parse(md, ensureNonEmpty: false, maxBlocks: Self.maximumBlocks + 1).count
@@ -455,23 +501,24 @@ final class GofastrBlockEditorSaveCoordinator {
         self.dispatchMain = dispatchMain
     }
 
-    static func parseResponse(_ raw: String) -> Bool {
+    static func parseResponse(_ raw: String) -> (ok: Bool, revision: String) {
         guard let data = raw.data(using: .utf8),
               let decoded = try? JSONDecoder().decode(GofastrBlockEditorSaveResult.self, from: data) else {
-            return false
+            return (false, "")
         }
-        return decoded.ok
+        return (decoded.ok, decoded.revision ?? "")
     }
 
     @discardableResult
     func startSave(
         readOnly: Bool,
         session: String?,
+        revision: String,
         title: String,
         markdown: String,
         bridge: IOSBlockEditorBridge?,
         onStart: () -> Void,
-        onComplete: @escaping (_ ok: Bool, _ title: String, _ markdown: String) -> Void
+        onComplete: @escaping (_ ok: Bool, _ title: String, _ markdown: String, _ revision: String) -> Void
     ) -> Bool {
         guard !disposed, !readOnly, !isSaving,
               let session, GofastrBlockEditorDocument.isValidSaveSession(session),
@@ -483,13 +530,13 @@ final class GofastrBlockEditorSaveCoordinator {
         let expectedGen = saveGeneration
         onStart()
         dispatchWork { [weak self] in
-            let raw = bridge.save(session, title, markdown)
-            let ok = Self.parseResponse(raw)
+            let raw = bridge.save(session, revision, title, markdown)
+            let result = Self.parseResponse(raw)
             self?.dispatchMain { [weak self] in
                 guard let self, !self.disposed, self.saveGeneration == expectedGen else { return }
                 self.isSaving = false
                 self.activeSession = nil
-                onComplete(ok, title, markdown)
+                onComplete(result.ok, title, markdown, result.revision)
             }
         }
         return true
@@ -2561,8 +2608,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var rowViews: [UUID: GofastrBlockRowView] = [:]
     private var activeBlockID: UUID?
     private var currentTitle: String
-    private var savedTitle: String
-    private var savedMarkdown: String
+    private var base: GofastrBlockEditorTextBase
     private var isPresentingSlash = false
     private weak var activeSlashMenu: GofastrSlashMenuController?
     private var activeTriggerMatch: GofastrBlockTriggerEngine.Match?
@@ -2580,9 +2626,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         self.document = document
         self.emit = emit
         self.currentTitle = document.title ?? ""
-        self.savedTitle = document.title ?? ""
-        self.blocks = GofastrBlockMarkdown.parse(document.markdown ?? "", ensureNonEmpty: !document.isReadOnly)
-        self.savedMarkdown = GofastrBlockMarkdown.render(self.blocks)
+        let blocks = GofastrBlockMarkdown.parse(document.markdown ?? "", ensureNonEmpty: !document.isReadOnly)
+        self.blocks = blocks
+        self.base = GofastrBlockEditorTextBase(title: document.title ?? "", markdown: GofastrBlockMarkdown.render(blocks), revision: document.revision ?? "")
         super.init()
 
         root.axis = .vertical
@@ -2616,8 +2662,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let sameDocument = next.id == document.id
         let modeChanged = next.isReadOnly != document.isReadOnly
         let sessionChanged = (next.saveSession ?? "") != (document.saveSession ?? "")
-        let currentlyEditing = isActivelyEditing()
-        let dirty = isDirty()
+        let held = isDirty() || saveCoordinator.isSaving || (isActivelyEditing() && (next.revision ?? "").isEmpty)
 
         document = next
         if sessionChanged && saveCoordinator.isSaving {
@@ -2625,34 +2670,44 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
         applyChrome()
 
-        if sameDocument && !modeChanged && !next.isReadOnly && (dirty || currentlyEditing || saveCoordinator.isSaving) {
-            refreshOpenTriggerPresentation()
-            return
-        }
+        showText(replacing: !sameDocument || modeChanged, held: held && !next.isReadOnly)
+    }
 
+    /// Shows the document's text unless the reader is changing the current one.
+    private func showText(replacing: Bool, held: Bool) {
+        let next = document
         let nextTitle = next.title ?? ""
         let nextBlocks = GofastrBlockMarkdown.parse(next.markdown ?? "", ensureNonEmpty: !next.isReadOnly)
         let nextMarkdown = GofastrBlockMarkdown.render(nextBlocks)
 
-        if sameDocument && !modeChanged && nextTitle == savedTitle && nextMarkdown == savedMarkdown {
+        let changed = base.take(
+            title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "",
+            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: held && !replacing)
+        if !changed && !replacing {
             refreshOpenTriggerPresentation()
+            updateDirtyStatus()
             return
         }
 
         cancelInFlightSave()
         dismissSlashMenuIfNeeded()
         dismissTriggerUI(rememberDismissed: false)
+        var focus: (id: UUID, cursor: Int)?
+        if !replacing, !next.isReadOnly,
+           let at = blocks.firstIndex(where: { rowViews[$0.id]?.textView?.isFirstResponder == true }),
+           let to = GofastrBlockEditorTextBase.follow(at, from: blocks, to: nextBlocks),
+           let cursor = rowViews[blocks[at].id]?.textView?.selectedRange.location {
+            focus = (nextBlocks[to].id, cursor)
+        }
         currentTitle = nextTitle
-        savedTitle = nextTitle
         blocks = nextBlocks
-        savedMarkdown = nextMarkdown
         activeBlockID = nil
         toolbar.setBlockControlsEnabled(false)
-        titleView.text = currentTitle
+        if titleView.text != currentTitle { titleView.text = currentTitle }
         titleView.isEditable = !next.isReadOnly
         titleView.inputAccessoryView = next.isReadOnly ? nil : toolbar
         titleView.updatePlaceholder()
-        rebuildBlockViews(focusID: nil)
+        rebuildBlockViews(focusID: focus?.id, cursorLocation: focus?.cursor)
         updateDirtyStatus()
     }
 
@@ -2719,8 +2774,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func isDirty() -> Bool {
         let currentMD = GofastrBlockMarkdown.render(blocks)
-        return currentTitle.trimmingCharacters(in: .whitespacesAndNewlines) != savedTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-            || currentMD != savedMarkdown
+        return currentTitle.trimmingCharacters(in: .whitespacesAndNewlines) != base.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            || currentMD != base.markdown
     }
 
     // MARK: - Layout & Chrome
@@ -2949,7 +3004,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             updateStatusPill(text: isDirty() ? "Unsaved draft" : "Draft", color: .secondaryLabel)
             return
         }
-        if isDirty() {
+        if base.outdated {
+            updateStatusPill(text: "Newer version available", color: .systemOrange)
+        } else if isDirty() {
             updateStatusPill(text: "Unsaved changes", color: .systemOrange)
         } else {
             updateStatusPill(text: "Saved", color: .systemGreen)
@@ -2993,6 +3050,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         saveCoordinator.startSave(
             readOnly: document.isReadOnly,
             session: document.saveSession,
+            revision: base.revision,
             title: titleSnapshot,
             markdown: rendered,
             bridge: GofastrBlockEditorComponent.bridge,
@@ -3001,12 +3059,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 self.saveButton.isEnabled = false
                 self.updateDirtyStatus()
             },
-            onComplete: { [weak self] ok, title, markdown in
+            onComplete: { [weak self] ok, title, markdown, revision in
                 guard let self, !self.disposed else { return }
                 self.saveButton.isEnabled = self.canSaveNow()
                 if ok {
-                    self.savedTitle = title
-                    self.savedMarkdown = markdown
+                    self.base.saved(title: title, markdown: markdown, revision: revision)
                     self.updateDirtyStatus()
                     UIAccessibility.post(notification: .announcement, argument: "Document saved")
                 } else {

@@ -19,6 +19,7 @@ const maxWebViewSaveBody = extension.MaxComponentPayload
 
 type webViewSaveRequest struct {
 	Session  string `json:"session"`
+	Revision string `json:"revision,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
 	Cancel   bool   `json:"cancel,omitempty"`
@@ -80,6 +81,6 @@ func WebViewHandler() http.Handler {
 			return
 		}
 
-		_, _ = io.WriteString(w, Save(req.Session, req.Title, req.Markdown))
+		_, _ = io.WriteString(w, SaveRevision(req.Session, req.Revision, req.Title, req.Markdown))
 	})
 }

@@ -53,7 +53,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             event: { CapturebindIOSEvent($0, $1, $2) }
         )
 {{end}}{{if .IOSBlockEditorBinding}}        GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
-            save: { BlockeditorbindSave($0, $1, $2) },
+            save: { BlockeditorbindSave($0, $1, $2, $3) },
             cancel: { BlockeditorbindCancel($0) }
         )
 {{end}}{{if .IOSRTCBinding}}        GofastrRTCComponent.bridge = IOSRTCBridge(

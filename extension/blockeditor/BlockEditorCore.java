@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure-Java Markdown codec, document validation, Enter-split editing helper,
@@ -39,13 +41,60 @@ final class BlockEditorCore {
     private BlockEditorCore() {}
 
     interface Bridge {
-        String save(String session, String title, String markdown);
+        String save(String session, String revision, String title, String markdown);
         void cancel(String session);
     }
 
     interface SaveCallback {
         void onSavingChanged(boolean saving);
-        void onFinished(boolean ok, String titleSnapshot, String markdownSnapshot);
+        void onFinished(boolean ok, String titleSnapshot, String markdownSnapshot, String revision);
+    }
+
+    /** The text the editor last loaded or saved, and the revision it belongs to. */
+    static final class TextBase {
+        String title = "";
+        String markdown = "";
+        String revision = "";
+        /** Newer text arrived while this one had unsaved changes. */
+        boolean outdated = false;
+
+        /** Returns where the block at index went when the text changed, or -1. */
+        static int follow(int index, List<Block> old, List<Block> next) {
+            if (index < 0 || index >= old.size() || next.isEmpty()) return -1;
+            Block block = old.get(index);
+            int best = -1;
+            for (int i = 0; i < next.size(); i++) {
+                Block other = next.get(i);
+                if (other.kind.equals(block.kind) && other.text.equals(block.text)
+                    && (best < 0 || Math.abs(i - index) < Math.abs(best - index))) {
+                    best = i;
+                }
+            }
+            return best >= 0 ? best : Math.min(index, next.size() - 1);
+        }
+
+        void set(String title, String markdown, String revision) {
+            this.title = title;
+            this.markdown = markdown;
+            this.revision = revision;
+            this.outdated = false;
+        }
+
+        /** Takes text sent by the app. Returns true when the editor must show it. */
+        boolean take(String title, String markdown, String revision, String currentTitle, String currentMarkdown, boolean held) {
+            boolean known = (title.equals(this.title) && markdown.equals(this.markdown))
+                || (title.equals(currentTitle) && markdown.equals(currentMarkdown));
+            if (held && !known) {
+                outdated = !revision.isEmpty() && !revision.equals(this.revision);
+                return false;
+            }
+            set(title, markdown, revision);
+            return !known;
+        }
+
+        void saved(String title, String markdown, String revision) {
+            set(title, markdown, revision.isEmpty() ? this.revision : revision);
+        }
     }
 
     static final class Block {
@@ -159,6 +208,7 @@ final class BlockEditorCore {
         final boolean readOnly;
         final String placeholder;
         final String saveSession;
+        final String revision;
         final List<Trigger> triggers;
         final List<ToolbarAction> toolbarActions;
 
@@ -172,7 +222,7 @@ final class BlockEditorCore {
             String placeholder,
             String saveSession
         ) {
-            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, null, null);
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", null, null);
         }
 
         DocumentData(
@@ -184,6 +234,7 @@ final class BlockEditorCore {
             boolean readOnly,
             String placeholder,
             String saveSession,
+            String revision,
             List<Trigger> triggers,
             List<ToolbarAction> toolbarActions
         ) {
@@ -201,6 +252,10 @@ final class BlockEditorCore {
             if (!session.isEmpty() && !isValidSaveSession(session)) {
                 throw new IllegalArgumentException("Invalid blockeditor saveSession");
             }
+            String rev = revision == null ? "" : revision;
+            if (!rev.isEmpty() && !isSafeToken(rev)) {
+                throw new IllegalArgumentException("Invalid blockeditor revision");
+            }
             List<Trigger> safeTriggers = triggers == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(triggers));
             Set<String> declaredPrefixes = validateTriggers(safeTriggers);
             List<ToolbarAction> safeToolbarActions = toolbarActions == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(toolbarActions));
@@ -214,6 +269,7 @@ final class BlockEditorCore {
             this.readOnly = readOnly;
             this.placeholder = placeholder == null ? "" : placeholder;
             this.saveSession = session;
+            this.revision = rev;
             this.triggers = safeTriggers;
             this.toolbarActions = safeToolbarActions;
         }
@@ -641,6 +697,15 @@ final class BlockEditorCore {
         return -1;
     }
 
+    private static final Pattern SAVE_REVISION = Pattern.compile("\"revision\":\"([A-Za-z0-9._:-]{1,128})\"");
+
+    /** Returns the revision in a successful save response, or "". */
+    static String parseSaveRevision(String raw) {
+        if (!parseSaveOk(raw)) return "";
+        Matcher match = SAVE_REVISION.matcher(raw);
+        return match.find() ? match.group(1) : "";
+    }
+
     /** Generation-fenced save lifecycle coordinator shared by Android UI and JVM tests. */
     static final class SaveCoordinator {
         private final Bridge bridge;
@@ -669,6 +734,7 @@ final class BlockEditorCore {
         boolean startSave(
             boolean readOnly,
             String saveSession,
+            String revision,
             String titleSnapshot,
             String markdownSnapshot,
             SaveCallback callback
@@ -684,13 +750,16 @@ final class BlockEditorCore {
             }
             executor.accept(() -> {
                 boolean ok;
+                String stored = "";
                 try {
-                    String response = bridge.save(saveSession, titleSnapshot, markdownSnapshot);
+                    String response = bridge.save(saveSession, revision, titleSnapshot, markdownSnapshot);
                     ok = parseSaveOk(response);
+                    stored = parseSaveRevision(response);
                 } catch (Exception ignored) {
                     ok = false;
                 }
                 final boolean success = ok;
+                final String storedRevision = stored;
                 mainPoster.accept(() -> {
                     if (disposed || generation != expectedGen) {
                         return;
@@ -699,7 +768,7 @@ final class BlockEditorCore {
                     activeSession = "";
                     if (callback != null) {
                         callback.onSavingChanged(false);
-                        callback.onFinished(success, titleSnapshot, markdownSnapshot);
+                        callback.onFinished(success, titleSnapshot, markdownSnapshot, storedRevision);
                     }
                 });
             });
