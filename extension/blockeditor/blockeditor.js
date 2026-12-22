@@ -2001,7 +2001,12 @@
 
     // Also keeps what a save drops from the block someone types in: the spaces
     // and line breaks around its text, or that the paragraph is still empty.
+    // It is dropped after all where it would change the stored text.
     const keepTyping = (old, next, typing) => {
+      const out = keepWhatIsTyped(old, next, typing);
+      return renderMarkdown(out) === renderMarkdown(next) ? out : keepBlocks(old, next);
+    };
+    const keepWhatIsTyped = (old, next, typing) => {
       const mine = old[typing];
       const out = keepBlocks(old, next);
       if (!mine || out.includes(mine)) return out;

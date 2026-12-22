@@ -400,6 +400,12 @@ for (text, typed) in [("One\n\nTwo", " One"), ("# Big\n\nEnd", "Big "), ("- [ ] 
     expect(GofastrBlockMarkdown.render(mid) == text, "outer spaces are not stored: \(typed)")
     expect(GofastrBlockEditorTextBase.keep(mid, in: GofastrBlockMarkdown.parse("Zero\n\n" + text), typing: 0)[1] == mid[0], "the block being typed in keeps them: \(typed)")
 }
+var lineBreak = GofastrBlockMarkdown.parse("One")
+lineBreak[0].text = "One\n"
+expect(GofastrBlockMarkdown.render(GofastrBlockEditorTextBase.keep(lineBreak, in: GofastrBlockMarkdown.parse("> One"), typing: 0)) == "> One", "a refresh alone changes nothing stored")
+lineBreak = GofastrBlockMarkdown.parse("One\n\nTwo")
+lineBreak.insert(GofastrEditorBlock(kind: .paragraph), at: 1)
+expect(GofastrBlockMarkdown.render(GofastrBlockEditorTextBase.keep(lineBreak, in: GofastrBlockMarkdown.parse("1. One\n2. Two"), typing: 1)) == "1. One\n2. Two", "nor the numbers of a list")
 let quote = GofastrEditorBlock(kind: .quote, text: "One \nTwo")
 expect(GofastrBlockEditorTextBase.withTypedSpaces("One\nTwo more", from: quote) == "One \nTwo more", "a space inside a quote stays when another line changed")
 expect(GofastrBlockEditorTextBase.withTypedSpaces("Zero\nOne\nTwo", from: quote) == "Zero\nOne \nTwo", "also when its line moved")
