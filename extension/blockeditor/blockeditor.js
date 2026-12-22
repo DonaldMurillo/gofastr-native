@@ -774,8 +774,8 @@
     const savesItself = () => doc.autoSave && canSave();
 
     const scheduleAutoSave = () => {
-      if (disposed || !savesItself() || saving) return;
-      if (!isDirty()) {
+      if (disposed || saving) return;
+      if (!savesItself() || !isDirty()) {
         clearTimeout(autoSaveTimer);
         autoSaveText = null;
         return;

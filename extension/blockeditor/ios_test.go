@@ -1079,6 +1079,22 @@ func runChecks(_ e: EditorDriver) {
     })
     e.wait("the new session must save the text") { e.saves.count == 5 && e.status == "Saved" }
     check(e.saves.last?.session == "blk-revision0002" && e.saves.last?.markdown == "Onex", "got \(e.saves)")
+
+    // Text typed during a save that fails is tried once.
+    e.type("y", in: 0)
+    e.save(answer: "{\"ok\":false}", arriving: { e.type("z", in: 0) })
+    e.wait("the newer text must be tried") { e.saves.count == 7 && e.status == "Save failed" }
+    e.settle(1.3)
+    check(e.saves.count == 7 && e.saves.last?.markdown == "Onexyz", "the newer text is tried once, got \(e.saves)")
+
+    // Turning AutoSave off and on again starts a new timer.
+    let manual: [String: Any] = ["autoSave": false, "saveSession": "blk-revision0002"]
+    e.type("w", in: 0)
+    e.show("Onex", revision: "v1", id: "session", extra: manual)
+    e.settle(1.3)
+    check(e.saves.count == 7, "nothing is saved while it is off, got \(e.saves)")
+    e.show("Onex", revision: "v1", id: "session", extra: manual.merging(auto) { $1 })
+    e.wait("turning it on must save the text") { e.saves.count == 8 }
     print("PASS: block editor saves by itself")
 }
 `
