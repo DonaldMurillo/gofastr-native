@@ -14,6 +14,99 @@ struct GofastrBlockEditorSaveResult: Decodable {
     let ok: Bool
     let error: String?
     let revision: String?
+    let unhandled: Bool?
+}
+
+/// One text on its way to Go.
+struct GofastrBlockEditorSentText {
+    private let id = UUID()
+    let session: String
+    var revision: String
+    let title: String
+    let markdown: String
+
+    init(session: String, revision: String, title: String, markdown: String) {
+        self.session = session
+        self.revision = revision
+        self.title = title
+        self.markdown = markdown
+    }
+
+    func isSame(as other: Self) -> Bool { id == other.id }
+}
+
+/// What the editors of a document leave behind when they close. Shared with the
+/// background work that saves.
+final class GofastrBlockEditorMemory {
+    /// An open editor gets a document from before a save only shortly after it.
+    private static let late: TimeInterval = 10
+    private static let lock = NSLock()
+    private static var all: [(key: String, memory: GofastrBlockEditorMemory)] = []
+
+    private let lock = NSLock()
+    private var past: Set<String> = []
+    private var latest: GofastrBlockEditorSentText?
+    private var savedAt: TimeInterval = 0
+    private var left: GofastrBlockEditorSentText?
+
+    static func of(_ document: GofastrBlockEditorDocument) -> GofastrBlockEditorMemory {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = (document.saveSession ?? "") + " " + document.id
+        if let known = all.first(where: { $0.key == key }) { return known.memory }
+        let memory = GofastrBlockEditorMemory()
+        all.append((key, memory))
+        if all.count > 64 { all.removeFirst() }
+        return memory
+    }
+
+    /// Records that a save replaced the text of its revision.
+    func saved(_ text: GofastrBlockEditorSentText, as stored: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stored.isEmpty, !text.revision.isEmpty, stored != text.revision else { return }
+        past.insert(text.revision)
+        if let latest { past.insert(latest.revision) }
+        past.remove(stored)
+        var text = text
+        text.revision = stored
+        latest = text
+        savedAt = ProcessInfo.processInfo.systemUptime
+    }
+
+    /// A document the app read before the last save, as that save left it.
+    func current(_ document: GofastrBlockEditorDocument, opening: Bool) -> GofastrBlockEditorDocument {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let latest, document.draft == nil, past.contains(document.revision ?? ""),
+              opening || ProcessInfo.processInfo.systemUptime - savedAt < Self.late else { return document }
+        var document = document
+        document.title = latest.title
+        document.markdown = latest.markdown
+        document.revision = latest.revision
+        return document
+    }
+
+    func leave(_ text: GofastrBlockEditorSentText) {
+        lock.lock()
+        defer { lock.unlock() }
+        left = text
+    }
+
+    /// The app has the text: it was stored, or the handler got it.
+    func settled(_ text: GofastrBlockEditorSentText) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let left, left.isSame(as: text) { self.left = nil }
+    }
+
+    /// Hands the last text that no handler has got to the editor that opens now.
+    func take() -> GofastrBlockEditorSentText? {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { left = nil }
+        return left
+    }
 }
 
 /// The text the editor last loaded or saved, and the revision it belongs to.
@@ -27,11 +120,59 @@ struct GofastrBlockEditorTextBase {
     private var isSaving = false
     /// The revision the app last sent during this save.
     private var sent: String?
+    /// Names this editor and revision to Go, which knows what became of the saves from there.
+    private(set) var id = UUID().uuidString
+    /// The revision before the last save, until the app has sent the saved text.
+    private var olderRevision: String?
+    /// Texts whose save has not been confirmed.
+    private var tried: [(title: String, markdown: String)] = []
+    /// The editor opened with a draft, which may start from an older text than the one beside it.
+    private var isRestored = false
+    private var isFailing = false
 
     init(title: String, markdown: String, revision: String) {
         self.title = title
         self.markdown = markdown
         self.revision = revision
+    }
+
+    private mutating func set(title: String, markdown: String, revision: String) {
+        self.title = title
+        self.markdown = markdown
+        startFrom(revision)
+        olderRevision = nil
+        isRestored = false
+        waiting = false
+    }
+
+    /// Starts from another revision, one that no save of this editor has used.
+    private mutating func startFrom(_ revision: String) {
+        guard revision != self.revision else { return }
+        olderRevision = self.revision
+        self.revision = revision
+        id = UUID().uuidString
+        tried = []
+    }
+
+    /// The editor shows a draft instead of the text it loaded.
+    mutating func restored() { isRestored = true }
+
+    /// The editor goes on with the last text of an earlier one, which may still be saving it.
+    mutating func takeOver(_ text: GofastrBlockEditorSentText) {
+        waiting = !revision.isEmpty && revision != text.revision
+        waitingRevision = revision
+        startFrom(text.revision)
+        if let dot = text.session.firstIndex(of: ".") { id = String(text.session[text.session.index(after: dot)...]) }
+        tried.append((text.title, text.markdown))
+        isRestored = true
+    }
+
+    private static func isSameTitle(_ a: String, _ b: String) -> Bool {
+        a.trimmingCharacters(in: .whitespacesAndNewlines) == b.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private func wasTried(_ title: String, _ markdown: String) -> Bool {
+        tried.contains { Self.isSameTitle($0.title, title) && $0.markdown == markdown }
     }
 
     /// Offers the text sent by the app. Returns true when the editor must show it.
@@ -40,14 +181,25 @@ struct GofastrBlockEditorTextBase {
             sent = revision
             return false
         }
-        let known = (title == self.title && markdown == self.markdown)
-            || (title == currentTitle && markdown == currentMarkdown)
+        let isDirty = !Self.isSameTitle(currentTitle, self.title) || currentMarkdown != self.markdown
+        let known = (title == self.title && markdown == self.markdown && !(isRestored && isDirty))
+            || (title == currentTitle && markdown == currentMarkdown) || wasTried(title, markdown)
         if held && !known {
             waiting = !revision.isEmpty && revision != self.revision
             waitingRevision = revision
+            if !waiting, !(Self.isSameTitle(title, self.title) && markdown == self.markdown) {
+                if !revision.isEmpty, let olderRevision {
+                    // The app stored something else than the text it confirmed. Go back
+                    // to the revision before, so the next save cannot replace it.
+                    waiting = true
+                    startFrom(olderRevision)
+                } else if revision.isEmpty && self.revision.isEmpty && isFailing {
+                    waiting = true
+                }
+            }
             return false
         }
-        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision)
+        set(title: title, markdown: markdown, revision: revision)
         return !known
     }
 
@@ -57,6 +209,15 @@ struct GofastrBlockEditorTextBase {
         sent = nil
     }
 
+    mutating func saving(title: String, markdown: String) {
+        saving()
+        guard !wasTried(title, markdown) else { return }
+        tried.append((title, markdown))
+        if tried.count > 8 { tried.removeFirst() }
+    }
+
+    mutating func failed() { isFailing = true }
+
     /// Records a finished save. Returns true when the app sent another revision
     /// meanwhile, and its text must be offered again. Text that was already
     /// waiting when the save started is replaced by the save.
@@ -64,7 +225,11 @@ struct GofastrBlockEditorTextBase {
         let sent = sent ?? ""
         let again = stopSaving() && !sent.isEmpty && sent != self.revision
             && sent != revision && !(waiting && sent == waitingRevision)
-        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision.isEmpty ? self.revision : revision)
+        let before = self.revision
+        set(title: title, markdown: markdown, revision: revision.isEmpty ? before : revision)
+        if before != self.revision { olderRevision = before }
+        tried = []
+        isFailing = false
         return again
     }
 
@@ -108,7 +273,8 @@ struct GofastrBlockEditorTextBase {
 
     /// Also keeps what a save drops from the block someone types in: the spaces
     /// and line breaks around its text, or that the paragraph is still empty.
-    /// It is dropped after all where it would change the stored text.
+    /// It is dropped after all where it would change the stored text. When the
+    /// block is gone, an empty paragraph takes what is typed next.
     static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock], typing: Int?) -> [GofastrEditorBlock] {
         let out = keepTyped(old, in: next, typing: typing)
         return GofastrBlockMarkdown.render(out) == GofastrBlockMarkdown.render(next) ? out : keep(old, in: next)
@@ -120,14 +286,52 @@ struct GofastrBlockEditorTextBase {
         let mine = old[typing]
         if out.contains(where: { $0.id == mine.id }) { return out }
         if isEmptyParagraph(mine) {
-            if old.count > 1, out.count < GofastrBlockMarkdown.maximumBlocks {
-                out.insert(mine, at: placeBelow(typing, old: old, next: out))
-            }
-        } else if mine.kind != .code, let to = follow(typing, from: old, to: out),
-                  out[to].kind != .code, !old.contains(where: { $0.id == out[to].id }) {
-            out[to].text = withTypedSpaces(out[to].text, from: mine)
+            return old.count > 1 ? withEmpty(out, at: placeBelow(typing, old: old, next: out), mine) : out
+        }
+        if let to = changedBlock(typing, from: old, to: out) {
+            if mine.kind != .code, out[to].kind != .code { out[to].text = withTypedSpaces(out[to].text, from: mine) }
+        } else if !mine.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return withEmpty(out, at: placeBelow(typing, old: old, next: out), GofastrEditorBlock(kind: .paragraph))
         }
         return out
+    }
+
+    /// Puts an empty paragraph at an index of blocks, or below it where that would change the stored text.
+    private static func withEmpty(_ blocks: [GofastrEditorBlock], at index: Int, _ empty: GofastrEditorBlock) -> [GofastrEditorBlock] {
+        guard blocks.count < GofastrBlockMarkdown.maximumBlocks else { return blocks }
+        let stored = GofastrBlockMarkdown.render(blocks)
+        for at in index...blocks.count {
+            var out = blocks
+            out.insert(empty, at: at)
+            if GofastrBlockMarkdown.render(out) == stored { return out }
+        }
+        return blocks
+    }
+
+    /// How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
+    private static func likeness(_ a: [UInt16], _ b: [UInt16]) -> Int {
+        let shared = min(a.count, b.count)
+        var start = 0
+        while start < shared, a[start] == b[start] { start += 1 }
+        var end = 0
+        while end < shared - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
+        return 2 * (start + end) >= shared ? start + end : 0
+    }
+
+    /// The new block whose text is most like the one at index.
+    private static func changedBlock(_ index: Int, from old: [GofastrEditorBlock], to next: [GofastrEditorBlock]) -> Int? {
+        let text = Array(old[index].storedText.utf16)
+        let known = Set(old.map { $0.id })
+        var best = 0
+        var found: Int?
+        for (at, block) in next.enumerated() where block.kind != .divider && !known.contains(block.id) {
+            let like = likeness(text, Array(block.storedText.utf16))
+            if like > best || (like == best && like > 0 && abs(at - index) < abs((found ?? at) - index)) {
+                best = like
+                found = at
+            }
+        }
+        return found
     }
 
     /// Where an old block goes in next, below what was above it and above what was below it.
@@ -174,6 +378,10 @@ struct GofastrBlockEditorTextBase {
     /// Where the block at index went, or the closest block that takes text.
     static func follow(_ index: Int, from old: [GofastrEditorBlock], to next: [GofastrEditorBlock]) -> Int? {
         guard old.indices.contains(index) else { return nil }
+        if !next.contains(where: { $0.id == old[index].id }) {
+            if let changed = changedBlock(index, from: old, to: next) { return changed }
+            if let own = next.firstIndex(where: { block in isEmptyParagraph(block) && !old.contains { $0.id == block.id } }) { return own }
+        }
         var target = index
         for i in stride(from: index, through: 0, by: -1) {
             if let at = next.firstIndex(where: { $0.id == old[i].id }) {
@@ -303,11 +511,11 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     static let maximumToolbarActionLabelBytes = 32
 
     let id: String
-    let revision: String?
-    let title: String?
+    var revision: String?
+    var title: String?
     let subtitle: String?
     let badge: String?
-    let markdown: String?
+    var markdown: String?
     let readOnly: Bool?
     let placeholder: String?
     let saveSession: String?
@@ -732,14 +940,7 @@ struct GofastrBlockEditorAutoSave {
 }
 
 final class GofastrBlockEditorSaveCoordinator {
-    private struct Text {
-        let session: String
-        var revision: String
-        let title: String
-        let markdown: String
-
-        func leave(_ bridge: IOSBlockEditorBridge) { _ = bridge.leave(session, revision, title, markdown) }
-    }
+    private typealias Text = GofastrBlockEditorSentText
 
     /// One save, and the text to save after it.
     private final class Flight {
@@ -788,6 +989,8 @@ final class GofastrBlockEditorSaveCoordinator {
     private(set) var saveGeneration: UInt64 = 0
     private var activeSession: String?
     private var disposed = false
+    /// The memory of the document that saves from here on belong to.
+    var memory = GofastrBlockEditorMemory()
     private let dispatchWork: (@escaping () -> Void) -> Void
     private let dispatchMain: (@escaping () -> Void) -> Void
 
@@ -805,6 +1008,19 @@ final class GofastrBlockEditorSaveCoordinator {
             return (false, "")
         }
         return (decoded.ok, decoded.revision ?? "")
+    }
+
+    /// Hands over the last text of an editor. The memory keeps it when no handler got it.
+    private static func send(_ text: Text, after flight: Flight?, memory: GofastrBlockEditorMemory, bridge: IOSBlockEditorBridge) {
+        var last = text
+        if let flight {
+            guard let missed = flight.after(text) else { return memory.settled(text) }
+            last = missed
+        }
+        let raw = bridge.leave(last.session, last.revision, last.title, last.markdown)
+        guard let result = try? JSONDecoder().decode(GofastrBlockEditorSaveResult.self, from: Data(raw.utf8)) else { return }
+        if result.ok { memory.saved(last, as: result.revision ?? "") }
+        if result.unhandled != true { memory.settled(text) }
     }
 
     @discardableResult
@@ -829,10 +1045,12 @@ final class GofastrBlockEditorSaveCoordinator {
         onStart()
         let sent = Flight(title: title, markdown: markdown)
         flight = sent
+        let memory = self.memory
         dispatchWork { [weak self] in
             let raw = bridge.save(session, revision, title, markdown)
             let result = Self.parseResponse(raw)
-            if let next = sent.finish(result) { sent.after(next)?.leave(bridge) }
+            if result.ok { memory.saved(Text(session: session, revision: revision, title: title, markdown: markdown), as: result.revision) }
+            if let next = sent.finish(result) { Self.send(next, after: sent, memory: memory, bridge: bridge) }
             self?.dispatchMain { [weak self] in
                 guard let self, !self.disposed, self.saveGeneration == expectedGen else { return }
                 self.isSaving = false
@@ -852,12 +1070,12 @@ final class GofastrBlockEditorSaveCoordinator {
         activeSession = nil
         isSaving = false
         let text = Text(session: session, revision: revision, title: title, markdown: markdown)
+        let memory = self.memory
+        memory.leave(text)
         let before = flight
         flight = nil
-        if let before {
-            if !before.add(text) { dispatchWork { before.after(text)?.leave(bridge) } }
-        } else {
-            dispatchWork { text.leave(bridge) }
+        if before?.add(text) != true {
+            dispatchWork { Self.send(text, after: before, memory: memory, bridge: bridge) }
         }
     }
 
@@ -3029,6 +3247,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var base: GofastrBlockEditorTextBase
     private var autoSave = GofastrBlockEditorAutoSave()
     private var autoSaveTimer: DispatchWorkItem?
+    /// AutoSave was turned off before the text was saved.
+    private var owesSave = false
     private var isPresentingSlash = false
     private weak var activeSlashMenu: GofastrSlashMenuController?
     private var activeTriggerMatch: GofastrBlockTriggerEngine.Match?
@@ -3047,6 +3267,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     var view: UIView { root }
 
     init(document: GofastrBlockEditorDocument, compact: Bool, emit: @escaping (String) -> Void) {
+        let memory = GofastrBlockEditorMemory.of(document)
+        let document = memory.current(document, opening: true)
         self.document = document
         self.emit = emit
         self.currentTitle = document.title ?? ""
@@ -3054,6 +3276,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         self.blocks = blocks
         self.base = GofastrBlockEditorTextBase(title: document.title ?? "", markdown: GofastrBlockMarkdown.render(blocks), revision: document.revision ?? "")
         super.init()
+        saveCoordinator.memory = memory
         showDraft()
 
         root.axis = .vertical
@@ -3076,7 +3299,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     @objc private func handleSceneDidEnterBackground(_ notice: Notification) {
-        guard document.savesItself else {
+        guard savesItself else {
             cancelInFlightSave()
             updateDirtyStatus()
             return
@@ -3084,11 +3307,28 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if isDirty() { triggerSave(announced: false) }
     }
 
-    /// Opens a new document with the unsaved text the app kept for it.
+    private var savesItself: Bool { document.canSave && (document.autoSave == true || owesSave) }
+
+    /// The save session, with the ID that tells Go which text this one starts from.
+    private var session: String? {
+        guard let session = document.saveSession, !session.isEmpty else { return nil }
+        return session + "." + base.id
+    }
+
+    /// Opens a new document with the unsaved text the app or an earlier editor kept for it.
     private func showDraft() {
-        guard let draft = document.draft, !document.isReadOnly else { return }
-        currentTitle = draft.title ?? ""
-        blocks = GofastrBlockMarkdown.parse(draft.markdown ?? "", ensureNonEmpty: true)
+        guard !document.isReadOnly else { return }
+        let left = saveCoordinator.memory.take()
+        if let draft = document.draft {
+            base.restored()
+            currentTitle = draft.title ?? ""
+            blocks = GofastrBlockMarkdown.parse(draft.markdown ?? "", ensureNonEmpty: true)
+        } else if let left {
+            base.takeOver(left)
+            currentTitle = left.title
+            // It may be over the limit.
+            blocks = GofastrBlockMarkdown.parse(left.markdown, ensureNonEmpty: true, maxBlocks: 0)
+        }
     }
 
     /// Hands unsaved text to Go when this editor stops showing its document.
@@ -3096,16 +3336,18 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         autoSaveTimer?.cancel()
         autoSaveTimer = nil
         autoSave.reset()
-        guard document.savesItself, saveCoordinator.isSaving || isDirty() else { return }
+        guard savesItself, saveCoordinator.isSaving || isDirty() else { return }
+        owesSave = false
         saveCoordinator.leave(
-            session: document.saveSession, revision: base.revision, title: currentTitle,
+            session: session, revision: base.revision, title: currentTitle,
             markdown: GofastrBlockMarkdown.render(blocks), bridge: GofastrBlockEditorComponent.bridge)
         base.stopSaving()
     }
 
     private func scheduleAutoSave() {
         guard !disposed, !saveCoordinator.isSaving else { return }
-        guard document.savesItself, isDirty() else {
+        if !isDirty() { owesSave = false }
+        guard savesItself, isDirty() else {
             autoSaveTimer?.cancel()
             autoSaveTimer = nil
             autoSave.reset()
@@ -3119,7 +3361,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func startAutoSaveTimer(after delay: TimeInterval = GofastrBlockEditorAutoSave.delay) {
         autoSaveTimer?.cancel()
         let timer = DispatchWorkItem { [weak self] in
-            guard let self, !self.disposed, self.document.savesItself, self.isDirty(),
+            guard let self, !self.disposed, self.savesItself, self.isDirty(),
                   self.autoSave.mayTry(newerWaiting: self.base.waiting) else { return }
             // A half-typed character is not text yet.
             if self.isComposing() { self.startAutoSaveTimer() } else { self.triggerSave(announced: false) }
@@ -3133,16 +3375,23 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     func update(payload: String, emit: @escaping (String) -> Void) throws {
-        let next = try GofastrBlockEditorDocument.decode(payload)
+        let received = try GofastrBlockEditorDocument.decode(payload)
+        let memory = GofastrBlockEditorMemory.of(received)
+        let sameDocument = received.id == document.id
+        let next = memory.current(received, opening: !sameDocument)
         self.emit = emit
 
-        let sameDocument = next.id == document.id
         let modeChanged = next.isReadOnly != document.isReadOnly
         let sessionChanged = (next.saveSession ?? "") != (document.saveSession ?? "")
 
-        if !sameDocument || modeChanged { leaveText() }
+        if !sameDocument || modeChanged || (next.saveSession ?? "").isEmpty {
+            leaveText()
+        } else if savesItself, next.autoSave != true, saveCoordinator.isSaving || isDirty() {
+            owesSave = true
+        }
         autoSave.retry()
         document = next
+        saveCoordinator.memory = memory
         if sessionChanged && saveCoordinator.isSaving {
             cancelInFlightSave()
         }
@@ -3225,10 +3474,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let nextBlocks = GofastrBlockMarkdown.parse(next.markdown ?? "", ensureNonEmpty: !next.isReadOnly)
         let nextMarkdown = GofastrBlockMarkdown.render(nextBlocks)
 
-        let changed = base.offer(
+        if replacing {
+            base = GofastrBlockEditorTextBase(title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "")
+        } else if !base.offer(
             title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "",
-            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: !replacing && keepsText())
-        if !changed && !replacing {
+            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: keepsText()) {
             refreshOpenTriggerPresentation()
             updateDirtyStatus()
             return
@@ -3666,14 +3916,14 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let titleSnapshot = currentTitle
         saveCoordinator.startSave(
             readOnly: document.isReadOnly,
-            session: document.saveSession,
+            session: session,
             revision: base.revision,
             title: titleSnapshot,
             markdown: rendered,
             bridge: GofastrBlockEditorComponent.bridge,
             onStart: { [weak self] in
                 guard let self else { return }
-                self.base.saving()
+                self.base.saving(title: titleSnapshot, markdown: rendered)
                 self.saveButton.isEnabled = false
                 self.updateDirtyStatus()
             },
@@ -3686,6 +3936,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     self.updateDirtyStatus()
                     if announced { UIAccessibility.post(notification: .announcement, argument: "Document saved") }
                 } else {
+                    self.base.failed()
                     if self.base.stopSaving() {
                         self.showText(replacing: false)
                         // The text the app sent was the text being saved.
@@ -3693,7 +3944,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     }
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
                     self.showWaitingText()
-                    if self.document.savesItself { self.startAutoSaveTimer(after: self.autoSave.retryDelay) }
+                    if self.savesItself { self.startAutoSaveTimer(after: self.autoSave.retryDelay) }
                     self.scheduleAutoSave()
                     if self.autoSave.firstFailure { UIAccessibility.post(notification: .announcement, argument: "Save failed") }
                 }

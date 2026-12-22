@@ -132,7 +132,7 @@ JavaScript codecs) round-trip eleven block kinds:
 On all three adapters, pressing Enter in a non-code block splits at the caret
 without splitting pre-existing soft line breaks, and pressing Enter inside a
 code block inserts a literal newline. At `MaxBlocks` (2000), Enter never drops
-trailing text.
+trailing text or the links in it.
 
 ## Go-owned save contract
 
@@ -152,7 +152,7 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
   `GofastrBlockEditor` calls `blockeditorbind.Blockeditorbind.save`, `leave` and
   `cancel`.
 - **WebView (`WebViewPath` / `WebViewHandler`)**: the page posts JSON
-  `{session, revision, title, markdown}` to `/_blockeditor/save` with
+  `{session, base, revision, title, markdown}` to `/_blockeditor/save` with
   `credentials: "same-origin"` and `redirect: "manual"`. `WebViewHandler`
   accepts only `POST` (`GET` returns `405` with `Allow: POST`), caps bodies at
   2 MiB (`413` if exceeded), rejects unknown JSON fields and invalid session
@@ -160,6 +160,14 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
   `Cache-Control: no-store`. It does not check the origin or who is signed in:
   whoever has a session ID can save with it. Register one session per signed-in
   user, do not log or cache the ID, and close the session when access ends.
+- **Base ID**: every editor adds a random ID to its saves, and takes a new one
+  for every revision it learns. WebView sends it as `base`. UIKit and Android
+  add it to the session, as `blk-<hex>.<id>`. Handlers never see it. Go uses it
+  to tell a save that got lost on the way back from someone else's save.
+- **Results**: `{"ok":true}`, with `"revision"` when the handler returned one, or
+  `{"ok":false,"error":"..."}`. A failure also has `"unhandled":true` when the
+  text never reached the handler, for example because it is over a limit or its
+  session is closed.
 - **Save lifecycle and cancellation**:
   - When `ReadOnly` is true or `SaveSession` is empty, the Save button is
     hidden and disabled, and the status never claims `"Saved"`.
@@ -196,14 +204,30 @@ it with the stored revision and write the requested title and Markdown in one
 atomic operation. Refuse the save if the revisions differ. On success, return
 the new revision. The editor sends that revision with its next save. If the
 returned value is missing or unsafe, the editor keeps its previous revision.
-Revision tokens can be at most 128 bytes. See the [known limits](#known-limits)
-for draft refreshes and retries.
+Revision tokens can be at most 128 bytes.
+
+Three rules keep text safe:
+
+- Accept text that is already stored, whatever its revision, and return the
+  stored revision. A save can work and lose its answer on the way back. The next
+  save from that editor sends the unconfirmed text once more, and then the new
+  text from the revision the handler returned for it.
+- Return `""` when the stored text differs from the request, for example because
+  the handler merged it. The editor's next save then keeps the old revision, so
+  it cannot overwrite what the handler added.
+- Give every version its own revision. A counter or a time works. A hash of the
+  text does not, because the text can return to an earlier version. For 10
+  seconds after a save, an open editor takes a revision it has replaced for a
+  late refresh.
 
 When a refresh brings new text for the same document:
 
 - An editor with no unsaved changes shows it, even while focused. Unchanged
   blocks keep the cursor, the selection and inline tokens. If the focused block
-  itself changed, the cursor moves to the block that took its place.
+  itself changed, the cursor moves to the new block whose text is most like it.
+  The start and end they share must cover half of the shorter text. If no new
+  block does, the cursor moves to an empty paragraph in the same place, so typing
+  changes nobody else's text. That paragraph is stored only once it has text.
 - An editor with unsaved changes, or a save in flight, keeps its text and its
   revision and shows `"Newer version available"`. Its next save carries the old
   revision, so the handler can refuse it.
@@ -216,7 +240,11 @@ When a refresh brings new text for the same document:
   list stays open while the cursor is still behind its prefix.
 - Text that waited appears once nothing holds it back, for example after the
   edit is undone or the field loses focus.
-- Text equal to what the editor already shows only updates the revision.
+- Text equal to what the editor already shows only updates the revision. So does
+  a text the editor sent in a save that has not been confirmed.
+- A document the app read before the last save shows that save's text, not the
+  older one. That covers an editor that opens again, and an open editor for 10
+  seconds after the save.
 
 `RegisterSave` still works for documents that never change elsewhere.
 
@@ -231,6 +259,10 @@ unsaved text. Set `Document.AutoSave` to save on its own:
   flight finishes first, and the last one then starts from its revision. This
   save has `SaveRequest.Leaving` set.
 
+Text typed before `AutoSave` is turned off is still saved. When `SaveSession`
+changes, the text is saved to the new session. When it is removed, the text goes
+to the old one.
+
 A failed save is tried again after 5 seconds, then after twice as long each time
 up to a minute, and at once after the next change or the next refresh of the
 document. If newer text is waiting, the editor stops trying until the person
@@ -238,10 +270,9 @@ acts, because the handler would refuse the text again.
 
 Nobody sees the error of a `Leaving` save, so its handler should keep the text
 when it cannot store it. Return it as `Document.Draft` when the document opens
-again, with the `Revision` from the request. Continue supplying the draft and
-its revision in refreshes until it is saved or discarded. An open editor reads
-`Draft` only on opening, but a refresh with unchanged stored text can still
-advance its save revision.
+again, with the `Revision` from the request. An open editor reads `Draft` only
+on opening. It saves the draft from the revision it opened with, also after
+refreshes with a newer one, until the draft is saved or equals the stored text.
 
 ```go
 doc := blockeditor.Document{ID: "doc-1", Title: now.Title, Markdown: now.Body, Revision: now.Revision, SaveSession: session, AutoSave: true}
@@ -254,46 +285,34 @@ if kept, ok := unsaved["doc-1"]; ok {
 With `AutoSave`, a screen reader announces the first failure in a series of
 save attempts.
 
+If the last save never reaches the handler, the editor that opens the document
+next takes the text over, shows it as unsaved and saves it. A WebView page also
+keeps sending it by itself, after 5 seconds and then after longer waits up to a
+minute. This works while the app or page stays open and the document keeps its
+`ID` and `SaveSession`, so register one session per document and keep it across
+screens. When you must close the session with the screen, use
+`CloseAfterLeaving`. It waits for the last text:
+
+```go
+blockeditor.CloseAfterLeaving(session, 30*time.Second)
+```
+
 ### Known limits
 
-- **Draft revision.** A refresh with unchanged stored text can advance the
-  revision used to save a restored draft and let old edits overwrite newer
-  text. While you return a `Draft`, keep `Document.Revision` at the revision the
-  draft was edited from, until the draft is saved or discarded.
-- **Lost save response.** If a save succeeds and its response is lost, later
-  edits can wait for Save or for the editor to close and then conflict with the
-  earlier write. Treat a request whose title and Markdown already match storage
-  as a success and return the stored revision. Keep text from refused
-  `Leaving` requests so it can be restored.
-- **Merged or normalized saves.** The editor treats a successful revision as
-  confirmation of the exact title and Markdown it sent. A later save can
-  overwrite handler-side changes, including changes made while the editor is
-  closing. Return a successful revision only for the exact submitted text.
-  Refuse the save if storing it requires a merge or normalization.
-- **Reopening with stale data.** An older payload can reopen an editor with
-  old text after a successful save. On iOS, leaving the app for a moment can do
-  this too. Fetch a fresh document before reopening and when the app returns.
-  Use `RegisterRevisionSave` with `AutoSave` so the handler can reject writes
-  from stale revisions.
-- **Final save.** The editor stops retrying when it closes. Its final save can
-  be lost if the app is unreachable, the title or block count exceeds the save
-  limits, the session is closed, or `AutoSave` is turned off before closing.
-  Keep the session registered until the final save arrives. The handler can
-  retain failed edits only when it receives the request.
-- **WebView link labels.** One key press at the edge of a label or inside it can
-  delete the link and letters of the words around it. Line breaks, undo, cut and
-  paste, and Enter at the block limit can turn a link into plain text. Deleting
-  one of two matching labels can keep the wrong link. For documents edited in
-  WebView, leave out `Document.Tokens` and also `TriggerItem.TokenLabel`, since
-  a picked suggestion becomes the same kind of label. Links then show as
-  Markdown.
-- **Two people in one paragraph.** Typed text can go to the paragraph next to it
-  when one refresh changes or deletes the paragraph being typed in and also
-  adds one beside it.
-- **Repeated saves.** With `AutoSave`, a save the handler always refuses, such
-  as one over a limit, is sent again every minute while the editor is open.
-  Without a `Revision` nothing marks newer text as waiting, so a new try
-  overwrites what others saved during an outage. Give shared text a revision.
+- **Closing the app.** Text the handler never got is kept in memory only. It is
+  lost when the app or page is closed before a save works, for example while the
+  server is down.
+- **No revision.** Without `Document.Revision` nothing says which text is newer.
+  The editor stops saving by itself when other text arrives while its saves
+  fail, but pressing Save or leaving still overwrites that text. Give shared
+  text a revision.
+- **Repeated saves.** With `AutoSave`, a save the handler always refuses, such as
+  one over a limit, is sent again every minute while the editor is open.
+- **Rewritten paragraphs.** When someone else replaces more than half of the
+  paragraph being typed in, the cursor moves to an empty paragraph and not into
+  the new text.
+- **Composing beside a link in WebView.** Input method text started inside a
+  label is moved behind it, which ends the composition.
 
 ## Accessibility
 

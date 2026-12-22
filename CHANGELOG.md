@@ -34,6 +34,49 @@ This repository holds two Go modules, tagged separately:
   unsaved after it came back.
 - UIKit block editor: the editor shows the page's background instead of black or
   white, and its toolbar uses the app's tint.
+- Block editor: a save that worked but lost its answer no longer makes the
+  person's next save look like a conflict. The unconfirmed text goes first, and
+  the new text then starts from the revision the handler returns for it.
+- Block editor: text the handler merged or changed is no longer overwritten by
+  the editor's next save, also when the editor closes during a save. Handlers
+  return `""` in that case.
+- Block editor: a document read before the last save no longer brings back the
+  old text, or lets it be saved over the new one, when an editor opens again.
+- Block editor: a restored draft is saved from the revision it opened with. A
+  refresh with the same stored text moved it to the newer revision, so old edits
+  could overwrite newer text.
+- Block editor: the last text of a closing editor is kept while the app is
+  unreachable, the session is closed or the text is over a limit. The next editor
+  of the document takes it over, and a WebView page also keeps sending it. Text
+  typed before `AutoSave` is turned off is saved too.
+- Block editor: when one refresh replaces the paragraph being typed in, the
+  cursor goes to the new paragraph most like it. When none is, typing goes into
+  an empty paragraph and not into someone else's.
+- Block editor: without a `Revision`, new tries of a failed save stop when other
+  text arrives, instead of overwriting it.
+- WebView block editor: one key press at a label such as `@Alice` changes no more
+  than that label. It could delete letters around it. Links survive line breaks,
+  undo, cut and paste within the page, Enter at the block limit, and deleting one
+  of two equal labels. Backspace beside a label can be undone.
+
+### Added
+
+- `blockeditor.CloseAfterLeaving` closes a save session after the editor's last
+  text has arrived. Use it when a session ends with its screen.
+- Save results have `"unhandled":true` for text that never reached the handler.
+
+### Upgrading
+
+- `RegisterRevisionSave` handlers should accept text that is already stored and
+  return its revision, and return `""` when they stored something else than the
+  request. Without the first rule, a lost answer still ends in a refused save.
+- A revision must not come back for another text. A counter or a time works, a
+  hash of the text does not.
+- Register one save session per document and keep it across screens. The editor
+  finds unsent text and older documents by `ID` and `SaveSession`.
+- The WebView page sends a new `base` field, and the native editors add an ID to
+  the session. The generated code and the `blockeditor` package handle both, so
+  build the app with the `gofastr-native` command from this version.
 
 ### Terminal apps (`tui/v0.13.1`)
 
@@ -41,32 +84,16 @@ This repository holds two Go modules, tagged separately:
 
 ### Known limits
 
-- Block editor drafts can take on a newer save revision when a refresh returns
-  the same stored text. Keep `Document.Revision` at the revision the draft was
-  edited from until it is saved or discarded.
-- After a lost save response, later text may wait until Save or close and then
-  conflict with the earlier write. Treat text already stored as a successful
-  save and retain text from refused `Leaving` requests.
-- A later save can overwrite text a handler merged or normalized, including
-  when the editor closes during a save. Return a successful revision only for
-  the exact title and Markdown received. Refuse a save that requires a change.
-- Reopening with an old payload can restore stale text and overwrite a
-  successful save. Fetch a fresh payload before reopening and use
-  `RegisterRevisionSave` with `AutoSave`.
-- The final save can be lost when the app is unreachable, the title or block
-  count exceeds the save limits, the session has closed, or `AutoSave` was
-  turned off before closing. Retries end when the editor closes. Keep the
-  session registered until the final save arrives.
-- In WebView, one key press at the edge of a link label or inside it can delete
-  the link and letters of the words around it. A line break, undo, cut and
-  paste, or Enter at the block limit can turn a link into plain text. Deleting a
-  repeated label can keep the wrong link. Leave out `Document.Tokens` and
-  `TriggerItem.TokenLabel` for documents edited in WebView.
-- Typed text can go to the paragraph next to it when one refresh changes or
-  deletes the paragraph being typed in and also adds one beside it.
+- Unsent text is kept in memory only. It is lost when the app or page is closed
+  before a save works.
+- Without a `Revision`, pressing Save or leaving still overwrites what others
+  saved. Give shared text a revision.
 - With `AutoSave`, a save the handler always refuses is sent again every minute
-  while the editor is open. Without a `Revision`, a new try overwrites what
-  others saved during an outage, so give shared text a revision.
+  while the editor is open.
+- When someone else replaces more than half of the paragraph being typed in, the
+  cursor moves to an empty paragraph.
+- In WebView, input method text started inside a label moves behind it, which ends
+  the composition.
 
 See the [block editor guide](docs/blockeditor.md#known-limits) for details.
 
@@ -80,12 +107,16 @@ See the [block editor guide](docs/blockeditor.md#known-limits) for details.
   passed: live updates after sheets, alerts, menus and the share sheet, the
   cursor, suggestions, typed spaces, undoing a deleted label, the line being
   typed, new tries after a failed save, and colors in dark mode. Line breaks at
-  the end of a text, spaces in headings, lists and quotes, and light mode are
-  **NOT RUN** there.
+  the end of a text, spaces in headings, lists and quotes, light mode, and the
+  fixes for lost, merged and unsent saves are **NOT RUN** there.
 - Android emulator, API 34, with the same app and these fixes: the cursor stays
   with its word, and live updates go on while suggestions are open, behind a
   typed space and in a new empty paragraph. The closing
-  suggestions and the waiting text were found there.
+  suggestions and the waiting text were found there. The fixes for lost, merged
+  and unsent saves are **NOT RUN** there.
+- WebView labels: 24 cases of typing, deleting, Enter, undo, redo, cut, copy and
+  paste were run with real key presses in Chromium and Firefox. WebKit is
+  **NOT RUN**.
 - Physical devices are **NOT RUN**.
 
 ## v0.13.0 (2026-12-22)

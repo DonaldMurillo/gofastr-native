@@ -6,7 +6,7 @@ import "github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
 
 // Save delivers a document save request to the registered Go handler and
 // returns compact JSON: {"ok":true}, {"ok":true,"revision":"..."} or
-// {"ok":false,"error":"..."}.
+// {"ok":false,"error":"..."}, with "unhandled":true when no handler got the text.
 func Save(session, revision, title, markdown string) string {
 	return blockeditor.SaveRevision(session, revision, title, markdown)
 }
