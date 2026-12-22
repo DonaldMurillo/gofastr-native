@@ -503,30 +503,39 @@
     return blocks;
   };
 
+  // A block's text without the spaces that reading it back would drop.
+  const storedText = b => {
+    if (b.kind === 'code') return b.text;
+    if (b.kind === 'quote' || b.kind === 'callout') return b.text.split('\n').map(l => l.trimEnd()).join('\n');
+    return b.text.trim();
+  };
+  const quoted = text => text.split('\n').map(l => (l ? '> ' + l : '>')).join('\n');
+
   const renderMarkdown = blocks => {
     const parts = [];
     let num = 0;
     for (const b of blocks) {
       if (b.kind === 'numbered') num++; else num = 0;
+      const own = storedText(b);
       let text = '';
       switch (b.kind) {
         case 'paragraph':
-          if (!b.text.trim()) continue;
-          text = b.text;
+          if (!own) continue;
+          text = own;
           break;
-        case 'heading1': text = b.text ? '# ' + b.text : '#'; break;
-        case 'heading2': text = b.text ? '## ' + b.text : '##'; break;
-        case 'heading3': text = b.text ? '### ' + b.text : '###'; break;
+        case 'heading1': text = own ? '# ' + own : '#'; break;
+        case 'heading2': text = own ? '## ' + own : '##'; break;
+        case 'heading3': text = own ? '### ' + own : '###'; break;
         case 'todo': {
           const p = b.checked ? '- [x]' : '- [ ]';
-          text = b.text ? `${p} ${b.text}` : p;
+          text = own ? `${p} ${own}` : p;
           break;
         }
-        case 'bullet': text = b.text ? '- ' + b.text : '-'; break;
-        case 'numbered': text = b.text ? `${num}. ${b.text}` : `${num}.`; break;
-        case 'quote': text = b.text.split('\n').map(l => (l ? '> ' + l : '>')).join('\n'); break;
+        case 'bullet': text = own ? '- ' + own : '-'; break;
+        case 'numbered': text = own ? `${num}. ${own}` : `${num}.`; break;
+        case 'quote': text = quoted(own); break;
         case 'callout':
-          text = b.text ? '> [!NOTE]\n' + b.text.split('\n').map(l => (l ? '> ' + l : '>')).join('\n') : '> [!NOTE]';
+          text = own ? '> [!NOTE]\n' + quoted(own) : '> [!NOTE]';
           break;
         case 'code': {
           const fence = codeFence(b.text);
@@ -536,8 +545,8 @@
         }
         case 'divider': text = '---'; break;
         default:
-          if (!b.text.trim()) continue;
-          text = b.text;
+          if (!own) continue;
+          text = own;
           break;
       }
       parts.push({ kind: b.kind, text });
@@ -1895,8 +1904,6 @@
     const isEditing = () => typeof document.activeElement === 'object' && document.activeElement !== null &&
       typeof root.contains === 'function' && root.contains(document.activeElement);
 
-    const sameBlock = (a, b) => a.kind === b.kind && a.text === b.text &&
-      a.checked === b.checked && a.language === b.language;
 
     // The blocks an editor shows for Markdown.
     const blocksFor = markdown => {
@@ -1917,20 +1924,23 @@
     };
     root.addEventListener('focusout', showWaitingText);
 
-    // Returns next with every unchanged block replaced by the one already shown.
+    // Returns next with every block that is stored the same way replaced by the one already shown.
     const keepBlocks = (old, next) => {
+      const stored = b => JSON.stringify([b.kind, storedText(b), Boolean(b.checked), b.language || '']);
+      const oldStored = old.map(stored);
+      const nextStored = next.map(stored);
       const out = next.slice();
       let start = 0;
       let oldEnd = old.length;
       let end = next.length;
-      while (start < oldEnd && start < end && sameBlock(old[start], next[start])) {
+      while (start < oldEnd && start < end && oldStored[start] === nextStored[start]) {
         out[start] = old[start];
         start++;
       }
-      while (oldEnd > start && end > start && sameBlock(old[oldEnd - 1], next[end - 1])) out[--end] = old[--oldEnd];
+      while (oldEnd > start && end > start && oldStored[oldEnd - 1] === nextStored[end - 1]) out[--end] = old[--oldEnd];
       for (let i = start, from = start; i < end; i++) {
         for (let j = from; j < oldEnd; j++) {
-          if (!sameBlock(old[j], next[i])) continue;
+          if (oldStored[j] !== nextStored[i]) continue;
           out[i] = old[j];
           from = j + 1;
           break;
@@ -1957,8 +1967,13 @@
     };
 
     const isEmptyParagraph = block => block.kind === 'paragraph' && !block.text.trim();
-    const endSpaces = text => /[ \t\n]*$/.exec(text)[0];
-    const withEndSpaces = (text, spaces) => (endSpaces(text) ? text : text + spaces);
+    // Puts the spaces and line breaks around mine around text, unless it has its own.
+    const withOuterSpaces = (text, mine) => {
+      const words = mine.trim();
+      if (!words || !text.trim()) return text;
+      const at = mine.indexOf(words);
+      return (/^\s/.test(text) ? '' : mine.slice(0, at)) + text + (/\s$/.test(text) ? '' : mine.slice(at + words.length));
+    };
 
     // Where an old block goes in next, below what was above it and above what was below it.
     const placeBelow = (index, old, next) => {
@@ -1970,25 +1985,19 @@
       return Math.min(high, Math.max(low, followBlock(index - 1, old, next) + 1));
     };
 
-    // Also keeps what a save drops from the block someone types in: spaces and
-    // line breaks at the end of the text, or that the paragraph is still empty.
+    // Also keeps what a save drops from the block someone types in: the spaces
+    // and line breaks around its text, or that the paragraph is still empty.
     const keepTyping = (old, next, typing) => {
       const mine = old[typing];
-      if (!mine) return keepBlocks(old, next);
-      const isLast = old.slice(typing + 1).every(isEmptyParagraph);
-      const spaces = isLast && mine.kind !== 'code' ? endSpaces(mine.text) : '';
-      const stored = { ...mine, text: mine.text.slice(0, mine.text.length - spaces.length) };
-      const out = keepBlocks(old.map(b => (b === mine ? stored : b)), next);
-      const at = out.indexOf(stored);
-      if (at >= 0) {
-        out[at] = mine;
-      } else if (isEmptyParagraph(mine)) {
+      const out = keepBlocks(old, next);
+      if (!mine || out.includes(mine)) return out;
+      if (isEmptyParagraph(mine)) {
         if (old.length > 1 && out.length < MAX_BLOCKS) out.splice(placeBelow(typing, old, out), 0, mine);
-      } else if (spaces) {
-        const to = followBlock(typing, old, out);
-        if (to >= 0 && !old.includes(out[to]) && out[to].kind !== 'code') {
-          out[to] = initBlock({ ...out[to], text: withEndSpaces(out[to].text, spaces) });
-        }
+        return out;
+      }
+      const to = followBlock(typing, old, out);
+      if (to >= 0 && !old.includes(out[to]) && mine.kind !== 'code' && out[to].kind !== 'code') {
+        out[to] = initBlock({ ...out[to], text: withOuterSpaces(out[to].text, mine.text) });
       }
       return out;
     };
@@ -2050,7 +2059,7 @@
       }
       currentTitle = doc.title;
       if (!replacing && !doc.readOnly && titleInput === document.activeElement) {
-        currentTitle = withEndSpaces(currentTitle, endSpaces(titleInput.value));
+        currentTitle = withOuterSpaces(currentTitle, titleInput.value);
       }
       blocks = shown;
       if (replacing) showDraft();

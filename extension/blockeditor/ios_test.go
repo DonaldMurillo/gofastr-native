@@ -394,6 +394,14 @@ expect(spaced.count == 3 && spaced[2] == typing[1], "a space after the last word
 expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One\n\nOh Two"), typing: 1)[1].text == "Oh Two ", "also when its paragraph changed")
 typing[1].text = "Two\n"
 expect(GofastrBlockEditorTextBase.keep(typing, in: newBlocks, typing: 1).last?.text == "Two\n", "a line break after the last word stays too")
+for (text, typed) in [("One\n\nTwo", " One"), ("# Big\n\nEnd", "Big "), ("- [ ] Milk\n- [ ] Eggs", "Milk "), ("> A\n> B\n\nEnd", "A \nB"), ("Mid\n\nEnd", "Mid\n")] {
+    var mid = GofastrBlockMarkdown.parse(text)
+    mid[0].text = typed
+    expect(GofastrBlockMarkdown.render(mid) == text, "outer spaces are not stored: \(typed)")
+    expect(GofastrBlockEditorTextBase.keep(mid, in: GofastrBlockMarkdown.parse("Zero\n\n" + text), typing: 0)[1] == mid[0], "the block being typed in keeps them: \(typed)")
+}
+expect(GofastrBlockEditorTextBase.withOuterSpaces("One more", around: " One\n") == " One more\n", "also around newer words")
+expect(GofastrBlockEditorTextBase.withOuterSpaces("New", around: "  ") == "New", "but not from an empty text")
 typing[1].text = "Two "
 expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) == [typing[0]], "but not in another paragraph")
 let empty = GofastrEditorBlock(kind: .paragraph)

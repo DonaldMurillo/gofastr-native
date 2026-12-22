@@ -11,8 +11,9 @@
 - **Suggestions in a changed text** (`extension/blockeditor`): an open list stays
   open while the cursor is still behind its prefix, on all three.
 - **Typing beside newer text** (`extension/blockeditor`): a space or line break at
-  the end of the text and a new empty paragraph no longer hold newer text back. The block
-  being typed in keeps them, on all three.
+  either end of the text and a new empty paragraph no longer hold newer text
+  back. The block being typed in keeps them, on all three. Markdown no longer
+  stores spaces around a block's text, which reading it back dropped anyway.
 - **Failed saves** (`extension/blockeditor`): with `Document.AutoSave`, the same
   text is tried again after 5, 10, 20 and 40 seconds and then every minute, on
   all three. While newer text is waiting the editor does not try.
@@ -24,9 +25,10 @@
   `TestUIKitEditor` test before. The WebView tests cover suggestions and typed
   spaces. The WebView, Java and UIKit tests cover failed saves. The cursor,
   suggestions and typed spaces were checked in an app on an Android emulator
-  (API 34). All but the failed saves were checked in the same app on an iPhone 17
-  Pro simulator (iOS 26.5), in dark mode. Failed saves in an app, light mode and
-  physical devices are **NOT RUN**.
+  (API 34). These, failed saves and the other fixes were checked in the same app on
+  an iPhone 17 Pro simulator (iOS 26.5), in dark mode. In an app, line breaks at
+  the end of a text and spaces in headings, lists and quotes are **NOT RUN**, as
+  are light mode and physical devices.
 
 ## v0.13.0
 

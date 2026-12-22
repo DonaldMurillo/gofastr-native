@@ -17,9 +17,13 @@ This repository holds two Go modules, tagged separately:
   from the start of the text.
 - Block editor: suggestions such as the people to mention stay open when another
   device changes the text. They closed on every change.
-- Block editor: newer text shows while the cursor is behind a space or line break
-  at the end of the text or in a new empty paragraph. It waited, and typing on then made a save
+- Block editor: newer text shows while the cursor is beside a space or line break
+  at either end of the text or in a new empty paragraph. It waited, and typing on then made a save
   from the old revision, which an app may refuse.
+- Block editor: a space typed at the end of a heading, list item or quote stays
+  while a refresh arrives. It was stored but dropped when the text was read back,
+  so the next word joined the last one. Spaces around a block's text are no
+  longer stored.
 - UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
   be undone. It cleared the undo history.
 - UIKit block editor: the line being typed stays in view when something above it
@@ -44,8 +48,9 @@ This repository holds two Go modules, tagged separately:
   undo. The other faults above were found there. The same app with these fixes
   passed: live updates after sheets, alerts, menus and the share sheet, the
   cursor, suggestions, typed spaces, undoing a deleted label, the line being
-  typed, and colors in dark mode. The new tries after a failed save and light
-  mode are **NOT RUN** there.
+  typed, new tries after a failed save, and colors in dark mode. Line breaks at
+  the end of a text, spaces in headings, lists and quotes, and light mode are
+  **NOT RUN** there.
 - Android emulator, API 34, with the same app and these fixes: the cursor stays
   with its word, and live updates go on while suggestions are open, behind a
   typed space and in a new empty paragraph. The closing

@@ -467,7 +467,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             dismissTriggerUI(false);
             String shownTitle = next.title;
             if (!replacing && !next.readOnly && titleInput.hasFocus()) {
-                shownTitle = BlockEditorCore.TextBase.withEndSpaces(shownTitle, BlockEditorCore.TextBase.endSpaces(currentTitle));
+                shownTitle = BlockEditorCore.TextBase.withOuterSpaces(shownTitle, currentTitle);
             }
             if (replacing && next.draft != null && !next.readOnly) {
                 shownTitle = next.draft.title;
