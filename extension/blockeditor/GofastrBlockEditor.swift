@@ -22,8 +22,9 @@ struct GofastrBlockEditorTextBase {
     /// Newer text arrived while this one was being changed.
     private(set) var waiting = false
     private var waitingRevision = ""
-    /// A save that started after the newer text arrived replaces it.
-    private var overtaken = false
+    private var isSaving = false
+    /// The revision the app last sent during this save.
+    private var sent: String?
 
     init(title: String, markdown: String, revision: String) {
         self.title = title
@@ -33,10 +34,13 @@ struct GofastrBlockEditorTextBase {
 
     /// Offers the text sent by the app. Returns true when the editor must show it.
     mutating func offer(title: String, markdown: String, revision: String, currentTitle: String, currentMarkdown: String, held: Bool) -> Bool {
+        if held && isSaving {
+            sent = revision
+            return false
+        }
         let known = (title == self.title && markdown == self.markdown)
             || (title == currentTitle && markdown == currentMarkdown)
         if held && !known {
-            overtaken = overtaken && waiting && revision == waitingRevision
             waiting = !revision.isEmpty && revision != self.revision
             waitingRevision = revision
             return false
@@ -45,16 +49,29 @@ struct GofastrBlockEditorTextBase {
         return !known
     }
 
+    /// Text the app sends from here on is judged once the save has ended.
     mutating func saving() {
-        overtaken = waiting
+        isSaving = true
+        sent = nil
     }
 
-    mutating func saved(title: String, markdown: String, revision: String) {
-        self.title = title
-        self.markdown = markdown
-        if !revision.isEmpty { self.revision = revision }
-        // The app may have sent this save's own text before its reply arrived.
-        waiting = waiting && !overtaken && waitingRevision != self.revision
+    /// Records a finished save. Returns true when the app sent another revision
+    /// meanwhile, and its text must be offered again. Text that was already
+    /// waiting when the save started is replaced by the save.
+    mutating func saved(title: String, markdown: String, revision: String) -> Bool {
+        let sent = sent ?? ""
+        let again = stopSaving() && !sent.isEmpty && sent != self.revision
+            && sent != revision && !(waiting && sent == waitingRevision)
+        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision.isEmpty ? self.revision : revision)
+        return again
+    }
+
+    /// Ends a save that stored nothing. Returns true when the app's text must be offered again.
+    @discardableResult
+    mutating func stopSaving() -> Bool {
+        let offered = isSaving && sent != nil
+        isSaving = false
+        return offered
     }
 
     /// Reports whether the editor shows exactly its saved text. Saving drops
@@ -2871,6 +2888,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func cancelInFlightSave() {
         saveCoordinator.cancelInFlightSave(bridge: GofastrBlockEditorComponent.bridge)
+        base.stopSaving()
         saveButton.isEnabled = canSaveNow()
     }
 
@@ -3169,7 +3187,6 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         guard !disposed, canSaveNow(), !saveCoordinator.isSaving else { return }
         let rendered = GofastrBlockMarkdown.render(blocks)
         let titleSnapshot = currentTitle
-        base.saving()
         saveCoordinator.startSave(
             readOnly: document.isReadOnly,
             session: document.saveSession,
@@ -3179,6 +3196,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             bridge: GofastrBlockEditorComponent.bridge,
             onStart: { [weak self] in
                 guard let self else { return }
+                self.base.saving()
                 self.saveButton.isEnabled = false
                 self.updateDirtyStatus()
             },
@@ -3186,10 +3204,15 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 guard let self, !self.disposed else { return }
                 self.saveButton.isEnabled = self.canSaveNow()
                 if ok {
-                    self.base.saved(title: title, markdown: markdown, revision: revision)
+                    if self.base.saved(title: title, markdown: markdown, revision: revision) { self.showText(replacing: false) }
                     self.updateDirtyStatus()
                     UIAccessibility.post(notification: .announcement, argument: "Document saved")
                 } else {
+                    if self.base.stopSaving() {
+                        self.showText(replacing: false)
+                        // The text the app sent was the text being saved.
+                        if !self.isDirty() { return }
+                    }
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
                     self.showWaitingText()
                     UIAccessibility.post(notification: .announcement, argument: "Save failed")

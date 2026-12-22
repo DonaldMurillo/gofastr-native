@@ -1442,6 +1442,26 @@ assert.deepEqual(values(), ['Mine too']);
 assert.equal(statusEl.textContent, 'Unsaved changes');
 type(0, 'Mine');
 document.activeElement = null;
+// A late answer does not undo a newer revision of the same text.
+const answerAfter = (refresh, revision) => async () => { refresh(); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision }) }; };
+show('w1', 'One');
+type(0, 'One x');
+nextFetchHandler = answerAfter(() => show('w3', 'One x'), 'w2');
+saveBtn.dispatch('click');
+await settle();
+nextFetchHandler = answerAfter(() => {}, 'w4');
+saveBtn.dispatch('click');
+assert.equal(lastSave().revision, 'w3');
+await settle();
+// Another device undoing the save before its answer arrives is not hidden.
+type(0, 'One y');
+nextFetchHandler = answerAfter(() => show('w6', 'One x'), 'w5');
+saveBtn.dispatch('click');
+await settle();
+await tick();
+assert.deepEqual(values(), ['One x']);
+assert.equal(statusEl.textContent, 'Saved');
+document.activeElement = null;
 nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
 // The cursor stays with its paragraph, keeps a selection, and skips dividers.
 show('u1', 'One\n\nTwo');
