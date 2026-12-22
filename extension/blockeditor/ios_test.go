@@ -806,6 +806,22 @@ func runChecks(_ e: EditorDriver) {
     check(e.texts == ["One @", "", "Two"], "a new block goes below its own, got \(e.texts)")
     check(e.identified("gofastr.blockeditor.trigger.tray").isEmpty, "suggestions close with a new block")
 
+    // They stay open while someone else changes the text around them.
+    func suggesting() -> Bool { !e.identified("gofastr.blockeditor.trigger.tray").isEmpty }
+    e.open("suggesting", "One\n\nHi", extra: people)
+    e.type(" ", in: 1)
+    e.areas[1].insertText("@")
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}")
+    check(suggesting(), "suggestions stay open after a save")
+    e.show("New\n\nHi @", revision: "v3", id: "suggesting", extra: people)
+    check(e.texts.first == "New" && suggesting(), "suggestions stay open when another block changes, got \(e.texts)")
+    e.show("New\n\nOh Hi @", revision: "v4", id: "suggesting", extra: people)
+    e.window.layoutIfNeeded()
+    let moved = e.identified("gofastr.blockeditor.trigger.tray").first.map(frame) ?? .zero
+    check(moved.minY >= frame(e.areas[1]).maxY, "suggestions stay below their changed block, got \(moved)")
+    e.show("New\n\nOh Hi", revision: "v5", id: "suggesting", extra: people)
+    check(!suggesting(), "suggestions close when their prefix is gone")
+
     // Undoing the edit shows the text that waited.
     e.open("undone", "One\n\nTwo")
     e.type("x", in: 1)

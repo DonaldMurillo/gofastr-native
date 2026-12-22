@@ -2421,7 +2421,30 @@ assert.equal(popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes).le
 instance.update(makeSnapshot([{ id: 'u3', label: 'Cara Diaz', insertText: '[@Cara](user:u3)', tokenLabel: '@Cara' }]));
 assert.equal(popover.findAll(n => 'data-gfw-be-trigger-item' in n.attributes).length, 3, 'live refresh updated open trigger items');
 
-// 11. Invalid trigger payload rejected on mount.
+// 11. Suggestions stay open while someone else changes the text around them.
+const shared = (revision, markdown) => {
+  const snapshot = makeSnapshot();
+  snapshot.payload = JSON.stringify({ ...JSON.parse(snapshot.payload), id: 'doc-shared', markdown, revision });
+  return snapshot;
+};
+instance.update(shared('v1', 'One\n\nHi @'));
+ta = inputs()[1];
+ta.focus();
+ta.setSelectionRange(4, 4);
+ta.dispatch('input');
+ta.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => {} });
+const chosen = () => popover.findAll(n => n.attributes['aria-selected'] === 'true').map(n => n.attributes['data-gfw-be-trigger-item']);
+assert.deepEqual(chosen(), ['u2']);
+instance.update(shared('v2', 'New\n\nHi @'));
+assert.equal(inputs()[0].value, 'New');
+assert.equal(popover.hidden, false, 'suggestions stay open when another block changes');
+assert.deepEqual(chosen(), ['u2'], 'with the same one selected');
+instance.update(shared('v3', 'New\n\nOh Hi @'));
+assert.equal(popover.hidden, false, 'suggestions stay open when their block changes');
+popover.findAll(n => n.attributes['data-gfw-be-trigger-item'] === 'u2')[0].dispatch('click');
+assert.ok(inputs()[1].value.startsWith('Oh Hi @Bob'), 'picking replaces the prefix where it is now, got ' + inputs()[1].value);
+
+// 12. Invalid trigger payload rejected on mount.
 assert.throws(() => def.mount(new MockNode('div'), {
   id: 'bad', name: 'gofastr.blockeditor/v1',
   payload: JSON.stringify({ id: 'd1', triggers: [{ prefix: ':', presentation: 'action' }] }),

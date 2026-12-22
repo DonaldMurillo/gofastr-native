@@ -3094,6 +3094,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
         cancelInFlightSave()
         dismissSlashMenuIfNeeded()
+        let suggesting = !triggerTray.isHidden && activeTriggerMatch != nil
         dismissTriggerUI(rememberDismissed: false)
         currentTitle = nextTitle
         if replacing {
@@ -3117,6 +3118,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             rebuildBlockViews(focusID: nil)
         } else {
             replaceChangedRows(with: GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks))
+            // Suggestions stay open while the cursor is still behind their prefix.
+            if suggesting, let idx = activeBlockIndex(), let textView = rowViews[blocks[idx].id]?.textView {
+                evaluateTriggers(for: textView, blockIndex: idx, allowSideEffects: false)
+            }
         }
         updateDirtyStatus()
     }
