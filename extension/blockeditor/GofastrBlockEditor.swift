@@ -3087,7 +3087,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 scroll.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
                     if change.oldValue != change.newValue { MainActor.assumeIsolated { self?.keepCaretInView() } }
                 },
-                scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.noteCaret() } },
+                // A new height sets the same offset again before it is reported.
+                scroll.observe(\.contentOffset, options: [.old, .new]) { [weak self] _, change in
+                    if change.oldValue != change.newValue { MainActor.assumeIsolated { self?.noteCaret() } }
+                },
             ]
         }
         noteCaret()
@@ -3843,10 +3846,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             if textView.markedTextRange == nil,
                let expanded = GofastrBlockTokenCodec.expandedRange(in: textView.attributedText, intersecting: range) {
                 // UIKit makes the change itself, so it can be undone.
-                if expanded != range { textView.selectedRange = expanded }
                 textView.typingAttributes = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+                if text.isEmpty { return !Self.delete(expanded, in: textView) }
                 if expanded == range { return true }
-                if text.isEmpty { textView.deleteBackward() } else { textView.insertText(text) }
+                textView.selectedRange = expanded
+                textView.insertText(text)
                 return false
             }
 
@@ -4116,13 +4120,21 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     // MARK: - Triggers, Custom Toolbar Actions & Inline Tokens
 
+    /// UIKit makes the change itself, so it can be undone. Deleting a selection
+    /// instead would also take a space beside it.
+    private static func delete(_ range: NSRange, in textView: UITextView) -> Bool {
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length),
+              let target = textView.textRange(from: start, to: end) else { return false }
+        textView.replace(target, withText: "")
+        return true
+    }
+
     private func deleteTokenRange(blockID: UUID, range: NSRange) -> Bool {
         guard let idx = blocks.firstIndex(where: { $0.id == blockID }),
               let tv = rowViews[blockID]?.textView else { return false }
         guard range.location != NSNotFound, NSMaxRange(range) <= tv.textStorage.length else { return false }
-        // UIKit deletes the selection itself, so it can be undone.
-        tv.selectedRange = range
-        tv.deleteBackward()
+        guard Self.delete(range, in: tv) else { return false }
         tv.typingAttributes = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
         tv.invalidateIntrinsicContentSize()
         dismissTriggerUI(rememberDismissed: false)

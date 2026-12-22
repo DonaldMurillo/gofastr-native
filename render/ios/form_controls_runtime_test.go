@@ -410,7 +410,7 @@ enum FormControlsRuntimeChecks {
                     return reply
                 }
             }))
-        let capabilities = dialog ? ["view/v1", "navigation/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
+        let capabilities = dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
                                          : ["navigation/v1", "editor/v1", "files/v1"]
         let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }),
                                                  operations: window == nil || dialog ? [:] : ["files/v1": ["stream"]])
