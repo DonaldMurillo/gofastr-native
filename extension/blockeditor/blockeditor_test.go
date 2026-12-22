@@ -3318,6 +3318,40 @@ for (const [id, others, want] of [
   assert.equal(await sent(), newLink + '\n\n' + newLink);
 }
 
+// 12e. A link pasted over one with the same label replaces it, and can be undone.
+{
+  const twins = makeSnapshot();
+  const open = (id, wire) => {
+    twins.payload = JSON.stringify({ ...JSON.parse(twins.payload), id, revision: 'v1', markdown: wire, tokens: [{ label: '@Alice', text: wire }] });
+    document.activeElement = null;
+    instance.update(twins);
+    ta = inputs()[0];
+    ta.focus();
+  };
+  const twin = clipboard();
+  open('doc-twin', alice);
+  ta.setSelectionRange(0, 6);
+  ta.dispatch('copy', { type: 'copy', clipboardData: twin, preventDefault() {} });
+  open('doc-old', '[@Alice](user:old)');
+  const stored = async want => assert.equal(await sent(), want);
+  await stored('[@Alice](user:old)');
+  ta.dispatch('paste', { clipboardData: twin });
+  edit('@Alice', 6, 'insertFromPaste', [0, 6]);
+  await stored(alice);
+  edit('@Alice', 6, 'historyUndo');
+  await stored('[@Alice](user:old)');
+  edit('@Alice', 6, 'historyRedo');
+  await stored(alice);
+  edit('@Alice', 6, 'historyUndo');
+  // A text from before the first link leaves the later states in reach.
+  edit('Hi', 2, 'historyUndo');
+  await stored('Hi');
+  edit('@Alice', 6, 'historyRedo');
+  await stored('[@Alice](user:old)');
+  edit('@Alice', 6, 'historyRedo');
+  await stored(alice);
+}
+
 // 13. Invalid trigger payload rejected on mount.
 assert.throws(() => def.mount(new MockNode('div'), {
   id: 'bad', name: 'gofastr.blockeditor/v1',
