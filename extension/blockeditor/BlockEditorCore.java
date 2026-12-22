@@ -5,9 +5,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -52,11 +55,91 @@ final class BlockEditorCore {
         void onFinished(boolean ok, String titleSnapshot, String markdownSnapshot, String revision);
     }
 
+    /** A save of the last text of an editor that is closing. */
+    static final class Leaving {
+        final String session;
+        final String revision;
+        final String title;
+        final String markdown;
+
+        Leaving(String session, String revision, String title, String markdown) {
+            this.session = session;
+            this.revision = revision;
+            this.title = title;
+            this.markdown = markdown;
+        }
+    }
+
+    /** What the editors of a document leave behind when they close. Shared with the worker that saves. */
+    static final class Memory {
+        /** An open editor gets a document from before a save only shortly after it. */
+        private static final long LATE_MILLIS = 10000L;
+        private static final Map<String, Memory> ALL = new LinkedHashMap<String, Memory>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, Memory> eldest) {
+                return size() > 64;
+            }
+        };
+        private final Set<String> past = new HashSet<>();
+        private Leaving latest = null;
+        private long savedAt = 0L;
+        private Leaving left = null;
+
+        static Memory of(DocumentData doc) {
+            synchronized (ALL) {
+                return ALL.computeIfAbsent(doc.saveSession + " " + doc.id, key -> new Memory());
+            }
+        }
+
+        /** Records that a save replaced the text of its revision. */
+        synchronized void saved(Leaving text, String stored) {
+            if (stored.isEmpty() || text.revision.isEmpty() || stored.equals(text.revision)) return;
+            past.add(text.revision);
+            if (latest != null) past.add(latest.revision);
+            past.remove(stored);
+            latest = new Leaving(text.session, stored, text.title, text.markdown);
+            savedAt = System.nanoTime();
+        }
+
+        /** A document the app read before the last save, as that save left it. */
+        synchronized DocumentData current(DocumentData doc, boolean opening) {
+            if (latest == null || doc.draft != null || !past.contains(doc.revision)) return doc;
+            if (!opening && System.nanoTime() - savedAt > LATE_MILLIS * 1000000L) return doc;
+            return new DocumentData(doc.id, latest.title, doc.subtitle, doc.badge, latest.markdown, doc.readOnly, doc.placeholder,
+                doc.saveSession, latest.revision, doc.autoSave, null, doc.tokens, doc.triggers, doc.toolbarActions);
+        }
+
+        synchronized void leave(Leaving text) {
+            left = text;
+        }
+
+        /** The app has the text: it was stored, or the handler got it. */
+        synchronized void settled(Leaving text) {
+            if (left == text) left = null;
+        }
+
+        /** Hands the last text that no handler has got to the editor that opens now. */
+        synchronized Leaving take() {
+            Leaving text = left;
+            left = null;
+            return text;
+        }
+    }
+
     /** The text the editor last loaded or saved, and the revision it belongs to. */
     static final class TextBase {
         String title = "";
         String markdown = "";
         String revision = "";
+        /** Names this editor and revision to Go, which knows what became of the saves from there. */
+        String id = newID();
+        /** The revision before the last save, until the app has sent the saved text. */
+        private String olderRevision = null;
+        /** Titles and texts whose save has not been confirmed. */
+        private final List<String[]> tried = new ArrayList<>();
+        /** The editor opened with a draft, which may start from an older text than the one beside it. */
+        private boolean restored = false;
+        private boolean failing = false;
         /** Newer text arrived while this one was being changed. */
         boolean waiting = false;
         private String waitingRevision = "";
@@ -64,11 +147,57 @@ final class BlockEditorCore {
         /** The revision the app last sent during this save, or null. */
         private String sent = null;
 
+        private static String newID() {
+            return UUID.randomUUID().toString();
+        }
+
         void set(String title, String markdown, String revision) {
             this.title = title;
             this.markdown = markdown;
-            this.revision = revision;
+            startFrom(revision);
+            olderRevision = null;
+            restored = false;
             waiting = false;
+        }
+
+        /** Starts from another revision, one that no save of this editor has used. */
+        private void startFrom(String revision) {
+            if (revision.equals(this.revision)) return;
+            olderRevision = this.revision;
+            this.revision = revision;
+            id = newID();
+            tried.clear();
+        }
+
+        /** Loads the text of a document that opens. */
+        void open(String title, String markdown, String revision) {
+            set(title, markdown, revision);
+            id = newID();
+            tried.clear();
+            failing = false;
+        }
+
+        /** The editor shows a draft instead of the text it loaded. */
+        void restored() {
+            restored = true;
+        }
+
+        /** The editor goes on with the last text of an earlier one, which may still be saving it. */
+        void takeOver(Leaving text) {
+            waiting = !revision.isEmpty() && !revision.equals(text.revision);
+            waitingRevision = revision;
+            startFrom(text.revision);
+            int dot = text.session.indexOf('.');
+            if (dot >= 0) id = text.session.substring(dot + 1);
+            tried.add(new String[]{text.title, text.markdown});
+            restored = true;
+        }
+
+        private boolean wasTried(String title, String markdown) {
+            for (String[] text : tried) {
+                if (title.trim().equals(text[0].trim()) && markdown.equals(text[1])) return true;
+            }
+            return false;
         }
 
         /** Offers the text sent by the app. Returns true when the editor must show it. */
@@ -77,11 +206,22 @@ final class BlockEditorCore {
                 sent = revision;
                 return false;
             }
-            boolean known = (title.equals(this.title) && markdown.equals(this.markdown))
-                || (title.equals(currentTitle) && markdown.equals(currentMarkdown));
+            boolean dirty = !currentTitle.trim().equals(this.title.trim()) || !currentMarkdown.equals(this.markdown);
+            boolean known = (title.equals(this.title) && markdown.equals(this.markdown) && !(restored && dirty))
+                || (title.equals(currentTitle) && markdown.equals(currentMarkdown)) || wasTried(title, markdown);
             if (held && !known) {
                 waiting = !revision.isEmpty() && !revision.equals(this.revision);
                 waitingRevision = revision;
+                if (!waiting && !(title.trim().equals(this.title.trim()) && markdown.equals(this.markdown))) {
+                    if (!revision.isEmpty() && olderRevision != null) {
+                        // The app stored something else than the text it confirmed. Go back
+                        // to the revision before, so the next save cannot replace it.
+                        waiting = true;
+                        startFrom(olderRevision);
+                    } else if (revision.isEmpty() && this.revision.isEmpty() && failing) {
+                        waiting = true;
+                    }
+                }
                 return false;
             }
             set(title, markdown, revision);
@@ -94,6 +234,17 @@ final class BlockEditorCore {
             sent = null;
         }
 
+        void saving(String title, String markdown) {
+            saving();
+            if (wasTried(title, markdown)) return;
+            if (tried.size() == 8) tried.remove(0);
+            tried.add(new String[]{title, markdown});
+        }
+
+        void failed() {
+            failing = true;
+        }
+
         /**
          * Records a finished save. Returns true when the app sent another
          * revision meanwhile, and its text must be offered again. Text that was
@@ -102,7 +253,11 @@ final class BlockEditorCore {
         boolean saved(String title, String markdown, String revision) {
             boolean again = stopSaving() && !sent.isEmpty() && !sent.equals(this.revision)
                 && !sent.equals(revision) && !(waiting && sent.equals(waitingRevision));
+            String before = this.revision;
             set(title, markdown, revision.isEmpty() ? this.revision : revision);
+            if (!before.equals(this.revision)) olderRevision = before;
+            tried.clear();
+            failing = false;
             return again;
         }
 
@@ -150,7 +305,8 @@ final class BlockEditorCore {
          * Also keeps what a save drops from the block someone types in: the
          * spaces and line breaks around its text, or that the paragraph is
          * still empty. It is dropped after all where it would change the
-         * stored text.
+         * stored text. When the block is gone, an empty paragraph takes what
+         * is typed next.
          */
         static List<Block> keep(List<Block> old, List<Block> next, int typing) {
             List<Block> out = keepTyped(old, next, typing);
@@ -163,15 +319,56 @@ final class BlockEditorCore {
             Block mine = old.get(typing);
             if (out.contains(mine)) return out;
             if (isEmptyParagraph(mine)) {
-                if (old.size() > 1 && out.size() < MAX_BLOCKS) out.add(placeBelow(typing, old, out), mine);
-                return out;
+                return old.size() > 1 ? withEmpty(out, placeBelow(typing, old, out), mine) : out;
             }
-            int to = follow(typing, old, out);
-            if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(mine.kind) && !"code".equals(out.get(to).kind)) {
+            int to = changed(typing, old, out);
+            if (to < 0 && !mine.text.trim().isEmpty()) {
+                return withEmpty(out, placeBelow(typing, old, out), new Block("paragraph", "", false, ""));
+            }
+            if (to >= 0 && !"code".equals(mine.kind) && !"code".equals(out.get(to).kind)) {
                 Block newer = out.get(to);
                 out.set(to, new Block(newer.kind, withTypedSpaces(newer.text, mine), newer.checked, newer.language));
             }
             return out;
+        }
+
+        /** Puts an empty paragraph at an index of blocks, or below it where that would change the stored text. */
+        private static List<Block> withEmpty(List<Block> blocks, int index, Block empty) {
+            if (blocks.size() >= MAX_BLOCKS) return blocks;
+            String stored = renderMarkdown(blocks);
+            for (int at = index; at <= blocks.size(); at++) {
+                List<Block> out = new ArrayList<>(blocks);
+                out.add(at, empty);
+                if (renderMarkdown(out).equals(stored)) return out;
+            }
+            return blocks;
+        }
+
+        /** How many characters two texts share at their start and end, or 0 when that is too few to be the same text. */
+        private static int likeness(String a, String b) {
+            int shared = Math.min(a.length(), b.length());
+            int start = 0;
+            while (start < shared && a.charAt(start) == b.charAt(start)) start++;
+            int end = 0;
+            while (end < shared - start && a.charAt(a.length() - 1 - end) == b.charAt(b.length() - 1 - end)) end++;
+            return 2 * (start + end) >= shared ? start + end : 0;
+        }
+
+        /** The new block whose text is most like the one at index, or -1. */
+        private static int changed(int index, List<Block> old, List<Block> next) {
+            String text = old.get(index).storedText();
+            int best = 0;
+            int found = -1;
+            for (int at = 0; at < next.size(); at++) {
+                Block block = next.get(at);
+                if ("divider".equals(block.kind) || old.contains(block)) continue;
+                int like = likeness(text, block.storedText());
+                if (like > best || (like == best && like > 0 && Math.abs(at - index) < Math.abs(found - index))) {
+                    best = like;
+                    found = at;
+                }
+            }
+            return found;
         }
 
         /** Where an old block goes in next, below what was above it and above what was below it. */
@@ -223,6 +420,13 @@ final class BlockEditorCore {
         /** Returns where the block at index went, or the closest block that takes text, or -1. */
         static int follow(int index, List<Block> old, List<Block> next) {
             if (index < 0 || index >= old.size()) return -1;
+            if (!next.contains(old.get(index))) {
+                int changed = changed(index, old, next);
+                if (changed >= 0) return changed;
+                for (int at = 0; at < next.size(); at++) {
+                    if (isEmptyParagraph(next.get(at)) && !old.contains(next.get(at))) return at;
+                }
+            }
             int target = index;
             for (int i = index; i >= 0; i--) {
                 int at = next.indexOf(old.get(i));
@@ -1036,6 +1240,7 @@ final class BlockEditorCore {
         private boolean disposed = false;
         private boolean saving = false;
         private String activeSession = "";
+        private Memory memory = new Memory();
         /** The save whose result the editor has not seen yet. */
         private Flight flight = null;
 
@@ -1049,20 +1254,6 @@ final class BlockEditorCore {
             Leaving next = null;
 
             Flight(String title, String markdown) {
-                this.title = title;
-                this.markdown = markdown;
-            }
-        }
-
-        private static final class Leaving {
-            final String session;
-            final String revision;
-            final String title;
-            final String markdown;
-
-            Leaving(String session, String revision, String title, String markdown) {
-                this.session = session;
-                this.revision = revision;
                 this.title = title;
                 this.markdown = markdown;
             }
@@ -1082,6 +1273,11 @@ final class BlockEditorCore {
             return generation;
         }
 
+        /** Saves from here on belong to the document of this memory. */
+        void remember(Memory memory) {
+            this.memory = memory;
+        }
+
         boolean startSave(
             boolean readOnly,
             String saveSession,
@@ -1098,6 +1294,7 @@ final class BlockEditorCore {
             final Flight sent = new Flight(titleSnapshot, markdownSnapshot);
             flight = sent;
             final long expectedGen = generation;
+            final Memory memory = this.memory;
             if (callback != null) {
                 callback.onSavingChanged(true);
             }
@@ -1111,6 +1308,7 @@ final class BlockEditorCore {
                 } catch (Exception ignored) {
                     ok = false;
                 }
+                if (ok) memory.saved(new Leaving(saveSession, revision, titleSnapshot, markdownSnapshot), stored);
                 Leaving next;
                 synchronized (sent) {
                     sent.done = true;
@@ -1118,7 +1316,7 @@ final class BlockEditorCore {
                     sent.stored = stored;
                     next = sent.next;
                 }
-                if (next != null) sendAfter(sent, next);
+                if (next != null) sendAfter(sent, next, memory);
                 final boolean success = ok;
                 final String storedRevision = stored;
                 mainPoster.accept(() -> {
@@ -1147,6 +1345,8 @@ final class BlockEditorCore {
             saving = false;
             activeSession = "";
             Leaving text = new Leaving(saveSession, revision, title, markdown);
+            final Memory memory = this.memory;
+            memory.leave(text);
             Flight before = flight;
             flight = null;
             if (before != null) {
@@ -1157,17 +1357,24 @@ final class BlockEditorCore {
                     }
                 }
             }
-            executor.accept(() -> sendAfter(before, text));
+            executor.accept(() -> sendAfter(before, text, memory));
         }
 
-        private void sendAfter(Flight before, Leaving text) {
+        private void sendAfter(Flight before, Leaving text, Memory memory) {
             String revision = text.revision;
             if (before != null && before.ok) {
-                if (text.title.equals(before.title) && text.markdown.equals(before.markdown)) return;
+                if (text.title.equals(before.title) && text.markdown.equals(before.markdown)) {
+                    memory.settled(text);
+                    return;
+                }
                 if (!before.stored.isEmpty()) revision = before.stored;
             }
             try {
-                bridge.leave(text.session, revision, text.title, text.markdown);
+                String response = bridge.leave(text.session, revision, text.title, text.markdown);
+                if (parseSaveOk(response)) {
+                    memory.saved(new Leaving(text.session, revision, text.title, text.markdown), parseSaveRevision(response));
+                }
+                if (response != null && !response.contains("\"unhandled\":true")) memory.settled(text);
             } catch (Exception ignored) {
             }
         }

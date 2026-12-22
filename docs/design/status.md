@@ -17,13 +17,27 @@
 - **Failed saves** (`extension/blockeditor`): with `Document.AutoSave`, the same
   text is tried again after 5, 10, 20 and 40 seconds and then every minute, on
   all three. While newer text is waiting the editor does not try.
+- **Lost answers** (`extension/blockeditor`): every editor names itself in its
+  saves, so Go can tell a save that worked without an answer from someone else's.
+  It sends the unconfirmed text once more before the new one.
+- **Older documents** (`extension/blockeditor`): each editor process remembers
+  the last save and the unsent text of up to 64 documents. A document read before
+  that save shows the saved text, and the next editor takes unsent text over. The
+  text is in memory only.
+- **Replaced paragraphs** (`extension/blockeditor`): the cursor goes to the
+  paragraph most like the one that is gone, or else to an empty one.
+- **WebView labels** (`extension/blockeditor`): edits are worked out from the
+  cursor before and after them, so one key press changes no more than one label.
 - **Undo**: on UIKit a deleted label can be undone. Android and WebView have no
   such undo.
 - **Verification**: the UIKit editor tests cover the cursor, undo, the toolbar's
   tint, the background, suggestions, typed spaces and keeping the typed line in
   view. CI runs them from here on. Its iOS extension job skipped every
   `TestUIKitEditor` test before. The WebView tests cover suggestions and typed
-  spaces. The WebView, Java and UIKit tests cover failed saves. The cursor,
+  spaces. The WebView, Java and UIKit tests cover failed saves. The Go, WebView,
+  Java and Swift tests cover lost answers, older documents, unsent text and
+  replaced paragraphs, which are **NOT RUN** in an app. Labels were also checked
+  with real key presses in Chromium and Firefox. WebKit is **NOT RUN**. The cursor,
   suggestions and typed spaces were checked in an app on an Android emulator
   (API 34). These, failed saves and the other fixes were checked in the same app on
   an iPhone 17 Pro simulator (iOS 26.5), in dark mode. In an app, line breaks at

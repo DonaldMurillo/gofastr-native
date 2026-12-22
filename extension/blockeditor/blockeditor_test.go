@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -874,7 +875,7 @@ func TestRevisionTravelsWithTheText(t *testing.T) {
 	if rec.Body.String() != `{"ok":true}` {
 		t.Errorf("an unusable revision should be dropped: %s", rec.Body)
 	}
-	if got := blockeditorbind.Save(session, "no spaces", "T", "M"); got != `{"ok":false,"error":"invalid revision"}` {
+	if got := blockeditorbind.Save(session, "no spaces", "T", "M"); got != `{"ok":false,"error":"invalid revision","unhandled":true}` {
 		t.Errorf("save = %s", got)
 	}
 	if got := blockeditor.Save(session, "T", "M"); got != `{"ok":true}` {
@@ -1140,7 +1141,8 @@ assert.equal(fetchCalls[0].url, '/_blockeditor/save');
 assert.equal(fetchCalls[0].opts.method, 'POST');
 assert.equal(fetchCalls[0].opts.redirect, 'manual');
 assert.equal(fetchCalls[0].opts.credentials, 'same-origin');
-assert.deepEqual(JSON.parse(fetchCalls[0].opts.body), {
+assert.deepEqual({ ...JSON.parse(fetchCalls[0].opts.body), base: undefined }, {
+  base: undefined,
   session: 'blk-0123456789abcdef',
   title: 'Saved Doc',
   markdown: '#\n\n` + "````" + `md\n` + "```" + `go\n1\n` + "```" + `\n` + "````" + `',
@@ -1418,10 +1420,14 @@ areas()[0].focus();
 areas()[0].setSelectionRange(2, 2);
 show('emoji-2', '👎');
 assert.deepEqual(caret(0), [true, 0]);
-show('emoji-3', 'ab');
-areas()[0].setSelectionRange(1, 1);
-show('emoji-4', '👍');
-assert.deepEqual(caret(0), [true, 0]);
+document.activeElement = null;
+show('emoji-3', 'xxab');
+areas()[0].focus();
+areas()[0].setSelectionRange(3, 3);
+show('emoji-4', 'xx👍');
+assert.deepEqual(values(), ['xx👍']);
+assert.deepEqual(caret(0), [true, 2]);
+document.activeElement = null;
 // What someone else ticked or changed the kind or language of is not put back.
 for (const [i, [old, next]] of [['- [ ] Milk', '- [x] Milk'], ['- Milk', '- [ ] Milk'], ['# Milk', '## Milk'], ['\x60\x60\x60go\nx\n\x60\x60\x60', '\x60\x60\x60js\nx\n\x60\x60\x60']].entries()) {
   show('kind-' + i, old);
@@ -1430,6 +1436,33 @@ for (const [i, [old, next]] of [['- [ ] Milk', '- [x] Milk'], ['- Milk', '- [ ] 
   assert.equal(lastSave().markdown, next);
   await settle();
 }
+// The paragraph being typed in is found by its text, also beside a new one.
+for (const [name, next, shown, at] of [
+  ['changed', 'New\n\nQQAB', ['New', 'QQAB '], 1],
+  ['changed-below', 'ABQQ\n\nNew', ['ABQQ ', 'New'], 0],
+  ['deleted', 'New', ['', 'New'], 0],
+  ['list', '1. New\n2. Newer', ['', 'New', 'Newer'], 0],
+]) {
+  show(name, 'AB');
+  type(0, 'AB ');
+  show(name + '-2', next);
+  await tick();
+  assert.deepEqual(values(), shown, name);
+  assert.equal(document.activeElement, areas()[at], name);
+  type(at, areas()[at].value + 'W');
+  saveBtn.dispatch('click');
+  assert.equal(lastSave().markdown, name === 'deleted' ? 'W\n\nNew' : name === 'list' ? 'W\n\n1. New\n2. Newer' : next.replace('QQAB', 'QQAB W').replace('ABQQ', 'ABQQ W'), name);
+  await settle();
+  document.activeElement = null;
+}
+// Between two list items an empty paragraph would start the list over, so it goes below.
+show('numbered', '1. One\n2. AB\n3. Three');
+type(1, 'AB ');
+show('numbered-2', '1. One\n2. Three');
+await tick();
+assert.deepEqual(values(), ['One', 'Three', '']);
+assert.equal(document.activeElement, areas()[2]);
+document.activeElement = null;
 show('s1', 'One\n\nTwo');
 type(1, 'Two ');
 assert.equal(statusEl.textContent, 'Saved');
@@ -1477,18 +1510,21 @@ show('q3', '> Zero\n> One\n> Two more');
 assert.deepEqual(values(), ['Zero\nOne \nTwo more']);
 assert.deepEqual(caret(0), [true, 9]);
 assert.equal(statusEl.textContent, 'Saved');
+document.activeElement = null;
 show('q4', 'One');
 type(0, 'One\n');
 show('q5', '> One');
 assert.deepEqual(values(), ['One']);
 assert.equal(statusEl.textContent, 'Saved');
+document.activeElement = null;
 show('n1', 'One\n\nTwo');
 type(0, 'One');
 areas()[0].dispatch('keydown', { key: 'Enter' });
 assert.equal(values().length, 3);
 show('n2', '1. One\n2. Two');
-assert.deepEqual(values(), ['One', 'Two']);
+assert.deepEqual(values(), ['One', 'Two', '']);
 assert.equal(statusEl.textContent, 'Saved');
+document.activeElement = null;
 show('s2c', 'Zero\n\nOne\n\nTwo');
 type(1, 'One ');
 areas()[2].focus();
@@ -1515,6 +1551,7 @@ assert.deepEqual(values(), ['Fresh', 'Text']);
 // Text that arrives during a save is not forgotten when the save finishes.
 nextFetchHandler = async () => { show('s8', 'After the save'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 's7' }) }; };
 type(1, 'Text mine');
+document.activeElement = null;
 saveBtn.dispatch('click');
 await settle();
 await tick();
@@ -1661,7 +1698,13 @@ const status = () => container.findAll(n => 'data-gfw-be-status' in n.attributes
 const live = () => container.findAll(n => 'data-gfw-be-status' in n.attributes)[0].attributes['aria-live'];
 const save = () => container.findAll(n => 'data-gfw-be-save' in n.attributes)[0].dispatch('click');
 const type = value => { area().value = value; area().setSelectionRange(value.length, value.length); area().dispatch('input', {}); };
-const bodies = () => { const out = fetchCalls.map(c => JSON.parse(c.opts.body)); fetchCalls = []; return out; };
+let bases = [];
+const bodies = () => {
+  const sent = fetchCalls.map(c => JSON.parse(c.opts.body));
+  fetchCalls = [];
+  bases = sent.map(b => b.base);
+  return sent.map(({ base, ...b }) => b);
+};
 
 // One save follows a pause, not every key.
 open({ id: 'd1', revision: 'r1', markdown: 'One' });
@@ -1731,11 +1774,16 @@ await fire();
 assert.equal(timers.length, 1);
 assert.equal(delay, 10000);
 assert.deepEqual(bodies().map(b => b.markdown), ['Slow', 'Slow and more']);
-// Turning AutoSave off stops the timer, and turning it on starts one.
+// Turning AutoSave off still saves what was typed before, and nothing after that.
 type('Switched');
 instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline', autoSave: false }));
+assert.equal(timers.length, 1);
+nextFetchHandler = answer(true, 'r6');
+await fire();
+assert.deepEqual(bodies().map(b => b.markdown), ['Switched']);
+type('Switched off');
 assert.equal(timers.length, 0);
-instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline' }));
+instance.update(component({ id: 'd1', revision: 'r6', markdown: 'Switched' }));
 assert.equal(timers.length, 1);
 // Refused text waits for the reader.
 nextFetchHandler = async () => { instance.update(component({ id: 'd1', revision: 'r9', markdown: 'Theirs' })); return answer(false)(); };
@@ -1803,6 +1851,123 @@ assert.equal(area().value, 'Kept');
 assert.equal(status(), 'Unsaved changes');
 await fire();
 assert.deepEqual(bodies(), [{ session: 'blk-auto0001', revision: 'r1', title: 'T2', markdown: 'Kept' }]);
+
+const offline = async () => { throw new Error('offline'); };
+const refresh = doc => instance.update(component(doc));
+// A draft keeps the revision it started from until it is saved.
+nextFetchHandler = answer(false);
+open({ id: 'e1', revision: 'r1', markdown: 'Theirs', draft: { title: 'T', markdown: 'Mine' } });
+refresh({ id: 'e1', revision: 'r2', markdown: 'Theirs' });
+assert.equal(status(), 'Newer version available');
+save();
+await settle();
+assert.deepEqual(bodies().map(b => b.revision), ['r1']);
+// Text that was stored without an answer is recognised when the app sends it.
+open({ id: 'e2', revision: 'r1', markdown: 'One' });
+nextFetchHandler = offline;
+type('One two');
+await fire();
+type('One two three');
+refresh({ id: 'e2', revision: 'r2', markdown: 'One two' });
+assert.equal(status(), 'Unsaved changes');
+nextFetchHandler = answer(true, 'r3');
+await fire();
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r1', 'One two'], ['r2', 'One two three']]);
+assert.notEqual(bases[0], bases[1]);
+// Until then every try names the same start, so Go can tell what was stored.
+nextFetchHandler = offline;
+type('Four');
+await fire();
+type('Four five');
+await fire();
+bodies();
+assert.equal(bases.length, 2);
+assert.equal(bases[0], bases[1]);
+timers = [];
+// Text the app changed while storing it is not replaced by the next save.
+open({ id: 'e3', revision: 'r1', markdown: 'One' });
+nextFetchHandler = answer(true, 'r2');
+type('Mine');
+await fire();
+type('Mine and more');
+refresh({ id: 'e3', revision: 'r2', markdown: 'Mine\n\nTheirs' });
+assert.equal(status(), 'Newer version available');
+nextFetchHandler = answer(false);
+save();
+await settle();
+assert.deepEqual(bodies().map(b => b.revision), ['r1', 'r1']);
+type('Mine');
+await new Promise(r => setTimeout(r, 5));
+assert.equal(area().value, 'Mine');
+assert.equal(container.findAll(n => n.tagName === 'TEXTAREA').length, 2);
+// An old document does not bring back text a save has replaced.
+open({ id: 'e4', revision: 'r1', markdown: 'One' });
+nextFetchHandler = answer(true, 'r2');
+type('Two');
+await fire();
+refresh({ id: 'e4', revision: 'r1', markdown: 'One' });
+assert.equal(area().value, 'Two');
+instance.dispose();
+open({ id: 'e4', revision: 'r1', markdown: 'One' });
+assert.equal(area().value, 'Two');
+assert.equal(status(), 'Saved');
+bodies();
+type('Three');
+await fire();
+assert.deepEqual(bodies().map(b => b.revision), ['r2']);
+instance.dispose();
+open({ id: 'e4', revision: 'r7', markdown: 'Theirs' });
+assert.equal(area().value, 'Theirs');
+// The last text of a closed editor is tried until the app answers.
+type('Last');
+nextFetchHandler = offline;
+delay = 0;
+instance.dispose();
+await settle();
+assert.equal(delay, 5000);
+await fire();
+assert.equal(delay, 10000);
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown, b.leave]), [['r7', 'Last', true], ['r7', 'Last', true]]);
+// Opening the document again shows it, and takes over saving it.
+open({ id: 'e4', revision: 'r7', markdown: 'Theirs' });
+assert.equal(area().value, 'Last');
+assert.equal(status(), 'Unsaved changes');
+const leavingBase = bases[0];
+nextFetchHandler = answer(true, 'r8');
+timers = timers.slice(-1);
+await fire();
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r7', 'Last']]);
+assert.equal(bases[0], leavingBase);
+// Text the handler got and refused is the handler's to keep.
+for (const [unhandled, shown] of [[undefined, 'Theirs'], [true, 'Refused']]) {
+  open({ id: 'e5', revision: 'r1', markdown: 'Theirs' });
+  type('Refused');
+  nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: false, unhandled }) });
+  timers = [];
+  instance.dispose();
+  await settle();
+  assert.equal(timers.length, 0);
+  open({ id: 'e5', revision: 'r1', markdown: 'Theirs' });
+  assert.equal(area().value, shown);
+}
+// Losing the save session hands the text over while it still can.
+bodies();
+nextFetchHandler = answer(true, 'r2');
+open({ id: 'e6', revision: 'r1', markdown: 'One' });
+type('Before');
+refresh({ id: 'e6', revision: 'r1', markdown: 'One', saveSession: '' });
+await settle();
+assert.deepEqual(bodies().map(b => [b.markdown, b.leave]), [['Before', true]]);
+timers = [];
+// Without a revision, text that changed during an outage is not replaced by a new try.
+open({ id: 'e7', markdown: 'One' });
+nextFetchHandler = offline;
+type('Mine');
+await fire();
+refresh({ id: 'e7', markdown: 'Theirs' });
+assert.equal(status(), 'Newer version available');
+await fire();
+assert.equal(bodies().length, 1);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	if output, err := runNode(t, node, harness); err != nil {
@@ -1903,6 +2068,138 @@ func TestLeavingSaveWaitsItsTurn(t *testing.T) {
 	for _, bad := range []blockeditor.Draft{{Title: "a\nb"}, {Markdown: "\x00"}, {Markdown: strings.Repeat("- x\n", blockeditor.MaxBlocks+1)}} {
 		if blockeditor.Validate(blockeditor.Document{ID: "d", Draft: &bad}) == nil {
 			t.Errorf("draft %.20q was accepted", bad)
+		}
+	}
+}
+
+// noteStore is an app's store: it refuses another revision, and takes text it
+// already has for stored.
+type noteStore struct {
+	revision int
+	markdown string
+	merge    string
+	// lose stores the next save without an answer, down refuses to be reached.
+	lose, down bool
+	calls      []string
+}
+
+func (s *noteStore) save(_ context.Context, req blockeditor.SaveRequest) (string, error) {
+	s.calls = append(s.calls, req.Revision+":"+req.Markdown)
+	if s.down {
+		return "", errors.New("offline")
+	}
+	if req.Markdown == s.markdown {
+		return strconv.Itoa(s.revision), nil
+	}
+	if req.Revision != strconv.Itoa(s.revision) {
+		return "", errors.New("changed on another device")
+	}
+	s.revision++
+	s.markdown = req.Markdown + s.merge
+	if s.merge != "" {
+		return "", nil
+	}
+	if s.lose {
+		s.lose = false
+		return "", errors.New("connection reset")
+	}
+	return strconv.Itoa(s.revision), nil
+}
+
+func TestSaveAfterALostAnswer(t *testing.T) {
+	open := func() (*noteStore, string) {
+		store := &noteStore{revision: 1, markdown: "one"}
+		session, done, err := blockeditor.RegisterRevisionSave("d", store.save)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(done)
+		return store, session
+	}
+	save := func(session, markdown string) string { return blockeditorbind.Save(session, "1", "T", markdown) }
+
+	store, session := open()
+	store.lose = true
+	if got := save(session+".a", "two"); !strings.Contains(got, "reset") || strings.Contains(got, "unhandled") {
+		t.Fatalf("lost save = %s", got)
+	}
+	store.down = true
+	save(session+".a", "two t")
+	save(session+".a", "two th")
+	store.down = false
+	// Another editor of the session still starts from the old text.
+	if got := save(session+".b", "old text"); !strings.Contains(got, "another device") {
+		t.Errorf("another editor = %s", got)
+	}
+	if got := save(session+".a", "two three"); got != `{"ok":true,"revision":"3"}` || store.markdown != "two three" {
+		t.Errorf("the next save = %s, stored %q, calls %q", got, store.markdown, store.calls)
+	}
+	// The answer reached Go and not the editor, so the editor sends the old revision.
+	if got := save(session+".a", "two three four"); got != `{"ok":true,"revision":"4"}` {
+		t.Errorf("an answer lost in a WebView = %s", got)
+	}
+	store.revision, store.markdown = 9, "theirs"
+	if got := save(session+".a", "mine"); !strings.Contains(got, "another device") || store.markdown != "theirs" {
+		t.Errorf("text of someone else = %s, stored %q", got, store.markdown)
+	}
+
+	// Text that was merged is not what the editor has, so nothing may replace it.
+	store, session = open()
+	store.merge = " and theirs"
+	if got := save(session+".a", "two"); got != `{"ok":true}` {
+		t.Errorf("merged save = %s", got)
+	}
+	if got := save(session+".a", "two more"); !strings.Contains(got, "another device") || store.markdown != "two and theirs" {
+		t.Errorf("save after a merge = %s, stored %q", got, store.markdown)
+	}
+
+	// Without an ID nothing is known about the editor.
+	store, session = open()
+	store.lose = true
+	save(session, "two")
+	if got := save(session, "two three"); !strings.Contains(got, "another device") || len(store.calls) != 2 {
+		t.Errorf("save without an ID = %s, calls %q", got, store.calls)
+	}
+
+	rec := httptest.NewRecorder()
+	store, session = open()
+	store.lose = true
+	for _, markdown := range []string{"two", "two three"} {
+		rec = httptest.NewRecorder()
+		body := fmt.Sprintf(`{"session":%q,"base":"a","revision":"1","title":"T","markdown":%q}`, session, markdown)
+		blockeditor.WebViewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
+	}
+	if rec.Body.String() != `{"ok":true,"revision":"3"}` {
+		t.Errorf("WebView save = %s", rec.Body)
+	}
+}
+
+func TestCloseAfterLeaving(t *testing.T) {
+	store := &noteStore{revision: 1}
+	session, done, err := blockeditor.RegisterRevisionSave("d", store.save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	blockeditor.CloseAfterLeaving(session, time.Hour)
+	if got := blockeditorbind.Leave(session+".a", "1", "T", "last"); got != `{"ok":true,"revision":"2"}` {
+		t.Errorf("the last save = %s", got)
+	}
+	if got := blockeditorbind.Leave(session+".a", "1", "T", "late"); !strings.Contains(got, `"unhandled":true`) {
+		t.Errorf("after the last save = %s", got)
+	}
+	session, done, err = blockeditor.RegisterRevisionSave("d", store.save)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	blockeditor.CloseAfterLeaving(session, time.Millisecond)
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, open := blockeditor.Status(session); !open {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("a session nobody left stayed open")
 		}
 	}
 }
@@ -2492,6 +2789,72 @@ removeAliceBtn.dispatch('click');
 assert.equal(ta.value, 'XX Hello see  ', 'removing shifted token deletes the updated range');
 assert.equal(container.findAll(n => 'data-gfw-be-token' in n.attributes).length, 0, 'token removed cleanly');
 
+// 6c. One key press never costs more than the label it hits.
+const sent = async () => {
+  saveBtn.dispatch('click');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  return savedBodies[savedBodies.length - 1].markdown;
+};
+const edit = (value, cursor, inputType, before) => {
+  if (before !== undefined) {
+    ta.setSelectionRange(...before);
+    ta.dispatch('beforeinput', { inputType });
+  }
+  ta.value = value;
+  ta.setSelectionRange(cursor, cursor);
+  ta.dispatch('input', { inputType });
+};
+const withAlice = (text, count = 1) => {
+  edit('', 0);
+  for (let i = 0; i < count; i++) {
+    edit(ta.value + '@Ali', ta.value.length + 4);
+    ta.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  }
+  const start = text.indexOf('@Alice');
+  edit(text.slice(0, start) + ta.value, start);
+  edit(text, text.length);
+};
+const alice = '[@Alice](user:u1)';
+for (const [name, value, cursor, inputType, before, shown, stored] of [
+  ['the same letter before it', 'Please see @@Alice now', 12, 'insertText', undefined, 'Please see @@Alice now', 'Please see @' + alice + ' now'],
+  ['a letter inside it', 'Please see @Axlice now', 14, 'insertText', undefined, 'Please see @Alicex now', 'Please see ' + alice + 'x now'],
+  ['a line break inside it', 'Please see @A\nlice now', 14, 'insertLineBreak', undefined, 'Please see @Alice\n now', 'Please see ' + alice + '\n now'],
+  ['a letter behind it', 'Please see @Alicee now', 18, 'insertText', undefined, 'Please see @Alicee now', 'Please see ' + alice + 'e now'],
+  ['deleting its end', 'Please see @Alic now', 16, 'deleteContentBackward', undefined, 'Please see  now', 'Please see  now'],
+  ['deleting its start', 'Please see Alice now', 11, 'deleteContentForward', undefined, 'Please see  now', 'Please see  now'],
+  ['deleting across its start', 'Please ice now', 7, 'deleteContentBackward', [7, 14], 'Please  now', 'Please  now'],
+  ['typing its first letter over it', 'Please see @ now', 12, 'insertText', [11, 17], 'Please see @ now', 'Please see @ now'],
+  ['typing its last letter over it', 'Please see e now', 12, 'insertText', [11, 17], 'Please see e now', 'Please see e now'],
+]) {
+  withAlice('Please see @Alice now');
+  assert.equal(await sent(), 'Please see ' + alice + ' now', name);
+  edit(value, cursor, inputType, before);
+  assert.equal(ta.value, shown, name);
+  assert.equal(await sent(), stored, name);
+}
+// Deleting the first of two leaves the second.
+withAlice('@Alice @Alice ', 2);
+assert.equal(await sent(), alice + ' ' + alice);
+edit(' @Alice ', 0, 'deleteContentBackward', [0, 6]);
+assert.equal(await sent(), alice);
+// Undo brings the label back as a link, and so does pasting it.
+withAlice('Please see @Alice now');
+edit('Please see  now', 11, 'deleteContentBackward', [11, 17]);
+assert.equal(await sent(), 'Please see  now');
+edit('Please see @Alice now', 17, 'historyUndo');
+assert.equal(await sent(), 'Please see ' + alice + ' now');
+ta.setSelectionRange(13, 21);
+ta.dispatch('cut', { type: 'cut' });
+assert.equal(ta.selectionStart, 11, 'a cut takes the whole label');
+edit('Please see ', 11, 'deleteByCut', [11, 21]);
+assert.equal(await sent(), 'Please see');
+edit('@Alice nowPlease see ', 10, 'insertFromPaste', [0, 0]);
+assert.equal(await sent(), alice + ' nowPlease see');
+edit('@Alice now', 10);
+edit('@Alice', 6);
+savedBodies.length = 1;
+
 // 7. Escape dismisses popover cleanly.
 ta.value = 'Hello @b';
 ta.setSelectionRange(ta.value.length, ta.value.length);
@@ -2554,7 +2917,28 @@ assert.equal(popover.hidden, false, 'suggestions stay open when their block chan
 popover.findAll(n => n.attributes['data-gfw-be-trigger-item'] === 'u2')[0].dispatch('click');
 assert.ok(inputs()[1].value.startsWith('Oh Hi @Bob'), 'picking replaces the prefix where it is now, got ' + inputs()[1].value);
 
-// 12. Invalid trigger payload rejected on mount.
+// 12. Enter keeps the links around it, also in a document that takes no more paragraphs.
+for (const [id, others, want] of [
+  ['doc-split', 1, 'See ' + alice + '\n\nand ' + alice + ' now'],
+  ['doc-full', 1999, 'See ' + alice + ' and ' + alice + ' now'],
+]) {
+  const more = '\n\nx'.repeat(others);
+  const snapshot = makeSnapshot();
+  snapshot.payload = JSON.stringify({
+    ...JSON.parse(snapshot.payload), id, revision: 'v1',
+    tokens: [{ label: '@Alice', text: alice }], markdown: 'See ' + alice + ' and ' + alice + ' now' + more,
+  });
+  document.activeElement = null;
+  instance.update(snapshot);
+  ta = inputs()[0];
+  assert.equal(ta.value, 'See @Alice and @Alice now');
+  ta.focus();
+  ta.setSelectionRange(10, 11);
+  ta.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(await sent(), want + more, id);
+}
+
+// 13. Invalid trigger payload rejected on mount.
 assert.throws(() => def.mount(new MockNode('div'), {
   id: 'bad', name: 'gofastr.blockeditor/v1',
   payload: JSON.stringify({ id: 'd1', triggers: [{ prefix: ':', presentation: 'action' }] }),

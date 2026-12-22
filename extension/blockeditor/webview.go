@@ -19,6 +19,7 @@ const maxWebViewSaveBody = extension.MaxComponentPayload
 
 type webViewSaveRequest struct {
 	Session  string `json:"session"`
+	Base     string `json:"base,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
@@ -49,7 +50,7 @@ func WebViewHandler() http.Handler {
 		}
 		if len(body) > maxWebViewSaveBody {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = io.WriteString(w, encodeSaveResult(false, "request body too large"))
+			_, _ = io.WriteString(w, unhandledSave("request body too large"))
 			return
 		}
 
@@ -83,6 +84,6 @@ func WebViewHandler() http.Handler {
 			return
 		}
 
-		_, _ = io.WriteString(w, saveText(req.Session, req.Revision, req.Title, req.Markdown, req.Leave))
+		_, _ = io.WriteString(w, saveText(req.Session, req.Base, req.Revision, req.Title, req.Markdown, req.Leave))
 	})
 }

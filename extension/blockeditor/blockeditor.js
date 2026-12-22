@@ -202,71 +202,89 @@
     return offset - shift;
   };
 
-  const syncBlockTokensOnEdit = (block, input) => {
+  // A range that would cut a label takes all of it. A cursor inside one goes behind it.
+  const wholeLabels = (tokens, start, end) => {
+    for (const token of tokens || []) {
+      if (start === end) {
+        if (token.start < start && start < token.end) return [token.end, token.end];
+      } else if (token.start < end && start < token.end) {
+        start = Math.min(start, token.start);
+        end = Math.max(end, token.end);
+      }
+    }
+    return [start, end];
+  };
+
+  // The links in the text last copied or cut from an editor.
+  let copied = null;
+
+  // What an edit replaced: prev from start to oldEnd became next from start to
+  // newEnd. The text alone cannot tell where a repeated letter was typed, so
+  // this goes by the cursor after the edit and, when known, before it.
+  const editedRange = (prev, next, caret, before, tokens) => {
+    const shared = Math.min(prev.length, next.length);
+    let start = 0;
+    while (start < shared && prev[start] === next[start]) start++;
+    let tail = 0;
+    while (tail < shared - start && prev[prev.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+    const oldEnd = prev.length - tail;
+    const newEnd = next.length - tail;
+    const fits = (from, by) => from >= 0 && from <= oldEnd - by && from <= newEnd - by &&
+      prev.slice(0, from) + next.slice(from, newEnd - by) + prev.slice(oldEnd - by) === next;
+    if (typeof caret === 'number') {
+      const by = newEnd - caret;
+      if (before !== null && fits(Math.min(before, caret), by)) return [Math.min(before, caret), oldEnd - by, caret];
+      if (fits(start - by, by)) return [start - by, oldEnd - by, caret];
+    }
+    // The same edit may also have been made before a label that starts alike.
+    for (const token of tokens) {
+      const by = start - token.start;
+      if (by > 0 && start < token.end && fits(token.start, by)) return [token.start, oldEnd - by, newEnd - by];
+    }
+    return [start, oldEnd, newEnd];
+  };
+
+  // Moves the labels of a block with an edit of its text. An edit that cuts a
+  // label removes the whole label, and text typed inside one goes behind it.
+  const syncBlockTokensOnEdit = (block, input, inputType = '', before = null) => {
     const next = typeof input.value === 'string' ? input.value : '';
     const prev = typeof block.displayText === 'string' ? block.displayText : block.text;
-    const tokens = Array.isArray(block.tokens) ? block.tokens : [];
-    if (!tokens.length || next === prev) {
+    const tokens = Array.isArray(block.tokens) ? [...block.tokens].sort((a, b) => a.start - b.start) : [];
+    const pasted = (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') && block.kind !== 'code' ? copied : null;
+    if (next === prev || (!tokens.length && !block.seen && !pasted)) {
       block.displayText = next;
       block.text = serializeBlockText(block);
       return false;
     }
-    let prefix = 0;
-    const minLen = Math.min(prev.length, next.length);
-    while (prefix < minLen && prev[prefix] === next[prefix]) prefix++;
-    let suffix = 0;
-    while (suffix < (minLen - prefix) && prev[prev.length - 1 - suffix] === next[next.length - 1 - suffix]) suffix++;
-    const editStart = prefix;
-    const editOldEnd = prev.length - suffix;
-    const editNewEnd = next.length - suffix;
-    const delta = editNewEnd - editOldEnd;
-
-    let adjusted = next;
-    let extraShift = 0;
-    const kept = [];
-    for (const tok of [...tokens].sort((a, b) => a.start - b.start)) {
-      if (tok.end <= editStart) {
-        kept.push({ ...tok, start: tok.start + extraShift, end: tok.end + extraShift });
-      } else if (tok.start >= editOldEnd) {
-        kept.push({ ...tok, start: tok.start + delta + extraShift, end: tok.end + delta + extraShift });
-      } else {
-        if (tok.end > editOldEnd) {
-          const sufStart = editNewEnd + extraShift;
-          const sufEnd = Math.min(adjusted.length, tok.end + delta + extraShift);
-          if (sufEnd > sufStart) {
-            adjusted = adjusted.slice(0, sufStart) + adjusted.slice(sufEnd);
-            extraShift -= (sufEnd - sufStart);
-          }
-        }
-        if (tok.start < editStart) {
-          const preStart = Math.max(0, tok.start + extraShift);
-          const preEnd = Math.min(adjusted.length, editStart + extraShift);
-          if (preEnd > preStart) {
-            adjusted = adjusted.slice(0, preStart) + adjusted.slice(preEnd);
-            extraShift -= (preEnd - preStart);
-          }
-        }
-      }
+    // Undo and redo bring back a text that was shown before, with its labels.
+    block.seen ||= new Map();
+    block.seen.set(prev, tokens);
+    if (inputType.startsWith('history') && block.seen.has(next)) {
+      block.tokens = block.seen.get(next);
+      block.displayText = next;
+      block.text = serializeBlockText(block);
+      return true;
     }
-    block.tokens = kept.filter(t => t.start >= 0 && t.end <= adjusted.length && adjusted.slice(t.start, t.end) === t.label);
-    if (adjusted !== next) {
-      input.value = adjusted;
-      const pos = Math.max(0, Math.min(editStart, adjusted.length));
-      if (typeof input.setSelectionRange === 'function') {
-        try { input.setSelectionRange(pos, pos); } catch {}
-      }
+    const [start, oldEnd, newEnd] = editedRange(prev, next, input.selectionEnd, before, tokens);
+    const inserted = next.slice(start, newEnd);
+    const [from, to] = wholeLabels(tokens, start, oldEnd);
+    const delta = inserted.length - (to - from);
+    const move = (token, by) => ({ ...token, start: token.start + by, end: token.end + by });
+    block.tokens = [
+      ...tokens.filter(token => token.end <= from),
+      ...(pasted && pasted.text === inserted ? pasted.tokens.map(token => move(token, from)) : []),
+      ...tokens.filter(token => token.start >= to && token.end > from).map(token => move(token, delta)),
+    ];
+    block.displayText = prev.slice(0, from) + inserted + prev.slice(to);
+    if (block.displayText !== next) {
+      input.value = block.displayText;
+      const at = from + inserted.length;
+      if (typeof input.setSelectionRange === 'function') input.setSelectionRange(at, at);
     }
-    block.displayText = adjusted;
     block.text = serializeBlockText(block);
-    return block.tokens.length !== tokens.length || block.tokens.some((t, idx) => {
-      const prevTok = tokens[idx];
-      return !prevTok
-        || t.start !== prevTok.start
-        || t.end !== prevTok.end
-        || t.label !== prevTok.label
-        || t.wire !== prevTok.wire
-        || t.tint !== prevTok.tint;
-    });
+    block.seen.set(block.displayText, block.tokens);
+    if (block.seen.size > 200) block.seen.delete(block.seen.keys().next().value);
+    return JSON.stringify(block.tokens) !== JSON.stringify(tokens);
   };
 
   const detectTrigger = (triggers, text, cursor, tokens) => {
@@ -714,16 +732,56 @@
     };
   };
 
+  // What the editors of a document leave behind when they close, by save session.
+  const memories = new Map();
+  const memoryKey = doc => `${doc.saveSession} ${doc.id}`;
+  const memoryOf = key => {
+    let memory = memories.get(key);
+    if (!memory) {
+      memory = { past: new Set(), latest: null, savedAt: 0, left: null };
+      memories.set(key, memory);
+      if (memories.size > 64) memories.delete(memories.keys().next().value);
+    }
+    return memory;
+  };
+  // Records that a save replaced the text of revision from.
+  const rememberSaved = (memory, from, latest) => {
+    if (!latest.revision || !from || latest.revision === from) return;
+    memory.past.add(from);
+    if (memory.latest) memory.past.add(memory.latest.revision);
+    memory.past.delete(latest.revision);
+    memory.latest = latest;
+    memory.savedAt = Date.now();
+  };
+  // A document the app read before the last save is shown as that save left it.
+  // An open editor gets such a document only shortly after the save.
+  const withLatestSave = (doc, opening) => {
+    const memory = memories.get(memoryKey(doc));
+    if (!memory || !memory.latest || doc.draft || !memory.past.has(doc.revision)) return doc;
+    return opening || Date.now() - memory.savedAt < 10000 ? { ...doc, ...memory.latest } : doc;
+  };
+  const retryDelay = failures => Math.min(5000 * 2 ** (Math.min(failures, 5) - 1), 60000);
+  const newID = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
+
   const mount = (container, component, context = {}) => {
     let disposed = false;
     let generation = 0;
-    let doc = parsePayload(component);
+    let doc = withLatestSave(parsePayload(component), true);
     let componentActions = (component && component.actions && typeof component.actions === 'object') ? component.actions : {};
     let componentDestinations = (component && component.destinations && typeof component.destinations === 'object') ? component.destinations : {};
     const open = context && typeof context.open === 'function' ? context.open : null;
     let currentTitle = doc.title;
     let savedTitle = doc.title;
     let savedRevision = doc.revision;
+    // Names this editor and savedRevision to Go, which knows what became of the saves from there.
+    let base = newID();
+    // The revision before the last save, and texts whose save had no good answer.
+    let olderRevision = null;
+    let tried = [];
+    // A draft may start from an older text than the one the app sends with it.
+    let restored = false;
+    // AutoSave was turned off before the text was saved.
+    let owesSave = false;
     // The revision of newer text the editor has not shown.
     let waiting = '';
     // The revision the app last sent during this save, or null.
@@ -763,9 +821,24 @@
     // Saves that failed since the last one that worked or the last press of Save.
     let failures = 0;
     const showDraft = () => {
-      if (!doc.draft || doc.readOnly) return;
-      currentTitle = doc.draft.title;
-      blocks = parseMarkdown(doc.draft.markdown).map(initBlock);
+      restored = false;
+      if (doc.readOnly) return;
+      let draft = doc.draft;
+      const memory = memories.get(memoryKey(doc));
+      if (!draft && memory && memory.left) {
+        // The last text of an earlier editor that Go has not answered for.
+        draft = memory.left;
+        base = draft.base;
+        savedRevision = draft.revision;
+        waiting = doc.revision !== draft.revision ? doc.revision : '';
+        tried = [draft];
+      }
+      if (memory) memory.left = null;
+      if (!draft) return;
+      restored = true;
+      currentTitle = draft.title;
+      // The last text of an earlier editor may be over the limit.
+      blocks = parseMarkdown(draft.markdown, Infinity).map(initBlock);
       if (blocks.length === 0) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
     };
     showDraft();
@@ -824,10 +897,19 @@
 
     const isDirty = () => currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
     const canSave = () => !doc.readOnly && Boolean(doc.saveSession);
-    const savesItself = () => doc.autoSave && canSave();
+    const savesItself = () => (doc.autoSave || owesSave) && canSave();
+    // Starts from another revision, one that no save of this editor has used.
+    const startFrom = revision => {
+      if (revision === savedRevision) return;
+      olderRevision = savedRevision;
+      savedRevision = revision;
+      base = newID();
+      tried = [];
+    };
 
     const scheduleAutoSave = () => {
       if (disposed || saving) return;
+      if (!isDirty()) owesSave = false;
       if (!savesItself() || !isDirty()) {
         clearTimeout(autoSaveTimer);
         autoSaveText = null;
@@ -841,17 +923,32 @@
     // Refused text waits for the person while newer text is there to see.
     const startAutoSaveTimer = delay => {
       clearTimeout(autoSaveTimer);
-      autoSaveTimer = setTimeout(() => { if (doc.autoSave && isDirty() && !(saveError && waiting)) void triggerSave(); }, delay);
+      autoSaveTimer = setTimeout(() => { if (savesItself() && isDirty() && !(saveError && waiting)) void triggerSave(); }, delay);
     };
 
-    const postSave = (body, options = {}) => fetch(SAVE_PATH, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      redirect: 'manual',
-      credentials: 'same-origin',
-      ...options,
-    });
+    // Resolves with Go's answer, or null when there is none.
+    const postSave = async (body, options = {}) => {
+      const json = JSON.stringify(body);
+      const resp = await fetch(SAVE_PATH, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: json,
+        redirect: 'manual',
+        credentials: 'same-origin',
+        // Lets a small save end after the page has closed. Browsers allow 64 KiB.
+        ...(json.length < 20000 ? { keepalive: true } : {}),
+        ...options,
+      });
+      if (!resp || resp.type === 'opaqueredirect' || typeof resp.json !== 'function') return null;
+      if (!resp.ok && !(resp.status >= 400 && resp.status < 500)) return null;
+      try {
+        const result = await resp.json();
+        return result && typeof result === 'object' ? { ...result, ok: resp.ok && result.ok === true } : null;
+      } catch {
+        return null;
+      }
+    };
+    const storedRevision = result => (result && typeof result.revision === 'string' && isSafeToken(result.revision) ? result.revision : '');
 
     // Hands unsaved text to Go when this editor stops showing its document. A
     // save in flight finishes first, and this one starts from its revision.
@@ -859,20 +956,33 @@
       clearTimeout(autoSaveTimer);
       autoSaveText = null;
       if (disposed || !savesItself() || !(saving || isDirty())) return;
-      const text = { session: doc.saveSession, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
+      const text = { session: doc.saveSession, base, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
+      const memory = memoryOf(memoryKey(doc));
+      const left = { base, revision: savedRevision, title: text.title, markdown: text.markdown };
+      memory.left = left;
+      owesSave = false;
       const before = saving ? inFlight : null;
       generation++;
       saving = false;
       activeAbort = null;
       activeSaveSession = '';
       void (async () => {
+        const settled = () => { if (memory.left === left) memory.left = null; };
         const done = await before;
         if (done && done.ok) {
-          if (done.title === text.title && done.markdown === text.markdown) return;
+          if (done.title === text.title && done.markdown === text.markdown) return settled();
           if (done.revision) text.revision = done.revision;
         }
         if (!text.revision) delete text.revision;
-        try { await postSave(text); } catch { /* the app cannot be reached */ }
+        // An editor that opens for the session takes the text over.
+        for (let tries = 1; memory.left === left; tries++) {
+          let result = null;
+          try { result = await postSave(text); } catch { /* the app cannot be reached */ }
+          if (result && result.ok) rememberSaved(memory, text.revision, { title: text.title, markdown: text.markdown, revision: storedRevision(result) });
+          if (result && !result.unhandled) return settled();
+          if (result) return;
+          await new Promise(resolve => setTimeout(resolve, retryDelay(tries)));
+        }
       })();
     };
 
@@ -1057,8 +1167,8 @@
         const input = blockInputs[blockIndex];
         if (input && block && block.kind !== 'divider') {
           const cur = typeof input.value === 'string' ? input.value : '';
-          const start = Math.max(0, Math.min(match.start, cur.length));
-          const end = Math.max(start, Math.min(match.end, cur.length));
+          const at = Math.max(0, Math.min(match.start, cur.length));
+          const [start, end] = wholeLabels(block.tokens, at, Math.max(at, Math.min(match.end, cur.length)));
           const removedLen = end - start;
           let inserted = '';
           let newToken = null;
@@ -1338,8 +1448,9 @@
       const input = blockInputs[idx];
       if (!block || !input) return;
       const cur = typeof input.value === 'string' ? input.value : '';
-      const start = typeof input.selectionStart === 'number' ? Math.max(0, Math.min(input.selectionStart, cur.length)) : cur.length;
-      const end = typeof input.selectionEnd === 'number' ? Math.max(start, Math.min(input.selectionEnd, cur.length)) : start;
+      const at = typeof input.selectionStart === 'number' ? Math.max(0, Math.min(input.selectionStart, cur.length)) : cur.length;
+      const [start, end] = wholeLabels(block.tokens, at,
+        typeof input.selectionEnd === 'number' ? Math.max(at, Math.min(input.selectionEnd, cur.length)) : at);
       const nextVal = cur.slice(0, start) + text + cur.slice(end);
       const delta = text.length - (end - start);
       block.tokens = (block.tokens || [])
@@ -1510,12 +1621,13 @@
         updateStatus();
         return;
       }
+      const origTokens = Array.isArray(block.tokens) ? block.tokens : [];
+      const beforeTokens = origTokens.filter(t => t.end <= selStart);
+      const tokensBehind = shift => origTokens
+        .filter(t => t.start >= selEnd)
+        .map(t => ({ ...t, start: t.start + shift, end: t.end + shift }));
       if (blocks.length < MAX_BLOCKS) {
-        const origTokens = Array.isArray(block.tokens) ? block.tokens : [];
-        const beforeTokens = origTokens.filter(t => t.end <= selStart);
-        const afterTokens = origTokens
-          .filter(t => t.start >= selEnd)
-          .map(t => ({ ...t, start: t.start - selEnd, end: t.end - selEnd }));
+        const afterTokens = tokensBehind(-selEnd);
         block.displayText = before;
         block.tokens = beforeTokens;
         block.text = serializeBlockText(block);
@@ -1528,8 +1640,8 @@
       } else {
         const joined = after ? `${before} ${after}` : before;
         block.displayText = joined;
-        block.tokens = [];
-        block.text = joined;
+        block.tokens = [...beforeTokens, ...tokensBehind(before.length + 1 - selEnd)];
+        block.text = serializeBlockText(block);
         closeSlash();
         renderBlocks({ index: idx, cursor: before.length });
       }
@@ -1692,19 +1804,46 @@
             if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && block.kind !== 'code') {
               if (typeof e.preventDefault === 'function') e.preventDefault();
               const raw = input.value;
-              const start = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
-              const end = typeof input.selectionEnd === 'number' ? input.selectionEnd : start;
+              const at = typeof input.selectionStart === 'number' ? input.selectionStart : raw.length;
+              const [start, end] = wholeLabels(block.tokens, at, typeof input.selectionEnd === 'number' ? input.selectionEnd : at);
               splitBlockOnEnter(i, raw.slice(0, start), raw.slice(end), start, end);
             }
           });
-          input.addEventListener('input', () => {
+          let cursorBefore = null;
+          input.addEventListener('beforeinput', e => {
+            const at = input.selectionStart;
+            cursorBefore = at;
+            if (!e.cancelable || at !== input.selectionEnd) return;
+            const label = (block.tokens || []).find(token => (e.inputType === 'deleteContentBackward' && token.start < at && at <= token.end) ||
+              (e.inputType === 'deleteContentForward' && token.start <= at && at < token.end));
+            if (!label) return;
+            // The browser deletes the label itself, so it can be undone.
+            input.setSelectionRange(label.start, label.end);
+            cursorBefore = label.start;
+            if (typeof document.execCommand === 'function' && document.execCommand('delete')) e.preventDefault();
+            else input.setSelectionRange(at, at);
+          });
+          const copyLinks = e => {
+            if (e.type === 'cut') input.setSelectionRange(...wholeLabels(block.tokens, input.selectionStart, input.selectionEnd));
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            const tokens = (block.tokens || []).filter(token => token.start >= start && token.end <= end);
+            copied = tokens.length ? {
+              text: input.value.slice(start, end),
+              tokens: tokens.map(token => ({ ...token, start: token.start - start, end: token.end - start })),
+            } : null;
+          };
+          input.addEventListener('copy', copyLinks);
+          input.addEventListener('cut', copyLinks);
+          input.addEventListener('input', e => {
             activeBlockIndex = i;
+            const tokensChanged = syncBlockTokensOnEdit(block, input, (e && e.inputType) || '', cursorBefore);
+            cursorBefore = null;
             if (SINGLE_LINE_KINDS.has(block.kind) && input.value.includes('\n')) {
               const nl = input.value.indexOf('\n');
               splitBlockOnEnter(i, input.value.slice(0, nl), input.value.slice(nl + 1).replace(/\n/g, ' '), nl, nl + 1);
               return;
             }
-            const tokensChanged = syncBlockTokensOnEdit(block, input);
             if (tokensChanged) renderBlockTokenBar(i);
             const hasTokens = Array.isArray(block.tokens) && block.tokens.length > 0;
             const hasCustomSlash = doc.triggers.some(t => t.prefix === '/');
@@ -1803,8 +1942,7 @@
         if (!isDirty()) return;
       }
       failures++;
-      // 5 seconds, then twice as long each time, up to a minute.
-      if (savesItself() && !waiting) startAutoSaveTimer(Math.min(5000 * 2 ** (Math.min(failures, 5) - 1), 60000));
+      if (savesItself() && !waiting) startAutoSaveTimer(retryDelay(failures));
       updateStatus('Save failed');
       showWaitingText();
     };
@@ -1819,7 +1957,12 @@
       const titleSnapshot = currentTitle;
       const rendered = renderMarkdown(blocks);
       const revision = savedRevision;
+      const memory = memoryOf(memoryKey(doc));
+      const wasWaiting = waiting;
       const currentGen = generation;
+      if (!tried.some(text => text.title === titleSnapshot && text.markdown === rendered)) {
+        tried = [...tried.slice(-7), { title: titleSnapshot, markdown: rendered }];
+      }
 
       saving = true;
       sent = null;
@@ -1833,35 +1976,34 @@
       activeAbort = typeof AbortController === 'function' ? new AbortController() : null;
       const currentAbort = activeAbort;
       try {
-        const resp = await postSave({
+        const result = await postSave({
           session,
+          base,
           ...(revision ? { revision } : {}),
           title: titleSnapshot,
           markdown: rendered,
         }, currentAbort ? { signal: currentAbort.signal } : {});
-        let result = null;
-        if (resp && resp.type !== 'opaqueredirect' && resp.ok && resp.status >= 200 && resp.status <= 299) {
-          if (typeof resp.json === 'function') {
-            try { result = await resp.json(); } catch { result = null; }
-          }
-        }
-        const stored = result && typeof result.revision === 'string' && isSafeToken(result.revision) ? result.revision : '';
-        settle({ ok: Boolean(result) && result.ok === true, revision: stored, title: titleSnapshot, markdown: rendered });
+        const stored = storedRevision(result);
+        const ok = Boolean(result) && result.ok;
+        settle({ ok, revision: stored, title: titleSnapshot, markdown: rendered });
+        if (ok) rememberSaved(memory, revision, { title: titleSnapshot, markdown: rendered, revision: stored });
         if (disposed || generation !== currentGen) return;
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
         saveBtn.disabled = !canSave();
-        saveError = !(result && result.ok === true);
+        saveError = !ok;
         if (!saveError) {
           failures = 0;
           // Text that was already waiting when the save started is replaced by it.
-          const again = sent && sent !== savedRevision && sent !== waiting;
+          const again = sent && sent !== revision && sent !== wasWaiting;
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
-          if (stored) savedRevision = stored;
+          restored = false;
+          tried = [];
+          if (stored) startFrom(stored);
           waiting = '';
-          if (again && sent !== savedRevision) showText(false);
+          if (again) showText(false);
           updateStatus();
         } else {
           saveFailed();
@@ -1949,9 +2091,40 @@
       return out;
     };
 
+    // How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
+    const likeness = (a, b) => {
+      const shared = Math.min(a.length, b.length);
+      let start = 0;
+      while (start < shared && a[start] === b[start]) start++;
+      let end = 0;
+      while (end < shared - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+      return 2 * (start + end) >= shared ? start + end : 0;
+    };
+
+    // The new block whose text is most like the one at index, or -1.
+    const changedBlock = (index, old, next) => {
+      let best = 0;
+      let found = -1;
+      next.forEach((block, at) => {
+        if (block.kind === 'divider' || old.includes(block)) return;
+        const like = likeness(storedText(old[index]), storedText(block));
+        if (like > best || (like === best && like > 0 && Math.abs(at - index) < Math.abs(found - index))) {
+          best = like;
+          found = at;
+        }
+      });
+      return found;
+    };
+
     // Where the block at index went, or the closest block that takes text, or -1.
     const followBlock = (index, old, next) => {
       if (index < 0 || index >= old.length) return -1;
+      if (!next.includes(old[index])) {
+        const changed = changedBlock(index, old, next);
+        if (changed >= 0) return changed;
+        const own = next.findIndex(block => isEmptyParagraph(block) && !old.includes(block));
+        if (own >= 0) return own;
+      }
       let target = index;
       for (let i = index; i >= 0; i--) {
         const at = next.indexOf(old[i]);
@@ -1999,9 +2172,21 @@
       return Math.min(high, Math.max(low, followBlock(index - 1, old, next) + 1));
     };
 
+    // Puts an empty paragraph at an index of blocks, or below it where that would change the stored text.
+    const withEmpty = (blocks, at, empty) => {
+      if (blocks.length >= MAX_BLOCKS) return blocks;
+      const stored = renderMarkdown(blocks);
+      for (; at <= blocks.length; at++) {
+        const out = [...blocks.slice(0, at), empty, ...blocks.slice(at)];
+        if (renderMarkdown(out) === stored) return out;
+      }
+      return blocks;
+    };
+
     // Also keeps what a save drops from the block someone types in: the spaces
     // and line breaks around its text, or that the paragraph is still empty.
-    // It is dropped after all where it would change the stored text.
+    // It is dropped after all where it would change the stored text. When the
+    // block is gone, an empty paragraph takes what is typed next.
     const keepTyping = (old, next, typing) => {
       const out = keepWhatIsTyped(old, next, typing);
       return renderMarkdown(out) === renderMarkdown(next) ? out : keepBlocks(old, next);
@@ -2011,11 +2196,11 @@
       const out = keepBlocks(old, next);
       if (!mine || out.includes(mine)) return out;
       if (isEmptyParagraph(mine)) {
-        if (old.length > 1 && out.length < MAX_BLOCKS) out.splice(placeBelow(typing, old, out), 0, mine);
-        return out;
+        return old.length > 1 ? withEmpty(out, placeBelow(typing, old, out), mine) : out;
       }
-      const to = followBlock(typing, old, out);
-      if (to >= 0 && !old.includes(out[to]) && mine.kind !== 'code' && out[to].kind !== 'code') {
+      const to = changedBlock(typing, old, out);
+      if (to < 0 && mine.text.trim()) return withEmpty(out, placeBelow(typing, old, out), initBlock({ kind: 'paragraph' }));
+      if (to >= 0 && mine.kind !== 'code' && out[to].kind !== 'code') {
         out[to] = initBlock({ ...out[to], text: withTypedSpaces(out[to].text, mine) });
       }
       return out;
@@ -2049,17 +2234,32 @@
       }
       const nextBlocks = blocksFor(doc.markdown);
       const nextMarkdown = renderMarkdown(nextBlocks);
-      const known = (doc.title === savedTitle && nextMarkdown === savedMarkdown) ||
-        (doc.title === currentTitle && nextMarkdown === renderMarkdown(blocks));
+      const has = (title, markdown) => doc.title.trim() === title.trim() && nextMarkdown === markdown;
+      const known = (doc.title === savedTitle && nextMarkdown === savedMarkdown && !(restored && isDirty())) ||
+        (doc.title === currentTitle && nextMarkdown === renderMarkdown(blocks)) ||
+        tried.some(text => has(text.title, text.markdown));
       if (!replacing && !known && keepsText()) {
         waiting = doc.revision !== savedRevision ? doc.revision : '';
+        if (!waiting && !has(savedTitle, savedMarkdown)) {
+          if (doc.revision && olderRevision !== null) {
+            // The app stored something else than the text it confirmed. Go back
+            // to the revision before, so the next save cannot replace it.
+            waiting = doc.revision;
+            startFrom(olderRevision);
+          } else if (!doc.revision && failures) {
+            waiting = 'newer';
+          }
+        }
         refreshOpenTriggers();
         updateStatus();
         return;
       }
       savedTitle = doc.title;
       savedMarkdown = nextMarkdown;
-      savedRevision = doc.revision;
+      startFrom(doc.revision);
+      restored = false;
+      if (replacing) tried = [];
+      olderRevision = null;
       waiting = '';
       if (!replacing && known) {
         refreshOpenTriggers();
@@ -2110,7 +2310,7 @@
     };
 
     const saveWhenHidden = () => {
-      if (document.visibilityState === 'hidden' && doc.autoSave && isDirty()) void triggerSave();
+      if (document.visibilityState === 'hidden' && savesItself() && isDirty()) void triggerSave();
     };
     document.addEventListener('visibilitychange', saveWhenHidden);
 
@@ -2121,14 +2321,16 @@
 
     return {
       update(next) {
-        const parsed = parsePayload(next);
+        const received = parsePayload(next);
+        const parsed = withLatestSave(received, received.id !== doc.id);
         componentActions = (next && next.actions && typeof next.actions === 'object') ? next.actions : {};
         componentDestinations = (next && next.destinations && typeof next.destinations === 'object') ? next.destinations : {};
         const sameDoc = parsed.id === doc.id;
         const modeChanged = parsed.readOnly !== doc.readOnly;
         const sessionChanged = saving && activeSaveSession && parsed.saveSession !== activeSaveSession;
 
-        if (!sameDoc || modeChanged) leaveText();
+        if (!sameDoc || modeChanged || !parsed.saveSession) leaveText();
+        else if (savesItself() && !parsed.autoSave && (saving || isDirty())) owesSave = true;
         if (saveError) autoSaveText = null;
         doc = parsed;
         if (sessionChanged && saving) {

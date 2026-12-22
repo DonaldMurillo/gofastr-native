@@ -312,6 +312,78 @@ workQueue.removeFirst()()
 slow()
 expect(leaveCalls == [["blk-b", "r2", "B", "Last"], ["blk-a", "r2", "A", "Last"]], "each document keeps its own last text, got \(leaveCalls)")
 
+// Saves the editor is not sure about.
+func shared(_ revision: String, _ markdown: String) throws -> GofastrBlockEditorDocument {
+    try GofastrBlockEditorDocument.decode("{\"id\":\"d\",\"title\":\"T\",\"revision\":\"\(revision)\",\"markdown\":\"\(markdown)\",\"autoSave\":true,\"saveSession\":\"blk-mem\"}")
+}
+var unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Theirs", revision: "r1")
+unsure.restored()
+expect(!unsure.offer(title: "T", markdown: "Theirs", revision: "r2", currentTitle: "T", currentMarkdown: "Mine", held: true) && unsure.waiting && unsure.revision == "r1", "a draft keeps the revision it started from")
+expect(!unsure.offer(title: "T", markdown: "Theirs", revision: "r2", currentTitle: "T", currentMarkdown: "Theirs", held: false) && unsure.revision == "r2", "until the text is the stored one again")
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Theirs", revision: "r1")
+unsure.restored()
+_ = unsure.saved(title: "T", markdown: "Mine", revision: "r2")
+expect(!unsure.offer(title: "T", markdown: "Mine", revision: "r3", currentTitle: "T", currentMarkdown: "Mine too", held: true) && unsure.revision == "r3", "or is saved")
+
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
+let firstID = unsure.id
+unsure.saving(title: "T ", markdown: "One two")
+unsure.stopSaving()
+unsure.failed()
+expect(unsure.id == firstID, "every try names the same start")
+expect(!unsure.offer(title: "T", markdown: "One two", revision: "r2", currentTitle: "T", currentMarkdown: "One two three", held: true) && !unsure.waiting && unsure.revision == "r2", "text stored without an answer is recognized")
+expect(unsure.id != firstID, "a new revision has a new ID")
+
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
+unsure.saving(title: "T", markdown: "Mine")
+_ = unsure.saved(title: "T", markdown: "Mine", revision: "r2")
+expect(!unsure.offer(title: "T", markdown: "Mine\n\nTheirs", revision: "r2", currentTitle: "T", currentMarkdown: "Mine and more", held: true) && unsure.waiting && unsure.revision == "r1", "text the app changed while storing it is not replaced")
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
+_ = unsure.saved(title: "T", markdown: "Mine", revision: "r2")
+_ = unsure.offer(title: "T", markdown: "Mine", revision: "r2", currentTitle: "T", currentMarkdown: "Mine", held: false)
+expect(!unsure.offer(title: "T", markdown: "Mine", revision: "r2", currentTitle: "T", currentMarkdown: "Mine and more", held: true) && !unsure.waiting && unsure.revision == "r2", "confirmed text is saved over")
+
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "")
+unsure.failed()
+expect(!unsure.offer(title: "T", markdown: "Theirs", revision: "", currentTitle: "T", currentMarkdown: "Mine", held: true) && unsure.waiting, "without a revision a new try waits for the person")
+_ = unsure.saved(title: "T", markdown: "Mine", revision: "")
+expect(!unsure.waiting, "who can still save")
+
+let memory = GofastrBlockEditorMemory.of(try shared("r1", "One"))
+expect(memory === GofastrBlockEditorMemory.of(try shared("r2", "Two")), "a document has one memory")
+memory.saved(GofastrBlockEditorSentText(session: "blk-mem.a", revision: "r1", title: "T", markdown: "Two"), as: "r2")
+memory.saved(GofastrBlockEditorSentText(session: "blk-mem.b", revision: "r2", title: "T", markdown: "Three"), as: "r3")
+for old in ["r1", "r2"] {
+    let now = memory.current(try shared(old, "One"), opening: true)
+    expect(now.markdown == "Three" && now.revision == "r3", "an old document shows the last save")
+}
+expect(memory.current(try shared("r4", "Theirs"), opening: true).markdown == "Theirs", "a newer one is shown")
+
+// The last text of an editor waits for the next one until a handler got it.
+var leaveAnswer = "{\"ok\":false,\"error\":\"invalid title\",\"unhandled\":true}"
+let answering = IOSBlockEditorBridge(save: { _, _, _, _ in leaveAnswer }, leave: { _, _, _, _ in leaveAnswer }, cancel: { _ in })
+let last = closing()
+last.memory = memory
+last.leave(session: "blk-mem.c", revision: "r3", title: "T", markdown: "Last", bridge: answering)
+workQueue.removeFirst()()
+let left = memory.take()
+expect(left?.markdown == "Last" && memory.take() == nil, "the next editor gets it once")
+if let left {
+    unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Three", revision: "r3")
+    unsure.takeOver(left)
+    expect(unsure.id == "c" && unsure.revision == "r3" && !unsure.waiting, "and goes on from there")
+    unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Theirs", revision: "r9")
+    unsure.takeOver(left)
+    expect(unsure.waiting && unsure.revision == "r3", "also beside newer text")
+}
+for handled in ["{\"ok\":false,\"error\":\"changed\"}", "{\"ok\":true,\"revision\":\"r5\"}"] {
+    leaveAnswer = handled
+    last.leave(session: "blk-mem.c", revision: "r3", title: "T", markdown: "Last", bridge: answering)
+    workQueue.removeFirst()()
+    expect(memory.take() == nil, "text a handler got is not kept: \(handled)")
+}
+expect(memory.current(try shared("r3", "Three"), opening: true).markdown == "Last", "a last save is remembered")
+
 var auto = GofastrBlockEditorAutoSave()
 expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "changed text starts a timer")
 expect(!auto.changed(title: "T", markdown: "One", newerWaiting: false), "one timer for one text")
@@ -412,7 +484,18 @@ expect(GofastrBlockEditorTextBase.withTypedSpaces("Zero\nOne\nTwo", from: quote)
 expect(GofastrBlockEditorTextBase.withOuterSpaces("One more", around: " One\n") == " One more\n", "also around newer words")
 expect(GofastrBlockEditorTextBase.withOuterSpaces("New", around: "  ") == "New", "but not from an empty text")
 typing[1].text = "Two "
-expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) == [typing[0]], "but not in another paragraph")
+expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) .map { $0.text } == ["One", ""], "a deleted paragraph leaves an empty one to type in")
+for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
+    var mine = GofastrBlockMarkdown.parse("AB")
+    mine[0].text = "AB "
+    let got = GofastrBlockEditorTextBase.keep(mine, in: GofastrBlockMarkdown.parse(next), typing: 0)
+    let at = GofastrBlockEditorTextBase.follow(0, from: mine, to: got)
+    expect(at == want && got[want].text == text, "typing goes on in the same paragraph of \(next), got \(String(describing: at))")
+    expect(GofastrBlockMarkdown.render(got) == next, "which changes nothing stored in \(next)")
+}
+let numberedBlocks = GofastrBlockMarkdown.parse("1. One\n2. AB\n3. Three")
+let unsplit = GofastrBlockEditorTextBase.keep(numberedBlocks, in: GofastrBlockMarkdown.parse("1. One\n2. Three"), typing: 1)
+expect(unsplit.count == 3 && GofastrBlockEditorTextBase.follow(1, from: numberedBlocks, to: unsplit) == 2, "an empty paragraph does not split a list")
 let empty = GofastrEditorBlock(kind: .paragraph)
 var broken = GofastrBlockMarkdown.parse("One\n\nTwo\n\nThree")
 broken.insert(empty, at: 2)
@@ -611,7 +694,7 @@ final class EditorDriver {
             save: { [unowned self] session, revision, title, markdown in
                 self.lock.lock()
                 defer { self.lock.unlock() }
-                self.recorded.append(SavedText(session: session, revision: revision, title: title, markdown: markdown))
+                self.recorded.append(SavedText(session: String(session.prefix { $0 != "." }), revision: revision, title: title, markdown: markdown))
                 return self.answer
             },
             leave: { [unowned self] session, revision, title, markdown in
@@ -752,8 +835,8 @@ func runChecks(_ editor: EditorDriver) {
 
     // The cursor stays inside a shorter block that takes the same position.
     editor.focus(2, cursor: 8)
-    editor.show("Zero!\n\nOne\n\nHi", revision: "r6")
-    check(editor.focused == 2 && editor.areas[2].selectedRange == NSRange(location: 2, length: 0), "cursor clamps to the shorter block, got \(editor.areas[2].selectedRange)")
+    editor.show("Zero!\n\nOne\n\nTwo", revision: "r6")
+    check(editor.focused == 2 && editor.areas[2].selectedRange == NSRange(location: 3, length: 0), "cursor clamps to the shorter block, got \(editor.areas[2].selectedRange)")
 
     // Without revisions a focused editor keeps its text; an unfocused one does not.
     editor.show("One\n\nTwo", id: "doc-plain")
@@ -885,33 +968,33 @@ func runChecks(_ e: EditorDriver) {
     // Undoing the edit shows the text that waited.
     e.open("undone", "One\n\nTwo")
     e.type("x", in: 1)
-    e.show("Theirs", revision: "v3", id: "undone")
+    e.show("Two, theirs", revision: "v3", id: "undone")
     e.settle()
     check(e.texts == ["One", "Twox"] && e.status == newer, "an edit holds the newer text, got \(e.texts) \(e.status)")
     e.areas[1].deleteBackward()
     e.settle()
-    check(e.texts == ["Theirs"] && e.status == "Saved", "the newer text shows once the edit is gone, got \(e.texts) \(e.status)")
+    check(e.texts == ["Two, theirs"] && e.status == "Saved", "the newer text shows once the edit is gone, got \(e.texts) \(e.status)")
     e.save(answer: "{\"ok\":true}")
     check(e.saves.last?.revision == "v3", "the next save starts from the shown text, got \(String(describing: e.saves.last))")
 
     // Text that arrives during a save is not forgotten when the save finishes.
     e.open("during", "One\n\nTwo")
     e.type("x", in: 1)
-    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}") { e.show("Theirs", revision: "v3", id: "during") }
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}") { e.show("Twox too", revision: "v3", id: "during") }
     e.settle()
-    check(e.texts == ["Theirs"] && e.status == "Saved", "text from during a save shows after it, got \(e.texts) \(e.status)")
+    check(e.texts == ["Twox too"] && e.status == "Saved", "text from during a save shows after it, got \(e.texts) \(e.status)")
     // Nor when the save is refused.
-    e.save(answer: "{\"ok\":false,\"error\":\"newer text\"}") { e.show("Again", revision: "v4", id: "during") }
+    e.save(answer: "{\"ok\":false,\"error\":\"newer text\"}") { e.show("Twox again", revision: "v4", id: "during") }
     e.settle()
-    check(e.texts == ["Again"], "text from during a refused save shows after it, got \(e.texts) \(e.status)")
+    check(e.texts == ["Twox again"], "text from during a refused save shows after it, got \(e.texts) \(e.status)")
     // The save's own text is not a newer version, even with more typed since.
     e.type(" a", in: 0)
     e.save(answer: "{\"ok\":true,\"revision\":\"v5\"}") {
         e.areas[0].insertText("b")
-        e.show("Again a", revision: "v5", id: "during")
+        e.show("Twox again a", revision: "v5", id: "during")
     }
     e.settle()
-    check(e.texts == ["Again ab"] && e.status == "Unsaved changes", "a save's own text is not newer, got \(e.texts) \(e.status)")
+    check(e.texts == ["Twox again ab"] && e.status == "Unsaved changes", "a save's own text is not newer, got \(e.texts) \(e.status)")
 
     // A late answer does not undo a newer revision of the same text.
     e.open("late", "One")
@@ -939,11 +1022,13 @@ func runChecks(_ e: EditorDriver) {
     e.settle()
     check(e.texts == ["Zero", "One", "Twoか"], "the newer text shows after the composition, got \(e.texts)")
 
-    // Focus moves to a block that takes text.
+    // What is typed after the paragraph is gone goes into one of its own.
     e.open("divider", "One\n\nTwo")
     e.focus(1, cursor: 1)
     e.show("One\n\n---\n\nThree", revision: "v2", id: "divider")
-    check(e.texts == ["One", "Three"] && e.focused != nil, "focus skips a divider, got \(e.texts) \(String(describing: e.focused))")
+    check(e.texts == ["One", "", "Three"] && e.focused == 1 && e.status == "Saved", "an empty paragraph takes its place, got \(e.texts) \(String(describing: e.focused)) \(e.status)")
+    e.areas[1].insertText("x")
+    check(e.texts == ["One", "x", "Three"], "typing leaves the other paragraphs alone, got \(e.texts)")
 
     // A new title keeps the title's cursor.
     e.open("title-cursor", "One")
@@ -1057,7 +1142,8 @@ func runChecks(_ e: EditorDriver) {
         let lines = (0..<(1 + random(7))).map { _ in ["a", "b", "c", "---", "- [ ] t", "- [x] t", "# h", "1. n"][random(8)] }
         e.show(lines.joined(separator: "\n\n"), revision: "m\(round)", id: "mix")
         let want = lines.filter { $0 != "---" }.map { $0.components(separatedBy: " ").last! }
-        guard e.texts == want || (want.isEmpty && e.texts.isEmpty) else {
+        // An empty paragraph can stand in for one that was removed while it had the focus.
+        guard e.texts.filter({ !$0.isEmpty }) == want else {
             check(false, "round \(round): \(lines) shows \(e.texts)")
             break
         }
@@ -1264,14 +1350,22 @@ func runChecks(_ e: EditorDriver) {
     e.settle(1.3)
     check(e.saves.count == 7 && e.saves.last?.markdown == "Onexyz", "the newer text is tried once, got \(e.saves)")
 
-    // Turning AutoSave off and on again starts a new timer.
+    // Text from before AutoSave was turned off is still saved. Later text waits for Save.
     let manual: [String: Any] = ["autoSave": false, "saveSession": "blk-revision0002"]
     e.type("w", in: 0)
     e.show("Onex", revision: "v1", id: "session", extra: manual)
+    e.wait("the text it owes must be tried") { e.saves.count == 8 && e.status == "Save failed" }
+    e.answer(with: "{\"ok\":true}")
+    e.show("Onex", revision: "v1", id: "session", extra: manual)
+    e.wait("the text it owes must be saved") { e.saves.count == 9 && e.status == "Saved" }
+    check(e.saves.last?.markdown == "Onexyzw", "got \(String(describing: e.saves.last))")
+    e.type("v", in: 0)
     e.settle(1.3)
-    check(e.saves.count == 7, "nothing is saved while it is off, got \(e.saves)")
-    e.show("Onex", revision: "v1", id: "session", extra: manual.merging(auto) { $1 })
-    e.wait("turning it on must save the text") { e.saves.count == 8 }
+    check(e.saves.count == 9 && e.status == "Unsaved changes", "nothing is saved while it is off, got \(e.saves) \(e.status)")
+
+    // Turning it on again starts a new timer.
+    e.show("Onexyzw", revision: "v1", id: "session", extra: manual.merging(auto) { $1 })
+    e.wait("turning it on must save the text") { e.saves.count == 10 }
 
     // A failed save is tried again without a change or a refresh.
     e.open("offline", "One", extra: auto)
