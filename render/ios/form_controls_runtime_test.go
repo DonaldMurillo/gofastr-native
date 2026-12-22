@@ -44,6 +44,26 @@ func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
 	}
 }
 
+// TestUIKitLiveReadsResumeAfterADialog closes a sheet the renderer did not
+// open, as an extension's picker or the undo alert is.
+func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
+	t.Parallel()
+	route := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			view := nativeui.Text("One")
+			return nativeui.Screen{Title: "Notes", View: &view, Live: &nativeui.Live{Version: "one"}}, nil
+		},
+		Watch: func(context.Context, nativeui.Request, string) (string, error) { return "one", nil },
+	}
+	command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{}, func(command nativeui.Command, reply nativeui.Reply) {
+		if reply.Error != nil {
+			t.Errorf("%s: %v", command.Kind, reply.Error)
+		}
+	})
+	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "dialog")
+}
+
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -345,8 +365,25 @@ enum FormControlsRuntimeChecks {
         expect(controller.presentedViewController == nil && !host.foreground.isActive, "The picker remained active")
     }
 
+    static func checkDialog(_ host: MobileHost, window: UIWindow, watches: () -> Int) {
+        let controller = open(host)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        wait("The app did not become active, state \(UIApplication.shared.applicationState.rawValue)") { UIApplication.shared.applicationState == .active }
+        controller.viewDidAppear(false)
+        wait("A live screen must read") { watches() > 1 }
+        controller.present(UIViewController(), animated: false)
+        wait("The dialog did not open") { controller.presentedViewController != nil }
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        let during = watches()
+        RunLoop.main.run(until: Date().addingTimeInterval(1))
+        expect(watches() == during, "Live reads must wait for the dialog")
+        controller.dismiss(animated: false)
+        wait("Live reads must go on after the dialog closes") { watches() > during + 1 }
+    }
+
     static func main() {
-        if CommandLine.arguments[1] == "stream" {
+        if ["stream", "dialog"].contains(CommandLine.arguments[1]) {
             UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StreamApplication.self))
         } else { run() }
     }
@@ -354,11 +391,14 @@ enum FormControlsRuntimeChecks {
     static func run(window: UIWindow? = nil) {
         let pipe = NSLock()
         var failedOpens = 0
+        var watches = 0
+        let dialog = CommandLine.arguments[1] == "dialog"
         var dropActionReply = false
         let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/controls" },
             render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in preconditionFailure() },
             command: { wire in
                 try pipe.withLock {
+                    if wire.contains("\"watch\"") { watches += 1 }
                     FileHandle.standardOutput.write(Data((wire + "\n").utf8))
                     guard let reply = readLine() else { throw URLError(.networkConnectionLost) }
                     if dropActionReply, let fields = try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any], fields["kind"] as? String == "action" {
@@ -370,14 +410,15 @@ enum FormControlsRuntimeChecks {
                     return reply
                 }
             }))
-        let capabilities = window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
+        let capabilities = dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
                                          : ["navigation/v1", "editor/v1", "files/v1"]
         let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }),
-                                                 operations: window == nil ? [:] : ["files/v1": ["stream"]])
+                                                 operations: window == nil || dialog ? [:] : ["files/v1": ["stream"]])
         var connected = false
         host.connect(negotiation) { connected = (try? $0.get().connection) != nil }
         wait("The runtime did not negotiate capabilities") { connected }
         if CommandLine.arguments[1] == "number" { checkNumber(host) }
+        else if let window, dialog { checkDialog(host, window: window) { pipe.withLock { watches } } }
         else if let window {
             checkStream(host, window: window)
             pipe.withLock { dropActionReply = true }

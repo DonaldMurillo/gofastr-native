@@ -715,61 +715,59 @@ func RenderMarkdown(blocks []ContentBlock) string {
 			numberCounter = 0
 		}
 
+		// Reading the text back drops these spaces, so storing them would not keep them.
+		own := strings.TrimSpace(b.Text)
 		var rendered string
 		switch b.Kind {
 		case KindParagraph:
-			if strings.TrimSpace(b.Text) == "" {
+			if own == "" {
 				continue
 			}
-			rendered = b.Text
+			rendered = own
 		case KindHeading1:
-			if b.Text == "" {
+			if own == "" {
 				rendered = "#"
 			} else {
-				rendered = "# " + b.Text
+				rendered = "# " + own
 			}
 		case KindHeading2:
-			if b.Text == "" {
+			if own == "" {
 				rendered = "##"
 			} else {
-				rendered = "## " + b.Text
+				rendered = "## " + own
 			}
 		case KindHeading3:
-			if b.Text == "" {
+			if own == "" {
 				rendered = "###"
 			} else {
-				rendered = "### " + b.Text
+				rendered = "### " + own
 			}
 		case KindTodo:
 			prefix := "- [ ]"
 			if b.Checked {
 				prefix = "- [x]"
 			}
-			if b.Text != "" {
-				rendered = prefix + " " + b.Text
+			if own != "" {
+				rendered = prefix + " " + own
 			} else {
 				rendered = prefix
 			}
 		case KindBullet:
-			if b.Text == "" {
+			if own == "" {
 				rendered = "-"
 			} else {
-				rendered = "- " + b.Text
+				rendered = "- " + own
 			}
 		case KindNumbered:
-			if b.Text == "" {
+			if own == "" {
 				rendered = strconv.Itoa(numberCounter) + "."
 			} else {
-				rendered = strconv.Itoa(numberCounter) + ". " + b.Text
+				rendered = strconv.Itoa(numberCounter) + ". " + own
 			}
 		case KindQuote:
 			lines := strings.Split(b.Text, "\n")
 			for i, l := range lines {
-				if l == "" {
-					lines[i] = ">"
-				} else {
-					lines[i] = "> " + l
-				}
+				lines[i] = strings.TrimRightFunc("> "+l, unicode.IsSpace)
 			}
 			rendered = strings.Join(lines, "\n")
 		case KindCallout:
@@ -780,11 +778,7 @@ func RenderMarkdown(blocks []ContentBlock) string {
 				out := make([]string, 0, len(lines)+1)
 				out = append(out, "> [!NOTE]")
 				for _, l := range lines {
-					if l == "" {
-						out = append(out, ">")
-					} else {
-						out = append(out, "> "+l)
-					}
+					out = append(out, strings.TrimRightFunc("> "+l, unicode.IsSpace))
 				}
 				rendered = strings.Join(out, "\n")
 			}
@@ -802,10 +796,10 @@ func RenderMarkdown(blocks []ContentBlock) string {
 		case KindDivider:
 			rendered = "---"
 		default:
-			if strings.TrimSpace(b.Text) == "" {
+			if own == "" {
 				continue
 			}
-			rendered = b.Text
+			rendered = own
 		}
 		parts = append(parts, part{kind: b.Kind, text: rendered})
 	}

@@ -762,7 +762,7 @@ jobs:
         if: steps.gate.outputs.run_uikit == 'true'
         run: >-
           go test -v -count=1 -timeout=15m ./render/ios
-          -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime)$'
+          -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitLiveReadsResumeAfterADialog|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime)$'
 
       - name: Canvas accessibility with UIKit
         if: steps.gate.outputs.run_canvas == 'true'
@@ -888,7 +888,7 @@ jobs:
             ./extension/car \
             ./extension/blockeditor \
             ./extension/rtc \
-            -run '^TestIOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car|Adapter|Foundation)'
+            -run '^Test(IOS(Camera|MediaLibrary|Wallet|Manifest|Transfers|Health|Watch|Car|Adapter|Foundation)|UIKitEditor)'
           go test -v -count=1 -timeout=12m ./cmd/gofastr-native -run '^TestIndependentComponent$/^ios$'
 
       - name: App Store bundle packaging
