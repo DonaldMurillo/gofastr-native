@@ -1975,6 +1975,20 @@
       return (/^\s/.test(text) ? '' : mine.slice(0, at)) + text + (/\s$/.test(text) ? '' : mine.slice(at + words.length));
     };
 
+    // Puts the spaces a save drops from mine back into text. A quote drops them at the end of every line.
+    const withTypedSpaces = (text, mine) => {
+      if (mine.kind !== 'quote' && mine.kind !== 'callout') return withOuterSpaces(text, mine.text);
+      const stored = storedText(mine).split('\n');
+      const lines = text.split('\n');
+      let end = -1;
+      mine.text.split('\n').forEach((line, i) => {
+        end += stored[i].length + 1;
+        const at = text.slice(0, followOffset(end, stored.join('\n'), text)).split('\n').length - 1;
+        if (line !== stored[i] && !stored[i] === !lines[at] && !/\s$/.test(lines[at])) lines[at] += line.slice(stored[i].length);
+      });
+      return lines.join('\n');
+    };
+
     // Where an old block goes in next, below what was above it and above what was below it.
     const placeBelow = (index, old, next) => {
       if (index === 0) return 0;
@@ -1997,7 +2011,7 @@
       }
       const to = followBlock(typing, old, out);
       if (to >= 0 && !old.includes(out[to]) && mine.kind !== 'code' && out[to].kind !== 'code') {
-        out[to] = initBlock({ ...out[to], text: withOuterSpaces(out[to].text, mine.text) });
+        out[to] = initBlock({ ...out[to], text: withTypedSpaces(out[to].text, mine) });
       }
       return out;
     };

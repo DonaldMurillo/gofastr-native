@@ -1426,6 +1426,16 @@ for (const [text, index, typed] of [['# Big\n\nEnd', 0, 'Big '], ['- [ ] Milk\n-
   assert.deepEqual(caret(index + 1), [true, typed.length]);
   assert.equal(statusEl.textContent, 'Saved', typed);
 }
+show('q1', '> One\n> Two');
+type(0, 'One \nTwo');
+areas()[0].setSelectionRange(4, 4);
+show('q2', '> One\n> Two more');
+assert.deepEqual(values(), ['One \nTwo more']);
+assert.deepEqual(caret(0), [true, 4]);
+show('q3', '> Zero\n> One\n> Two more');
+assert.deepEqual(values(), ['Zero\nOne \nTwo more']);
+assert.deepEqual(caret(0), [true, 9]);
+assert.equal(statusEl.textContent, 'Saved');
 show('s2c', 'Zero\n\nOne\n\nTwo');
 type(1, 'One ');
 areas()[2].focus();

@@ -162,7 +162,7 @@ final class BlockEditorCore {
             }
             int to = follow(typing, old, out);
             if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(mine.kind) && !"code".equals(out.get(to).kind)) {
-                out.get(to).text = withOuterSpaces(out.get(to).text, mine.text);
+                out.get(to).text = withTypedSpaces(out.get(to).text, mine);
             }
             return out;
         }
@@ -194,6 +194,23 @@ final class BlockEditorCore {
             int at = mine.indexOf(words);
             return (text.startsWith(own) ? mine.substring(0, at) : "") + text
                 + (text.endsWith(own) ? mine.substring(at + words.length()) : "");
+        }
+
+        /** Puts the spaces a save drops from mine back into text. A quote drops them at the end of every line. */
+        static String withTypedSpaces(String text, Block mine) {
+            if (!"quote".equals(mine.kind) && !"callout".equals(mine.kind)) return withOuterSpaces(text, mine.text);
+            String stored = mine.storedText();
+            String[] kept = stored.split("\n", -1);
+            String[] typed = mine.text.split("\n", -1);
+            String[] lines = text.split("\n", -1);
+            int end = -1;
+            for (int i = 0; i < typed.length; i++) {
+                end += kept[i].length() + 1;
+                int at = text.substring(0, follow(end, stored, text)).split("\n", -1).length - 1;
+                boolean spaced = !lines[at].isEmpty() && Character.isWhitespace(lines[at].charAt(lines[at].length() - 1));
+                if (kept[i].isEmpty() == lines[at].isEmpty() && !spaced) lines[at] += typed[i].substring(kept[i].length());
+            }
+            return String.join("\n", lines);
         }
 
         /** Returns where the block at index went, or the closest block that takes text, or -1. */

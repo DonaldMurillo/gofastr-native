@@ -119,7 +119,7 @@ struct GofastrBlockEditorTextBase {
             }
         } else if mine.kind != .code, let to = follow(typing, from: old, to: out),
                   out[to].kind != .code, !old.contains(where: { $0.id == out[to].id }) {
-            out[to].text = withOuterSpaces(out[to].text, around: mine.text)
+            out[to].text = withTypedSpaces(out[to].text, from: mine)
         }
         return out
     }
@@ -145,6 +145,24 @@ struct GofastrBlockEditorTextBase {
         let before = text.first?.isWhitespace == true ? "" : String(mine[..<first])
         let after = text.last?.isWhitespace == true ? "" : String(mine[mine.index(after: last)...])
         return before + text + after
+    }
+
+    /// Puts the spaces a save drops from mine back into text. A quote drops them at the end of every line.
+    static func withTypedSpaces(_ text: String, from mine: GofastrEditorBlock) -> String {
+        guard mine.kind == .quote || mine.kind == .callout else { return withOuterSpaces(text, around: mine.text) }
+        let stored = mine.storedText
+        let typed = mine.text.components(separatedBy: "\n")
+        let newline = UInt16(10)
+        var lines = text.components(separatedBy: "\n")
+        var end = -1
+        for (i, kept) in stored.components(separatedBy: "\n").enumerated() {
+            end += kept.utf16.count + 1
+            let at = text.utf16.prefix(follow(end, from: stored, to: text)).filter { $0 == newline }.count
+            if kept.isEmpty == lines[at].isEmpty, lines[at].last?.isWhitespace != true {
+                lines[at] += typed[i].dropFirst(kept.count)
+            }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// Where the block at index went, or the closest block that takes text.

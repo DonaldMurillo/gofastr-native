@@ -441,6 +441,9 @@ public final class BlockEditorCoreTest {
             got = BlockEditorCore.TextBase.keep(mid, BlockEditorCore.parseMarkdown("Zero\n\n" + c[0]), 0);
             check(got.get(1) == mid.get(0), "the block being typed in keeps them: " + c[1]);
         }
+        BlockEditorCore.Block quote = new BlockEditorCore.Block("quote", "One \nTwo", false, "");
+        check(BlockEditorCore.TextBase.withTypedSpaces("One\nTwo more", quote).equals("One \nTwo more"), "a space inside a quote stays when another line changed");
+        check(BlockEditorCore.TextBase.withTypedSpaces("Zero\nOne\nTwo", quote).equals("Zero\nOne \nTwo"), "also when its line moved");
         check(BlockEditorCore.TextBase.withOuterSpaces("One more", " One\n").equals(" One more\n"), "also around newer words");
         check(BlockEditorCore.TextBase.withOuterSpaces("New", "  ").equals("New"), "but not from an empty text");
         typing.get(1).text = "Two ";
