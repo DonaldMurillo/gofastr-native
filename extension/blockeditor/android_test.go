@@ -473,6 +473,10 @@ public final class BlockEditorCoreTest {
         next = BlockEditorCore.TextBase.keep(old, next);
         check(next.get(1) == old.get(0) && next.get(2) == old.get(1) && next.size() == 3, "unchanged blocks are kept");
         check(BlockEditorCore.TextBase.follow(1, old, next) == 2, "follows its block");
+        for (String[] c : new String[][] {{"- [ ] Milk", "- [x] Milk"}, {"- Milk", "- [ ] Milk"}, {"# Milk", "## Milk"}, {"\u0060\u0060\u0060go\nx\n\u0060\u0060\u0060", "\u0060\u0060\u0060js\nx\n\u0060\u0060\u0060"}}) {
+            String taken = BlockEditorCore.renderMarkdown(BlockEditorCore.TextBase.keep(BlockEditorCore.parseMarkdown(c[0]), BlockEditorCore.parseMarkdown(c[1]), 0));
+            check(c[1].equals(taken), "takes " + c[1] + ", got " + taken);
+        }
         List<BlockEditorCore.Block> edited = BlockEditorCore.TextBase.keep(old, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo more\n\nEnd"));
         check(edited.get(1) == old.get(0) && BlockEditorCore.TextBase.follow(1, old, edited) == 2, "a changed block is found by the one above it");
         check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.TextBase.keep(old, BlockEditorCore.parseMarkdown("One\n\n---\n\nThree"))) != 1, "a divider takes no text");
@@ -481,7 +485,8 @@ public final class BlockEditorCoreTest {
         check(BlockEditorCore.TextBase.follow(3, "One", "One two") == 3 && BlockEditorCore.TextBase.follow(3, "One", "Zero One") == 8
             && BlockEditorCore.TextBase.follow(5, "One two", "One, two") == 6, "an offset follows its word");
         check(BlockEditorCore.TextBase.follow(2, "\uD83D\uDC4D\uD83D\uDC4E", "\uD83D\uDC4E") == 0
-            && BlockEditorCore.TextBase.follow(3, "a\uD83D\uDC4D", "a\uD83D\uDC4Eb") != 2, "never inside an emoji");
+            && BlockEditorCore.TextBase.follow(3, "a\uD83D\uDC4D", "a\uD83D\uDC4Eb") != 2
+            && BlockEditorCore.TextBase.follow(1, "ab", "\uD83D\uDC4D") == 0, "never inside an emoji");
         check(BlockEditorCore.TextBase.follow(2, "One", "") == 0 && BlockEditorCore.TextBase.follow(6, "One two three", "One 2 three") == 5
             && BlockEditorCore.TextBase.follow(2, "aa", "aaa") == 2, "and stays in range");
         check("r7".equals(BlockEditorCore.parseSaveRevision("{\"ok\":true,\"revision\":\"r7\"}")), "revision parsed");

@@ -424,12 +424,16 @@ expect(GofastrBlockEditorTextBase.keep([empty], in: GofastrBlockMarkdown.parse("
 let keptBlocks = GofastrBlockEditorTextBase.keep(oldBlocks, in: newBlocks)
 expect(keptBlocks.count == 3 && keptBlocks[1].id == oldBlocks[0].id && keptBlocks[2].id == oldBlocks[1].id, "unchanged blocks are kept")
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: keptBlocks) == 2, "follows its block")
+for (old, next) in [("- [ ] Milk", "- [x] Milk"), ("- Milk", "- [ ] Milk"), ("# Milk", "## Milk"), ("\u{60}\u{60}\u{60}go\nx\n\u{60}\u{60}\u{60}", "\u{60}\u{60}\u{60}js\nx\n\u{60}\u{60}\u{60}")] {
+    let taken = GofastrBlockMarkdown.render(GofastrBlockEditorTextBase.keep(GofastrBlockMarkdown.parse(old), in: GofastrBlockMarkdown.parse(next), typing: 0))
+    expect(taken == next, "takes \(next), got \(taken)")
+}
 let editedBlocks = GofastrBlockEditorTextBase.keep(oldBlocks, in: GofastrBlockMarkdown.parse("Zero\n\nOne\n\nTwo more\n\nEnd"))
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: editedBlocks) == 2, "a changed block is found by the one above it")
 let dividedBlocks = GofastrBlockEditorTextBase.keep(oldBlocks, in: GofastrBlockMarkdown.parse("One\n\n---\n\nThree"))
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: dividedBlocks) != 1, "a divider takes no text")
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: GofastrBlockMarkdown.parse("Gone")) == 0, "stays in range")
-for (offset, old, next, want) in [(3, "One", "One two", 3), (3, "One", "Zero One", 8), (5, "One two", "One, two", 6), (2, "One", "", 0), (4, "One two three", "One 2 three", 4), (6, "One two three", "One 2 three", 5), (2, "aa", "aaa", 2), (2, "👍👎", "👎", 0)] {
+for (offset, old, next, want) in [(3, "One", "One two", 3), (3, "One", "Zero One", 8), (5, "One two", "One, two", 6), (2, "One", "", 0), (4, "One two three", "One 2 three", 4), (6, "One two three", "One 2 three", 5), (2, "aa", "aaa", 2), (2, "👍👎", "👎", 0), (1, "ab", "👍", 0)] {
     let got = GofastrBlockEditorTextBase.follow(offset, from: old, to: next)
     expect(got == want, "\(offset) in \(old) is \(want) in \(next), got \(got)")
 }

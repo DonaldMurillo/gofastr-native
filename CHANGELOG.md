@@ -42,8 +42,8 @@ This repository holds two Go modules, tagged separately:
 ### Known limits
 
 - Block editor drafts can take on a newer save revision when a refresh returns
-  the same stored text. Keep returning `Draft` with its own revision until it
-  is saved or discarded.
+  the same stored text. Keep `Document.Revision` at the revision the draft was
+  edited from until it is saved or discarded.
 - After a lost save response, later text may wait until Save or close and then
   conflict with the earlier write. Treat text already stored as a successful
   save and retain text from refused `Leaving` requests.
@@ -57,10 +57,13 @@ This repository holds two Go modules, tagged separately:
   count exceeds the save limits, the session has closed, or `AutoSave` was
   turned off before closing. Retries end when the editor closes. Keep the
   session registered until the final save arrives.
-- WebView label edits can delete a link and nearby text. A line break, undo,
-  cut and paste, or Enter at the block limit can turn a link into plain text.
-  Deleting a repeated label can keep the wrong link. Omit `Tokens` for
-  documents edited in WebView.
+- In WebView, one key press at the edge of a link label or inside it can delete
+  the link and letters of the words around it. A line break, undo, cut and
+  paste, or Enter at the block limit can turn a link into plain text. Deleting a
+  repeated label can keep the wrong link. Leave out `Document.Tokens` and
+  `TriggerItem.TokenLabel` for documents edited in WebView.
+- Typed text can go to the paragraph next to it when one refresh changes or
+  deletes the paragraph being typed in and also adds one beside it.
 - With `AutoSave`, a save the handler always refuses is sent again every minute
   while the editor is open. Without a `Revision`, a new try overwrites what
   others saved during an outage, so give shared text a revision.

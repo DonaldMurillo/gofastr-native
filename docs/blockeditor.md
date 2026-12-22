@@ -157,7 +157,9 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
   accepts only `POST` (`GET` returns `405` with `Allow: POST`), caps bodies at
   2 MiB (`413` if exceeded), rejects unknown JSON fields and invalid session
   tokens (`400`), and always writes `application/json` with
-  `Cache-Control: no-store`.
+  `Cache-Control: no-store`. It does not check the origin or who is signed in:
+  whoever has a session ID can save with it. Register one session per signed-in
+  user, do not log or cache the ID, and close the session when access ends.
 - **Save lifecycle and cancellation**:
   - When `ReadOnly` is true or `SaveSession` is empty, the Save button is
     hidden and disabled, and the status never claims `"Saved"`.
@@ -256,8 +258,8 @@ save attempts.
 
 - **Draft revision.** A refresh with unchanged stored text can advance the
   revision used to save a restored draft and let old edits overwrite newer
-  text. Keep returning `Draft` with the revision it was edited from until the
-  draft is saved or discarded.
+  text. While you return a `Draft`, keep `Document.Revision` at the revision the
+  draft was edited from, until the draft is saved or discarded.
 - **Lost save response.** If a save succeeds and its response is lost, later
   edits can wait for Save or for the editor to close and then conflict with the
   earlier write. Treat a request whose title and Markdown already match storage
@@ -269,7 +271,8 @@ save attempts.
   closing. Return a successful revision only for the exact submitted text.
   Refuse the save if storing it requires a merge or normalization.
 - **Reopening with stale data.** An older payload can reopen an editor with
-  old text after a successful save. Fetch a fresh document before reopening.
+  old text after a successful save. On iOS, leaving the app for a moment can do
+  this too. Fetch a fresh document before reopening and when the app returns.
   Use `RegisterRevisionSave` with `AutoSave` so the handler can reject writes
   from stale revisions.
 - **Final save.** The editor stops retrying when it closes. Its final save can
@@ -277,11 +280,16 @@ save attempts.
   limits, the session is closed, or `AutoSave` is turned off before closing.
   Keep the session registered until the final save arrives. The handler can
   retain failed edits only when it receives the request.
-- **WebView link tokens.** Typing at a label boundary or editing inside a label
-  can delete a link and adjacent text. Line breaks, undo, cut and paste, and
-  Enter at the block limit can turn a link into plain text. Deleting one of two
-  matching labels can keep the wrong link. Omit `Document.Tokens` for
-  documents edited in WebView.
+- **WebView link labels.** One key press at the edge of a label or inside it can
+  delete the link and letters of the words around it. Line breaks, undo, cut and
+  paste, and Enter at the block limit can turn a link into plain text. Deleting
+  one of two matching labels can keep the wrong link. For documents edited in
+  WebView, leave out `Document.Tokens` and also `TriggerItem.TokenLabel`, since
+  a picked suggestion becomes the same kind of label. Links then show as
+  Markdown.
+- **Two people in one paragraph.** Typed text can go to the paragraph next to it
+  when one refresh changes or deletes the paragraph being typed in and also
+  adds one beside it.
 - **Repeated saves.** With `AutoSave`, a save the handler always refuses, such
   as one over a limit, is sent again every minute while the editor is open.
   Without a `Revision` nothing marks newer text as waiting, so a new try
