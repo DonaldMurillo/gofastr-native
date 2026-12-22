@@ -5,6 +5,54 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.13.0 (2026-12-22)
+
+### Upgrading
+
+- `blockeditorbind.Save` takes the revision as its second argument. The
+  generated iOS and Android code calls it, so build the app with the
+  `gofastr-native` command from the same version. Apps that only use the
+  `blockeditor` package need no change.
+
+### Added
+
+- `blockeditor.Document.Revision` names the version of a document's text. An
+  open editor with no unsaved changes shows newer text from a refresh, even
+  while focused. One with unsaved changes keeps them and shows "Newer version
+  available".
+- `blockeditor.RegisterRevisionSave` registers a save handler that gets the
+  revision the edit started from and returns the new one, so an app can refuse
+  to overwrite newer text. `SaveRequest.Revision` and `SaveRevision` carry it.
+
+### Fixed
+
+- UIKit block editor: the suggestion list for `@` and other triggers opens right
+  below the block being typed in and scrolls into view. It opened below the last
+  block, under the keyboard.
+- UIKit: a composable view ends above the keyboard, so its last rows can scroll
+  into view while someone types. It ran on behind the keyboard.
+- Android: a live refresh no longer gets in the way of a tap or Back. Tapping a
+  tab during one could leave the old screen under the new tab's highlight, with
+  more taps ignored. Going back during one could bring the closed screen up
+  again without a Back button, and the next Back left the app.
+- Android block editor: Save and the insert buttons follow the screen's theme.
+  On a dark screen with the phone in light mode they were light gray.
+
+### Terminal apps (`tui/v0.13.0`)
+
+- No changes since `tui/v0.12.0`.
+
+### Devices and verification
+
+- The Go, Java and WebView tests ran on Windows and Linux. The UIKit tests
+  ran on macOS, under Mac Catalyst.
+- iPhone 17 Pro Max simulator, iOS 26.5, with an app that edits shared
+  documents: newer text while typing, refused saves, the suggestion list above
+  the keyboard, and pages with search, a composer, a form and sheets.
+- Android emulator, API 34, with the same app: newer text while typing, refused
+  saves, and taps and Back during a stream of live updates.
+- Physical devices are **NOT RUN**.
+
 ## v0.12.1 (2026-12-21)
 
 ### Fixed

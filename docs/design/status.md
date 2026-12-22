@@ -1,5 +1,41 @@
 # Status
 
+## v0.13.0
+
+Block editor revisions (`extension/blockeditor`), on UIKit, native Android and
+WebView:
+- **Newer text**: with `Document.Revision` set, an editor without unsaved
+  changes shows newer text from a refresh while it is focused, and keeps the
+  cursor in its block. Before, a focused editor ignored the refresh. UIKit keeps
+  the rows of unchanged blocks. Android and WebView build every row again, so
+  a field's undo history ends there.
+- **Unsaved changes**: the editor keeps its text and the revision it started
+  from, shows "Newer version available", and sends that old revision with the
+  save, so the app can refuse to overwrite newer text.
+- **Without a revision**: a focused editor still ignores new text.
+- **During a save**: a refresh is judged once the save has ended, so a late
+  answer neither moves the editor back to an older revision nor hides that the
+  save was undone elsewhere.
+- **UIKit suggestions**: the inline list for `@` and other triggers sits below
+  the block being typed in instead of below the whole document. A composable
+  view now ends above the keyboard, so the list can scroll into view.
+
+Navigation during a live refresh (`render/android`):
+- **`OpenGate`** decides which open may still change the screen. A tap replaces
+  a refresh that opens its screen again, leaving a screen cancels its refresh,
+  and a tab is selected once its first screen arrives. `TestAndroidOpenGateJVM`
+  covers the order of events.
+- **Still open**: when Android recreates the activity, for example after it
+  ended the app in the background, only the last route comes back. That screen
+  has no Back button.
+- **Verification**: `TestRevisionTravelsWithTheText` and the Java and WebView editor tests cover the
+  revision, the text kept or replaced, and the cursor's block. `TestUIKitEditorRevisions` and
+  `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
+  through half-typed text, mentions, undo, open menus and scrolling, under Mac Catalyst.
+  The same cases ran in an app on an iPhone 17 Pro Max simulator (iOS 26.5) and
+  an Android emulator (API 34). A refresh during a save ran in tests only.
+  Physical devices are **NOT RUN**.
+
 ## v0.12.1
 
 View trees and live reads, on iOS (`render/ios`) unless noted:
@@ -386,7 +422,7 @@ Compiled block rich-text editor (`extension/blockeditor`,
 `gofastr.blockeditor/v1`) provides a generic Notion-style block editor
 component across UIKit, native Android, and mobile WebView. Documents support
 a stable ID, title, subtitle, badge, Markdown body, read-only mode, custom
-placeholder, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
+placeholder, an optional `Revision`, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
 from `RegisterSave`. Component payloads carry zero raw URLs, HTTP headers, or
 credentials. `ParseMarkdown` and `RenderMarkdown` round-trip eleven block kinds
 (`heading1`, `heading2`, `heading3`, `paragraph`, `todo`, `bullet`, `numbered`,

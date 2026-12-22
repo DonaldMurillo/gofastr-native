@@ -255,6 +255,7 @@ public class OrientationActivityChecks extends Activity {
     private final ScreenOrientation orientation = new ScreenOrientation(this);
     private Extensions.ForegroundScope extensionScope;
 
+    void cancelRefresh() {}
     void stopWatch() {}
     void checkpoint(Frame frame, Object done) {}
     void lockProtectedFrames() {}

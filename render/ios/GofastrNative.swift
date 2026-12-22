@@ -1923,7 +1923,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             }
         }
         view.addSubview(hostView)
-        let defaultBottom = screen.theme?.fullBleed == true ? view.bottomAnchor : view.safeAreaLayoutGuide.bottomAnchor
+        // The guide's top is the safe area's bottom while the keyboard is away.
+        let defaultBottom = screen.theme?.fullBleed == true ? view.bottomAnchor : view.keyboardLayoutGuide.topAnchor
         let bottomAnchor = attachComposerBar(defaultBottom: defaultBottom)
         if screen.theme?.fullBleed == true {
             NSLayoutConstraint.activate([

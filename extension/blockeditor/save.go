@@ -18,8 +18,10 @@ import (
 type SaveRequest struct {
 	Session    string
 	DocumentID string
-	Title      string
-	Markdown   string
+	// Revision is the Document.Revision the edited text started from.
+	Revision string
+	Title    string
+	Markdown string
 }
 
 // SaveState reports the lifecycle state of a registered Go save session.
@@ -43,9 +45,13 @@ type SaveStatus struct {
 // the renderer cancels the save or the session is closed.
 type SaveHandler func(ctx context.Context, req SaveRequest) error
 
+// RevisionSaveHandler is a SaveHandler that also returns the revision of the
+// text it stored. The editor sends that revision with its next save.
+type RevisionSaveHandler func(ctx context.Context, req SaveRequest) (revision string, err error)
+
 type saveSessionEntry struct {
 	documentID string
-	handler    SaveHandler
+	handler    RevisionSaveHandler
 	status     SaveStatus
 	gen        uint64
 	cancel     context.CancelFunc
@@ -53,8 +59,9 @@ type saveSessionEntry struct {
 }
 
 type saveResult struct {
-	OK    bool   `json:"ok"`
-	Error string `json:"error,omitempty"`
+	OK       bool   `json:"ok"`
+	Error    string `json:"error,omitempty"`
+	Revision string `json:"revision,omitempty"`
 }
 
 var saveRegistry = struct {
@@ -69,6 +76,18 @@ var saveRegistry = struct {
 // alongside a close function that cancels any in-flight save and unregisters
 // the session.
 func RegisterSave(documentID string, handler SaveHandler) (sessionID string, close func(), err error) {
+	if handler == nil {
+		return "", nil, errors.New("blockeditor: nil save handler")
+	}
+	return RegisterRevisionSave(documentID, func(ctx context.Context, req SaveRequest) (string, error) {
+		return "", handler(ctx, req)
+	})
+}
+
+// RegisterRevisionSave is RegisterSave for documents that set
+// Document.Revision. A returned revision must be a safe token of at most
+// MaxIDBytes; any other value is ignored.
+func RegisterRevisionSave(documentID string, handler RevisionSaveHandler) (sessionID string, close func(), err error) {
 	if !behavior.SafeToken(documentID) || len(documentID) > MaxIDBytes {
 		return "", nil, errors.New("blockeditor: invalid document id")
 	}
@@ -118,8 +137,17 @@ func RegisterSave(documentID string, handler SaveHandler) (sessionID string, clo
 // Save validates inputs, invokes the registered SaveHandler for session, tracks
 // save status, and returns compact JSON {"ok":true} or {"ok":false,"error":"..."}.
 func Save(session, title, markdown string) string {
+	return SaveRevision(session, "", title, markdown)
+}
+
+// SaveRevision is Save with the revision the edited text started from. The
+// result also carries "revision" when the handler returned one.
+func SaveRevision(session, revision, title, markdown string) string {
 	if !validSaveSession(session) {
 		return encodeSaveResult(false, "invalid save session")
+	}
+	if revision != "" && !validRevision(revision) {
+		return encodeSaveResult(false, "invalid revision")
 	}
 	if !plainLine(title, MaxTitleBytes) {
 		return encodeSaveResult(false, "invalid title")
@@ -200,9 +228,10 @@ func Save(session, title, markdown string) string {
 		}
 	}()
 
-	err := handler(ctx, SaveRequest{
+	stored, err := handler(ctx, SaveRequest{
 		Session:    session,
 		DocumentID: docID,
+		Revision:   revision,
 		Title:      title,
 		Markdown:   markdown,
 	})
@@ -229,7 +258,10 @@ func Save(session, title, markdown string) string {
 		res = encodeSaveResult(false, msg)
 	} else {
 		current.status = SaveStatus{State: SaveSaved}
-		res = encodeSaveResult(true, "")
+		if !validRevision(stored) {
+			stored = ""
+		}
+		res = marshalSaveResult(saveResult{OK: true, Revision: stored})
 	}
 	saveRegistry.mu.Unlock()
 	finished = true
@@ -283,6 +315,14 @@ func encodeSaveResult(ok bool, errMsg string) string {
 	if !ok {
 		res.Error = sanitizeSaveError(errMsg)
 	}
+	return marshalSaveResult(res)
+}
+
+func validRevision(revision string) bool {
+	return behavior.SafeToken(revision) && len(revision) <= MaxIDBytes
+}
+
+func marshalSaveResult(res saveResult) string {
 	encoded, err := json.Marshal(res)
 	if err != nil {
 		return `{"ok":false,"error":"save failed"}`
