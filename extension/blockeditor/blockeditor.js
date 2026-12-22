@@ -215,8 +215,11 @@
     return [start, end];
   };
 
-  // The links in the text last copied or cut from an editor.
+  // The links in the text last copied, cut or dragged from an editor. The
+  // clipboard's HTML carries only their random ID, so equal text from elsewhere
+  // stays plain and no other page can add a link.
   let copied = null;
+  const linksIn = data => (copied && data && data.getData('text/html').includes(`data-gfw-links="${copied.id}"`) ? copied : null);
 
   // What an edit replaced: prev from start to oldEnd became next from start to
   // newEnd. The text alone cannot tell where a repeated letter was typed, so
@@ -246,11 +249,10 @@
 
   // Moves the labels of a block with an edit of its text. An edit that cuts a
   // label removes the whole label, and text typed inside one goes behind it.
-  const syncBlockTokensOnEdit = (block, input, inputType = '', before = null) => {
+  const syncBlockTokensOnEdit = (block, input, inputType = '', before = null, pasted = null) => {
     const next = typeof input.value === 'string' ? input.value : '';
     const prev = typeof block.displayText === 'string' ? block.displayText : block.text;
     const tokens = Array.isArray(block.tokens) ? [...block.tokens].sort((a, b) => a.start - b.start) : [];
-    const pasted = (inputType === 'insertFromPaste' || inputType === 'insertFromDrop') && block.kind !== 'code' ? copied : null;
     if (next === prev || (!tokens.length && !block.seen && !pasted)) {
       block.displayText = next;
       block.text = serializeBlockText(block);
@@ -1823,21 +1825,39 @@
             if (typeof document.execCommand === 'function' && document.execCommand('delete')) e.preventDefault();
             else input.setSelectionRange(at, at);
           });
-          const copyLinks = e => {
-            if (e.type === 'cut') input.setSelectionRange(...wholeLabels(block.tokens, input.selectionStart, input.selectionEnd));
+          let pasted = null;
+          const copyLinks = data => {
             const start = input.selectionStart;
             const end = input.selectionEnd;
             const tokens = (block.tokens || []).filter(token => token.start >= start && token.end <= end);
-            copied = tokens.length ? {
+            if (!data || !tokens.length) return false;
+            copied = {
+              id: newID(),
               text: input.value.slice(start, end),
               tokens: tokens.map(token => ({ ...token, start: token.start - start, end: token.end - start })),
-            } : null;
+            };
+            const html = copied.text.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]);
+            data.setData('text/plain', copied.text);
+            data.setData('text/html', `<span data-gfw-links="${copied.id}">${html}</span>`);
+            return true;
           };
-          input.addEventListener('copy', copyLinks);
-          input.addEventListener('cut', copyLinks);
+          input.addEventListener('dragstart', e => copyLinks(e.dataTransfer));
+          input.addEventListener('copy', e => {
+            if (copyLinks(e.clipboardData)) e.preventDefault();
+          });
+          input.addEventListener('cut', e => {
+            input.setSelectionRange(...wholeLabels(block.tokens, input.selectionStart, input.selectionEnd));
+            if (typeof document.execCommand !== 'function' || !copyLinks(e.clipboardData)) return;
+            e.preventDefault();
+            document.execCommand('delete');
+          });
+          input.addEventListener('paste', e => { pasted = block.kind === 'code' ? null : linksIn(e.clipboardData); });
+          input.addEventListener('drop', e => { pasted = block.kind === 'code' ? null : linksIn(e.dataTransfer); });
           input.addEventListener('input', e => {
             activeBlockIndex = i;
-            const tokensChanged = syncBlockTokensOnEdit(block, input, (e && e.inputType) || '', cursorBefore);
+            const tokensChanged = syncBlockTokensOnEdit(block, input, (e && e.inputType) || '', cursorBefore,
+              /^insertFrom(Paste|Drop)$/.test((e && e.inputType) || '') ? pasted : null);
+            pasted = null;
             cursorBefore = null;
             if (SINGLE_LINE_KINDS.has(block.kind) && input.value.includes('\n')) {
               const nl = input.value.indexOf('\n');
