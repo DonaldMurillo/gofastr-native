@@ -19,6 +19,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -312,6 +313,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     updateStatus();
                 }
             });
+            titleInput.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus) showWaitingText();
+            });
             root.addView(titleInput);
 
             subtitleView = new TextView(activity);
@@ -389,7 +393,6 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean sameDocument = doc != null && doc.id.equals(next.id);
             boolean modeChanged = doc != null && doc.readOnly != next.readOnly;
             boolean sessionChanged = doc != null && !doc.saveSession.equals(next.saveSession);
-            boolean held = isDirty() || saveCoordinator.isSaving() || (root.findFocus() != null && next.revision.isEmpty());
 
             doc = next;
             if (sessionChanged && saveCoordinator.isSaving()) {
@@ -397,19 +400,31 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
             applyChrome();
 
-            showText(!sameDocument || modeChanged, held && !next.readOnly);
+            showText(!sameDocument || modeChanged);
+        }
+
+        private boolean keepsText() {
+            return !doc.readOnly && (saveCoordinator.isSaving() || isDirty()
+                || (root.findFocus() != null && (doc.revision.isEmpty() || !base.settled(currentTitle, blocks))));
+        }
+
+        private void showWaitingText() {
+            if (!base.waiting) return;
+            host.post(() -> {
+                if (!disposed && base.waiting && !keepsText()) showText(false);
+            });
         }
 
         /** Shows the document's text unless the reader is changing the current one. */
-        private void showText(boolean replacing, boolean held) {
+        private void showText(boolean replacing) {
             BlockEditorCore.DocumentData next = doc;
             List<BlockEditorCore.Block> parsed = BlockEditorCore.parseMarkdown(next.markdown);
             if (!next.readOnly && parsed.isEmpty()) {
                 parsed.add(new BlockEditorCore.Block("paragraph", "", false, ""));
             }
             String nextMarkdown = BlockEditorCore.renderMarkdown(parsed);
-            boolean changed = base.take(next.title, nextMarkdown, next.revision,
-                currentTitle, BlockEditorCore.renderMarkdown(blocks), held && !replacing);
+            boolean changed = base.offer(next.title, nextMarkdown, next.revision,
+                currentTitle, BlockEditorCore.renderMarkdown(blocks), !replacing && keepsText());
             if (!changed && !replacing) {
                 refreshOpenTriggerUI();
                 updateStatus();
@@ -419,29 +434,61 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             cancelInFlightSave();
             dismissSlashDialog();
             dismissTriggerUI(false);
+            List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed);
             int focus = -1;
-            int cursor = -1;
+            int start = -1;
+            int end = -1;
             if (!replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput) {
-                focus = BlockEditorCore.TextBase.follow(blocks.indexOf(activeBlock), blocks, parsed);
-                cursor = activeBlockInput.getSelectionStart();
+                focus = BlockEditorCore.TextBase.follow(blocks.indexOf(activeBlock), blocks, shown);
+                start = Math.max(0, activeBlockInput.getSelectionStart());
+                end = Math.max(start, activeBlockInput.getSelectionEnd());
+                if (focus >= 0 && shown.get(focus) != activeBlock) {
+                    start = serializeEditable(activeBlockInput.getText().subSequence(0, start)).length();
+                    end = start;
+                }
             }
-            blockSpannables.clear();
+            blockSpannables.keySet().retainAll(shown);
             activeBlock = null;
             activeBlockInput = null;
+            Runnable restoreScroll = keepScroll();
             rebuilding = true;
             try {
                 currentTitle = next.title;
                 blocks.clear();
-                blocks.addAll(parsed);
-                if (!titleInput.getText().toString().equals(currentTitle)) titleInput.setText(currentTitle);
+                blocks.addAll(shown);
+                if (!titleInput.getText().toString().equals(currentTitle)) {
+                    int from = titleInput.getSelectionStart();
+                    int to = titleInput.getSelectionEnd();
+                    titleInput.setText(currentTitle);
+                    if (titleInput.hasFocus() && from >= 0 && to >= from) {
+                        titleInput.setSelection(Math.min(from, currentTitle.length()), Math.min(to, currentTitle.length()));
+                    }
+                }
                 titleInput.setEnabled(!next.readOnly);
                 titleInput.setFocusable(!next.readOnly);
                 titleInput.setFocusableInTouchMode(!next.readOnly);
             } finally {
                 rebuilding = false;
             }
-            rebuildBlocks(focus, cursor);
+            rebuildBlocks(focus, start);
+            if (activeBlockInput != null && end > start) {
+                int length = activeBlockInput.getText().length();
+                activeBlockInput.setSelection(Math.min(start, length), Math.min(end, length));
+            }
+            restoreScroll.run();
             updateStatus();
+        }
+
+        /** Focusing a rebuilt block scrolls to it, even for someone reading elsewhere. */
+        private Runnable keepScroll() {
+            for (ViewParent parent = root.getParent(); parent instanceof View; parent = parent.getParent()) {
+                if (parent instanceof ScrollView) {
+                    ScrollView scroll = (ScrollView) parent;
+                    int y = scroll.getScrollY();
+                    return () -> host.post(() -> scroll.scrollTo(scroll.getScrollX(), y));
+                }
+            }
+            return () -> {};
         }
 
         @Override
@@ -588,9 +635,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 statusView.setTextColor(host.muted());
                 return;
             }
-            if (base.outdated) {
+            if (base.waiting) {
                 statusView.setText("Newer version available");
                 statusView.setTextColor(0xFFD97706);
+                showWaitingText();
             } else if (isDirty()) {
                 statusView.setText("Unsaved changes");
                 statusView.setTextColor(0xFFD97706);
@@ -923,6 +971,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         }
                         activeBlock = block;
                         activeBlockInput = input;
+                    } else {
+                        showWaitingText();
                     }
                 });
                 input.setOnKeyListener((v, keyCode, event) -> {
@@ -1194,6 +1244,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (disposed || doc == null || !doc.canSave() || saveCoordinator.isSaving()) return;
             final String titleSnapshot = currentTitle;
             final String rendered = BlockEditorCore.renderMarkdown(blocks);
+            base.saving();
             saveCoordinator.startSave(
                 doc.readOnly,
                 doc.saveSession,

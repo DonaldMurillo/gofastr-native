@@ -964,7 +964,7 @@ const fetch = (url, opts) => {
 };
 const context = vm.createContext({
   window, document, TextEncoder, AbortController, fetch,
-  JSON, Set, Object, Array, Boolean, Number, Error, Promise,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout,
 });
 window.window = window;
 vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);
@@ -1376,6 +1376,68 @@ saveBtn.dispatch('click');
 assert.equal(lastSave().revision, 'r5');
 await settle();
 assert.throws(() => show('bad revision', 'x'));
+// A space or a new paragraph is not lost while someone is between two words.
+const tick = () => new Promise(r => setTimeout(r, 5));
+const values = () => areas().map(a => a.value);
+const caret = i => [document.activeElement === areas()[i], areas()[i].selectionStart];
+const type = (i, value) => { areas()[i].focus(); areas()[i].value = value; areas()[i].setSelectionRange(value.length, value.length); areas()[i].dispatch('input', {}); };
+show('s1', 'One\n\nTwo');
+type(1, 'Two ');
+assert.equal(statusEl.textContent, 'Saved');
+show('s2', 'Zero\n\nOne\n\nTwo');
+await tick();
+assert.deepEqual(values(), ['One', 'Two ']);
+assert.equal(statusEl.textContent, 'Newer version available');
+document.activeElement = null;
+container.children[0].dispatch('focusout', {});
+await tick();
+assert.deepEqual(values(), ['Zero', 'One', 'Two']);
+assert.equal(statusEl.textContent, 'Saved');
+areas()[2].focus();
+areas()[2].setSelectionRange(3, 3);
+areas()[2].dispatch('keydown', { key: 'Enter' });
+assert.equal(values().length, 4);
+show('s3', 'One\n\nTwo');
+await tick();
+assert.equal(values().length, 4);
+areas()[3].value = 'Four';
+areas()[3].dispatch('input', {});
+// Undoing the edit shows the text that waited.
+type(3, 'Four');
+document.activeElement = null;
+show('s4', 'Fresh');
+show('s5', 'Fresh\n\nText');
+assert.equal(values().length, 4);
+type(3, '');
+document.activeElement = null;
+container.children[0].dispatch('focusout', {});
+await tick();
+assert.deepEqual(values(), ['Fresh', 'Text']);
+// Text that arrives during a save is not forgotten when the save finishes.
+nextFetchHandler = async () => { show('s8', 'After the save'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 's7' }) }; };
+type(1, 'Text mine');
+saveBtn.dispatch('click');
+await settle();
+await tick();
+assert.deepEqual(values(), ['After the save']);
+assert.equal(statusEl.textContent, 'Saved');
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+// The cursor stays with its paragraph, keeps a selection, and skips dividers.
+show('t1', 'One\n\nTwo');
+areas()[1].focus();
+areas()[1].setSelectionRange(1, 3);
+show('t2', 'Zero\n\nOne\n\nTwo');
+assert.deepEqual(caret(2), [true, 1]);
+assert.equal(areas()[2].selectionEnd, 3);
+show('t3', 'Zero\n\nOne\n\nTwo more\n\nEnd');
+assert.deepEqual(caret(2), [true, 1]);
+show('t4', 'Zero\n\nOne\n\n---');
+assert.ok(areas().includes(document.activeElement));
+titleInput.focus();
+titleInput.setSelectionRange(2, 2);
+show('t5', 'Zero', 'Shared more');
+assert.equal(titleInput.selectionStart, 2);
+document.activeElement = null;
 
 // 12. Dispose while saving reports cancel to Go.
 let resolveDisposeSave;
@@ -1852,7 +1914,7 @@ const fetch = (url, opts) => {
 };
 const context = vm.createContext({
   window, document, TextEncoder, AbortController, fetch,
-  JSON, Set, Object, Array, Boolean, Number, Error, Promise,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout,
 });
 window.window = window;
 vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);

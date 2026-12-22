@@ -55,45 +55,102 @@ final class BlockEditorCore {
         String title = "";
         String markdown = "";
         String revision = "";
-        /** Newer text arrived while this one had unsaved changes. */
-        boolean outdated = false;
-
-        /** Returns where the block at index went when the text changed, or -1. */
-        static int follow(int index, List<Block> old, List<Block> next) {
-            if (index < 0 || index >= old.size() || next.isEmpty()) return -1;
-            Block block = old.get(index);
-            int best = -1;
-            for (int i = 0; i < next.size(); i++) {
-                Block other = next.get(i);
-                if (other.kind.equals(block.kind) && other.text.equals(block.text)
-                    && (best < 0 || Math.abs(i - index) < Math.abs(best - index))) {
-                    best = i;
-                }
-            }
-            return best >= 0 ? best : Math.min(index, next.size() - 1);
-        }
+        /** Newer text arrived while this one was being changed. */
+        boolean waiting = false;
+        private String waitingRevision = "";
+        /** A save that started after the newer text arrived replaces it. */
+        private boolean overtaken = false;
 
         void set(String title, String markdown, String revision) {
             this.title = title;
             this.markdown = markdown;
             this.revision = revision;
-            this.outdated = false;
+            waiting = false;
         }
 
-        /** Takes text sent by the app. Returns true when the editor must show it. */
-        boolean take(String title, String markdown, String revision, String currentTitle, String currentMarkdown, boolean held) {
+        /** Offers the text sent by the app. Returns true when the editor must show it. */
+        boolean offer(String title, String markdown, String revision, String currentTitle, String currentMarkdown, boolean held) {
             boolean known = (title.equals(this.title) && markdown.equals(this.markdown))
                 || (title.equals(currentTitle) && markdown.equals(currentMarkdown));
             if (held && !known) {
-                outdated = !revision.isEmpty() && !revision.equals(this.revision);
+                overtaken = overtaken && waiting && revision.equals(waitingRevision);
+                waiting = !revision.isEmpty() && !revision.equals(this.revision);
+                waitingRevision = revision;
                 return false;
             }
             set(title, markdown, revision);
             return !known;
         }
 
+        void saving() {
+            overtaken = waiting;
+        }
+
         void saved(String title, String markdown, String revision) {
+            boolean newer = waiting && !overtaken;
             set(title, markdown, revision.isEmpty() ? this.revision : revision);
+            waiting = newer;
+        }
+
+        /**
+         * Reports whether the editor shows exactly its saved text. Saving drops
+         * empty paragraphs and trailing spaces, so an editor can match its saved
+         * text while someone is between two words or two paragraphs.
+         */
+        boolean settled(String currentTitle, List<Block> blocks) {
+            if (!currentTitle.equals(title) || !currentTitle.equals(currentTitle.trim())) return false;
+            List<Block> saved = parseMarkdown(markdown);
+            if (saved.isEmpty()) saved.add(new Block("paragraph", "", false, ""));
+            if (saved.size() != blocks.size()) return false;
+            for (int i = 0; i < saved.size(); i++) {
+                if (!saved.get(i).matches(blocks.get(i))) return false;
+            }
+            return true;
+        }
+
+        /** Returns next with every unchanged block replaced by the one already shown. */
+        static List<Block> keep(List<Block> old, List<Block> next) {
+            List<Block> out = new ArrayList<>(next);
+            int start = 0;
+            int oldEnd = old.size();
+            int end = next.size();
+            while (start < oldEnd && start < end && old.get(start).matches(next.get(start))) {
+                out.set(start, old.get(start));
+                start++;
+            }
+            while (oldEnd > start && end > start && old.get(oldEnd - 1).matches(next.get(end - 1))) {
+                out.set(--end, old.get(--oldEnd));
+            }
+            int from = start;
+            for (int i = start; i < end; i++) {
+                for (int j = from; j < oldEnd; j++) {
+                    if (!old.get(j).matches(next.get(i))) continue;
+                    out.set(i, old.get(j));
+                    from = j + 1;
+                    break;
+                }
+            }
+            return out;
+        }
+
+        /** Returns where the block at index went, or the closest block that takes text, or -1. */
+        static int follow(int index, List<Block> old, List<Block> next) {
+            if (index < 0 || index >= old.size()) return -1;
+            int target = index;
+            for (int i = index; i >= 0; i--) {
+                int at = next.indexOf(old.get(i));
+                if (at >= 0) {
+                    target = at + index - i;
+                    break;
+                }
+            }
+            target = Math.min(target, next.size() - 1);
+            for (int d = 0; d < next.size(); d++) {
+                for (int at : new int[]{target - d, target + d}) {
+                    if (at >= 0 && at < next.size() && !"divider".equals(next.get(at).kind)) return at;
+                }
+            }
+            return -1;
         }
     }
 
@@ -108,6 +165,11 @@ final class BlockEditorCore {
             this.text = text == null ? "" : text;
             this.checked = checked;
             this.language = language == null ? "" : language;
+        }
+
+        boolean matches(Block other) {
+            return kind.equals(other.kind) && text.equals(other.text)
+                && checked == other.checked && language.equals(other.language);
         }
     }
 

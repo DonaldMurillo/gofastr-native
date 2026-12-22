@@ -6,7 +6,9 @@ Block editor revisions (`extension/blockeditor`), on UIKit, native Android and
 WebView:
 - **Newer text**: with `Document.Revision` set, an editor without unsaved
   changes shows newer text from a refresh while it is focused, and keeps the
-  cursor in its block. Before, a focused editor ignored the refresh.
+  cursor in its block. Before, a focused editor ignored the refresh. UIKit keeps
+  the rows of unchanged blocks. Android and WebView build every row again, so
+  a field's undo history ends there.
 - **Unsaved changes**: the editor keeps its text and the revision it started
   from, shows "Newer version available", and sends that old revision with the
   save, so the app can refuse to overwrite newer text.

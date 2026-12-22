@@ -19,15 +19,11 @@ struct GofastrBlockEditorTextBase {
     private(set) var title: String
     private(set) var markdown: String
     private(set) var revision: String
-    /// Newer text arrived while this one had unsaved changes.
-    private(set) var outdated = false
-
-    /// Where the block at index went when the text changed.
-    static func follow(_ index: Int, from old: [GofastrEditorBlock], to new: [GofastrEditorBlock]) -> Int? {
-        guard old.indices.contains(index), !new.isEmpty else { return nil }
-        let same = new.indices.filter { new[$0].kind == old[index].kind && new[$0].text == old[index].text }
-        return same.min { abs($0 - index) < abs($1 - index) } ?? min(index, new.count - 1)
-    }
+    /// Newer text arrived while this one was being changed.
+    private(set) var waiting = false
+    private var waitingRevision = ""
+    /// A save that started after the newer text arrived replaces it.
+    private var overtaken = false
 
     init(title: String, markdown: String, revision: String) {
         self.title = title
@@ -35,20 +31,78 @@ struct GofastrBlockEditorTextBase {
         self.revision = revision
     }
 
-    /// Takes text sent by the app. Returns true when the editor must show it.
-    mutating func take(title: String, markdown: String, revision: String, currentTitle: String, currentMarkdown: String, held: Bool) -> Bool {
+    /// Offers the text sent by the app. Returns true when the editor must show it.
+    mutating func offer(title: String, markdown: String, revision: String, currentTitle: String, currentMarkdown: String, held: Bool) -> Bool {
         let known = (title == self.title && markdown == self.markdown)
             || (title == currentTitle && markdown == currentMarkdown)
         if held && !known {
-            outdated = !revision.isEmpty && revision != self.revision
+            overtaken = overtaken && waiting && revision == waitingRevision
+            waiting = !revision.isEmpty && revision != self.revision
+            waitingRevision = revision
             return false
         }
         self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision)
         return !known
     }
 
+    mutating func saving() {
+        overtaken = waiting
+    }
+
     mutating func saved(title: String, markdown: String, revision: String) {
-        self = GofastrBlockEditorTextBase(title: title, markdown: markdown, revision: revision.isEmpty ? self.revision : revision)
+        self.title = title
+        self.markdown = markdown
+        if !revision.isEmpty { self.revision = revision }
+        waiting = waiting && !overtaken
+    }
+
+    /// Reports whether the editor shows exactly its saved text. Saving drops
+    /// empty paragraphs and trailing spaces, so an editor can match its saved
+    /// text while someone is between two words or two paragraphs.
+    func settled(title currentTitle: String, blocks: [GofastrEditorBlock]) -> Bool {
+        guard currentTitle == title,
+              currentTitle == currentTitle.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        let saved = GofastrBlockMarkdown.parse(markdown, ensureNonEmpty: true)
+        return saved.count == blocks.count && zip(saved, blocks).allSatisfy { $0.matches($1) }
+    }
+
+    /// Returns next with every unchanged block replaced by the one already shown.
+    static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock]) -> [GofastrEditorBlock] {
+        var out = next
+        var start = 0
+        var oldEnd = old.count
+        var end = next.count
+        while start < oldEnd, start < end, old[start].matches(next[start]) {
+            out[start] = old[start]
+            start += 1
+        }
+        while oldEnd > start, end > start, old[oldEnd - 1].matches(next[end - 1]) {
+            oldEnd -= 1
+            end -= 1
+            out[end] = old[oldEnd]
+        }
+        var from = start
+        for i in start..<end {
+            if let j = (from..<oldEnd).first(where: { old[$0].matches(next[i]) }) {
+                out[i] = old[j]
+                from = j + 1
+            }
+        }
+        return out
+    }
+
+    /// Where the block at index went, or the closest block that takes text.
+    static func follow(_ index: Int, from old: [GofastrEditorBlock], to next: [GofastrEditorBlock]) -> Int? {
+        guard old.indices.contains(index) else { return nil }
+        var target = index
+        for i in stride(from: index, through: 0, by: -1) {
+            if let at = next.firstIndex(where: { $0.id == old[i].id }) {
+                target = at + index - i
+                break
+            }
+        }
+        target = min(target, next.count - 1)
+        return next.indices.filter { next[$0].kind != .divider }.min { abs($0 - target) < abs($1 - target) }
     }
 }
 
@@ -659,6 +713,10 @@ struct GofastrEditorBlock: Equatable {
         self.text = text
         self.checked = checked
         self.language = language
+    }
+
+    func matches(_ other: GofastrEditorBlock) -> Bool {
+        kind == other.kind && text == other.text && checked == other.checked && language == other.language
     }
 }
 
@@ -2662,7 +2720,6 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let sameDocument = next.id == document.id
         let modeChanged = next.isReadOnly != document.isReadOnly
         let sessionChanged = (next.saveSession ?? "") != (document.saveSession ?? "")
-        let held = isDirty() || saveCoordinator.isSaving || (isActivelyEditing() && (next.revision ?? "").isEmpty)
 
         document = next
         if sessionChanged && saveCoordinator.isSaving {
@@ -2670,19 +2727,35 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
         applyChrome()
 
-        showText(replacing: !sameDocument || modeChanged, held: held && !next.isReadOnly)
+        showText(replacing: !sameDocument || modeChanged)
+    }
+
+    private func keepsText() -> Bool {
+        if document.isReadOnly { return false }
+        if saveCoordinator.isSaving || isDirty() { return true }
+        let composing = ([titleView] + rowViews.values.compactMap { $0.textView }).contains { $0.markedTextRange != nil }
+        if composing { return true }
+        return isActivelyEditing() && ((document.revision ?? "").isEmpty || !base.settled(title: currentTitle, blocks: blocks))
+    }
+
+    private func showWaitingText() {
+        guard base.waiting else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed, self.base.waiting, !self.keepsText() else { return }
+            self.showText(replacing: false)
+        }
     }
 
     /// Shows the document's text unless the reader is changing the current one.
-    private func showText(replacing: Bool, held: Bool) {
+    private func showText(replacing: Bool) {
         let next = document
         let nextTitle = next.title ?? ""
         let nextBlocks = GofastrBlockMarkdown.parse(next.markdown ?? "", ensureNonEmpty: !next.isReadOnly)
         let nextMarkdown = GofastrBlockMarkdown.render(nextBlocks)
 
-        let changed = base.take(
+        let changed = base.offer(
             title: nextTitle, markdown: nextMarkdown, revision: next.revision ?? "",
-            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: held && !replacing)
+            currentTitle: currentTitle, currentMarkdown: GofastrBlockMarkdown.render(blocks), held: !replacing && keepsText())
         if !changed && !replacing {
             refreshOpenTriggerPresentation()
             updateDirtyStatus()
@@ -2692,23 +2765,62 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         cancelInFlightSave()
         dismissSlashMenuIfNeeded()
         dismissTriggerUI(rememberDismissed: false)
-        var focus: (id: UUID, cursor: Int)?
-        if !replacing, !next.isReadOnly,
-           let at = blocks.firstIndex(where: { rowViews[$0.id]?.textView?.isFirstResponder == true }),
-           let to = GofastrBlockEditorTextBase.follow(at, from: blocks, to: nextBlocks),
-           let cursor = rowViews[blocks[at].id]?.textView?.selectedRange.location {
-            focus = (nextBlocks[to].id, cursor)
-        }
         currentTitle = nextTitle
-        blocks = nextBlocks
-        activeBlockID = nil
-        toolbar.setBlockControlsEnabled(false)
-        if titleView.text != currentTitle { titleView.text = currentTitle }
+        if titleView.text != currentTitle {
+            let selected = titleView.selectedRange
+            titleView.text = currentTitle
+            let length = (currentTitle as NSString).length
+            let start = min(selected.location, length)
+            titleView.selectedRange = NSRange(location: start, length: min(selected.length, length - start))
+        }
         titleView.isEditable = !next.isReadOnly
         titleView.inputAccessoryView = next.isReadOnly ? nil : toolbar
         titleView.updatePlaceholder()
-        rebuildBlockViews(focusID: focus?.id, cursorLocation: focus?.cursor)
+        if replacing {
+            blocks = nextBlocks
+            activeBlockID = nil
+            toolbar.setBlockControlsEnabled(false)
+            rebuildBlockViews(focusID: nil)
+        } else {
+            replaceChangedRows(with: GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks))
+        }
         updateDirtyStatus()
+    }
+
+    /// Unchanged rows stay in place, with their focus, selection and undo.
+    private func replaceChangedRows(with next: [GofastrEditorBlock]) {
+        let old = blocks
+        let kept = Set(next.map { $0.id })
+        var focus: (id: UUID, cursor: Int)?
+        if let at = old.firstIndex(where: { rowViews[$0.id]?.textView?.isFirstResponder == true }),
+           let textView = rowViews[old[at].id]?.textView,
+           !kept.contains(old[at].id),
+           let to = GofastrBlockEditorTextBase.follow(at, from: old, to: next) {
+            let shown = textView.attributedText.attributedSubstring(from: NSRange(location: 0, length: textView.selectedRange.location))
+            focus = (next[to].id, (GofastrBlockTokenCodec.serialize(shown) as NSString).length)
+        }
+        blocks = next
+        // Stale rows leave the window last, so the keyboard stays up while the
+        // focus moves.
+        let stale = old.filter { !kept.contains($0.id) }.compactMap { rowViews.removeValue(forKey: $0.id) }
+        stale.forEach { blocksStack.removeArrangedSubview($0) }
+        for (idx, block) in next.enumerated() where rowViews[block.id] == nil {
+            let row = makeRowView(
+                for: block,
+                numberIndex: numberIndex(for: idx),
+                showPlaceholder: next.count == 1 || block.id == focus?.id || block.kind != .paragraph
+            )
+            rowViews[block.id] = row
+            blocksStack.insertArrangedSubview(row, at: idx)
+        }
+        refreshNumbers()
+        if let focus {
+            focusRow(blockID: focus.id, cursorLocation: focus.cursor, scroll: false)
+        } else if activeBlockIndex() == nil {
+            activeBlockID = nil
+            toolbar.setBlockControlsEnabled(false)
+        }
+        stale.forEach { $0.removeFromSuperview() }
     }
 
     func dispose() {
@@ -3004,8 +3116,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             updateStatusPill(text: isDirty() ? "Unsaved draft" : "Draft", color: .secondaryLabel)
             return
         }
-        if base.outdated {
+        if base.waiting {
             updateStatusPill(text: "Newer version available", color: .systemOrange)
+            showWaitingText()
         } else if isDirty() {
             updateStatusPill(text: "Unsaved changes", color: .systemOrange)
         } else {
@@ -3047,6 +3160,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         guard !disposed, canSaveNow(), !saveCoordinator.isSaving else { return }
         let rendered = GofastrBlockMarkdown.render(blocks)
         let titleSnapshot = currentTitle
+        base.saving()
         saveCoordinator.startSave(
             readOnly: document.isReadOnly,
             session: document.saveSession,
@@ -3105,7 +3219,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         )
     }
 
-    private func focusRow(blockID: UUID, cursorLocation: Int? = nil) {
+    private func focusRow(blockID: UUID, cursorLocation: Int? = nil, scroll: Bool = true) {
         guard let tv = rowViews[blockID]?.textView else { return }
         activeBlockID = blockID
         toolbar.setBlockControlsEnabled(true)
@@ -3118,7 +3232,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let maxLen = (tv.text as NSString?)?.length ?? 0
         let loc = min(max(0, cursorLocation ?? maxLen), maxLen)
         tv.selectedRange = NSRange(location: loc, length: 0)
-        scrollCaretIntoView(tv)
+        if scroll { scrollCaretIntoView(tv) }
     }
 
     private func insertRowInPlace(block: GofastrEditorBlock, at idx: Int, focus: Bool, cursorLocation: Int = 0) {
@@ -3254,6 +3368,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        showWaitingText()
         if textView === titleView { return }
         if let idx = index(for: textView), blocks[idx].kind == .paragraph && blocks.count > 1 {
             (textView as? GofastrBlockTextView)?.placeholderText = nil
