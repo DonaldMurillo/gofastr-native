@@ -324,6 +324,17 @@ expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "or for a
 let drafted = try GofastrBlockEditorDocument.decode("{\"id\":\"d1\",\"autoSave\":true,\"saveSession\":\"blk-1234\",\"draft\":{\"title\":\"T\",\"markdown\":\"Kept\"}}")
 expect(drafted.savesItself && drafted.draft?.markdown == "Kept", "autoSave and draft decoded")
 
+let known = [
+    GofastrBlockEditorToken(label: "@Al", text: "[@Al](/p/1)", tint: nil),
+    GofastrBlockEditorToken(label: "ENG-1", text: "[ENG-1](/t/1)", tint: "#FF0000"),
+]
+let linked = "Hi [@Al](/p/1), see [ENG-1](/t/1)[@Al](/p/1)!"
+let cut = GofastrBlockEditorToken.split(linked, known: known)
+expect(cut.map { $0.token?.label ?? $0.text } == ["Hi ", "@Al", ", see ", "ENG-1", "@Al", "!"], "labels are shown, got \(cut)")
+expect(cut.map(\.text).joined() == linked, "links are saved unchanged")
+expect(GofastrBlockEditorToken.split("[@Al](/p/2)", known: known).count == 1, "other links stay as they are")
+expect([3, 5, 14, linked.utf16.count].map { GofastrBlockEditorToken.offset($0, in: cut) { $0.label.count } } == [3, 6, 6, 21], "offsets around a link")
+
 var base = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
 expect(base.offer(title: "T", markdown: "Two", revision: "r2", currentTitle: "T", currentMarkdown: "One", held: false) && base.revision == "r2", "clean editor shows newer text")
 expect(!base.offer(title: "T", markdown: "Three", revision: "r3", currentTitle: "T", currentMarkdown: "Mine", held: true) && base.waiting && base.revision == "r2", "unsaved text keeps its revision")
@@ -759,6 +770,20 @@ func runChecks(_ e: EditorDriver) {
     e.show("Zero\n\nOne\n\n" + mention + "X, thanks", revision: "v5", id: "mention", extra: people)
     e.areas[2].insertText("Y")
     check(e.areas[2].text == mention + "XY, thanks", "the cursor counts the whole link, got \(e.texts)")
+
+    // Links the app names show as their label from the start.
+    let bob = "[@Bob](/person/2)"
+    let named: [String: Any] = ["tokens": [["label": "@Bob", "text": bob]]]
+    e.open("named", "One\n\nAsk " + bob + " today", extra: named)
+    check(e.areas[1].text.contains("@Bob") && !e.areas[1].text.contains("person"), "a stored mention shows its name, got \(e.texts)")
+    check(e.status == "Saved", "showing a name changes nothing, got \(e.status)")
+    e.type("X", in: 1)
+    e.show("One\n\nAsk " + bob + " todayX or later", revision: "v2", id: "named", extra: named)
+    e.save(answer: "{\"ok\":true,\"revision\":\"v3\"}")
+    check(e.saves.last?.markdown == "One\n\nAsk " + bob + " todayX", "the mention is saved as its link, got \(String(describing: e.saves.last))")
+    e.show("One\n\nAsk " + bob + " todayX or later", revision: "v4", id: "named", extra: named)
+    e.areas[1].insertText("Y")
+    check(e.areas[1].text.hasSuffix("todayXY or later") && !e.areas[1].text.contains("person"), "the cursor stays after a mention, got \(e.texts)")
 
     // Suggestions open below the block being typed in, not below the document.
     e.open("tray", "One\n\nTwo", extra: people)

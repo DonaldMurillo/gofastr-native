@@ -98,6 +98,19 @@ optional `Event` (safe token). Tapping a toolbar action activates the matching
 trigger picker at the active block's caret, inserts `InsertText`, and/or emits
 `Event` through the component bridge.
 
+### Stored links as labels
+
+An item picked from a trigger shows as its `TokenLabel` and is saved as its
+`InsertText`. For links that are already in the Markdown, list them in
+`Document.Tokens`, at most 500:
+
+```go
+doc.Tokens = []blockeditor.Token{{Label: "@Alice", Text: "[@Alice](/person/1)"}}
+```
+
+Every occurrence of `Text` outside a code block shows as `Label`, is deleted as
+a whole and is saved unchanged. Other links stay visible as Markdown.
+
 ## Markdown codec
 
 `ParseMarkdown` and `RenderMarkdown` (and the matching Swift, Java, and

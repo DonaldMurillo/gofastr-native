@@ -1697,6 +1697,54 @@ assert.deepEqual(bodies(), [{ session: 'blk-auto0001', revision: 'r1', title: 'T
 	}
 }
 
+func TestWebViewShowsKnownLinksAsLabels(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	harness := webViewPrelude + `
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+const al = '[@Al](/p/1)';
+const component = doc => ({
+  id: 'editor', name: 'gofastr.blockeditor/v1', destinations: {},
+  payload: JSON.stringify({ id: 'd1', title: 'T', saveSession: 'blk-tokens01', tokens: [{ label: '@Al', text: al }, { label: 'ENG-1', text: '[ENG-1](/t/1)', tint: '#FF0000' }], ...doc }),
+});
+const container = new MockNode('div');
+const instance = defs[0].mount(container, component({ revision: 'r1', markdown: 'One\n\nHi ' + al + ', see [ENG-1](/t/1)!' }), {});
+const areas = () => container.findAll(n => n.tagName === 'TEXTAREA');
+const status = () => container.findAll(n => 'data-gfw-be-status' in n.attributes)[0].textContent;
+const body = () => JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body);
+const save = async () => { container.findAll(n => 'data-gfw-be-save' in n.attributes)[0].dispatch('click'); await settle(); };
+assert.equal(areas()[1].value, 'Hi @Al, see ENG-1!');
+assert.equal(status(), 'Saved');
+areas()[1].focus();
+areas()[1].value = 'Hi @Al, see ENG-1!?';
+areas()[1].setSelectionRange(19, 19);
+areas()[1].dispatch('input', {});
+await save();
+assert.equal(body().markdown, 'One\n\nHi ' + al + ', see [ENG-1](/t/1)!?');
+// The cursor keeps its place in a block another device changed.
+instance.update(component({ revision: 'r2', markdown: 'One\n\nHi ' + al + ', see [ENG-1](/t/1)!? Yes' }));
+assert.equal(areas()[1].value, 'Hi @Al, see ENG-1!? Yes');
+assert.equal(areas()[1].selectionStart, 19);
+instance.update(component({ revision: 'r3', markdown: '~~~\n' + al + '\n~~~\n\n[@Al](/p/2)' }));
+assert.ok(areas().some(a => a.value.includes('[@Al](/p/2)')));
+assert.throws(() => instance.update(component({ tokens: [{ label: ' ', text: 'x' }] })));
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	if output, err := runNode(t, node, harness); err != nil {
+		t.Fatalf("WebView token test: %v\n%s", err, output)
+	}
+	for _, bad := range []blockeditor.Token{{Text: "x"}, {Label: "x"}, {Label: "a\nb", Text: "x"}, {Label: "x", Text: "a\nb"}, {Label: "x", Text: "x", Tint: "red"}} {
+		if blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: []blockeditor.Token{bad}}) == nil {
+			t.Errorf("token %+v was accepted", bad)
+		}
+	}
+	if blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: make([]blockeditor.Token, blockeditor.MaxTokens+1)}) == nil {
+		t.Error("too many tokens were accepted")
+	}
+}
+
 func TestLeavingSaveWaitsItsTurn(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var saves []string
