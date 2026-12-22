@@ -392,6 +392,9 @@ typing[1].text = "Two "
 let spaced = GofastrBlockEditorTextBase.keep(typing, in: newBlocks, typing: 1)
 expect(spaced.count == 3 && spaced[2] == typing[1], "a space after the last word stays")
 expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One\n\nOh Two"), typing: 1)[1].text == "Oh Two ", "also when its paragraph changed")
+typing[1].text = "Two\n"
+expect(GofastrBlockEditorTextBase.keep(typing, in: newBlocks, typing: 1).last?.text == "Two\n", "a line break after the last word stays too")
+typing[1].text = "Two "
 expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) == [typing[0]], "but not in another paragraph")
 let empty = GofastrEditorBlock(kind: .paragraph)
 var broken = GofastrBlockMarkdown.parse("One\n\nTwo\n\nThree")

@@ -141,7 +141,7 @@ struct GofastrBlockEditorTextBase {
     }
 
     static func endSpaces(_ text: String) -> String {
-        String(text.reversed().prefix { $0 == " " || $0 == "\t" }.reversed())
+        String(text.reversed().prefix { $0 == " " || $0 == "\t" || $0 == "\n" }.reversed())
     }
 
     static func withEndSpaces(_ text: String, _ spaces: String) -> String {

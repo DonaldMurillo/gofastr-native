@@ -10,8 +10,8 @@
   passage it keeps its offset.
 - **Suggestions in a changed text** (`extension/blockeditor`): an open list stays
   open while the cursor is still behind its prefix, on all three.
-- **Typing beside newer text** (`extension/blockeditor`): a space at the end of
-  the text and a new empty paragraph no longer hold newer text back. The block
+- **Typing beside newer text** (`extension/blockeditor`): a space or line break at
+  the end of the text and a new empty paragraph no longer hold newer text back. The block
   being typed in keeps them, on all three.
 - **Failed saves** (`extension/blockeditor`): with `Document.AutoSave`, the same
   text is tried again after 5, 10, 20 and 40 seconds and then every minute, on

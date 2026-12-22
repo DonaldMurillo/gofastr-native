@@ -431,6 +431,10 @@ public final class BlockEditorCoreTest {
         check(got.size() == 3 && got.get(2) == typing.get(1), "a space after the last word stays");
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One\n\nOh Two"), 1);
         check("Oh Two ".equals(got.get(1).text), "also when its paragraph changed");
+        typing.get(1).text = "Two\n";
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo"), 1);
+        check(got.size() == 3 && got.get(2) == typing.get(1), "a line break after the last word stays too");
+        typing.get(1).text = "Two ";
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
         check(got.size() == 1 && got.get(0) == typing.get(0) && "One".equals(got.get(0).text), "but not in another paragraph");
         BlockEditorCore.Block empty = new BlockEditorCore.Block("paragraph", "", false, "");
