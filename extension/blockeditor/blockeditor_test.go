@@ -1611,6 +1611,17 @@ await fire();
 type('Mine too');
 assert.equal(timers.length, 0);
 bodies();
+// A new save session cancels the save, so the same text is saved again.
+open({ id: 'd6', revision: 'r1', markdown: 'One' });
+nextFetchHandler = () => new Promise(() => {});
+type('Kept');
+await fire();
+nextFetchHandler = answer(true, 'r2');
+instance.update(component({ id: 'd6', revision: 'r1', markdown: 'One', saveSession: 'blk-auto0003' }));
+assert.equal(timers.length, 1);
+await fire();
+assert.deepEqual(bodies().filter(b => !b.cancel).map(b => [b.session, b.markdown]), [['blk-auto0001', 'Kept'], ['blk-auto0003', 'Kept']]);
+assert.equal(status(), 'Saved');
 // Hiding the page saves at once.
 nextFetchHandler = answer(true, 'r2');
 open({ id: 'd2', revision: 'r1', markdown: 'One' });

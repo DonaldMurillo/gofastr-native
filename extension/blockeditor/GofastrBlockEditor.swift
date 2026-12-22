@@ -3096,6 +3096,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func cancelInFlightSave() {
         saveCoordinator.cancelInFlightSave(bridge: GofastrBlockEditorComponent.bridge)
+        autoSave.reset()
         base.stopSaving()
         saveButton.isEnabled = canSaveNow()
     }
