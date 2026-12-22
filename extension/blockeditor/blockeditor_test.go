@@ -3282,6 +3282,42 @@ for (const [id, others, want] of [
   assert.equal(await sent(), 'Hi ' + alice + ' and  more');
 }
 
+// 12d. Undo and redo preserve distinct links with the same displayed label.
+{
+  const newLink = '[@Al](/people/new)';
+  const oldLink = '[@Al](/people/old)';
+  const snapshot = makeSnapshot();
+  snapshot.payload = JSON.stringify({
+    ...JSON.parse(snapshot.payload), id: 'doc-undo-links', revision: 'v1',
+    tokens: [newLink, oldLink].map(text => ({ label: '@Al', text })),
+    markdown: newLink + '\n\n' + oldLink,
+  });
+  document.activeElement = null;
+  instance.update(snapshot);
+  const copy = clipboard();
+  inputs()[0].setSelectionRange(0, 3);
+  inputs()[0].dispatch('copy', { clipboardData: copy, preventDefault() {} });
+  ta = inputs()[1];
+  ta.focus();
+  edit('', 0, 'deleteContentBackward', [0, 3]);
+  ta.dispatch('paste', { clipboardData: copy });
+  edit('@Al', 3, 'insertFromPaste', [0, 0]);
+  assert.equal(await sent(), newLink + '\n\n' + newLink);
+  edit('', 0, 'historyUndo');
+  assert.equal(await sent(), newLink);
+  edit('@Al', 3, 'historyUndo');
+  assert.equal(await sent(), newLink + '\n\n' + oldLink);
+  edit('', 0, 'historyRedo');
+  assert.equal(await sent(), newLink);
+  edit('@Al', 3, 'historyRedo');
+  assert.equal(await sent(), newLink + '\n\n' + newLink);
+  // A grouped undo can restore the old link without changing the shown text.
+  edit('@Al', 3, 'historyUndo');
+  assert.equal(await sent(), newLink + '\n\n' + oldLink);
+  edit('@Al', 3, 'historyRedo');
+  assert.equal(await sent(), newLink + '\n\n' + newLink);
+}
+
 // 13. Invalid trigger payload rejected on mount.
 assert.throws(() => def.mount(new MockNode('div'), {
   id: 'bad', name: 'gofastr.blockeditor/v1',
