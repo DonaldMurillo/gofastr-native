@@ -939,11 +939,11 @@ final class BlockEditorCore {
         static final long DELAY_MILLIS = 1000L;
         private String title = null;
         private String markdown = null;
-        private boolean failed = false;
+        private int failures = 0;
 
         /** Returns true when a timer must start for this unsaved text. */
         boolean changed(String title, String markdown, boolean newerWaiting) {
-            if (failed && newerWaiting) return false;
+            if (!mayTry(newerWaiting)) return false;
             if (title.equals(this.title) && markdown.equals(this.markdown)) return false;
             this.title = title;
             this.markdown = markdown;
@@ -951,12 +951,32 @@ final class BlockEditorCore {
         }
 
         void finished(boolean ok) {
-            failed = !ok;
+            failures = ok ? 0 : failures + 1;
+        }
+
+        /** Someone pressed Save, so the wait between tries starts over. */
+        void pressed() {
+            failures = 0;
+        }
+
+        /** The first failure of a series is announced, not each new try. */
+        boolean firstFailure() {
+            return failures == 1;
+        }
+
+        /** How long to wait before the same text is tried again: 5 seconds, then twice as long each time, up to a minute. */
+        long retryDelayMillis() {
+            return failures == 0 ? DELAY_MILLIS : Math.min(5000L << (Math.min(failures, 5) - 1), 60000L);
+        }
+
+        /** Refused text waits for the person while newer text is there to see. */
+        boolean mayTry(boolean newerWaiting) {
+            return failures == 0 || !newerWaiting;
         }
 
         /** The app sent the document again, so text whose save failed is worth another try. */
         void retry() {
-            if (failed) reset();
+            if (failures > 0) reset();
         }
 
         void reset() {

@@ -751,6 +751,8 @@
     // The text the last timer was started for.
     let autoSaveText = null;
     let saveError = false;
+    // Saves that failed since the last one that worked or the last press of Save.
+    let failures = 0;
     const showDraft = () => {
       if (!doc.draft || doc.readOnly) return;
       currentTitle = doc.draft.title;
@@ -825,8 +827,12 @@
       const text = JSON.stringify([currentTitle, renderMarkdown(blocks)]);
       if (text === autoSaveText || (saveError && waiting)) return;
       autoSaveText = text;
+      startAutoSaveTimer(AUTO_SAVE_MS);
+    };
+    // Refused text waits for the person while newer text is there to see.
+    const startAutoSaveTimer = delay => {
       clearTimeout(autoSaveTimer);
-      autoSaveTimer = setTimeout(() => { if (doc.autoSave && isDirty()) void triggerSave(); }, AUTO_SAVE_MS);
+      autoSaveTimer = setTimeout(() => { if (doc.autoSave && isDirty() && !(saveError && waiting)) void triggerSave(); }, delay);
     };
 
     const postSave = (body, options = {}) => fetch(SAVE_PATH, {
@@ -874,7 +880,7 @@
     const updateStatus = (customText = '') => {
       scheduleAutoSave();
       // Saves that follow every pause would interrupt a screen reader.
-      statusEl.setAttribute('aria-live', savesItself() && !customText ? 'off' : 'polite');
+      statusEl.setAttribute('aria-live', savesItself() && (!customText || failures > 1) ? 'off' : 'polite');
       if (customText) { statusEl.textContent = customText; return; }
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
@@ -1787,6 +1793,9 @@
         // The text the app sent was the text being saved.
         if (!isDirty()) return;
       }
+      failures++;
+      // 5 seconds, then twice as long each time, up to a minute.
+      if (savesItself() && !waiting) startAutoSaveTimer(Math.min(5000 * 2 ** (Math.min(failures, 5) - 1), 60000));
       updateStatus('Save failed');
       showWaitingText();
     };
@@ -1836,6 +1845,7 @@
         saveBtn.disabled = !canSave();
         saveError = !(result && result.ok === true);
         if (!saveError) {
+          failures = 0;
           // Text that was already waiting when the save started is replaced by it.
           const again = sent && sent !== savedRevision && sent !== waiting;
           savedTitle = titleSnapshot;
@@ -1858,7 +1868,10 @@
         saveFailed();
       }
     };
-    saveBtn.addEventListener('click', () => { void triggerSave(); });
+    saveBtn.addEventListener('click', () => {
+      if (!saving) failures = 0;
+      void triggerSave();
+    });
 
     const suggested = () => (triggerPopover.hidden ? undefined : activeTriggerItems[activeTriggerSelection]?.id);
 

@@ -373,8 +373,19 @@ public final class BlockEditorCoreTest {
         auto.retry();
         check(auto.changed("T 2", "Three", false), "or for a refresh");
         check(!auto.changed("T 2", "Four", true), "refused text waits for the newer version");
+        check(auto.mayTry(false) && !auto.mayTry(true), "refused text is not tried again by itself");
         auto.finished(true);
         check(auto.changed("T 2", "Four", true), "a save clears it");
+        StringBuilder waits = new StringBuilder();
+        for (int i = 0; i < 6; i++) {
+            auto.finished(false);
+            check(auto.firstFailure() == (i == 0), "only the first failure is announced");
+            waits.append(auto.retryDelayMillis() / 1000).append(' ');
+        }
+        check(waits.toString().equals("5 10 20 40 60 60 "), "the waits get longer, got " + waits);
+        auto.pressed();
+        auto.finished(false);
+        check(auto.retryDelayMillis() == 5000 && auto.firstFailure(), "pressing Save starts over");
     }
 
     static void testTextBase() {

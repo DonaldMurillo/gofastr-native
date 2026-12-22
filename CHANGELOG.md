@@ -24,6 +24,10 @@ This repository holds two Go modules, tagged separately:
   be undone. It cleared the undo history.
 - UIKit block editor: the line being typed stays in view when something above it
   grows, such as a notice or another device's text.
+- Block editor: with `AutoSave`, text whose save failed is tried again by itself,
+  after 5 seconds and then after longer waits up to a minute. It waited for the
+  next change or refresh, so text typed while a server was down could stay
+  unsaved after it came back.
 - UIKit block editor: the editor shows the page's background instead of black or
   white, and its toolbar uses the app's tint.
 
@@ -37,8 +41,11 @@ This repository holds two Go modules, tagged separately:
   on macOS, under Mac Catalyst.
 - iPhone 17 Pro simulator, iOS 26.5, on v0.13.0, with an app that edits shared
   documents: `AutoSave`, refused and offline saves, stored links as labels and
-  undo. The other faults above were found there. These fixes on a simulator are
-  **NOT RUN**.
+  undo. The other faults above were found there. The same app with these fixes
+  passed: live updates after sheets, alerts, menus and the share sheet, the
+  cursor, suggestions, typed spaces, undoing a deleted label, the line being
+  typed, and colors in dark mode. The new tries after a failed save and light
+  mode are **NOT RUN** there.
 - Android emulator, API 34, with the same app and these fixes: the cursor stays
   with its word, and live updates go on while suggestions are open, behind a
   typed space and in a new empty paragraph. The closing

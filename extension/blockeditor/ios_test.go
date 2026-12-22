@@ -320,6 +320,18 @@ expect(!auto.changed(title: "T", markdown: "Two", newerWaiting: true), "refused 
 expect(!auto.changed(title: "T", markdown: "One", newerWaiting: false), "failed text waits for a change")
 auto.retry()
 expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "or for a refresh")
+expect(auto.mayTry(newerWaiting: false) && !auto.mayTry(newerWaiting: true), "refused text is not tried again by itself")
+auto.finished(true)
+var waits: [Double] = []
+for i in 0..<6 {
+    auto.finished(false)
+    expect(auto.firstFailure == (i == 0), "only the first failure is announced")
+    waits.append(auto.retryDelay)
+}
+expect(waits == [5, 10, 20, 40, 60, 60], "the waits get longer, got \(waits)")
+auto.pressed()
+auto.finished(false)
+expect(auto.retryDelay == 5 && auto.firstFailure, "pressing Save starts over")
 
 let drafted = try GofastrBlockEditorDocument.decode("{\"id\":\"d1\",\"autoSave\":true,\"saveSession\":\"blk-1234\",\"draft\":{\"title\":\"T\",\"markdown\":\"Kept\"}}")
 expect(drafted.savesItself && drafted.draft?.markdown == "Kept", "autoSave and draft decoded")
@@ -651,6 +663,12 @@ final class EditorDriver {
         button.sendActions(for: .touchUpInside)
     }
 
+    func answer(with reply: String) {
+        lock.lock()
+        answer = reply
+        lock.unlock()
+    }
+
     /// Saves, running arriving while Go still holds the reply.
     func save(answer: String, arriving: () -> Void = {}) {
         let before = saves.count
@@ -955,6 +973,10 @@ func runChecks(_ e: EditorDriver) {
     let done = e.all(toolbar).first { $0.accessibilityIdentifier == "gofastr.blockeditor.tool.done" } as? UIButton
     check(insert?.tintColor == .purple, "the insert icon has the editor's tint, got \(String(describing: insert?.tintColor))")
     check(done?.titleColor(for: .normal) == .purple, "the Done label has the editor's tint, got \(String(describing: done?.titleColor(for: .normal)))")
+    e.open("heading", "# One")
+    e.focus(0, cursor: 0)
+    let heading = e.all(e.areas[0].inputAccessoryView!).first { $0.accessibilityIdentifier == "gofastr.blockeditor.tool.heading" } as? UIButton
+    check(heading?.backgroundColor == UIColor.purple.withAlphaComponent(0.14), "the current block's button has the editor's tint, got \(String(describing: heading?.backgroundColor))")
 
     // A focused to-do checked elsewhere keeps the cursor.
     e.open("todo", "- [ ] One\n- [ ] Two")
@@ -1216,6 +1238,15 @@ func runChecks(_ e: EditorDriver) {
     check(e.saves.count == 7, "nothing is saved while it is off, got \(e.saves)")
     e.show("Onex", revision: "v1", id: "session", extra: manual.merging(auto) { $1 })
     e.wait("turning it on must save the text") { e.saves.count == 8 }
+
+    // A failed save is tried again without a change or a refresh.
+    e.open("offline", "One", extra: auto)
+    e.type("x", in: 0)
+    e.save(answer: "{\"ok\":false}")
+    let tries = e.saves.count
+    e.answer(with: "{\"ok\":true}")
+    e.wait("the same text must be tried again") { e.saves.count == tries + 1 && e.status == "Saved" }
+    check(e.saves.last?.markdown == "Onex", "the kept text is stored, got \(String(describing: e.saves.last))")
     print("PASS: block editor saves by itself")
 }
 `

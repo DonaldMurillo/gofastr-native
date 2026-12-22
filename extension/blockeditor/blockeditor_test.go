@@ -1553,7 +1553,8 @@ func TestWebViewSavesByItself(t *testing.T) {
 	}
 	harness := webViewPrelude + `
 let timers = [];
-context.setTimeout = (fn, ms) => { if (!ms) return setTimeout(fn, 0); timers.push(fn); return fn; };
+let delay = 0;
+context.setTimeout = (fn, ms) => { if (!ms) return setTimeout(fn, 0); delay = ms; timers.push(fn); return fn; };
 context.clearTimeout = fn => { timers = timers.filter(t => t !== fn); };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
 const fire = async () => { const due = timers; timers = []; due.forEach(fn => fn()); await settle(); };
@@ -1595,19 +1596,35 @@ await settle();
 nextFetchHandler = answer(true, 'r4');
 await fire();
 assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r2', 'One two'], ['r3', 'One two three']]);
-// A failed save is tried again after a change or a refresh, not in a loop.
+// A failed save is tried again by itself, and at once after a change or a refresh.
 nextFetchHandler = async () => { throw new Error('offline'); };
 type('Offline');
 await fire();
 assert.equal(status(), 'Save failed');
 assert.equal(live(), 'polite');
-assert.equal(timers.length, 0);
+const waits = [delay];
+for (let i = 0; i < 5; i++) {
+  assert.equal(timers.length, 1);
+  await fire();
+  waits.push(delay);
+  assert.equal(status(), 'Save failed');
+  assert.equal(live(), 'off');
+}
+assert.deepEqual(waits, [5000, 10000, 20000, 40000, 60000, 60000]);
+save();
+await settle();
+assert.equal(delay, 5000);
+assert.equal(live(), 'polite');
+assert.deepEqual(new Set(bodies().map(b => b.markdown)), new Set(['Offline']));
 instance.update(component({ id: 'd1', revision: 'r4', markdown: 'One two three' }));
 assert.equal(timers.length, 1);
+assert.equal(delay, 1000);
 nextFetchHandler = answer(true, 'r5');
 await fire();
-assert.deepEqual(bodies().map(b => b.revision), ['r4', 'r4']);
-// Text typed during a save that fails is tried once.
+assert.deepEqual(bodies().map(b => b.revision), ['r4']);
+assert.equal(status(), 'Saved');
+assert.equal(timers.length, 0);
+// Text typed during a save that fails is tried after the usual pause.
 let fail;
 nextFetchHandler = () => new Promise((_, r) => { fail = r; });
 type('Slow');
@@ -1617,9 +1634,11 @@ fail(new Error('offline'));
 await settle();
 assert.equal(status(), 'Save failed');
 assert.equal(timers.length, 1);
+assert.equal(delay, 1000);
 nextFetchHandler = async () => { throw new Error('offline'); };
 await fire();
-assert.equal(timers.length, 0);
+assert.equal(timers.length, 1);
+assert.equal(delay, 10000);
 assert.deepEqual(bodies().map(b => b.markdown), ['Slow', 'Slow and more']);
 // Turning AutoSave off stops the timer, and turning it on starts one.
 type('Switched');

@@ -671,7 +671,8 @@ enum GofastrBlockTriggerEngine {
 struct GofastrBlockEditorAutoSave {
     static let delay: TimeInterval = 1
     private var text: [String]?
-    private var failed = false
+    private var failures = 0
+    private var failed: Bool { failures > 0 }
 
     /// Returns true when a timer must start for this unsaved text.
     mutating func changed(title: String, markdown: String, newerWaiting: Bool) -> Bool {
@@ -680,7 +681,19 @@ struct GofastrBlockEditorAutoSave {
         return true
     }
 
-    mutating func finished(_ ok: Bool) { failed = !ok }
+    mutating func finished(_ ok: Bool) { failures = ok ? 0 : failures + 1 }
+
+    /// Someone pressed Save, so the wait between tries starts over.
+    mutating func pressed() { failures = 0 }
+
+    /// The first failure of a series is announced, not each new try.
+    var firstFailure: Bool { failures == 1 }
+
+    /// How long to wait before the same text is tried again: 5 seconds, then twice as long each time, up to a minute.
+    var retryDelay: TimeInterval { failed ? min(5 * pow(2, Double(min(failures, 5) - 1)), 60) : Self.delay }
+
+    /// Refused text waits for the person while newer text is there to see.
+    func mayTry(newerWaiting: Bool) -> Bool { !(failed && newerWaiting) }
 
     /// The app sent the document again, so text whose save failed is worth another try.
     mutating func retry() { if failed { reset() } }
@@ -3060,15 +3073,16 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
     }
 
-    private func startAutoSaveTimer() {
+    private func startAutoSaveTimer(after delay: TimeInterval = GofastrBlockEditorAutoSave.delay) {
         autoSaveTimer?.cancel()
         let timer = DispatchWorkItem { [weak self] in
-            guard let self, !self.disposed, self.document.savesItself, self.isDirty() else { return }
+            guard let self, !self.disposed, self.document.savesItself, self.isDirty(),
+                  self.autoSave.mayTry(newerWaiting: self.base.waiting) else { return }
             // A half-typed character is not text yet.
             if self.isComposing() { self.startAutoSaveTimer() } else { self.triggerSave(announced: false) }
         }
         autoSaveTimer = timer
-        DispatchQueue.main.asyncAfter(deadline: .now() + GofastrBlockEditorAutoSave.delay, execute: timer)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: timer)
     }
 
     private func isComposing() -> Bool {
@@ -3604,6 +3618,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func triggerSave(announced: Bool = true) {
         guard !disposed, canSaveNow(), !saveCoordinator.isSaving else { return }
+        if announced { autoSave.pressed() }
         let rendered = GofastrBlockMarkdown.render(blocks)
         let titleSnapshot = currentTitle
         saveCoordinator.startSave(
@@ -3635,8 +3650,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     }
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
                     self.showWaitingText()
+                    if self.document.savesItself { self.startAutoSaveTimer(after: self.autoSave.retryDelay) }
                     self.scheduleAutoSave()
-                    UIAccessibility.post(notification: .announcement, argument: "Save failed")
+                    if self.autoSave.firstFailure { UIAccessibility.post(notification: .announcement, argument: "Save failed") }
                 }
             }
         )
