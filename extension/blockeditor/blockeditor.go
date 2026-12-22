@@ -87,6 +87,7 @@ const (
 	MaxTriggerItemKeywords = 160
 	MaxInsertTextBytes     = 1024
 	MaxTokenLabelBytes     = 96
+	MaxTokens              = 500
 	MaxToolbarActions      = 8
 	MaxToolbarActionLabel  = 32
 	MaxToolbarActionIcon   = 64
@@ -153,9 +154,21 @@ type Document struct {
 	// Draft is unsaved text a new editor opens with, such as the text of a
 	// Leaving save that failed. Revision must be the one the draft started
 	// from, so saving it cannot overwrite newer text.
-	Draft          *Draft          `json:"draft,omitempty"`
+	Draft *Draft `json:"draft,omitempty"`
+	// Tokens names links that show as their label, such as mentions already in
+	// Markdown. List only the ones the text contains.
+	Tokens         []Token         `json:"tokens,omitempty"`
 	Triggers       []Trigger       `json:"triggers,omitempty"`
 	ToolbarActions []ToolbarAction `json:"toolbarActions,omitempty"`
+}
+
+// Token is Markdown the editor shows as one Label, deletes as a whole and
+// saves unchanged.
+type Token struct {
+	Label string `json:"label"`
+	Text  string `json:"text"`
+	// Tint is an optional "#RRGGBB" color.
+	Tint string `json:"tint,omitempty"`
 }
 
 // Draft is text that has not been saved.
@@ -340,6 +353,16 @@ func Validate(doc Document) error {
 	}
 	if len(parseMarkdownLimited(doc.Markdown, MaxBlocks+1)) > MaxBlocks {
 		return fmt.Errorf("blockeditor: markdown exceeds maximum of %d blocks", MaxBlocks)
+	}
+	if len(doc.Tokens) > MaxTokens {
+		return fmt.Errorf("blockeditor: more than %d tokens", MaxTokens)
+	}
+	for _, token := range doc.Tokens {
+		if strings.TrimSpace(token.Label) == "" || !plainLine(token.Label, MaxTokenLabelBytes) ||
+			strings.TrimSpace(token.Text) == "" || !plainLine(token.Text, MaxInsertTextBytes) ||
+			(token.Tint != "" && !validHexColorRGB(token.Tint)) {
+			return errors.New("blockeditor: invalid token")
+		}
 	}
 	if d := doc.Draft; d != nil {
 		if !plainLine(d.Title, MaxTitleBytes) || !validText(d.Markdown, MaxMarkdownBytes) ||

@@ -20,6 +20,8 @@ WebView:
   saves a second after the last change, when the app goes to the background and
   when the editor closes. A failed save after closing can come back as
   `Document.Draft`. Without it, closing an editor still drops unsaved text.
+- **Stored links as labels**: links listed in `Document.Tokens` show as their
+  label. Other links still show as Markdown.
 - **UIKit suggestions**: the inline list for `@` and other triggers sits below
   the block being typed in instead of below the whole document. A composable
   view now ends above the keyboard, so the list can scroll into view.

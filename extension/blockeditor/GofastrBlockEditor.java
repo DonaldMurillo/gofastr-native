@@ -104,12 +104,22 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "revision"),
                 json.optBoolean("autoSave", false),
                 draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
+                parseTokens(json.optJSONArray("tokens")),
                 triggers,
                 toolbarActions
             );
         } catch (IllegalArgumentException error) {
             throw new JSONException(error.getMessage());
         }
+    }
+
+    private static List<BlockEditorCore.Token> parseTokens(JSONArray arr) throws JSONException {
+        List<BlockEditorCore.Token> out = new ArrayList<>();
+        for (int i = 0; arr != null && i < arr.length(); i++) {
+            JSONObject token = arr.getJSONObject(i);
+            out.add(new BlockEditorCore.Token(optStr(token, "label"), optStr(token, "text"), optStr(token, "tint")));
+        }
+        return out;
     }
 
     private static List<BlockEditorCore.Trigger> parseTriggers(JSONArray arr) throws JSONException {
@@ -467,6 +477,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 end = Math.max(start, activeBlockInput.getSelectionEnd());
                 if (focus >= 0 && shown.get(focus) != activeBlock) {
                     start = serializeEditable(activeBlockInput.getText().subSequence(0, start)).length();
+                    start = shownText(shown.get(focus)).offset(start);
                     end = start;
                 }
             }
@@ -862,7 +873,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 input.setText(new SpannableStringBuilder(cached));
             } else {
                 blockSpannables.remove(block);
-                input.setText(block.text);
+                input.setText(tokenized(block));
             }
             input.setTextColor(host.ink());
             input.setHintTextColor(host.muted());
@@ -1757,11 +1768,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                             String wire = endsWithSpace
                                 ? item.insertText.substring(0, item.insertText.length() - 1)
                                 : item.insertText;
-                            int fg = BlockEditorCore.parseHexColorRGB(item.tint, host.accent());
-                            int bg = (fg & 0x00FFFFFF) | 0x26000000;
                             SpannableStringBuilder token = new SpannableStringBuilder(item.tokenLabel);
                             token.setSpan(
-                                new BlockTokenSpan(item.tokenLabel, wire, fg, bg, host.dp(6), host.dp(6)),
+                                tokenSpan(item.tokenLabel, wire, item.tint),
                                 0,
                                 item.tokenLabel.length(),
                                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
@@ -1823,6 +1832,28 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
                 activeTriggerDialog = null;
             }
+        }
+
+        private BlockEditorCore.ShownText shownText(BlockEditorCore.Block block) {
+            return new BlockEditorCore.ShownText(block.text,
+                "code".equals(block.kind) ? Collections.emptyList() : doc.tokens);
+        }
+
+        private CharSequence tokenized(BlockEditorCore.Block block) {
+            BlockEditorCore.ShownText shown = shownText(block);
+            if (shown.tokens.isEmpty()) return block.text;
+            SpannableStringBuilder out = new SpannableStringBuilder(shown.text);
+            for (int i = 0; i < shown.tokens.size(); i++) {
+                BlockEditorCore.Token token = shown.tokens.get(i);
+                int start = shown.starts.get(i);
+                out.setSpan(tokenSpan(token.label, token.text, token.tint), start, start + token.label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            return out;
+        }
+
+        private BlockTokenSpan tokenSpan(String label, String wire, String tint) {
+            int fg = BlockEditorCore.parseHexColorRGB(tint, host.accent());
+            return new BlockTokenSpan(label, wire, fg, (fg & 0x00FFFFFF) | 0x26000000, host.dp(6), host.dp(6));
         }
 
         private static List<int[]> extractTokenBounds(CharSequence cs) {

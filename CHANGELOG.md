@@ -27,6 +27,8 @@ This repository holds two Go modules, tagged separately:
   app goes to the background and when the editor closes. Without it, closing an
   editor still drops unsaved text, and closing it during a save cancels that
   save.
+- `blockeditor.Document.Tokens` names links already in the Markdown that show as
+  their label, as picked mentions do. They showed as `[@Alice](/person/1)`.
 - `SaveRequest.Leaving` marks the save of an editor that has closed. A handler
   that cannot store the text can return it as `blockeditor.Document.Draft`, and
   the editor opens with it as unsaved text.
