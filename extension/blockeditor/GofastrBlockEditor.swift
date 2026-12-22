@@ -1651,6 +1651,7 @@ private final class GofastrBlockTriggerTray: UIView {
 
     func hide() {
         isHidden = true
+        removeFromSuperview()
     }
 
     private func makeRow(item: GofastrBlockTriggerItem) -> UIControl {
@@ -3020,7 +3021,6 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         triggerTray.onDismiss = { [weak self] in
             self?.dismissTriggerUI(rememberDismissed: true)
         }
-        root.addArrangedSubview(triggerTray)
 
         customActionsScroll.showsHorizontalScrollIndicator = false
         customActionsScroll.accessibilityIdentifier = "gofastr.blockeditor.toolbar.actions"
@@ -3270,6 +3270,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func insertRowInPlace(block: GofastrEditorBlock, at idx: Int, focus: Bool, cursorLocation: Int = 0) {
         let clampedIndex = min(max(0, idx), blocks.count)
+        triggerTray.hide()
         blocks.insert(block, at: clampedIndex)
         let row = makeRowView(
             for: block,
@@ -3873,7 +3874,24 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             let filtered = GofastrBlockTriggerEngine.filter(items: match.trigger.items ?? [], query: match.query)
             let heading = (match.trigger.label?.isEmpty == false) ? match.trigger.label! : "Suggestions (\(match.trigger.prefix))"
             triggerTray.update(title: heading, items: filtered)
+            placeTriggerTray(under: blockID)
+            if allowSideEffects, let scroll = enclosingScrollView() {
+                scroll.layoutIfNeeded()
+                scroll.scrollRectToVisible(triggerTray.convert(triggerTray.bounds, to: scroll).insetBy(dx: 0, dy: -8), animated: false)
+                scrollCaretIntoView(textView)
+            }
         }
+    }
+
+    /// Suggestions sit right below the block being typed in, however long the
+    /// document is. Hiding them takes them out, so rows keep their positions.
+    private func placeTriggerTray(under blockID: UUID) {
+        guard let row = rowViews[blockID] else { return }
+        let shown = blocksStack.arrangedSubviews
+        if let at = shown.firstIndex(of: row), at + 1 < shown.count, shown[at + 1] === triggerTray { return }
+        triggerTray.removeFromSuperview()
+        guard let at = blocksStack.arrangedSubviews.firstIndex(of: row) else { return }
+        blocksStack.insertArrangedSubview(triggerTray, at: at + 1)
     }
 
     private func presentTriggerSheet(match: GofastrBlockTriggerEngine.Match, blockID: UUID) {
@@ -4000,6 +4018,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let blockID = blocks[idx].id
         blocks.swapAt(idx, target)
         if let movedRow = rowViews[blockID] {
+            triggerTray.hide()
             blocksStack.insertArrangedSubview(movedRow, at: target)
             refreshNumbers()
             if let tv = movedRow.textView {
