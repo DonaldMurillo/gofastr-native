@@ -16,9 +16,11 @@
 - **Undo**: on UIKit a deleted label can be undone. Android and WebView have no
   such undo.
 - **Verification**: the UIKit editor tests cover the cursor, undo, the toolbar's
-  tint, the background, suggestions and typed spaces. The WebView tests cover the
-  last two. Keeping the typed line in view has no test. The cursor was checked in
-  an app on an Android emulator (API 34). These fixes on a simulator or a physical
+  tint, the background, suggestions, typed spaces and keeping the typed line in
+  view. CI runs them from here on. Its iOS extension job skipped every
+  `TestUIKitEditor` test before. The WebView tests cover suggestions and typed
+  spaces. The cursor, suggestions and typed spaces were checked in an app on an
+  Android emulator (API 34). These fixes on a simulator or a physical
   device are **NOT RUN**.
 
 ## v0.13.0

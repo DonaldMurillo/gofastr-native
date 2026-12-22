@@ -2965,6 +2965,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var isPresentingTriggerSheet = false
     private weak var activeTriggerSheet: GofastrBlockTriggerSheetController?
     private var updatingBlockText = false
+    private weak var watchedScroll: UIScrollView?
+    private var scrollWatches: [NSKeyValueObservation] = []
+    private var caretWasShown = false
+    private var isKeepingCaret = false
     private var renderedCustomActions: [GofastrBlockToolbarAction] = []
 
     var view: UIView { root }
@@ -3074,14 +3078,38 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         showText(replacing: !sameDocument || modeChanged)
     }
 
-    /// The screen around the editor can change with it, such as with a notice
-    /// above it that pushes the line being typed below the keyboard.
+    /// Notes whether the cursor is on screen, so a change in the page's height
+    /// can tell someone typing from someone reading elsewhere.
+    private func watchCaret() {
+        if let scroll = enclosingScrollView(), scroll !== watchedScroll {
+            watchedScroll = scroll
+            scrollWatches = [
+                scroll.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
+                    if change.oldValue != change.newValue { MainActor.assumeIsolated { self?.keepCaretInView() } }
+                },
+                scroll.observe(\.contentOffset) { [weak self] _, _ in MainActor.assumeIsolated { self?.noteCaret() } },
+            ]
+        }
+        noteCaret()
+    }
+
+    private func noteCaret() {
+        guard !isKeepingCaret else { return }
+        caretWasShown = focusedTextView().map { showsCaret($0, whole: false) } ?? false
+    }
+
+    /// Anything above the line being typed can grow, such as a notice above the
+    /// editor, and push that line below the keyboard.
     private func keepCaretInView() {
-        guard let textView = focusedTextView(), showsCaret(textView) else { return }
+        guard !isKeepingCaret, caretWasShown else { return }
+        isKeepingCaret = true
         DispatchQueue.main.async { [weak self] in
-            guard let self, !self.disposed, let textView = self.focusedTextView() else { return }
+            guard let self else { return }
+            self.isKeepingCaret = false
+            guard !self.disposed, let textView = self.focusedTextView() else { return }
             textView.window?.layoutIfNeeded()
             if !self.showsCaret(textView) { self.scrollCaretIntoView(textView) }
+            self.noteCaret()
         }
     }
 
@@ -3089,11 +3117,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         ([titleView] + rowViews.values.compactMap { $0.textView }).first { $0.isFirstResponder }
     }
 
-    private func showsCaret(_ textView: UITextView) -> Bool {
+    private func showsCaret(_ textView: UITextView, whole: Bool = true) -> Bool {
         guard let scroll = enclosingScrollView(), let range = textView.selectedTextRange else { return true }
         let caret = textView.convert(textView.caretRect(for: range.end), to: scroll)
         let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
-        return caret.minY >= visible.minY && caret.maxY <= visible.maxY
+        return whole ? caret.minY >= visible.minY && caret.maxY <= visible.maxY : caret.maxY > visible.minY && caret.minY < visible.maxY
     }
 
     private func keepsText() -> Bool {
@@ -3227,6 +3255,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         dismissSlashMenuIfNeeded()
         dismissTriggerUI(rememberDismissed: false)
         root.endEditing(true)
+        scrollWatches = []
         emit = { _ in }
     }
 
@@ -3755,6 +3784,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     func textViewDidBeginEditing(_ textView: UITextView) {
         // The toolbar is in the keyboard's window, where the app's tint does not reach.
         toolbar.tintColor = root.tintColor
+        watchCaret()
         if textView === titleView {
             activeBlockID = nil
             toolbar.setBlockControlsEnabled(false)
@@ -3774,6 +3804,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             )
             (textView as? GofastrBlockTextView)?.updatePlaceholder()
         }
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        noteCaret()
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {

@@ -22,8 +22,8 @@ This repository holds two Go modules, tagged separately:
   from the old revision, which an app may refuse.
 - UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
   be undone. It cleared the undo history.
-- UIKit block editor: the line being typed stays in view when a notice appears
-  above the editor.
+- UIKit block editor: the line being typed stays in view when something above it
+  grows, such as a notice or another device's text.
 - UIKit block editor: the editor shows the page's background instead of black or
   white, and its toolbar uses the app's tint.
 
@@ -40,7 +40,8 @@ This repository holds two Go modules, tagged separately:
   undo. The other faults above were found there. These fixes on a simulator are
   **NOT RUN**.
 - Android emulator, API 34, with the same app and these fixes: the cursor stays
-  with its word and live updates go on while suggestions are open. The closing
+  with its word, and live updates go on while suggestions are open, behind a
+  typed space and in a new empty paragraph. The closing
   suggestions and the waiting text were found there.
 - Physical devices are **NOT RUN**.
 

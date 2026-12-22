@@ -736,6 +736,7 @@ func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
 	const program = `
 func runChecks(_ e: EditorDriver) {
     let below = "Zero\n\nOne\n\nTwo"
+    let newer = "Newer version available"
 
     // A space after a word is not in the saved text, but it is being typed.
     e.open("space", "One\n\nTwo")
@@ -1050,6 +1051,25 @@ func runChecks(_ e: EditorDriver) {
     e.show(([lines[0], "Line two"] + lines[2...]).joined(separator: "\n\n"), revision: "v3", id: "scroll")
     e.settle(0.3)
     check(scroll.contentOffset.y == 1500 && e.focused == 1, "a change in the focused block must not scroll, got \(scroll.contentOffset)")
+
+    // A notice above the editor changes nothing in the editor itself.
+    func notice() {
+        e.views.frame.origin.y += 120
+        scroll.contentSize.height += 120
+        e.settle(0.3)
+    }
+    func caret() -> CGRect { e.areas[e.focused ?? 0].convert(e.areas[e.focused ?? 0].caretRect(for: e.areas[e.focused ?? 0].selectedTextRange!.end), to: scroll) }
+    notice()
+    check(scroll.contentOffset.y == 1500, "a notice must not scroll someone reading elsewhere, got \(scroll.contentOffset)")
+    for clipped in [false, true] {
+        e.focus(20, cursor: 2)
+        e.settle(0.3)
+        scroll.contentOffset = CGPoint(x: 0, y: (clipped ? caret().midY : caret().maxY + 4) - 500)
+        e.settle(0.3)
+        notice()
+        check(scroll.bounds.contains(CGPoint(x: caret().midX, y: caret().minY)) && scroll.bounds.contains(CGPoint(x: caret().midX, y: caret().maxY - 1)),
+              "a notice must keep the typed line in view, got \(caret()) in \(scroll.bounds), clipped \(clipped)")
+    }
     print("PASS: typing across revisions")
 }
 `
