@@ -44,9 +44,14 @@ This repository holds two Go modules, tagged separately:
 
 ### Devices and verification
 
-- The Go, Java and WebView tests ran on Windows and macOS. The UIKit tests
-  ran on macOS, under Mac Catalyst. Runs on an iOS simulator, an Android
-  emulator and physical devices are **NOT RUN**.
+- The Go, Java and WebView tests ran on Windows and Linux. The UIKit tests
+  ran on macOS, under Mac Catalyst.
+- iPhone 17 Pro Max simulator, iOS 26.5, with an app that edits shared
+  documents: newer text while typing, refused saves, the suggestion list above
+  the keyboard, and pages with search, a composer, a form and sheets.
+- Android emulator, API 34, with the same app: newer text while typing, refused
+  saves, and taps and Back during a stream of live updates.
+- Physical devices are **NOT RUN**.
 
 ## v0.12.1 (2026-12-21)
 

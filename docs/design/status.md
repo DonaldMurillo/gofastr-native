@@ -32,8 +32,9 @@ Navigation during a live refresh (`render/android`):
   revision, the text kept or replaced, and the cursor's block. `TestUIKitEditorRevisions` and
   `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
   through half-typed text, mentions, undo, open menus and scrolling, under Mac Catalyst.
-  Runs on an iOS simulator, an Android emulator and physical devices are
-  **NOT RUN**.
+  The same cases ran in an app on an iPhone 17 Pro Max simulator (iOS 26.5) and
+  an Android emulator (API 34). A refresh during a save ran in tests only.
+  Physical devices are **NOT RUN**.
 
 ## v0.12.1
 
