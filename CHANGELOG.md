@@ -59,7 +59,7 @@ This repository holds two Go modules, tagged separately:
   return `""` in that case.
 - Block editor: a document with a `Revision` that was read before the last save
   no longer brings back the old text, or lets it be saved over the new one, when
-  an editor opens again.
+  an editor opens again. That also holds when answers to saves arrive out of order.
 - Block editor: a save that arrives late no longer replaces a newer one of the
   same editor or of the one that took its text over.
 - Block editor: after a failed save, going back to the old text no longer shows
