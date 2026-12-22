@@ -946,9 +946,10 @@ func runChecks(_ e: EditorDriver) {
     // The editor shows the page behind it, and its toolbar has the app's tint.
     check(e.identified("gofastr.blockeditor.root")[0].backgroundColor == .clear, "no background of its own")
     e.window.tintColor = .purple
+    e.window.tintAdjustmentMode = .normal
     e.window.endEditing(true)
     e.focus(0, cursor: 0)
-    check(e.areas[0].inputAccessoryView?.tintColor == e.areas[0].tintColor, "the toolbar has the app's tint")
+    check(e.areas[0].inputAccessoryView?.tintColor == .purple, "the toolbar has the app's tint, got \(String(describing: e.areas[0].inputAccessoryView?.tintColor)), its text \(String(describing: e.areas[0].tintColor))")
 
     // A focused to-do checked elsewhere keeps the cursor.
     e.open("todo", "- [ ] One\n- [ ] Two")
