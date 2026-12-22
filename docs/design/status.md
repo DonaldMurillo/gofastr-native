@@ -16,6 +16,10 @@ WebView:
 - **During a save**: a refresh is judged once the save has ended, so a late
   answer neither moves the editor back to an older revision nor hides that the
   save was undone elsewhere.
+- **Saving without the Save button**: with `Document.AutoSave` set, an editor
+  saves a second after the last change, when the app goes to the background and
+  when the editor closes. A failed save after closing can come back as
+  `Document.Draft`. Without it, closing an editor still drops unsaved text.
 - **UIKit suggestions**: the inline list for `@` and other triggers sits below
   the block being typed in instead of below the whole document. A composable
   view now ends above the keyboard, so the list can scroll into view.
@@ -32,6 +36,8 @@ Navigation during a live refresh (`render/android`):
   revision, the text kept or replaced, and the cursor's block. `TestUIKitEditorRevisions` and
   `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
   through half-typed text, mentions, undo, open menus and scrolling, under Mac Catalyst.
+  `TestUIKitEditorSavesByItself`, `TestWebViewSavesByItself` and `TestAndroidCoreOnJVM` cover
+  `AutoSave`.
   The same cases ran in an app on an iPhone 17 Pro Max simulator (iOS 26.5) and
   an Android emulator (API 34). A refresh during a save ran in tests only.
   Physical devices are **NOT RUN**.
