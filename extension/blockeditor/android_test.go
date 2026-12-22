@@ -306,6 +306,31 @@ public final class BlockEditorCoreTest {
         coord.leave("blk-l3", "r1", "T", "Sent");
         workQueue.removeFirst().run();
         check(leaves.equals(Arrays.asList("blk-l3|r1|T|Sent")), "a failed save is handed over again");
+
+        // Closing after Go stored a save, before the editor heard of it.
+        nextResponse[0] = "{\"ok\":true,\"revision\":\"r2\"}";
+        for (String after : new String[] {"Sent", "Sent and more"}) {
+            leaves.clear();
+            coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+            coord.startSave(false, "blk-l4", "r1", "T", "Sent", cb);
+            workQueue.removeFirst().run();
+            coord.leave("blk-l4", "r1", "T", after);
+            workQueue.removeFirst().run();
+            check(leaves.equals("Sent".equals(after) ? Collections.emptyList() : Arrays.asList("blk-l4|r2|T|Sent and more")), "a stored save is known to the last one: " + leaves);
+        }
+
+        // Two documents leave during the first one's slow save.
+        leaves.clear();
+        coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+        coord.startSave(false, "blk-a", "a1", "A", "Sent", cb);
+        coord.leave("blk-a", "a1", "A", "Last");
+        Runnable slow = workQueue.removeFirst();
+        check(coord.startSave(false, "blk-b", "b1", "B", "Sent", cb), "the second document saves");
+        workQueue.removeFirst().run();
+        coord.leave("blk-b", "b1", "B", "Last");
+        workQueue.removeFirst().run();
+        slow.run();
+        check(leaves.equals(Arrays.asList("blk-b|r2|B|Last", "blk-a|r2|A|Last")), "each document keeps its own last text: " + leaves);
     }
 
     static void testAutoSave() {

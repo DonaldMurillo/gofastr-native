@@ -289,6 +289,29 @@ for (response, text, want) in [
 }
 expect(cancelCalls.count == 2, "leaving cancels nothing")
 
+// Closing after Go stored a save, before the editor heard of it.
+nextSaveResponse = "{\"ok\":true,\"revision\":\"r2\"}"
+for (text, want) in [("Sent", []), ("Sent and more", [["blk-l4", "r2", "T", "Sent and more"]])] as [(String, [[String]])] {
+    let stored = closing()
+    _ = stored.startSave(readOnly: false, session: "blk-l4", revision: "r1", title: "T", markdown: "Sent", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in })
+    workQueue.removeFirst()()
+    stored.leave(session: "blk-l4", revision: "r1", title: "T", markdown: text, bridge: bridge)
+    workQueue.removeFirst()()
+    expect(leaveCalls == want, "a stored save is known to the last one, got \(leaveCalls)")
+}
+
+// Two documents leave during the first one's slow save.
+let both = closing()
+_ = both.startSave(readOnly: false, session: "blk-a", revision: "a1", title: "A", markdown: "Sent", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in })
+both.leave(session: "blk-a", revision: "a1", title: "A", markdown: "Last", bridge: bridge)
+let slow = workQueue.removeFirst()
+expect(both.startSave(readOnly: false, session: "blk-b", revision: "b1", title: "B", markdown: "Sent", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "the second document saves")
+workQueue.removeFirst()()
+both.leave(session: "blk-b", revision: "b1", title: "B", markdown: "Last", bridge: bridge)
+workQueue.removeFirst()()
+slow()
+expect(leaveCalls == [["blk-b", "r2", "B", "Last"], ["blk-a", "r2", "A", "Last"]], "each document keeps its own last text, got \(leaveCalls)")
+
 var auto = GofastrBlockEditorAutoSave()
 expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "changed text starts a timer")
 expect(!auto.changed(title: "T", markdown: "One", newerWaiting: false), "one timer for one text")

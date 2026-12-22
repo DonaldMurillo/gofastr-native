@@ -815,7 +815,6 @@ final class BlockEditorCore {
         return match.find() ? match.group(1) : "";
     }
 
-    /** Generation-fenced save lifecycle coordinator shared by Android UI and JVM tests. */
     /** Decides when changed text needs a new save timer. */
     static final class AutoSave {
         static final long DELAY_MILLIS = 1000L;
@@ -847,6 +846,7 @@ final class BlockEditorCore {
         }
     }
 
+    /** Generation-fenced save lifecycle coordinator shared by Android UI and JVM tests. */
     static final class SaveCoordinator {
         private final Bridge bridge;
         private final Consumer<Runnable> executor;
@@ -856,9 +856,23 @@ final class BlockEditorCore {
         private boolean disposed = false;
         private boolean saving = false;
         private String activeSession = "";
-        /** Whether a save is on its way to Go, and the text to save after it. */
-        private boolean sending = false;
-        private Leaving leaving = null;
+        /** The save whose result the editor has not seen yet. */
+        private Flight flight = null;
+
+        /** One save, and the text to save after it. Shared with the worker; lock it. */
+        private static final class Flight {
+            final String title;
+            final String markdown;
+            boolean done = false;
+            boolean ok = false;
+            String stored = "";
+            Leaving next = null;
+
+            Flight(String title, String markdown) {
+                this.title = title;
+                this.markdown = markdown;
+            }
+        }
 
         private static final class Leaving {
             final String session;
@@ -901,9 +915,8 @@ final class BlockEditorCore {
             }
             saving = true;
             activeSession = saveSession;
-            synchronized (this) {
-                sending = true;
-            }
+            final Flight sent = new Flight(titleSnapshot, markdownSnapshot);
+            flight = sent;
             final long expectedGen = generation;
             if (callback != null) {
                 callback.onSavingChanged(true);
@@ -919,14 +932,13 @@ final class BlockEditorCore {
                     ok = false;
                 }
                 Leaving next;
-                synchronized (this) {
-                    sending = false;
-                    next = leaving;
-                    leaving = null;
+                synchronized (sent) {
+                    sent.done = true;
+                    sent.ok = ok;
+                    sent.stored = stored;
+                    next = sent.next;
                 }
-                if (next != null && !(ok && next.title.equals(titleSnapshot) && next.markdown.equals(markdownSnapshot))) {
-                    send(next, ok && !stored.isEmpty() ? stored : next.revision);
-                }
+                if (next != null) sendAfter(sent, next);
                 final boolean success = ok;
                 final String storedRevision = stored;
                 mainPoster.accept(() -> {
@@ -935,6 +947,7 @@ final class BlockEditorCore {
                     }
                     saving = false;
                     activeSession = "";
+                    flight = null;
                     if (callback != null) {
                         callback.onSavingChanged(false);
                         callback.onFinished(success, titleSnapshot, markdownSnapshot, storedRevision);
@@ -954,16 +967,25 @@ final class BlockEditorCore {
             saving = false;
             activeSession = "";
             Leaving text = new Leaving(saveSession, revision, title, markdown);
-            synchronized (this) {
-                if (sending) {
-                    leaving = text;
-                    return;
+            Flight before = flight;
+            flight = null;
+            if (before != null) {
+                synchronized (before) {
+                    if (!before.done) {
+                        before.next = text;
+                        return;
+                    }
                 }
             }
-            executor.accept(() -> send(text, text.revision));
+            executor.accept(() -> sendAfter(before, text));
         }
 
-        private void send(Leaving text, String revision) {
+        private void sendAfter(Flight before, Leaving text) {
+            String revision = text.revision;
+            if (before != null && before.ok) {
+                if (text.title.equals(before.title) && text.markdown.equals(before.markdown)) return;
+                if (!before.stored.isEmpty()) revision = before.stored;
+            }
             try {
                 bridge.leave(text.session, revision, text.title, text.markdown);
             } catch (Exception ignored) {
@@ -975,6 +997,7 @@ final class BlockEditorCore {
             String sessionToCancel = activeSession;
             activeSession = "";
             saving = false;
+            flight = null;
             if (!sessionToCancel.isEmpty() && bridge != null) {
                 try {
                     bridge.cancel(sessionToCancel);

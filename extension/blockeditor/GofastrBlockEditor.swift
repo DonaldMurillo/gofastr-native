@@ -601,33 +601,49 @@ final class GofastrBlockEditorSaveCoordinator {
         func leave(_ bridge: IOSBlockEditorBridge) { _ = bridge.leave(session, revision, title, markdown) }
     }
 
-    /// Whether a save is on its way to Go, and the text to save after it.
-    private final class Pending {
+    /// One save, and the text to save after it.
+    private final class Flight {
         private let lock = NSLock()
-        private var sending = false
+        private let title: String
+        private let markdown: String
+        private var result: (ok: Bool, revision: String)?
         private var next: Text?
 
-        func start() { lock.lock(); sending = true; lock.unlock() }
+        init(title: String, markdown: String) {
+            self.title = title
+            self.markdown = markdown
+        }
 
-        /// Returns false when no save is on its way.
+        /// Returns false when the save has already ended.
         func add(_ text: Text) -> Bool {
             lock.lock()
             defer { lock.unlock() }
-            if sending { next = text }
-            return sending
+            guard result == nil else { return false }
+            next = text
+            return true
         }
 
-        func finish() -> Text? {
+        func finish(_ result: (ok: Bool, revision: String)) -> Text? {
             lock.lock()
             defer { lock.unlock() }
-            sending = false
-            let text = next
-            next = nil
+            self.result = result
+            return next
+        }
+
+        /// The text as it must be saved after this save, or nil when this save stored it.
+        func after(_ text: Text) -> Text? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let result, result.ok else { return text }
+            if text.title == title && text.markdown == markdown { return nil }
+            var text = text
+            if !result.revision.isEmpty { text.revision = result.revision }
             return text
         }
     }
 
-    private let pending = Pending()
+    /// The save whose result the editor has not seen yet.
+    private var flight: Flight?
     private(set) var isSaving = false
     private(set) var saveGeneration: UInt64 = 0
     private var activeSession: String?
@@ -671,19 +687,17 @@ final class GofastrBlockEditorSaveCoordinator {
         activeSession = session
         let expectedGen = saveGeneration
         onStart()
-        let pending = pending
-        pending.start()
+        let sent = Flight(title: title, markdown: markdown)
+        flight = sent
         dispatchWork { [weak self] in
             let raw = bridge.save(session, revision, title, markdown)
             let result = Self.parseResponse(raw)
-            if var next = pending.finish(), !(result.ok && next.title == title && next.markdown == markdown) {
-                if result.ok && !result.revision.isEmpty { next.revision = result.revision }
-                next.leave(bridge)
-            }
+            if let next = sent.finish(result) { sent.after(next)?.leave(bridge) }
             self?.dispatchMain { [weak self] in
                 guard let self, !self.disposed, self.saveGeneration == expectedGen else { return }
                 self.isSaving = false
                 self.activeSession = nil
+                self.flight = nil
                 onComplete(result.ok, title, markdown, result.revision)
             }
         }
@@ -698,7 +712,13 @@ final class GofastrBlockEditorSaveCoordinator {
         activeSession = nil
         isSaving = false
         let text = Text(session: session, revision: revision, title: title, markdown: markdown)
-        if !pending.add(text) { dispatchWork { text.leave(bridge) } }
+        let before = flight
+        flight = nil
+        if let before {
+            if !before.add(text) { dispatchWork { before.after(text)?.leave(bridge) } }
+        } else {
+            dispatchWork { text.leave(bridge) }
+        }
     }
 
     func cancelInFlightSave(bridge: IOSBlockEditorBridge?) {
@@ -706,6 +726,7 @@ final class GofastrBlockEditorSaveCoordinator {
         let session = activeSession
         activeSession = nil
         isSaving = false
+        flight = nil
         if let session {
             bridge?.cancel(session)
         }
