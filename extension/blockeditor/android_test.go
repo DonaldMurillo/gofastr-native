@@ -27,7 +27,7 @@ func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
 	stubSrc := `package blockeditorbind;
 
 public abstract class Blockeditorbind {
-    public static native String save(String session, String title, String markdown);
+    public static native String save(String session, String revision, String title, String markdown);
     public static native void cancel(String session);
 }
 `
@@ -79,6 +79,7 @@ public final class BlockEditorCoreTest {
         testDocumentValidation();
         testEnterSplitPreservation();
         testSaveCoordinator();
+        testTextBase();
         testTriggersActionsAndTokens();
         System.out.println("BlockEditorCoreTest OK");
     }
@@ -211,8 +212,8 @@ public final class BlockEditorCoreTest {
         final String[] nextResponse = {"{\"ok\":true}"};
 
         BlockEditorCore.Bridge mockBridge = new BlockEditorCore.Bridge() {
-            @Override public String save(String session, String title, String markdown) {
-                saves.add(session + "|" + title + "|" + markdown);
+            @Override public String save(String session, String revision, String title, String markdown) {
+                saves.add(session + "|" + revision + "|" + title + "|" + markdown);
                 return nextResponse[0];
             }
             @Override public void cancel(String session) {
@@ -224,21 +225,21 @@ public final class BlockEditorCoreTest {
         List<String> results = new ArrayList<>();
         BlockEditorCore.SaveCallback cb = new BlockEditorCore.SaveCallback() {
             @Override public void onSavingChanged(boolean saving) {}
-            @Override public void onFinished(boolean ok, String t, String m) {
-                results.add((ok ? "OK:" : "ERR:") + t + ":" + m);
+            @Override public void onFinished(boolean ok, String t, String m, String r) {
+                results.add((ok ? "OK:" : "ERR:") + t + ":" + m + (r.isEmpty() ? "" : ":" + r));
             }
         };
 
         // Guarded attempts.
-        check(!coord.startSave(true, "blk-1", "T", "M", cb), "readOnly blocked");
-        check(!coord.startSave(false, "", "T", "M", cb), "empty session blocked");
-        check(!coord.startSave(false, "bad", "T", "M", cb), "invalid session blocked");
+        check(!coord.startSave(true, "blk-1", "r1", "T", "M", cb), "readOnly blocked");
+        check(!coord.startSave(false, "", "r1", "T", "M", cb), "empty session blocked");
+        check(!coord.startSave(false, "bad", "r1", "T", "M", cb), "invalid session blocked");
         check(saves.isEmpty(), "no saves invoked");
 
         // Save success + duplicate guard.
-        check(coord.startSave(false, "blk-s1", "Title1", "M1", cb), "save 1 started");
+        check(coord.startSave(false, "blk-s1", "r1", "Title1", "M1", cb), "save 1 started");
         check(coord.isSaving(), "isSaving true");
-        check(!coord.startSave(false, "blk-s1", "Title1", "M1", cb), "duplicate save blocked");
+        check(!coord.startSave(false, "blk-s1", "r1", "Title1", "M1", cb), "duplicate save blocked");
         check(workQueue.size() == 1, "only 1 background task queued");
         workQueue.removeFirst().run();
         mainQueue.removeFirst().run();
@@ -247,14 +248,14 @@ public final class BlockEditorCoreTest {
 
         // Save error.
         nextResponse[0] = "{\"ok\":false,\"error\":\"nope\"}";
-        check(coord.startSave(false, "blk-s2", "Title2", "M2", cb), "save 2 started");
+        check(coord.startSave(false, "blk-s2", "r1", "Title2", "M2", cb), "save 2 started");
         workQueue.removeFirst().run();
         mainQueue.removeFirst().run();
         check(results.size() == 2 && "ERR:Title2:M2".equals(results.get(1)), "save 2 failed cleanly");
 
         // Cancel in-flight save notifies bridge.cancel and generation-fences stale completion.
         nextResponse[0] = "{\"ok\":true}";
-        check(coord.startSave(false, "blk-s3", "Title3", "M3", cb), "save 3 started");
+        check(coord.startSave(false, "blk-s3", "r1", "Title3", "M3", cb), "save 3 started");
         workQueue.removeFirst().run();
         coord.cancelInFlightSave();
         check(!coord.isSaving(), "cancel clears isSaving");
@@ -263,10 +264,32 @@ public final class BlockEditorCoreTest {
         check(results.size() == 2, "stale response dropped by generation fence");
 
         // Dispose cancels active save and blocks future saves.
-        check(coord.startSave(false, "blk-s4", "Title4", "M4", cb), "save 4 started");
+        check(coord.startSave(false, "blk-s4", "r1", "Title4", "M4", cb), "save 4 started");
         coord.dispose();
         check(cancels.size() == 2 && "blk-s4".equals(cancels.get(1)), "dispose called bridge.cancel");
-        check(!coord.startSave(false, "blk-s5", "Title5", "M5", cb), "disposed blocks save");
+        check(!coord.startSave(false, "blk-s5", "r1", "Title5", "M5", cb), "disposed blocks save");
+    }
+
+    static void testTextBase() {
+        BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
+        base.set("T", "One", "r1");
+        check(base.take("T", "Two", "r2", "T", "One", false) && "r2".equals(base.revision), "clean editor shows newer text");
+        check(!base.take("T", "Three", "r3", "T", "Mine", true) && base.outdated && "r2".equals(base.revision), "unsaved text keeps its revision");
+        check(!base.take("T", "Two", "r4", "T", "Mine", true) && !base.outdated && "r4".equals(base.revision), "same text moves the revision");
+        base.saved("T", "Mine", "r5");
+        check("r5".equals(base.revision) && "Mine".equals(base.markdown), "a save moves the revision");
+        base.saved("T", "Mine 2", "");
+        check("r5".equals(base.revision), "a save without a revision keeps it");
+        check(!base.take("T", "Landed", "r6", "T", "Landed", true) && "r6".equals(base.revision), "a save that landed is recognized");
+        check(!base.take("T", "Other", "", "T", "Mine", true) && !base.outdated, "no revisions, no notice");
+
+        List<BlockEditorCore.Block> old = BlockEditorCore.parseMarkdown("One\n\nTwo");
+        List<BlockEditorCore.Block> next = BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo");
+        check(BlockEditorCore.TextBase.follow(1, old, next) == 2, "follows its block");
+        check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.parseMarkdown("Gone")) == 0, "stays in range");
+        check(BlockEditorCore.TextBase.follow(-1, old, next) == -1, "no block");
+        check("r7".equals(BlockEditorCore.parseSaveRevision("{\"ok\":true,\"revision\":\"r7\"}")), "revision parsed");
+        check("".equals(BlockEditorCore.parseSaveRevision("{\"ok\":false,\"error\":\"\\\"revision\\\":\\\"x\\\"\"}")), "error text is not a revision");
     }
 
     static void testTriggersActionsAndTokens() {
@@ -286,7 +309,7 @@ public final class BlockEditorCoreTest {
         actions.add(new BlockEditorCore.ToolbarAction("tb2", "Cite", "quote", "", "> Line 1\n> — Ref", ""));
 
         BlockEditorCore.DocumentData rich = new BlockEditorCore.DocumentData(
-            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", triggers, actions
+            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", "", triggers, actions
         );
         check(rich.triggers.size() == 3, "3 triggers");
         check(rich.toolbarActions.size() == 2, "2 toolbar actions");
@@ -328,7 +351,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.Trigger> bad = new ArrayList<>();
             bad.add(new BlockEditorCore.Trigger(":", "Cmd", "action", "", null));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", bad, null);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", bad, null);
         } catch (IllegalArgumentException expected) {
             rejectedActionNoEv = true;
         }
@@ -338,7 +361,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.ToolbarAction> badAct = new ArrayList<>();
             badAct.add(new BlockEditorCore.ToolbarAction("tb1", "Go", "at", "@", "", ""));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", null, badAct);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", null, badAct);
         } catch (IllegalArgumentException expected) {
             rejectedUndeclaredPrefix = true;
         }

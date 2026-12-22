@@ -5,6 +5,35 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.13.0 (2026-12-22)
+
+### Upgrading
+
+- `blockeditorbind.Save` takes the revision as its second argument. The
+  generated iOS and Android code calls it, so build the app with the
+  `gofastr-native` command from the same version. Apps that only use the
+  `blockeditor` package need no change.
+
+### Added
+
+- `blockeditor.Document.Revision` names the version of a document's text. An
+  open editor with no unsaved changes shows newer text from a refresh, even
+  while focused. One with unsaved changes keeps them and shows "Newer version
+  available".
+- `blockeditor.RegisterRevisionSave` registers a save handler that gets the
+  revision the edit started from and returns the new one, so an app can refuse
+  to overwrite newer text. `SaveRequest.Revision` and `SaveRevision` carry it.
+
+### Terminal apps (`tui/v0.13.0`)
+
+- No changes since `tui/v0.12.0`.
+
+### Devices and verification
+
+- The Go, Java and WebView tests ran on Windows. The UIKit tests need macOS.
+  Runs on an iOS simulator, an Android emulator and physical devices are
+  **NOT RUN**.
+
 ## v0.12.1 (2026-12-21)
 
 ### Fixed

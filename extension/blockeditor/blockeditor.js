@@ -536,6 +536,8 @@
       }
       saveSession = doc.saveSession;
     }
+    const revision = typeof doc.revision === 'string' ? doc.revision : '';
+    if (revision && !isSafeToken(revision)) throw new Error('Invalid blockeditor revision.');
     const triggers = [];
     const declaredPrefixes = new Set();
     if (doc.triggers !== undefined && doc.triggers !== null) {
@@ -644,6 +646,7 @@
       readOnly: Boolean(doc.readOnly),
       placeholder: typeof doc.placeholder === 'string' ? doc.placeholder : '',
       saveSession,
+      revision,
       triggers,
       toolbarActions,
     };
@@ -658,6 +661,8 @@
     const open = context && typeof context.open === 'function' ? context.open : null;
     let currentTitle = doc.title;
     let savedTitle = doc.title;
+    let savedRevision = doc.revision;
+    let outdated = false;
     const initBlock = b => ({
       kind: b.kind,
       text: b.text || '',
@@ -755,6 +760,7 @@
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
       if (!doc.saveSession) { statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
+      if (outdated) { statusEl.textContent = 'Newer version available'; return; }
       statusEl.textContent = isDirty() ? 'Unsaved changes' : 'Saved';
     };
 
@@ -1659,6 +1665,7 @@
       }
       const titleSnapshot = currentTitle;
       const rendered = renderMarkdown(blocks);
+      const revision = savedRevision;
       const currentGen = generation;
 
       saving = true;
@@ -1675,6 +1682,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             session,
+            ...(revision ? { revision } : {}),
             title: titleSnapshot,
             markdown: rendered,
           }),
@@ -1697,6 +1705,8 @@
         if (result && result.ok === true) {
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
+          if (typeof result.revision === 'string' && isSafeToken(result.revision)) savedRevision = result.revision;
+          outdated = false;
           updateStatus();
         } else {
           updateStatus('Save failed');
@@ -1712,6 +1722,66 @@
     };
     saveBtn.addEventListener('click', () => { void triggerSave(); });
 
+    const refreshOpenTriggers = () => {
+      if (activeTriggerSheet) activeTriggerSheet.refresh();
+      if (!triggerPopover.hidden && activeTriggerBlockIndex >= 0 && blockInputs[activeTriggerBlockIndex]) {
+        evaluateTriggers(activeTriggerBlockIndex, blockInputs[activeTriggerBlockIndex], false);
+      }
+    };
+
+    const isEditing = () => typeof document.activeElement === 'object' && document.activeElement !== null &&
+      typeof root.contains === 'function' && root.contains(document.activeElement);
+
+    // Where the block at index went when the text changed, or -1.
+    const followBlock = (index, old, next) => {
+      if (index < 0 || index >= old.length || next.length === 0) return -1;
+      let best = -1;
+      next.forEach((b, i) => {
+        if (b.kind === old[index].kind && b.text === old[index].text &&
+          (best < 0 || Math.abs(i - index) < Math.abs(best - index))) best = i;
+      });
+      return best >= 0 ? best : Math.min(index, next.length - 1);
+    };
+
+    // Shows the document's text unless the reader is changing the current one.
+    const showText = (replacing, held) => {
+      const nextBlocks = parseMarkdown(doc.markdown).map(initBlock);
+      if (!doc.readOnly && nextBlocks.length === 0) {
+        nextBlocks.push(initBlock({ kind: 'paragraph', text: '' }));
+      }
+      const nextMarkdown = renderMarkdown(nextBlocks);
+      const known = (doc.title === savedTitle && nextMarkdown === savedMarkdown) ||
+        (doc.title === currentTitle && nextMarkdown === renderMarkdown(blocks));
+      if (!replacing && held && !known) {
+        outdated = doc.revision !== '' && doc.revision !== savedRevision;
+        refreshOpenTriggers();
+        updateStatus();
+        return;
+      }
+      savedTitle = doc.title;
+      savedMarkdown = nextMarkdown;
+      savedRevision = doc.revision;
+      outdated = false;
+      if (!replacing && known) {
+        refreshOpenTriggers();
+        updateStatus();
+        return;
+      }
+      cancelInFlightSave();
+      const focused = replacing || doc.readOnly ? -1 : blockInputs.findIndex(input => input && input === document.activeElement);
+      const cursor = focused >= 0 ? blockInputs[focused].selectionStart : null;
+      const target = followBlock(focused, blocks, nextBlocks);
+      currentTitle = doc.title;
+      blocks = nextBlocks;
+      activeBlockIndex = -1;
+      titleInput.value = currentTitle;
+      closeSlash();
+      closeTriggerUI(false, false);
+      renderBlocks();
+      focusBlockInput(target, cursor);
+      updateStatus();
+    };
+
     titleInput.value = currentTitle;
     applyChrome();
     renderBlocks();
@@ -1725,8 +1795,7 @@
         const sameDoc = parsed.id === doc.id;
         const modeChanged = parsed.readOnly !== doc.readOnly;
         const sessionChanged = saving && activeSaveSession && parsed.saveSession !== activeSaveSession;
-        const hasFocus = typeof document.activeElement === 'object' && document.activeElement !== null &&
-          typeof root.contains === 'function' && root.contains(document.activeElement);
+        const hasFocus = isEditing();
         const dirty = isDirty();
 
         doc = parsed;
@@ -1735,37 +1804,8 @@
         }
         applyChrome();
 
-        const refreshOpenTriggers = () => {
-          if (activeTriggerSheet) activeTriggerSheet.refresh();
-          if (!triggerPopover.hidden && activeTriggerBlockIndex >= 0 && blockInputs[activeTriggerBlockIndex]) {
-            evaluateTriggers(activeTriggerBlockIndex, blockInputs[activeTriggerBlockIndex], false);
-          }
-        };
-
-        if (sameDoc && !modeChanged && !parsed.readOnly && (dirty || hasFocus || saving)) {
-          refreshOpenTriggers();
-          return;
-        }
-        const nextBlocks = parseMarkdown(parsed.markdown).map(initBlock);
-        if (!parsed.readOnly && nextBlocks.length === 0) {
-          nextBlocks.push(initBlock({ kind: 'paragraph', text: '' }));
-        }
-        const nextMarkdown = renderMarkdown(nextBlocks);
-        if (sameDoc && !modeChanged && parsed.title === savedTitle && nextMarkdown === savedMarkdown) {
-          refreshOpenTriggers();
-          return;
-        }
-        cancelInFlightSave();
-        currentTitle = parsed.title;
-        savedTitle = parsed.title;
-        savedMarkdown = nextMarkdown;
-        blocks = nextBlocks;
-        activeBlockIndex = -1;
-        titleInput.value = currentTitle;
-        closeSlash();
-        closeTriggerUI(false, false);
-        renderBlocks();
-        updateStatus();
+        const held = !parsed.readOnly && (dirty || saving || (hasFocus && !parsed.revision));
+        showText(!sameDoc || modeChanged, held);
       },
       dispose() {
         disposed = true;

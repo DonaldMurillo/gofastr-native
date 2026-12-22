@@ -29,7 +29,7 @@ func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
 	catalog := filepath.Join(dir, "BlockEditorCatalog.swift")
 	catalogSrc := `func installBlockEditor() {
     GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
-        save: { _, _, _ in "{\"ok\":true}" },
+        save: { _, _, _, _ in "{\"ok\":true}" },
         cancel: { _ in }
     )
     MobileComponentExtensions.install([GofastrBlockEditorComponent.self])
@@ -120,6 +120,7 @@ let invalidPayloads = [
     "{\"id\":\"d1\",\"saveSession\":\"https://example.com/save\"}",
     "{\"id\":\"d1\",\"saveSession\":\"blk-\"}",
     "{\"id\":\"d1\",\"saveSession\":\"blk-../bad\"}",
+    "{\"id\":\"d1\",\"revision\":\"bad revision\"}",
     "{\"id\":\"d1\",\"saveSession\":\"not-blk\"}"
 ]
 for bad in invalidPayloads {
@@ -141,10 +142,12 @@ let coordinator = GofastrBlockEditorSaveCoordinator(
 )
 
 var saveCalls: [(String, String, String)] = []
+var saveRevisions: [String] = []
 var cancelCalls: [String] = []
 var nextSaveResponse = "{\"ok\":true}"
 let bridge = IOSBlockEditorBridge(
-    save: { s, t, m in
+    save: { s, r, t, m in
+        saveRevisions.append(r)
         saveCalls.append((s, t, m))
         return nextSaveResponse
     },
@@ -154,10 +157,10 @@ let bridge = IOSBlockEditorBridge(
 )
 
 // Guarded when readOnly, empty session, invalid session, or nil bridge.
-expect(!coordinator.startSave(readOnly: true, session: "blk-1", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _ in }), "readOnly blocked")
-expect(!coordinator.startSave(readOnly: false, session: "", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _ in }), "empty session blocked")
-expect(!coordinator.startSave(readOnly: false, session: "bad", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _ in }), "invalid session blocked")
-expect(!coordinator.startSave(readOnly: false, session: "blk-1", title: "T", markdown: "M", bridge: nil, onStart: {}, onComplete: { _, _, _ in }), "nil bridge blocked")
+expect(!coordinator.startSave(readOnly: true, session: "blk-1", revision: "", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "readOnly blocked")
+expect(!coordinator.startSave(readOnly: false, session: "", revision: "", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "empty session blocked")
+expect(!coordinator.startSave(readOnly: false, session: "bad", revision: "", title: "T", markdown: "M", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "invalid session blocked")
+expect(!coordinator.startSave(readOnly: false, session: "blk-1", revision: "", title: "T", markdown: "M", bridge: nil, onStart: {}, onComplete: { _, _, _, _ in }), "nil bridge blocked")
 expect(saveCalls.isEmpty, "zero calls on guarded attempts")
 
 // Save success + duplicate-save guard.
@@ -166,38 +169,43 @@ var completions: [(Bool, String, String)] = []
 let started1 = coordinator.startSave(
     readOnly: false,
     session: "blk-ok1",
+    revision: "r1",
     title: "Title 1",
     markdown: "# Body 1",
     bridge: bridge,
     onStart: { startedCount += 1 },
-    onComplete: { ok, t, m in completions.append((ok, t, m)) }
+    onComplete: { ok, t, m, _ in completions.append((ok, t, m)) }
 )
 expect(started1 && coordinator.isSaving && startedCount == 1, "save 1 started")
 let dup = coordinator.startSave(
     readOnly: false,
     session: "blk-ok1",
+    revision: "r1",
     title: "Title 1",
     markdown: "# Body 1",
     bridge: bridge,
     onStart: { startedCount += 1 },
-    onComplete: { ok, t, m in completions.append((ok, t, m)) }
+    onComplete: { ok, t, m, _ in completions.append((ok, t, m)) }
 )
 expect(!dup && startedCount == 1 && workQueue.count == 1, "duplicate save blocked")
 workQueue.removeFirst()()
 expect(saveCalls.count == 1 && saveCalls[0].0 == "blk-ok1" && saveCalls[0].1 == "Title 1" && saveCalls[0].2 == "# Body 1", "bridge save args")
 mainQueue.removeFirst()()
 expect(!coordinator.isSaving && completions.count == 1 && completions[0].0 == true, "save 1 succeeded")
+expect(saveRevisions == ["r1"], "save carries the revision")
+expect(GofastrBlockEditorSaveCoordinator.parseResponse("{\"ok\":true,\"revision\":\"r7\"}") == (true, "r7"), "revision parsed")
 
 // Save error response.
 nextSaveResponse = "{\"ok\":false,\"error\":\"disk full\"}"
 let started2 = coordinator.startSave(
     readOnly: false,
     session: "blk-err1",
+    revision: "r1",
     title: "Title 2",
     markdown: "M2",
     bridge: bridge,
     onStart: {},
-    onComplete: { ok, t, m in completions.append((ok, t, m)) }
+    onComplete: { ok, t, m, _ in completions.append((ok, t, m)) }
 )
 expect(started2, "save 2 started")
 workQueue.removeFirst()()
@@ -209,11 +217,12 @@ nextSaveResponse = "{\"ok\":true}"
 let started3 = coordinator.startSave(
     readOnly: false,
     session: "blk-cancel1",
+    revision: "r1",
     title: "Title 3",
     markdown: "M3",
     bridge: bridge,
     onStart: {},
-    onComplete: { ok, t, m in completions.append((ok, t, m)) }
+    onComplete: { ok, t, m, _ in completions.append((ok, t, m)) }
 )
 expect(started3 && coordinator.isSaving, "save 3 started")
 workQueue.removeFirst()()
@@ -228,16 +237,32 @@ expect(completions.count == 2, "stale completion ignored by generation fence")
 let started4 = coordinator.startSave(
     readOnly: false,
     session: "blk-dispose1",
+    revision: "r1",
     title: "Title 4",
     markdown: "M4",
     bridge: bridge,
     onStart: {},
-    onComplete: { ok, t, m in completions.append((ok, t, m)) }
+    onComplete: { ok, t, m, _ in completions.append((ok, t, m)) }
 )
 expect(started4, "save 4 started")
 coordinator.dispose(bridge: bridge)
 expect(cancelCalls == ["blk-cancel1", "blk-dispose1"], "dispose notifies bridge.cancel")
-expect(!coordinator.startSave(readOnly: false, session: "blk-after", title: "Title 5", markdown: "M5", bridge: bridge, onStart: {}, onComplete: { _, _, _ in }), "disposed blocks save")
+expect(!coordinator.startSave(readOnly: false, session: "blk-after", revision: "", title: "Title 5", markdown: "M5", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "disposed blocks save")
+
+var base = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
+expect(base.take(title: "T", markdown: "Two", revision: "r2", currentTitle: "T", currentMarkdown: "One", held: false) && base.revision == "r2", "clean editor shows newer text")
+expect(!base.take(title: "T", markdown: "Three", revision: "r3", currentTitle: "T", currentMarkdown: "Mine", held: true) && base.outdated && base.revision == "r2", "unsaved text keeps its revision")
+expect(!base.take(title: "T", markdown: "Two", revision: "r4", currentTitle: "T", currentMarkdown: "Mine", held: true) && !base.outdated && base.revision == "r4", "same text moves the revision")
+base.saved(title: "T", markdown: "Mine", revision: "r5")
+expect(base.revision == "r5" && base.markdown == "Mine", "a save moves the revision")
+base.saved(title: "T", markdown: "Mine 2", revision: "")
+expect(base.revision == "r5", "a save without a revision keeps it")
+expect(!base.take(title: "T", markdown: "Landed", revision: "r6", currentTitle: "T", currentMarkdown: "Landed", held: true) && base.revision == "r6", "a save that landed is recognized")
+expect(!base.take(title: "T", markdown: "Other", revision: "", currentTitle: "T", currentMarkdown: "Mine", held: true) && !base.outdated, "no revisions, no notice")
+let oldBlocks = GofastrBlockMarkdown.parse("One\n\nTwo")
+let newBlocks = GofastrBlockMarkdown.parse("Zero\n\nOne\n\nTwo")
+expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: newBlocks) == 2, "follows its block")
+expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: GofastrBlockMarkdown.parse("Gone")) == 0, "stays in range")
 
 // 4. Triggers, ToolbarActions decoding & validation.
 let richPayload = """

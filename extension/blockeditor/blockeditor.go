@@ -135,7 +135,11 @@ type ToolbarAction struct {
 
 // Document configures one block-editor component instance.
 type Document struct {
-	ID             string          `json:"id"`
+	ID string `json:"id"`
+	// Revision names the version of Title and Markdown. The editor sends the
+	// revision its text started from with every save, so a handler can refuse
+	// to overwrite newer text.
+	Revision       string          `json:"revision,omitempty"`
 	Title          string          `json:"title,omitempty"`
 	Subtitle       string          `json:"subtitle,omitempty"`
 	Badge          string          `json:"badge,omitempty"`
@@ -302,6 +306,9 @@ func checkEventBindings(doc Document, destinations, actions map[string]string) e
 func Validate(doc Document) error {
 	if !behavior.SafeToken(doc.ID) || len(doc.ID) > MaxIDBytes {
 		return errors.New("blockeditor: invalid document id")
+	}
+	if doc.Revision != "" && !validRevision(doc.Revision) {
+		return errors.New("blockeditor: invalid revision")
 	}
 	if !plainLine(doc.Title, MaxTitleBytes) {
 		return errors.New("blockeditor: invalid title")

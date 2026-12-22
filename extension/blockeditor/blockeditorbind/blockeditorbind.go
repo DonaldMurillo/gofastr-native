@@ -5,9 +5,10 @@ package blockeditorbind
 import "github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
 
 // Save delivers a document save request to the registered Go handler and
-// returns compact JSON {"ok":true} or {"ok":false,"error":"..."}.
-func Save(session, title, markdown string) string {
-	return blockeditor.Save(session, title, markdown)
+// returns compact JSON: {"ok":true}, {"ok":true,"revision":"..."} or
+// {"ok":false,"error":"..."}.
+func Save(session, revision, title, markdown string) string {
+	return blockeditor.SaveRevision(session, revision, title, markdown)
 }
 
 // Cancel cancels any in-flight save for session and records cancellation in Go.
