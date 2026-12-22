@@ -55,13 +55,14 @@ when you made the change.
   repository also enrolls the PR automatically.
 - Merge only with `ready-to-merge` on, no blocking label, and a review of the
   latest commit that has nothing left to fix, including points in the review's
-  body. Reply to every thread and resolve it first. The `merge labels` status
-  stays pending until the labels allow a merge:
+  body. Reply to every thread and resolve it first. A pre-tool hook
+  (`scripts/merge-gate.sh`) refuses the merge until the labels allow it and
+  every thread is resolved. The labels:
   - `agent-working` (blocks): the author sets it on opening the PR and before
     each round of changes.
   - `ready-to-merge`: when finished, the author takes `agent-working` off and
-    sets this, after the last push's `Merge labels` run ends. A push or a reopen
-    removes it. The merger never sets it on a PR another agent is still
+    sets this. A push makes it stale: take it off and add it again once the
+    new commits are reviewed. The merger never sets it on a PR another agent is still
     writing. On a PR with no author at work, such as Dependabot's, the reviewer
     sets it after reviewing.
   - `changes-needed` (blocks): the reviewer found something to fix. The author
@@ -70,6 +71,8 @@ when you made the change.
     comes off only after they answer.
   - `review-follow-up`: an issue for a review point the owner agreed to
     postpone. Every postponed point has one.
+- If the owner tells you in the conversation to merge anyway, quote them:
+  `MERGE_PERMISSION='<their words>' gh pr merge <number>`.
 - Follow linked issue comments, PR comments and reviews, and checks on the
   current head. Act on relevant feedback and failing CI without waiting for
   another request. Resume using GitHub's current state after an interruption.

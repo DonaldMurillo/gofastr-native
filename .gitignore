@@ -9,6 +9,10 @@
 /cmd/gofastr-native/gofastr-native
 /cmd/gofastr-native/gofastr-native.exe
 
+# Default output of go build ./cmd/mergegate
+/mergegate
+/mergegate.exe
+
 # Local development against a gofastr checkout (see go.work.example)
 go.work
 go.work.sum
