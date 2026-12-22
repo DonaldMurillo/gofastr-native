@@ -227,7 +227,8 @@ unsaved text. Set `Document.AutoSave` to save on its own:
   flight finishes first, and the last one then starts from its revision. This
   save has `SaveRequest.Leaving` set.
 
-A failed save is tried again after the next change or the next refresh of the
+A failed save is tried again after 5 seconds, then after twice as long each time
+up to a minute, and at once after the next change or the next refresh of the
 document. If newer text is waiting, the editor stops trying until the person
 acts, because the handler would refuse the text again.
 
@@ -245,7 +246,7 @@ if kept, ok := unsaved["doc-1"]; ok {
 ```
 
 An editor reads `Draft` only when it opens. With `AutoSave`, a screen reader
-hears about failed saves but not about every finished one.
+hears about the first failed save of a series but not about every try.
 
 ## Accessibility
 

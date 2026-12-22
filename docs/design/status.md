@@ -13,15 +13,20 @@
 - **Typing beside newer text** (`extension/blockeditor`): a space at the end of
   the text and a new empty paragraph no longer hold newer text back. The block
   being typed in keeps them, on all three.
+- **Failed saves** (`extension/blockeditor`): with `Document.AutoSave`, the same
+  text is tried again after 5, 10, 20 and 40 seconds and then every minute, on
+  all three. While newer text is waiting the editor does not try.
 - **Undo**: on UIKit a deleted label can be undone. Android and WebView have no
   such undo.
 - **Verification**: the UIKit editor tests cover the cursor, undo, the toolbar's
   tint, the background, suggestions, typed spaces and keeping the typed line in
   view. CI runs them from here on. Its iOS extension job skipped every
   `TestUIKitEditor` test before. The WebView tests cover suggestions and typed
-  spaces. The cursor, suggestions and typed spaces were checked in an app on an
-  Android emulator (API 34). These fixes on a simulator or a physical
-  device are **NOT RUN**.
+  spaces. The WebView, Java and UIKit tests cover failed saves. The cursor,
+  suggestions and typed spaces were checked in an app on an Android emulator
+  (API 34). All but the failed saves were checked in the same app on an iPhone 17
+  Pro simulator (iOS 26.5), in dark mode. Failed saves in an app, light mode and
+  physical devices are **NOT RUN**.
 
 ## v0.13.0
 

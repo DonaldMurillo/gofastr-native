@@ -235,7 +235,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private final BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
         private final BlockEditorCore.AutoSave autoSave = new BlockEditorCore.AutoSave();
         private final Runnable autoSaveTimer = () -> {
-            if (doc != null && doc.autoSave && isDirty()) triggerSave();
+            if (doc != null && doc.autoSave && isDirty() && autoSave.mayTry(base.waiting)) triggerSave();
         };
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
@@ -291,7 +291,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
             styleChip(saveButton);
             host.identifyView(saveButton, "gofastr.blockeditor.save");
-            saveButton.setOnClickListener(v -> triggerSave());
+            saveButton.setOnClickListener(v -> {
+                if (!saveCoordinator.isSaving()) autoSave.pressed();
+                triggerSave();
+            });
             LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             saveLp.setMarginStart(host.dp(8));
@@ -1344,10 +1347,15 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                                 // The text the app sent was the text being saved.
                                 if (!isDirty()) return;
                             }
-                            statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+                            statusView.setAccessibilityLiveRegion(autoSave.firstFailure()
+                                ? View.ACCESSIBILITY_LIVE_REGION_POLITE : View.ACCESSIBILITY_LIVE_REGION_NONE);
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
                             showWaitingText();
+                            if (doc.savesItself()) {
+                                host.removeCallbacks(autoSaveTimer);
+                                host.postDelayed(autoSaveTimer, autoSave.retryDelayMillis());
+                            }
                             scheduleAutoSave();
                         }
                     }
