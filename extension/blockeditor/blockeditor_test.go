@@ -1730,6 +1730,11 @@ assert.equal(areas()[1].selectionStart, 19);
 instance.update(component({ revision: 'r3', markdown: '~~~\n' + al + '\n~~~\n\n[@Al](/p/2)' }));
 assert.ok(areas().some(a => a.value.includes('[@Al](/p/2)')));
 assert.throws(() => instance.update(component({ tokens: [{ label: ' ', text: 'x' }] })));
+const links = Array.from({ length: 500 }, (_, i) => ({ label: 'a' + i, text: '[a](/' + i + ')' }));
+const began = Date.now();
+instance.update(component({ id: 'd2', tokens: links, markdown: '[a](/0) '.repeat(5000) + links.map(l => l.text).join(' ') }));
+assert.ok(areas()[0].value.endsWith('a498 a499'));
+assert.ok(Date.now() - began < 5000, 'a long text with many links is not searched over and over');
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	if output, err := runNode(t, node, harness); err != nil {
