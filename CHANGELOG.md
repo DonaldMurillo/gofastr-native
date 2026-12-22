@@ -29,6 +29,8 @@ This repository holds two Go modules, tagged separately:
 - UIKit block editor: the suggestion list for `@` and other triggers opens right
   below the block being typed in and scrolls into view. It opened below the last
   block, under the keyboard.
+- Android block editor: Save and the insert buttons follow the screen's theme.
+  On a dark screen with the phone in light mode they were light gray.
 
 ### Terminal apps (`tui/v0.13.0`)
 

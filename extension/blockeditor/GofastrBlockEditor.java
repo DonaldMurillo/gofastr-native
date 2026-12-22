@@ -267,6 +267,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveButton.setContentDescription("Save document");
             saveButton.setAllCaps(false);
             saveButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            styleChip(saveButton);
             host.identifyView(saveButton, "gofastr.blockeditor.save");
             saveButton.setOnClickListener(v -> triggerSave());
             LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
@@ -571,8 +572,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 chip.setAllCaps(false);
                 chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 chip.setTypeface(Typeface.DEFAULT_BOLD);
-                chip.setTextColor(host.accent());
-                chip.setBackground(roundedBox(accentTint(), host.dp(16), Math.max(1, host.dp(1)), accentBorder()));
+                styleChip(chip);
                 chip.setMinWidth(0);
                 chip.setMinimumWidth(0);
                 chip.setMinHeight(0);
@@ -682,6 +682,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 btn.setMinWidth(0);
                 btn.setMinimumWidth(0);
+                styleChip(btn);
                 btn.setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6));
                 host.identifyView(btn, "gofastr.blockeditor.insert." + spec[1]);
                 final String kind = spec[1];
@@ -1280,6 +1281,12 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     }
                 }
             );
+        }
+
+        /** The platform's button background follows the phone, not the screen's theme. */
+        private void styleChip(Button button) {
+            button.setTextColor(host.accent());
+            button.setBackground(roundedBox(accentTint(), host.dp(16), Math.max(1, host.dp(1)), accentBorder()));
         }
 
         private int surfaceTint() {
