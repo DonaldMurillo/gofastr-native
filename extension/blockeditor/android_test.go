@@ -292,6 +292,10 @@ public final class BlockEditorCoreTest {
         base.saved("T", "Mine", "r8");
         check(base.waiting, "text that arrived during a save still waits");
         check(base.offer("T", "Newest", "r9", "T", "Mine", false) && "r9".equals(base.revision), "waiting text shows once nothing holds it");
+        base.saving();
+        base.offer("T", "Sent", "r10", "T", "Sent and more", true);
+        base.saved("T", "Sent", "r10");
+        check(!base.waiting, "a save's own text is not newer");
 
         base.set("T", "One\n\nTwo", "r1");
         check(base.settled("T", BlockEditorCore.parseMarkdown("One\n\nTwo")), "loaded text is settled");

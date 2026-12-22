@@ -89,7 +89,8 @@ final class BlockEditorCore {
         void saved(String title, String markdown, String revision) {
             boolean newer = waiting && !overtaken;
             set(title, markdown, revision.isEmpty() ? this.revision : revision);
-            waiting = newer;
+            // The app may have sent this save's own text before its reply arrived.
+            waiting = newer && !waitingRevision.equals(this.revision);
         }
 
         /**

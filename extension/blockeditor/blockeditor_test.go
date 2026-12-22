@@ -1421,6 +1421,27 @@ await settle();
 await tick();
 assert.deepEqual(values(), ['After the save']);
 assert.equal(statusEl.textContent, 'Saved');
+// Nor when the save is refused, or never reaches the app.
+nextFetchHandler = async () => { show('s9', 'After a refusal'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: false }) }; };
+saveBtn.dispatch('click');
+await settle();
+await tick();
+assert.deepEqual(values(), ['After a refusal']);
+nextFetchHandler = async () => { show('s10', 'After a failure'); throw new Error('offline'); };
+saveBtn.dispatch('click');
+await settle();
+await tick();
+assert.deepEqual(values(), ['After a failure']);
+// The save's own text is not a newer version, even with more typed since.
+type(0, 'Mine');
+nextFetchHandler = async () => { type(0, 'Mine too'); show('s11', 'Mine'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 's11' }) }; };
+saveBtn.dispatch('click');
+await settle();
+await tick();
+assert.deepEqual(values(), ['Mine too']);
+assert.equal(statusEl.textContent, 'Unsaved changes');
+type(0, 'Mine');
+document.activeElement = null;
 nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
 // The cursor stays with its paragraph, keeps a selection, and skips dividers.
 show('u1', 'One\n\nTwo');

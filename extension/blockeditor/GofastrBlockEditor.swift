@@ -53,7 +53,8 @@ struct GofastrBlockEditorTextBase {
         self.title = title
         self.markdown = markdown
         if !revision.isEmpty { self.revision = revision }
-        waiting = waiting && !overtaken
+        // The app may have sent this save's own text before its reply arrived.
+        waiting = waiting && !overtaken && waitingRevision != self.revision
     }
 
     /// Reports whether the editor shows exactly its saved text. Saving drops
@@ -2735,6 +2736,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if saveCoordinator.isSaving || isDirty() { return true }
         let composing = ([titleView] + rowViews.values.compactMap { $0.textView }).contains { $0.markedTextRange != nil }
         if composing { return true }
+        // An open menu acts on a block of the text it was opened for.
+        if (isPresentingSlash || isPresentingTriggerSheet) && !(document.revision ?? "").isEmpty { return true }
         return isActivelyEditing() && ((document.revision ?? "").isEmpty || !base.settled(title: currentTitle, blocks: blocks))
     }
 
@@ -2815,7 +2818,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
         refreshNumbers()
         if let focus {
+            // A text view that takes focus scrolls to its cursor in its next
+            // layout, even for someone reading elsewhere.
+            let scroll = enclosingScrollView()
+            let offset = scroll?.contentOffset
             focusRow(blockID: focus.id, cursorLocation: focus.cursor, scroll: false)
+            rowViews[focus.id]?.textView?.layoutIfNeeded()
+            if let scroll, let offset, scroll.contentOffset != offset { scroll.contentOffset = offset }
         } else if activeBlockIndex() == nil {
             activeBlockID = nil
             toolbar.setBlockControlsEnabled(false)
@@ -3182,6 +3191,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     UIAccessibility.post(notification: .announcement, argument: "Document saved")
                 } else {
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
+                    self.showWaitingText()
                     UIAccessibility.post(notification: .announcement, argument: "Save failed")
                 }
             }
@@ -3863,6 +3873,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 self.activeTriggerSheet = nil
                 self.dismissedTriggerKey = "\(blockID.uuidString):\(match.trigger.prefix)@\(match.replaceRange.location)"
                 self.rowViews[blockID]?.textView?.becomeFirstResponder()
+                self.showWaitingText()
             }
         )
         activeTriggerSheet = sheet
@@ -4000,6 +4011,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 if let targetIdx, self.blocks.indices.contains(targetIdx) {
                     self.rowViews[self.blocks[targetIdx].id]?.textView?.becomeFirstResponder()
                 }
+                self.showWaitingText()
             }
         )
         activeSlashMenu = menu
@@ -4069,6 +4081,12 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             r = current.next
         }
         return nil
+    }
+
+    private func enclosingScrollView() -> UIScrollView? {
+        var parent = root.superview
+        while let current = parent, !(current is UIScrollView) { parent = current.superview }
+        return parent as? UIScrollView
     }
 
     private func scrollCaretIntoView(_ textView: UITextView) {
