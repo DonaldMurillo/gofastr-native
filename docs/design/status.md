@@ -13,6 +13,21 @@ WebView:
   from, shows "Newer version available", and sends that old revision with the
   save, so the app can refuse to overwrite newer text.
 - **Without a revision**: a focused editor still ignores new text.
+- **During a save**: a refresh is judged once the save has ended, so a late
+  answer neither moves the editor back to an older revision nor hides that the
+  save was undone elsewhere.
+- **UIKit suggestions**: the inline list for `@` and other triggers sits below
+  the block being typed in instead of below the whole document. A composable
+  view now ends above the keyboard, so the list can scroll into view.
+
+Navigation during a live refresh (`render/android`):
+- **`OpenGate`** decides which open may still change the screen. A tap replaces
+  a refresh that opens its screen again, leaving a screen cancels its refresh,
+  and a tab is selected once its first screen arrives. `TestAndroidOpenGateJVM`
+  covers the order of events.
+- **Still open**: when Android recreates the activity, for example after it
+  ended the app in the background, only the last route comes back. That screen
+  has no Back button.
 - **Verification**: `TestRevisionTravelsWithTheText` and the Java and WebView editor tests cover the
   revision, the text kept or replaced, and the cursor's block. `TestUIKitEditorRevisions` and
   `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
