@@ -399,13 +399,22 @@ struct GofastrBlockEditorTextBase {
     static func withTypedSpaces(_ text: String, from mine: GofastrEditorBlock) -> String {
         guard mine.kind == .quote || mine.kind == .callout else { return withOuterSpaces(text, around: mine.text) }
         let stored = mine.storedText
+        if stored == mine.text { return text }
         let typed = mine.text.components(separatedBy: "\n")
-        let newline = UInt16(10)
         var lines = text.components(separatedBy: "\n")
+        let follower = GofastrTextFollower(from: stored, to: text)
+        // Where each line ends in the old text and in the new one.
         var end = -1
+        var at = 0
+        var lineEnd = lines[0].utf16.count
         for (i, kept) in stored.components(separatedBy: "\n").enumerated() {
             end += kept.utf16.count + 1
-            let at = text.utf16.prefix(follow(end, from: stored, to: text)).filter { $0 == newline }.count
+            if typed[i] == kept { continue }
+            let to = follower.follow(end)
+            while lineEnd < to {
+                at += 1
+                lineEnd += lines[at].utf16.count + 1
+            }
             if kept.isEmpty == lines[at].isEmpty, lines[at].last?.isWhitespace != true {
                 lines[at] += typed[i].dropFirst(kept.count)
             }
@@ -433,21 +442,41 @@ struct GofastrBlockEditorTextBase {
 
     /// Where a UTF-16 offset in a text is after the text around it changed.
     static func follow(_ offset: Int, from old: String, to next: String) -> Int {
-        let a = Array(old.utf16), b = Array(next.utf16)
-        // Whether at is between the two halves of a character such as an emoji.
-        func splits(_ text: [UInt16], _ at: Int) -> Bool {
-            at > 0 && at < text.count && UTF16.isLeadSurrogate(text[at - 1]) && UTF16.isTrailSurrogate(text[at])
-        }
+        GofastrTextFollower(from: old, to: next).follow(offset)
+    }
+}
+
+/// Tells where UTF-16 offsets in a text are after the text around them changed.
+struct GofastrTextFollower {
+    private let next: [UInt16]
+    private let oldCount: Int
+    private let start: Int
+    private let end: Int
+
+    init(from old: String, to new: String) {
+        let a = Array(old.utf16), b = Array(new.utf16)
         let shared = min(a.count, b.count)
         var start = 0
         while start < shared, a[start] == b[start] { start += 1 }
-        if splits(a, start) || splits(b, start) { start -= 1 }
-        if offset <= start { return offset }
+        if Self.splits(a, start) || Self.splits(b, start) { start -= 1 }
         var end = 0
         while end < shared - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
-        if splits(a, a.count - end) || splits(b, b.count - end) { end -= 1 }
-        let at = offset >= a.count - end ? max(0, offset + b.count - a.count) : min(offset, b.count - end)
-        return splits(b, at) ? at - 1 : at
+        if Self.splits(a, a.count - end) || Self.splits(b, b.count - end) { end -= 1 }
+        self.next = b
+        self.oldCount = a.count
+        self.start = start
+        self.end = end
+    }
+
+    /// Whether at is between the two halves of a character such as an emoji.
+    private static func splits(_ text: [UInt16], _ at: Int) -> Bool {
+        at > 0 && at < text.count && UTF16.isLeadSurrogate(text[at - 1]) && UTF16.isTrailSurrogate(text[at])
+    }
+
+    func follow(_ offset: Int) -> Int {
+        if offset <= start { return offset }
+        let at = offset >= oldCount - end ? max(0, offset + next.count - oldCount) : min(offset, next.count - end)
+        return Self.splits(next, at) ? at - 1 : at
     }
 }
 

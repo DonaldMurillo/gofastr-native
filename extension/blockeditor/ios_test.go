@@ -520,6 +520,11 @@ expect(GofastrBlockMarkdown.render(GofastrBlockEditorTextBase.keep(lineBreak, in
 let quote = GofastrEditorBlock(kind: .quote, text: "One \nTwo")
 expect(GofastrBlockEditorTextBase.withTypedSpaces("One\nTwo more", from: quote) == "One \nTwo more", "a space inside a quote stays when another line changed")
 expect(GofastrBlockEditorTextBase.withTypedSpaces("Zero\nOne\nTwo", from: quote) == "Zero\nOne \nTwo", "also when its line moved")
+let manyLines = (0..<20000).map { "Line \($0)" }
+let spacedLines = manyLines.joined(separator: " \n")
+let quoteStarted = Date()
+expect(GofastrBlockEditorTextBase.withTypedSpaces(manyLines.joined(separator: "\n") + "\nmore", from: GofastrEditorBlock(kind: .quote, text: spacedLines)) == spacedLines + "\nmore", "every line of a long quote keeps its space")
+expect(Date().timeIntervalSince(quoteStarted) < 10, "a long quote is not searched once for every line")
 expect(GofastrBlockEditorTextBase.withOuterSpaces("One more", around: " One\n") == " One more\n", "also around newer words")
 expect(GofastrBlockEditorTextBase.withOuterSpaces("New", around: "  ") == "New", "but not from an empty text")
 typing[1].text = "Two "

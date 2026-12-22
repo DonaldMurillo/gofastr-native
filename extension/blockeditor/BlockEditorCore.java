@@ -450,13 +450,20 @@ final class BlockEditorCore {
         static String withTypedSpaces(String text, Block mine) {
             if (!"quote".equals(mine.kind) && !"callout".equals(mine.kind)) return withOuterSpaces(text, mine.text);
             String stored = mine.storedText();
+            if (stored.equals(mine.text)) return text;
             String[] kept = stored.split("\n", -1);
             String[] typed = mine.text.split("\n", -1);
             String[] lines = text.split("\n", -1);
+            Follower follower = new Follower(stored, text);
+            // Where each line ends in the old text and in the new one.
             int end = -1;
+            int at = 0;
+            int lineEnd = lines[0].length();
             for (int i = 0; i < typed.length; i++) {
                 end += kept[i].length() + 1;
-                int at = text.substring(0, follow(end, stored, text)).split("\n", -1).length - 1;
+                if (typed[i].equals(kept[i])) continue;
+                int to = follower.follow(end);
+                while (lineEnd < to) lineEnd += lines[++at].length() + 1;
                 boolean spaced = !lines[at].isEmpty() && Character.isWhitespace(lines[at].charAt(lines[at].length() - 1));
                 if (kept[i].isEmpty() == lines[at].isEmpty() && !spaced) lines[at] += typed[i].substring(kept[i].length());
             }
@@ -497,16 +504,33 @@ final class BlockEditorCore {
 
         /** Where an offset in a text is after the text around it changed. */
         static int follow(int offset, String old, String next) {
-            int shared = Math.min(old.length(), next.length());
-            int start = 0;
-            while (start < shared && old.charAt(start) == next.charAt(start)) start++;
-            if (splits(old, start) || splits(next, start)) start--;
-            if (offset <= start) return offset;
-            int end = 0;
-            while (end < shared - start && old.charAt(old.length() - 1 - end) == next.charAt(next.length() - 1 - end)) end++;
-            if (splits(old, old.length() - end) || splits(next, next.length() - end)) end--;
-            int at = offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
-            return splits(next, at) ? at - 1 : at;
+            return new Follower(old, next).follow(offset);
+        }
+
+        /** Tells where offsets in a text are after the text around them changed. */
+        private static final class Follower {
+            private final String old;
+            private final String next;
+            private final int start;
+            private final int end;
+
+            Follower(String old, String next) {
+                this.old = old;
+                this.next = next;
+                int shared = Math.min(old.length(), next.length());
+                int same = 0;
+                while (same < shared && old.charAt(same) == next.charAt(same)) same++;
+                start = splits(old, same) || splits(next, same) ? same - 1 : same;
+                same = 0;
+                while (same < shared - start && old.charAt(old.length() - 1 - same) == next.charAt(next.length() - 1 - same)) same++;
+                end = splits(old, old.length() - same) || splits(next, next.length() - same) ? same - 1 : same;
+            }
+
+            int follow(int offset) {
+                if (offset <= start) return offset;
+                int at = offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
+                return splits(next, at) ? at - 1 : at;
+            }
         }
     }
 
