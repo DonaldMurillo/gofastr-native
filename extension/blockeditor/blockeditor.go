@@ -156,7 +156,8 @@ type Document struct {
 	// from, so saving it cannot overwrite newer text.
 	Draft *Draft `json:"draft,omitempty"`
 	// Tokens names links that show as their label, such as mentions already in
-	// Markdown. List only the ones the text contains.
+	// Markdown. List only the ones the text contains, and send them with it:
+	// an editor reads them when it shows a text.
 	Tokens         []Token         `json:"tokens,omitempty"`
 	Triggers       []Trigger       `json:"triggers,omitempty"`
 	ToolbarActions []ToolbarAction `json:"toolbarActions,omitempty"`

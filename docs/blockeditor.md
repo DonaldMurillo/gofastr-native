@@ -111,6 +111,9 @@ doc.Tokens = []blockeditor.Token{{Label: "@Alice", Text: "[@Alice](/person/1)"}}
 Every occurrence of `Text` outside a code block shows as `Label`, is deleted as
 a whole and is saved unchanged. Other links stay visible as Markdown.
 
+Send the list together with the text. An editor reads it when it shows a text,
+so a later change to `Tokens` alone does not redraw what is on screen.
+
 ## Markdown codec
 
 `ParseMarkdown` and `RenderMarkdown` (and the matching Swift, Java, and
