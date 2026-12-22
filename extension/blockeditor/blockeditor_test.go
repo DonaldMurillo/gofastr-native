@@ -1604,6 +1604,26 @@ assert.equal(timers.length, 1);
 nextFetchHandler = answer(true, 'r5');
 await fire();
 assert.deepEqual(bodies().map(b => b.revision), ['r4', 'r4']);
+// Text typed during a save that fails is tried once.
+let fail;
+nextFetchHandler = () => new Promise((_, r) => { fail = r; });
+type('Slow');
+await fire();
+type('Slow and more');
+fail(new Error('offline'));
+await settle();
+assert.equal(status(), 'Save failed');
+assert.equal(timers.length, 1);
+nextFetchHandler = async () => { throw new Error('offline'); };
+await fire();
+assert.equal(timers.length, 0);
+assert.deepEqual(bodies().map(b => b.markdown), ['Slow', 'Slow and more']);
+// Turning AutoSave off stops the timer, and turning it on starts one.
+type('Switched');
+instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline', autoSave: false }));
+assert.equal(timers.length, 0);
+instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline' }));
+assert.equal(timers.length, 1);
 // Refused text waits for the reader.
 nextFetchHandler = async () => { instance.update(component({ id: 'd1', revision: 'r9', markdown: 'Theirs' })); return answer(false)(); };
 type('Mine');

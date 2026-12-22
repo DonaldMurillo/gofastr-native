@@ -2907,8 +2907,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     private func scheduleAutoSave() {
-        guard !disposed, document.savesItself, !saveCoordinator.isSaving else { return }
-        guard isDirty() else {
+        guard !disposed, !saveCoordinator.isSaving else { return }
+        guard document.savesItself, isDirty() else {
             autoSaveTimer?.cancel()
             autoSaveTimer = nil
             autoSave.reset()
@@ -3425,6 +3425,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                     }
                     self.updateStatusPill(text: "Save failed", color: .systemRed)
                     self.showWaitingText()
+                    self.scheduleAutoSave()
                     UIAccessibility.post(notification: .announcement, argument: "Save failed")
                 }
             }

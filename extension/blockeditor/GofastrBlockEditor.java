@@ -545,8 +545,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         private void scheduleAutoSave() {
-            if (disposed || !doc.savesItself() || saveCoordinator.isSaving()) return;
-            if (!isDirty()) {
+            if (disposed || saveCoordinator.isSaving()) return;
+            if (!doc.savesItself() || !isDirty()) {
                 host.removeCallbacks(autoSaveTimer);
                 autoSave.reset();
             } else if (autoSave.changed(currentTitle, BlockEditorCore.renderMarkdown(blocks), base.waiting)) {
@@ -1326,6 +1326,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
                             showWaitingText();
+                            scheduleAutoSave();
                         }
                     }
                 }
