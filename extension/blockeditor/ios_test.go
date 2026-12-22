@@ -677,6 +677,18 @@ func runChecks(_ e: EditorDriver) {
     e.areas[2].insertText("Y")
     check(e.areas[2].text == mention + "XY, thanks", "the cursor counts the whole link, got \(e.texts)")
 
+    // Suggestions open below the block being typed in, not below the document.
+    e.open("tray", "One\n\nTwo", extra: people)
+    e.type(" ", in: 0)
+    e.areas[0].insertText("@")
+    e.window.layoutIfNeeded()
+    func frame(_ view: UIView) -> CGRect { view.convert(view.bounds, to: nil) }
+    let tray = e.identified("gofastr.blockeditor.trigger.tray").first.map(frame) ?? .zero
+    check(tray.minY >= frame(e.areas[0]).maxY && tray.maxY <= frame(e.areas[1]).minY, "suggestions sit below their block, got \(tray) between \(frame(e.areas[0])) and \(frame(e.areas[1]))")
+    _ = e.areas[0].delegate?.textView?(e.areas[0], shouldChangeTextIn: NSRange(location: 5, length: 0), replacementText: "\n")
+    check(e.texts == ["One @", "", "Two"], "a new block goes below its own, got \(e.texts)")
+    check(e.identified("gofastr.blockeditor.trigger.tray").isEmpty, "suggestions close with a new block")
+
     // Undoing the edit shows the text that waited.
     e.open("undone", "One\n\nTwo")
     e.type("x", in: 1)

@@ -24,6 +24,12 @@ This repository holds two Go modules, tagged separately:
   revision the edit started from and returns the new one, so an app can refuse
   to overwrite newer text. `SaveRequest.Revision` and `SaveRevision` carry it.
 
+### Fixed
+
+- UIKit block editor: the suggestion list for `@` and other triggers opens right
+  below the block being typed in and scrolls into view. It opened below the last
+  block, under the keyboard.
+
 ### Terminal apps (`tui/v0.13.0`)
 
 - No changes since `tui/v0.12.0`.
