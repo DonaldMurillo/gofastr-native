@@ -13,7 +13,21 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/wsclient"
 )
+
+// reconnect delay, guarded for tests that shorten it.
+var (
+	testHooksMu              sync.RWMutex
+	signalReconnectBaseDelay = 600 * time.Millisecond
+)
+
+func getReconnectBaseDelay() time.Duration {
+	testHooksMu.RLock()
+	defer testHooksMu.RUnlock()
+	return signalReconnectBaseDelay
+}
 
 // SignalingConfig configures a Go-owned signaling WebSocket session.
 // AuthToken is stored exclusively in Go process memory and sent in the HTTP
@@ -42,7 +56,7 @@ type signalSessionEntry struct {
 	lastError     string
 	gen           uint64
 	cancel        context.CancelFunc
-	conn          *wsConn
+	conn          *wsclient.Conn
 	outbound      chan string
 	inbound       []string
 }
@@ -216,7 +230,7 @@ func (e *signalSessionEntry) start() {
 		prevCancel()
 	}
 	if prevConn != nil {
-		prevConn.closeWithCode(1000, "reconnect")
+		prevConn.CloseWithCode(1000, "reconnect")
 	}
 
 	go e.runLoop(ctx, gen, outbound)
@@ -238,7 +252,7 @@ func (e *signalSessionEntry) stop() {
 		prevCancel()
 	}
 	if prevConn != nil {
-		prevConn.closeWithCode(1000, "hangup")
+		prevConn.CloseWithCode(1000, "hangup")
 	}
 }
 
@@ -252,11 +266,11 @@ func isTerminalCloseCode(code int) bool {
 }
 
 func handshakeTerminalCode(err error) (int, bool) {
-	var hsErr *wsHandshakeError
+	var hsErr *wsclient.HandshakeError
 	if !errors.As(err, &hsErr) {
 		return 0, false
 	}
-	switch hsErr.statusCode {
+	switch hsErr.StatusCode {
 	case 401:
 		return 4401, true
 	case 403:
@@ -279,7 +293,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 		if ctx.Err() != nil {
 			return
 		}
-		conn, err := dialWS(ctx, e.wsURL, e.authToken, MaxSignalingMessageBytes)
+		conn, err := wsclient.Dial(ctx, e.wsURL, e.authToken, MaxSignalingMessageBytes)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -303,7 +317,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 		e.mu.Lock()
 		if e.gen != gen || ctx.Err() != nil {
 			e.mu.Unlock()
-			conn.closeWithCode(1000, "closed")
+			conn.CloseWithCode(1000, "closed")
 			return
 		}
 		e.conn = conn
@@ -319,13 +333,13 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 			for {
 				select {
 				case <-ctx.Done():
-					conn.closeWithCode(1000, "hangup")
+					conn.CloseWithCode(1000, "hangup")
 					return
 				case <-connDone:
 					return
 				case msg := <-outbound:
-					if err := conn.writeText(msg); err != nil {
-						conn.closeImmediate()
+					if err := conn.WriteText(msg); err != nil {
+						conn.CloseImmediate()
 						return
 					}
 				}
@@ -334,7 +348,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 
 		var closeCode int
 		for {
-			msg, code, readErr := conn.readTextMessage()
+			msg, code, readErr := conn.ReadText()
 			if readErr != nil {
 				closeCode = code
 				break
@@ -347,7 +361,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 		}
 
 		close(connDone)
-		conn.closeWithCode(1000, "")
+		conn.CloseWithCode(1000, "")
 		<-writerDone
 
 		e.mu.Lock()

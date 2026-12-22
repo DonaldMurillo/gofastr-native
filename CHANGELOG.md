@@ -5,6 +5,15 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Added
+
+- `extension/rtc/voice`: voice calls from a Go program on Windows, macOS and
+  Linux, such as a terminal app. It joins the same rooms as `extension/rtc` and
+  GoFastr's browser client, uses the default microphone and speaker, and needs
+  no C compiler. See [Voice calls without a WebView](docs/rtc.md#voice-calls-without-a-webview).
+
 ## v0.14.0 (2026-12-22)
 
 ### Upgrading

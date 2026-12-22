@@ -534,7 +534,7 @@ WebSocket wire protocol (`snapshot`, `roster`, `join`, `leave`, `signal`
 `offer`/`answer`/`ice`, `status`, `iceServers`). Go provides `Session`,
 `Participant`, `BuildSignalWSURL`, `Validate`, `Block`, `RegisterSignaling`,
 `Connect`, `Send`, `Poll`, `Close`, and `WebViewHandler` (`/_rtc/signal`),
-backed by a standard-library RFC 6455 WebSocket client (`wsclient.go`) with zero
+backed by a standard-library RFC 6455 WebSocket client (`internal/wsclient`) with zero
 external dependencies. Component payloads and WebSocket URLs carry zero bearer
 tokens or credential query parameters; `RegisterSignaling` refuses cleartext
 `ws://` whenever an `AuthToken` is set and sends `Authorization: Bearer` in the
@@ -590,6 +590,18 @@ in `CFG`, and mock `IOSRTCBridge` connect/send/poll/close tests).
 Android SDK, `rtcbind` stub, and `render/android` API 2 seams when
 `android.jar` is present. Live iOS Simulator, Android emulator, physical device,
 camera/microphone prompts, live WebRTC media, VoiceOver, and TalkBack runs are
+**NOT RUN**.
+
+`extension/rtc/voice` joins the same rooms from a Go program without a WebView,
+with voice only. Go tests connect up to three participants through a real
+`battery/rtc` server over real WebRTC connections and measure the tones each one
+hears. They cover muting, leaving, a missing microphone, joining from a second
+device, refused and finished rooms, and a dropped signaling connection.
+`TestCallWithChrome` runs a call with Chrome in both join orders, checks sound in
+both directions, and turns the browser's camera on twice; it is skipped where
+Chrome is not installed. `TestSystemAudio` opens the real microphone and speaker
+and runs only with `VOICE_DEVICE_TEST=1`. It passed on Windows 10. Device runs on
+macOS and Linux, and calls with Safari, Firefox and the phone adapters, are
 **NOT RUN**.
 
 ## v0.8.0
