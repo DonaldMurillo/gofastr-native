@@ -481,19 +481,27 @@ struct GofastrBlockEditorToken: Decodable, Equatable {
         var rest = stored[...]
         // Where each token is next, so no part of the text is searched twice.
         var next = known.map { stored.range(of: $0.text, options: .literal) }
+        let lengths = known.map { $0.text.utf8.count }
         while !rest.isEmpty {
-            var best: (range: Range<String.Index>, token: GofastrBlockEditorToken)?
-            for (n, token) in known.enumerated() {
-                if let last = next[n], last.lowerBound < rest.startIndex {
-                    next[n] = stored.range(of: token.text, options: .literal, range: rest.startIndex..<stored.endIndex)
+            let start = rest.startIndex
+            // The first token, and the longest of those that start together.
+            var best: (range: Range<String.Index>, index: Int)?
+            for n in next.indices {
+                guard var range = next[n] else { continue }
+                if range.lowerBound < start {
+                    next[n] = stored.range(of: known[n].text, options: .literal, range: start..<stored.endIndex)
+                    guard let later = next[n] else { continue }
+                    range = later
                 }
-                guard let range = next[n] else { continue }
-                if let found = best, (range.lowerBound, found.token.text.utf8.count) >= (found.range.lowerBound, token.text.utf8.count) { continue }
-                best = (range, token)
+                if let found = best {
+                    if range.lowerBound > found.range.lowerBound { continue }
+                    if range.lowerBound == found.range.lowerBound && lengths[n] <= lengths[found.index] { continue }
+                }
+                best = (range, n)
             }
             guard let best else { break }
-            if best.range.lowerBound > rest.startIndex { parts.append((String(rest[..<best.range.lowerBound]), nil)) }
-            parts.append((best.token.text, best.token))
+            if best.range.lowerBound > start { parts.append((String(rest[..<best.range.lowerBound]), nil)) }
+            parts.append((known[best.index].text, known[best.index]))
             rest = rest[best.range.upperBound...]
         }
         if !rest.isEmpty { parts.append((String(rest), nil)) }
