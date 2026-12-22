@@ -53,6 +53,21 @@ when you made the change.
   Use `Fixes #number` for a complete fix and a regular issue link for partial
   work. The label enrolls a PR from any branch. A `codex/` branch in this
   repository also enrolls the PR automatically.
+- Merge only with `ready-to-merge` on, no blocking label, and a review of the
+  latest commit that has nothing left to fix, including points in the review's
+  body. Reply to every thread and resolve it first. The `merge labels` status
+  stays pending until the labels allow a merge:
+  - `agent-working` (blocks): the author sets it on opening the PR and before
+    each round of changes.
+  - `ready-to-merge`: the author sets it when finished. A push or a reopen
+    removes it. The merger never sets it on a PR another agent is still
+    writing. On a PR with no author at work, such as Dependabot's, the reviewer
+    sets it after reviewing.
+  - `changes-needed` (blocks): the reviewer found something to fix. The author
+    removes it once every point is handled.
+  - `needs-owner` (blocks): waiting for the repository owner's decision.
+  - `review-follow-up`: an issue for a review point the owner agreed to
+    postpone. Every postponed point has one.
 - Follow linked issue comments, PR comments and reviews, and checks on the
   current head. Act on relevant feedback and failing CI without waiting for
   another request. Resume using GitHub's current state after an interruption.
