@@ -369,6 +369,30 @@ public final class BlockEditorCoreTest {
         base.saved("T", "Mine", "");
         check(!base.waiting, "who can still save");
 
+        // A failed save may have been stored, so going back to the old text is a change.
+        base.open("T", "One", "r1");
+        check(!base.isDirty("T ", "One") && base.isDirty("T", "One two"), "only another text is a change");
+        base.saving("T", "One two");
+        base.failed();
+        base.stopSaving();
+        check(base.isDirty("T", "One"), "but not after a failed save");
+        base.offer("T", "One", "r1", "T", "One", true);
+        check(base.isDirty("T", "One"), "nor after a refresh from before it");
+        base.offer("T", "Theirs", "r2", "T", "One", true);
+        check(base.waiting && !base.isDirty("T", "One"), "unless newer text waits");
+        check(base.offer("T", "Theirs", "r2", "T", "One", false) && !base.isDirty("T", "Theirs"), "which then shows");
+        base.open("T", "One", "");
+        base.saving("T", "One two");
+        base.failed();
+        base.stopSaving();
+        base.offer("T", "One two", "", "T", "One two", true);
+        check(!base.isDirty("T", "One two"), "text the app sends was stored");
+
+        // The number of a save grows, also across editors.
+        String[] first = base.saveID().split("\\.");
+        String[] second = new BlockEditorCore.TextBase().saveID().split("\\.");
+        check(first[0].equals(base.id) && Long.parseLong(first[1]) < Long.parseLong(second[1]), "saves are numbered");
+
         BlockEditorCore.DocumentData doc = shared("r1", "One");
         BlockEditorCore.Memory memory = BlockEditorCore.Memory.of(doc);
         check(memory == BlockEditorCore.Memory.of(shared("r2", "Two")) && memory.current(doc, true) == doc, "a document has one memory");
@@ -389,13 +413,15 @@ public final class BlockEditorCoreTest {
             @Override public void cancel(String session) {}
         }, work::add, Runnable::run);
         coord.remember(memory);
-        coord.leave("blk-mem.c", "r3", "T", "Last");
+        coord.leave("blk-mem.c.4", "r3", "T", "Last");
         work.removeFirst().run();
         base.open("T", "Three", "r3");
         BlockEditorCore.Leaving left = memory.take();
         check(left != null && "Last".equals(left.markdown) && memory.take() == null, "the next editor gets it once");
         base.takeOver(left);
         check("c".equals(base.id) && "r3".equals(base.revision) && !base.waiting, "and goes on from there");
+        check(base.isDirty("T", "Three"), "its text may have been stored");
+        check(BlockEditorCore.Memory.of(new BlockEditorCore.DocumentData("d", "T", "", "", "One", false, "", "blk-other", "r1", true, null, null, null, null)) != memory, "another session has its own memory");
         base.open("T", "Theirs", "r9");
         base.takeOver(left);
         check(base.waiting && "r3".equals(base.revision), "also beside newer text");
@@ -545,6 +571,8 @@ public final class BlockEditorCoreTest {
             check(at == Integer.parseInt(c[1]) && c[2].equals(got.get(at).text), "typing goes on in the same paragraph of " + c[0] + ", got " + at);
             check(BlockEditorCore.renderMarkdown(got).equals(c[0]), "which changes nothing stored in " + c[0]);
         }
+        got = BlockEditorCore.TextBase.keep(BlockEditorCore.parseMarkdown("Team plan"), BlockEditorCore.parseMarkdown("Tour of duty"), 0);
+        check(got.size() == 2 && got.get(0).text.isEmpty(), "one letter in common does not make it the same paragraph");
         List<BlockEditorCore.Block> list = BlockEditorCore.parseMarkdown("1. One\n2. AB\n3. Three");
         got = BlockEditorCore.TextBase.keep(list, BlockEditorCore.parseMarkdown("1. One\n2. Three"), 1);
         check(got.size() == 3 && BlockEditorCore.TextBase.follow(1, list, got) == 2, "an empty paragraph does not split a list");

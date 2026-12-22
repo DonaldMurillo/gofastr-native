@@ -128,7 +128,23 @@ struct GofastrBlockEditorTextBase {
     private var tried: [(title: String, markdown: String)] = []
     /// The editor opened with a draft, which may start from an older text than the one beside it.
     private var isRestored = false
+    /// The last save failed, but its text may have been stored.
     private var isFailing = false
+    private static let lock = NSLock()
+    private static var saves = 0
+
+    /// The ID and the number of a save. The number grows with every save, so that Go can refuse one that arrives late.
+    var saveID: String {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        Self.saves += 1
+        return "\(id).\(Self.saves)"
+    }
+
+    /// Whether the text differs from the stored one, or may do so after a failed save.
+    func isDirty(title: String, markdown: String) -> Bool {
+        (isFailing && !waiting) || !Self.isSameTitle(title, self.title) || markdown != self.markdown
+    }
 
     init(title: String, markdown: String, revision: String) {
         self.title = title
@@ -152,6 +168,7 @@ struct GofastrBlockEditorTextBase {
         self.revision = revision
         id = UUID().uuidString
         tried = []
+        isFailing = false
     }
 
     /// The editor shows a draft instead of the text it loaded.
@@ -162,9 +179,11 @@ struct GofastrBlockEditorTextBase {
         waiting = !revision.isEmpty && revision != text.revision
         waitingRevision = revision
         startFrom(text.revision)
-        if let dot = text.session.firstIndex(of: ".") { id = String(text.session[text.session.index(after: dot)...]) }
+        let parts = text.session.split(separator: ".")
+        if parts.count > 1 { id = String(parts[1]) }
         tried.append((text.title, text.markdown))
         isRestored = true
+        isFailing = true
     }
 
     private static func isSameTitle(_ a: String, _ b: String) -> Bool {
@@ -181,13 +200,14 @@ struct GofastrBlockEditorTextBase {
             sent = revision
             return false
         }
-        let isDirty = !Self.isSameTitle(currentTitle, self.title) || currentMarkdown != self.markdown
-        let known = (title == self.title && markdown == self.markdown && !(isRestored && isDirty))
+        let isStored = Self.isSameTitle(title, self.title) && markdown == self.markdown
+        let known = (title == self.title && markdown == self.markdown
+                && !(isRestored && isDirty(title: currentTitle, markdown: currentMarkdown)))
             || (title == currentTitle && markdown == currentMarkdown) || wasTried(title, markdown)
         if held && !known {
             waiting = !revision.isEmpty && revision != self.revision
             waitingRevision = revision
-            if !waiting, !(Self.isSameTitle(title, self.title) && markdown == self.markdown) {
+            if !waiting, !isStored {
                 if !revision.isEmpty, let olderRevision {
                     // The app stored something else than the text it confirmed. Go back
                     // to the revision before, so the next save cannot replace it.
@@ -199,6 +219,8 @@ struct GofastrBlockEditorTextBase {
             }
             return false
         }
+        let isCurrent = Self.isSameTitle(title, currentTitle) && markdown == currentMarkdown
+        if !known || (isCurrent && !isStored) { isFailing = false }
         set(title: title, markdown: markdown, revision: revision)
         return !known
     }
@@ -3309,25 +3331,26 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private var savesItself: Bool { document.canSave && (document.autoSave == true || owesSave) }
 
-    /// The save session, with the ID that tells Go which text this one starts from.
+    /// The save session, with the ID that tells Go which text this one starts from, and the number of the save.
     private var session: String? {
         guard let session = document.saveSession, !session.isEmpty else { return nil }
-        return session + "." + base.id
+        return session + "." + base.saveID
     }
 
     /// Opens a new document with the unsaved text the app or an earlier editor kept for it.
     private func showDraft() {
         guard !document.isReadOnly else { return }
         let left = saveCoordinator.memory.take()
-        if let draft = document.draft {
-            base.restored()
-            currentTitle = draft.title ?? ""
-            blocks = GofastrBlockMarkdown.parse(draft.markdown ?? "", ensureNonEmpty: true)
-        } else if let left {
+        if let left {
+            // It was typed onto the draft, if there is one.
             base.takeOver(left)
             currentTitle = left.title
             // It may be over the limit.
             blocks = GofastrBlockMarkdown.parse(left.markdown, ensureNonEmpty: true, maxBlocks: 0)
+        } else if let draft = document.draft {
+            base.restored()
+            currentTitle = draft.title ?? ""
+            blocks = GofastrBlockMarkdown.parse(draft.markdown ?? "", ensureNonEmpty: true)
         }
     }
 
@@ -3638,9 +3661,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     private func isDirty() -> Bool {
-        let currentMD = GofastrBlockMarkdown.render(blocks)
-        return currentTitle.trimmingCharacters(in: .whitespacesAndNewlines) != base.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            || currentMD != base.markdown
+        base.isDirty(title: currentTitle, markdown: GofastrBlockMarkdown.render(blocks))
     }
 
     // MARK: - Layout & Chrome
@@ -3870,7 +3891,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             return
         }
         if base.waiting {
-            updateStatusPill(text: "Newer version available", color: .systemOrange)
+            let newer = "Newer version available"
+            if statusLabel.text != newer { UIAccessibility.post(notification: .announcement, argument: newer) }
+            updateStatusPill(text: newer, color: .systemOrange)
             showWaitingText()
         } else if isDirty() {
             updateStatusPill(text: "Unsaved changes", color: .systemOrange)

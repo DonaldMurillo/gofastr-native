@@ -892,6 +892,9 @@ const webViewPrelude = `'use strict';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
+// The mark of the save handler in Go.
+const ours = new Map([['Gofastr-Block-Editor', 'save']]);
+
 class MockNode {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -966,12 +969,12 @@ const document = {
 };
 const window = {};
 let fetchCalls = [];
-let nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+let nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 const fetch = (url, opts) => {
   fetchCalls.push({ url, opts });
   const body = opts && opts.body ? JSON.parse(opts.body) : {};
   if (body && body.cancel === true) {
-    return Promise.resolve({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+    return Promise.resolve({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
   }
   return nextFetchHandler(url, opts);
 };
@@ -1161,7 +1164,7 @@ instance.update({
   destinations: {},
 });
 assert.equal(fetchCalls[0].opts.signal.aborted, false);
-resolveSave1({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+resolveSave1({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 await new Promise(r => setImmediate(r));
 await new Promise(r => setImmediate(r));
 assert.equal(saveBtn.disabled, false);
@@ -1174,7 +1177,7 @@ await new Promise(r => setImmediate(r));
 assert.equal(saveBtn.disabled, false);
 assert.equal(statusEl.textContent, 'Save failed');
 
-nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: false, error: 'denied' }) });
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: false, error: 'denied' }) });
 saveBtn.dispatch('click');
 await new Promise(r => setImmediate(r));
 await new Promise(r => setImmediate(r));
@@ -1215,7 +1218,7 @@ assert.equal(saveBtn.disabled, false);
 titleInput.value = 'Edited Second Doc';
 titleInput.dispatch('input');
 assert.equal(statusEl.textContent, 'Unsaved changes');
-resolveStaleOk({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+resolveStaleOk({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 await new Promise(r => setImmediate(r));
 await new Promise(r => setImmediate(r));
 assert.equal(statusEl.textContent, 'Unsaved changes');
@@ -1310,13 +1313,13 @@ assert.equal(saveBtn.disabled, false);
 assert.equal(statusEl.textContent, 'Unsaved changes');
 
 // Stale resolution from old session must be ignored.
-resolveOldSessionSave({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+resolveOldSessionSave({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 await new Promise(r => setImmediate(r));
 await new Promise(r => setImmediate(r));
 assert.equal(statusEl.textContent, 'Unsaved changes');
 
 // Saving now uses the new saveSession cleanly.
-nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 saveBtn.dispatch('click');
 assert.equal(JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body).session, 'blk-sessionnew0002');
 await new Promise(r => setImmediate(r));
@@ -1329,7 +1332,7 @@ let resolveStaleJson;
 nextFetchHandler = async () => ({
   ok: true,
   status: 200,
-  type: 'basic',
+  type: 'basic', headers: ours,
   json: () => new Promise(res => { resolveStaleJson = res; }),
 });
 saveBtn.dispatch('click');
@@ -1367,7 +1370,7 @@ const show = (revision, markdown, title = 'Shared') => instance.update({
 const areas = () => container.findAll(n => n.tagName === 'TEXTAREA');
 const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r)); };
 const lastSave = () => JSON.parse(fetchCalls[fetchCalls.length - 1].opts.body);
-nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 'r4' }) });
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true, revision: 'r4' }) });
 show('r1', 'One\n\nTwo');
 areas()[1].focus();
 areas()[1].setSelectionRange(2, 2);
@@ -1455,6 +1458,13 @@ for (const [name, next, shown, at] of [
   await settle();
   document.activeElement = null;
 }
+// One letter in common does not make it the same paragraph.
+show('unlike', 'Team plan');
+type(0, 'Team plan ');
+show('unlike-2', 'Tour of duty');
+await tick();
+assert.deepEqual(values(), ['', 'Tour of duty']);
+document.activeElement = null;
 // Between two list items an empty paragraph would start the list over, so it goes below.
 show('numbered', '1. One\n2. AB\n3. Three');
 type(1, 'AB ');
@@ -1549,7 +1559,7 @@ container.children[0].dispatch('focusout', {});
 await tick();
 assert.deepEqual(values(), ['Fresh', 'Text']);
 // Text that arrives during a save is not forgotten when the save finishes.
-nextFetchHandler = async () => { show('s8', 'After the save'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 's7' }) }; };
+nextFetchHandler = async () => { show('s8', 'After the save'); return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true, revision: 's7' }) }; };
 type(1, 'Text mine');
 document.activeElement = null;
 saveBtn.dispatch('click');
@@ -1558,7 +1568,7 @@ await tick();
 assert.deepEqual(values(), ['After the save']);
 assert.equal(statusEl.textContent, 'Saved');
 // Nor when the save is refused, or never reaches the app.
-nextFetchHandler = async () => { show('s9', 'After a refusal'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: false }) }; };
+nextFetchHandler = async () => { show('s9', 'After a refusal'); return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: false }) }; };
 saveBtn.dispatch('click');
 await settle();
 await tick();
@@ -1570,7 +1580,7 @@ await tick();
 assert.deepEqual(values(), ['After a failure']);
 // The save's own text is not a newer version, even with more typed since.
 type(0, 'Mine');
-nextFetchHandler = async () => { type(0, 'Mine too'); show('s11', 'Mine'); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision: 's11' }) }; };
+nextFetchHandler = async () => { type(0, 'Mine too'); show('s11', 'Mine'); return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true, revision: 's11' }) }; };
 saveBtn.dispatch('click');
 await settle();
 await tick();
@@ -1579,7 +1589,7 @@ assert.equal(statusEl.textContent, 'Unsaved changes');
 type(0, 'Mine');
 document.activeElement = null;
 // A late answer does not undo a newer revision of the same text.
-const answerAfter = (refresh, revision) => async () => { refresh(); return { ok: true, status: 200, type: 'basic', json: async () => ({ ok: true, revision }) }; };
+const answerAfter = (refresh, revision) => async () => { refresh(); return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true, revision }) }; };
 show('w1', 'One');
 type(0, 'One x');
 nextFetchHandler = answerAfter(() => show('w3', 'One x'), 'w2');
@@ -1598,7 +1608,7 @@ await tick();
 assert.deepEqual(values(), ['One x']);
 assert.equal(statusEl.textContent, 'Saved');
 document.activeElement = null;
-nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 // The cursor stays with its paragraph, keeps a selection, and skips dividers.
 show('u1', 'One\n\nTwo');
 areas()[1].focus();
@@ -1665,7 +1675,7 @@ instance.dispose();
 const disposeCancel = fetchCalls[fetchCalls.length - 1];
 assert.deepEqual(JSON.parse(disposeCancel.opts.body), { session: 'blk-dispose1234', cancel: true });
 assert.equal(container.children.length, 0);
-resolveDisposeSave({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+resolveDisposeSave({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 await new Promise(r => setImmediate(r));
 })().catch(err => { console.error(err); process.exit(1); });
 `
@@ -1686,7 +1696,7 @@ context.setTimeout = (fn, ms) => { if (!ms) return setTimeout(fn, 0); delay = ms
 context.clearTimeout = fn => { timers = timers.filter(t => t !== fn); };
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
 const fire = async () => { const due = timers; timers = []; due.forEach(fn => fn()); await settle(); };
-const answer = (ok, revision) => async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok, revision }) });
+const answer = (ok, revision) => async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok, revision }) });
 const component = doc => ({
   id: 'editor', name: 'gofastr.blockeditor/v1', destinations: {},
   payload: JSON.stringify({ title: 'T', saveSession: 'blk-auto0001', autoSave: true, ...doc }),
@@ -1699,10 +1709,15 @@ const live = () => container.findAll(n => 'data-gfw-be-status' in n.attributes)[
 const save = () => container.findAll(n => 'data-gfw-be-save' in n.attributes)[0].dispatch('click');
 const type = value => { area().value = value; area().setSelectionRange(value.length, value.length); area().dispatch('input', {}); };
 let bases = [];
+let numbers = [];
 const bodies = () => {
   const sent = fetchCalls.map(c => JSON.parse(c.opts.body));
   fetchCalls = [];
-  bases = sent.map(b => b.base);
+  for (const [id, number] of sent.filter(b => b.base).map(b => b.base.split('.'))) {
+    assert.ok(id && Number(number) > 0, 'every save has an ID and a number');
+  }
+  bases = sent.map(b => (b.base || '').split('.')[0]);
+  numbers = sent.map(b => Number((b.base || '').split('.')[1]));
   return sent.map(({ base, ...b }) => b);
 };
 
@@ -1933,16 +1948,18 @@ open({ id: 'e4', revision: 'r7', markdown: 'Theirs' });
 assert.equal(area().value, 'Last');
 assert.equal(status(), 'Unsaved changes');
 const leavingBase = bases[0];
+const leavingNumber = numbers[0];
+assert.equal(numbers[1], leavingNumber, 'a new try of the same text keeps its number');
 nextFetchHandler = answer(true, 'r8');
-timers = timers.slice(-1);
 await fire();
-assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r7', 'Last']]);
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r7', 'Last']], 'the closed editor has stopped');
 assert.equal(bases[0], leavingBase);
+assert.ok(numbers[0] > leavingNumber, 'a later save has a higher number');
 // Text the handler got and refused is the handler's to keep.
 for (const [unhandled, shown] of [[undefined, 'Theirs'], [true, 'Refused']]) {
   open({ id: 'e5', revision: 'r1', markdown: 'Theirs' });
   type('Refused');
-  nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: false, unhandled }) });
+  nextFetchHandler = async () => ({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: false, unhandled }) });
   timers = [];
   instance.dispose();
   await settle();
@@ -1968,6 +1985,111 @@ refresh({ id: 'e7', markdown: 'Theirs' });
 assert.equal(status(), 'Newer version available');
 await fire();
 assert.equal(bodies().length, 1);
+timers = [];
+// Closes an editor of doc with unsaved text while the app cannot be reached.
+const abandon = async (doc, text) => {
+  nextFetchHandler = offline;
+  open(doc);
+  type(text);
+  instance.dispose();
+  await settle();
+  timers = [];
+  bodies();
+};
+// Unsent text keeps the revision it started from, so newer text is not replaced.
+await abandon({ id: 'f1', revision: 'r1', markdown: 'One' }, 'Mine');
+open({ id: 'f1', revision: 'r2', markdown: 'Theirs' });
+assert.equal(area().value, 'Mine');
+assert.equal(status(), 'Newer version available');
+assert.equal(live(), 'polite');
+await fire();
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r1', 'Mine']]);
+// It never shows in another session, which can belong to someone else.
+await abandon({ id: 'f2', revision: 'r1', markdown: 'One' }, 'Secret');
+open({ id: 'f2', revision: 'r1', markdown: 'One', saveSession: 'blk-auto0009' });
+assert.equal(area().value, 'One');
+// Text typed onto a draft wins over the draft.
+await abandon({ id: 'f3', revision: 'r1', markdown: 'Theirs', draft: { title: 'T', markdown: 'A draft' } }, 'A draft NEW');
+open({ id: 'f3', revision: 'r1', markdown: 'Theirs', draft: { title: 'T', markdown: 'A draft' } });
+assert.equal(area().value, 'A draft NEW');
+assert.equal(status(), 'Unsaved changes');
+// More blocks than an editor takes are all kept.
+const long = 'Long\n\nx' + '\n\nx'.repeat(2000);
+await abandon({ id: 'f4', revision: 'r1', markdown: 'One' }, long);
+open({ id: 'f4', revision: 'r1', markdown: 'One' });
+nextFetchHandler = answer(true, 'r2');
+await fire();
+assert.deepEqual(bodies().map(b => b.markdown), [long]);
+// The last save of a closing editor is known to the next one.
+open({ id: 'f5', revision: 'r1', markdown: 'One' });
+type('Two');
+instance.dispose();
+await settle();
+bodies();
+open({ id: 'f5', revision: 'r1', markdown: 'One' });
+assert.equal(area().value, 'Two');
+assert.equal(status(), 'Saved');
+// Only the save handler's own answer says that it got the text.
+for (const [code, headers] of [[401, new Map()], [429, new Map()], [200, new Map()], [403, undefined]]) {
+  const id = 'f6-' + code;
+  open({ id, revision: 'r1', markdown: 'One' });
+  type('Mine');
+  nextFetchHandler = async () => ({ ok: code === 200, status: code, type: 'basic', headers, json: async () => ({ ok: code === 200 }) });
+  timers = [];
+  instance.dispose();
+  await settle();
+  assert.equal(timers.length, 1, code + ' is tried again');
+  open({ id, revision: 'r1', markdown: 'One' });
+  assert.equal(area().value, 'Mine', code + ' keeps the text');
+}
+bodies();
+timers = [];
+// A failed save may have been stored, so going back to the old text is a change.
+open({ id: 'f7', revision: 'r1', markdown: 'One' });
+nextFetchHandler = offline;
+type('One two');
+await fire();
+type('One');
+assert.equal(status(), 'Unsaved changes');
+nextFetchHandler = answer(true, 'r3');
+await fire();
+assert.deepEqual(bodies().map(b => b.markdown), ['One two', 'One']);
+assert.equal(status(), 'Saved');
+// So is closing then, and opening again.
+nextFetchHandler = offline;
+type('One two');
+await fire();
+type('One');
+instance.dispose();
+await settle();
+assert.deepEqual(bodies().map(b => [b.markdown, b.leave]), [['One two', undefined], ['One', true]]);
+timers = [];
+await abandon({ id: 'f9', revision: 'r1', markdown: 'One' }, 'Mine');
+open({ id: 'f9', revision: 'r1', markdown: 'One' });
+type('One');
+assert.equal(status(), 'Unsaved changes');
+timers = [];
+// Until the app sends that text.
+open({ id: 'f10', markdown: 'One' });
+nextFetchHandler = offline;
+type('Mine');
+await fire();
+refresh({ id: 'f10', markdown: 'Mine' });
+assert.equal(status(), 'Saved');
+timers = [];
+bodies();
+// Unless newer text waits, which then shows.
+nextFetchHandler = answer(false);
+open({ id: 'f8', revision: 'r1', markdown: 'One' });
+type('Mine');
+await fire();
+refresh({ id: 'f8', revision: 'r2', markdown: 'Theirs' });
+assert.equal(status(), 'Newer version available');
+type('One');
+await new Promise(r => setTimeout(r, 5));
+assert.equal(area().value, 'Theirs');
+assert.equal(status(), 'Saved');
+assert.equal(timers.length, 0);
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	if output, err := runNode(t, node, harness); err != nil {
@@ -2171,6 +2293,106 @@ func TestSaveAfterALostAnswer(t *testing.T) {
 	}
 	if rec.Body.String() != `{"ok":true,"revision":"3"}` {
 		t.Errorf("WebView save = %s", rec.Body)
+	}
+}
+
+func TestLateSaveDoesNotReplaceNewerText(t *testing.T) {
+	for _, revision := range []string{"1", ""} {
+		store := &noteStore{revision: 1, markdown: "A"}
+		handler := store.save
+		if revision == "" {
+			// Without revisions the last save wins.
+			handler = func(_ context.Context, req blockeditor.SaveRequest) (string, error) {
+				store.markdown = req.Markdown
+				return "", nil
+			}
+		}
+		session, done, err := blockeditor.RegisterRevisionSave("d", handler)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(done)
+		// The next editor took AB over and stored ABC before AB arrived.
+		if got := blockeditorbind.Save(session+".a.8", revision, "T", "ABC"); !strings.Contains(got, `"ok":true`) {
+			t.Fatalf("revision %q: the newer save = %s", revision, got)
+		}
+		got := blockeditorbind.Leave(session+".a.7", revision, "T", "AB")
+		if store.markdown != "ABC" || !strings.Contains(got, "newer save") || strings.Contains(got, "unhandled") {
+			t.Errorf("revision %q: the late save = %s, stored %q", revision, got, store.markdown)
+		}
+		if status, _ := blockeditor.Status(session); status.State != blockeditor.SaveSaved {
+			t.Errorf("revision %q: status after the late save = %v", revision, status)
+		}
+		// A new try has the same number, and other editors count for themselves.
+		if got := blockeditorbind.Save(session+".a.8", revision, "T", "ABC"); !strings.Contains(got, `"ok":true`) {
+			t.Errorf("revision %q: the same save again = %s", revision, got)
+		}
+		if got := blockeditorbind.Save(session+".b.1", "2", "T", "Other"); !strings.Contains(got, `"ok":true`) {
+			t.Errorf("revision %q: another editor = %s", revision, got)
+		}
+	}
+	for _, bad := range []string{".a.", ".a.x", ".a.-1", ".a.1.2", "..1"} {
+		session, done, err := blockeditor.RegisterSave("d", func(context.Context, blockeditor.SaveRequest) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(done)
+		if got := blockeditorbind.Save(session+bad, "", "T", "x"); !strings.Contains(got, `"unhandled":true`) {
+			t.Errorf("session ending in %q = %s", bad, got)
+		}
+	}
+}
+
+func TestEveryUnsureTextIsTriedAgain(t *testing.T) {
+	store := &noteStore{revision: 1, markdown: "one"}
+	session, done, err := blockeditor.RegisterRevisionSave("d", func(ctx context.Context, req blockeditor.SaveRequest) (string, error) {
+		if req.Markdown == "a" {
+			return "", errors.New("title required")
+		}
+		return store.save(ctx, req)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	save := func(markdown string) string { return blockeditorbind.Save(session+".a", "1", "T", markdown) }
+	save("a")
+	store.lose = true
+	save("ab")
+	store.down = true
+	save("abc")
+	save("abcd")
+	store.down = false
+	before := len(store.calls)
+	got := save("abcde")
+	if calls := len(store.calls) - before; calls > 4 {
+		t.Errorf("one save called the handler %d times", calls)
+	}
+	if !strings.Contains(got, `"ok":true`) {
+		got = save("abcde")
+	}
+	if !strings.Contains(got, `"ok":true`) || store.markdown != "abcde" {
+		t.Errorf("the save after an outage = %s, stored %q, calls %q", got, store.markdown, store.calls)
+	}
+}
+
+func TestTextOverALimitNeverReachesTheHandler(t *testing.T) {
+	session, done, err := blockeditor.RegisterSave("d", func(context.Context, blockeditor.SaveRequest) error {
+		t.Error("the handler got it")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	for name, text := range map[string][2]string{
+		"title":  {strings.Repeat("t", blockeditor.MaxTitleBytes+1), "x"},
+		"text":   {"T", strings.Repeat("x", blockeditor.MaxMarkdownBytes+1)},
+		"blocks": {"T", strings.Repeat("x\n\n", blockeditor.MaxBlocks+1)},
+	} {
+		if got := blockeditorbind.Leave(session, "", text[0], text[1]); !strings.Contains(got, `"unhandled":true`) {
+			t.Errorf("%s over the limit = %s", name, got)
+		}
 	}
 }
 
@@ -2639,6 +2861,9 @@ func TestWebViewTriggersActionsAndTokens(t *testing.T) {
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
+// The mark of the save handler in Go.
+const ours = new Map([['Gofastr-Block-Editor', 'save']]);
+
 class MockNode {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
@@ -2695,7 +2920,7 @@ const emittedEvents = [];
 const fetch = (url, opts) => {
   const body = JSON.parse(opts.body);
   if (!body.cancel) savedBodies.push(body);
-  return Promise.resolve({ ok: true, status: 200, type: 'basic', json: async () => ({ ok: true }) });
+  return Promise.resolve({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
 };
 const context = vm.createContext({
   window, document, TextEncoder, AbortController, fetch,
@@ -3015,6 +3240,46 @@ for (const [id, others, want] of [
   ta.setSelectionRange(10, 11);
   ta.dispatch('keydown', { key: 'Enter', preventDefault() {} });
   assert.equal(await sent(), want + more, id);
+}
+
+// 12b. Enter inside a label starts the new paragraph behind it.
+{
+  const snapshot = makeSnapshot();
+  snapshot.payload = JSON.stringify({
+    ...JSON.parse(snapshot.payload), id: 'doc-inside', revision: 'v1', tokens: [{ label: '@Alice', text: alice }], markdown: 'See ' + alice + ' now',
+  });
+  document.activeElement = null;
+  instance.update(snapshot);
+  ta = inputs()[0];
+  ta.focus();
+  ta.setSelectionRange(6, 6);
+  ta.dispatch('keydown', { key: 'Enter', preventDefault() {} });
+  assert.equal(await sent(), 'See ' + alice + '\n\nnow');
+}
+
+// 12c. A cut starts at the selection, also after a key press that changed nothing.
+{
+  const snapshot = makeSnapshot();
+  snapshot.payload = JSON.stringify({
+    ...JSON.parse(snapshot.payload), id: 'doc-cut', revision: 'v1', tokens: [{ label: '@Alice', text: alice }],
+    markdown: 'Hi ' + alice + ' and ' + alice + ' more',
+  });
+  document.activeElement = null;
+  instance.update(snapshot);
+  ta = inputs()[0];
+  ta.focus();
+  ta.setSelectionRange(0, 0);
+  ta.dispatch('beforeinput', { inputType: 'deleteContentBackward' });
+  // Chromium sends no beforeinput event for a command.
+  document.execCommand = () => {
+    edit(ta.value.slice(0, ta.selectionStart) + ta.value.slice(ta.selectionEnd), ta.selectionStart, 'deleteByCut');
+    return true;
+  };
+  ta.setSelectionRange(14, 20);
+  ta.dispatch('cut', { type: 'cut', clipboardData: clipboard(), preventDefault() {} });
+  document.execCommand = execCommand;
+  assert.equal(ta.value, 'Hi @Alice and  more');
+  assert.equal(await sent(), 'Hi ' + alice + ' and  more');
 }
 
 // 13. Invalid trigger payload rejected on mount.

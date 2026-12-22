@@ -5,7 +5,24 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## v0.13.1 (2026-12-22)
+## v0.14.0 (2026-12-22)
+
+### Upgrading
+
+- `RegisterRevisionSave` handlers should accept text that is already stored and
+  return its revision, and return `""` when they stored something else than the
+  request. Without the first rule, a lost answer still ends in a refused save.
+- A revision must not come back for another text. A counter or a time works. With
+  a hash of the text, going back to an earlier text now opens the wrong one and
+  the next save is refused.
+- Register one save session per document and keep it across screens. The editor
+  finds unsent text and older documents by `ID` and `SaveSession`. Give every
+  signed-in person their own sessions, because signing out clears nothing.
+- A `RegisterRevisionSave` handler can be called up to four times for one save
+  after failures.
+- The WebView page sends a new `base` field, and the native editors add an ID and
+  a number to the session. The generated code and the `blockeditor` package handle both, so
+  build the app with the `gofastr-native` command from this version.
 
 ### Fixed
 
@@ -40,15 +57,22 @@ This repository holds two Go modules, tagged separately:
 - Block editor: text the handler merged or changed is no longer overwritten by
   the editor's next save, also when the editor closes during a save. Handlers
   return `""` in that case.
-- Block editor: a document read before the last save no longer brings back the
-  old text, or lets it be saved over the new one, when an editor opens again.
+- Block editor: a document with a `Revision` that was read before the last save
+  no longer brings back the old text, or lets it be saved over the new one, when
+  an editor opens again.
+- Block editor: a save that arrives late no longer replaces a newer one of the
+  same editor or of the one that took its text over.
+- Block editor: after a failed save, going back to the old text no longer shows
+  "Saved". The failed text may have been stored, so the old one is saved again.
 - Block editor: a restored draft is saved from the revision it opened with. A
   refresh with the same stored text moved it to the newer revision, so old edits
   could overwrite newer text.
 - Block editor: the last text of a closing editor is kept while the app is
-  unreachable, the session is closed or the text is over a limit. The next editor
-  of the document takes it over, and a WebView page also keeps sending it. Text
-  typed before `AutoSave` is turned off is saved too.
+  unreachable, the text is over a limit, or something in front of the save route
+  answers instead of the block editor. The next editor of the document with the
+  same session takes it over, also when the document has a `Draft`, and a WebView
+  page also keeps sending it. Text typed before `AutoSave` is turned off is saved
+  too.
 - Block editor: when one refresh replaces the paragraph being typed in, the
   cursor goes to the new paragraph most like it. When none is, typing goes into
   an empty paragraph and not into someone else's.
@@ -65,20 +89,7 @@ This repository holds two Go modules, tagged separately:
   text has arrived. Use it when a session ends with its screen.
 - Save results have `"unhandled":true` for text that never reached the handler.
 
-### Upgrading
-
-- `RegisterRevisionSave` handlers should accept text that is already stored and
-  return its revision, and return `""` when they stored something else than the
-  request. Without the first rule, a lost answer still ends in a refused save.
-- A revision must not come back for another text. A counter or a time works, a
-  hash of the text does not.
-- Register one save session per document and keep it across screens. The editor
-  finds unsent text and older documents by `ID` and `SaveSession`.
-- The WebView page sends a new `base` field, and the native editors add an ID to
-  the session. The generated code and the `blockeditor` package handle both, so
-  build the app with the `gofastr-native` command from this version.
-
-### Terminal apps (`tui/v0.13.1`)
+### Terminal apps (`tui/v0.14.0`)
 
 - No changes since `tui/v0.13.0`.
 
@@ -86,8 +97,11 @@ This repository holds two Go modules, tagged separately:
 
 - Unsent text is kept in memory only. It is lost when the app or page is closed
   before a save works.
+- Text whose save arrives after its session was closed is lost once the document
+  opens with a new session.
 - Without a `Revision`, pressing Save or leaving still overwrites what others
-  saved. Give shared text a revision.
+  saved, and an older document can bring back old text. Give shared text a
+  revision.
 - With `AutoSave`, a save the handler always refuses is sent again every minute
   while the editor is open.
 - When someone else replaces more than half of the paragraph being typed in, the
