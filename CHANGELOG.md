@@ -27,6 +27,8 @@ This repository holds two Go modules, tagged separately:
   app goes to the background and when the editor closes. Without it, closing an
   editor still drops unsaved text, and closing it during a save cancels that
   save.
+- `blockeditor.Document.Tokens` names links already in the Markdown that show as
+  their label, as picked mentions do. They showed as `[@Alice](/person/1)`.
 - `SaveRequest.Leaving` marks the save of an editor that has closed. A handler
   that cannot store the text can return it as `blockeditor.Document.Draft`, and
   the editor opens with it as unsaved text.
@@ -57,7 +59,9 @@ This repository holds two Go modules, tagged separately:
   documents: newer text while typing, refused saves, the suggestion list above
   the keyboard, and pages with search, a composer, a form and sheets.
 - Android emulator, API 34, with the same app: newer text while typing, refused
-  saves, and taps and Back during a stream of live updates.
+  saves, saving after a pause and on leaving, stored links as labels, and taps
+  and Back during a stream of live updates.
+- `AutoSave` and stored links as labels on an iOS simulator are **NOT RUN**.
 - Physical devices are **NOT RUN**.
 
 ## v0.12.1 (2026-12-21)

@@ -83,6 +83,7 @@ public final class BlockEditorCoreTest {
         testEnterSplitPreservation();
         testSaveCoordinator();
         testAutoSave();
+        testShownTokens();
         testTextBase();
         testTriggersActionsAndTokens();
         System.out.println("BlockEditorCoreTest OK");
@@ -333,6 +334,34 @@ public final class BlockEditorCoreTest {
         check(leaves.equals(Arrays.asList("blk-b|r2|B|Last", "blk-a|r2|A|Last")), "each document keeps its own last text: " + leaves);
     }
 
+    static void testShownTokens() {
+        List<BlockEditorCore.Token> known = Arrays.asList(
+            new BlockEditorCore.Token("@Al", "[@Al](/p/1)", ""), new BlockEditorCore.Token("ENG-1", "[ENG-1](/t/1)", "#FF0000"));
+        String stored = "Hi [@Al](/p/1), see [ENG-1](/t/1)[@Al](/p/1)!";
+        BlockEditorCore.ShownText shown = new BlockEditorCore.ShownText(stored, known);
+        check("Hi @Al, see ENG-1@Al!".equals(shown.text.toString()), "labels are shown: " + shown.text);
+        List<int[]> bounds = new ArrayList<>();
+        List<String> wires = new ArrayList<>();
+        for (int i = 0; i < shown.tokens.size(); i++) {
+            bounds.add(new int[] {shown.starts.get(i), shown.starts.get(i) + shown.tokens.get(i).label.length()});
+            wires.add(shown.tokens.get(i).text);
+        }
+        check(stored.equals(BlockEditorCore.serializeTokenizedText(shown.text.toString(), bounds, wires)), "links are saved unchanged");
+        check(shown.offset(3) == 3 && shown.offset(5) == 6 && shown.offset(stored.indexOf(',')) == 6, "offsets around a link");
+        check(shown.offset(stored.length()) == shown.text.length(), "the end stays the end");
+        check(new BlockEditorCore.ShownText("[@Al](/p/2)", known).tokens.isEmpty(), "other links stay as they are");
+        List<BlockEditorCore.Token> many = new ArrayList<>();
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < 5000; i++) text.append("[a](/0) ");
+        for (int i = 0; i < 500; i++) {
+            many.add(new BlockEditorCore.Token("a" + i, "[a](/" + i + ")", ""));
+            text.append("[a](/").append(i).append(") ");
+        }
+        long began = System.nanoTime();
+        check(new BlockEditorCore.ShownText(text.toString(), many).tokens.size() == 5500, "every link is shown");
+        check(System.nanoTime() - began < 3_000_000_000L, "a long text with many links is not searched over and over");
+    }
+
     static void testAutoSave() {
         BlockEditorCore.AutoSave auto = new BlockEditorCore.AutoSave();
         check(auto.changed("T", "One", false) && !auto.changed("T", "One", false), "one timer for one text");
@@ -425,7 +454,7 @@ public final class BlockEditorCoreTest {
         actions.add(new BlockEditorCore.ToolbarAction("tb2", "Cite", "quote", "", "> Line 1\n> — Ref", ""));
 
         BlockEditorCore.DocumentData rich = new BlockEditorCore.DocumentData(
-            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", "", true, new BlockEditorCore.Draft("Draft", "Kept"), triggers, actions
+            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", "", true, new BlockEditorCore.Draft("Draft", "Kept"), null, triggers, actions
         );
         check(rich.triggers.size() == 3, "3 triggers");
         check(rich.toolbarActions.size() == 2, "2 toolbar actions");
@@ -467,7 +496,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.Trigger> bad = new ArrayList<>();
             bad.add(new BlockEditorCore.Trigger(":", "Cmd", "action", "", null));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, bad, null);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, bad, null);
         } catch (IllegalArgumentException expected) {
             rejectedActionNoEv = true;
         }
@@ -477,7 +506,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.ToolbarAction> badAct = new ArrayList<>();
             badAct.add(new BlockEditorCore.ToolbarAction("tb1", "Go", "at", "@", "", ""));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, badAct);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, null, badAct);
         } catch (IllegalArgumentException expected) {
             rejectedUndeclaredPrefix = true;
         }
