@@ -839,6 +839,7 @@
       if (restoreFocus && prevIdx >= 0) {
         focusBlockInput(prevIdx);
       }
+      showWaitingText();
     };
 
     const closeTriggerUI = (rememberDismissed = false, restoreFocus = false) => {
@@ -1760,10 +1761,14 @@
       return saved.length === blocks.length && saved.every((b, i) => sameBlock(b, blocks[i]));
     };
 
+    // An open sheet acts on a block of the text it was opened for.
+    const sheetOpen = () => Boolean(doc.revision) && activeTriggerSheet !== null;
+
     const keepsText = () => !doc.readOnly &&
-      (saving || isDirty() || (isEditing() && (!doc.revision || !isSettled())));
+      (saving || isDirty() || sheetOpen() || (isEditing() && (!doc.revision || !isSettled())));
 
     const showWaitingText = () => {
+      if (!waiting) return;
       setTimeout(() => { if (!disposed && waiting && !keepsText()) showText(false); }, 0);
     };
     root.addEventListener('focusout', showWaitingText);
