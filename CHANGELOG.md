@@ -29,6 +29,10 @@ This repository holds two Go modules, tagged separately:
 - UIKit block editor: the suggestion list for `@` and other triggers opens right
   below the block being typed in and scrolls into view. It opened below the last
   block, under the keyboard.
+- Android: a live refresh no longer gets in the way of a tap or Back. Tapping a
+  tab during one could leave the old screen under the new tab's highlight, with
+  more taps ignored. Going back during one could bring the closed screen up
+  again without a Back button, and the next Back left the app.
 - Android block editor: Save and the insert buttons follow the screen's theme.
   On a dark screen with the phone in light mode they were light gray.
 
