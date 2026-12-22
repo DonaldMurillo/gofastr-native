@@ -45,6 +45,7 @@ func TestIOSBlockEditorExtensionPackaging(t *testing.T) {
 	for _, want := range []string{
 		"GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(",
 		"BlockeditorbindSave($0, $1, $2, $3)",
+		"BlockeditorbindLeave($0, $1, $2, $3)",
 		"BlockeditorbindCancel($0)",
 	} {
 		if !bytes.Contains(host, []byte(want)) {

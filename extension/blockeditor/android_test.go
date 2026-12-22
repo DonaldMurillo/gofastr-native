@@ -28,6 +28,7 @@ func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
 
 public abstract class Blockeditorbind {
     public static native String save(String session, String revision, String title, String markdown);
+    public static native String leave(String session, String revision, String title, String markdown);
     public static native void cancel(String session);
 }
 `
@@ -66,6 +67,8 @@ func TestAndroidCoreOnJVM(t *testing.T) {
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.List;
 
@@ -79,6 +82,7 @@ public final class BlockEditorCoreTest {
         testDocumentValidation();
         testEnterSplitPreservation();
         testSaveCoordinator();
+        testAutoSave();
         testTextBase();
         testTriggersActionsAndTokens();
         System.out.println("BlockEditorCoreTest OK");
@@ -209,12 +213,17 @@ public final class BlockEditorCoreTest {
         Deque<Runnable> mainQueue = new ArrayDeque<>();
         List<String> saves = new ArrayList<>();
         List<String> cancels = new ArrayList<>();
+        List<String> leaves = new ArrayList<>();
         final String[] nextResponse = {"{\"ok\":true}"};
 
         BlockEditorCore.Bridge mockBridge = new BlockEditorCore.Bridge() {
             @Override public String save(String session, String revision, String title, String markdown) {
                 saves.add(session + "|" + revision + "|" + title + "|" + markdown);
                 return nextResponse[0];
+            }
+            @Override public String leave(String session, String revision, String title, String markdown) {
+                leaves.add(session + "|" + revision + "|" + title + "|" + markdown);
+                return "{\"ok\":true}";
             }
             @Override public void cancel(String session) {
                 cancels.add(session);
@@ -268,6 +277,75 @@ public final class BlockEditorCoreTest {
         coord.dispose();
         check(cancels.size() == 2 && "blk-s4".equals(cancels.get(1)), "dispose called bridge.cancel");
         check(!coord.startSave(false, "blk-s5", "r1", "Title5", "M5", cb), "disposed blocks save");
+
+        // A closing editor hands over its text once, after a save in flight.
+        workQueue.clear();
+        mainQueue.clear();
+        coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+        coord.leave("blk-l1", "r1", "T", "Unsaved");
+        coord.dispose();
+        workQueue.removeFirst().run();
+        check(leaves.equals(Arrays.asList("blk-l1|r1|T|Unsaved")), "unsaved text is saved on leaving");
+
+        for (String after : new String[] {"Sent", "Sent and more"}) {
+            leaves.clear();
+            coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+            nextResponse[0] = "{\"ok\":true,\"revision\":\"r2\"}";
+            check(coord.startSave(false, "blk-l2", "r1", "T", "Sent", cb), "save before leaving started");
+            coord.leave("blk-l2", "r1", "T", after);
+            coord.dispose();
+            check(workQueue.size() == 1 && leaves.isEmpty(), "leaving waits for the save in flight");
+            workQueue.removeFirst().run();
+            check(cancels.size() == 2, "leaving does not cancel the save");
+            check(leaves.equals("Sent".equals(after) ? Collections.emptyList() : Arrays.asList("blk-l2|r2|T|Sent and more")), "only text the save missed is saved: " + leaves);
+        }
+        leaves.clear();
+        coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+        nextResponse[0] = "{\"ok\":false}";
+        coord.startSave(false, "blk-l3", "r1", "T", "Sent", cb);
+        coord.leave("blk-l3", "r1", "T", "Sent");
+        workQueue.removeFirst().run();
+        check(leaves.equals(Arrays.asList("blk-l3|r1|T|Sent")), "a failed save is handed over again");
+
+        // Closing after Go stored a save, before the editor heard of it.
+        nextResponse[0] = "{\"ok\":true,\"revision\":\"r2\"}";
+        for (String after : new String[] {"Sent", "Sent and more"}) {
+            leaves.clear();
+            coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+            coord.startSave(false, "blk-l4", "r1", "T", "Sent", cb);
+            workQueue.removeFirst().run();
+            coord.leave("blk-l4", "r1", "T", after);
+            workQueue.removeFirst().run();
+            check(leaves.equals("Sent".equals(after) ? Collections.emptyList() : Arrays.asList("blk-l4|r2|T|Sent and more")), "a stored save is known to the last one: " + leaves);
+        }
+
+        // Two documents leave during the first one's slow save.
+        leaves.clear();
+        coord = new BlockEditorCore.SaveCoordinator(mockBridge, workQueue::add, mainQueue::add);
+        coord.startSave(false, "blk-a", "a1", "A", "Sent", cb);
+        coord.leave("blk-a", "a1", "A", "Last");
+        Runnable slow = workQueue.removeFirst();
+        check(coord.startSave(false, "blk-b", "b1", "B", "Sent", cb), "the second document saves");
+        workQueue.removeFirst().run();
+        coord.leave("blk-b", "b1", "B", "Last");
+        workQueue.removeFirst().run();
+        slow.run();
+        check(leaves.equals(Arrays.asList("blk-b|r2|B|Last", "blk-a|r2|A|Last")), "each document keeps its own last text: " + leaves);
+    }
+
+    static void testAutoSave() {
+        BlockEditorCore.AutoSave auto = new BlockEditorCore.AutoSave();
+        check(auto.changed("T", "One", false) && !auto.changed("T", "One", false), "one timer for one text");
+        check(auto.changed("T", "Two", false) && auto.changed("T 2", "Two", false), "every change restarts it");
+        auto.retry();
+        check(!auto.changed("T 2", "Two", false), "a refresh does not restart it");
+        auto.finished(false);
+        check(!auto.changed("T 2", "Two", false) && auto.changed("T 2", "Three", false), "failed text waits for a change");
+        auto.retry();
+        check(auto.changed("T 2", "Three", false), "or for a refresh");
+        check(!auto.changed("T 2", "Four", true), "refused text waits for the newer version");
+        auto.finished(true);
+        check(auto.changed("T 2", "Four", true), "a save clears it");
     }
 
     static void testTextBase() {
@@ -347,7 +425,7 @@ public final class BlockEditorCoreTest {
         actions.add(new BlockEditorCore.ToolbarAction("tb2", "Cite", "quote", "", "> Line 1\n> — Ref", ""));
 
         BlockEditorCore.DocumentData rich = new BlockEditorCore.DocumentData(
-            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", "", triggers, actions
+            "doc-rich", "Spec", "", "", "# Hi", false, "", "blk-1234", "", true, new BlockEditorCore.Draft("Draft", "Kept"), triggers, actions
         );
         check(rich.triggers.size() == 3, "3 triggers");
         check(rich.toolbarActions.size() == 2, "2 toolbar actions");
@@ -389,7 +467,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.Trigger> bad = new ArrayList<>();
             bad.add(new BlockEditorCore.Trigger(":", "Cmd", "action", "", null));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", bad, null);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, bad, null);
         } catch (IllegalArgumentException expected) {
             rejectedActionNoEv = true;
         }
@@ -399,7 +477,7 @@ public final class BlockEditorCoreTest {
         try {
             List<BlockEditorCore.ToolbarAction> badAct = new ArrayList<>();
             badAct.add(new BlockEditorCore.ToolbarAction("tb1", "Go", "at", "@", "", ""));
-            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", null, badAct);
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, badAct);
         } catch (IllegalArgumentException expected) {
             rejectedUndeclaredPrefix = true;
         }

@@ -874,12 +874,9 @@ func TestRevisionTravelsWithTheText(t *testing.T) {
 	}
 }
 
-func TestWebViewAdapterRuns(t *testing.T) {
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node unavailable")
-	}
-	harness := `'use strict';
+// webViewPrelude loads the adapter against a small DOM and opens the async
+// function each test closes.
+const webViewPrelude = `'use strict';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 
@@ -949,6 +946,10 @@ class MockNode {
 
 const document = {
   activeElement: null,
+  visibilityState: 'visible',
+  listeners: {},
+  addEventListener(type, fn) { (this.listeners[type] ||= new Set()).add(fn); },
+  removeEventListener(type, fn) { this.listeners[type]?.delete(fn); },
   createElement: tag => new MockNode(tag),
 };
 const window = {};
@@ -964,7 +965,7 @@ const fetch = (url, opts) => {
 };
 const context = vm.createContext({
   window, document, TextEncoder, AbortController, fetch,
-  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout, clearTimeout,
 });
 window.window = window;
 vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);
@@ -974,7 +975,14 @@ const defs = window.__gofastr_component_extension_definitions;
 assert.equal(defs.length, 1);
 assert.equal(defs[0].name, 'gofastr.blockeditor/v1');
 assert.equal(defs[0].capabilities()['gofastr.blockeditor/v1'], 'available');
+`
 
+func TestWebViewAdapterRuns(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	harness := webViewPrelude + `
 // 1. Document WITHOUT saveSession: Save button hidden/disabled, never fakes "Saved".
 const container = new MockNode('div');
 const instance = defs[0].mount(container, {
@@ -1535,6 +1543,204 @@ await new Promise(r => setImmediate(r));
 	}
 }
 
+func TestWebViewSavesByItself(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	harness := webViewPrelude + `
+let timers = [];
+context.setTimeout = (fn, ms) => { if (!ms) return setTimeout(fn, 0); timers.push(fn); return fn; };
+context.clearTimeout = fn => { timers = timers.filter(t => t !== fn); };
+const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r)); };
+const fire = async () => { const due = timers; timers = []; due.forEach(fn => fn()); await settle(); };
+const answer = (ok, revision) => async () => ({ ok: true, status: 200, type: 'basic', json: async () => ({ ok, revision }) });
+const component = doc => ({
+  id: 'editor', name: 'gofastr.blockeditor/v1', destinations: {},
+  payload: JSON.stringify({ title: 'T', saveSession: 'blk-auto0001', autoSave: true, ...doc }),
+});
+let container, instance;
+const open = doc => { container = new MockNode('div'); instance = defs[0].mount(container, component(doc), {}); };
+const area = () => container.findAll(n => n.tagName === 'TEXTAREA')[0];
+const status = () => container.findAll(n => 'data-gfw-be-status' in n.attributes)[0].textContent;
+const live = () => container.findAll(n => 'data-gfw-be-status' in n.attributes)[0].attributes['aria-live'];
+const save = () => container.findAll(n => 'data-gfw-be-save' in n.attributes)[0].dispatch('click');
+const type = value => { area().value = value; area().setSelectionRange(value.length, value.length); area().dispatch('input', {}); };
+const bodies = () => { const out = fetchCalls.map(c => JSON.parse(c.opts.body)); fetchCalls = []; return out; };
+
+// One save follows a pause, not every key.
+open({ id: 'd1', revision: 'r1', markdown: 'One' });
+assert.equal(timers.length, 0);
+type('One t');
+type('One tw');
+assert.equal(timers.length, 1);
+nextFetchHandler = answer(true, 'r2');
+await fire();
+assert.deepEqual(bodies(), [{ session: 'blk-auto0001', revision: 'r1', title: 'T', markdown: 'One tw' }]);
+assert.equal(status(), 'Saved');
+assert.equal(live(), 'off');
+assert.equal(timers.length, 0);
+// Text typed during a save is saved after it.
+let release;
+nextFetchHandler = () => new Promise(r => { release = r; });
+type('One two');
+await fire();
+type('One two three');
+assert.equal(timers.length, 0);
+release(await answer(true, 'r3')());
+await settle();
+nextFetchHandler = answer(true, 'r4');
+await fire();
+assert.deepEqual(bodies().map(b => [b.revision, b.markdown]), [['r2', 'One two'], ['r3', 'One two three']]);
+// A failed save is tried again after a change or a refresh, not in a loop.
+nextFetchHandler = async () => { throw new Error('offline'); };
+type('Offline');
+await fire();
+assert.equal(status(), 'Save failed');
+assert.equal(live(), 'polite');
+assert.equal(timers.length, 0);
+instance.update(component({ id: 'd1', revision: 'r4', markdown: 'One two three' }));
+assert.equal(timers.length, 1);
+nextFetchHandler = answer(true, 'r5');
+await fire();
+assert.deepEqual(bodies().map(b => b.revision), ['r4', 'r4']);
+// Text typed during a save that fails is tried once.
+let fail;
+nextFetchHandler = () => new Promise((_, r) => { fail = r; });
+type('Slow');
+await fire();
+type('Slow and more');
+fail(new Error('offline'));
+await settle();
+assert.equal(status(), 'Save failed');
+assert.equal(timers.length, 1);
+nextFetchHandler = async () => { throw new Error('offline'); };
+await fire();
+assert.equal(timers.length, 0);
+assert.deepEqual(bodies().map(b => b.markdown), ['Slow', 'Slow and more']);
+// Turning AutoSave off stops the timer, and turning it on starts one.
+type('Switched');
+instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline', autoSave: false }));
+assert.equal(timers.length, 0);
+instance.update(component({ id: 'd1', revision: 'r5', markdown: 'Offline' }));
+assert.equal(timers.length, 1);
+// Refused text waits for the reader.
+nextFetchHandler = async () => { instance.update(component({ id: 'd1', revision: 'r9', markdown: 'Theirs' })); return answer(false)(); };
+type('Mine');
+await fire();
+type('Mine too');
+assert.equal(timers.length, 0);
+bodies();
+// A new save session cancels the save, so the same text is saved again.
+open({ id: 'd6', revision: 'r1', markdown: 'One' });
+nextFetchHandler = () => new Promise(() => {});
+type('Kept');
+await fire();
+nextFetchHandler = answer(true, 'r2');
+instance.update(component({ id: 'd6', revision: 'r1', markdown: 'One', saveSession: 'blk-auto0003' }));
+assert.equal(timers.length, 1);
+await fire();
+assert.deepEqual(bodies().filter(b => !b.cancel).map(b => [b.session, b.markdown]), [['blk-auto0001', 'Kept'], ['blk-auto0003', 'Kept']]);
+assert.equal(status(), 'Saved');
+// Hiding the page saves at once.
+nextFetchHandler = answer(true, 'r2');
+open({ id: 'd2', revision: 'r1', markdown: 'One' });
+type('Hidden');
+document.visibilityState = 'hidden';
+document.listeners.visibilitychange.forEach(fn => fn());
+document.visibilityState = 'visible';
+await settle();
+assert.deepEqual(bodies().filter(b => b.markdown === 'Hidden').length, 1);
+await fire();
+bodies();
+// Closing hands over unsaved text.
+type('Left');
+instance.dispose();
+await settle();
+assert.deepEqual(bodies(), [{ session: 'blk-auto0001', revision: 'r2', title: 'T', markdown: 'Left', leave: true }]);
+await fire();
+assert.deepEqual(bodies(), []);
+// So does showing another document, after the save in flight.
+open({ id: 'd3', revision: 'r1', markdown: 'One' });
+type('First');
+nextFetchHandler = () => new Promise(r => { release = r; });
+save();
+type('First and more');
+instance.update(component({ id: 'd4', markdown: 'Other', saveSession: 'blk-auto0002' }));
+assert.equal(area().value, 'Other');
+await settle();
+assert.equal(fetchCalls.length, 1);
+nextFetchHandler = answer(true);
+release(await answer(true, 'r2')());
+await settle();
+assert.deepEqual(bodies()[1], { session: 'blk-auto0001', revision: 'r2', title: 'T', markdown: 'First and more', leave: true });
+assert.equal(status(), 'Saved');
+// Closing during a save of the same text sends nothing else, and no cancel.
+type('Same');
+nextFetchHandler = () => new Promise(r => { release = r; });
+save();
+instance.dispose();
+release(await answer(true, 'r3')());
+await settle();
+assert.equal(bodies().length, 1);
+// A draft opens as unsaved text.
+nextFetchHandler = answer(true, 'r2');
+open({ id: 'd5', revision: 'r1', markdown: 'Saved text', draft: { title: 'T2', markdown: 'Kept' } });
+assert.equal(area().value, 'Kept');
+assert.equal(status(), 'Unsaved changes');
+await fire();
+assert.deepEqual(bodies(), [{ session: 'blk-auto0001', revision: 'r1', title: 'T2', markdown: 'Kept' }]);
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	if output, err := runNode(t, node, harness); err != nil {
+		t.Fatalf("WebView save test: %v\n%s", err, output)
+	}
+}
+
+func TestLeavingSaveWaitsItsTurn(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	var saves []string
+	session, done, err := blockeditor.RegisterRevisionSave("d", func(_ context.Context, req blockeditor.SaveRequest) (string, error) {
+		if req.Markdown == "slow" {
+			close(started)
+			<-release
+		}
+		saves = append(saves, fmt.Sprint(req.Markdown, req.Leaving))
+		return "2", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slow, left := make(chan string), make(chan string)
+	go func() { slow <- blockeditorbind.Save(session, "1", "T", "slow") }()
+	<-started
+	go func() { left <- blockeditorbind.Leave(session, "1", "T", "left") }()
+	if got := blockeditorbind.Save(session, "1", "T", "again"); !strings.Contains(got, "in flight") {
+		t.Errorf("a second save = %s", got)
+	}
+	close(release)
+	for _, got := range []string{<-slow, <-left} {
+		if got != `{"ok":true,"revision":"2"}` {
+			t.Errorf("save = %s", got)
+		}
+	}
+	rec := httptest.NewRecorder()
+	body := fmt.Sprintf(`{"session":%q,"title":"T","markdown":"web","leave":true}`, session)
+	blockeditor.WebViewHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
+	if got := fmt.Sprint(saves); got != "[slowfalse lefttrue webtrue]" {
+		t.Errorf("saves = %s", got)
+	}
+	done()
+	if got := blockeditorbind.Leave(session, "1", "T", "late"); !strings.Contains(got, "unknown") {
+		t.Errorf("a closed session = %s", got)
+	}
+	for _, bad := range []blockeditor.Draft{{Title: "a\nb"}, {Markdown: "\x00"}, {Markdown: strings.Repeat("- x\n", blockeditor.MaxBlocks+1)}} {
+		if blockeditor.Validate(blockeditor.Document{ID: "d", Draft: &bad}) == nil {
+			t.Errorf("draft %.20q was accepted", bad)
+		}
+	}
+}
+
 func TestBlockWithActionsTriggersAndToolbarActions(t *testing.T) {
 	doc := blockeditor.Document{
 		ID:       "doc-rich",
@@ -1971,7 +2177,7 @@ class MockNode {
   }
 }
 
-const document = { activeElement: null, createElement: tag => new MockNode(tag) };
+const document = { activeElement: null, addEventListener() {}, removeEventListener() {}, createElement: tag => new MockNode(tag) };
 const window = {};
 const savedBodies = [];
 const emittedEvents = [];
@@ -1982,7 +2188,7 @@ const fetch = (url, opts) => {
 };
 const context = vm.createContext({
   window, document, TextEncoder, AbortController, fetch,
-  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout,
+  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout, clearTimeout,
 });
 window.window = window;
 vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);

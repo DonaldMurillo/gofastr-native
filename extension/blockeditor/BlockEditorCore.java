@@ -42,6 +42,8 @@ final class BlockEditorCore {
 
     interface Bridge {
         String save(String session, String revision, String title, String markdown);
+        /** Saves the unsaved text of an editor that has closed. */
+        String leave(String session, String revision, String title, String markdown);
         void cancel(String session);
     }
 
@@ -280,6 +282,28 @@ final class BlockEditorCore {
         }
     }
 
+    /** Unsaved text a new editor opens with. */
+    static final class Draft {
+        final String title;
+        final String markdown;
+
+        Draft(String title, String markdown) {
+            this.title = title == null ? "" : title;
+            this.markdown = checkedMarkdown(markdown);
+        }
+    }
+
+    private static String checkedMarkdown(String markdown) {
+        String md = markdown == null ? "" : markdown;
+        if (md.getBytes(StandardCharsets.UTF_8).length > MAX_MARKDOWN_BYTES) {
+            throw new IllegalArgumentException("Markdown exceeds maximum size");
+        }
+        if (!md.isEmpty() && parseMarkdown(md, MAX_BLOCKS + 1).size() > MAX_BLOCKS) {
+            throw new IllegalArgumentException("Markdown exceeds maximum block count");
+        }
+        return md;
+    }
+
     static final class DocumentData {
         final String id;
         final String title;
@@ -290,6 +314,8 @@ final class BlockEditorCore {
         final String placeholder;
         final String saveSession;
         final String revision;
+        final boolean autoSave;
+        final Draft draft;
         final List<Trigger> triggers;
         final List<ToolbarAction> toolbarActions;
 
@@ -303,7 +329,7 @@ final class BlockEditorCore {
             String placeholder,
             String saveSession
         ) {
-            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", null, null);
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", false, null, null, null);
         }
 
         DocumentData(
@@ -316,19 +342,15 @@ final class BlockEditorCore {
             String placeholder,
             String saveSession,
             String revision,
+            boolean autoSave,
+            Draft draft,
             List<Trigger> triggers,
             List<ToolbarAction> toolbarActions
         ) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("Invalid blockeditor document id");
             }
-            String md = markdown == null ? "" : markdown;
-            if (md.getBytes(StandardCharsets.UTF_8).length > MAX_MARKDOWN_BYTES) {
-                throw new IllegalArgumentException("Markdown exceeds maximum size");
-            }
-            if (!md.isEmpty() && parseMarkdown(md, MAX_BLOCKS + 1).size() > MAX_BLOCKS) {
-                throw new IllegalArgumentException("Markdown exceeds maximum block count");
-            }
+            String md = checkedMarkdown(markdown);
             String session = saveSession == null ? "" : saveSession;
             if (!session.isEmpty() && !isValidSaveSession(session)) {
                 throw new IllegalArgumentException("Invalid blockeditor saveSession");
@@ -351,12 +373,18 @@ final class BlockEditorCore {
             this.placeholder = placeholder == null ? "" : placeholder;
             this.saveSession = session;
             this.revision = rev;
+            this.autoSave = autoSave;
+            this.draft = draft;
             this.triggers = safeTriggers;
             this.toolbarActions = safeToolbarActions;
         }
 
         boolean canSave() {
             return !readOnly && !saveSession.isEmpty();
+        }
+
+        boolean savesItself() {
+            return autoSave && canSave();
         }
     }
 
@@ -787,6 +815,37 @@ final class BlockEditorCore {
         return match.find() ? match.group(1) : "";
     }
 
+    /** Decides when changed text needs a new save timer. */
+    static final class AutoSave {
+        static final long DELAY_MILLIS = 1000L;
+        private String title = null;
+        private String markdown = null;
+        private boolean failed = false;
+
+        /** Returns true when a timer must start for this unsaved text. */
+        boolean changed(String title, String markdown, boolean newerWaiting) {
+            if (failed && newerWaiting) return false;
+            if (title.equals(this.title) && markdown.equals(this.markdown)) return false;
+            this.title = title;
+            this.markdown = markdown;
+            return true;
+        }
+
+        void finished(boolean ok) {
+            failed = !ok;
+        }
+
+        /** The app sent the document again, so text whose save failed is worth another try. */
+        void retry() {
+            if (failed) reset();
+        }
+
+        void reset() {
+            title = null;
+            markdown = null;
+        }
+    }
+
     /** Generation-fenced save lifecycle coordinator shared by Android UI and JVM tests. */
     static final class SaveCoordinator {
         private final Bridge bridge;
@@ -797,6 +856,37 @@ final class BlockEditorCore {
         private boolean disposed = false;
         private boolean saving = false;
         private String activeSession = "";
+        /** The save whose result the editor has not seen yet. */
+        private Flight flight = null;
+
+        /** One save, and the text to save after it. Shared with the worker; lock it. */
+        private static final class Flight {
+            final String title;
+            final String markdown;
+            boolean done = false;
+            boolean ok = false;
+            String stored = "";
+            Leaving next = null;
+
+            Flight(String title, String markdown) {
+                this.title = title;
+                this.markdown = markdown;
+            }
+        }
+
+        private static final class Leaving {
+            final String session;
+            final String revision;
+            final String title;
+            final String markdown;
+
+            Leaving(String session, String revision, String title, String markdown) {
+                this.session = session;
+                this.revision = revision;
+                this.title = title;
+                this.markdown = markdown;
+            }
+        }
 
         SaveCoordinator(Bridge bridge, Consumer<Runnable> executor, Consumer<Runnable> mainPoster) {
             this.bridge = bridge;
@@ -825,6 +915,8 @@ final class BlockEditorCore {
             }
             saving = true;
             activeSession = saveSession;
+            final Flight sent = new Flight(titleSnapshot, markdownSnapshot);
+            flight = sent;
             final long expectedGen = generation;
             if (callback != null) {
                 callback.onSavingChanged(true);
@@ -839,6 +931,14 @@ final class BlockEditorCore {
                 } catch (Exception ignored) {
                     ok = false;
                 }
+                Leaving next;
+                synchronized (sent) {
+                    sent.done = true;
+                    sent.ok = ok;
+                    sent.stored = stored;
+                    next = sent.next;
+                }
+                if (next != null) sendAfter(sent, next);
                 final boolean success = ok;
                 final String storedRevision = stored;
                 mainPoster.accept(() -> {
@@ -847,6 +947,7 @@ final class BlockEditorCore {
                     }
                     saving = false;
                     activeSession = "";
+                    flight = null;
                     if (callback != null) {
                         callback.onSavingChanged(false);
                         callback.onFinished(success, titleSnapshot, markdownSnapshot, storedRevision);
@@ -856,11 +957,47 @@ final class BlockEditorCore {
             return true;
         }
 
+        /**
+         * Saves text whose editor is closing. A save in flight finishes first,
+         * and this one then starts from the revision that save stored.
+         */
+        void leave(String saveSession, String revision, String title, String markdown) {
+            if (disposed || !isValidSaveSession(saveSession) || bridge == null) return;
+            generation++;
+            saving = false;
+            activeSession = "";
+            Leaving text = new Leaving(saveSession, revision, title, markdown);
+            Flight before = flight;
+            flight = null;
+            if (before != null) {
+                synchronized (before) {
+                    if (!before.done) {
+                        before.next = text;
+                        return;
+                    }
+                }
+            }
+            executor.accept(() -> sendAfter(before, text));
+        }
+
+        private void sendAfter(Flight before, Leaving text) {
+            String revision = text.revision;
+            if (before != null && before.ok) {
+                if (text.title.equals(before.title) && text.markdown.equals(before.markdown)) return;
+                if (!before.stored.isEmpty()) revision = before.stored;
+            }
+            try {
+                bridge.leave(text.session, revision, text.title, text.markdown);
+            } catch (Exception ignored) {
+            }
+        }
+
         void cancelInFlightSave() {
             generation++;
             String sessionToCancel = activeSession;
             activeSession = "";
             saving = false;
+            flight = null;
             if (!sessionToCancel.isEmpty() && bridge != null) {
                 try {
                     bridge.cancel(sessionToCancel);

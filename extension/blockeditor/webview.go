@@ -23,6 +23,7 @@ type webViewSaveRequest struct {
 	Title    string `json:"title,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
 	Cancel   bool   `json:"cancel,omitempty"`
+	Leave    bool   `json:"leave,omitempty"`
 }
 
 // WebViewHandler receives same-origin POST save and cancel requests from the
@@ -81,6 +82,6 @@ func WebViewHandler() http.Handler {
 			return
 		}
 
-		_, _ = io.WriteString(w, SaveRevision(req.Session, req.Revision, req.Title, req.Markdown))
+		_, _ = io.WriteString(w, saveText(req.Session, req.Revision, req.Title, req.Markdown, req.Leave))
 	})
 }

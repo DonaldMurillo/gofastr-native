@@ -131,9 +131,10 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
 - **Native iOS and Android (`extension/blockeditor/blockeditorbind`)**: bound by
   `gomobile` beside the app package (declared via `"bind": ["blockeditorbind"]`
   in `gofastr-native.extension.json`). On iOS, `cmd/gofastr-native` wires
-  `GofastrBlockEditorComponent.bridge` to `BlockeditorbindSave` and
-  `BlockeditorbindCancel`. On Android, `GofastrBlockEditor` calls
-  `blockeditorbind.Blockeditorbind.save` and `cancel`.
+  `GofastrBlockEditorComponent.bridge` to `BlockeditorbindSave`,
+  `BlockeditorbindLeave` and `BlockeditorbindCancel`. On Android,
+  `GofastrBlockEditor` calls `blockeditorbind.Blockeditorbind.save`, `leave` and
+  `cancel`.
 - **WebView (`WebViewPath` / `WebViewHandler`)**: the page posts JSON
   `{session, revision, title, markdown}` to `/_blockeditor/save` with
   `credentials: "same-origin"` and `redirect: "manual"`. `WebViewHandler`
@@ -153,6 +154,7 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
     suspending/backgrounding, or disposing the component increments the save
     generation fence (ignoring any stale completion) and calls Go `Cancel`
     (or posts `{session, cancel: true}` with `keepalive: true` from WebView).
+    With `AutoSave`, only a changed `SaveSession` cancels a save.
   - Go cancels the handler's `context.Context` and records `SaveCancelled`,
     inspectable via `Status(session)` alongside `SaveIdle`, `SaveInFlight`,
     `SaveSaved`, and `SaveFailed`. Unknown or closed sessions return
@@ -195,6 +197,37 @@ When a refresh brings new text for the same document:
 - Text equal to what the editor already shows only updates the revision.
 
 `RegisterSave` still works for documents that never change elsewhere.
+
+### Saving without the Save button
+
+By default an editor saves only when someone presses Save, and closing it drops
+unsaved text. Set `Document.AutoSave` to save on its own:
+
+- One second after the last change. Text typed during a save is saved after it.
+- When the app goes to the background or the page is hidden.
+- When the editor closes, shows another document or becomes read-only. A save in
+  flight finishes first, and the last one then starts from its revision. This
+  save has `SaveRequest.Leaving` set.
+
+A failed save is tried again after the next change or the next refresh of the
+document. If newer text is waiting, the editor stops trying until the person
+acts, because the handler would refuse the text again.
+
+Nobody sees the error of a `Leaving` save, so its handler should keep the text
+when it cannot store it. Return it as `Document.Draft` when the document opens
+again, with the `Revision` from the request. The editor opens with the draft as
+unsaved text and saves it from that revision, so it cannot overwrite newer text:
+
+```go
+doc := blockeditor.Document{ID: "doc-1", Title: now.Title, Markdown: now.Body, Revision: now.Revision, SaveSession: session, AutoSave: true}
+if kept, ok := unsaved["doc-1"]; ok {
+	doc.Draft = &blockeditor.Draft{Title: kept.Title, Markdown: kept.Markdown}
+	doc.Revision = kept.Revision
+}
+```
+
+An editor reads `Draft` only when it opens. With `AutoSave`, a screen reader
+hears about failed saves but not about every finished one.
 
 ## Accessibility
 
