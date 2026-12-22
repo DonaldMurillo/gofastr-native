@@ -173,6 +173,17 @@ final class BlockEditorCore {
             }
             return -1;
         }
+
+        /** Where an offset in a text is after the text around it changed. */
+        static int follow(int offset, String old, String next) {
+            int shared = Math.min(old.length(), next.length());
+            int start = 0;
+            while (start < shared && old.charAt(start) == next.charAt(start)) start++;
+            if (offset <= start) return offset;
+            int end = 0;
+            while (end < shared - start && old.charAt(old.length() - 1 - end) == next.charAt(next.length() - 1 - end)) end++;
+            return offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
+        }
     }
 
     static final class Block {

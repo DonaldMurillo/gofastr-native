@@ -476,7 +476,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 start = Math.max(0, activeBlockInput.getSelectionStart());
                 end = Math.max(start, activeBlockInput.getSelectionEnd());
                 if (focus >= 0 && shown.get(focus) != activeBlock) {
-                    start = serializeEditable(activeBlockInput.getText().subSequence(0, start)).length();
+                    start = BlockEditorCore.TextBase.follow(serializeEditable(activeBlockInput.getText().subSequence(0, start)).length(),
+                        serializeEditable(activeBlockInput.getText()), shown.get(focus).text);
                     start = shownText(shown.get(focus)).offset(start);
                     end = start;
                 }
@@ -490,12 +491,14 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 currentTitle = shownTitle;
                 blocks.clear();
                 blocks.addAll(shown);
-                if (!titleInput.getText().toString().equals(currentTitle)) {
+                String oldTitle = titleInput.getText().toString();
+                if (!oldTitle.equals(currentTitle)) {
                     int from = titleInput.getSelectionStart();
                     int to = titleInput.getSelectionEnd();
                     titleInput.setText(currentTitle);
                     if (titleInput.hasFocus() && from >= 0 && to >= from) {
-                        titleInput.setSelection(Math.min(from, currentTitle.length()), Math.min(to, currentTitle.length()));
+                        from = BlockEditorCore.TextBase.follow(from, oldTitle, currentTitle);
+                        titleInput.setSelection(from, Math.max(from, BlockEditorCore.TextBase.follow(to, oldTitle, currentTitle)));
                     }
                 }
                 titleInput.setEnabled(!next.readOnly);

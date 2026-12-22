@@ -387,6 +387,10 @@ expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: editedBlocks) =
 let dividedBlocks = GofastrBlockEditorTextBase.keep(oldBlocks, in: GofastrBlockMarkdown.parse("One\n\n---\n\nThree"))
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: dividedBlocks) != 1, "a divider takes no text")
 expect(GofastrBlockEditorTextBase.follow(1, from: oldBlocks, to: GofastrBlockMarkdown.parse("Gone")) == 0, "stays in range")
+for (offset, old, next, want) in [(3, "One", "One two", 3), (3, "One", "Zero One", 8), (5, "One two", "One, two", 6), (2, "One", "", 0), (4, "One two three", "One 2 three", 4), (6, "One two three", "One 2 three", 5), (2, "aa", "aaa", 2)] {
+    let got = GofastrBlockEditorTextBase.follow(offset, from: old, to: next)
+    expect(got == want, "\(offset) in \(old) is \(want) in \(next), got \(got)")
+}
 
 // 4. Triggers, ToolbarActions decoding & validation.
 let richPayload = """
@@ -883,6 +887,44 @@ func runChecks(_ e: EditorDriver) {
     check(row.undoManager?.canUndo == true, "undo stays available")
     row.undoManager?.undo()
     check(e.texts == ["Zero", "One", "Two"] && e.status == "Unsaved changes", "undo changes only its row, got \(e.texts) \(e.status)")
+
+    // Text added before the cursor moves it along, also past a label.
+    let ana: [String: Any] = ["tokens": [["label": "@Ana", "text": "[@Ana](/person/2)"]]]
+    e.open("before", "alpha [@Ana](/person/2) beta me", extra: ana)
+    e.focus(0, cursor: (e.areas[0].text as NSString).length - 3)
+    e.show("NEW alpha [@Ana](/person/2) beta me", revision: "v2", id: "before", extra: ana)
+    e.areas[0].insertText("|")
+    check(e.areas[0].text.hasPrefix("NEW alpha ") && e.areas[0].text.hasSuffix(" beta| me"), "the cursor stays with its word, got \(e.texts)")
+    e.open("title-before", "One")
+    check(e.title.becomeFirstResponder(), "the title must take focus")
+    e.title.selectedRange = NSRange(location: 6, length: 0)
+    e.show("One", revision: "v2", id: "title-before", title: "New Shared")
+    check(e.title.selectedRange == NSRange(location: 10, length: 0), "the title's cursor stays with its word, got \(e.title.selectedRange)")
+
+    // A deleted label can be undone, and typing over one too.
+    e.open("label", "Ask [@Ana](/person/2) now", extra: ana)
+    let label = (e.areas[0].text as NSString).range(of: "@Ana")
+    let shown = e.areas[0].text!
+    e.focus(0, cursor: NSMaxRange(label) + 1)
+    e.areas[0].deleteBackward()
+    check(e.areas[0].text == "Ask  now" && e.status == "Unsaved changes", "Backspace removes the whole label, got \(e.texts) \(e.status)")
+    check(e.areas[0].undoManager?.canUndo == true, "the deletion can be undone")
+    e.areas[0].undoManager?.undo()
+    check(e.areas[0].text == shown && e.status == "Saved", "undo brings the label back, got \(e.texts) \(e.status)")
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}")
+    check(e.saves.last?.markdown == "Ask [@Ana](/person/2) now", "as its link, got \(String(describing: e.saves.last))")
+    e.focus(0, cursor: 0)
+    e.areas[0].selectedRange = NSRange(location: label.location + 1, length: 2)
+    if e.areas[0].delegate?.textView?(e.areas[0], shouldChangeTextIn: e.areas[0].selectedRange, replacementText: "Bo") == true { e.areas[0].insertText("Bo") }
+    e.save(answer: "{\"ok\":true,\"revision\":\"v3\"}")
+    check(e.saves.last?.markdown == "Ask Bo now", "typing over part of a label replaces it, got \(String(describing: e.saves.last))")
+
+    // The editor shows the page behind it, and its toolbar has the app's tint.
+    check(e.identified("gofastr.blockeditor.root")[0].backgroundColor == .clear, "no background of its own")
+    e.window.tintColor = .purple
+    e.window.endEditing(true)
+    e.focus(0, cursor: 0)
+    check(e.areas[0].inputAccessoryView?.tintColor == e.areas[0].tintColor, "the toolbar has the app's tint")
 
     // A focused to-do checked elsewhere keeps the cursor.
     e.open("todo", "- [ ] One\n- [ ] Two")

@@ -1480,6 +1480,9 @@ assert.deepEqual(caret(2), [true, 1]);
 assert.equal(areas()[2].selectionEnd, 3);
 show('u3', 'Zero\n\nOne\n\nTwo more\n\nEnd');
 assert.deepEqual(caret(2), [true, 1]);
+// Text added before the cursor moves it along.
+show('u3a', 'Zero\n\nOne\n\nAlso Two more\n\nEnd');
+assert.deepEqual(caret(2), [true, 6]);
 show('u4', 'Zero\n\nOne\n\n---');
 assert.ok(areas().includes(document.activeElement));
 // An open suggestion sheet keeps the text it was opened for.
