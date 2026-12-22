@@ -249,24 +249,39 @@
 
   // Moves the labels of a block with an edit of its text. An edit that cuts a
   // label removes the whole label, and text typed inside one goes behind it.
-  const syncBlockTokensOnEdit = (block, input, inputType = '', before = null, pasted = null) => {
+  const syncBlockTokensOnEdit = (block, input, history, inputType, before, pasted) => {
     const next = typeof input.value === 'string' ? input.value : '';
     const prev = typeof block.displayText === 'string' ? block.displayText : block.text;
-    const tokens = Array.isArray(block.tokens) ? [...block.tokens].sort((a, b) => a.start - b.start) : [];
-    if (next === prev || (!tokens.length && !block.seen && !pasted)) {
+    const previousTokens = block.tokens;
+    const current = history.states[history.index];
+    if (current && (current.text !== prev || current.tokens !== previousTokens)) {
+      // Toolbar actions can replace the input value outside the browser's edit history.
+      history.states.length = 0;
+      history.index = -1;
+    }
+    const direction = inputType === 'historyUndo' ? -1 : inputType === 'historyRedo' ? 1 : 0;
+    if (direction && history.index >= 0) {
+      // The browser can undo a group of edits at once. Look in its direction
+      // from the current state so equal labels can have distinct destinations.
+      for (let i = history.index + direction; i >= 0 && i < history.states.length; i += direction) {
+        const state = history.states[i];
+        if (state.text !== next) continue;
+        history.index = i;
+        block.tokens = state.tokens;
+        block.displayText = next;
+        block.text = serializeBlockText(block);
+        return block.tokens !== previousTokens;
+      }
+      if (next === prev) return false;
+      history.states.length = 0;
+      history.index = -1;
+    }
+    if (next === prev || (!previousTokens.length && history.index < 0 && !pasted)) {
       block.displayText = next;
       block.text = serializeBlockText(block);
       return false;
     }
-    // Undo and redo bring back a text that was shown before, with its labels.
-    block.seen ||= new Map();
-    block.seen.set(prev, tokens);
-    if (inputType.startsWith('history') && block.seen.has(next)) {
-      block.tokens = block.seen.get(next);
-      block.displayText = next;
-      block.text = serializeBlockText(block);
-      return true;
-    }
+    const tokens = [...previousTokens].sort((a, b) => a.start - b.start);
     const [start, oldEnd, newEnd] = editedRange(prev, next, input.selectionEnd, before, tokens);
     const inserted = next.slice(start, newEnd);
     const [from, to] = wholeLabels(tokens, start, oldEnd);
@@ -284,8 +299,11 @@
       if (typeof input.setSelectionRange === 'function') input.setSelectionRange(at, at);
     }
     block.text = serializeBlockText(block);
-    block.seen.set(block.displayText, block.tokens);
-    if (block.seen.size > 200) block.seen.delete(block.seen.keys().next().value);
+    history.states.length = history.index + 1;
+    if (!history.states.length) history.states.push({ text: prev, tokens: previousTokens });
+    history.states.push({ text: block.displayText, tokens: block.tokens });
+    if (history.states.length > 200) history.states.shift();
+    history.index = history.states.length - 1;
     return JSON.stringify(block.tokens) !== JSON.stringify(tokens);
   };
 
@@ -1864,10 +1882,12 @@
           });
           input.addEventListener('paste', e => { pasted = block.kind === 'code' ? null : linksIn(e.clipboardData); });
           input.addEventListener('drop', e => { pasted = block.kind === 'code' ? null : linksIn(e.dataTransfer); });
+          const tokenHistory = { states: [], index: -1 };
           input.addEventListener('input', e => {
             activeBlockIndex = i;
-            const tokensChanged = syncBlockTokensOnEdit(block, input, (e && e.inputType) || '', cursorBefore,
-              /^insertFrom(Paste|Drop)$/.test((e && e.inputType) || '') ? pasted : null);
+            const inputType = e?.inputType || '';
+            const tokensChanged = syncBlockTokensOnEdit(block, input, tokenHistory, inputType, cursorBefore,
+              /^insertFrom(Paste|Drop)$/.test(inputType) ? pasted : null);
             pasted = null;
             cursorBefore = null;
             if (SINGLE_LINE_KINDS.has(block.kind) && input.value.includes('\n')) {
