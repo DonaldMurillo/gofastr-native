@@ -64,6 +64,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         @Override
+        public String leave(String session, String revision, String title, String markdown) {
+            return blockeditorbind.Blockeditorbind.leave(session, revision, title, markdown);
+        }
+
+        @Override
         public void cancel(String session) {
             blockeditorbind.Blockeditorbind.cancel(session);
         }
@@ -86,6 +91,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         try {
             List<BlockEditorCore.Trigger> triggers = parseTriggers(json.optJSONArray("triggers"));
             List<BlockEditorCore.ToolbarAction> toolbarActions = parseToolbarActions(json.optJSONArray("toolbarActions"));
+            JSONObject draft = json.optJSONObject("draft");
             return new BlockEditorCore.DocumentData(
                 optStr(json, "id"),
                 optStr(json, "title"),
@@ -96,6 +102,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 optStr(json, "placeholder"),
                 optStr(json, "saveSession"),
                 optStr(json, "revision"),
+                json.optBoolean("autoSave", false),
+                draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
                 triggers,
                 toolbarActions
             );
@@ -215,6 +223,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private String currentTitle = "";
         private final BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
+        private final BlockEditorCore.AutoSave autoSave = new BlockEditorCore.AutoSave();
+        private final Runnable autoSaveTimer = () -> {
+            if (doc != null && doc.autoSave && isDirty()) triggerSave();
+        };
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
         private final Map<BlockEditorCore.Block, SpannableStringBuilder> blockSpannables = new IdentityHashMap<>();
@@ -395,6 +407,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean modeChanged = doc != null && doc.readOnly != next.readOnly;
             boolean sessionChanged = doc != null && !doc.saveSession.equals(next.saveSession);
 
+            if (!sameDocument || modeChanged) leaveText();
+            autoSave.retry();
             doc = next;
             if (sessionChanged && saveCoordinator.isSaving()) {
                 cancelInFlightSave();
@@ -437,6 +451,12 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             cancelInFlightSave();
             dismissSlashDialog();
             dismissTriggerUI(false);
+            String shownTitle = next.title;
+            if (replacing && next.draft != null && !next.readOnly) {
+                shownTitle = next.draft.title;
+                parsed = BlockEditorCore.parseMarkdown(next.draft.markdown);
+                if (parsed.isEmpty()) parsed.add(new BlockEditorCore.Block("paragraph", "", false, ""));
+            }
             List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed);
             int focus = -1;
             int start = -1;
@@ -456,7 +476,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             Runnable restoreScroll = keepScroll();
             rebuilding = true;
             try {
-                currentTitle = next.title;
+                currentTitle = shownTitle;
                 blocks.clear();
                 blocks.addAll(shown);
                 if (!titleInput.getText().toString().equals(currentTitle)) {
@@ -496,14 +516,16 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         @Override
         public void suspend() {
-            cancelInFlightSave();
+            if (doc == null || !doc.savesItself()) cancelInFlightSave();
             dismissSlashDialog();
             dismissTriggerUI(false);
+            if (doc != null && doc.autoSave && isDirty()) triggerSave();
             updateStatus();
         }
 
         @Override
         public void dispose() {
+            leaveText();
             disposed = true;
             emit = null;
             saveCoordinator.dispose();
@@ -513,8 +535,29 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             blockSpannables.clear();
         }
 
+        /** Hands unsaved text to Go when this editor stops showing its document. */
+        private void leaveText() {
+            host.removeCallbacks(autoSaveTimer);
+            autoSave.reset();
+            if (disposed || doc == null || !doc.savesItself() || !(saveCoordinator.isSaving() || isDirty())) return;
+            saveCoordinator.leave(doc.saveSession, base.revision, currentTitle, BlockEditorCore.renderMarkdown(blocks));
+            base.stopSaving();
+        }
+
+        private void scheduleAutoSave() {
+            if (disposed || saveCoordinator.isSaving()) return;
+            if (!doc.savesItself() || !isDirty()) {
+                host.removeCallbacks(autoSaveTimer);
+                autoSave.reset();
+            } else if (autoSave.changed(currentTitle, BlockEditorCore.renderMarkdown(blocks), base.waiting)) {
+                host.removeCallbacks(autoSaveTimer);
+                host.postDelayed(autoSaveTimer, BlockEditorCore.AutoSave.DELAY_MILLIS);
+            }
+        }
+
         private void cancelInFlightSave() {
             saveCoordinator.cancelInFlightSave();
+            autoSave.reset();
             base.stopSaving();
             saveButton.setEnabled(doc != null && doc.canSave());
         }
@@ -623,6 +666,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void updateStatus() {
             if (doc == null) return;
+            scheduleAutoSave();
+            // Saves that follow every pause would interrupt a screen reader.
+            statusView.setAccessibilityLiveRegion(doc.savesItself()
+                ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (saveCoordinator.isSaving()) {
                 statusView.setText("Saving\u2026");
                 statusView.setTextColor(0xFFD97706);
@@ -1265,6 +1312,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
                     @Override
                     public void onFinished(boolean ok, String title, String markdown, String revision) {
+                        autoSave.finished(ok);
                         if (ok) {
                             if (base.saved(title, markdown, revision)) showText(false);
                             updateStatus();
@@ -1274,9 +1322,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                                 // The text the app sent was the text being saved.
                                 if (!isDirty()) return;
                             }
+                            statusView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
                             showWaitingText();
+                            scheduleAutoSave();
                         }
                     }
                 }

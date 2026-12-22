@@ -22,6 +22,10 @@ type SaveRequest struct {
 	Revision string
 	Title    string
 	Markdown string
+	// Leaving marks the last save of an editor with Document.AutoSave that has
+	// closed. Nobody sees its error. A handler that fails should keep the text
+	// and return it as Document.Draft when the document opens again.
+	Leaving bool
 }
 
 // SaveState reports the lifecycle state of a registered Go save session.
@@ -55,7 +59,16 @@ type saveSessionEntry struct {
 	status     SaveStatus
 	gen        uint64
 	cancel     context.CancelFunc
+	leaving    bool
 	done       chan struct{}
+}
+
+// ended records that no save is in flight and wakes the saves waiting for it.
+// The registry must be locked.
+func (e *saveSessionEntry) ended() {
+	e.cancel = nil
+	e.leaving = false
+	saveRegistry.free.Broadcast()
 }
 
 type saveResult struct {
@@ -64,11 +77,18 @@ type saveResult struct {
 	Revision string `json:"revision,omitempty"`
 }
 
-var saveRegistry = struct {
+type saveSessions struct {
 	mu       sync.Mutex
+	free     *sync.Cond
 	sessions map[string]*saveSessionEntry
-}{
-	sessions: make(map[string]*saveSessionEntry),
+}
+
+var saveRegistry = newSaveSessions()
+
+func newSaveSessions() *saveSessions {
+	r := &saveSessions{sessions: make(map[string]*saveSessionEntry)}
+	r.free = sync.NewCond(&r.mu)
+	return r
 }
 
 // RegisterSave binds a Go-owned SaveHandler for documentID and returns an
@@ -122,7 +142,7 @@ func RegisterRevisionSave(documentID string, handler RevisionSaveHandler) (sessi
 			if ok {
 				entry.gen++
 				cancel = entry.cancel
-				entry.cancel = nil
+				entry.ended()
 				delete(saveRegistry.sessions, id)
 			}
 			saveRegistry.mu.Unlock()
@@ -143,6 +163,16 @@ func Save(session, title, markdown string) string {
 // SaveRevision is Save with the revision the edited text started from. The
 // result also carries "revision" when the handler returned one.
 func SaveRevision(session, revision, title, markdown string) string {
+	return saveText(session, revision, title, markdown, false)
+}
+
+// LeaveRevision is SaveRevision for an editor that has closed. It sets
+// SaveRequest.Leaving and waits for a save in flight instead of failing.
+func LeaveRevision(session, revision, title, markdown string) string {
+	return saveText(session, revision, title, markdown, true)
+}
+
+func saveText(session, revision, title, markdown string, leaving bool) string {
 	if !validSaveSession(session) {
 		return encodeSaveResult(false, "invalid save session")
 	}
@@ -161,6 +191,10 @@ func SaveRevision(session, revision, title, markdown string) string {
 
 	saveRegistry.mu.Lock()
 	entry, ok := saveRegistry.sessions[session]
+	for ok && entry.cancel != nil && (leaving || entry.leaving) {
+		saveRegistry.free.Wait()
+		entry, ok = saveRegistry.sessions[session]
+	}
 	if !ok {
 		saveRegistry.mu.Unlock()
 		return encodeSaveResult(false, "unknown save session")
@@ -173,6 +207,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 	entry.gen++
 	myGen := entry.gen
 	entry.cancel = cancel
+	entry.leaving = leaving
 	entry.status = SaveStatus{State: SaveInFlight}
 	prevDone := entry.done
 	docID := entry.documentID
@@ -191,7 +226,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 		case <-ctx.Done():
 			saveRegistry.mu.Lock()
 			if current, exists := saveRegistry.sessions[session]; exists && current == entry && current.gen == myGen {
-				current.cancel = nil
+				current.ended()
 				current.status = SaveStatus{State: SaveCancelled}
 			}
 			saveRegistry.mu.Unlock()
@@ -202,7 +237,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 		current, exists := saveRegistry.sessions[session]
 		if !exists || current != entry || current.gen != myGen || ctx.Err() != nil {
 			if exists && current == entry && current.gen == myGen {
-				current.cancel = nil
+				current.ended()
 				current.status = SaveStatus{State: SaveCancelled}
 			}
 			saveRegistry.mu.Unlock()
@@ -220,7 +255,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 				entry.done = nil
 			}
 			if current, exists := saveRegistry.sessions[session]; exists && current == entry && current.gen == myGen {
-				current.cancel = nil
+				current.ended()
 				current.status = SaveStatus{State: SaveFailed, Error: "save failed"}
 			}
 			saveRegistry.mu.Unlock()
@@ -234,6 +269,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 		Revision:   revision,
 		Title:      title,
 		Markdown:   markdown,
+		Leaving:    leaving,
 	})
 
 	saveRegistry.mu.Lock()
@@ -243,7 +279,7 @@ func SaveRevision(session, revision, title, markdown string) string {
 	current, exists := saveRegistry.sessions[session]
 	stillCurrent := exists && current == entry && current.gen == myGen
 	if stillCurrent {
-		current.cancel = nil
+		current.ended()
 	}
 	cancelled := ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 	var res string
@@ -284,7 +320,7 @@ func cancelSession(session string) bool {
 	if ok {
 		entry.gen++
 		cancel = entry.cancel
-		entry.cancel = nil
+		entry.ended()
 		entry.status = SaveStatus{State: SaveCancelled}
 	}
 	saveRegistry.mu.Unlock()
