@@ -5,31 +5,14 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
-
-### Upgrading
-
-- The generated iOS and Android code calls the new `blockeditorbind.Leave`, so
-  build the app with the `gofastr-native` command from the same version.
-
-### Added
-
-- `blockeditor.Document.AutoSave` saves a second after the last change, when the
-  app goes to the background and when the editor closes. Without it, closing an
-  editor still drops unsaved text, and closing it during a save cancels that
-  save.
-- `SaveRequest.Leaving` marks the save of an editor that has closed. A handler
-  that cannot store the text can return it as `blockeditor.Document.Draft`, and
-  the editor opens with it as unsaved text.
-
 ## v0.13.0 (2026-12-22)
 
 ### Upgrading
 
-- `blockeditorbind.Save` takes the revision as its second argument. The
-  generated iOS and Android code calls it, so build the app with the
-  `gofastr-native` command from the same version. Apps that only use the
-  `blockeditor` package need no change.
+- `blockeditorbind.Save` takes the revision as its second argument, and
+  `blockeditorbind.Leave` is new. The generated iOS and Android code calls
+  both, so build the app with the `gofastr-native` command from the same
+  version. Apps that only use the `blockeditor` package need no change.
 
 ### Added
 
@@ -40,6 +23,13 @@ This repository holds two Go modules, tagged separately:
 - `blockeditor.RegisterRevisionSave` registers a save handler that gets the
   revision the edit started from and returns the new one, so an app can refuse
   to overwrite newer text. `SaveRequest.Revision` and `SaveRevision` carry it.
+- `blockeditor.Document.AutoSave` saves a second after the last change, when the
+  app goes to the background and when the editor closes. Without it, closing an
+  editor still drops unsaved text, and closing it during a save cancels that
+  save.
+- `SaveRequest.Leaving` marks the save of an editor that has closed. A handler
+  that cannot store the text can return it as `blockeditor.Document.Draft`, and
+  the editor opens with it as unsaved text.
 
 ### Fixed
 
