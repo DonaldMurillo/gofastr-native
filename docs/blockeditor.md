@@ -189,11 +189,13 @@ session, closeSave, err := blockeditor.RegisterRevisionSave("doc-1", func(ctx co
 })
 ```
 
-`req.Revision` is the revision the edited text started from, not the newest one
-the screen has seen. The handler compares it with the stored revision, refuses
-the save if they differ, and otherwise returns the new revision. The editor
-sends that one with its next save. A returned value that is not a safe token of
-at most 128 bytes is ignored, and the editor keeps the revision it had.
+`req.Revision` identifies the editor's save baseline. The handler should compare
+it with the stored revision and write the requested title and Markdown in one
+atomic operation. Refuse the save if the revisions differ. On success, return
+the new revision. The editor sends that revision with its next save. If the
+returned value is missing or unsafe, the editor keeps its previous revision.
+Revision tokens can be at most 128 bytes. See the [known limits](#known-limits)
+for draft refreshes and retries.
 
 When a refresh brings new text for the same document:
 
@@ -234,8 +236,10 @@ acts, because the handler would refuse the text again.
 
 Nobody sees the error of a `Leaving` save, so its handler should keep the text
 when it cannot store it. Return it as `Document.Draft` when the document opens
-again, with the `Revision` from the request. The editor opens with the draft as
-unsaved text and saves it from that revision, so it cannot overwrite newer text:
+again, with the `Revision` from the request. Continue supplying the draft and
+its revision in refreshes until it is saved or discarded. An open editor reads
+`Draft` only on opening, but a refresh with unchanged stored text can still
+advance its save revision.
 
 ```go
 doc := blockeditor.Document{ID: "doc-1", Title: now.Title, Markdown: now.Body, Revision: now.Revision, SaveSession: session, AutoSave: true}
@@ -245,8 +249,39 @@ if kept, ok := unsaved["doc-1"]; ok {
 }
 ```
 
-An editor reads `Draft` only when it opens. With `AutoSave`, a screen reader
-hears about the first failed save of a series but not about every try.
+With `AutoSave`, a screen reader announces the first failure in a series of
+save attempts.
+
+### Known limits
+
+- **Draft revision.** A refresh with unchanged stored text can advance the
+  revision used to save a restored draft and let old edits overwrite newer
+  text. Keep returning `Draft` with the revision it was edited from until the
+  draft is saved or discarded.
+- **Lost save response.** If a save succeeds and its response is lost, later
+  edits can wait for Save or for the editor to close and then conflict with the
+  earlier write. Treat a request whose title and Markdown already match storage
+  as a success and return the stored revision. Keep text from refused
+  `Leaving` requests so it can be restored.
+- **Merged or normalized saves.** The editor treats a successful revision as
+  confirmation of the exact title and Markdown it sent. A later save can
+  overwrite handler-side changes, including changes made while the editor is
+  closing. Return a successful revision only for the exact submitted text.
+  Refuse the save if storing it requires a merge or normalization.
+- **Reopening with stale data.** An older payload can reopen an editor with
+  old text after a successful save. Fetch a fresh document before reopening.
+  Use `RegisterRevisionSave` with `AutoSave` so the handler can reject writes
+  from stale revisions.
+- **Final save.** The editor stops retrying when it closes. Its final save can
+  be lost if the app is unreachable, the title or block count exceeds the save
+  limits, the session is closed, or `AutoSave` is turned off before closing.
+  Keep the session registered until the final save arrives. The handler can
+  retain failed edits only when it receives the request.
+- **WebView link tokens.** Typing at a label boundary or editing inside a label
+  can delete a link and adjacent text. Line breaks, undo, cut and paste, and
+  Enter at the block limit can turn a link into plain text. Deleting one of two
+  matching labels can keep the wrong link. Omit `Document.Tokens` for
+  documents edited in WebView.
 
 ## Accessibility
 

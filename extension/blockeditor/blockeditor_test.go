@@ -1389,6 +1389,19 @@ const tick = () => new Promise(r => setTimeout(r, 5));
 const values = () => areas().map(a => a.value);
 const caret = i => [document.activeElement === areas()[i], areas()[i].selectionStart];
 const type = (i, value) => { areas()[i].focus(); areas()[i].value = value; areas()[i].setSelectionRange(value.length, value.length); areas()[i].dispatch('input', {}); };
+for (const [name, space] of [['full-width', '\u3000'], ['no-break', '\u00a0']]) {
+  show(name + '-before', '東京');
+  type(0, '東京' + space);
+  assert.equal(statusEl.textContent, 'Saved');
+  show(name + '-after', '見出し\n\n東京');
+  await tick();
+  assert.deepEqual(values(), ['見出し', '東京' + space]);
+  assert.deepEqual(caret(1), [true, 3]);
+  type(1, '東京' + space + '駅');
+  saveBtn.dispatch('click');
+  assert.equal(lastSave().markdown, '見出し\n\n東京' + space + '駅');
+  await settle();
+}
 show('s1', 'One\n\nTwo');
 type(1, 'Two ');
 assert.equal(statusEl.textContent, 'Saved');

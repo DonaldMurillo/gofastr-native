@@ -39,6 +39,31 @@ This repository holds two Go modules, tagged separately:
 
 - No changes since `tui/v0.13.0`.
 
+### Known limits
+
+- Block editor drafts can take on a newer save revision when a refresh returns
+  the same stored text. Keep returning `Draft` with its own revision until it
+  is saved or discarded.
+- After a lost save response, later text may wait until Save or close and then
+  conflict with the earlier write. Treat text already stored as a successful
+  save and retain text from refused `Leaving` requests.
+- A later save can overwrite text a handler merged or normalized, including
+  when the editor closes during a save. Return a successful revision only for
+  the exact title and Markdown received. Refuse a save that requires a change.
+- Reopening with an old payload can restore stale text and overwrite a
+  successful save. Fetch a fresh payload before reopening and use
+  `RegisterRevisionSave` with `AutoSave`.
+- The final save can be lost when the app is unreachable, the title or block
+  count exceeds the save limits, the session has closed, or `AutoSave` was
+  turned off before closing. Retries end when the editor closes. Keep the
+  session registered until the final save arrives.
+- WebView label edits can delete a link and nearby text. A line break, undo,
+  cut and paste, or Enter at the block limit can turn a link into plain text.
+  Deleting a repeated label can keep the wrong link. Omit `Tokens` for
+  documents edited in WebView.
+
+See the [block editor guide](docs/blockeditor.md#known-limits) for details.
+
 ### Devices and verification
 
 - The Go, Java and WebView tests ran on Windows and Linux. The UIKit tests ran
