@@ -179,11 +179,18 @@ at most 128 bytes is ignored, and the editor keeps the revision it had.
 
 When a refresh brings new text for the same document:
 
-- An editor with no unsaved changes shows it, even while focused. The cursor
-  stays in its block, or in the same position when that block is gone.
+- An editor with no unsaved changes shows it, even while focused. Unchanged
+  blocks keep the cursor, the selection and inline tokens. If the focused block
+  itself changed, the cursor moves to the block that took its place.
 - An editor with unsaved changes, or a save in flight, keeps its text and its
   revision and shows `"Newer version available"`. Its next save carries the old
   revision, so the handler can refuse it.
+- A focused editor also waits while its text ends in something a save drops,
+  such as an empty paragraph or a trailing space. On iOS it waits for an
+  unfinished input method composition too. On Android and WebView such a
+  composition ends when newer text is shown.
+- Text that waited appears once nothing holds it back, for example after the
+  edit is undone or the field loses focus.
 - Text equal to what the editor already shows only updates the revision.
 
 `RegisterSave` still works for documents that never change elsewhere.

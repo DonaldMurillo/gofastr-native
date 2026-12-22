@@ -662,7 +662,9 @@
     let currentTitle = doc.title;
     let savedTitle = doc.title;
     let savedRevision = doc.revision;
-    let outdated = false;
+    // Newer text the editor has not shown: its revision, and whether a save
+    // that started after it arrived has replaced it.
+    let waiting = null;
     const initBlock = b => ({
       kind: b.kind,
       text: b.text || '',
@@ -760,7 +762,11 @@
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
       if (!doc.saveSession) { statusEl.textContent = isDirty() ? 'Unsaved draft' : 'Draft'; return; }
-      if (outdated) { statusEl.textContent = 'Newer version available'; return; }
+      if (waiting) {
+        statusEl.textContent = 'Newer version available';
+        showWaitingText();
+        return;
+      }
       statusEl.textContent = isDirty() ? 'Unsaved changes' : 'Saved';
     };
 
@@ -797,16 +803,16 @@
       updateStatus();
     };
 
-    const focusBlockInput = (index, cursor = null) => {
+    const focusBlockInput = (index, cursor = null, end = cursor, options = undefined) => {
       if (index < 0 || index >= blockInputs.length) return;
       const target = blockInputs[index];
       if (!target || target.disabled) return;
       activeBlockIndex = index;
-      if (typeof target.focus === 'function') target.focus();
+      if (typeof target.focus === 'function') target.focus(options);
       if (typeof target.setSelectionRange === 'function') {
         const len = typeof target.value === 'string' ? target.value.length : 0;
         const pos = typeof cursor === 'number' ? Math.max(0, Math.min(cursor, len)) : len;
-        target.setSelectionRange(pos, pos);
+        target.setSelectionRange(pos, typeof end === 'number' ? Math.max(pos, Math.min(end, len)) : pos);
       }
     };
 
@@ -1669,6 +1675,7 @@
       const currentGen = generation;
 
       saving = true;
+      if (waiting) waiting.overtaken = true;
       activeSaveSession = session;
       saveBtn.disabled = true;
       updateStatus();
@@ -1706,7 +1713,7 @@
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
           if (typeof result.revision === 'string' && isSafeToken(result.revision)) savedRevision = result.revision;
-          outdated = false;
+          if (waiting && waiting.overtaken) waiting = null;
           updateStatus();
         } else {
           updateStatus('Save failed');
@@ -1732,28 +1739,80 @@
     const isEditing = () => typeof document.activeElement === 'object' && document.activeElement !== null &&
       typeof root.contains === 'function' && root.contains(document.activeElement);
 
-    // Where the block at index went when the text changed, or -1.
+    const sameBlock = (a, b) => a.kind === b.kind && a.text === b.text &&
+      a.checked === b.checked && a.language === b.language;
+
+    // The blocks an editor shows for Markdown.
+    const blocksFor = markdown => {
+      const out = parseMarkdown(markdown).map(initBlock);
+      if (!doc.readOnly && out.length === 0) out.push(initBlock({ kind: 'paragraph', text: '' }));
+      return out;
+    };
+
+    // Saving drops empty paragraphs and trailing spaces, so an editor can match
+    // its saved text while someone is between two words or two paragraphs.
+    const isSettled = () => {
+      if (currentTitle !== savedTitle || currentTitle !== currentTitle.trim()) return false;
+      const saved = blocksFor(savedMarkdown);
+      return saved.length === blocks.length && saved.every((b, i) => sameBlock(b, blocks[i]));
+    };
+
+    const keepsText = () => !doc.readOnly &&
+      (saving || isDirty() || (isEditing() && (!doc.revision || !isSettled())));
+
+    const showWaitingText = () => {
+      setTimeout(() => { if (!disposed && waiting && !keepsText()) showText(false); }, 0);
+    };
+    root.addEventListener('focusout', showWaitingText);
+
+    // Returns next with every unchanged block replaced by the one already shown.
+    const keepBlocks = (old, next) => {
+      const out = next.slice();
+      let start = 0;
+      let oldEnd = old.length;
+      let end = next.length;
+      while (start < oldEnd && start < end && sameBlock(old[start], next[start])) {
+        out[start] = old[start];
+        start++;
+      }
+      while (oldEnd > start && end > start && sameBlock(old[oldEnd - 1], next[end - 1])) out[--end] = old[--oldEnd];
+      for (let i = start, from = start; i < end; i++) {
+        for (let j = from; j < oldEnd; j++) {
+          if (!sameBlock(old[j], next[i])) continue;
+          out[i] = old[j];
+          from = j + 1;
+          break;
+        }
+      }
+      return out;
+    };
+
+    // Where the block at index went, or the closest block that takes text, or -1.
     const followBlock = (index, old, next) => {
-      if (index < 0 || index >= old.length || next.length === 0) return -1;
-      let best = -1;
-      next.forEach((b, i) => {
-        if (b.kind === old[index].kind && b.text === old[index].text &&
-          (best < 0 || Math.abs(i - index) < Math.abs(best - index))) best = i;
-      });
-      return best >= 0 ? best : Math.min(index, next.length - 1);
+      if (index < 0 || index >= old.length) return -1;
+      let target = index;
+      for (let i = index; i >= 0; i--) {
+        const at = next.indexOf(old[i]);
+        if (at >= 0) { target = at + index - i; break; }
+      }
+      target = Math.min(target, next.length - 1);
+      for (let d = 0; d < next.length; d++) {
+        for (const at of [target - d, target + d]) {
+          if (next[at] && next[at].kind !== 'divider') return at;
+        }
+      }
+      return -1;
     };
 
     // Shows the document's text unless the reader is changing the current one.
-    const showText = (replacing, held) => {
-      const nextBlocks = parseMarkdown(doc.markdown).map(initBlock);
-      if (!doc.readOnly && nextBlocks.length === 0) {
-        nextBlocks.push(initBlock({ kind: 'paragraph', text: '' }));
-      }
+    const showText = replacing => {
+      const nextBlocks = blocksFor(doc.markdown);
       const nextMarkdown = renderMarkdown(nextBlocks);
       const known = (doc.title === savedTitle && nextMarkdown === savedMarkdown) ||
         (doc.title === currentTitle && nextMarkdown === renderMarkdown(blocks));
-      if (!replacing && held && !known) {
-        outdated = doc.revision !== '' && doc.revision !== savedRevision;
+      if (!replacing && !known && keepsText()) {
+        const overtaken = Boolean(waiting && waiting.overtaken && waiting.revision === doc.revision);
+        waiting = doc.revision && doc.revision !== savedRevision ? { revision: doc.revision, overtaken } : null;
         refreshOpenTriggers();
         updateStatus();
         return;
@@ -1761,7 +1820,7 @@
       savedTitle = doc.title;
       savedMarkdown = nextMarkdown;
       savedRevision = doc.revision;
-      outdated = false;
+      waiting = null;
       if (!replacing && known) {
         refreshOpenTriggers();
         updateStatus();
@@ -1769,16 +1828,34 @@
       }
       cancelInFlightSave();
       const focused = replacing || doc.readOnly ? -1 : blockInputs.findIndex(input => input && input === document.activeElement);
-      const cursor = focused >= 0 ? blockInputs[focused].selectionStart : null;
-      const target = followBlock(focused, blocks, nextBlocks);
+      const shown = replacing ? nextBlocks : keepBlocks(blocks, nextBlocks);
+      const target = followBlock(focused, blocks, shown);
+      let start = null;
+      let end = null;
+      if (focused >= 0) {
+        const block = blocks[focused];
+        start = blockInputs[focused].selectionStart;
+        end = blockInputs[focused].selectionEnd;
+        if (shown[target] !== block) {
+          start = serializeBlockText({ ...block, displayText: blockInputs[focused].value.slice(0, start) }).length;
+          end = start;
+        }
+      }
       currentTitle = doc.title;
-      blocks = nextBlocks;
+      blocks = shown;
       activeBlockIndex = -1;
-      titleInput.value = currentTitle;
+      if (titleInput.value !== currentTitle) {
+        const from = titleInput.selectionStart;
+        const to = titleInput.selectionEnd;
+        titleInput.value = currentTitle;
+        if (titleInput === document.activeElement && typeof titleInput.setSelectionRange === 'function') {
+          titleInput.setSelectionRange(Math.min(from, currentTitle.length), Math.min(to, currentTitle.length));
+        }
+      }
       closeSlash();
       closeTriggerUI(false, false);
       renderBlocks();
-      focusBlockInput(target, cursor);
+      focusBlockInput(target, start, end, { preventScroll: true });
       updateStatus();
     };
 
@@ -1795,8 +1872,6 @@
         const sameDoc = parsed.id === doc.id;
         const modeChanged = parsed.readOnly !== doc.readOnly;
         const sessionChanged = saving && activeSaveSession && parsed.saveSession !== activeSaveSession;
-        const hasFocus = isEditing();
-        const dirty = isDirty();
 
         doc = parsed;
         if (sessionChanged) {
@@ -1804,8 +1879,7 @@
         }
         applyChrome();
 
-        const held = !parsed.readOnly && (dirty || saving || (hasFocus && !parsed.revision));
-        showText(!sameDoc || modeChanged, held);
+        showText(!sameDoc || modeChanged);
       },
       dispose() {
         disposed = true;
