@@ -1266,6 +1266,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         } else {
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
+                            showWaitingText();
                         }
                     }
                 }

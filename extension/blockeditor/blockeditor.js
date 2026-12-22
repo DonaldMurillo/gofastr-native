@@ -1713,10 +1713,12 @@
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
           if (typeof result.revision === 'string' && isSafeToken(result.revision)) savedRevision = result.revision;
-          if (waiting && waiting.overtaken) waiting = null;
+          // The app may have sent this save's own text before its reply arrived.
+          if (waiting && (waiting.overtaken || waiting.revision === savedRevision)) waiting = null;
           updateStatus();
         } else {
           updateStatus('Save failed');
+          showWaitingText();
         }
       } catch {
         if (disposed || generation !== currentGen) return;
@@ -1725,6 +1727,7 @@
         saving = false;
         saveBtn.disabled = !canSave();
         updateStatus('Save failed');
+        showWaitingText();
       }
     };
     saveBtn.addEventListener('click', () => { void triggerSave(); });

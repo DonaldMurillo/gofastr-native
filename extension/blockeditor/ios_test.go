@@ -3,11 +3,17 @@
 package blockeditor_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
@@ -269,6 +275,10 @@ _ = base.offer(title: "T", markdown: "Newest", revision: "r9", currentTitle: "T"
 base.saved(title: "T", markdown: "Mine", revision: "r8")
 expect(base.waiting, "text that arrived during a save still waits")
 expect(base.offer(title: "T", markdown: "Newest", revision: "r9", currentTitle: "T", currentMarkdown: "Mine", held: false) && base.revision == "r9", "waiting text shows once nothing holds it")
+base.saving()
+_ = base.offer(title: "T", markdown: "Sent", revision: "r10", currentTitle: "T", currentMarkdown: "Sent and more", held: true)
+base.saved(title: "T", markdown: "Sent", revision: "r10")
+expect(!base.waiting, "a save's own text is not newer")
 let oldBlocks = GofastrBlockMarkdown.parse("One\n\nTwo")
 let newBlocks = GofastrBlockMarkdown.parse("Zero\n\nOne\n\nTwo")
 let settledBase = GofastrBlockEditorTextBase(title: "T", markdown: "One\n\nTwo", revision: "r1")
@@ -390,5 +400,503 @@ expect(mInsideToken == nil, "trigger detection ignores ranges overlapping tokens
 	}
 	if output, err := exec.Command(bin).CombinedOutput(); err != nil {
 		t.Fatalf("run Foundation fixture: %v\n%s", err, output)
+	}
+}
+
+// blockEditorUIKitSupport mounts the editor in a scene's window the way the
+// renderer does and drives its real text views and Save button. The program
+// after it supplies runChecks.
+const blockEditorUIKitSupport = `import UIKit
+
+final class BlockEditorChecksApp: UIResponder, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = BlockEditorChecksScene.self
+        return configuration
+    }
+}
+
+final class BlockEditorChecksScene: UIResponder, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
+        RunLoop.main.perform {
+            runChecks(EditorDriver(window: UIWindow(windowScene: scene as! UIWindowScene)))
+            exit(failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE)
+        }
+    }
+}
+
+@main
+enum BlockEditorChecks {
+    static func main() {
+        UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(BlockEditorChecksApp.self))
+    }
+}
+
+var failures = 0
+
+func check(_ ok: Bool, _ message: String) {
+    if !ok { fputs("FAIL: \(message)\n", stderr); failures += 1 }
+}
+
+struct SavedText { let session, revision, title, markdown: String }
+
+final class EditorDriver {
+    let window: UIWindow
+    let views = MobileComponentViews(compact: false)
+    let lock = NSLock()
+    private var recorded: [SavedText] = []
+    private var answer = "{\"ok\":true}"
+
+    var saves: [SavedText] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded
+    }
+
+    init(window: UIWindow) {
+        self.window = window
+        GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
+            save: { [unowned self] session, revision, title, markdown in
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                self.recorded.append(SavedText(session: session, revision: revision, title: title, markdown: markdown))
+                return self.answer
+            },
+            cancel: { _ in }
+        )
+        MobileComponentExtensions.install([GofastrBlockEditorComponent.self])
+        let controller = UIViewController()
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        views.frame = controller.view.bounds
+        controller.view.addSubview(views)
+    }
+
+    func show(_ markdown: String, revision: String? = nil, id: String = "doc-shared", title: String = "Shared", extra: [String: Any] = [:]) {
+        var document: [String: Any] = ["id": id, "title": title, "markdown": markdown, "saveSession": "blk-revision0001"]
+        document["revision"] = revision
+        document.merge(extra) { $1 }
+        let payload = String(data: try! JSONSerialization.data(withJSONObject: document), encoding: .utf8)!
+        let component: [String: Any] = ["id": "editor", "name": GofastrBlockEditorComponent.name, "payload": payload]
+        let decoded = try! JSONDecoder().decode(MobileComponent.self, from: JSONSerialization.data(withJSONObject: component))
+        views.reconcile([decoded])
+        window.layoutIfNeeded()
+    }
+
+    func all(_ view: UIView) -> [UIView] {
+        ((view as? UIStackView)?.arrangedSubviews ?? view.subviews).flatMap { [$0] + all($0) }
+    }
+
+    func identified(_ prefix: String) -> [UIView] {
+        all(views).filter { $0.accessibilityIdentifier?.hasPrefix(prefix) == true }
+    }
+
+    var title: UITextView { identified("gofastr.blockeditor.title")[0] as! UITextView }
+    var areas: [UITextView] { identified("gofastr.blockeditor.block.").compactMap { $0 as? UITextView } }
+    var texts: [String] { areas.map { $0.text } }
+    var focused: Int? { areas.firstIndex { $0.isFirstResponder } }
+    var status: String { identified("gofastr.blockeditor.status")[0].accessibilityValue ?? "" }
+
+    func focus(_ index: Int, cursor: Int) {
+        check(areas[index].becomeFirstResponder(), "block \(index) must take focus")
+        areas[index].selectedRange = NSRange(location: cursor, length: 0)
+    }
+
+    /// Opens a new document, so nothing is left from the one before.
+    func open(_ id: String, _ markdown: String, extra: [String: Any] = [:]) {
+        window.endEditing(true)
+        settle()
+        show(markdown, revision: "v1", id: id, extra: extra)
+    }
+
+    func type(_ text: String, in index: Int) {
+        focus(index, cursor: (areas[index].text as NSString).length)
+        areas[index].insertText(text)
+    }
+
+    func settle(_ seconds: TimeInterval = 0.05) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    func wait(_ message: String, for ready: () -> Bool) {
+        let limit = Date().addingTimeInterval(10)
+        while !ready() && Date() < limit { settle(0.01) }
+        check(ready(), message)
+    }
+
+    func tap(_ identifier: String) {
+        guard let button = identified(identifier).first as? UIControl else { return check(false, "no control \(identifier)") }
+        button.sendActions(for: .touchUpInside)
+    }
+
+    /// Saves, running arriving while Go still holds the reply.
+    func save(answer: String, arriving: () -> Void = {}) {
+        let before = saves.count
+        lock.lock()
+        self.answer = answer
+        tap("gofastr.blockeditor.save")
+        check(status == "Saving…", "a save must start, status \(status)")
+        arriving()
+        lock.unlock()
+        wait("the save must finish") { saves.count == before + 1 && status != "Saving…" }
+    }
+}
+`
+
+// TestUIKitEditorRevisions drives the real UIKit editor under Mac Catalyst
+// through component updates: a clean editor shows newer text and keeps the
+// cursor in its block, a dirty one keeps its text and the revision it started
+// from, and a focused editor without revisions ignores new text.
+func TestUIKitEditorRevisions(t *testing.T) {
+	const program = `
+func runChecks(_ editor: EditorDriver) {
+    // A clean editor shows the newer text and follows the focused block.
+    editor.show("One\n\nTwo", revision: "r1")
+    editor.focus(1, cursor: 2)
+    editor.show("Zero\n\nOne\n\nTwo", revision: "r2")
+    check(editor.texts == ["Zero", "One", "Two"], "clean editor shows r2, got \(editor.texts)")
+    check(editor.focused == 2, "focus follows its block, got \(String(describing: editor.focused))")
+    check(editor.areas[2].selectedRange == NSRange(location: 2, length: 0), "cursor keeps its offset, got \(editor.areas[2].selectedRange)")
+    check(editor.status == "Saved", "clean status, got \(editor.status)")
+
+    // An edited one keeps its text and saves against the text it started from.
+    editor.areas[2].selectedRange = NSRange(location: 3, length: 0)
+    editor.areas[2].insertText(" mine")
+    check(editor.texts == ["Zero", "One", "Two mine"] && editor.status == "Unsaved changes", "typed text, got \(editor.texts) \(editor.status)")
+    let typing = editor.areas[2]
+    editor.show("Theirs", revision: "r3")
+    check(editor.texts == ["Zero", "One", "Two mine"], "unsaved text stays, got \(editor.texts)")
+    check(editor.areas[2] === typing && typing.isFirstResponder, "a refresh must not rebuild an edited editor")
+    check(editor.status == "Newer version available", "outdated status, got \(editor.status)")
+    editor.save(answer: "{\"ok\":true,\"revision\":\"r4\"}")
+    check(editor.saves.last?.revision == "r2", "the save carries r2, got \(String(describing: editor.saves.last))")
+    check(editor.saves.last?.markdown == "Zero\n\nOne\n\nTwo mine", "the save carries the edited text")
+    check(editor.status == "Saved", "saved status, got \(editor.status)")
+
+    // The next save starts from the revision the last one returned.
+    editor.save(answer: "{\"ok\":false,\"error\":\"offline\"}")
+    check(editor.saves.last?.revision == "r4", "the next save carries r4, got \(String(describing: editor.saves.last))")
+    check(editor.status == "Save failed", "failed status, got \(editor.status)")
+
+    // A save that landed without an answer: the app sends the same text back.
+    editor.areas[0].selectedRange = NSRange(location: 4, length: 0)
+    editor.areas[0].insertText("!")
+    editor.show("Zero!\n\nOne\n\nTwo mine", revision: "r5")
+    check(editor.status == "Saved", "the app's copy matches, got \(editor.status)")
+    editor.save(answer: "{\"ok\":true}")
+    check(editor.saves.last?.revision == "r5", "the matching text moves the revision, got \(String(describing: editor.saves.last))")
+
+    // The cursor stays inside a shorter block that takes the same position.
+    editor.focus(2, cursor: 8)
+    editor.show("Zero!\n\nOne\n\nHi", revision: "r6")
+    check(editor.focused == 2 && editor.areas[2].selectedRange == NSRange(location: 2, length: 0), "cursor clamps to the shorter block, got \(editor.areas[2].selectedRange)")
+
+    // Without revisions a focused editor keeps its text; an unfocused one does not.
+    editor.show("One\n\nTwo", id: "doc-plain")
+    editor.focus(1, cursor: 1)
+    editor.show("Zero\n\nOne\n\nTwo", id: "doc-plain")
+    check(editor.texts == ["One", "Two"], "a focused editor keeps its text, got \(editor.texts)")
+    check(editor.focused == 1 && editor.areas[1].selectedRange == NSRange(location: 1, length: 0), "focus and cursor stay")
+    check(editor.status == "Saved", "no notice without revisions, got \(editor.status)")
+    editor.window.endEditing(true)
+    editor.show("Zero\n\nOne", id: "doc-plain")
+    check(editor.texts == ["Zero", "One"], "an unfocused editor shows new text, got \(editor.texts)")
+    print("PASS: block editor revisions")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor revisions")
+}
+
+// TestUIKitEditorKeepsTypingAcrossRevisions sends newer text to the UIKit
+// editor at moments when showing it could lose typing, the cursor, a mention,
+// the scroll position or the notice that newer text exists.
+func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let below = "Zero\n\nOne\n\nTwo"
+    let newer = "Newer version available"
+
+    // A space after a word is not in the saved text, but it is being typed.
+    e.open("space", "One\n\nTwo")
+    e.type(" ", in: 1)
+    e.show(below, revision: "v2", id: "space")
+    e.settle()
+    check(e.texts == ["One", "Two "] && e.status == newer, "a typed space waits, got \(e.texts) \(e.status)")
+    e.areas[1].insertText("x")
+    check(e.texts == ["One", "Two x"], "the next word follows its space, got \(e.texts)")
+    e.areas[1].deleteBackward()
+    e.window.endEditing(true)
+    e.settle()
+    check(e.texts == ["Zero", "One", "Two"] && e.status == "Saved", "leaving the field shows the newer text, got \(e.texts) \(e.status)")
+
+    // So is a new empty paragraph.
+    e.open("enter", "One\n\nTwo")
+    e.focus(1, cursor: 3)
+    _ = e.areas[1].delegate?.textView?(e.areas[1], shouldChangeTextIn: NSRange(location: 3, length: 0), replacementText: "\n")
+    e.show(below, revision: "v2", id: "enter")
+    e.settle()
+    check(e.texts == ["One", "Two", ""] && e.focused == 2, "a new paragraph waits, got \(e.texts) \(String(describing: e.focused))")
+    e.areas[2].insertText("x")
+    check(e.texts == ["One", "Two", "x"], "typing stays in the new paragraph, got \(e.texts)")
+
+    // And a space after a word in the title.
+    e.open("title-space", "One")
+    check(e.title.becomeFirstResponder(), "the title must take focus")
+    e.title.selectedRange = NSRange(location: 6, length: 0)
+    e.title.insertText(" ")
+    e.show("One more", revision: "v2", id: "title-space")
+    e.settle()
+    check(e.title.text == "Shared " && e.texts == ["One"], "a space in the title waits, got [\(e.title.text ?? "")] \(e.texts)")
+
+    // A mention keeps its token and link when a block arrives above it.
+    let people: [String: Any] = ["triggers": [["prefix": "@", "items": [["id": "u1", "label": "Alice", "insertText": "[@Alice](user:u1)", "tokenLabel": "@Alice"]]]]]
+    e.open("mention", "One\n\nHi", extra: people)
+    e.type(" ", in: 1)
+    e.areas[1].insertText("@")
+    e.tap("gofastr.blockeditor.trigger.item.u1")
+    e.areas[1].insertText("ok")
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}")
+    let mention = "Hi [@Alice](user:u1) ok"
+    check(e.saves.last?.markdown == "One\n\n" + mention, "the mention is saved as a link, got \(String(describing: e.saves.last))")
+    e.show("Zero\n\nOne\n\n" + mention, revision: "v3", id: "mention", extra: people)
+    check(e.focused == 2 && e.areas[2].text.hasSuffix("ok") && !e.areas[2].text.contains("user:"), "the mention stays a token, got \(e.texts)")
+    e.areas[2].insertText("X")
+    e.save(answer: "{\"ok\":true,\"revision\":\"v4\"}")
+    check(e.saves.last?.markdown == "Zero\n\nOne\n\n" + mention + "X", "typing stays outside the link, got \(String(describing: e.saves.last))")
+    // The same cursor in a block that itself changed.
+    e.show("Zero\n\nOne\n\n" + mention + "X, thanks", revision: "v5", id: "mention", extra: people)
+    e.areas[2].insertText("Y")
+    check(e.areas[2].text == mention + "XY, thanks", "the cursor counts the whole link, got \(e.texts)")
+
+    // Undoing the edit shows the text that waited.
+    e.open("undone", "One\n\nTwo")
+    e.type("x", in: 1)
+    e.show("Theirs", revision: "v3", id: "undone")
+    e.settle()
+    check(e.texts == ["One", "Twox"] && e.status == newer, "an edit holds the newer text, got \(e.texts) \(e.status)")
+    e.areas[1].deleteBackward()
+    e.settle()
+    check(e.texts == ["Theirs"] && e.status == "Saved", "the newer text shows once the edit is gone, got \(e.texts) \(e.status)")
+    e.save(answer: "{\"ok\":true}")
+    check(e.saves.last?.revision == "v3", "the next save starts from the shown text, got \(String(describing: e.saves.last))")
+
+    // Text that arrives during a save is not forgotten when the save finishes.
+    e.open("during", "One\n\nTwo")
+    e.type("x", in: 1)
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}") { e.show("Theirs", revision: "v3", id: "during") }
+    e.settle()
+    check(e.texts == ["Theirs"] && e.status == "Saved", "text from during a save shows after it, got \(e.texts) \(e.status)")
+    // Nor when the save is refused.
+    e.save(answer: "{\"ok\":false,\"error\":\"newer text\"}") { e.show("Again", revision: "v4", id: "during") }
+    e.settle()
+    check(e.texts == ["Again"], "text from during a refused save shows after it, got \(e.texts) \(e.status)")
+    // The save's own text is not a newer version, even with more typed since.
+    e.type(" a", in: 0)
+    e.save(answer: "{\"ok\":true,\"revision\":\"v5\"}") {
+        e.areas[0].insertText("b")
+        e.show("Again a", revision: "v5", id: "during")
+    }
+    e.settle()
+    check(e.texts == ["Again ab"] && e.status == "Unsaved changes", "a save's own text is not newer, got \(e.texts) \(e.status)")
+
+    // Composed text that a save already sent is still being composed.
+    e.open("compose", "One\n\nTwo")
+    e.focus(1, cursor: 3)
+    e.areas[1].setMarkedText("か", selectedRange: NSRange(location: 1, length: 0))
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}")
+    e.show("Zero\n\nOne\n\nTwoか", revision: "v3", id: "compose")
+    e.settle()
+    check(e.texts == ["One", "Twoか"] && e.areas[1].markedTextRange != nil, "a composition goes on, got \(e.texts)")
+    e.areas[1].unmarkText()
+    e.window.endEditing(true)
+    e.settle()
+    check(e.texts == ["Zero", "One", "Twoか"], "the newer text shows after the composition, got \(e.texts)")
+
+    // Focus moves to a block that takes text.
+    e.open("divider", "One\n\nTwo")
+    e.focus(1, cursor: 1)
+    e.show("One\n\n---\n\nThree", revision: "v2", id: "divider")
+    check(e.texts == ["One", "Three"] && e.focused != nil, "focus skips a divider, got \(e.texts) \(String(describing: e.focused))")
+
+    // A new title keeps the title's cursor.
+    e.open("title-cursor", "One")
+    _ = e.title.becomeFirstResponder()
+    e.title.selectedRange = NSRange(location: 2, length: 0)
+    e.show("One", revision: "v2", id: "title-cursor", title: "Shared plan")
+    check(e.title.text == "Shared plan" && e.title.isFirstResponder && e.title.selectedRange == NSRange(location: 2, length: 0), "title cursor, got \(e.title.selectedRange)")
+
+    // An unchanged row keeps its selection and its undo.
+    e.open("undo", "One\n\nTwo")
+    e.type("x", in: 1)
+    e.save(answer: "{\"ok\":true,\"revision\":\"v2\"}")
+    e.areas[1].selectedRange = NSRange(location: 1, length: 2)
+    let row = e.areas[1]
+    e.show("Zero\n\nOne\n\nTwox", revision: "v3", id: "undo")
+    check(e.areas[2] === row && row.isFirstResponder && row.selectedRange == NSRange(location: 1, length: 2), "a selection stays, got \(e.texts) \(row.selectedRange)")
+    check(row.undoManager?.canUndo == true, "undo stays available")
+    row.undoManager?.undo()
+    check(e.texts == ["Zero", "One", "Two"] && e.status == "Unsaved changes", "undo changes only its row, got \(e.texts) \(e.status)")
+
+    // A focused to-do checked elsewhere keeps the cursor.
+    e.open("todo", "- [ ] One\n- [ ] Two")
+    e.focus(1, cursor: 2)
+    e.show("- [ ] One\n- [x] Two", revision: "v2", id: "todo")
+    let boxes = e.identified("gofastr.blockeditor.checkbox").map { $0.accessibilityLabel ?? "" }
+    check(boxes == ["Incomplete checklist item", "Completed checklist item"], "checkbox states, got \(boxes)")
+    check(e.focused == 1 && e.areas[1].selectedRange == NSRange(location: 2, length: 0), "the to-do keeps the cursor")
+
+    // Numbers follow an insertion, a removal and a break in the list.
+    func numbers() -> [String] {
+        e.all(e.views).compactMap { ($0 as? UILabel)?.text }.filter { $0.range(of: "^[0-9]+\\.$", options: .regularExpression) != nil }
+    }
+    e.open("numbers", "1. a\n2. b\n3. c")
+    e.focus(2, cursor: 1)
+    e.show("1. a\n2. new\n3. b\n4. c", revision: "v2", id: "numbers")
+    check(numbers() == ["1.", "2.", "3.", "4."] && e.focused == 3, "numbers after an insertion, got \(numbers())")
+    e.show("1. b\n2. c", revision: "v3", id: "numbers")
+    check(numbers() == ["1.", "2."] && e.focused == 1, "numbers after a removal, got \(numbers())")
+    e.show("1. b\n\nbreak\n\n1. c", revision: "v4", id: "numbers")
+    check(numbers() == ["1.", "1."] && e.focused == 2, "numbers after a break, got \(numbers())")
+
+    // The new row takes focus while the one it replaces is still in the window,
+    // so the keyboard has no reason to leave.
+    e.open("keyboard", "One\n\nTwo\n\nThree")
+    e.focus(1, cursor: 2)
+    let stale = e.areas[1]
+    var began: [Bool] = []
+    let watch = NotificationCenter.default.addObserver(forName: UITextView.textDidBeginEditingNotification, object: nil, queue: nil) { _ in began.append(stale.window != nil) }
+    e.show("One\n\nTwo more\n\nThree", revision: "v2", id: "keyboard")
+    NotificationCenter.default.removeObserver(watch)
+    check(began == [true] && stale.window == nil && !stale.isFirstResponder, "focus moves before the old row leaves, got \(began)")
+    e.areas[1].insertText("!")
+    check(e.texts == ["One", "Tw!o more", "Three"], "typing goes to the new row, got \(e.texts)")
+
+    // Rows match the text after any mix of insertions, removals and moves.
+    var seed: UInt64 = 7
+    func random(_ below: Int) -> Int {
+        seed = seed &* 6364136223846793005 &+ 1442695040888963407
+        return Int((seed >> 33) % UInt64(below))
+    }
+    e.open("mix", "Start")
+    for round in 0..<150 {
+        let lines = (0..<(1 + random(7))).map { _ in ["a", "b", "c", "---", "- [ ] t", "- [x] t", "# h", "1. n"][random(8)] }
+        e.show(lines.joined(separator: "\n\n"), revision: "m\(round)", id: "mix")
+        let want = lines.filter { $0 != "---" }.map { $0.components(separatedBy: " ").last! }
+        guard e.texts == want || (want.isEmpty && e.texts.isEmpty) else {
+            check(false, "round \(round): \(lines) shows \(e.texts)")
+            break
+        }
+        if !e.areas.isEmpty { e.focus(random(e.areas.count), cursor: random(2)) }
+        e.save(answer: "{\"ok\":true}")
+        guard GofastrBlockMarkdown.render(GofastrBlockMarkdown.parse(lines.joined(separator: "\n\n"))) == e.saves.last?.markdown else {
+            check(false, "round \(round): \(lines) saves \(String(describing: e.saves.last))")
+            break
+        }
+    }
+
+    // An open block menu or suggestion sheet stays open, and newer text shows
+    // when it closes.
+    let pages: [String: Any] = [
+        "triggers": [["prefix": "[[", "presentation": "sheet", "items": [["id": "p1", "label": "Plan", "insertText": "[[p1]]"]]]],
+        "toolbarActions": [["id": "link", "label": "Link", "triggerPrefix": "[["]]
+    ]
+    let page = e.window.rootViewController!
+    for (id, button) in [("menu", "gofastr.blockeditor.add_block"), ("sheet", "gofastr.blockeditor.action.link")] {
+        e.open(id, "One\n\nTwo", extra: pages)
+        e.focus(1, cursor: 1)
+        e.tap(button)
+        e.wait("\(id) must open") { page.presentedViewController?.viewIfLoaded?.window != nil && page.transitionCoordinator == nil }
+        let menu = page.presentedViewController
+        e.show(below, revision: "v2", id: id, extra: pages)
+        e.settle()
+        check(page.presentedViewController === menu && menu?.isBeingDismissed == false, "\(id) stays open")
+        check(e.texts == ["One", "Two"] && e.status == newer, "\(id) holds the newer text, got \(e.texts) \(e.status)")
+        menu?.dismiss(animated: false)
+        e.wait("\(id) shows the newer text once closed, got \(e.texts)") { page.presentedViewController == nil && e.texts == ["Zero", "One", "Two"] }
+        e.settle()
+        check(e.focused == 2, "\(id) returns focus to its block, got \(String(describing: e.focused))")
+    }
+
+    // Someone reading further down stays there, whether or not the row changed.
+    let lines = (1...80).map { "Line \($0)" }
+    e.open("scroll", lines.joined(separator: "\n\n"))
+    let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 500))
+    e.window.rootViewController!.view.addSubview(scroll)
+    scroll.addSubview(e.views)
+    let height = e.views.systemLayoutSizeFitting(CGSize(width: 390, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel).height
+    e.views.frame = CGRect(x: 0, y: 0, width: 390, height: height)
+    scroll.contentSize = e.views.frame.size
+    e.window.layoutIfNeeded()
+    e.focus(1, cursor: 1)
+    e.settle(0.3)
+    scroll.contentOffset = CGPoint(x: 0, y: 1500)
+    e.settle(0.3)
+    check(scroll.contentOffset.y == 1500, "the view must scroll before the update, got \(scroll.contentOffset)")
+    e.show((lines + ["Last"]).joined(separator: "\n\n"), revision: "v2", id: "scroll")
+    e.settle(0.3)
+    check(scroll.contentOffset.y == 1500 && e.focused == 1, "a new last block must not scroll, got \(scroll.contentOffset)")
+    e.show(([lines[0], "Line two"] + lines[2...]).joined(separator: "\n\n"), revision: "v3", id: "scroll")
+    e.settle(0.3)
+    check(scroll.contentOffset.y == 1500 && e.focused == 1, "a change in the focused block must not scroll, got \(scroll.contentOffset)")
+    print("PASS: typing across revisions")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: typing across revisions")
+}
+
+// runBlockEditorCatalyst compiles the UIKit renderer, the block editor and
+// program for Mac Catalyst, then runs it inside an app bundle.
+func runBlockEditorCatalyst(t *testing.T, program, want string) {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("slow: compiles the UIKit renderer")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("UIKit checks require macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("Xcode unavailable")
+	}
+	spec, err := swiftcheck.MacCatalystSpec(t, swiftcheck.SourcesFromFS(t, renderios.Sources))
+	if err != nil {
+		t.Skipf("macOS SDK unavailable: %v", err)
+	}
+	dir := t.TempDir()
+	contents := filepath.Join(dir, "BlockEditorChecks.app", "Contents")
+	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const info = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.gofastr.blockeditor-checks</string>
+<key>CFBundleExecutable</key><string>BlockEditorChecks</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	checks := filepath.Join(dir, "BlockEditorChecks.swift")
+	if err := os.WriteFile(checks, []byte(blockEditorUIKitSupport+program), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(contents, "MacOS", "BlockEditorChecks")
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	defer cancel()
+	pre, err := swiftcheck.Prepare(ctx, t, spec)
+	if err != nil {
+		t.Fatalf("compile block editor UIKit check: %v", err)
+	}
+	if err := pre.LinkExecutable(ctx, dir, executable, true, nil, "GofastrBlockEditor.swift", checks); err != nil {
+		t.Fatalf("compile block editor UIKit check: %v", err)
+	}
+	run, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	output, err := exec.CommandContext(run, executable).CombinedOutput()
+	if err != nil {
+		t.Fatalf("run block editor UIKit check: %v\n%s", err, output)
+	}
+	if !strings.Contains(string(output), want) {
+		t.Fatalf("unexpected output: %s", output)
 	}
 }

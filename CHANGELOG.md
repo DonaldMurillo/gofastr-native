@@ -30,9 +30,9 @@ This repository holds two Go modules, tagged separately:
 
 ### Devices and verification
 
-- The Go, Java and WebView tests ran on Windows. The UIKit tests need macOS.
-  Runs on an iOS simulator, an Android emulator and physical devices are
-  **NOT RUN**.
+- The Go, Java and WebView tests ran on Windows and macOS. The UIKit tests
+  ran on macOS, under Mac Catalyst. Runs on an iOS simulator, an Android
+  emulator and physical devices are **NOT RUN**.
 
 ## v0.12.1 (2026-12-21)
 

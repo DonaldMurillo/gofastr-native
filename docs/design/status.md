@@ -14,7 +14,9 @@ WebView:
   save, so the app can refuse to overwrite newer text.
 - **Without a revision**: a focused editor still ignores new text.
 - **Verification**: `TestRevisionTravelsWithTheText` and the Java and WebView editor tests cover the
-  revision, the text kept or replaced, and the cursor's block. The UIKit tests need macOS.
+  revision, the text kept or replaced, and the cursor's block. `TestUIKitEditorRevisions` and
+  `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
+  through half-typed text, mentions, undo, open menus and scrolling, under Mac Catalyst.
   Runs on an iOS simulator, an Android emulator and physical devices are
   **NOT RUN**.
 

@@ -188,7 +188,8 @@ When a refresh brings new text for the same document:
 - A focused editor also waits while its text ends in something a save drops,
   such as an empty paragraph or a trailing space. On iOS it waits for an
   unfinished input method composition too. On Android and WebView such a
-  composition ends when newer text is shown.
+  composition ends when newer text is shown. An open block menu or suggestion
+  sheet also holds newer text on iOS.
 - Text that waited appears once nothing holds it back, for example after the
   edit is undone or the field loses focus.
 - Text equal to what the editor already shows only updates the revision.
