@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -87,9 +88,16 @@ type saveBase struct {
 	// revision replaces the one the editor sends after a save whose answer the
 	// editor never got.
 	revision string
-	// unsure are texts whose save failed, and that may have been stored.
+	// unsure are texts whose save failed, and that may have been stored. next
+	// counts the tries of those between the oldest and the newest.
 	unsure []SaveRequest
+	next   int
+	// number is the highest number a save of this editor had.
+	number uint64
 }
+
+// maxUnsure bounds the texts of one editor that may have been stored.
+const maxUnsure = 4
 
 // base returns what is known about an editor's saves, or nil without an ID.
 // The registry must be locked.
@@ -109,18 +117,33 @@ func (e *saveSessionEntry) base(id string) *saveBase {
 	return added
 }
 
-// failed remembers the oldest and the newest text that may have been stored.
+// failed remembers a text that may have been stored.
 func (b *saveBase) failed(req SaveRequest) {
 	if slices.ContainsFunc(b.unsure, req.sameText) {
 		return
 	}
-	b.unsure = append(b.unsure[:min(len(b.unsure), 1)], req)
+	if len(b.unsure) == maxUnsure {
+		b.unsure = slices.Delete(b.unsure, 1, 2)
+	}
+	b.unsure = append(b.unsure, req)
+}
+
+// retries returns the unsure texts to send before the next one: the oldest, the
+// newest and one of the others in turn. A save calls the handler for at most
+// four texts.
+func (b *saveBase) retries() []SaveRequest {
+	last := len(b.unsure) - 1
+	if last < 2 {
+		return b.unsure
+	}
+	b.next++
+	return []SaveRequest{b.unsure[0], b.unsure[1+b.next%(last-1)], b.unsure[last]}
 }
 
 // stored records a save that worked. Without a valid revision the next save
 // keeps the old one, so it is refused when the stored text is not the one sent.
 func (b *saveBase) stored(revision string) {
-	b.unsure = nil
+	b.unsure, b.next = nil, 0
 	if validRevision(revision) {
 		b.revision = revision
 	}
@@ -259,7 +282,8 @@ func Save(session, title, markdown string) string {
 
 // SaveRevision is Save with the revision the edited text started from. The
 // result also carries "revision" when the handler returned one. The renderers
-// add "." and an ID to session that changes with every revision they learn.
+// add "." and an ID to session that changes with every revision they learn, and
+// then "." and a number that grows with every save.
 func SaveRevision(session, revision, title, markdown string) string {
 	session, base := splitSaveSession(session)
 	return saveText(session, base, revision, title, markdown, false)
@@ -278,8 +302,22 @@ func splitSaveSession(session string) (id, base string) {
 	return id, base
 }
 
+// splitSaveBase cuts the number of a save off the ID of its editor.
+func splitSaveBase(base string) (id string, number uint64, ok bool) {
+	id, digits, numbered := strings.Cut(base, ".")
+	if !numbered {
+		return id, 0, true
+	}
+	number, err := strconv.ParseUint(digits, 10, 64)
+	return id, number, err == nil && id != ""
+}
+
 func saveText(session, base, revision, title, markdown string, leaving bool) string {
 	if !validSaveSession(session) || (base != "" && !validRevision(base)) {
+		return unhandledSave("invalid save session")
+	}
+	base, number, ok := splitSaveBase(base)
+	if !ok {
 		return unhandledSave("invalid save session")
 	}
 	if revision != "" && !validRevision(revision) {
@@ -320,6 +358,14 @@ func saveText(session, base, revision, title, markdown string, leaving bool) str
 	if entry.cancel != nil {
 		saveRegistry.mu.Unlock()
 		return unhandledSave("save already in flight")
+	}
+	if known := entry.base(base); known != nil && number > 0 {
+		// A save that was late on its way must not replace the text after it.
+		if number < known.number {
+			saveRegistry.mu.Unlock()
+			return encodeSaveResult(false, "a newer save came first")
+		}
+		known.number = number
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	entry.gen++
@@ -436,7 +482,7 @@ func (e *saveSessionEntry) save(ctx context.Context, id string, req SaveRequest)
 	if base.revision != "" {
 		req.Revision = base.revision
 	}
-	for _, unsure := range base.unsure {
+	for _, unsure := range base.retries() {
 		if unsure.sameText(req) {
 			continue
 		}

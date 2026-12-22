@@ -444,9 +444,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             return doc != null && (doc.autoSave || owesSave) && doc.canSave();
         }
 
-        /** The save session, with the ID that tells Go which text this one starts from. */
+        /** The save session, with the ID that tells Go which text this one starts from, and the number of the save. */
         private String session() {
-            return doc.saveSession.isEmpty() ? "" : doc.saveSession + "." + base.id;
+            return doc.saveSession.isEmpty() ? "" : doc.saveSession + "." + base.saveID();
         }
 
         private boolean keepsText() {
@@ -491,14 +491,15 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (replacing) base.open(next.title, nextMarkdown, next.revision);
             if (replacing && !next.readOnly) {
                 BlockEditorCore.Leaving left = BlockEditorCore.Memory.of(next).take();
-                if (next.draft != null) {
-                    base.restored();
-                    shownTitle = next.draft.title;
-                    draft = next.draft.markdown;
-                } else if (left != null) {
+                if (left != null) {
+                    // It was typed onto the draft, if there is one.
                     base.takeOver(left);
                     shownTitle = left.title;
                     draft = left.markdown;
+                } else if (next.draft != null) {
+                    base.restored();
+                    shownTitle = next.draft.title;
+                    draft = next.draft.markdown;
                 }
             }
             if (draft != null) {
@@ -634,9 +635,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         private boolean isDirty() {
-            if (doc == null) return false;
-            return !currentTitle.trim().equals(base.title.trim())
-                || !BlockEditorCore.renderMarkdown(blocks).equals(base.markdown);
+            return doc != null && base.isDirty(currentTitle, BlockEditorCore.renderMarkdown(blocks));
         }
 
         private void applyChrome() {
@@ -727,7 +726,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (doc == null) return;
             scheduleAutoSave();
             // Saves that follow every pause would interrupt a screen reader.
-            statusView.setAccessibilityLiveRegion(savesItself()
+            String newer = "Newer version available";
+            boolean announce = base.waiting && !saveCoordinator.isSaving() && !newer.contentEquals(statusView.getText());
+            statusView.setAccessibilityLiveRegion(savesItself() && !announce
                 ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (saveCoordinator.isSaving()) {
                 statusView.setText("Saving\u2026");
@@ -745,7 +746,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 return;
             }
             if (base.waiting) {
-                statusView.setText("Newer version available");
+                statusView.setText(newer);
                 statusView.setTextColor(0xFFD97706);
                 showWaitingText();
             } else if (isDirty()) {

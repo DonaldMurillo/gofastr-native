@@ -15,6 +15,10 @@ import (
 //	app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
 const WebViewPath = "/_blockeditor/save"
 
+// webViewSaveHeader marks the answers of WebViewHandler. The page keeps text
+// that was answered by something else, such as a sign-in check in front of it.
+const webViewSaveHeader = "Gofastr-Block-Editor"
+
 const maxWebViewSaveBody = extension.MaxComponentPayload
 
 type webViewSaveRequest struct {
@@ -34,6 +38,7 @@ func WebViewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(webViewSaveHeader, "save")
 
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)

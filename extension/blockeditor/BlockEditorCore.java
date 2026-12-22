@@ -11,6 +11,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -128,6 +129,7 @@ final class BlockEditorCore {
 
     /** The text the editor last loaded or saved, and the revision it belongs to. */
     static final class TextBase {
+        private static final AtomicLong SAVES = new AtomicLong();
         String title = "";
         String markdown = "";
         String revision = "";
@@ -139,6 +141,7 @@ final class BlockEditorCore {
         private final List<String[]> tried = new ArrayList<>();
         /** The editor opened with a draft, which may start from an older text than the one beside it. */
         private boolean restored = false;
+        /** The last save failed, but its text may have been stored. */
         private boolean failing = false;
         /** Newer text arrived while this one was being changed. */
         boolean waiting = false;
@@ -149,6 +152,16 @@ final class BlockEditorCore {
 
         private static String newID() {
             return UUID.randomUUID().toString();
+        }
+
+        /** The ID and the number of a save. The number grows with every save, so that Go can refuse one that arrives late. */
+        String saveID() {
+            return id + "." + SAVES.incrementAndGet();
+        }
+
+        /** Whether the text differs from the stored one, or may do so after a failed save. */
+        boolean isDirty(String title, String markdown) {
+            return (failing && !waiting) || !title.trim().equals(this.title.trim()) || !markdown.equals(this.markdown);
         }
 
         void set(String title, String markdown, String revision) {
@@ -167,6 +180,7 @@ final class BlockEditorCore {
             this.revision = revision;
             id = newID();
             tried.clear();
+            failing = false;
         }
 
         /** Loads the text of a document that opens. */
@@ -187,10 +201,11 @@ final class BlockEditorCore {
             waiting = !revision.isEmpty() && !revision.equals(text.revision);
             waitingRevision = revision;
             startFrom(text.revision);
-            int dot = text.session.indexOf('.');
-            if (dot >= 0) id = text.session.substring(dot + 1);
+            String[] parts = text.session.split("\\.");
+            if (parts.length > 1) id = parts[1];
             tried.add(new String[]{text.title, text.markdown});
             restored = true;
+            failing = true;
         }
 
         private boolean wasTried(String title, String markdown) {
@@ -206,13 +221,14 @@ final class BlockEditorCore {
                 sent = revision;
                 return false;
             }
-            boolean dirty = !currentTitle.trim().equals(this.title.trim()) || !currentMarkdown.equals(this.markdown);
-            boolean known = (title.equals(this.title) && markdown.equals(this.markdown) && !(restored && dirty))
+            boolean stored = title.trim().equals(this.title.trim()) && markdown.equals(this.markdown);
+            boolean known = (title.equals(this.title) && markdown.equals(this.markdown)
+                    && !(restored && isDirty(currentTitle, currentMarkdown)))
                 || (title.equals(currentTitle) && markdown.equals(currentMarkdown)) || wasTried(title, markdown);
             if (held && !known) {
                 waiting = !revision.isEmpty() && !revision.equals(this.revision);
                 waitingRevision = revision;
-                if (!waiting && !(title.trim().equals(this.title.trim()) && markdown.equals(this.markdown))) {
+                if (!waiting && !stored) {
                     if (!revision.isEmpty() && olderRevision != null) {
                         // The app stored something else than the text it confirmed. Go back
                         // to the revision before, so the next save cannot replace it.
@@ -224,6 +240,8 @@ final class BlockEditorCore {
                 }
                 return false;
             }
+            boolean current = title.trim().equals(currentTitle.trim()) && markdown.equals(currentMarkdown);
+            if (!known || (current && !stored)) failing = false;
             set(title, markdown, revision);
             return !known;
         }

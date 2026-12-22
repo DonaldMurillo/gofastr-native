@@ -763,6 +763,8 @@
     return opening || Date.now() - memory.savedAt < 10000 ? { ...doc, ...memory.latest } : doc;
   };
   const retryDelay = failures => Math.min(5000 * 2 ** (Math.min(failures, 5) - 1), 60000);
+  // Counts the saves of all editors, so that Go can refuse one that arrives late.
+  let saves = 0;
   const newID = () => Date.now().toString(36) + Math.random().toString(36).slice(2);
 
   const mount = (container, component, context = {}) => {
@@ -780,6 +782,8 @@
     // The revision before the last save, and texts whose save had no good answer.
     let olderRevision = null;
     let tried = [];
+    // The last save failed, but its text may have been stored.
+    let unsure = false;
     // A draft may start from an older text than the one the app sends with it.
     let restored = false;
     // AutoSave was turned off before the text was saved.
@@ -827,13 +831,15 @@
       if (doc.readOnly) return;
       let draft = doc.draft;
       const memory = memories.get(memoryKey(doc));
-      if (!draft && memory && memory.left) {
-        // The last text of an earlier editor that Go has not answered for.
+      if (memory && memory.left) {
+        // The last text of an earlier editor that Go has not answered for. It
+        // was typed onto the draft, if there is one.
         draft = memory.left;
         base = draft.base;
         savedRevision = draft.revision;
         waiting = doc.revision !== draft.revision ? doc.revision : '';
         tried = [draft];
+        unsure = true;
       }
       if (memory) memory.left = null;
       if (!draft) return;
@@ -897,7 +903,7 @@
 
     root.append(style, header, titleInput, subtitleEl, rule, blocksEl, triggerPopover, slashMenu, toolbar, sheetHost);
 
-    const isDirty = () => currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
+    const isDirty = () => (unsure && !waiting) || currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
     const canSave = () => !doc.readOnly && Boolean(doc.saveSession);
     const savesItself = () => (doc.autoSave || owesSave) && canSave();
     // Starts from another revision, one that no save of this editor has used.
@@ -907,6 +913,7 @@
       savedRevision = revision;
       base = newID();
       tried = [];
+      unsure = false;
     };
 
     const scheduleAutoSave = () => {
@@ -942,6 +949,8 @@
         ...options,
       });
       if (!resp || resp.type === 'opaqueredirect' || typeof resp.json !== 'function') return null;
+      // Something in front of the save route answered, and Go never got the text.
+      if (!resp.headers || !resp.headers.get('Gofastr-Block-Editor')) return null;
       if (!resp.ok && !(resp.status >= 400 && resp.status < 500)) return null;
       try {
         const result = await resp.json();
@@ -958,7 +967,7 @@
       clearTimeout(autoSaveTimer);
       autoSaveText = null;
       if (disposed || !savesItself() || !(saving || isDirty())) return;
-      const text = { session: doc.saveSession, base, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
+      const text = { session: doc.saveSession, base: `${base}.${++saves}`, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
       const memory = memoryOf(memoryKey(doc));
       const left = { base, revision: savedRevision, title: text.title, markdown: text.markdown };
       memory.left = left;
@@ -1001,7 +1010,8 @@
     const updateStatus = (customText = '') => {
       scheduleAutoSave();
       // Saves that follow every pause would interrupt a screen reader.
-      statusEl.setAttribute('aria-live', savesItself() && (!customText || failures > 1) ? 'off' : 'polite');
+      const quiet = customText ? failures > 1 : saving || !waiting;
+      statusEl.setAttribute('aria-live', savesItself() && quiet ? 'off' : 'polite');
       if (customText) { statusEl.textContent = customText; return; }
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
@@ -1847,6 +1857,7 @@
           });
           input.addEventListener('cut', e => {
             input.setSelectionRange(...wholeLabels(block.tokens, input.selectionStart, input.selectionEnd));
+            cursorBefore = input.selectionStart;
             if (typeof document.execCommand !== 'function' || !copyLinks(e.clipboardData)) return;
             e.preventDefault();
             document.execCommand('delete');
@@ -1956,6 +1967,7 @@
     });
 
     const saveFailed = () => {
+      unsure = true;
       if (sent !== null) {
         showText(false);
         // The text the app sent was the text being saved.
@@ -1998,7 +2010,7 @@
       try {
         const result = await postSave({
           session,
-          base,
+          base: `${base}.${++saves}`,
           ...(revision ? { revision } : {}),
           title: titleSnapshot,
           markdown: rendered,
@@ -2021,6 +2033,7 @@
           savedMarkdown = rendered;
           restored = false;
           tried = [];
+          unsure = false;
           if (stored) startFrom(stored);
           waiting = '';
           if (again) showText(false);
@@ -2274,6 +2287,8 @@
         updateStatus();
         return;
       }
+      const current = has(currentTitle, renderMarkdown(blocks));
+      if (replacing || !known || (current && !has(savedTitle, savedMarkdown))) unsure = false;
       savedTitle = doc.title;
       savedMarkdown = nextMarkdown;
       startFrom(doc.revision);

@@ -1,6 +1,6 @@
 # Status
 
-## v0.13.1
+## v0.14.0
 
 - **Live updates after a dialog** (`render/ios`): live reads wait while anything
   is presented and go on within half a second of its closing.
@@ -19,7 +19,8 @@
   all three. While newer text is waiting the editor does not try.
 - **Lost answers** (`extension/blockeditor`): every editor names itself in its
   saves, so Go can tell a save that worked without an answer from someone else's.
-  It sends the unconfirmed text once more before the new one.
+  It sends the unconfirmed text once more before the new one. Saves are
+  numbered, so one that arrives late does not replace a newer one.
 - **Older documents** (`extension/blockeditor`): each editor process remembers
   the last save and the unsent text of up to 64 documents. A document read before
   that save shows the saved text, and the next editor takes unsent text over. The

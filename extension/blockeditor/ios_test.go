@@ -349,6 +349,30 @@ expect(!unsure.offer(title: "T", markdown: "Theirs", revision: "", currentTitle:
 _ = unsure.saved(title: "T", markdown: "Mine", revision: "")
 expect(!unsure.waiting, "who can still save")
 
+// A failed save may have been stored, so going back to the old text is a change.
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
+expect(!unsure.isDirty(title: "T ", markdown: "One") && unsure.isDirty(title: "T", markdown: "One two"), "only another text is a change")
+unsure.saving(title: "T", markdown: "One two")
+unsure.failed()
+_ = unsure.stopSaving()
+expect(unsure.isDirty(title: "T", markdown: "One"), "but not after a failed save")
+_ = unsure.offer(title: "T", markdown: "One", revision: "r1", currentTitle: "T", currentMarkdown: "One", held: true)
+expect(unsure.isDirty(title: "T", markdown: "One"), "nor after a refresh from before it")
+_ = unsure.offer(title: "T", markdown: "Theirs", revision: "r2", currentTitle: "T", currentMarkdown: "One", held: true)
+expect(unsure.waiting && !unsure.isDirty(title: "T", markdown: "One"), "unless newer text waits")
+expect(unsure.offer(title: "T", markdown: "Theirs", revision: "r2", currentTitle: "T", currentMarkdown: "One", held: false) && !unsure.isDirty(title: "T", markdown: "Theirs"), "which then shows")
+unsure = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "")
+unsure.saving(title: "T", markdown: "One two")
+unsure.failed()
+_ = unsure.stopSaving()
+_ = unsure.offer(title: "T", markdown: "One two", revision: "", currentTitle: "T", currentMarkdown: "One two", held: true)
+expect(!unsure.isDirty(title: "T", markdown: "One two"), "text the app sends was stored")
+
+// The number of a save grows, also across editors.
+let firstSave = unsure.saveID.split(separator: ".")
+let secondSave = GofastrBlockEditorTextBase(title: "", markdown: "", revision: "").saveID.split(separator: ".")
+expect(String(firstSave[0]) == unsure.id && Int(firstSave[1])! < Int(secondSave[1])!, "saves are numbered")
+
 let memory = GofastrBlockEditorMemory.of(try shared("r1", "One"))
 expect(memory === GofastrBlockEditorMemory.of(try shared("r2", "Two")), "a document has one memory")
 memory.saved(GofastrBlockEditorSentText(session: "blk-mem.a", revision: "r1", title: "T", markdown: "Two"), as: "r2")
@@ -364,7 +388,7 @@ var leaveAnswer = "{\"ok\":false,\"error\":\"invalid title\",\"unhandled\":true}
 let answering = IOSBlockEditorBridge(save: { _, _, _, _ in leaveAnswer }, leave: { _, _, _, _ in leaveAnswer }, cancel: { _ in })
 let last = closing()
 last.memory = memory
-last.leave(session: "blk-mem.c", revision: "r3", title: "T", markdown: "Last", bridge: answering)
+last.leave(session: "blk-mem.c.4", revision: "r3", title: "T", markdown: "Last", bridge: answering)
 workQueue.removeFirst()()
 let left = memory.take()
 expect(left?.markdown == "Last" && memory.take() == nil, "the next editor gets it once")
@@ -372,6 +396,7 @@ if let left {
     unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Three", revision: "r3")
     unsure.takeOver(left)
     expect(unsure.id == "c" && unsure.revision == "r3" && !unsure.waiting, "and goes on from there")
+    expect(unsure.isDirty(title: "T", markdown: "Three"), "its text may have been stored")
     unsure = GofastrBlockEditorTextBase(title: "T", markdown: "Theirs", revision: "r9")
     unsure.takeOver(left)
     expect(unsure.waiting && unsure.revision == "r3", "also beside newer text")
@@ -485,6 +510,9 @@ expect(GofastrBlockEditorTextBase.withOuterSpaces("One more", around: " One\n") 
 expect(GofastrBlockEditorTextBase.withOuterSpaces("New", around: "  ") == "New", "but not from an empty text")
 typing[1].text = "Two "
 expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("One"), typing: 1) .map { $0.text } == ["One", ""], "a deleted paragraph leaves an empty one to type in")
+let unlike = GofastrBlockEditorTextBase.keep(
+    GofastrBlockMarkdown.parse("Team plan", ensureNonEmpty: true), in: GofastrBlockMarkdown.parse("Tour of duty", ensureNonEmpty: true), typing: 0)
+expect(unlike.count == 2 && unlike[0].text.isEmpty, "one letter in common does not make it the same paragraph")
 for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
     var mine = GofastrBlockMarkdown.parse("AB")
     mine[0].text = "AB "
@@ -1376,6 +1404,20 @@ func runChecks(_ e: EditorDriver) {
     e.answer(with: "{\"ok\":true}")
     e.wait("the same text must be tried again") { e.saves.count == tries + 1 && e.status == "Saved" }
     check(e.saves.last?.markdown == "Onex", "the kept text is stored, got \(String(describing: e.saves.last))")
+
+    // Text typed onto a draft wins over the draft when no handler got it.
+    let drafted: [String: Any] = ["autoSave": true, "draft": ["title": "Shared", "markdown": "A draft"]]
+    e.open("onto-draft", "Saved text", extra: drafted)
+    e.type(" NEW", in: 0)
+    e.answer(with: "{\"ok\":false,\"unhandled\":true}")
+    let closed = e.leaves.count
+    e.views.reconcile([])
+    e.wait("closing must hand over the draft") { e.leaves.count == closed + 1 }
+    e.settle(0.1)
+    e.answer(with: "{\"ok\":true}")
+    e.open("onto-draft", "Saved text", extra: drafted)
+    check(e.texts == ["A draft NEW"], "the text typed onto the draft shows, got \(e.texts)")
+    e.wait("and is saved") { e.saves.last?.markdown == "A draft NEW" && e.status == "Saved" }
     print("PASS: block editor saves by itself")
 }
 `
