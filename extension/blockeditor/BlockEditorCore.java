@@ -58,8 +58,9 @@ final class BlockEditorCore {
         /** Newer text arrived while this one was being changed. */
         boolean waiting = false;
         private String waitingRevision = "";
-        /** A save that started after the newer text arrived replaces it. */
-        private boolean overtaken = false;
+        private boolean saving = false;
+        /** The revision the app last sent during this save, or null. */
+        private String sent = null;
 
         void set(String title, String markdown, String revision) {
             this.title = title;
@@ -70,10 +71,13 @@ final class BlockEditorCore {
 
         /** Offers the text sent by the app. Returns true when the editor must show it. */
         boolean offer(String title, String markdown, String revision, String currentTitle, String currentMarkdown, boolean held) {
+            if (held && saving) {
+                sent = revision;
+                return false;
+            }
             boolean known = (title.equals(this.title) && markdown.equals(this.markdown))
                 || (title.equals(currentTitle) && markdown.equals(currentMarkdown));
             if (held && !known) {
-                overtaken = overtaken && waiting && revision.equals(waitingRevision);
                 waiting = !revision.isEmpty() && !revision.equals(this.revision);
                 waitingRevision = revision;
                 return false;
@@ -82,15 +86,29 @@ final class BlockEditorCore {
             return !known;
         }
 
+        /** Text the app sends from here on is judged once the save has ended. */
         void saving() {
-            overtaken = waiting;
+            saving = true;
+            sent = null;
         }
 
-        void saved(String title, String markdown, String revision) {
-            boolean newer = waiting && !overtaken;
+        /**
+         * Records a finished save. Returns true when the app sent another
+         * revision meanwhile, and its text must be offered again. Text that was
+         * already waiting when the save started is replaced by the save.
+         */
+        boolean saved(String title, String markdown, String revision) {
+            boolean again = stopSaving() && !sent.isEmpty() && !sent.equals(this.revision)
+                && !sent.equals(revision) && !(waiting && sent.equals(waitingRevision));
             set(title, markdown, revision.isEmpty() ? this.revision : revision);
-            // The app may have sent this save's own text before its reply arrived.
-            waiting = newer && !waitingRevision.equals(this.revision);
+            return again;
+        }
+
+        /** Ends a save that stored nothing. Returns true when the app's text must be offered again. */
+        boolean stopSaving() {
+            boolean offered = saving && sent != null;
+            saving = false;
+            return offered;
         }
 
         /**

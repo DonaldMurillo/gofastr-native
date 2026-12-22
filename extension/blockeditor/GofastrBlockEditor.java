@@ -514,6 +514,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void cancelInFlightSave() {
             saveCoordinator.cancelInFlightSave();
+            base.stopSaving();
             saveButton.setEnabled(doc != null && doc.canSave());
         }
 
@@ -1247,7 +1248,6 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             if (disposed || doc == null || !doc.canSave() || saveCoordinator.isSaving()) return;
             final String titleSnapshot = currentTitle;
             final String rendered = BlockEditorCore.renderMarkdown(blocks);
-            base.saving();
             saveCoordinator.startSave(
                 doc.readOnly,
                 doc.saveSession,
@@ -1257,6 +1257,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 new BlockEditorCore.SaveCallback() {
                     @Override
                     public void onSavingChanged(boolean saving) {
+                        if (saving) base.saving();
                         saveButton.setEnabled(!saving && doc != null && doc.canSave());
                         updateStatus();
                     }
@@ -1264,9 +1265,14 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     @Override
                     public void onFinished(boolean ok, String title, String markdown, String revision) {
                         if (ok) {
-                            base.saved(title, markdown, revision);
+                            if (base.saved(title, markdown, revision)) showText(false);
                             updateStatus();
                         } else {
+                            if (base.stopSaving()) {
+                                showText(false);
+                                // The text the app sent was the text being saved.
+                                if (!isDirty()) return;
+                            }
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
                             showWaitingText();

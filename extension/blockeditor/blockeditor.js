@@ -662,9 +662,10 @@
     let currentTitle = doc.title;
     let savedTitle = doc.title;
     let savedRevision = doc.revision;
-    // Newer text the editor has not shown: its revision, and whether a save
-    // that started after it arrived has replaced it.
-    let waiting = null;
+    // The revision of newer text the editor has not shown.
+    let waiting = '';
+    // The revision the app last sent during this save, or null.
+    let sent = null;
     const initBlock = b => ({
       kind: b.kind,
       text: b.text || '',
@@ -1663,6 +1664,16 @@
       updateStatus();
     });
 
+    const saveFailed = () => {
+      if (sent !== null) {
+        showText(false);
+        // The text the app sent was the text being saved.
+        if (!isDirty()) return;
+      }
+      updateStatus('Save failed');
+      showWaitingText();
+    };
+
     const triggerSave = async () => {
       if (disposed || !canSave() || saving) return;
       const session = doc.saveSession;
@@ -1676,7 +1687,7 @@
       const currentGen = generation;
 
       saving = true;
-      if (waiting) waiting.overtaken = true;
+      sent = null;
       activeSaveSession = session;
       saveBtn.disabled = true;
       updateStatus();
@@ -1711,15 +1722,16 @@
         saving = false;
         saveBtn.disabled = !canSave();
         if (result && result.ok === true) {
+          // Text that was already waiting when the save started is replaced by it.
+          const again = sent && sent !== savedRevision && sent !== waiting;
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
           if (typeof result.revision === 'string' && isSafeToken(result.revision)) savedRevision = result.revision;
-          // The app may have sent this save's own text before its reply arrived.
-          if (waiting && (waiting.overtaken || waiting.revision === savedRevision)) waiting = null;
+          waiting = '';
+          if (again && sent !== savedRevision) showText(false);
           updateStatus();
         } else {
-          updateStatus('Save failed');
-          showWaitingText();
+          saveFailed();
         }
       } catch {
         if (disposed || generation !== currentGen) return;
@@ -1727,8 +1739,7 @@
         activeSaveSession = '';
         saving = false;
         saveBtn.disabled = !canSave();
-        updateStatus('Save failed');
-        showWaitingText();
+        saveFailed();
       }
     };
     saveBtn.addEventListener('click', () => { void triggerSave(); });
@@ -1814,13 +1825,19 @@
 
     // Shows the document's text unless the reader is changing the current one.
     const showText = replacing => {
+      if (!replacing && saving) {
+        // Judged once the save has ended.
+        sent = doc.revision;
+        refreshOpenTriggers();
+        updateStatus();
+        return;
+      }
       const nextBlocks = blocksFor(doc.markdown);
       const nextMarkdown = renderMarkdown(nextBlocks);
       const known = (doc.title === savedTitle && nextMarkdown === savedMarkdown) ||
         (doc.title === currentTitle && nextMarkdown === renderMarkdown(blocks));
       if (!replacing && !known && keepsText()) {
-        const overtaken = Boolean(waiting && waiting.overtaken && waiting.revision === doc.revision);
-        waiting = doc.revision && doc.revision !== savedRevision ? { revision: doc.revision, overtaken } : null;
+        waiting = doc.revision !== savedRevision ? doc.revision : '';
         refreshOpenTriggers();
         updateStatus();
         return;
@@ -1828,7 +1845,7 @@
       savedTitle = doc.title;
       savedMarkdown = nextMarkdown;
       savedRevision = doc.revision;
-      waiting = null;
+      waiting = '';
       if (!replacing && known) {
         refreshOpenTriggers();
         updateStatus();
