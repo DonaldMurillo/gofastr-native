@@ -17,8 +17,8 @@ This repository holds two Go modules, tagged separately:
   from the start of the text.
 - Block editor: suggestions such as the people to mention stay open when another
   device changes the text. They closed on every change.
-- Block editor: newer text shows while the cursor is behind a space at the end of
-  the text or in a new empty paragraph. It waited, and typing on then made a save
+- Block editor: newer text shows while the cursor is behind a space or line break
+  at the end of the text or in a new empty paragraph. It waited, and typing on then made a save
   from the old revision, which an app may refuse.
 - UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
   be undone. It cleared the undo history.

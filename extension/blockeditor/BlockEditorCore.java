@@ -188,7 +188,7 @@ final class BlockEditorCore {
 
         static String endSpaces(String text) {
             int end = text.length();
-            while (end > 0 && (text.charAt(end - 1) == ' ' || text.charAt(end - 1) == '\t')) end--;
+            while (end > 0 && " \t\n".indexOf(text.charAt(end - 1)) >= 0) end--;
             return text.substring(end);
         }
 

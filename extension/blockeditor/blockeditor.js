@@ -1957,7 +1957,7 @@
     };
 
     const isEmptyParagraph = block => block.kind === 'paragraph' && !block.text.trim();
-    const endSpaces = text => /[ \t]*$/.exec(text)[0];
+    const endSpaces = text => /[ \t\n]*$/.exec(text)[0];
     const withEndSpaces = (text, spaces) => (endSpaces(text) ? text : text + spaces);
 
     // Where an old block goes in next, below what was above it and above what was below it.
@@ -1970,8 +1970,8 @@
       return Math.min(high, Math.max(low, followBlock(index - 1, old, next) + 1));
     };
 
-    // Also keeps what a save drops from the block someone types in: spaces at
-    // the end of the text, or that the paragraph is still empty.
+    // Also keeps what a save drops from the block someone types in: spaces and
+    // line breaks at the end of the text, or that the paragraph is still empty.
     const keepTyping = (old, next, typing) => {
       const mine = old[typing];
       if (!mine) return keepBlocks(old, next);
