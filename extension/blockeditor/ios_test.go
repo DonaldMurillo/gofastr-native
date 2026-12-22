@@ -1070,6 +1070,15 @@ func runChecks(_ e: EditorDriver) {
     e.views.reconcile([])
     e.settle(0.3)
     check(e.saves.count == 3 && e.leaves.count == 2, "only Save saves, got \(e.saves) \(e.leaves)")
+
+    // A new save session cancels the save, so the same text is saved again.
+    e.open("session", "One", extra: auto)
+    e.type("x", in: 0)
+    e.save(answer: "{\"ok\":true}", arriving: {
+        e.show("One", revision: "v1", id: "session", extra: ["autoSave": true, "saveSession": "blk-revision0002"])
+    })
+    e.wait("the new session must save the text") { e.saves.count == 5 && e.status == "Saved" }
+    check(e.saves.last?.session == "blk-revision0002" && e.saves.last?.markdown == "Onex", "got \(e.saves)")
     print("PASS: block editor saves by itself")
 }
 `

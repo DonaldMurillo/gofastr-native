@@ -557,6 +557,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void cancelInFlightSave() {
             saveCoordinator.cancelInFlightSave();
+            autoSave.reset();
             base.stopSaving();
             saveButton.setEnabled(doc != null && doc.canSave());
         }

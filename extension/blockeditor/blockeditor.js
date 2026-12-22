@@ -1343,6 +1343,7 @@
       const sessionToCancel = activeSaveSession;
       activeSaveSession = '';
       saving = false;
+      autoSaveText = null;
       saveBtn.disabled = !canSave();
       if (sessionToCancel && typeof fetch === 'function') {
         try {
