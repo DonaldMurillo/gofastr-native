@@ -59,7 +59,9 @@ This repository holds two Go modules, tagged separately:
   documents: newer text while typing, refused saves, the suggestion list above
   the keyboard, and pages with search, a composer, a form and sheets.
 - Android emulator, API 34, with the same app: newer text while typing, refused
-  saves, and taps and Back during a stream of live updates.
+  saves, saving after a pause and on leaving, stored links as labels, and taps
+  and Back during a stream of live updates.
+- `AutoSave` and stored links as labels on an iOS simulator are **NOT RUN**.
 - Physical devices are **NOT RUN**.
 
 ## v0.12.1 (2026-12-21)

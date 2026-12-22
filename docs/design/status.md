@@ -39,10 +39,11 @@ Navigation during a live refresh (`render/android`):
   `TestUIKitEditorKeepsTypingAcrossRevisions` drive the UIKit editor through the same cases, and
   through half-typed text, mentions, undo, open menus and scrolling, under Mac Catalyst.
   `TestUIKitEditorSavesByItself`, `TestWebViewSavesByItself` and `TestAndroidCoreOnJVM` cover
-  `AutoSave`.
-  The same cases ran in an app on an iPhone 17 Pro Max simulator (iOS 26.5) and
-  an Android emulator (API 34). A refresh during a save ran in tests only.
-  Physical devices are **NOT RUN**.
+  `AutoSave`. `TestWebViewShowsKnownLinksAsLabels` and the Java and UIKit tests
+  cover stored links as labels.
+  The same cases ran in an app on an Android emulator (API 34). All but `AutoSave`
+  and stored links ran on an iPhone 17 Pro Max simulator (iOS 26.5). A refresh
+  during a save ran in tests only. Physical devices are **NOT RUN**.
 
 ## v0.12.1
 
