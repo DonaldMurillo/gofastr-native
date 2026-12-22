@@ -590,9 +590,6 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean canSave = doc.canSave();
             saveButton.setVisibility(canSave ? View.VISIBLE : View.GONE);
             saveButton.setEnabled(canSave && !saveCoordinator.isSaving());
-            // Saves that follow every pause would interrupt a screen reader.
-            statusView.setAccessibilityLiveRegion(doc.savesItself()
-                ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
             rebuildCustomToolbarActions();
             if (doc.readOnly) {
@@ -669,6 +666,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private void updateStatus() {
             if (doc == null) return;
             scheduleAutoSave();
+            // Saves that follow every pause would interrupt a screen reader.
+            statusView.setAccessibilityLiveRegion(doc.savesItself()
+                ? View.ACCESSIBILITY_LIVE_REGION_NONE : View.ACCESSIBILITY_LIVE_REGION_POLITE);
             if (saveCoordinator.isSaving()) {
                 statusView.setText("Saving\u2026");
                 statusView.setTextColor(0xFFD97706);
