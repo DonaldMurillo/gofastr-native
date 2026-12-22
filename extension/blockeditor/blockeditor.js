@@ -2016,15 +2016,21 @@
       return out;
     };
 
+    // Whether at is between the two halves of a character such as an emoji.
+    const splits = (text, at) => /[\uD800-\uDBFF]/.test(text[at - 1] || '') && /[\uDC00-\uDFFF]/.test(text[at] || '');
+
     // Where an offset in a text is after the text around it changed.
     const followOffset = (offset, old, next) => {
       const shared = Math.min(old.length, next.length);
       let start = 0;
       while (start < shared && old[start] === next[start]) start++;
+      if (splits(old, start) || splits(next, start)) start--;
       if (offset <= start) return offset;
       let end = 0;
       while (end < shared - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++;
-      return offset >= old.length - end ? Math.max(0, offset + next.length - old.length) : Math.min(offset, next.length - end);
+      if (splits(old, old.length - end) || splits(next, next.length - end)) end--;
+      const at = offset >= old.length - end ? Math.max(0, offset + next.length - old.length) : Math.min(offset, next.length - end);
+      return splits(next, at) ? at - 1 : at;
     };
 
     // Shows the document's text unless the reader is changing the current one.

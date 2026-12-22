@@ -182,13 +182,20 @@ struct GofastrBlockEditorTextBase {
     /// Where a UTF-16 offset in a text is after the text around it changed.
     static func follow(_ offset: Int, from old: String, to next: String) -> Int {
         let a = Array(old.utf16), b = Array(next.utf16)
+        // Whether at is between the two halves of a character such as an emoji.
+        func splits(_ text: [UInt16], _ at: Int) -> Bool {
+            at > 0 && at < text.count && UTF16.isLeadSurrogate(text[at - 1]) && UTF16.isTrailSurrogate(text[at])
+        }
         let shared = min(a.count, b.count)
         var start = 0
         while start < shared, a[start] == b[start] { start += 1 }
+        if splits(a, start) || splits(b, start) { start -= 1 }
         if offset <= start { return offset }
         var end = 0
         while end < shared - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
-        return offset >= a.count - end ? max(0, offset + b.count - a.count) : min(offset, b.count - end)
+        if splits(a, a.count - end) || splits(b, b.count - end) { end -= 1 }
+        let at = offset >= a.count - end ? max(0, offset + b.count - a.count) : min(offset, b.count - end)
+        return splits(b, at) ? at - 1 : at
     }
 }
 

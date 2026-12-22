@@ -233,15 +233,23 @@ final class BlockEditorCore {
             return -1;
         }
 
+        /** Whether at is between the two halves of a character such as an emoji. */
+        private static boolean splits(String text, int at) {
+            return at > 0 && at < text.length() && Character.isSurrogatePair(text.charAt(at - 1), text.charAt(at));
+        }
+
         /** Where an offset in a text is after the text around it changed. */
         static int follow(int offset, String old, String next) {
             int shared = Math.min(old.length(), next.length());
             int start = 0;
             while (start < shared && old.charAt(start) == next.charAt(start)) start++;
+            if (splits(old, start) || splits(next, start)) start--;
             if (offset <= start) return offset;
             int end = 0;
             while (end < shared - start && old.charAt(old.length() - 1 - end) == next.charAt(next.length() - 1 - end)) end++;
-            return offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
+            if (splits(old, old.length() - end) || splits(next, next.length() - end)) end--;
+            int at = offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
+            return splits(next, at) ? at - 1 : at;
         }
     }
 

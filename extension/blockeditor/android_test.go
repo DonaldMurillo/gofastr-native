@@ -472,6 +472,8 @@ public final class BlockEditorCoreTest {
         check(BlockEditorCore.TextBase.follow(-1, old, next) == -1, "no block");
         check(BlockEditorCore.TextBase.follow(3, "One", "One two") == 3 && BlockEditorCore.TextBase.follow(3, "One", "Zero One") == 8
             && BlockEditorCore.TextBase.follow(5, "One two", "One, two") == 6, "an offset follows its word");
+        check(BlockEditorCore.TextBase.follow(2, "\uD83D\uDC4D\uD83D\uDC4E", "\uD83D\uDC4E") == 0
+            && BlockEditorCore.TextBase.follow(3, "a\uD83D\uDC4D", "a\uD83D\uDC4Eb") != 2, "never inside an emoji");
         check(BlockEditorCore.TextBase.follow(2, "One", "") == 0 && BlockEditorCore.TextBase.follow(6, "One two three", "One 2 three") == 5
             && BlockEditorCore.TextBase.follow(2, "aa", "aaa") == 2, "and stays in range");
         check("r7".equals(BlockEditorCore.parseSaveRevision("{\"ok\":true,\"revision\":\"r7\"}")), "revision parsed");

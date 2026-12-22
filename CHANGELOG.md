@@ -61,6 +61,9 @@ This repository holds two Go modules, tagged separately:
   cut and paste, or Enter at the block limit can turn a link into plain text.
   Deleting a repeated label can keep the wrong link. Omit `Tokens` for
   documents edited in WebView.
+- With `AutoSave`, a save the handler always refuses is sent again every minute
+  while the editor is open. Without a `Revision`, a new try overwrites what
+  others saved during an outage, so give shared text a revision.
 
 See the [block editor guide](docs/blockeditor.md#known-limits) for details.
 
