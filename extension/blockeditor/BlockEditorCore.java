@@ -149,9 +149,15 @@ final class BlockEditorCore {
         /**
          * Also keeps what a save drops from the block someone types in: the
          * spaces and line breaks around its text, or that the paragraph is
-         * still empty.
+         * still empty. It is dropped after all where it would change the
+         * stored text.
          */
         static List<Block> keep(List<Block> old, List<Block> next, int typing) {
+            List<Block> out = keepTyped(old, next, typing);
+            return renderMarkdown(out).equals(renderMarkdown(next)) ? out : keep(old, next);
+        }
+
+        private static List<Block> keepTyped(List<Block> old, List<Block> next, int typing) {
             List<Block> out = keep(old, next);
             if (typing < 0 || typing >= old.size()) return out;
             Block mine = old.get(typing);
@@ -162,7 +168,8 @@ final class BlockEditorCore {
             }
             int to = follow(typing, old, out);
             if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(mine.kind) && !"code".equals(out.get(to).kind)) {
-                out.get(to).text = withTypedSpaces(out.get(to).text, mine);
+                Block newer = out.get(to);
+                out.set(to, new Block(newer.kind, withTypedSpaces(newer.text, mine), newer.checked, newer.language));
             }
             return out;
         }

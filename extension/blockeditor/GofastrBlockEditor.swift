@@ -108,7 +108,13 @@ struct GofastrBlockEditorTextBase {
 
     /// Also keeps what a save drops from the block someone types in: the spaces
     /// and line breaks around its text, or that the paragraph is still empty.
+    /// It is dropped after all where it would change the stored text.
     static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock], typing: Int?) -> [GofastrEditorBlock] {
+        let out = keepTyped(old, in: next, typing: typing)
+        return GofastrBlockMarkdown.render(out) == GofastrBlockMarkdown.render(next) ? out : keep(old, in: next)
+    }
+
+    private static func keepTyped(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock], typing: Int?) -> [GofastrEditorBlock] {
         var out = keep(old, in: next)
         guard let typing, old.indices.contains(typing) else { return out }
         let mine = old[typing]

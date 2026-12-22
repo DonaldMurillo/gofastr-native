@@ -441,6 +441,14 @@ public final class BlockEditorCoreTest {
             got = BlockEditorCore.TextBase.keep(mid, BlockEditorCore.parseMarkdown("Zero\n\n" + c[0]), 0);
             check(got.get(1) == mid.get(0), "the block being typed in keeps them: " + c[1]);
         }
+        List<BlockEditorCore.Block> broken = BlockEditorCore.parseMarkdown("One");
+        broken.get(0).text = "One\n";
+        got = BlockEditorCore.TextBase.keep(broken, BlockEditorCore.parseMarkdown("> One"), 0);
+        check(BlockEditorCore.renderMarkdown(got).equals("> One"), "a refresh alone changes nothing stored");
+        broken = BlockEditorCore.parseMarkdown("One\n\nTwo");
+        broken.add(1, new BlockEditorCore.Block("paragraph", "", false, ""));
+        got = BlockEditorCore.TextBase.keep(broken, BlockEditorCore.parseMarkdown("1. One\n2. Two"), 1);
+        check(BlockEditorCore.renderMarkdown(got).equals("1. One\n2. Two"), "nor the numbers of a list");
         BlockEditorCore.Block quote = new BlockEditorCore.Block("quote", "One \nTwo", false, "");
         check(BlockEditorCore.TextBase.withTypedSpaces("One\nTwo more", quote).equals("One \nTwo more"), "a space inside a quote stays when another line changed");
         check(BlockEditorCore.TextBase.withTypedSpaces("Zero\nOne\nTwo", quote).equals("Zero\nOne \nTwo"), "also when its line moved");
