@@ -5,6 +5,37 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.13.1 (2026-12-22)
+
+### Fixed
+
+- UIKit: live updates go on after a sheet or alert closes. They stopped until
+  someone left the screen if a read ended while one was open, such as the block
+  editor's Add block sheet or the undo alert.
+- Block editor: the cursor stays with its word when another device adds or
+  removes text before it in the same paragraph or title. It kept its distance
+  from the start of the text.
+- UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
+  be undone. It cleared the undo history.
+- UIKit block editor: the line being typed stays in view when a notice appears
+  above the editor.
+- UIKit block editor: the editor shows the page's background instead of black or
+  white, and its toolbar uses the app's tint.
+
+### Terminal apps (`tui/v0.13.1`)
+
+- No changes since `tui/v0.13.0`.
+
+### Devices and verification
+
+- The Go, Java and WebView tests ran on Windows and Linux. The UIKit tests ran
+  on macOS, under Mac Catalyst.
+- iPhone 17 Pro simulator, iOS 26.5, on v0.13.0, with an app that edits shared
+  documents: `AutoSave`, refused and offline saves, stored links as labels and
+  undo. The faults above were found there. These fixes on a simulator are
+  **NOT RUN**.
+- Physical devices are **NOT RUN**.
+
 ## v0.13.0 (2026-12-22)
 
 ### Upgrading

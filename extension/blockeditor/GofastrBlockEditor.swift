@@ -124,6 +124,18 @@ struct GofastrBlockEditorTextBase {
         target = min(target, next.count - 1)
         return next.indices.filter { next[$0].kind != .divider }.min { abs($0 - target) < abs($1 - target) }
     }
+
+    /// Where a UTF-16 offset in a text is after the text around it changed.
+    static func follow(_ offset: Int, from old: String, to next: String) -> Int {
+        let a = Array(old.utf16), b = Array(next.utf16)
+        let shared = min(a.count, b.count)
+        var start = 0
+        while start < shared, a[start] == b[start] { start += 1 }
+        if offset <= start { return offset }
+        var end = 0
+        while end < shared - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
+        return offset >= a.count - end ? max(0, offset + b.count - a.count) : min(offset, b.count - end)
+    }
 }
 
 struct GofastrBlockTriggerItem: Decodable, Equatable {
@@ -2360,7 +2372,7 @@ private final class GofastrBlockEditorToolbar: UIInputView {
     private func setHighlighted(_ button: UIButton?, active: Bool) {
         guard let button else { return }
         button.backgroundColor = active ? tintColor.withAlphaComponent(0.14) : .clear
-        button.tintColor = active ? tintColor : .label
+        button.tintColor = active ? nil : .label
         button.setTitleColor(active ? tintColor : .label, for: .normal)
     }
 
@@ -2386,8 +2398,9 @@ private final class GofastrBlockEditorToolbar: UIInputView {
                 b.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: bold ? .bold : .semibold)
             }
         }
-        b.tintColor = accent ? tintColor : .label
-        b.setTitleColor(accent ? tintColor : .label, for: .normal)
+        // No tint of its own, so it follows the toolbar's.
+        b.tintColor = accent ? nil : .label
+        if !accent { b.setTitleColor(.label, for: .normal) }
         b.layer.cornerRadius = 8
         b.layer.cornerCurve = .continuous
         b.accessibilityIdentifier = id
@@ -2802,7 +2815,7 @@ private final class GofastrBlockRowView: UIView {
             btn.setImage(UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold)), for: .normal)
             btn.tintColor = .systemBackground
         } else {
-            btn.backgroundColor = .systemBackground
+            btn.backgroundColor = .clear
             btn.layer.borderWidth = 1.5
             btn.layer.borderColor = UIColor.opaqueSeparator.resolvedColor(with: traitCollection).cgColor
             btn.setImage(nil, for: .normal)
@@ -2931,7 +2944,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
         root.axis = .vertical
         root.spacing = compact ? 10 : 14
-        root.backgroundColor = .systemBackground
+        root.backgroundColor = .clear
         root.accessibilityIdentifier = "gofastr.blockeditor.root"
 
         configureToolbar()
@@ -3019,8 +3032,31 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             cancelInFlightSave()
         }
         applyChrome()
+        keepCaretInView()
 
         showText(replacing: !sameDocument || modeChanged)
+    }
+
+    /// The screen around the editor can change with it, such as with a notice
+    /// above it that pushes the line being typed below the keyboard.
+    private func keepCaretInView() {
+        guard let textView = focusedTextView(), showsCaret(textView) else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.disposed, let textView = self.focusedTextView() else { return }
+            textView.window?.layoutIfNeeded()
+            if !self.showsCaret(textView) { self.scrollCaretIntoView(textView) }
+        }
+    }
+
+    private func focusedTextView() -> UITextView? {
+        ([titleView] + rowViews.values.compactMap { $0.textView }).first { $0.isFirstResponder }
+    }
+
+    private func showsCaret(_ textView: UITextView) -> Bool {
+        guard let scroll = enclosingScrollView(), let range = textView.selectedTextRange else { return true }
+        let caret = textView.convert(textView.caretRect(for: range.end), to: scroll)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        return caret.minY >= visible.minY && caret.maxY <= visible.maxY
     }
 
     private func keepsText() -> Bool {
@@ -3065,11 +3101,12 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             showDraft()
         }
         if titleView.text != currentTitle {
+            let old = titleView.text ?? ""
             let selected = titleView.selectedRange
             titleView.text = currentTitle
-            let length = (currentTitle as NSString).length
-            let start = min(selected.location, length)
-            titleView.selectedRange = NSRange(location: start, length: min(selected.length, length - start))
+            let start = GofastrBlockEditorTextBase.follow(selected.location, from: old, to: currentTitle)
+            let end = GofastrBlockEditorTextBase.follow(NSMaxRange(selected), from: old, to: currentTitle)
+            titleView.selectedRange = NSRange(location: start, length: max(0, end - start))
         }
         titleView.isEditable = !next.isReadOnly
         titleView.inputAccessoryView = next.isReadOnly ? nil : toolbar
@@ -3094,7 +3131,9 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
            !kept.contains(old[at].id),
            let to = GofastrBlockEditorTextBase.follow(at, from: old, to: next) {
             let shown = textView.attributedText.attributedSubstring(from: NSRange(location: 0, length: textView.selectedRange.location))
-            let stored = (GofastrBlockTokenCodec.serialize(shown) as NSString).length
+            let stored = GofastrBlockEditorTextBase.follow(
+                (GofastrBlockTokenCodec.serialize(shown) as NSString).length,
+                from: GofastrBlockTokenCodec.serialize(textView.attributedText), to: next[to].text)
             let known = next[to].kind == .code ? [] : document.tokens ?? []
             focus = (next[to].id, GofastrBlockEditorToken.offset(stored, in: GofastrBlockEditorToken.split(next[to].text, known: known)) {
                 // The space a shown label takes.
@@ -3668,6 +3707,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     // MARK: - UITextViewDelegate
 
     func textViewDidBeginEditing(_ textView: UITextView) {
+        // The toolbar is in the keyboard's window, where the app's tint does not reach.
+        toolbar.tintColor = root.tintColor
         if textView === titleView {
             activeBlockID = nil
             toolbar.setBlockControlsEnabled(false)
@@ -3721,17 +3762,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if let idx = index(for: textView) {
             if textView.markedTextRange == nil,
                let expanded = GofastrBlockTokenCodec.expandedRange(in: textView.attributedText, intersecting: range) {
-                let mutable = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
-                let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
-                let rep = NSAttributedString(string: text, attributes: baseAttrs)
-                mutable.replaceCharacters(in: expanded, with: rep)
-                updatingBlockText = true
-                textView.attributedText = mutable
-                let newLoc = expanded.location + rep.length
-                textView.selectedRange = NSRange(location: newLoc, length: 0)
-                textView.typingAttributes = baseAttrs
-                updatingBlockText = false
-                textViewDidChange(textView)
+                // UIKit makes the change itself, so it can be undone.
+                if expanded != range { textView.selectedRange = expanded }
+                textView.typingAttributes = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
+                if expanded == range { return true }
+                if text.isEmpty { textView.deleteBackward() } else { textView.insertText(text) }
                 return false
             }
 
@@ -4004,21 +4039,13 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func deleteTokenRange(blockID: UUID, range: NSRange) -> Bool {
         guard let idx = blocks.firstIndex(where: { $0.id == blockID }),
               let tv = rowViews[blockID]?.textView else { return false }
-        let mutable = NSMutableAttributedString(attributedString: tv.attributedText ?? NSAttributedString())
-        guard range.location != NSNotFound, NSMaxRange(range) <= mutable.length else { return false }
-        let baseAttrs = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
-        mutable.replaceCharacters(in: range, with: NSAttributedString())
-        updatingBlockText = true
-        tv.attributedText = mutable
-        GofastrInlineStyler.styleLive(textStorage: tv.textStorage, kind: blocks[idx].kind, checked: blocks[idx].checked, accent: root.tintColor)
-        tv.selectedRange = NSRange(location: range.location, length: 0)
-        tv.typingAttributes = baseAttrs
-        updatingBlockText = false
-        blocks[idx].text = GofastrBlockTokenCodec.serialize(tv.attributedText)
-        tv.updatePlaceholder()
+        guard range.location != NSNotFound, NSMaxRange(range) <= tv.textStorage.length else { return false }
+        // UIKit deletes the selection itself, so it can be undone.
+        tv.selectedRange = range
+        tv.deleteBackward()
+        tv.typingAttributes = GofastrInlineStyler.baseAttributes(for: blocks[idx].kind, checked: blocks[idx].checked)
         tv.invalidateIntrinsicContentSize()
         dismissTriggerUI(rememberDismissed: false)
-        updateDirtyStatus()
         return true
     }
 

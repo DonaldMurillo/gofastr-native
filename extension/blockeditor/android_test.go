@@ -433,6 +433,10 @@ public final class BlockEditorCoreTest {
         check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.TextBase.keep(old, BlockEditorCore.parseMarkdown("One\n\n---\n\nThree"))) != 1, "a divider takes no text");
         check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.parseMarkdown("Gone")) == 0, "stays in range");
         check(BlockEditorCore.TextBase.follow(-1, old, next) == -1, "no block");
+        check(BlockEditorCore.TextBase.follow(3, "One", "One two") == 3 && BlockEditorCore.TextBase.follow(3, "One", "Zero One") == 8
+            && BlockEditorCore.TextBase.follow(5, "One two", "One, two") == 6, "an offset follows its word");
+        check(BlockEditorCore.TextBase.follow(2, "One", "") == 0 && BlockEditorCore.TextBase.follow(6, "One two three", "One 2 three") == 5
+            && BlockEditorCore.TextBase.follow(2, "aa", "aaa") == 2, "and stays in range");
         check("r7".equals(BlockEditorCore.parseSaveRevision("{\"ok\":true,\"revision\":\"r7\"}")), "revision parsed");
         check("".equals(BlockEditorCore.parseSaveRevision("{\"ok\":false,\"error\":\"\\\"revision\\\":\\\"x\\\"\"}")), "error text is not a revision");
     }

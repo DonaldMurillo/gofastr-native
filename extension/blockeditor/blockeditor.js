@@ -1939,6 +1939,17 @@
       return -1;
     };
 
+    // Where an offset in a text is after the text around it changed.
+    const followOffset = (offset, old, next) => {
+      const shared = Math.min(old.length, next.length);
+      let start = 0;
+      while (start < shared && old[start] === next[start]) start++;
+      if (offset <= start) return offset;
+      let end = 0;
+      while (end < shared - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++;
+      return offset >= old.length - end ? Math.max(0, offset + next.length - old.length) : Math.min(offset, next.length - end);
+    };
+
     // Shows the document's text unless the reader is changing the current one.
     const showText = replacing => {
       if (!replacing && saving) {
@@ -1979,7 +1990,7 @@
         end = blockInputs[focused].selectionEnd;
         if (shown[target] !== block) {
           start = serializeBlockText({ ...block, displayText: blockInputs[focused].value.slice(0, start) }).length;
-          if (shown[target]) start = shownOffset(shown[target], start);
+          if (shown[target]) start = shownOffset(shown[target], followOffset(start, block.text, shown[target].text));
           end = start;
         }
       }
@@ -1990,9 +2001,10 @@
       if (titleInput.value !== currentTitle) {
         const from = titleInput.selectionStart;
         const to = titleInput.selectionEnd;
+        const old = titleInput.value;
         titleInput.value = currentTitle;
         if (titleInput === document.activeElement && typeof titleInput.setSelectionRange === 'function') {
-          titleInput.setSelectionRange(Math.min(from, currentTitle.length), Math.min(to, currentTitle.length));
+          titleInput.setSelectionRange(followOffset(from, old, currentTitle), followOffset(to, old, currentTitle));
         }
       }
       closeSlash();

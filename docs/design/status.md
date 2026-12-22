@@ -1,5 +1,19 @@
 # Status
 
+## v0.13.1
+
+- **Live updates after a dialog** (`render/ios`): live reads wait while anything
+  is presented and go on within half a second of its closing.
+  `TestUIKitLiveReadsResumeAfterADialog` covers it under Mac Catalyst.
+- **Cursor in a changed paragraph** (`extension/blockeditor`): the cursor follows
+  the text around it on UIKit, native Android and WebView. Inside a replaced
+  passage it keeps its offset.
+- **Undo**: on UIKit a deleted label can be undone. Android and WebView have no
+  such undo.
+- **Verification**: the UIKit editor tests cover the cursor, undo, the toolbar's
+  tint and the background. Keeping the typed line in view has no test. These
+  fixes on a simulator, an emulator or a physical device are **NOT RUN**.
+
 ## v0.13.0
 
 Block editor revisions (`extension/blockeditor`), on UIKit, native Android and
@@ -41,9 +55,9 @@ Navigation during a live refresh (`render/android`):
   `TestUIKitEditorSavesByItself`, `TestWebViewSavesByItself` and `TestAndroidCoreOnJVM` cover
   `AutoSave`. `TestWebViewShowsKnownLinksAsLabels` and the Java and UIKit tests
   cover stored links as labels.
-  The same cases ran in an app on an Android emulator (API 34). All but `AutoSave`
-  and stored links ran on an iPhone 17 Pro Max simulator (iOS 26.5). A refresh
-  during a save ran in tests only. Physical devices are **NOT RUN**.
+  The same cases ran in an app on an Android emulator (API 34) and on iPhone 17
+  Pro and Pro Max simulators (iOS 26.5). A refresh during a save ran in tests
+  only. Physical devices are **NOT RUN**.
 
 ## v0.12.1
 
