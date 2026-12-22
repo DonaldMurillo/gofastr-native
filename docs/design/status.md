@@ -436,7 +436,9 @@ Android), and WebView posts same-origin JSON (`credentials: 'same-origin'`,
 when `SaveSession` is empty (never faking `"Saved"`), guard duplicate in-flight
 saves, generation-fence completion callbacks, preserve active editing and
 in-flight save state across same-ID updates, cancel in-flight saves on document
-switch, read-only transition, session change, suspend, or dispose, preserve
+switch, read-only transition, session change, suspend, or dispose (with
+`Document.AutoSave` they save unsaved text at those moments instead, and after
+each pause in typing), preserve
 pre-existing soft line breaks on Android edits without dropping trailing text
 at `MaxBlocks`, and expose platform accessibility labels, heading traits/roles,
 and live status announcements. Desktop GPU (`render/desktop`), AppKit

@@ -5,6 +5,23 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Upgrading
+
+- The generated iOS and Android code calls the new `blockeditorbind.Leave`, so
+  build the app with the `gofastr-native` command from the same version.
+
+### Added
+
+- `blockeditor.Document.AutoSave` saves a second after the last change, when the
+  app goes to the background and when the editor closes. Without it, closing an
+  editor still drops unsaved text, and closing it during a save cancels that
+  save.
+- `SaveRequest.Leaving` marks the save of an editor that has closed. A handler
+  that cannot store the text can return it as `blockeditor.Document.Draft`, and
+  the editor opens with it as unsaved text.
+
 ## v0.13.0 (2026-12-22)
 
 ### Upgrading

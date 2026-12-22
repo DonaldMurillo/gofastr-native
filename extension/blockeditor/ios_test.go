@@ -36,6 +36,7 @@ func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
 	catalogSrc := `func installBlockEditor() {
     GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
         save: { _, _, _, _ in "{\"ok\":true}" },
+        leave: { _, _, _, _ in "{\"ok\":true}" },
         cancel: { _ in }
     )
     MobileComponentExtensions.install([GofastrBlockEditorComponent.self])
@@ -150,12 +151,17 @@ let coordinator = GofastrBlockEditorSaveCoordinator(
 var saveCalls: [(String, String, String)] = []
 var saveRevisions: [String] = []
 var cancelCalls: [String] = []
+var leaveCalls: [[String]] = []
 var nextSaveResponse = "{\"ok\":true}"
 let bridge = IOSBlockEditorBridge(
     save: { s, r, t, m in
         saveRevisions.append(r)
         saveCalls.append((s, t, m))
         return nextSaveResponse
+    },
+    leave: { s, r, t, m in
+        leaveCalls.append([s, r, t, m])
+        return "{\"ok\":true}"
     },
     cancel: { s in
         cancelCalls.append(s)
@@ -254,6 +260,46 @@ expect(started4, "save 4 started")
 coordinator.dispose(bridge: bridge)
 expect(cancelCalls == ["blk-cancel1", "blk-dispose1"], "dispose notifies bridge.cancel")
 expect(!coordinator.startSave(readOnly: false, session: "blk-after", revision: "", title: "Title 5", markdown: "M5", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in }), "disposed blocks save")
+
+// A closing editor hands over its text once, after a save in flight.
+workQueue = []
+mainQueue = []
+func closing() -> GofastrBlockEditorSaveCoordinator {
+    leaveCalls = []
+    return GofastrBlockEditorSaveCoordinator(dispatchWork: { workQueue.append($0) }, dispatchMain: { mainQueue.append($0) })
+}
+let idle = closing()
+idle.leave(session: "blk-l1", revision: "r1", title: "T", markdown: "Unsaved", bridge: bridge)
+idle.dispose(bridge: bridge)
+workQueue.removeFirst()()
+expect(leaveCalls == [["blk-l1", "r1", "T", "Unsaved"]], "unsaved text is saved on leaving")
+for (response, text, want) in [
+    ("{\"ok\":true,\"revision\":\"r2\"}", "Sent", []),
+    ("{\"ok\":true,\"revision\":\"r2\"}", "Sent and more", [["blk-l2", "r2", "T", "Sent and more"]]),
+    ("{\"ok\":false}", "Sent", [["blk-l2", "r1", "T", "Sent"]]),
+] as [(String, String, [[String]])] {
+    let busy = closing()
+    nextSaveResponse = response
+    _ = busy.startSave(readOnly: false, session: "blk-l2", revision: "r1", title: "T", markdown: "Sent", bridge: bridge, onStart: {}, onComplete: { _, _, _, _ in })
+    busy.leave(session: "blk-l2", revision: "r1", title: "T", markdown: text, bridge: bridge)
+    busy.dispose(bridge: bridge)
+    expect(workQueue.count == 1 && leaveCalls.isEmpty, "leaving waits for the save in flight")
+    workQueue.removeFirst()()
+    expect(leaveCalls == want, "leaving after \(response) saves what is missing, got \(leaveCalls)")
+}
+expect(cancelCalls.count == 2, "leaving cancels nothing")
+
+var auto = GofastrBlockEditorAutoSave()
+expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "changed text starts a timer")
+expect(!auto.changed(title: "T", markdown: "One", newerWaiting: false), "one timer for one text")
+auto.finished(false)
+expect(!auto.changed(title: "T", markdown: "Two", newerWaiting: true), "refused text waits for the newer version")
+expect(!auto.changed(title: "T", markdown: "One", newerWaiting: false), "failed text waits for a change")
+auto.retry()
+expect(auto.changed(title: "T", markdown: "One", newerWaiting: false), "or for a refresh")
+
+let drafted = try GofastrBlockEditorDocument.decode("{\"id\":\"d1\",\"autoSave\":true,\"saveSession\":\"blk-1234\",\"draft\":{\"title\":\"T\",\"markdown\":\"Kept\"}}")
+expect(drafted.savesItself && drafted.draft?.markdown == "Kept", "autoSave and draft decoded")
 
 var base = GofastrBlockEditorTextBase(title: "T", markdown: "One", revision: "r1")
 expect(base.offer(title: "T", markdown: "Two", revision: "r2", currentTitle: "T", currentMarkdown: "One", held: false) && base.revision == "r2", "clean editor shows newer text")
@@ -454,12 +500,20 @@ final class EditorDriver {
     let views = MobileComponentViews(compact: false)
     let lock = NSLock()
     private var recorded: [SavedText] = []
+    private var left: [SavedText] = []
     private var answer = "{\"ok\":true}"
 
     var saves: [SavedText] {
         lock.lock()
         defer { lock.unlock() }
         return recorded
+    }
+
+    /// What closed editors handed over.
+    var leaves: [SavedText] {
+        lock.lock()
+        defer { lock.unlock() }
+        return left
     }
 
     init(window: UIWindow) {
@@ -469,6 +523,12 @@ final class EditorDriver {
                 self.lock.lock()
                 defer { self.lock.unlock() }
                 self.recorded.append(SavedText(session: session, revision: revision, title: title, markdown: markdown))
+                return self.answer
+            },
+            leave: { [unowned self] session, revision, title, markdown in
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                self.left.append(SavedText(session: session, revision: revision, title: title, markdown: markdown))
                 return self.answer
             },
             cancel: { _ in }
@@ -933,4 +993,62 @@ func runBlockEditorCatalyst(t *testing.T, program, want string) {
 	if !strings.Contains(string(output), want) {
 		t.Fatalf("unexpected output: %s", output)
 	}
+}
+
+// TestUIKitEditorSavesByItself checks that an editor with AutoSave saves after
+// a pause and in the background, hands over its text when it closes, and opens
+// with a draft.
+func TestUIKitEditorSavesByItself(t *testing.T) {
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let auto: [String: Any] = ["autoSave": true]
+
+    // One save follows a pause in typing.
+    e.open("pause", "One", extra: auto)
+    e.type(" a", in: 0)
+    e.settle(0.3)
+    e.areas[0].insertText("b")
+    check(e.saves.isEmpty && e.status == "Unsaved changes", "nothing is saved while typing, got \(e.saves) \(e.status)")
+    e.wait("a pause must save") { e.status == "Saved" }
+    check(e.saves.count == 1 && e.saves[0].markdown == "One ab" && e.saves[0].revision == "v1", "one save carries the text, got \(e.saves)")
+    check(e.focused == 0 && e.areas[0].text == "One ab", "typing goes on in the same block, got \(e.texts)")
+    e.settle(1.3)
+    check(e.saves.count == 1, "saved text is not saved again, got \(e.saves)")
+
+    // Going to the background does not wait for the pause.
+    e.areas[0].insertText("c")
+    NotificationCenter.default.post(name: UIScene.didEnterBackgroundNotification, object: e.window.windowScene)
+    e.wait("the background must save") { e.saves.count == 2 && e.status == "Saved" }
+    check(e.saves.last?.markdown == "One abc", "the last letter is saved, got \(String(describing: e.saves.last))")
+
+    // Another document takes the editor over.
+    e.type("d", in: 0)
+    e.show("Other", revision: "v1", id: "next", extra: auto)
+    e.wait("unsaved text must be handed over") { e.leaves.count == 1 }
+    check(e.leaves.first?.markdown == "One abcd" && e.texts == ["Other"], "the text goes to its own document, got \(e.leaves) \(e.texts)")
+
+    // The editor closes.
+    e.type(" x", in: 0)
+    e.views.reconcile([])
+    e.wait("closing must hand over the text") { e.leaves.count == 2 }
+    check(e.leaves.last?.markdown == "Other x" && e.leaves.last?.revision == "v1", "closing saves, got \(String(describing: e.leaves.last))")
+    e.settle(1.3)
+    check(e.saves.count == 2, "a closed editor starts no save, got \(e.saves)")
+
+    // A draft opens as unsaved text and is saved.
+    e.open("draft", "Saved text", extra: ["autoSave": true, "draft": ["title": "Kept title", "markdown": "Kept"]])
+    check(e.texts == ["Kept"] && e.title.text == "Kept title" && e.status == "Unsaved changes", "a draft shows, got \(e.texts) \(e.status)")
+    e.wait("a draft must be saved") { e.saves.last?.markdown == "Kept" && e.status == "Saved" }
+
+    // Without AutoSave nothing is saved or handed over.
+    e.open("manual", "One")
+    e.type("x", in: 0)
+    e.settle(1.3)
+    e.views.reconcile([])
+    e.settle(0.3)
+    check(e.saves.count == 3 && e.leaves.count == 2, "only Save saves, got \(e.saves) \(e.leaves)")
+    print("PASS: block editor saves by itself")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor saves by itself")
 }

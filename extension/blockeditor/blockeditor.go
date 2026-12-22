@@ -139,16 +139,29 @@ type Document struct {
 	// Revision names the version of Title and Markdown. The editor sends the
 	// revision its text started from with every save, so a handler can refuse
 	// to overwrite newer text.
-	Revision       string          `json:"revision,omitempty"`
-	Title          string          `json:"title,omitempty"`
-	Subtitle       string          `json:"subtitle,omitempty"`
-	Badge          string          `json:"badge,omitempty"`
-	Markdown       string          `json:"markdown,omitempty"`
-	ReadOnly       bool            `json:"readOnly,omitempty"`
-	Placeholder    string          `json:"placeholder,omitempty"`
-	SaveSession    string          `json:"saveSession,omitempty"`
+	Revision    string `json:"revision,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Subtitle    string `json:"subtitle,omitempty"`
+	Badge       string `json:"badge,omitempty"`
+	Markdown    string `json:"markdown,omitempty"`
+	ReadOnly    bool   `json:"readOnly,omitempty"`
+	Placeholder string `json:"placeholder,omitempty"`
+	SaveSession string `json:"saveSession,omitempty"`
+	// AutoSave also saves a second after the last change, when the app goes to
+	// the background and when the editor closes. It needs a SaveSession.
+	AutoSave bool `json:"autoSave,omitempty"`
+	// Draft is unsaved text a new editor opens with, such as the text of a
+	// Leaving save that failed. Revision must be the one the draft started
+	// from, so saving it cannot overwrite newer text.
+	Draft          *Draft          `json:"draft,omitempty"`
 	Triggers       []Trigger       `json:"triggers,omitempty"`
 	ToolbarActions []ToolbarAction `json:"toolbarActions,omitempty"`
+}
+
+// Draft is text that has not been saved.
+type Draft struct {
+	Title    string `json:"title,omitempty"`
+	Markdown string `json:"markdown,omitempty"`
 }
 
 // ContentBlock is one structured block produced by ParseMarkdown and consumed
@@ -327,6 +340,12 @@ func Validate(doc Document) error {
 	}
 	if len(parseMarkdownLimited(doc.Markdown, MaxBlocks+1)) > MaxBlocks {
 		return fmt.Errorf("blockeditor: markdown exceeds maximum of %d blocks", MaxBlocks)
+	}
+	if d := doc.Draft; d != nil {
+		if !plainLine(d.Title, MaxTitleBytes) || !validText(d.Markdown, MaxMarkdownBytes) ||
+			len(parseMarkdownLimited(d.Markdown, MaxBlocks+1)) > MaxBlocks {
+			return errors.New("blockeditor: invalid draft")
+		}
 	}
 	if doc.SaveSession != "" && !validSaveSession(doc.SaveSession) {
 		return errors.New("blockeditor: invalid saveSession")

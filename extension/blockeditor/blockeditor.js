@@ -2,6 +2,7 @@
   'use strict';
   const name = 'gofastr.blockeditor/v1';
   const SAVE_PATH = '/_blockeditor/save';
+  const AUTO_SAVE_MS = 1000;
   const MAX_MARKDOWN_BYTES = 1024 * 1024;
   const MAX_BLOCKS = 2000;
   const MAX_TRIGGERS = 8;
@@ -522,13 +523,20 @@
     if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !isSafeToken(doc.id)) {
       throw new Error('Invalid blockeditor document.');
     }
-    const markdown = typeof doc.markdown === 'string' ? doc.markdown : '';
-    if (new TextEncoder().encode(markdown).length > MAX_MARKDOWN_BYTES) {
-      throw new Error('Oversized blockeditor markdown.');
-    }
-    if (markdown && parseMarkdown(markdown, MAX_BLOCKS + 1).length > MAX_BLOCKS) {
-      throw new Error('Oversized blockeditor block count.');
-    }
+    const checkedMarkdown = raw => {
+      const markdown = typeof raw === 'string' ? raw : '';
+      if (new TextEncoder().encode(markdown).length > MAX_MARKDOWN_BYTES) {
+        throw new Error('Oversized blockeditor markdown.');
+      }
+      if (markdown && parseMarkdown(markdown, MAX_BLOCKS + 1).length > MAX_BLOCKS) {
+        throw new Error('Oversized blockeditor block count.');
+      }
+      return markdown;
+    };
+    const markdown = checkedMarkdown(doc.markdown);
+    const draft = doc.draft && typeof doc.draft === 'object'
+      ? { title: typeof doc.draft.title === 'string' ? doc.draft.title : '', markdown: checkedMarkdown(doc.draft.markdown) }
+      : null;
     let saveSession = '';
     if (doc.saveSession !== undefined && doc.saveSession !== null && doc.saveSession !== '') {
       if (!isValidSaveSession(doc.saveSession)) {
@@ -647,6 +655,8 @@
       placeholder: typeof doc.placeholder === 'string' ? doc.placeholder : '',
       saveSession,
       revision,
+      autoSave: Boolean(doc.autoSave),
+      draft,
       triggers,
       toolbarActions,
     };
@@ -682,6 +692,8 @@
     let slashTargetIndex = -1;
     let activeBlockIndex = -1;
     let activeAbort = null;
+    // Resolves with what the last save stored, or null.
+    let inFlight = null;
     let blockInputs = [];
     let blockTokenBars = [];
     let activeTriggerMatch = null;
@@ -692,6 +704,18 @@
     let dismissedTriggerKey = '';
     let lastActionTriggerKey = '';
     const builtInToolbarButtons = [];
+
+    let autoSaveTimer = 0;
+    // The text the last timer was started for.
+    let autoSaveText = null;
+    let saveError = false;
+    const showDraft = () => {
+      if (!doc.draft || doc.readOnly) return;
+      currentTitle = doc.draft.title;
+      blocks = parseMarkdown(doc.draft.markdown).map(initBlock);
+      if (blocks.length === 0) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
+    };
+    showDraft();
 
     const root = el('section', '', { 'data-gfw-blockeditor': '', 'aria-label': 'Block editor' });
     const style = el('style', stylesheet);
@@ -747,6 +771,53 @@
 
     const isDirty = () => currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
     const canSave = () => !doc.readOnly && Boolean(doc.saveSession);
+    const savesItself = () => doc.autoSave && canSave();
+
+    const scheduleAutoSave = () => {
+      if (disposed || !savesItself() || saving) return;
+      if (!isDirty()) {
+        clearTimeout(autoSaveTimer);
+        autoSaveText = null;
+        return;
+      }
+      const text = JSON.stringify([currentTitle, renderMarkdown(blocks)]);
+      if (text === autoSaveText || (saveError && waiting)) return;
+      autoSaveText = text;
+      clearTimeout(autoSaveTimer);
+      autoSaveTimer = setTimeout(() => { if (doc.autoSave && isDirty()) void triggerSave(); }, AUTO_SAVE_MS);
+    };
+
+    const postSave = (body, options = {}) => fetch(SAVE_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'manual',
+      credentials: 'same-origin',
+      ...options,
+    });
+
+    // Hands unsaved text to Go when this editor stops showing its document. A
+    // save in flight finishes first, and this one starts from its revision.
+    const leaveText = () => {
+      clearTimeout(autoSaveTimer);
+      autoSaveText = null;
+      if (disposed || !savesItself() || !(saving || isDirty())) return;
+      const text = { session: doc.saveSession, revision: savedRevision, title: currentTitle, markdown: renderMarkdown(blocks), leave: true };
+      const before = saving ? inFlight : null;
+      generation++;
+      saving = false;
+      activeAbort = null;
+      activeSaveSession = '';
+      void (async () => {
+        const done = await before;
+        if (done && done.ok) {
+          if (done.title === text.title && done.markdown === text.markdown) return;
+          if (done.revision) text.revision = done.revision;
+        }
+        if (!text.revision) delete text.revision;
+        try { await postSave(text); } catch { /* the app cannot be reached */ }
+      })();
+    };
 
     const emitEvent = eventKey => {
       if (disposed || !eventKey || typeof open !== 'function') return;
@@ -759,6 +830,7 @@
     };
 
     const updateStatus = (customText = '') => {
+      scheduleAutoSave();
       if (customText) { statusEl.textContent = customText; return; }
       if (saving) { statusEl.textContent = 'Saving\u2026'; return; }
       if (doc.readOnly) { statusEl.textContent = 'Read only'; return; }
@@ -1688,6 +1760,8 @@
 
       saving = true;
       sent = null;
+      let settle = () => {};
+      inFlight = new Promise(resolve => { settle = resolve; });
       activeSaveSession = session;
       saveBtn.disabled = true;
       updateStatus();
@@ -1696,37 +1770,32 @@
       activeAbort = typeof AbortController === 'function' ? new AbortController() : null;
       const currentAbort = activeAbort;
       try {
-        const resp = await fetch(SAVE_PATH, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            session,
-            ...(revision ? { revision } : {}),
-            title: titleSnapshot,
-            markdown: rendered,
-          }),
-          redirect: 'manual',
-          credentials: 'same-origin',
-          ...(currentAbort ? { signal: currentAbort.signal } : {}),
-        });
-        if (disposed || generation !== currentGen) return;
+        const resp = await postSave({
+          session,
+          ...(revision ? { revision } : {}),
+          title: titleSnapshot,
+          markdown: rendered,
+        }, currentAbort ? { signal: currentAbort.signal } : {});
         let result = null;
         if (resp && resp.type !== 'opaqueredirect' && resp.ok && resp.status >= 200 && resp.status <= 299) {
           if (typeof resp.json === 'function') {
             try { result = await resp.json(); } catch { result = null; }
           }
         }
+        const stored = result && typeof result.revision === 'string' && isSafeToken(result.revision) ? result.revision : '';
+        settle({ ok: Boolean(result) && result.ok === true, revision: stored, title: titleSnapshot, markdown: rendered });
         if (disposed || generation !== currentGen) return;
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
         saveBtn.disabled = !canSave();
-        if (result && result.ok === true) {
+        saveError = !(result && result.ok === true);
+        if (!saveError) {
           // Text that was already waiting when the save started is replaced by it.
           const again = sent && sent !== savedRevision && sent !== waiting;
           savedTitle = titleSnapshot;
           savedMarkdown = rendered;
-          if (typeof result.revision === 'string' && isSafeToken(result.revision)) savedRevision = result.revision;
+          if (stored) savedRevision = stored;
           waiting = '';
           if (again && sent !== savedRevision) showText(false);
           updateStatus();
@@ -1734,7 +1803,9 @@
           saveFailed();
         }
       } catch {
+        settle(null);
         if (disposed || generation !== currentGen) return;
+        saveError = true;
         if (activeAbort === currentAbort) activeAbort = null;
         activeSaveSession = '';
         saving = false;
@@ -1868,6 +1939,7 @@
       }
       currentTitle = doc.title;
       blocks = shown;
+      if (replacing) showDraft();
       activeBlockIndex = -1;
       if (titleInput.value !== currentTitle) {
         const from = titleInput.selectionStart;
@@ -1884,6 +1956,11 @@
       updateStatus();
     };
 
+    const saveWhenHidden = () => {
+      if (document.visibilityState === 'hidden' && doc.autoSave && isDirty()) void triggerSave();
+    };
+    document.addEventListener('visibilitychange', saveWhenHidden);
+
     titleInput.value = currentTitle;
     applyChrome();
     renderBlocks();
@@ -1898,8 +1975,10 @@
         const modeChanged = parsed.readOnly !== doc.readOnly;
         const sessionChanged = saving && activeSaveSession && parsed.saveSession !== activeSaveSession;
 
+        if (!sameDoc || modeChanged) leaveText();
+        if (saveError) autoSaveText = null;
         doc = parsed;
-        if (sessionChanged) {
+        if (sessionChanged && saving) {
           cancelInFlightSave();
         }
         applyChrome();
@@ -1907,7 +1986,9 @@
         showText(!sameDoc || modeChanged);
       },
       dispose() {
+        leaveText();
         disposed = true;
+        document.removeEventListener('visibilitychange', saveWhenHidden);
         cancelInFlightSave();
         closeTriggerUI(false, false);
         root.remove();
