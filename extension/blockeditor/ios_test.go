@@ -948,8 +948,13 @@ func runChecks(_ e: EditorDriver) {
     e.window.tintColor = .purple
     e.window.tintAdjustmentMode = .normal
     e.window.endEditing(true)
+    e.settle()
     e.focus(0, cursor: 0)
-    check(e.areas[0].inputAccessoryView?.tintColor == .purple, "the toolbar has the app's tint, got \(String(describing: e.areas[0].inputAccessoryView?.tintColor)), its text \(String(describing: e.areas[0].tintColor))")
+    let toolbar = e.areas[0].inputAccessoryView!
+    let insert = e.all(toolbar).first { $0.accessibilityIdentifier == "gofastr.blockeditor.tool.plus" } as? UIButton
+    let done = e.all(toolbar).first { $0.accessibilityIdentifier == "gofastr.blockeditor.tool.done" } as? UIButton
+    check(insert?.tintColor == .purple, "the insert icon has the editor's tint, got \(String(describing: insert?.tintColor))")
+    check(done?.titleColor(for: .normal) == .purple, "the Done label has the editor's tint, got \(String(describing: done?.titleColor(for: .normal)))")
 
     // A focused to-do checked elsewhere keeps the cursor.
     e.open("todo", "- [ ] One\n- [ ] Two")

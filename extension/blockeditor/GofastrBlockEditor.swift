@@ -2232,7 +2232,9 @@ private final class GofastrBlockEditorToolbar: UIInputView {
     private var quoteButton: UIButton?
     private var calloutButton: UIButton?
     private var blockActionButtons: [UIButton] = []
+    private var accentButtons: [UIButton] = []
     private var currentCustomActions: [GofastrBlockToolbarAction] = []
+    private var editorTint: UIColor?
 
     init() {
         super.init(frame: CGRect(x: 0, y: 0, width: 390, height: 46), inputViewStyle: .keyboard)
@@ -2308,6 +2310,7 @@ private final class GofastrBlockEditorToolbar: UIInputView {
         doneBtn.translatesAutoresizingMaskIntoConstraints = false
         doneBtn.addAction(UIAction { [weak self] _ in self?.onDone?() }, for: .touchUpInside)
         addSubview(doneBtn)
+        accentButtons = [plusBtn, doneBtn]
 
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 46),
@@ -2340,6 +2343,18 @@ private final class GofastrBlockEditorToolbar: UIInputView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
 
+    func applyEditorTint(_ color: UIColor) {
+        editorTint = color
+        // UIKit can supply its own tint to the input accessory view.
+        for button in accentButtons {
+            button.tintColor = color
+            button.setTitleColor(color, for: .normal)
+        }
+        for button in customActionsStack.arrangedSubviews {
+            button.tintColor = color
+        }
+    }
+
     func setCustomActions(_ actions: [GofastrBlockToolbarAction]) {
         guard actions != currentCustomActions else { return }
         currentCustomActions = actions
@@ -2357,6 +2372,7 @@ private final class GofastrBlockEditorToolbar: UIInputView {
 
     private func makeCustomPillButton(_ action: GofastrBlockToolbarAction) -> UIButton {
         let button = UIButton(type: .system)
+        button.tintColor = editorTint
         var cfg = UIButton.Configuration.tinted()
         cfg.title = action.label
         cfg.cornerStyle = .capsule
@@ -2408,9 +2424,10 @@ private final class GofastrBlockEditorToolbar: UIInputView {
 
     private func setHighlighted(_ button: UIButton?, active: Bool) {
         guard let button else { return }
-        button.backgroundColor = active ? tintColor.withAlphaComponent(0.14) : .clear
-        button.tintColor = active ? nil : .label
-        button.setTitleColor(active ? tintColor : .label, for: .normal)
+        let accent = editorTint ?? tintColor
+        button.backgroundColor = active ? accent.withAlphaComponent(0.14) : .clear
+        button.tintColor = active ? accent : .label
+        button.setTitleColor(active ? accent : .label, for: .normal)
     }
 
     private func makeToolButton(
@@ -2435,7 +2452,7 @@ private final class GofastrBlockEditorToolbar: UIInputView {
                 b.titleLabel?.font = UIFont.systemFont(ofSize: 14.5, weight: bold ? .bold : .semibold)
             }
         }
-        // No tint of its own, so it follows the toolbar's.
+        // Accent buttons take the editor's tint when the keyboard opens.
         b.tintColor = accent ? nil : .label
         if !accent { b.setTitleColor(.label, for: .normal) }
         b.layer.cornerRadius = 8
@@ -3785,8 +3802,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     // MARK: - UITextViewDelegate
 
     func textViewDidBeginEditing(_ textView: UITextView) {
-        // The toolbar is in the keyboard's window, where the app's tint does not reach.
-        toolbar.tintColor = root.tintColor
+        toolbar.applyEditorTint(textView.tintColor)
         watchCaret()
         if textView === titleView {
             activeBlockID = nil
