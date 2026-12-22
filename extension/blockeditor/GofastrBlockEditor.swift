@@ -2424,7 +2424,7 @@ private final class GofastrBlockEditorToolbar: UIInputView {
 
     private func setHighlighted(_ button: UIButton?, active: Bool) {
         guard let button else { return }
-        let accent = editorTint ?? tintColor
+        let accent = editorTint ?? tintColor ?? .systemBlue
         button.backgroundColor = active ? accent.withAlphaComponent(0.14) : .clear
         button.tintColor = active ? accent : .label
         button.setTitleColor(active ? accent : .label, for: .normal)
@@ -3802,7 +3802,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     // MARK: - UITextViewDelegate
 
     func textViewDidBeginEditing(_ textView: UITextView) {
-        toolbar.applyEditorTint(textView.tintColor)
+        toolbar.applyEditorTint(textView.tintColor ?? root.tintColor ?? .systemBlue)
         watchCaret()
         if textView === titleView {
             activeBlockID = nil
