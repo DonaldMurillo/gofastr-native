@@ -59,13 +59,15 @@ when you made the change.
   stays pending until the labels allow a merge:
   - `agent-working` (blocks): the author sets it on opening the PR and before
     each round of changes.
-  - `ready-to-merge`: the author sets it when finished. A push or a reopen
+  - `ready-to-merge`: when finished, the author takes `agent-working` off and
+    sets this, after the last push's `Merge labels` run ends. A push or a reopen
     removes it. The merger never sets it on a PR another agent is still
     writing. On a PR with no author at work, such as Dependabot's, the reviewer
     sets it after reviewing.
   - `changes-needed` (blocks): the reviewer found something to fix. The author
     removes it once every point is handled.
-  - `needs-owner` (blocks): waiting for the repository owner's decision.
+  - `needs-owner` (blocks): waiting for the repository owner's decision. It
+    comes off only after they answer.
   - `review-follow-up`: an issue for a review point the owner agreed to
     postpone. Every postponed point has one.
 - Follow linked issue comments, PR comments and reviews, and checks on the
