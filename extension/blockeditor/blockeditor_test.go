@@ -1402,6 +1402,11 @@ for (const [name, space] of [['full-width', '\u3000'], ['no-break', '\u00a0']]) 
   assert.equal(lastSave().markdown, '見出し\n\n東京' + space + '駅');
   await settle();
 }
+show('emoji', '👍👎');
+areas()[0].focus();
+areas()[0].setSelectionRange(2, 2);
+show('emoji-2', '👎');
+assert.deepEqual(caret(0), [true, 0]);
 show('s1', 'One\n\nTwo');
 type(1, 'Two ');
 assert.equal(statusEl.textContent, 'Saved');

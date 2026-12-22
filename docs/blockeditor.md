@@ -282,6 +282,10 @@ save attempts.
   Enter at the block limit can turn a link into plain text. Deleting one of two
   matching labels can keep the wrong link. Omit `Document.Tokens` for
   documents edited in WebView.
+- **Repeated saves.** With `AutoSave`, a save the handler always refuses, such
+  as one over a limit, is sent again every minute while the editor is open.
+  Without a `Revision` nothing marks newer text as waiting, so a new try
+  overwrites what others saved during an outage. Give shared text a revision.
 
 ## Accessibility
 
