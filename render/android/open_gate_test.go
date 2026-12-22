@@ -35,6 +35,7 @@ func TestAndroidOpenGateJVM(t *testing.T) {
 		"if(current!=null && current!=frame) cancelRefresh();",
 		`open(tab.optString("route"),new LinkedHashMap<>(),"push",null,id);`,
 		"else if(!target.isEmpty()) activeTab=target;",
+		"if(opens.cancelAsked()) { navigationPending=false;",
 	} {
 		if !strings.Contains(string(activity), token) {
 			t.Errorf("GofastrActivity.java lost its open wiring: %s", token)
@@ -68,6 +69,12 @@ public final class OpenGateCheck {
         check(gate.pending(), "only a refresh is cancelled");
         gate.cancel();
         check(!gate.end(tap), "a tab change drops the open before it");
+
+        tap = gate.begin(false);
+        check(gate.cancelAsked() && !gate.end(tap), "choosing the visible tab stays there");
+        check(!gate.cancelAsked(), "nothing is left to drop");
+        refresh = gate.begin(true);
+        check(!gate.cancelAsked() && gate.end(refresh), "choosing the visible tab keeps its refresh");
         System.out.println("open gate ok");
     }
 }

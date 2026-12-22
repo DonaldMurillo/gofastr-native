@@ -101,6 +101,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private Frame current;
     private boolean destroyed, started, foreground, topResumed, navigationPending;
     private final OpenGate opens = new OpenGate();
+    private int tabChoice;
     private boolean videoPictureInPictureAllowed, inPictureInPictureMode;
     private VideoPlayer pipOwner;
     private Frame pipFrame;
@@ -1716,9 +1717,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         },true);
     }
     private void switchTab(JSONObject tab) {
-        String id=tab.optString("id");
-        if(id.equals(activeTab)) return;
+        String id=tab.optString("id"); int choice=++tabChoice;
+        if(id.equals(activeTab)) {
+            // Choosing the visible tab means staying, so an open on its way is dropped.
+            if(opens.cancelAsked()) { navigationPending=false; if(current!=null) { current.listRenderer.setInteractive(canAct(current)); watch(current); } }
+            return;
+        }
         guard(() -> {
+            if(choice!=tabChoice) return;
             cancelOpen(); ArrayList<Frame> stack=stacks.get(id);
             // The tab changes when its first screen arrives, so an open that fails leaves this one.
             if(stack==null || stack.isEmpty()) open(tab.optString("route"),new LinkedHashMap<>(),"push",null,id);

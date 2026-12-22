@@ -26,6 +26,13 @@ final class OpenGate {
 
     void cancel() { pending = false; }
 
+    /** Drops an open the reader asked for. Returns false when none was on its way. */
+    boolean cancelAsked() {
+        if (!pending || refreshing) return false;
+        pending = false;
+        return true;
+    }
+
     void cancelRefresh() { if (refreshing) pending = false; }
 
     boolean pending() { return pending; }
