@@ -334,6 +334,124 @@ public final class BlockEditorCoreTest {
         check(leaves.equals(Arrays.asList("blk-b|r2|B|Last", "blk-a|r2|A|Last")), "each document keeps its own last text: " + leaves);
     }
 
+    static void testUnsureSaves() {
+        BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
+        base.open("T", "Theirs", "r1");
+        base.restored();
+        check(!base.offer("T", "Theirs", "r2", "T", "Mine", true) && base.waiting && "r1".equals(base.revision), "a draft keeps the revision it started from");
+        check(!base.offer("T", "Theirs", "r2", "T", "Theirs", false) && "r2".equals(base.revision), "until the text is the stored one again");
+        base.open("T", "Theirs", "r1");
+        base.restored();
+        base.saved("T", "Mine", "r2");
+        check(!base.offer("T", "Mine", "r3", "T", "Mine too", true) && "r3".equals(base.revision), "or is saved");
+
+        base.open("T", "One", "r1");
+        String id = base.id;
+        base.saving("T ", "One two");
+        base.stopSaving();
+        base.failed();
+        check(id.equals(base.id), "every try names the same start");
+        check(!base.offer("T", "One two", "r2", "T", "One two three", true) && !base.waiting && "r2".equals(base.revision), "text stored without an answer is recognized");
+        check(!id.equals(base.id), "a new revision has a new ID");
+
+        base.open("T", "One", "r1");
+        base.saving("T", "Mine");
+        base.saved("T", "Mine", "r2");
+        check(!base.offer("T", "Mine\n\nTheirs", "r2", "T", "Mine and more", true) && base.waiting && "r1".equals(base.revision), "text the app changed while storing it is not replaced");
+        base.open("T", "One", "r1");
+        base.saved("T", "Mine", "r2");
+        base.offer("T", "Mine", "r2", "T", "Mine", false);
+        check(!base.offer("T", "Mine", "r2", "T", "Mine and more", true) && !base.waiting && "r2".equals(base.revision), "confirmed text is saved over");
+
+        base.open("T", "One", "");
+        base.failed();
+        check(!base.offer("T", "Theirs", "", "T", "Mine", true) && base.waiting, "without a revision a new try waits for the person");
+        base.saved("T", "Mine", "");
+        check(!base.waiting, "who can still save");
+
+        // A failed save may have been stored, so going back to the old text is a change.
+        base.open("T", "One", "r1");
+        check(!base.isDirty("T ", "One") && base.isDirty("T", "One two"), "only another text is a change");
+        base.saving("T", "One two");
+        base.failed();
+        base.stopSaving();
+        check(base.isDirty("T", "One"), "but not after a failed save");
+        base.offer("T", "One", "r1", "T", "One", true);
+        check(base.isDirty("T", "One"), "nor after a refresh from before it");
+        base.offer("T", "Theirs", "r2", "T", "One", true);
+        check(base.waiting && !base.isDirty("T", "One"), "unless newer text waits");
+        check(base.offer("T", "Theirs", "r2", "T", "One", false) && !base.isDirty("T", "Theirs"), "which then shows");
+        base.open("T", "One", "");
+        base.saving("T", "One two");
+        base.failed();
+        base.stopSaving();
+        base.offer("T", "One two", "", "T", "One two", true);
+        check(!base.isDirty("T", "One two"), "text the app sends was stored");
+
+        // The number of a save grows, also across editors.
+        String[] first = base.saveID().split("\\.");
+        String[] second = new BlockEditorCore.TextBase().saveID().split("\\.");
+        check(first[0].equals(base.id) && Long.parseLong(first[1]) < Long.parseLong(second[1]), "saves are numbered");
+
+        BlockEditorCore.DocumentData doc = shared("r1", "One");
+        BlockEditorCore.Memory memory = BlockEditorCore.Memory.of(doc);
+        check(memory == BlockEditorCore.Memory.of(shared("r2", "Two")) && memory.current(doc, true) == doc, "a document has one memory");
+        memory.saved(new BlockEditorCore.Leaving("blk-mem.a", "r1", "T", "Two"), "r2");
+        memory.saved(new BlockEditorCore.Leaving("blk-mem.b", "r2", "T", "Three"), "r3");
+        for (String old : new String[] {"r1", "r2"}) {
+            BlockEditorCore.DocumentData now = memory.current(shared(old, "One"), true);
+            check("Three".equals(now.markdown) && "r3".equals(now.revision), "an old document shows the last save");
+        }
+        check("Theirs".equals(memory.current(shared("r4", "Theirs"), true).markdown), "a newer one is shown");
+
+        // The answer to an earlier save can arrive after that of a later one.
+        BlockEditorCore.Memory late = BlockEditorCore.Memory.of(new BlockEditorCore.DocumentData("late", "T", "", "", "One", false, "", "blk-mem", "r1", true, null, null, null, null));
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.10", "r2", "T", "Three"), "r3");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.a.9", "r1", "T", "Two"), "r2");
+        for (String old : new String[] {"r1", "r2", "r3"}) {
+            check("r3".equals(late.current(shared(old, "One"), true).revision), "the later save stays the latest, from " + old);
+        }
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.11", "r3", "T", "Four"), "r4");
+        check("Four".equals(late.current(shared("r3", "Three"), true).markdown), "the next save is remembered");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.b.8", "r3", "T", "Early"), "r3b");
+        check("Four".equals(late.current(shared("r3b", "Early"), true).markdown), "saves of one base are stored in order");
+        late.saved(new BlockEditorCore.Leaving("blk-mem.c.7", "r3", "T", "Other"), "r5");
+        check("Other".equals(late.current(shared("r5", "Other"), true).markdown), "those of two may not be");
+
+        // The last text of an editor waits for the next one until a handler got it.
+        java.util.ArrayDeque<Runnable> work = new java.util.ArrayDeque<>();
+        String[] answer = {"{\"ok\":false,\"error\":\"invalid title\",\"unhandled\":true}"};
+        BlockEditorCore.SaveCoordinator coord = new BlockEditorCore.SaveCoordinator(new BlockEditorCore.Bridge() {
+            @Override public String save(String session, String revision, String title, String markdown) { return answer[0]; }
+            @Override public String leave(String session, String revision, String title, String markdown) { return answer[0]; }
+            @Override public void cancel(String session) {}
+        }, work::add, Runnable::run);
+        coord.remember(memory);
+        coord.leave("blk-mem.c.4", "r3", "T", "Last");
+        work.removeFirst().run();
+        base.open("T", "Three", "r3");
+        BlockEditorCore.Leaving left = memory.take();
+        check(left != null && "Last".equals(left.markdown) && memory.take() == null, "the next editor gets it once");
+        base.takeOver(left);
+        check("c".equals(base.id) && "r3".equals(base.revision) && !base.waiting, "and goes on from there");
+        check(base.isDirty("T", "Three"), "its text may have been stored");
+        check(BlockEditorCore.Memory.of(new BlockEditorCore.DocumentData("d", "T", "", "", "One", false, "", "blk-other", "r1", true, null, null, null, null)) != memory, "another session has its own memory");
+        base.open("T", "Theirs", "r9");
+        base.takeOver(left);
+        check(base.waiting && "r3".equals(base.revision), "also beside newer text");
+        for (String handled : new String[] {"{\"ok\":false,\"error\":\"changed\"}", "{\"ok\":true,\"revision\":\"r5\"}"}) {
+            answer[0] = handled;
+            coord.leave("blk-mem.c", "r3", "T", "Last");
+            work.removeFirst().run();
+            check(memory.take() == null, "text a handler got is not kept: " + handled);
+        }
+        check("Last".equals(memory.current(shared("r3", "Three"), true).markdown), "a last save is remembered");
+    }
+
+    static BlockEditorCore.DocumentData shared(String revision, String markdown) {
+        return new BlockEditorCore.DocumentData("d", "T", "", "", markdown, false, "", "blk-mem", revision, true, null, null, null, null);
+    }
+
     static void testShownTokens() {
         List<BlockEditorCore.Token> known = Arrays.asList(
             new BlockEditorCore.Token("@Al", "[@Al](/p/1)", ""), new BlockEditorCore.Token("ENG-1", "[ENG-1](/t/1)", "#FF0000"));
@@ -373,8 +491,19 @@ public final class BlockEditorCoreTest {
         auto.retry();
         check(auto.changed("T 2", "Three", false), "or for a refresh");
         check(!auto.changed("T 2", "Four", true), "refused text waits for the newer version");
+        check(auto.mayTry(false) && !auto.mayTry(true), "refused text is not tried again by itself");
         auto.finished(true);
         check(auto.changed("T 2", "Four", true), "a save clears it");
+        StringBuilder waits = new StringBuilder();
+        for (int i = 0; i < 6; i++) {
+            auto.finished(false);
+            check(auto.firstFailure() == (i == 0), "only the first failure is announced");
+            waits.append(auto.retryDelayMillis() / 1000).append(' ');
+        }
+        check(waits.toString().equals("5 10 20 40 60 60 "), "the waits get longer, got " + waits);
+        auto.pressed();
+        auto.finished(false);
+        check(auto.retryDelayMillis() == 5000 && auto.firstFailure(), "pressing Save starts over");
     }
 
     static void testTextBase() {
@@ -413,26 +542,96 @@ public final class BlockEditorCoreTest {
         base.offer("T", "Else", "r15", "T", "Mine", true);
         check(base.stopSaving() && !base.stopSaving(), "a refresh during a failed save is offered again once");
 
-        base.set("T", "One\n\nTwo", "r1");
-        check(base.settled("T", BlockEditorCore.parseMarkdown("One\n\nTwo")), "loaded text is settled");
-        check(!base.settled("T ", BlockEditorCore.parseMarkdown("One\n\nTwo")), "a space after the title is not");
+        testUnsureSaves();
+
         List<BlockEditorCore.Block> typing = BlockEditorCore.parseMarkdown("One\n\nTwo");
         typing.get(1).text = "Two ";
-        check(!base.settled("T", typing), "a space after a word is not");
-        typing.get(1).text = "Two";
-        typing.add(new BlockEditorCore.Block("paragraph", "", false, ""));
-        check(!base.settled("T", typing), "a new empty paragraph is not");
+        List<BlockEditorCore.Block> got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo"), 1);
+        check(got.size() == 3 && got.get(2) == typing.get(1), "a space after the last word stays");
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One\n\nOh Two"), 1);
+        check("Oh Two ".equals(got.get(1).text), "also when its paragraph changed");
+        typing.get(1).text = "Two\n";
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo"), 1);
+        check(got.size() == 3 && got.get(2) == typing.get(1), "a line break after the last word stays too");
+        for (String[] c : new String[][] {{"One\n\nTwo", " One"}, {"# Big\n\nEnd", "Big "}, {"- [ ] Milk\n- [ ] Eggs", "Milk "}, {"> A\n> B\n\nEnd", "A \nB"}, {"Mid\n\nEnd", "Mid\n"}}) {
+            List<BlockEditorCore.Block> mid = BlockEditorCore.parseMarkdown(c[0]);
+            mid.get(0).text = c[1];
+            check(BlockEditorCore.renderMarkdown(mid).equals(c[0]), "outer spaces are not stored: " + c[1]);
+            got = BlockEditorCore.TextBase.keep(mid, BlockEditorCore.parseMarkdown("Zero\n\n" + c[0]), 0);
+            check(got.get(1) == mid.get(0), "the block being typed in keeps them: " + c[1]);
+        }
+        List<BlockEditorCore.Block> broken = BlockEditorCore.parseMarkdown("One");
+        broken.get(0).text = "One\n";
+        got = BlockEditorCore.TextBase.keep(broken, BlockEditorCore.parseMarkdown("> One"), 0);
+        check(BlockEditorCore.renderMarkdown(got).equals("> One"), "a refresh alone changes nothing stored");
+        broken = BlockEditorCore.parseMarkdown("One\n\nTwo");
+        broken.add(1, new BlockEditorCore.Block("paragraph", "", false, ""));
+        got = BlockEditorCore.TextBase.keep(broken, BlockEditorCore.parseMarkdown("1. One\n2. Two"), 1);
+        check(BlockEditorCore.renderMarkdown(got).equals("1. One\n2. Two") && got.indexOf(broken.get(1)) == 2, "nor the numbers of a list");
+        BlockEditorCore.Block quote = new BlockEditorCore.Block("quote", "One \nTwo", false, "");
+        check(BlockEditorCore.TextBase.withTypedSpaces("One\nTwo more", quote).equals("One \nTwo more"), "a space inside a quote stays when another line changed");
+        check(BlockEditorCore.TextBase.withTypedSpaces("Zero\nOne\nTwo", quote).equals("Zero\nOne \nTwo"), "also when its line moved");
+        StringBuilder plain = new StringBuilder("Line");
+        StringBuilder spaced = new StringBuilder("Line");
+        for (int i = 0; i < 20000; i++) {
+            plain.append("\nLine ").append(i);
+            spaced.append(" \nLine ").append(i);
+        }
+        long began = System.nanoTime();
+        String kept = BlockEditorCore.TextBase.withTypedSpaces(plain + "\nmore", new BlockEditorCore.Block("quote", spaced.toString(), false, ""));
+        check(kept.equals(spaced + "\nmore"), "every line of a long quote keeps its space");
+        check(System.nanoTime() - began < 5_000_000_000L, "a long quote is not searched once for every line");
+        check(BlockEditorCore.TextBase.withOuterSpaces("One more", " One\n").equals(" One more\n"), "also around newer words");
+        check(BlockEditorCore.TextBase.withOuterSpaces("New", "  ").equals("New"), "but not from an empty text");
+        typing.get(1).text = "Two ";
+        got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
+        check(got.size() == 2 && got.get(0) == typing.get(0) && got.get(1).text.isEmpty(), "a deleted paragraph leaves an empty one to type in");
+        check(BlockEditorCore.TextBase.follow(1, typing, got) == 1, "and the cursor is there");
+        for (String[] c : new String[][] {{"New\n\nQQAB", "1", "QQAB "}, {"ABQQ\n\nNew", "0", "ABQQ "}, {"New", "0", ""}, {"1. New\n2. Newer", "0", ""}}) {
+            List<BlockEditorCore.Block> mine = BlockEditorCore.parseMarkdown("AB");
+            mine.get(0).text = "AB ";
+            got = BlockEditorCore.TextBase.keep(mine, BlockEditorCore.parseMarkdown(c[0]), 0);
+            int at = BlockEditorCore.TextBase.follow(0, mine, got);
+            check(at == Integer.parseInt(c[1]) && c[2].equals(got.get(at).text), "typing goes on in the same paragraph of " + c[0] + ", got " + at);
+            check(BlockEditorCore.renderMarkdown(got).equals(c[0]), "which changes nothing stored in " + c[0]);
+        }
+        got = BlockEditorCore.TextBase.keep(BlockEditorCore.parseMarkdown("Team plan"), BlockEditorCore.parseMarkdown("Tour of duty"), 0);
+        check(got.size() == 2 && got.get(0).text.isEmpty(), "one letter in common does not make it the same paragraph");
+        List<BlockEditorCore.Block> list = BlockEditorCore.parseMarkdown("1. One\n2. AB\n3. Three");
+        got = BlockEditorCore.TextBase.keep(list, BlockEditorCore.parseMarkdown("1. One\n2. Three"), 1);
+        check(got.size() == 3 && BlockEditorCore.TextBase.follow(1, list, got) == 2, "an empty paragraph does not split a list");
+        BlockEditorCore.Block empty = new BlockEditorCore.Block("paragraph", "", false, "");
+        typing = BlockEditorCore.parseMarkdown("One\n\nTwo\n\nThree");
+        typing.add(2, empty);
+        String[][] placed = {{"Zero\n\nOne\n\nTwo\n\nThree", "3"}, {"One\n\nTwo more\n\nThree", "2"}, {"One\n\nThree", "1"}, {"Two", "1"}, {"Three", "0"}, {"", "0"}};
+        for (String[] c : placed) {
+            got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown(c[0]), 2);
+            check(got.indexOf(empty) == Integer.parseInt(c[1]), "a new empty paragraph stays in " + c[0] + ", got " + got.indexOf(empty));
+        }
+        got = BlockEditorCore.TextBase.keep(new ArrayList<>(java.util.Arrays.asList(empty)), BlockEditorCore.parseMarkdown("One"), 0);
+        check(got.size() == 1 && "One".equals(got.get(0).text), "an empty document takes the text");
 
         List<BlockEditorCore.Block> old = BlockEditorCore.parseMarkdown("One\n\nTwo");
         List<BlockEditorCore.Block> next = BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo");
         next = BlockEditorCore.TextBase.keep(old, next);
         check(next.get(1) == old.get(0) && next.get(2) == old.get(1) && next.size() == 3, "unchanged blocks are kept");
         check(BlockEditorCore.TextBase.follow(1, old, next) == 2, "follows its block");
+        for (String[] c : new String[][] {{"- [ ] Milk", "- [x] Milk"}, {"- Milk", "- [ ] Milk"}, {"# Milk", "## Milk"}, {"\u0060\u0060\u0060go\nx\n\u0060\u0060\u0060", "\u0060\u0060\u0060js\nx\n\u0060\u0060\u0060"}}) {
+            String taken = BlockEditorCore.renderMarkdown(BlockEditorCore.TextBase.keep(BlockEditorCore.parseMarkdown(c[0]), BlockEditorCore.parseMarkdown(c[1]), 0));
+            check(c[1].equals(taken), "takes " + c[1] + ", got " + taken);
+        }
         List<BlockEditorCore.Block> edited = BlockEditorCore.TextBase.keep(old, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo more\n\nEnd"));
         check(edited.get(1) == old.get(0) && BlockEditorCore.TextBase.follow(1, old, edited) == 2, "a changed block is found by the one above it");
         check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.TextBase.keep(old, BlockEditorCore.parseMarkdown("One\n\n---\n\nThree"))) != 1, "a divider takes no text");
         check(BlockEditorCore.TextBase.follow(1, old, BlockEditorCore.parseMarkdown("Gone")) == 0, "stays in range");
         check(BlockEditorCore.TextBase.follow(-1, old, next) == -1, "no block");
+        check(BlockEditorCore.TextBase.follow(3, "One", "One two") == 3 && BlockEditorCore.TextBase.follow(3, "One", "Zero One") == 8
+            && BlockEditorCore.TextBase.follow(5, "One two", "One, two") == 6, "an offset follows its word");
+        check(BlockEditorCore.TextBase.follow(2, "\uD83D\uDC4D\uD83D\uDC4E", "\uD83D\uDC4E") == 0
+            && BlockEditorCore.TextBase.follow(3, "a\uD83D\uDC4D", "a\uD83D\uDC4Eb") != 2
+            && BlockEditorCore.TextBase.follow(1, "ab", "\uD83D\uDC4D") == 0, "never inside an emoji");
+        check(BlockEditorCore.TextBase.follow(2, "One", "") == 0 && BlockEditorCore.TextBase.follow(6, "One two three", "One 2 three") == 5
+            && BlockEditorCore.TextBase.follow(2, "aa", "aaa") == 2, "and stays in range");
         check("r7".equals(BlockEditorCore.parseSaveRevision("{\"ok\":true,\"revision\":\"r7\"}")), "revision parsed");
         check("".equals(BlockEditorCore.parseSaveRevision("{\"ok\":false,\"error\":\"\\\"revision\\\":\\\"x\\\"\"}")), "error text is not a revision");
     }

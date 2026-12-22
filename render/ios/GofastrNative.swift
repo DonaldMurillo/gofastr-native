@@ -1259,6 +1259,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var liveVisible = false
     private var pendingViewport: DispatchWorkItem?
     private var watchPaused = false
+    private var awaitingDismissal = false
     private var watchGeneration = MobileReadGeneration()
     private var componentRefreshGeneration = MobileReadGeneration()
     private var liveReadRecovery = MobileReadRecovery()
@@ -2446,11 +2447,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         }
     }
 
+    /// Live reads wait while something is presented. UIKit does not report every
+    /// dismissal, such as that of a sheet an extension opened or of the undo alert.
+    private func watchAfterPresentation() {
+        guard !awaitingDismissal else { return }
+        awaitingDismissal = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400)) { [weak self] in
+            guard let self else { return }
+            self.awaitingDismissal = false
+            self.startWatch()
+            self.startProgressWatch()
+        }
+    }
+
     private func startWatch() {
         guard liveVisible, host.active, UIApplication.shared.applicationState == .active, !watchPaused, !readFailed,
-              !busy, !listLoading, !viewLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
+              !busy, !listLoading, !viewLoading, !hasUncertainEditor, !host.foreground.isActive,
               screen.form == nil, (screen.list != nil || screen.view != nil), screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
+        guard presentedViewController == nil else { watchAfterPresentation(); return }
         let token = watchGeneration.begin()
         let currentRevision = revision
         let query = screen.list?.queryValues(values) ?? [:]
@@ -3503,9 +3518,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     func startProgressWatch(applicationActive: Bool = UIApplication.shared.applicationState == .active) {
         guard liveVisible, host.active, applicationActive, !watchPaused, !readFailed,
-              !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive, presentedViewController == nil,
+              !busy, !listLoading, !hasUncertainEditor, !host.foreground.isActive,
               screen.form == nil, screen.list == nil, screen.progress != nil, screen.live != nil,
               let instance, let version = liveVersion, !version.isEmpty, watchOperation == nil else { return }
+        guard presentedViewController == nil else { watchAfterPresentation(); return }
         let token = watchGeneration.begin()
         let currentRevision = revision
         watchOperation = host.command(["kind": "watch", "instance": instance, "revision": bufferRevision,

@@ -15,10 +15,15 @@ import (
 //	app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
 const WebViewPath = "/_blockeditor/save"
 
+// webViewSaveHeader marks the answers of WebViewHandler. The page keeps text
+// that was answered by something else, such as a sign-in check in front of it.
+const webViewSaveHeader = "Gofastr-Block-Editor"
+
 const maxWebViewSaveBody = extension.MaxComponentPayload
 
 type webViewSaveRequest struct {
 	Session  string `json:"session"`
+	Base     string `json:"base,omitempty"`
 	Revision string `json:"revision,omitempty"`
 	Title    string `json:"title,omitempty"`
 	Markdown string `json:"markdown,omitempty"`
@@ -26,12 +31,14 @@ type webViewSaveRequest struct {
 	Leave    bool   `json:"leave,omitempty"`
 }
 
-// WebViewHandler receives same-origin POST save and cancel requests from the
-// WebView adapter and dispatches them to Save or Cancel in Go.
+// WebViewHandler receives the POST save and cancel requests of the WebView
+// adapter and dispatches them to Save or Cancel in Go. It does not check where
+// a request comes from: whoever has a session ID can save with it.
 func WebViewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set(webViewSaveHeader, "save")
 
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
@@ -48,7 +55,7 @@ func WebViewHandler() http.Handler {
 		}
 		if len(body) > maxWebViewSaveBody {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = io.WriteString(w, encodeSaveResult(false, "request body too large"))
+			_, _ = io.WriteString(w, unhandledSave("request body too large"))
 			return
 		}
 
@@ -82,6 +89,6 @@ func WebViewHandler() http.Handler {
 			return
 		}
 
-		_, _ = io.WriteString(w, saveText(req.Session, req.Revision, req.Title, req.Markdown, req.Leave))
+		_, _ = io.WriteString(w, saveText(req.Session, req.Base, req.Revision, req.Title, req.Markdown, req.Leave))
 	})
 }

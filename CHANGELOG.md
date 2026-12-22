@@ -5,6 +5,136 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.14.0 (2026-12-22)
+
+### Upgrading
+
+- `RegisterRevisionSave` handlers should accept text that is already stored and
+  return its revision, and return `""` when they stored something else than the
+  request. Without the first rule, a lost answer still ends in a refused save.
+- A revision must not come back for another text. A counter or a time works. With
+  a hash of the text, going back to an earlier text now opens the wrong one and
+  the next save is refused.
+- Register one save session per document and keep it across screens. The editor
+  finds unsent text and older documents by `ID` and `SaveSession`. Give every
+  signed-in person their own sessions, because signing out clears nothing.
+- A `RegisterRevisionSave` handler can be called up to four times for one save
+  after failures.
+- The WebView page sends a new `base` field, and the native editors add an ID and
+  a number to the session. The generated code and the `blockeditor` package handle both, so
+  build the app with the `gofastr-native` command from this version.
+
+### Fixed
+
+- UIKit: live updates go on after a sheet or alert closes. They stopped until
+  someone left the screen if a read ended while one was open, such as the block
+  editor's Add block sheet or the undo alert.
+- Block editor: the cursor stays with its word when another device adds or
+  removes text before it in the same paragraph or title. It kept its distance
+  from the start of the text.
+- Block editor: suggestions such as the people to mention stay open when another
+  device changes the text. They closed on every change.
+- Block editor: newer text shows while the cursor is beside a space or line break
+  at either end of the text or in a new empty paragraph. It waited, and typing on then made a save
+  from the old revision, which an app may refuse.
+- Block editor: a space typed at the end of a heading, list item or quote stays
+  while a refresh arrives. It was stored but dropped when the text was read back,
+  so the next word joined the last one. Spaces around a block's text are no
+  longer stored.
+- UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
+  be undone. It cleared the undo history.
+- UIKit block editor: the line being typed stays in view when something above it
+  grows, such as a notice or another device's text.
+- Block editor: with `AutoSave`, text whose save failed is tried again by itself,
+  after 5 seconds and then after longer waits up to a minute. It waited for the
+  next change or refresh, so text typed while a server was down could stay
+  unsaved after it came back.
+- UIKit block editor: the editor shows the page's background instead of black or
+  white, and its toolbar uses the app's tint.
+- Block editor: a save that worked but lost its answer no longer makes the
+  person's next save look like a conflict. The unconfirmed text goes first, and
+  the new text then starts from the revision the handler returns for it.
+- Block editor: text the handler merged or changed is no longer overwritten by
+  the editor's next save, also when the editor closes during a save. Handlers
+  return `""` in that case.
+- Block editor: a document with a `Revision` that was read before the last save
+  no longer brings back the old text, or lets it be saved over the new one, when
+  an editor opens again. That also holds when answers to saves arrive out of order.
+- Block editor: a save that arrives late no longer replaces a newer one of the
+  same editor or of the one that took its text over.
+- Block editor: after a failed save, going back to the old text no longer shows
+  "Saved". The failed text may have been stored, so the old one is saved again.
+- Block editor: a restored draft is saved from the revision it opened with. A
+  refresh with the same stored text moved it to the newer revision, so old edits
+  could overwrite newer text.
+- Block editor: the last text of a closing editor is kept while the app is
+  unreachable, the text is over a limit, or something in front of the save route
+  answers instead of the block editor. The next editor of the document with the
+  same session takes it over, also when the document has a `Draft`, and a WebView
+  page also keeps sending it. Text typed before `AutoSave` is turned off is saved
+  too.
+- Block editor: when one refresh replaces the paragraph being typed in, the
+  cursor goes to the new paragraph most like it. When none is, typing goes into
+  an empty paragraph and not into someone else's.
+- Block editor: without a `Revision`, new tries of a failed save stop when other
+  text arrives, instead of overwriting it.
+- WebView block editor: one key press at a label such as `@Alice` changes no more
+  than that label. It could delete letters around it. Links survive line breaks,
+  undo, cut and paste within the page, Enter at the block limit, and deleting one
+  of two equal labels. Backspace beside a label can be undone. Two links with the
+  same label stay apart when one is undone or pasted over the other.
+
+### Added
+
+- `blockeditor.CloseAfterLeaving` closes a save session after the editor's last
+  text has arrived. Use it when a session ends with its screen.
+- Save results have `"unhandled":true` for text that never reached the handler.
+
+### Terminal apps (`tui/v0.14.0`)
+
+- No changes since `tui/v0.13.0`.
+
+### Known limits
+
+- Unsent text is kept in memory only. It is lost when the app or page is closed
+  before a save works.
+- Text whose save arrives after its session was closed is lost once the document
+  opens with a new session.
+- Without a `Revision`, pressing Save or leaving still overwrites what others
+  saved, and an older document can bring back old text. Give shared text a
+  revision.
+- With `AutoSave`, a save the handler always refuses is sent again every minute
+  while the editor is open.
+- When someone else replaces more than half of the paragraph being typed in, the
+  cursor moves to an empty paragraph.
+- In WebView, input method text started inside a label moves behind it, which ends
+  the composition.
+
+See the [block editor guide](docs/blockeditor.md#known-limits) for details.
+
+### Devices and verification
+
+- The Go, Java and WebView tests ran on Windows and Linux. The UIKit tests ran
+  on macOS, under Mac Catalyst.
+- iPhone 17 Pro simulator, iOS 26.5, on v0.13.0, with an app that edits shared
+  documents: `AutoSave`, refused and offline saves, stored links as labels and
+  undo. The other faults above were found there. The same app with these fixes
+  passed: live updates after sheets, alerts, menus and the share sheet, the
+  cursor, suggestions, typed spaces, undoing a deleted label, the line being
+  typed, new tries after a failed save, and colors in dark mode. Line breaks at
+  the end of a text, spaces in headings, lists and quotes, light mode, and the
+  fixes for lost, merged and unsent saves are **NOT RUN** there.
+- Android emulator, API 34, with the same app and these fixes: the cursor stays
+  with its word, and live updates go on while suggestions are open, behind a
+  typed space and in a new empty paragraph. The closing
+  suggestions and the waiting text were found there. The fixes for lost, merged
+  and unsent saves are **NOT RUN** there.
+- WebView labels: 37 cases of typing, deleting, Enter, undo, redo, cut, copy and
+  paste were run with real key presses in Chromium and Firefox. In one, Chromium
+  redid only the first of two steps, as it does in a plain text field. WebKit is
+  **NOT RUN**.
+- Physical devices are **NOT RUN**.
+
 ## v0.13.0 (2026-12-22)
 
 ### Upgrading
