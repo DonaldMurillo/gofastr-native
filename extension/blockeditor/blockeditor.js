@@ -2224,13 +2224,21 @@
     // Puts the spaces a save drops from mine back into text. A quote drops them at the end of every line.
     const withTypedSpaces = (text, mine) => {
       if (mine.kind !== 'quote' && mine.kind !== 'callout') return withOuterSpaces(text, mine.text);
-      const stored = storedText(mine).split('\n');
+      const old = storedText(mine);
+      if (old === mine.text) return text;
+      const stored = old.split('\n');
       const lines = text.split('\n');
+      const follow = follower(old, text);
+      // Where each line ends in the old text and in the new one.
       let end = -1;
+      let at = 0;
+      let lineEnd = lines[0].length;
       mine.text.split('\n').forEach((line, i) => {
         end += stored[i].length + 1;
-        const at = text.slice(0, followOffset(end, stored.join('\n'), text)).split('\n').length - 1;
-        if (line !== stored[i] && !stored[i] === !lines[at] && !/\s$/.test(lines[at])) lines[at] += line.slice(stored[i].length);
+        if (line === stored[i]) return;
+        const to = follow(end);
+        while (lineEnd < to) lineEnd += lines[++at].length + 1;
+        if (!stored[i] === !lines[at] && !/\s$/.test(lines[at])) lines[at] += line.slice(stored[i].length);
       });
       return lines.join('\n');
     };
@@ -2282,19 +2290,22 @@
     // Whether at is between the two halves of a character such as an emoji.
     const splits = (text, at) => /[\uD800-\uDBFF]/.test(text[at - 1] || '') && /[\uDC00-\uDFFF]/.test(text[at] || '');
 
-    // Where an offset in a text is after the text around it changed.
-    const followOffset = (offset, old, next) => {
+    // Tells where offsets in a text are after the text around them changed.
+    const follower = (old, next) => {
       const shared = Math.min(old.length, next.length);
       let start = 0;
       while (start < shared && old[start] === next[start]) start++;
       if (splits(old, start) || splits(next, start)) start--;
-      if (offset <= start) return offset;
       let end = 0;
       while (end < shared - start && old[old.length - 1 - end] === next[next.length - 1 - end]) end++;
       if (splits(old, old.length - end) || splits(next, next.length - end)) end--;
-      const at = offset >= old.length - end ? Math.max(0, offset + next.length - old.length) : Math.min(offset, next.length - end);
-      return splits(next, at) ? at - 1 : at;
+      return offset => {
+        if (offset <= start) return offset;
+        const at = offset >= old.length - end ? Math.max(0, offset + next.length - old.length) : Math.min(offset, next.length - end);
+        return splits(next, at) ? at - 1 : at;
+      };
     };
+    const followOffset = (offset, old, next) => follower(old, next)(offset);
 
     // Shows the document's text unless the reader is changing the current one.
     const showText = replacing => {

@@ -571,6 +571,16 @@ public final class BlockEditorCoreTest {
         BlockEditorCore.Block quote = new BlockEditorCore.Block("quote", "One \nTwo", false, "");
         check(BlockEditorCore.TextBase.withTypedSpaces("One\nTwo more", quote).equals("One \nTwo more"), "a space inside a quote stays when another line changed");
         check(BlockEditorCore.TextBase.withTypedSpaces("Zero\nOne\nTwo", quote).equals("Zero\nOne \nTwo"), "also when its line moved");
+        StringBuilder plain = new StringBuilder("Line");
+        StringBuilder spaced = new StringBuilder("Line");
+        for (int i = 0; i < 20000; i++) {
+            plain.append("\nLine ").append(i);
+            spaced.append(" \nLine ").append(i);
+        }
+        long began = System.nanoTime();
+        String kept = BlockEditorCore.TextBase.withTypedSpaces(plain + "\nmore", new BlockEditorCore.Block("quote", spaced.toString(), false, ""));
+        check(kept.equals(spaced + "\nmore"), "every line of a long quote keeps its space");
+        check(System.nanoTime() - began < 5_000_000_000L, "a long quote is not searched once for every line");
         check(BlockEditorCore.TextBase.withOuterSpaces("One more", " One\n").equals(" One more\n"), "also around newer words");
         check(BlockEditorCore.TextBase.withOuterSpaces("New", "  ").equals("New"), "but not from an empty text");
         typing.get(1).text = "Two ";

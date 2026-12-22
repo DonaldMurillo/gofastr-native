@@ -1520,6 +1520,16 @@ show('q3', '> Zero\n> One\n> Two more');
 assert.deepEqual(values(), ['Zero\nOne \nTwo more']);
 assert.deepEqual(caret(0), [true, 9]);
 assert.equal(statusEl.textContent, 'Saved');
+// A long quote is not searched once for every line.
+const many = Array.from({ length: 8000 }, (_, i) => 'Line ' + i);
+const quoted = lines => lines.map(line => '> ' + line).join('\n');
+document.activeElement = null;
+show('q6', quoted(many));
+type(0, many.join(' \n'));
+const began = Date.now();
+show('q7', quoted([...many, 'more']));
+assert.ok(Date.now() - began < 5000, 'a long quote took ' + (Date.now() - began) + ' ms');
+assert.equal(values()[0], many.join(' \n') + '\nmore');
 document.activeElement = null;
 show('q4', 'One');
 type(0, 'One\n');
