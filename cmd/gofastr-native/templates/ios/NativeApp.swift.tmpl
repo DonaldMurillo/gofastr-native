@@ -54,6 +54,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         )
 {{end}}{{if .IOSBlockEditorBinding}}        GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
             save: { BlockeditorbindSave($0, $1, $2, $3) },
+            leave: { BlockeditorbindLeave($0, $1, $2, $3) },
             cancel: { BlockeditorbindCancel($0) }
         )
 {{end}}{{if .IOSRTCBinding}}        GofastrRTCComponent.bridge = IOSRTCBridge(
