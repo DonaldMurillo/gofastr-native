@@ -1,20 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr/core/handler"
 )
 
 const ready = "ready-to-merge"
 
 var (
 	blocking = []string{"agent-working", "changes-needed", "needs-owner"}
-	// gated are the repositories that use the merge labels.
-	gated = []string{"donaldmurillo/gofastr", "donaldmurillo/gofastr-native"}
+	gated    = []string{"donaldmurillo/gofastr", "donaldmurillo/gofastr-native"}
 )
 
 type gate struct {
@@ -22,11 +24,20 @@ type gate struct {
 	origin func(dir string) string
 }
 
-// check returns every reason the merges in a hook event must wait. A merge
-// it cannot identify or look up waits too.
+func readEvent(payload []byte) (ev event, err error) {
+	if err = handler.CheckObjectKeys(payload, handler.FoldJSONKey); err != nil {
+		return ev, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.UseNumber()
+	err = dec.Decode(&ev)
+	return ev, err
+}
+
+// check returns every reason the merges in a hook event must wait.
 func (g gate) check(payload []byte) []string {
-	var ev event
-	if err := json.Unmarshal(payload, &ev); err != nil {
+	ev, err := readEvent(payload)
+	if err != nil {
 		return []string{"the hook event cannot be read: " + err.Error()}
 	}
 	var reasons []string
@@ -36,7 +47,6 @@ func (g gate) check(payload []byte) []string {
 	return reasons
 }
 
-// hold returns why one merge must wait.
 func (g gate) hold(m merge) []string {
 	if m.repo != "" && !slices.Contains(gated, strings.ToLower(m.repo)) {
 		return nil
@@ -75,8 +85,7 @@ func (g gate) get(into any, path string) error {
 	return json.Unmarshal(out, into)
 }
 
-// stackUpTo lists the open pull requests a stack merge lands: those below
-// m and m itself.
+// stackUpTo lists the open pull requests a stack merge lands.
 func (g gate) stackUpTo(m merge) ([]string, error) {
 	var stacks []struct {
 		PullRequests []struct {
@@ -152,8 +161,7 @@ func (g gate) pull(repo, number string) ([]string, error) {
 	return why, nil
 }
 
-// pushedAt is when the branch last moved to the commit. Commit dates and
-// check suites would not do: a commit can exist long before it is pushed here.
+// pushedAt is when the branch last moved to the commit.
 func (g gate) pushedAt(repo, branch, sha string) (time.Time, error) {
 	var moves []struct {
 		After     string    `json:"after"`
@@ -175,7 +183,6 @@ func (g gate) pushedAt(repo, branch, sha string) (time.Time, error) {
 	return last, nil
 }
 
-// markedAt is when ready-to-merge was last added.
 func (g gate) markedAt(base, number string) (time.Time, error) {
 	var last time.Time
 	for page := 1; ; page++ {
@@ -204,8 +211,7 @@ const threadsQuery = `query($owner: String!, $name: String!, $pr: Int!, $endCurs
   repository(owner: $owner, name: $name) { pullRequest(number: $pr) {
     reviewThreads(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isResolved } } } } }`
 
-// openThreads counts unresolved review threads. A sandbox whose
-// proxy refuses GraphQL offers a REST route for them instead.
+// openThreads falls back to the REST route of sandboxes that refuse GraphQL.
 func (g gate) openThreads(repo, number string) (int, error) {
 	owner, name, _ := strings.Cut(repo, "/")
 	out, err := g.gh("api", "graphql", "--paginate", "-f", "query="+threadsQuery,

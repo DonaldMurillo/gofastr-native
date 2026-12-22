@@ -2,6 +2,9 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -10,8 +13,7 @@ import (
 	"unicode"
 )
 
-// merge is one pull request a tool call would merge. An empty number or
-// repo means the call did not spell it out.
+// merge has an empty number or repo when the call did not spell it out.
 type merge struct {
 	repo, number string
 	stack        bool // lands the pull requests below it too
@@ -35,30 +37,28 @@ func (in input) text(names ...string) string {
 		switch v := in[name].(type) {
 		case string:
 			return v
-		case float64:
-			b, _ := json.Marshal(v)
-			return string(b)
+		case float64, json.Number:
+			return fmt.Sprint(v)
 		}
 	}
 	return ""
 }
 
-// script is the shell text a tool runs. A harness that passes an argument
-// list has its script in the element after -c.
+// script is the shell text a tool runs, quoted when it is an argument list.
 func (in input) script() string {
 	for _, name := range []string{"command", "cmd", "CommandLine"} {
-		list, ok := in[name].([]any)
-		if !ok {
-			continue
+		switch v := in[name].(type) {
+		case string:
+			return v
+		case []any:
+			words := make([]string, len(v))
+			for i, w := range v {
+				words[i] = "'" + strings.ReplaceAll(fmt.Sprint(w), "'", `'\''`) + "'"
+			}
+			return strings.Join(words, " ")
 		}
-		var words []string
-		for _, v := range list {
-			s, _ := v.(string)
-			words = append(words, "'"+strings.ReplaceAll(s, "'", `'\''`)+"'")
-		}
-		return strings.Join(words, " ")
 	}
-	return in.text("command", "cmd", "CommandLine")
+	return ""
 }
 
 var (
@@ -124,15 +124,12 @@ func merges(ev event, origin func(dir string) string) []merge {
 	return s.found
 }
 
-// place is where a script's commands run.
 type place struct {
-	dir    string // "" once it cannot be known
-	ghRepo string // GH_REPO, when the script sets it
-	setsGH bool
+	dir  string            // "" once it cannot be known
+	vars map[string]string // exported so far, "" once it cannot be known
 }
 
-// shell follows a script far enough to know which repository a command
-// without one is about.
+// shell tracks which repository a script's commands are about.
 type shell struct {
 	place
 	outer  []place // of the subshells around this command
@@ -140,12 +137,20 @@ type shell struct {
 	found  []merge
 }
 
-func (s *shell) here(env map[string]string) string {
-	if v, ok := env["GH_REPO"]; ok {
-		return cleanRepo(v)
+// variable looks a name up the way a program started here would see it.
+func (s *shell) variable(name string, env map[string]string) (value string, set bool) {
+	for _, vars := range []map[string]string{env, s.vars} {
+		if v, ok := vars[name]; ok {
+			return v, true
+		}
 	}
-	if s.setsGH {
-		return cleanRepo(s.ghRepo)
+	v := os.Getenv(name)
+	return v, v != ""
+}
+
+func (s *shell) here(env map[string]string) string {
+	if v, ok := s.variable("GH_REPO", env); ok {
+		return cleanRepo(v)
 	}
 	if s.dir == "" {
 		return ""
@@ -153,23 +158,38 @@ func (s *shell) here(env map[string]string) string {
 	return s.origin(s.dir)
 }
 
-// assignments returns the variables a command sets, and whether setting
-// them is all it does.
-func (c command) assignments() (env map[string]string, only bool) {
-	env, only = map[string]string{}, true
-	for _, w := range c {
-		if assignment.MatchString(w) {
-			name, value, _ := strings.Cut(w, "=")
-			env[name] = value
-		} else if w != "export" {
-			only = false
-		}
+var (
+	declares = []string{"export", "declare", "typeset", "readonly", "local", "read", "unset"}
+	keywords = []string{"if", "then", "elif", "else", "while", "until", "do", "!", "{"}
+)
+
+// declare follows the variables a command leaves set. Only a plain export
+// surely reaches the programs after it, so anything else makes them unknown.
+func (s *shell) declare(c command) {
+	for len(c) > 0 && slices.Contains(keywords, c[0]) {
+		c = c[1:]
 	}
-	return env, only
+	if len(c) == 0 {
+		return
+	}
+	plain := c[0] == "export" && !slices.ContainsFunc(c, func(w string) bool { return strings.HasPrefix(w, "-") })
+	if !slices.Contains(declares, c[0]) && slices.ContainsFunc(c, func(w string) bool { return !assignment.MatchString(w) }) {
+		return
+	}
+	s.vars = maps.Clone(s.vars)
+	for _, w := range c {
+		name, value, _ := strings.Cut(w, "=")
+		if !plain {
+			value = ""
+		}
+		if s.vars == nil {
+			s.vars = map[string]string{}
+		}
+		s.vars[name] = value
+	}
 }
 
-// permits reports whether the text quotes someone: it holds words, so it is
-// no flag such as 1, no variable and not the placeholder in the refusal.
+// permits rejects a flag such as 1, a variable and the placeholder.
 func permits(quote string) bool {
 	return !strings.ContainsAny(quote, "$`<>") && strings.IndexFunc(quote, unicode.IsLetter) >= 0
 }
@@ -184,16 +204,17 @@ func (s *shell) read(c command) {
 		s.place, s.outer = s.outer[last], s.outer[:last]
 		return
 	}
-	env, only := c.assignments()
-	if v, ok := env["GH_REPO"]; ok && only {
-		s.ghRepo, s.setsGH = v, true
-	}
+	env := map[string]string{}
 	add := func(m merge) {
 		m.permitted = permits(env["MERGE_PERMISSION"])
 		s.found = append(s.found, m)
 	}
 	for i, w := range c {
 		args := c[i+1:]
+		if name, value, _ := strings.Cut(w, "="); assignment.MatchString(w) {
+			env[name] = value
+			continue
+		}
 		switch path.Base(w) {
 		case "cd", "pushd", "popd":
 			s.chdir(args)
@@ -205,18 +226,19 @@ func (s *shell) read(c command) {
 			api(args, "", add)
 			return
 		case "stack.sh":
-			stackScript(args, env, add)
+			s.stackScript(args, env, add)
 			return
 		}
 	}
+	s.declare(c)
 }
 
 // stackScript reads scripts/stack.sh, which has its own default repository.
-func stackScript(args []string, env map[string]string, add func(merge)) {
+func (s *shell) stackScript(args []string, env map[string]string, add func(merge)) {
 	if len(args) == 0 || args[0] != "merge" {
 		return
 	}
-	repo, ok := env["GOFASTR_REPO"]
+	repo, ok := s.variable("GOFASTR_REPO", env)
 	if !ok {
 		repo = "DonaldMurillo/gofastr"
 	}
@@ -235,14 +257,12 @@ func (s *shell) chdir(args []string) {
 	}
 }
 
-// withValue are the flags of gh and gh pr merge that take the next word.
+// withValue are the gh flags that take the next word.
 var withValue = []string{
 	"-R", "--repo", "-b", "--body", "-F", "--body-file", "-t", "--subject",
 	"-A", "--author-email", "--match-head-commit",
 }
 
-// ghArgs splits gh's arguments into its bare words and flags. A flag that
-// takes no value maps to "".
 func ghArgs(args []string) (names []string, flags map[string]string) {
 	flags = map[string]string{}
 	for i := 0; i < len(args); i++ {
@@ -302,7 +322,7 @@ func firstNumber(args []string) string {
 	return cleanNumber(args[0])
 }
 
-// api finds merges among the arguments of gh api or curl.
+// api reads the arguments of gh api or curl.
 func api(args []string, here string, add func(merge)) {
 	put := false
 	graph := slices.ContainsFunc(args, func(w string) bool { return strings.HasSuffix(w, "graphql") })
