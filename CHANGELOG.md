@@ -15,6 +15,8 @@ This repository holds two Go modules, tagged separately:
 - Block editor: the cursor stays with its word when another device adds or
   removes text before it in the same paragraph or title. It kept its distance
   from the start of the text.
+- Block editor: suggestions such as the people to mention stay open when another
+  device changes the text. They closed on every change.
 - UIKit block editor: deleting a label such as `@Alice`, or typing over one, can
   be undone. It cleared the undo history.
 - UIKit block editor: the line being typed stays in view when a notice appears
@@ -32,8 +34,11 @@ This repository holds two Go modules, tagged separately:
   on macOS, under Mac Catalyst.
 - iPhone 17 Pro simulator, iOS 26.5, on v0.13.0, with an app that edits shared
   documents: `AutoSave`, refused and offline saves, stored links as labels and
-  undo. The faults above were found there. These fixes on a simulator are
-  **NOT RUN**.
+  undo. All but one of the faults above were found there. These fixes on a
+  simulator are **NOT RUN**.
+- Android emulator, API 34, with the same app and these fixes: the cursor stays
+  with its word and live updates go on while suggestions are open. The closing
+  suggestions were found there.
 - Physical devices are **NOT RUN**.
 
 ## v0.13.0 (2026-12-22)

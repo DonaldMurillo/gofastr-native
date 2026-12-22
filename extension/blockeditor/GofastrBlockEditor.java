@@ -460,6 +460,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
             cancelInFlightSave();
             dismissSlashDialog();
+            boolean suggesting = triggerTray.getVisibility() == View.VISIBLE;
             dismissTriggerUI(false);
             String shownTitle = next.title;
             if (replacing && next.draft != null && !next.readOnly) {
@@ -512,6 +513,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 int length = activeBlockInput.getText().length();
                 activeBlockInput.setSelection(Math.min(start, length), Math.min(end, length));
             }
+            // Suggestions stay open while the cursor is still behind their prefix.
+            if (suggesting && activeBlockInput != null) evaluateTriggers(activeBlock, activeBlockInput, false);
             restoreScroll.run();
             updateStatus();
         }

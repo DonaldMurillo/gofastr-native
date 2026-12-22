@@ -1860,10 +1860,22 @@
     };
     saveBtn.addEventListener('click', () => { void triggerSave(); });
 
+    const suggested = () => (triggerPopover.hidden ? undefined : activeTriggerItems[activeTriggerSelection]?.id);
+
+    // Shows the suggestions at the cursor again, with the same one selected.
+    const suggestAgain = (index, selected) => {
+      evaluateTriggers(index, blockInputs[index], false);
+      const at = triggerPopover.hidden ? -1 : activeTriggerItems.findIndex(item => item.id === selected);
+      if (at > 0) {
+        activeTriggerSelection = at;
+        renderTriggerPopover();
+      }
+    };
+
     const refreshOpenTriggers = () => {
       if (activeTriggerSheet) activeTriggerSheet.refresh();
       if (!triggerPopover.hidden && activeTriggerBlockIndex >= 0 && blockInputs[activeTriggerBlockIndex]) {
-        evaluateTriggers(activeTriggerBlockIndex, blockInputs[activeTriggerBlockIndex], false);
+        suggestAgain(activeTriggerBlockIndex, suggested());
       }
     };
 
@@ -2007,10 +2019,14 @@
           titleInput.setSelectionRange(followOffset(from, old, currentTitle), followOffset(to, old, currentTitle));
         }
       }
+      const suggesting = !triggerPopover.hidden;
+      const selected = suggested();
       closeSlash();
       closeTriggerUI(false, false);
       renderBlocks();
       focusBlockInput(target, start, end, { preventScroll: true });
+      // Suggestions stay open while the cursor is still behind their prefix.
+      if (suggesting && target >= 0) suggestAgain(target, selected);
       updateStatus();
     };
 
