@@ -104,6 +104,17 @@ func TestMarkdownRoundTrip(t *testing.T) {
 		t.Fatalf("expected empty string for nil blocks, got %q", out)
 	}
 
+	// Reading drops these spaces, so writing drops them too.
+	for kind, want := range map[string]string{
+		blockeditor.KindParagraph: "One\u00a0 \nTwo",
+		blockeditor.KindQuote:     "> One\n> Two",
+		blockeditor.KindCallout:   "> [!NOTE]\n> One\n> Two",
+	} {
+		if got := blockeditor.RenderMarkdown([]blockeditor.ContentBlock{{Kind: kind, Text: "One\u00a0 \nTwo\u3000"}}); got != want {
+			t.Errorf("%s: got %q, want %q", kind, got, want)
+		}
+	}
+
 	edgeBlocks := []blockeditor.ContentBlock{
 		{Kind: blockeditor.KindHeading1, Text: ""},
 		{Kind: blockeditor.KindHeading2, Text: ""},
@@ -1407,6 +1418,18 @@ areas()[0].focus();
 areas()[0].setSelectionRange(2, 2);
 show('emoji-2', '👎');
 assert.deepEqual(caret(0), [true, 0]);
+show('emoji-3', 'ab');
+areas()[0].setSelectionRange(1, 1);
+show('emoji-4', '👍');
+assert.deepEqual(caret(0), [true, 0]);
+// What someone else ticked or changed the kind or language of is not put back.
+for (const [i, [old, next]] of [['- [ ] Milk', '- [x] Milk'], ['- Milk', '- [ ] Milk'], ['# Milk', '## Milk'], ['\x60\x60\x60go\nx\n\x60\x60\x60', '\x60\x60\x60js\nx\n\x60\x60\x60']].entries()) {
+  show('kind-' + i, old);
+  show('kind-' + i + '-2', next);
+  saveBtn.dispatch('click');
+  assert.equal(lastSave().markdown, next);
+  await settle();
+}
 show('s1', 'One\n\nTwo');
 type(1, 'Two ');
 assert.equal(statusEl.textContent, 'Saved');

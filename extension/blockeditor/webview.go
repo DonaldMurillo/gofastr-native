@@ -26,8 +26,9 @@ type webViewSaveRequest struct {
 	Leave    bool   `json:"leave,omitempty"`
 }
 
-// WebViewHandler receives same-origin POST save and cancel requests from the
-// WebView adapter and dispatches them to Save or Cancel in Go.
+// WebViewHandler receives the POST save and cancel requests of the WebView
+// adapter and dispatches them to Save or Cancel in Go. It does not check where
+// a request comes from: whoever has a session ID can save with it.
 func WebViewHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
