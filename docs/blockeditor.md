@@ -39,6 +39,7 @@ app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
 | Field | JSON key | Rules |
 | --- | --- | --- |
 | `ID` | `id` | Required safe token (`behavior.SafeToken`), at most 128 bytes. |
+| `Revision` | `revision` | Optional safe token, at most 128 bytes, naming the version of `Title` and `Markdown`. See [revisions](#revisions). |
 | `Title` | `title` | Plain single-line UTF-8, no control characters, at most 512 bytes. |
 | `Subtitle` | `subtitle` | Plain single-line UTF-8, no control characters, at most 512 bytes. |
 | `Badge` | `badge` | Plain single-line UTF-8, no control characters, at most 64 bytes. |
@@ -134,7 +135,7 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
   `BlockeditorbindCancel`. On Android, `GofastrBlockEditor` calls
   `blockeditorbind.Blockeditorbind.save` and `cancel`.
 - **WebView (`WebViewPath` / `WebViewHandler`)**: the page posts JSON
-  `{session, title, markdown}` to `/_blockeditor/save` with
+  `{session, revision, title, markdown}` to `/_blockeditor/save` with
   `credentials: "same-origin"` and `redirect: "manual"`. `WebViewHandler`
   accepts only `POST` (`GET` returns `405` with `Allow: POST`), caps bodies at
   2 MiB (`413` if exceeded), rejects unknown JSON fields and invalid session
@@ -145,7 +146,9 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
     hidden and disabled, and the status never claims `"Saved"`.
   - Duplicate save clicks while a save is in flight are ignored on both the
     adapter and Go sides.
-  - Same-document refreshes preserve active edits and an in-flight save.
+  - Same-document refreshes preserve unsaved edits and an in-flight save.
+    Without a `Revision`, they also leave the text alone while a field in the
+    editor has focus.
   - Switching documents, transitioning to read-only, changing `SaveSession`,
     suspending/backgrounding, or disposing the component increments the save
     generation fence (ignoring any stale completion) and calls Go `Cancel`
@@ -155,6 +158,43 @@ and component payloads carry only an opaque `SaveSession` token (`blk-<hex>`).
     `SaveSaved`, and `SaveFailed`. Unknown or closed sessions return
     `{"ok":false,"error":"unknown save session"}` on save and `404` on WebView
     cancel.
+
+### Revisions
+
+Set `Document.Revision` when the text can change while an editor is open, for
+example from another device, and register the handler with
+`RegisterRevisionSave`:
+
+```go
+session, closeSave, err := blockeditor.RegisterRevisionSave("doc-1", func(ctx context.Context, req blockeditor.SaveRequest) (string, error) {
+	return store.SaveIfUnchanged(ctx, req.DocumentID, req.Revision, req.Title, req.Markdown)
+})
+```
+
+`req.Revision` is the revision the edited text started from, not the newest one
+the screen has seen. The handler compares it with the stored revision, refuses
+the save if they differ, and otherwise returns the new revision. The editor
+sends that one with its next save. A returned value that is not a safe token of
+at most 128 bytes is ignored, and the editor keeps the revision it had.
+
+When a refresh brings new text for the same document:
+
+- An editor with no unsaved changes shows it, even while focused. Unchanged
+  blocks keep the cursor, the selection and inline tokens. If the focused block
+  itself changed, the cursor moves to the block that took its place.
+- An editor with unsaved changes, or a save in flight, keeps its text and its
+  revision and shows `"Newer version available"`. Its next save carries the old
+  revision, so the handler can refuse it.
+- A focused editor also waits while its text ends in something a save drops,
+  such as an empty paragraph or a trailing space. On iOS it waits for an
+  unfinished input method composition too. On Android and WebView such a
+  composition ends when newer text is shown. An open block menu or suggestion
+  sheet also holds newer text back.
+- Text that waited appears once nothing holds it back, for example after the
+  edit is undone or the field loses focus.
+- Text equal to what the editor already shows only updates the revision.
+
+`RegisterSave` still works for documents that never change elsewhere.
 
 ## Accessibility
 

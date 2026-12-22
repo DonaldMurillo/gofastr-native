@@ -74,6 +74,7 @@ class PrivacyLock {
     void show(Frame frame) {}
     void shortCall(JSONObject request, Consumer<JSONObject> reply) {}
     boolean error(JSONObject reply, Frame frame) { return false; }
+    void cancelOpen() { navigationPending=false; }
     void reopenLocked() {}
     boolean canAct(Frame frame) { return false; }
     void showDialog(Frame f, AlertDialog dialog) {

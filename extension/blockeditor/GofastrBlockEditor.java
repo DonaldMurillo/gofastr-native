@@ -19,6 +19,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -58,8 +59,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
     private static final BlockEditorCore.Bridge DEFAULT_BRIDGE = new BlockEditorCore.Bridge() {
         @Override
-        public String save(String session, String title, String markdown) {
-            return blockeditorbind.Blockeditorbind.save(session, title, markdown);
+        public String save(String session, String revision, String title, String markdown) {
+            return blockeditorbind.Blockeditorbind.save(session, revision, title, markdown);
         }
 
         @Override
@@ -94,6 +95,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 json.optBoolean("readOnly", false),
                 optStr(json, "placeholder"),
                 optStr(json, "saveSession"),
+                optStr(json, "revision"),
                 triggers,
                 toolbarActions
             );
@@ -212,8 +214,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private AlertDialog activeTriggerDialog;
 
         private String currentTitle = "";
-        private String savedTitle = "";
-        private String savedMarkdown = "";
+        private final BlockEditorCore.TextBase base = new BlockEditorCore.TextBase();
         private final List<BlockEditorCore.Block> blocks = new ArrayList<>();
         private final List<EditText> blockInputs = new ArrayList<>();
         private final Map<BlockEditorCore.Block, SpannableStringBuilder> blockSpannables = new IdentityHashMap<>();
@@ -266,6 +267,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveButton.setContentDescription("Save document");
             saveButton.setAllCaps(false);
             saveButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            styleChip(saveButton);
             host.identifyView(saveButton, "gofastr.blockeditor.save");
             saveButton.setOnClickListener(v -> triggerSave());
             LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(
@@ -311,6 +313,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     currentTitle = s == null ? "" : s.toString();
                     updateStatus();
                 }
+            });
+            titleInput.setOnFocusChangeListener((v, hasFocus) -> {
+                if (!hasFocus) showWaitingText();
             });
             root.addView(titleInput);
 
@@ -389,8 +394,6 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             boolean sameDocument = doc != null && doc.id.equals(next.id);
             boolean modeChanged = doc != null && doc.readOnly != next.readOnly;
             boolean sessionChanged = doc != null && !doc.saveSession.equals(next.saveSession);
-            boolean editing = root.findFocus() != null;
-            boolean dirty = isDirty();
 
             doc = next;
             if (sessionChanged && saveCoordinator.isSaving()) {
@@ -398,43 +401,97 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
             applyChrome();
 
-            if (sameDocument && !modeChanged && !next.readOnly && (dirty || editing || saveCoordinator.isSaving())) {
-                refreshOpenTriggerUI();
-                return;
-            }
+            showText(!sameDocument || modeChanged);
+        }
 
+        private boolean keepsText() {
+            // An open menu acts on a block of the text it was opened for.
+            boolean menu = activeSlashDialog != null || activeTriggerDialog != null;
+            return !doc.readOnly && (saveCoordinator.isSaving() || isDirty() || (menu && !doc.revision.isEmpty())
+                || (root.findFocus() != null && (doc.revision.isEmpty() || !base.settled(currentTitle, blocks))));
+        }
+
+        private void showWaitingText() {
+            if (!base.waiting) return;
+            host.post(() -> {
+                if (!disposed && base.waiting && !keepsText()) showText(false);
+            });
+        }
+
+        /** Shows the document's text unless the reader is changing the current one. */
+        private void showText(boolean replacing) {
+            BlockEditorCore.DocumentData next = doc;
             List<BlockEditorCore.Block> parsed = BlockEditorCore.parseMarkdown(next.markdown);
             if (!next.readOnly && parsed.isEmpty()) {
                 parsed.add(new BlockEditorCore.Block("paragraph", "", false, ""));
             }
             String nextMarkdown = BlockEditorCore.renderMarkdown(parsed);
-            if (sameDocument && !modeChanged && next.title.equals(savedTitle) && nextMarkdown.equals(savedMarkdown)) {
+            boolean changed = base.offer(next.title, nextMarkdown, next.revision,
+                currentTitle, BlockEditorCore.renderMarkdown(blocks), !replacing && keepsText());
+            if (!changed && !replacing) {
                 refreshOpenTriggerUI();
+                updateStatus();
                 return;
             }
 
             cancelInFlightSave();
             dismissSlashDialog();
             dismissTriggerUI(false);
-            blockSpannables.clear();
+            List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed);
+            int focus = -1;
+            int start = -1;
+            int end = -1;
+            if (!replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput) {
+                focus = BlockEditorCore.TextBase.follow(blocks.indexOf(activeBlock), blocks, shown);
+                start = Math.max(0, activeBlockInput.getSelectionStart());
+                end = Math.max(start, activeBlockInput.getSelectionEnd());
+                if (focus >= 0 && shown.get(focus) != activeBlock) {
+                    start = serializeEditable(activeBlockInput.getText().subSequence(0, start)).length();
+                    end = start;
+                }
+            }
+            blockSpannables.keySet().retainAll(shown);
             activeBlock = null;
             activeBlockInput = null;
+            Runnable restoreScroll = keepScroll();
             rebuilding = true;
             try {
                 currentTitle = next.title;
-                savedTitle = next.title;
-                savedMarkdown = nextMarkdown;
                 blocks.clear();
-                blocks.addAll(parsed);
-                titleInput.setText(currentTitle);
+                blocks.addAll(shown);
+                if (!titleInput.getText().toString().equals(currentTitle)) {
+                    int from = titleInput.getSelectionStart();
+                    int to = titleInput.getSelectionEnd();
+                    titleInput.setText(currentTitle);
+                    if (titleInput.hasFocus() && from >= 0 && to >= from) {
+                        titleInput.setSelection(Math.min(from, currentTitle.length()), Math.min(to, currentTitle.length()));
+                    }
+                }
                 titleInput.setEnabled(!next.readOnly);
                 titleInput.setFocusable(!next.readOnly);
                 titleInput.setFocusableInTouchMode(!next.readOnly);
             } finally {
                 rebuilding = false;
             }
-            rebuildBlocks(-1, -1);
+            rebuildBlocks(focus, start);
+            if (activeBlockInput != null && end > start) {
+                int length = activeBlockInput.getText().length();
+                activeBlockInput.setSelection(Math.min(start, length), Math.min(end, length));
+            }
+            restoreScroll.run();
             updateStatus();
+        }
+
+        /** Focusing a rebuilt block scrolls to it, even for someone reading elsewhere. */
+        private Runnable keepScroll() {
+            for (ViewParent parent = root.getParent(); parent instanceof View; parent = parent.getParent()) {
+                if (parent instanceof ScrollView) {
+                    ScrollView scroll = (ScrollView) parent;
+                    int y = scroll.getScrollY();
+                    return () -> host.post(() -> scroll.scrollTo(scroll.getScrollX(), y));
+                }
+            }
+            return () -> {};
         }
 
         @Override
@@ -458,6 +515,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void cancelInFlightSave() {
             saveCoordinator.cancelInFlightSave();
+            base.stopSaving();
             saveButton.setEnabled(doc != null && doc.canSave());
         }
 
@@ -475,8 +533,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private boolean isDirty() {
             if (doc == null) return false;
-            return !currentTitle.trim().equals(savedTitle.trim())
-                || !BlockEditorCore.renderMarkdown(blocks).equals(savedMarkdown);
+            return !currentTitle.trim().equals(base.title.trim())
+                || !BlockEditorCore.renderMarkdown(blocks).equals(base.markdown);
         }
 
         private void applyChrome() {
@@ -514,8 +572,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 chip.setAllCaps(false);
                 chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 chip.setTypeface(Typeface.DEFAULT_BOLD);
-                chip.setTextColor(host.accent());
-                chip.setBackground(roundedBox(accentTint(), host.dp(16), Math.max(1, host.dp(1)), accentBorder()));
+                styleChip(chip);
                 chip.setMinWidth(0);
                 chip.setMinimumWidth(0);
                 chip.setMinHeight(0);
@@ -581,7 +638,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 statusView.setTextColor(host.muted());
                 return;
             }
-            if (isDirty()) {
+            if (base.waiting) {
+                statusView.setText("Newer version available");
+                statusView.setTextColor(0xFFD97706);
+                showWaitingText();
+            } else if (isDirty()) {
                 statusView.setText("Unsaved changes");
                 statusView.setTextColor(0xFFD97706);
             } else {
@@ -621,6 +682,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
                 btn.setMinWidth(0);
                 btn.setMinimumWidth(0);
+                styleChip(btn);
                 btn.setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6));
                 host.identifyView(btn, "gofastr.blockeditor.insert." + spec[1]);
                 final String kind = spec[1];
@@ -913,6 +975,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         }
                         activeBlock = block;
                         activeBlockInput = input;
+                    } else {
+                        showWaitingText();
                     }
                 });
                 input.setOnKeyListener((v, keyCode, event) -> {
@@ -1174,6 +1238,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     if (activeSlashDialog == d) {
                         activeSlashDialog = null;
                     }
+                    showWaitingText();
                 })
                 .create();
             activeSlashDialog = dialog;
@@ -1187,28 +1252,41 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveCoordinator.startSave(
                 doc.readOnly,
                 doc.saveSession,
+                base.revision,
                 titleSnapshot,
                 rendered,
                 new BlockEditorCore.SaveCallback() {
                     @Override
                     public void onSavingChanged(boolean saving) {
+                        if (saving) base.saving();
                         saveButton.setEnabled(!saving && doc != null && doc.canSave());
                         updateStatus();
                     }
 
                     @Override
-                    public void onFinished(boolean ok, String title, String markdown) {
+                    public void onFinished(boolean ok, String title, String markdown, String revision) {
                         if (ok) {
-                            savedTitle = title;
-                            savedMarkdown = markdown;
+                            if (base.saved(title, markdown, revision)) showText(false);
                             updateStatus();
                         } else {
+                            if (base.stopSaving()) {
+                                showText(false);
+                                // The text the app sent was the text being saved.
+                                if (!isDirty()) return;
+                            }
                             statusView.setText("Save failed");
                             statusView.setTextColor(0xFFDC2626);
+                            showWaitingText();
                         }
                     }
                 }
             );
+        }
+
+        /** The platform's button background follows the phone, not the screen's theme. */
+        private void styleChip(Button button) {
+            button.setTextColor(host.accent());
+            button.setBackground(roundedBox(accentTint(), host.dp(16), Math.max(1, host.dp(1)), accentBorder()));
         }
 
         private int surfaceTint() {
@@ -1600,6 +1678,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                         activeTriggerDialog = null;
                         refreshTriggerSheet = null;
                     }
+                    showWaitingText();
                 })
                 .create();
             activeTriggerDialog = dialog;

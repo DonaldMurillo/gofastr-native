@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Pure-Java Markdown codec, document validation, Enter-split editing helper,
@@ -39,13 +41,136 @@ final class BlockEditorCore {
     private BlockEditorCore() {}
 
     interface Bridge {
-        String save(String session, String title, String markdown);
+        String save(String session, String revision, String title, String markdown);
         void cancel(String session);
     }
 
     interface SaveCallback {
         void onSavingChanged(boolean saving);
-        void onFinished(boolean ok, String titleSnapshot, String markdownSnapshot);
+        void onFinished(boolean ok, String titleSnapshot, String markdownSnapshot, String revision);
+    }
+
+    /** The text the editor last loaded or saved, and the revision it belongs to. */
+    static final class TextBase {
+        String title = "";
+        String markdown = "";
+        String revision = "";
+        /** Newer text arrived while this one was being changed. */
+        boolean waiting = false;
+        private String waitingRevision = "";
+        private boolean saving = false;
+        /** The revision the app last sent during this save, or null. */
+        private String sent = null;
+
+        void set(String title, String markdown, String revision) {
+            this.title = title;
+            this.markdown = markdown;
+            this.revision = revision;
+            waiting = false;
+        }
+
+        /** Offers the text sent by the app. Returns true when the editor must show it. */
+        boolean offer(String title, String markdown, String revision, String currentTitle, String currentMarkdown, boolean held) {
+            if (held && saving) {
+                sent = revision;
+                return false;
+            }
+            boolean known = (title.equals(this.title) && markdown.equals(this.markdown))
+                || (title.equals(currentTitle) && markdown.equals(currentMarkdown));
+            if (held && !known) {
+                waiting = !revision.isEmpty() && !revision.equals(this.revision);
+                waitingRevision = revision;
+                return false;
+            }
+            set(title, markdown, revision);
+            return !known;
+        }
+
+        /** Text the app sends from here on is judged once the save has ended. */
+        void saving() {
+            saving = true;
+            sent = null;
+        }
+
+        /**
+         * Records a finished save. Returns true when the app sent another
+         * revision meanwhile, and its text must be offered again. Text that was
+         * already waiting when the save started is replaced by the save.
+         */
+        boolean saved(String title, String markdown, String revision) {
+            boolean again = stopSaving() && !sent.isEmpty() && !sent.equals(this.revision)
+                && !sent.equals(revision) && !(waiting && sent.equals(waitingRevision));
+            set(title, markdown, revision.isEmpty() ? this.revision : revision);
+            return again;
+        }
+
+        /** Ends a save that stored nothing. Returns true when the app's text must be offered again. */
+        boolean stopSaving() {
+            boolean offered = saving && sent != null;
+            saving = false;
+            return offered;
+        }
+
+        /**
+         * Reports whether the editor shows exactly its saved text. Saving drops
+         * empty paragraphs and trailing spaces, so an editor can match its saved
+         * text while someone is between two words or two paragraphs.
+         */
+        boolean settled(String currentTitle, List<Block> blocks) {
+            if (!currentTitle.equals(title) || !currentTitle.equals(currentTitle.trim())) return false;
+            List<Block> saved = parseMarkdown(markdown);
+            if (saved.isEmpty()) saved.add(new Block("paragraph", "", false, ""));
+            if (saved.size() != blocks.size()) return false;
+            for (int i = 0; i < saved.size(); i++) {
+                if (!saved.get(i).matches(blocks.get(i))) return false;
+            }
+            return true;
+        }
+
+        /** Returns next with every unchanged block replaced by the one already shown. */
+        static List<Block> keep(List<Block> old, List<Block> next) {
+            List<Block> out = new ArrayList<>(next);
+            int start = 0;
+            int oldEnd = old.size();
+            int end = next.size();
+            while (start < oldEnd && start < end && old.get(start).matches(next.get(start))) {
+                out.set(start, old.get(start));
+                start++;
+            }
+            while (oldEnd > start && end > start && old.get(oldEnd - 1).matches(next.get(end - 1))) {
+                out.set(--end, old.get(--oldEnd));
+            }
+            int from = start;
+            for (int i = start; i < end; i++) {
+                for (int j = from; j < oldEnd; j++) {
+                    if (!old.get(j).matches(next.get(i))) continue;
+                    out.set(i, old.get(j));
+                    from = j + 1;
+                    break;
+                }
+            }
+            return out;
+        }
+
+        /** Returns where the block at index went, or the closest block that takes text, or -1. */
+        static int follow(int index, List<Block> old, List<Block> next) {
+            if (index < 0 || index >= old.size()) return -1;
+            int target = index;
+            for (int i = index; i >= 0; i--) {
+                int at = next.indexOf(old.get(i));
+                if (at >= 0) {
+                    target = at + index - i;
+                    break;
+                }
+            }
+            target = Math.min(target, next.size() - 1);
+            for (int d = 0; d < next.size(); d++) {
+                for (int at : new int[]{target - d, target + d}) {
+                    if (at >= 0 && at < next.size() && !"divider".equals(next.get(at).kind)) return at;
+                }
+            }
+            return -1;
+        }
     }
 
     static final class Block {
@@ -59,6 +184,11 @@ final class BlockEditorCore {
             this.text = text == null ? "" : text;
             this.checked = checked;
             this.language = language == null ? "" : language;
+        }
+
+        boolean matches(Block other) {
+            return kind.equals(other.kind) && text.equals(other.text)
+                && checked == other.checked && language.equals(other.language);
         }
     }
 
@@ -159,6 +289,7 @@ final class BlockEditorCore {
         final boolean readOnly;
         final String placeholder;
         final String saveSession;
+        final String revision;
         final List<Trigger> triggers;
         final List<ToolbarAction> toolbarActions;
 
@@ -172,7 +303,7 @@ final class BlockEditorCore {
             String placeholder,
             String saveSession
         ) {
-            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, null, null);
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, "", null, null);
         }
 
         DocumentData(
@@ -184,6 +315,7 @@ final class BlockEditorCore {
             boolean readOnly,
             String placeholder,
             String saveSession,
+            String revision,
             List<Trigger> triggers,
             List<ToolbarAction> toolbarActions
         ) {
@@ -201,6 +333,10 @@ final class BlockEditorCore {
             if (!session.isEmpty() && !isValidSaveSession(session)) {
                 throw new IllegalArgumentException("Invalid blockeditor saveSession");
             }
+            String rev = revision == null ? "" : revision;
+            if (!rev.isEmpty() && !isSafeToken(rev)) {
+                throw new IllegalArgumentException("Invalid blockeditor revision");
+            }
             List<Trigger> safeTriggers = triggers == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(triggers));
             Set<String> declaredPrefixes = validateTriggers(safeTriggers);
             List<ToolbarAction> safeToolbarActions = toolbarActions == null ? Collections.emptyList() : Collections.unmodifiableList(new ArrayList<>(toolbarActions));
@@ -214,6 +350,7 @@ final class BlockEditorCore {
             this.readOnly = readOnly;
             this.placeholder = placeholder == null ? "" : placeholder;
             this.saveSession = session;
+            this.revision = rev;
             this.triggers = safeTriggers;
             this.toolbarActions = safeToolbarActions;
         }
@@ -641,6 +778,15 @@ final class BlockEditorCore {
         return -1;
     }
 
+    private static final Pattern SAVE_REVISION = Pattern.compile("\"revision\":\"([A-Za-z0-9._:-]{1,128})\"");
+
+    /** Returns the revision in a successful save response, or "". */
+    static String parseSaveRevision(String raw) {
+        if (!parseSaveOk(raw)) return "";
+        Matcher match = SAVE_REVISION.matcher(raw);
+        return match.find() ? match.group(1) : "";
+    }
+
     /** Generation-fenced save lifecycle coordinator shared by Android UI and JVM tests. */
     static final class SaveCoordinator {
         private final Bridge bridge;
@@ -669,6 +815,7 @@ final class BlockEditorCore {
         boolean startSave(
             boolean readOnly,
             String saveSession,
+            String revision,
             String titleSnapshot,
             String markdownSnapshot,
             SaveCallback callback
@@ -684,13 +831,16 @@ final class BlockEditorCore {
             }
             executor.accept(() -> {
                 boolean ok;
+                String stored = "";
                 try {
-                    String response = bridge.save(saveSession, titleSnapshot, markdownSnapshot);
+                    String response = bridge.save(saveSession, revision, titleSnapshot, markdownSnapshot);
                     ok = parseSaveOk(response);
+                    stored = parseSaveRevision(response);
                 } catch (Exception ignored) {
                     ok = false;
                 }
                 final boolean success = ok;
+                final String storedRevision = stored;
                 mainPoster.accept(() -> {
                     if (disposed || generation != expectedGen) {
                         return;
@@ -699,7 +849,7 @@ final class BlockEditorCore {
                     activeSession = "";
                     if (callback != null) {
                         callback.onSavingChanged(false);
-                        callback.onFinished(success, titleSnapshot, markdownSnapshot);
+                        callback.onFinished(success, titleSnapshot, markdownSnapshot, storedRevision);
                     }
                 });
             });
