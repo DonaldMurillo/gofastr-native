@@ -434,6 +434,15 @@ public final class BlockEditorCoreTest {
         typing.get(1).text = "Two\n";
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("Zero\n\nOne\n\nTwo"), 1);
         check(got.size() == 3 && got.get(2) == typing.get(1), "a line break after the last word stays too");
+        for (String[] c : new String[][] {{"One\n\nTwo", " One"}, {"# Big\n\nEnd", "Big "}, {"- [ ] Milk\n- [ ] Eggs", "Milk "}, {"> A\n> B\n\nEnd", "A \nB"}, {"Mid\n\nEnd", "Mid\n"}}) {
+            List<BlockEditorCore.Block> mid = BlockEditorCore.parseMarkdown(c[0]);
+            mid.get(0).text = c[1];
+            check(BlockEditorCore.renderMarkdown(mid).equals(c[0]), "outer spaces are not stored: " + c[1]);
+            got = BlockEditorCore.TextBase.keep(mid, BlockEditorCore.parseMarkdown("Zero\n\n" + c[0]), 0);
+            check(got.get(1) == mid.get(0), "the block being typed in keeps them: " + c[1]);
+        }
+        check(BlockEditorCore.TextBase.withOuterSpaces("One more", " One\n").equals(" One more\n"), "also around newer words");
+        check(BlockEditorCore.TextBase.withOuterSpaces("New", "  ").equals("New"), "but not from an empty text");
         typing.get(1).text = "Two ";
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
         check(got.size() == 1 && got.get(0) == typing.get(0) && "One".equals(got.get(0).text), "but not in another paragraph");

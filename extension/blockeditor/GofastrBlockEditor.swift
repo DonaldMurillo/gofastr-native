@@ -78,22 +78,27 @@ struct GofastrBlockEditorTextBase {
 
     /// Returns next with every unchanged block replaced by the one already shown.
     static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock]) -> [GofastrEditorBlock] {
+        func stored(_ block: GofastrEditorBlock) -> GofastrEditorBlock {
+            GofastrEditorBlock(kind: block.kind, text: block.storedText, checked: block.checked, language: block.language)
+        }
+        let oldStored = old.map(stored)
+        let nextStored = next.map(stored)
         var out = next
         var start = 0
         var oldEnd = old.count
         var end = next.count
-        while start < oldEnd, start < end, old[start].matches(next[start]) {
+        while start < oldEnd, start < end, oldStored[start].matches(nextStored[start]) {
             out[start] = old[start]
             start += 1
         }
-        while oldEnd > start, end > start, old[oldEnd - 1].matches(next[end - 1]) {
+        while oldEnd > start, end > start, oldStored[oldEnd - 1].matches(nextStored[end - 1]) {
             oldEnd -= 1
             end -= 1
             out[end] = old[oldEnd]
         }
         var from = start
         for i in start..<end {
-            if let j = (from..<oldEnd).first(where: { old[$0].matches(next[i]) }) {
+            if let j = (from..<oldEnd).first(where: { oldStored[$0].matches(nextStored[i]) }) {
                 out[i] = old[j]
                 from = j + 1
             }
@@ -101,27 +106,20 @@ struct GofastrBlockEditorTextBase {
         return out
     }
 
-    /// Also keeps what a save drops from the block someone types in: spaces at
-    /// the end of the text, or that the paragraph is still empty.
+    /// Also keeps what a save drops from the block someone types in: the spaces
+    /// and line breaks around its text, or that the paragraph is still empty.
     static func keep(_ old: [GofastrEditorBlock], in next: [GofastrEditorBlock], typing: Int?) -> [GofastrEditorBlock] {
-        guard let typing, old.indices.contains(typing) else { return keep(old, in: next) }
+        var out = keep(old, in: next)
+        guard let typing, old.indices.contains(typing) else { return out }
         let mine = old[typing]
-        let isLast = old[(typing + 1)...].allSatisfy(isEmptyParagraph)
-        let spaces = isLast && mine.kind != .code ? endSpaces(mine.text) : ""
-        let stored = GofastrEditorBlock(
-            kind: mine.kind, text: String(mine.text.dropLast(spaces.count)), checked: mine.checked, language: mine.language)
-        var saved = old
-        saved[typing] = stored
-        var out = keep(saved, in: next)
-        if let at = out.firstIndex(where: { $0.id == stored.id }) {
-            out[at] = mine
-        } else if isEmptyParagraph(mine) {
+        if out.contains(where: { $0.id == mine.id }) { return out }
+        if isEmptyParagraph(mine) {
             if old.count > 1, out.count < GofastrBlockMarkdown.maximumBlocks {
                 out.insert(mine, at: placeBelow(typing, old: old, next: out))
             }
-        } else if !spaces.isEmpty, let to = follow(typing, from: old, to: out),
+        } else if mine.kind != .code, let to = follow(typing, from: old, to: out),
                   out[to].kind != .code, !old.contains(where: { $0.id == out[to].id }) {
-            out[to].text = withEndSpaces(out[to].text, spaces)
+            out[to].text = withOuterSpaces(out[to].text, around: mine.text)
         }
         return out
     }
@@ -140,12 +138,13 @@ struct GofastrBlockEditorTextBase {
         block.kind == .paragraph && block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    static func endSpaces(_ text: String) -> String {
-        String(text.reversed().prefix { $0 == " " || $0 == "\t" || $0 == "\n" }.reversed())
-    }
-
-    static func withEndSpaces(_ text: String, _ spaces: String) -> String {
-        endSpaces(text).isEmpty ? text + spaces : text
+    /// Puts the spaces and line breaks around mine around text, unless it has its own.
+    static func withOuterSpaces(_ text: String, around mine: String) -> String {
+        guard let first = mine.firstIndex(where: { !$0.isWhitespace }), let last = mine.lastIndex(where: { !$0.isWhitespace }),
+              text.contains(where: { !$0.isWhitespace }) else { return text }
+        let before = text.first?.isWhitespace == true ? "" : String(mine[..<first])
+        let after = text.last?.isWhitespace == true ? "" : String(mine[mine.index(after: last)...])
+        return before + text + after
     }
 
     /// Where the block at index went, or the closest block that takes text.
@@ -966,6 +965,18 @@ struct GofastrEditorBlock: Equatable {
         self.language = language
     }
 
+    /// The text without the spaces that reading it back would drop.
+    var storedText: String {
+        switch kind {
+        case .code: return text
+        case .quote, .callout:
+            return text.components(separatedBy: "\n")
+                .map { line in line.lastIndex { !$0.isWhitespace }.map { String(line[...$0]) } ?? "" }
+                .joined(separator: "\n")
+        default: return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     func matches(_ other: GofastrEditorBlock) -> Bool {
         kind == other.kind && text == other.text && checked == other.checked && language == other.language
     }
@@ -1120,36 +1131,37 @@ enum GofastrBlockMarkdown {
                 numberCounter = 0
             }
 
+            let own = block.storedText
             let rendered: String
             switch block.kind {
             case .paragraph:
-                if block.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if own.isEmpty {
                     continue
                 }
-                rendered = block.text
+                rendered = own
             case .heading1:
-                rendered = block.text.isEmpty ? "#" : "# \(block.text)"
+                rendered = own.isEmpty ? "#" : "# \(own)"
             case .heading2:
-                rendered = block.text.isEmpty ? "##" : "## \(block.text)"
+                rendered = own.isEmpty ? "##" : "## \(own)"
             case .heading3:
-                rendered = block.text.isEmpty ? "###" : "### \(block.text)"
+                rendered = own.isEmpty ? "###" : "### \(own)"
             case .todo:
                 let prefix = block.checked ? "- [x]" : "- [ ]"
-                rendered = block.text.isEmpty ? prefix : "\(prefix) \(block.text)"
+                rendered = own.isEmpty ? prefix : "\(prefix) \(own)"
             case .bullet:
-                rendered = block.text.isEmpty ? "-" : "- \(block.text)"
+                rendered = own.isEmpty ? "-" : "- \(own)"
             case .numbered:
-                rendered = block.text.isEmpty ? "\(numberCounter)." : "\(numberCounter). \(block.text)"
+                rendered = own.isEmpty ? "\(numberCounter)." : "\(numberCounter). \(own)"
             case .quote:
-                rendered = block.text
+                rendered = own
                     .components(separatedBy: "\n")
                     .map { $0.isEmpty ? ">" : "> " + $0 }
                     .joined(separator: "\n")
             case .callout:
-                if block.text.isEmpty {
+                if own.isEmpty {
                     rendered = "> [!NOTE]"
                 } else {
-                    let body = block.text
+                    let body = own
                         .components(separatedBy: "\n")
                         .map { $0.isEmpty ? ">" : "> " + $0 }
                         .joined(separator: "\n")
@@ -3197,7 +3209,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         dismissTriggerUI(rememberDismissed: false)
         currentTitle = nextTitle
         if !replacing, !next.isReadOnly, titleView.isFirstResponder {
-            currentTitle = GofastrBlockEditorTextBase.withEndSpaces(nextTitle, GofastrBlockEditorTextBase.endSpaces(titleView.text ?? ""))
+            currentTitle = GofastrBlockEditorTextBase.withOuterSpaces(nextTitle, around: titleView.text ?? "")
         }
         if replacing {
             blocks = nextBlocks

@@ -115,21 +115,23 @@ final class BlockEditorCore {
 
         /** Returns next with every unchanged block replaced by the one already shown. */
         static List<Block> keep(List<Block> old, List<Block> next) {
+            List<Block> oldStored = stored(old);
+            List<Block> nextStored = stored(next);
             List<Block> out = new ArrayList<>(next);
             int start = 0;
             int oldEnd = old.size();
             int end = next.size();
-            while (start < oldEnd && start < end && old.get(start).matches(next.get(start))) {
+            while (start < oldEnd && start < end && oldStored.get(start).matches(nextStored.get(start))) {
                 out.set(start, old.get(start));
                 start++;
             }
-            while (oldEnd > start && end > start && old.get(oldEnd - 1).matches(next.get(end - 1))) {
+            while (oldEnd > start && end > start && oldStored.get(oldEnd - 1).matches(nextStored.get(end - 1))) {
                 out.set(--end, old.get(--oldEnd));
             }
             int from = start;
             for (int i = start; i < end; i++) {
                 for (int j = from; j < oldEnd; j++) {
-                    if (!old.get(j).matches(next.get(i))) continue;
+                    if (!oldStored.get(j).matches(nextStored.get(i))) continue;
                     out.set(i, old.get(j));
                     from = j + 1;
                     break;
@@ -138,31 +140,29 @@ final class BlockEditorCore {
             return out;
         }
 
+        private static List<Block> stored(List<Block> blocks) {
+            List<Block> out = new ArrayList<>();
+            for (Block b : blocks) out.add(new Block(b.kind, b.storedText(), b.checked, b.language));
+            return out;
+        }
+
         /**
-         * Also keeps what a save drops from the block someone types in: spaces
-         * at the end of the text, or that the paragraph is still empty.
+         * Also keeps what a save drops from the block someone types in: the
+         * spaces and line breaks around its text, or that the paragraph is
+         * still empty.
          */
         static List<Block> keep(List<Block> old, List<Block> next, int typing) {
-            if (typing < 0 || typing >= old.size()) return keep(old, next);
+            List<Block> out = keep(old, next);
+            if (typing < 0 || typing >= old.size()) return out;
             Block mine = old.get(typing);
-            String spaces = "code".equals(mine.kind) ? "" : endSpaces(mine.text);
-            for (int i = typing + 1; i < old.size(); i++) {
-                if (!isEmptyParagraph(old.get(i))) spaces = "";
-            }
-            Block stored = new Block(mine.kind, mine.text.substring(0, mine.text.length() - spaces.length()), mine.checked, mine.language);
-            List<Block> saved = new ArrayList<>(old);
-            saved.set(typing, stored);
-            List<Block> out = keep(saved, next);
-            int at = out.indexOf(stored);
-            if (at >= 0) {
-                out.set(at, mine);
-            } else if (isEmptyParagraph(mine)) {
+            if (out.contains(mine)) return out;
+            if (isEmptyParagraph(mine)) {
                 if (old.size() > 1 && out.size() < MAX_BLOCKS) out.add(placeBelow(typing, old, out), mine);
-            } else if (!spaces.isEmpty()) {
-                int to = follow(typing, old, out);
-                if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(out.get(to).kind)) {
-                    out.get(to).text = withEndSpaces(out.get(to).text, spaces);
-                }
+                return out;
+            }
+            int to = follow(typing, old, out);
+            if (to >= 0 && !old.contains(out.get(to)) && !"code".equals(mine.kind) && !"code".equals(out.get(to).kind)) {
+                out.get(to).text = withOuterSpaces(out.get(to).text, mine.text);
             }
             return out;
         }
@@ -186,14 +186,14 @@ final class BlockEditorCore {
             return "paragraph".equals(block.kind) && block.text.trim().isEmpty();
         }
 
-        static String endSpaces(String text) {
-            int end = text.length();
-            while (end > 0 && " \t\n".indexOf(text.charAt(end - 1)) >= 0) end--;
-            return text.substring(end);
-        }
-
-        static String withEndSpaces(String text, String spaces) {
-            return endSpaces(text).isEmpty() ? text + spaces : text;
+        /** Puts the spaces and line breaks around mine around text, unless it has its own. */
+        static String withOuterSpaces(String text, String mine) {
+            String words = mine.trim();
+            String own = text.trim();
+            if (words.isEmpty() || own.isEmpty()) return text;
+            int at = mine.indexOf(words);
+            return (text.startsWith(own) ? mine.substring(0, at) : "") + text
+                + (text.endsWith(own) ? mine.substring(at + words.length()) : "");
         }
 
         /** Returns where the block at index went, or the closest block that takes text, or -1. */
@@ -239,6 +239,15 @@ final class BlockEditorCore {
             this.text = text == null ? "" : text;
             this.checked = checked;
             this.language = language == null ? "" : language;
+        }
+
+        /** Returns the text without the spaces that reading it back would drop. */
+        String storedText() {
+            if ("code".equals(kind)) return text;
+            if (!"quote".equals(kind) && !"callout".equals(kind)) return text.trim();
+            String[] lines = text.split("\n", -1);
+            for (int i = 0; i < lines.length; i++) lines[i] = lines[i].replaceAll("\\s+$", "");
+            return String.join("\n", lines);
         }
 
         boolean matches(Block other) {
@@ -1308,37 +1317,38 @@ final class BlockEditorCore {
             } else {
                 numberCounter = 0;
             }
+            String own = b.storedText();
             String rendered;
             switch (b.kind) {
                 case "paragraph":
-                    if (b.text.trim().isEmpty()) continue;
-                    rendered = b.text;
+                    if (own.isEmpty()) continue;
+                    rendered = own;
                     break;
                 case "heading1":
-                    rendered = b.text.isEmpty() ? "#" : "# " + b.text;
+                    rendered = own.isEmpty() ? "#" : "# " + own;
                     break;
                 case "heading2":
-                    rendered = b.text.isEmpty() ? "##" : "## " + b.text;
+                    rendered = own.isEmpty() ? "##" : "## " + own;
                     break;
                 case "heading3":
-                    rendered = b.text.isEmpty() ? "###" : "### " + b.text;
+                    rendered = own.isEmpty() ? "###" : "### " + own;
                     break;
                 case "todo": {
                     String prefix = b.checked ? "- [x]" : "- [ ]";
-                    rendered = b.text.isEmpty() ? prefix : prefix + " " + b.text;
+                    rendered = own.isEmpty() ? prefix : prefix + " " + own;
                     break;
                 }
                 case "bullet":
-                    rendered = b.text.isEmpty() ? "-" : "- " + b.text;
+                    rendered = own.isEmpty() ? "-" : "- " + own;
                     break;
                 case "numbered":
-                    rendered = b.text.isEmpty() ? numberCounter + "." : numberCounter + ". " + b.text;
+                    rendered = own.isEmpty() ? numberCounter + "." : numberCounter + ". " + own;
                     break;
                 case "quote":
-                    rendered = prefixLines(b.text, "> ", ">");
+                    rendered = prefixLines(own, "> ", ">");
                     break;
                 case "callout":
-                    rendered = b.text.isEmpty() ? "> [!NOTE]" : "> [!NOTE]\n" + prefixLines(b.text, "> ", ">");
+                    rendered = own.isEmpty() ? "> [!NOTE]" : "> [!NOTE]\n" + prefixLines(own, "> ", ">");
                     break;
                 case "code": {
                     String fence = codeFence(b.text);
@@ -1350,8 +1360,8 @@ final class BlockEditorCore {
                     rendered = "---";
                     break;
                 default:
-                    if (b.text.trim().isEmpty()) continue;
-                    rendered = b.text;
+                    if (own.isEmpty()) continue;
+                    rendered = own;
                     break;
             }
             kinds.add(b.kind);
