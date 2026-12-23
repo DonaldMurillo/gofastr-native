@@ -7,6 +7,15 @@ This repository holds two Go modules, tagged separately:
 
 ## Unreleased
 
+## v0.15.0 (2026-12-22)
+
+Voice calls without a WebView and editing in the composer. Editing, sending
+without text and the composer header ran in an app on an Android emulator
+(API 34). They have not run in an app on an iPhone simulator, and nothing in
+this release has run on a physical phone. Voice calls ran with a real microphone
+and speaker on Windows and with Chromium as the other side. On macOS and Linux
+only their tests without audio devices ran.
+
 ### Added
 
 - `extension/rtc/voice`: voice calls from a Go program on Windows, macOS and
@@ -27,6 +36,8 @@ This repository holds two Go modules, tagged separately:
 
 ### Fixed
 
+- Android: a composer header no longer shows a rectangle in the page background
+  behind rounded corners.
 - iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
   refuses to launch an app whose ad hoc signature claims Keychain groups, so the
   simulator now gets the app's entitlements from the executable's
