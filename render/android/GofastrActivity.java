@@ -2304,6 +2304,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         int max = composer == null ? 0 : composer.optInt("maxLength", 0);
         return max <= 0 ? 2000 : Math.min(max, 8192);
     }
+    static boolean composerAllowsTextChange(String before, String after, int maxLength) {
+        int length = after.codePointCount(0, after.length());
+        return length <= maxLength || length < before.codePointCount(0, before.length());
+    }
     static String composerInputDescription(JSONObject composer) {
         String placeholder = composer == null ? "" : composer.optString("placeholder", "");
         return placeholder.isEmpty() ? "Message" : placeholder;
@@ -2509,12 +2513,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return raw == null ? "" : raw.trim();
     }
     static boolean composerCanSubmit(JSONObject composer, String raw, boolean canAct, boolean sending) {
+        String text = composerTrimmedPayload(raw);
         return composer != null
                 && !composer.optBoolean("disabled", false)
                 && !composer.optString("action", "").isEmpty()
                 && canAct
                 && !sending
-                && (composer.optBoolean("allowEmpty", false) || !composerTrimmedPayload(raw).isEmpty());
+                && (composer.optBoolean("allowEmpty", false) || !text.isEmpty())
+                && text.codePointCount(0, text.length()) <= composerMaxLength(composer);
     }
     static String composerEditID(JSONObject composer) {
         JSONObject edit = composer == null ? null : composer.optJSONObject("edit");
@@ -3566,10 +3572,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         private void setComposerText(CharSequence text) {
             if (composerInput == null) return;
             dismissComposerTriggerUI(false);
+            android.text.InputFilter[] filters = composerInput.getFilters();
             composerUpdatingInput = true;
-            composerInput.setText(text);
-            composerInput.setSelection(composerInput.getText() == null ? 0 : composerInput.getText().length());
-            composerUpdatingInput = false;
+            // Loading a validated edit or restoring a draft must preserve its text and spans.
+            composerInput.setFilters(new android.text.InputFilter[0]);
+            try {
+                composerInput.setText(text);
+                composerInput.setSelection(composerInput.getText() == null ? 0 : composerInput.getText().length());
+            } finally {
+                composerInput.setFilters(filters);
+                composerUpdatingInput = false;
+            }
             updateComposerSendState();
         }
         void submitComposer() {
@@ -3936,8 +3949,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String placeholder = composer.optString("placeholder", "");
             composerInput.setHint(placeholder);
             composerInput.setContentDescription(composerInputDescription(composer));
-            // LengthFilter counts UTF-16 units, never more code points than Go allows.
-            composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});
+            int maxLength = composerMaxLength(composer);
+            composerInput.setFilters(new android.text.InputFilter[]{(source, start, end, dest, first, last) -> {
+                if (start == end) return null;
+                android.text.SpannableStringBuilder preview = new android.text.SpannableStringBuilder(dest);
+                preview.replace(first, last, source, start, end);
+                // Count what will be sent to Go. A token's label can be longer than its wire text.
+                return composerAllowsTextChange(composerSerializeEditable(dest), composerSerializeEditable(preview), maxLength)
+                        ? null : dest.subSequence(first, last);
+            }});
             String sendLabel = composerSendLabel(composer);
             if (!composerCardMode) {
                 composerSend.setText(sendLabel);

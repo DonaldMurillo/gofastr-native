@@ -46,7 +46,10 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();`,
 		`composerInput.setContentDescription(composerInputDescription(composer));`,
 		`if (composerEditorActionSubmits(actionId, android.view.inputmethod.EditorInfo.IME_ACTION_SEND,`,
-		`composerInput.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(composerMaxLength(composer))});`,
+		`composerAllowsTextChange(composerSerializeEditable(dest), composerSerializeEditable(preview), maxLength)`,
+		`android.text.InputFilter[] filters = composerInput.getFilters();`,
+		`composerInput.setFilters(new android.text.InputFilter[0]);`,
+		`composerInput.setFilters(filters);`,
 		`static boolean composerIsMultiline(JSONObject composer)`,
 		`static boolean composerUsesCardLayout(JSONObject composer)`,
 		`static boolean composerActionCanRun(JSONObject composer, JSONObject action, boolean canAct, boolean sending)`,
@@ -291,6 +294,10 @@ public class ComposerHelpersFixture {
         check(!composerCanSubmit(def, "Hello", true, true), "in-flight send must not double-submit");
         check(!composerCanSubmit(disabled, "Hello", true, false), "disabled composer must not submit");
         check(!composerCanSubmit(null, "Hello", true, false), "null composer must not submit");
+        check(composerAllowsTextChange("😀😀😀", "😀😀😀😀", 4), "four emoji fit a four-code-point limit");
+        check(!composerAllowsTextChange("😀😀😀😀", "😀😀😀😀a", 4), "adding beyond the limit is refused");
+        check(composerAllowsTextChange("😀😀😀😀😀", "😀😀😀😀", 3), "an oversized draft can be shortened");
+        check(!composerAllowsTextChange("a", "a\u0301", 1), "combining marks count separately");
 
         Map<String, String> defValues = composerActionValues(def, "  Hello Android  ");
         check(defValues.size() == 1 && "Hello Android".equals(defValues.get("body")), "default payload: " + defValues);
