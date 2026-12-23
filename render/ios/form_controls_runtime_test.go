@@ -64,6 +64,75 @@ func TestUIKitLiveReadsResumeAfterADialog(t *testing.T) {
 	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "dialog")
 }
 
+// TestUIKitRefusedActionShowsFieldErrors refuses actions on a form whose
+// fields do not fit the window, and on a list with collapsed filters.
+func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
+	t.Parallel()
+	refuse := func(message string, fields map[string]string) error {
+		return &nativeui.ActionError{Code: "validation", Message: message, Fields: fields}
+	}
+	action := func(err error) nativeui.Handle {
+		return func(context.Context, nativeui.Request) (nativeui.Result, error) { return nativeui.Result{}, err }
+	}
+	const past = "Choose a time in the future."
+	mixed := refuse("Check the to-do.", map[string]string{"remind_time": past, "note": "Write less.", "list_state": "The list is closed."})
+	form := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			fields := []nativeui.Field{{Key: "title", Label: "To-do", Kind: "text"}, {Key: "note", Label: "Note", Kind: "multiline"}}
+			for _, key := range []string{"one", "two", "three", "four", "five", "six", "seven", "eight"} {
+				fields = append(fields, nativeui.Field{Key: key, Label: key, Kind: "multiline"})
+			}
+			fields = append(fields, nativeui.Field{Key: "remind_date", Label: "Reminder date", Kind: "date"},
+				nativeui.Field{Key: "remind_time", Label: "Reminder time", Kind: "time"})
+			return nativeui.Screen{Title: "Add To-do", Form: &nativeui.Form{Fields: fields},
+				Actions: []nativeui.Action{{ID: "past", Label: "Past"}, {ID: "mixed", Label: "Mixed"}, {ID: "ask", Label: "Ask"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"past":  action(refuse(past, map[string]string{"remind_time": past})),
+			"mixed": action(mixed),
+			"ask": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				return nativeui.Result{Presentation: &nativeui.Presentation{ID: "ask", Kind: nativeui.PresentationSheet, Title: "Add it?",
+					Choices: []nativeui.PresentationChoice{{ID: "yes", Label: "Yes"}}}}, nil
+			},
+		},
+		Presentations: map[string]nativeui.Respond{"ask": func(context.Context, nativeui.Request, nativeui.PresentationResult) (nativeui.Result, error) {
+			return nativeui.Result{}, mixed
+		}},
+	}
+	list := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "To-dos", List: &nativeui.List{Rows: []nativeui.Row{{ID: "one", Title: "One", Destination: "/controls"}},
+				Filters: []nativeui.Field{{Key: "due_by", Label: "Due", Kind: "date"}}},
+				Actions: []nativeui.Action{{ID: "archive", Label: "Archive"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{"archive": action(refuse("Check the filters.", map[string]string{"due_by": "Choose a date."}))},
+	}
+	for name, route := range map[string]nativeui.Route{"form": form, "list": list} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{}, func(nativeui.Command, nativeui.Reply) {})
+			// A reply without a response keeps the sheet open, as when Go
+			// refuses the answer before calling its handler.
+			answer := func(payload string) (string, error) {
+				data, err := command(payload)
+				var sent, reply map[string]any
+				if err != nil || json.Unmarshal([]byte(payload), &sent) != nil || sent["kind"] != "respond" {
+					return data, err
+				}
+				if err := json.Unmarshal([]byte(data), &reply); err != nil {
+					return "", err
+				}
+				delete(reply, "response")
+				changed, err := json.Marshal(reply)
+				return string(changed), err
+			}
+			runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, answer, "refused-"+name)
+		})
+	}
+}
+
 func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
@@ -382,8 +451,72 @@ enum FormControlsRuntimeChecks {
         wait("Live reads must go on after the dialog closes") { watches() > during + 1 }
     }
 
+    static func status(_ controller: UIViewController) -> String? {
+        (control(in: controller.view) { (label: UILabel) in label.accessibilityIdentifier == "native.status" })?.text
+    }
+
+    static func refuse(_ action: String, on controller: NativeScreenController, status expected: String, spoken: String?) {
+        var heard: [String] = []
+        controller.announceFailure = { heard.append($0) }
+        controller.perform(action)
+        expect(controller.navigationBlocked, "\(action) was not dispatched")
+        wait("\(action) did not settle") { !controller.navigationBlocked }
+        expect(status(controller) == expected, "The status after \(action) is \(status(controller) ?? "missing")")
+        expect(heard == (spoken.map { [$0] } ?? []), "VoiceOver heard \(heard) after \(action)")
+    }
+
+    static func show(_ controller: NativeScreenController, in window: UIWindow) {
+        window.rootViewController = UINavigationController(rootViewController: controller)
+        window.makeKeyAndVisible()
+        wait("The app did not become active") { UIApplication.shared.applicationState == .active }
+        window.layoutIfNeeded()
+    }
+
+    static func checkRefusedForm(_ host: MobileHost, window: UIWindow) {
+        let past = "Choose a time in the future."
+        let controller = open(host)
+        show(controller, in: window)
+        let title: UITextField = control(in: controller.view) { $0.accessibilityIdentifier == "native.field.title" }!
+        title.text = "Past check"
+        title.sendActions(for: .editingChanged)
+        expect(title.becomeFirstResponder(), "The title did not take the focus")
+        let scroll: UIScrollView = control(in: controller.view) { !($0 is UITextView) }!
+        func visible(_ identifier: String) -> Bool {
+            let found: UIView? = control(in: controller.view) { $0.accessibilityIdentifier == identifier }
+            guard let found, !found.isHidden else { return false }
+            return scroll.bounds.inset(by: scroll.adjustedContentInset).insetBy(dx: 0, dy: -0.5).contains(found.convert(found.bounds, to: scroll))
+        }
+        expect(!visible("native.field.remind_time.set"), "The time field must start out of view")
+        refuse("past", on: controller, status: past, spoken: past)
+        wait("The refused time and its error are not in view") {
+            visible("native.field.remind_time.set") && visible("native.field.remind_time.error")
+        }
+        expect(title.text == "Past check" && title.isFirstResponder, "The refusal changed the text or the focus")
+
+        let all = "Check the to-do.\nNote: Write less.\nReminder time: \(past)\nThe list is closed."
+        refuse("mixed", on: controller, status: "Check the to-do.\nThe list is closed.", spoken: all)
+        wait("The first field with an error is not in view") { visible("native.field.note") && visible("native.field.note.error") }
+
+        controller.perform("ask")
+        wait("The sheet did not open") { controller.presentedViewController?.isBeingPresented == false }
+        let table: UITableView = control(in: controller.presentedViewController!.view)!
+        table.delegate!.tableView!(table, didSelectRowAt: IndexPath(row: 0, section: 0))
+        func answer() -> String? { table.dataSource!.tableView?(table, titleForFooterInSection: 0) ?? nil }
+        wait("The refused sheet does not name the fields") { answer() == all }
+    }
+
+    static func checkRefusedList(_ host: MobileHost, window: UIWindow) {
+        let controller = open(host)
+        show(controller, in: window)
+        // The error's field is inside the collapsed filters. The alert speaks for itself.
+        let all = "Check the filters.\nDue: Choose a date."
+        refuse("archive", on: controller, status: all, spoken: nil)
+        wait("No alert explains the refusal") { controller.presentedViewController is UIAlertController }
+        expect((controller.presentedViewController as! UIAlertController).message == all, "The alert shows another text")
+    }
+
     static func main() {
-        if ["stream", "dialog"].contains(CommandLine.arguments[1]) {
+        if ["stream", "dialog", "refused-form", "refused-list"].contains(CommandLine.arguments[1]) {
             UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StreamApplication.self))
         } else { run() }
     }
@@ -392,7 +525,9 @@ enum FormControlsRuntimeChecks {
         let pipe = NSLock()
         var failedOpens = 0
         var watches = 0
-        let dialog = CommandLine.arguments[1] == "dialog"
+        let mode = CommandLine.arguments[1]
+        let dialog = mode == "dialog"
+        let refused = mode.hasPrefix("refused-")
         var dropActionReply = false
         let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/controls" },
             render: { _, _ in #"{"version":1}"# }, dispatch: { _, _, _ in preconditionFailure() },
@@ -410,14 +545,16 @@ enum FormControlsRuntimeChecks {
                     return reply
                 }
             }))
-        let capabilities = dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
+        let capabilities = refused ? ["navigation/v1", "editor/v1", "presentation/v1"] : dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
                                          : ["navigation/v1", "editor/v1", "files/v1"]
         let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }),
-                                                 operations: window == nil || dialog ? [:] : ["files/v1": ["stream"]])
+                                                 operations: window == nil || dialog || refused ? [:] : ["files/v1": ["stream"]])
         var connected = false
         host.connect(negotiation) { connected = (try? $0.get().connection) != nil }
         wait("The runtime did not negotiate capabilities") { connected }
         if CommandLine.arguments[1] == "number" { checkNumber(host) }
+        else if let window, mode == "refused-form" { checkRefusedForm(host, window: window) }
+        else if let window, refused { checkRefusedList(host, window: window) }
         else if let window, dialog { checkDialog(host, window: window) { pipe.withLock { watches } } }
         else if let window {
             checkStream(host, window: window)
