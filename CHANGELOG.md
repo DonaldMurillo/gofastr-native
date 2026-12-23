@@ -11,10 +11,11 @@ This repository holds two Go modules, tagged separately:
 
 Voice calls without a WebView and editing in the composer. Editing, sending
 without text and the composer header ran in an app on an Android emulator
-(API 34). They have not run in an app on an iPhone simulator, and nothing in
-this release has run on a physical phone. Voice calls ran with a real microphone
-and speaker on Windows and with Chromium as the other side. On macOS and Linux
-only their tests without audio devices ran.
+(API 34) and on an iPhone 17 Pro simulator, there also with files uploading.
+Nothing in this release has run on a physical phone. Voice calls ran with a real
+microphone and speaker on Windows and with Chromium as the other side. On macOS
+the voice tests passed with a real microphone and speaker, without a call. On
+Linux only the tests without audio devices ran.
 
 ### Added
 
@@ -38,6 +39,8 @@ only their tests without audio devices ran.
 
 - Android: a composer header no longer shows a rectangle in the page background
   behind rounded corners.
+- iOS: a screen with composer `AutoScroll` opens at its newest content. It used to
+  show the oldest until the push ended.
 - iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
   refuses to launch an app whose ad hoc signature claims Keychain groups, so the
   simulator now gets the app's entitlements from the executable's
