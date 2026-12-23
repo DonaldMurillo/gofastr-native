@@ -140,6 +140,13 @@ func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 	a, b := joinWithMediaCut(t, r, "ada", ada, &cut), joinWithMediaCut(t, r, "bo", bo, &cut)
 	both := func() bool { return ada.level(700) > 3000 && bo.level(440) > 3000 }
 	eventually(t, "they hear each other", both)
+	b.SetMuted(true)
+	boListensMuted := func() bool {
+		peers := a.State().Peers
+		return len(peers) == 1 && peers[0].Connected && peers[0].Muted && b.State().Muted &&
+			bo.level(440) > 3000 && ada.level(700) < 100
+	}
+	eventually(t, "Bo hears Ada and stays silent while muted", boListensMuted)
 	for _, outage := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 5 * time.Second} {
 		cut.Store(true)
 		eventually(t, "both lose the other", func() bool {
@@ -148,8 +155,10 @@ func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 		})
 		time.Sleep(outage)
 		cut.Store(false)
-		eventually(t, "sound returns after "+outage.String(), both)
+		eventually(t, "Bo hears Ada and stays muted after "+outage.String(), boListensMuted)
 	}
+	b.SetMuted(false)
+	eventually(t, "both hear each other after Bo unmutes", both)
 }
 
 func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
