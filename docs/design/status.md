@@ -4,10 +4,12 @@
 
 - **Voice calls without a WebView** (`extension/rtc/voice`): a Go program on
   Windows, macOS or Linux joins the same rooms as `extension/rtc`, with the
-  default microphone and speaker. Voice only, at 8 kHz.
+  default microphone and speaker. Voice only, at 8 kHz. Simultaneous media loss
+  and interruption during audio startup have [known limitations](../rtc.md#voice-calls-without-a-webview).
 - **Editing in the composer** (`nativeui`, UIKit, Android, WebView): `Composer.Edit`
-  shows existing text and brings the unsent draft back afterwards. The draft is in
-  memory only, and a WebView page that is replaced loses it.
+  shows existing text and brings the unsent draft back afterwards. A send carries
+  the active edit ID, with an empty ID for a new message. The draft is in memory
+  only, and a WebView page that is replaced loses it.
 - **Sending without text**: `Composer.AllowEmpty` lets a message be only the
   attachments its header shows.
 - **Composer length** (UIKit, Android): counted in code points, as in Go. Text over

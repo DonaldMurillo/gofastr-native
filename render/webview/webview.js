@@ -3770,7 +3770,7 @@
         return;
       }
       const valueKey = composer.valueKey || 'body';
-      state.actionExtra = { [valueKey]: trimmed };
+      state.actionExtra = { [valueKey]: trimmed, _gfw_composer_edit: sentEdit };
       const requestId = crypto.randomUUID();
       const opener = event.submitter || input;
       const finish = beginResponse(state);

@@ -132,8 +132,12 @@ if editing != nil {
 - The draft comes back when a screen has no `Edit`. It also comes back as soon as
   a send is confirmed, and the same `ID` then stays closed until a screen
   without it.
-- The composer action receives both new and changed text, so the handler has to
-  know what is being edited.
+- The handler reads `req.Values[nativeui.ComposerEditValueKey]` to distinguish
+  an edit from a new message. A nonempty value is the `ID` the reader was editing
+  when they pressed Send. Check that the ID still identifies an edit the caller
+  may save before updating the message. Reject an expired or unauthorized edit
+  so its text stays in the composer. An empty ID sends a new message, even if
+  the app still has the previous edit in its screen state.
 - `ID` is plain text of at most 128 bytes. `Content` has at most
   256 (`nativeui.MaxComposerEditParts`) parts, and its text has to fit
   `MaxLength`. For longer text, open a form.

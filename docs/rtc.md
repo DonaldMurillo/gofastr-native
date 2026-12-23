@@ -221,4 +221,9 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
 - `State.Err` says why a call ended on its own: `ErrElsewhere` when the same
   person joined from another device, `ErrFull`, `ErrOver`, `ErrRefused`, or the
   last connection error after eight tries.
+- If both sides lose their media path, sound may stay silent after the network
+  returns. `Close` can also wait indefinitely with the microphone open if
+  PulseAudio stops while the speaker is opening. Use the existing browser calling
+  client in apps that require automatic media recovery or prompt microphone
+  release when a call ends.
 - Do not link it into a phone app. It brings its own WebRTC stack.

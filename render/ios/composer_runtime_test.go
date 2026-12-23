@@ -15,6 +15,7 @@ import UIKit
 final class ComposerBackend {
     private let lock = NSLock()
     private var sent: [String] = []
+    private var sentEditIDs: [String?] = []
     private var actionsFired: [String] = []
     private var kinds: [String] = []
     private var replies: [String: String] = [:]
@@ -26,6 +27,7 @@ final class ComposerBackend {
     func enableViewMode() { lock.withLock { viewMode = true } }
 
     var bodies: [String] { lock.withLock { sent } }
+    var editIDs: [String?] { lock.withLock { sentEditIDs } }
     var firedActions: [String] { lock.withLock { actionsFired } }
     var commands: [String] { lock.withLock { kinds } }
 
@@ -38,10 +40,12 @@ final class ComposerBackend {
             switch kind {
             case "action":
                 let action = request["action"] as? String ?? ""
-                let body = (request["values"] as? [String: String])?["body"] ?? ""
+                let values = request["values"] as? [String: String]
+                let body = values?["body"] ?? ""
                 var reply = #"{"version":1,"revision":0,"response":{"version":1}}"#
                 if action == "send" {
                     sent.append(body)
+                    sentEditIDs.append(values?["_gfw_composer_edit"])
                     if body == "reject" || body == "reject\nline2" {
                         // The runtime answers a handler validation error with
                         // both a response and an error, on action and complete.
@@ -362,6 +366,15 @@ enum ComposerChecks {
         wait("The confirmed send did not clear the field") { field.text == "" && !controller.navigationBlocked }
         precondition(backend.bodies == ["reject", "hello"], "the composer sends trimmed text")
         wait("The screen did not refresh after the send") { backend.commands.contains("render-screen") }
+
+        enter("draft", in: field, bar: bar)
+        let editingMessage = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","edit":{"id":"m4","content":[{"text":"message"}]}}"#.utf8))
+        bar.update(editingMessage)
+        enter("updated", in: field, bar: bar)
+        _ = bar.textFieldShouldReturn(field)
+        wait("The edited send did not restore the draft") { field.text == "draft" && !controller.navigationBlocked }
+        precondition(backend.bodies == ["reject", "hello", "updated"] && backend.editIDs == ["", "", "m4"],
+                     "the active edit ID must accompany the edited text only")
 
         // A refresh without a composer hides the bar.
         backend.removeComposer()

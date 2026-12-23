@@ -132,12 +132,12 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
 	var mu sync.Mutex
-	message, editing := "[spec.pdf](/files/9) today", false
-	set := func(on bool) nativeui.Handle {
+	message, editing := "[spec.pdf](/files/9) today", ""
+	set := func(id string) nativeui.Handle {
 		return func(context.Context, nativeui.Request) (nativeui.Result, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			editing = on
+			editing = id
 			return nativeui.Result{}, nil
 		}
 	}
@@ -146,19 +146,34 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			mu.Lock()
 			defer mu.Unlock()
-			header := nativeui.HStack(8, nativeui.ButtonNode("Edit", "edit", nil), nativeui.ButtonNode("Cancel", "cancel", nil))
+			header := nativeui.HStack(8,
+				nativeui.ButtonNode("Edit", "edit", nil), nativeui.ButtonNode("Cancel", "cancel", nil),
+				nativeui.ButtonNode("Edit another", "edit-another", nil), nativeui.ButtonNode("Refresh", "refresh", nil))
 			composer := &nativeui.Composer{Action: "send", Multiline: true, Header: &header}
-			if editing {
+			switch editing {
+			case "m4":
 				composer.Edit = &nativeui.ComposerEdit{ID: "m4", Content: []nativeui.ComposerInsert{{Text: "[spec.pdf](/files/9)", TokenLabel: "spec.pdf"}, {Text: " today"}}}
+			case "m5":
+				composer.Edit = &nativeui.ComposerEdit{ID: "m5", Content: []nativeui.ComposerInsert{{Text: "another message"}}}
 			}
 			return nativeui.Screen{Title: "Launch", Text: message, Composer: composer}, nil
 		},
 		Actions: map[string]nativeui.Handle{
-			"edit": set(true), "cancel": set(false),
+			"edit": set("m4"), "cancel": set(""), "edit-another": set("m5"),
+			"refresh": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				message += " (refreshed)"
+				return nativeui.Result{}, nil
+			},
 			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
 				mu.Lock()
 				defer mu.Unlock()
-				message, editing = req.Values["body"], false
+				if req.Values[nativeui.ComposerEditValueKey] == "m4" {
+					message = req.Values["body"]
+				} else {
+					message += " | New: " + req.Values["body"]
+				}
 				return nativeui.Result{}, nil
 			},
 		},
@@ -178,6 +193,7 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 		return chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(5*time.Second))
 	}
 	const input = `document.querySelector('[data-gfw-composer-input]')`
+	const displayedText = `document.querySelector('[data-gfw-text]')?.textContent`
 	typed := func(text string) chromedp.Action[chromedp.Void] {
 		return chromedp.Evaluate[chromedp.Void](`(() => { const i = ` + input + `; i.value = ` + strconv.Quote(text) + `; i.dispatchEvent(new Event('input', { bubbles: true })); })()`)
 	}
@@ -189,13 +205,22 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 		typed("my draft"),
 		press("edit"),
 		poll(input+`.value === 'spec.pdf today' && document.querySelectorAll('[data-gfw-composer-token]').length === 1 && document.activeElement === `+input),
+		typed("work in progress"),
+		press("refresh"),
+		poll(displayedText+` === '[spec.pdf](/files/9) today (refreshed)' && `+input+`.value === 'work in progress'`),
+		press("edit-another"),
+		poll(input+`.value === 'another message'`),
 		press("cancel"),
 		poll(input+`.value === 'my draft' && document.querySelectorAll('[data-gfw-composer-token]').length === 0`),
 		press("edit"),
 		poll(input+`.value === 'spec.pdf today' && document.querySelector('[data-gfw-composer-send]')?.disabled === false`),
 		typed("spec.pdf tomorrow"),
 		chromedp.Click(chromedp.CSS(`[data-gfw-composer-send]`)),
-		poll(`document.querySelector('[data-gfw-text]')?.textContent === '[spec.pdf](/files/9) tomorrow' && `+input+`.value === 'my draft'`),
+		poll(displayedText+` === '[spec.pdf](/files/9) tomorrow' && `+input+`.value === 'my draft'`),
+		press("refresh"),
+		poll(displayedText+` === '[spec.pdf](/files/9) tomorrow (refreshed)' && `+input+`.value === 'my draft'`),
+		chromedp.Click(chromedp.CSS(`[data-gfw-composer-send]`)),
+		poll(displayedText+` === '[spec.pdf](/files/9) tomorrow (refreshed) | New: my draft' && `+input+`.value === ''`),
 	)
 	if err != nil {
 		t.Fatalf("%v, browser errors %v, requests %v", err, session.Errors(), session.Requests())

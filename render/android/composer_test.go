@@ -27,7 +27,7 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`static String composerValueKey(JSONObject composer)`,
 		`static String composerSendLabel(JSONObject composer)`,
 		`static boolean composerCanSubmit(JSONObject composer, String raw, boolean canAct, boolean sending)`,
-		`static Map<String, String> composerActionValues(JSONObject composer, String raw)`,
+		`static Map<String, String> composerActionValues(JSONObject composer, String raw, String editID)`,
 		`static boolean composerIsNearBottom(int contentBottom, int scrollHeight, int paddingBottom, int scrollY, int thresholdPx)`,
 		`static boolean composerShouldAutoScrollOnRefresh(JSONObject composer, boolean didInitialAutoScroll, boolean pendingSendScroll, boolean nearBottom)`,
 		`if (composerHost != null) return composerHost;`,
@@ -37,7 +37,7 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`identify(composerInput, "native.composer.input");`,
 		`composerSend = button(composerSendLabel(composer), "native.composer.send", v -> submitComposer());`,
 		`EditorInfo.IME_ACTION_SEND`,
-		`composerActionValues(composer, raw)`,
+		`composerActionValues(composer, raw, sentEdit)`,
 		`if (composerInput != null) composerInput.setText("");`,
 		`scrollContentToBottom()`,
 		`consumeInitialComposerAutoScroll()`,
@@ -87,7 +87,7 @@ func TestAndroidComposerContracts(t *testing.T) {
 	submit := javaSectionBetween(t, text, "        void submitComposer() {", "        void syncComposerBar(")
 	clear := strings.Index(submit, `composerInput.setText("")`)
 	settled := strings.Index(submit, "null, null,")
-	admission := strings.Index(submit, "composerActionValues(composer, raw),\n                    null,")
+	admission := strings.Index(submit, "composerActionValues(composer, raw, sentEdit),\n                    null,")
 	if clear < 0 || settled < 0 || admission < 0 || clear < settled {
 		t.Errorf("submitComposer must clear the input only in mutate's settledAccepted callback:\n%s", submit)
 	}
@@ -304,10 +304,10 @@ public class ComposerHelpersFixture {
         check(composerAllowsTextChange("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", 3), "an oversized draft can be shortened");
         check(!composerAllowsTextChange("a", "a\u0301", 1), "combining marks count separately");
 
-        Map<String, String> defValues = composerActionValues(def, "  Hello Android  ");
-        check(defValues.size() == 1 && "Hello Android".equals(defValues.get("body")), "default payload: " + defValues);
-        Map<String, String> customValues = composerActionValues(custom, "  Ship it\n");
-        check(customValues.size() == 1 && "Ship it".equals(customValues.get("message")), "custom payload: " + customValues);
+        Map<String, String> defValues = composerActionValues(def, "  Hello Android  ", "");
+        check(defValues.size() == 2 && "Hello Android".equals(defValues.get("body")) && "".equals(defValues.get("_gfw_composer_edit")), "default payload: " + defValues);
+        Map<String, String> customValues = composerActionValues(custom, "  Ship it\n", "");
+        check(customValues.size() == 2 && "Ship it".equals(customValues.get("message")), "custom payload: " + customValues);
 
         JSONObject legacy = new JSONObject("{\"action\":\"send\"}");
         check("body".equals(composerValueKey(legacy)), "omitted valueKey falls back to body");
@@ -350,7 +350,7 @@ public class ComposerHelpersFixture {
         check(composerIsMultiline(multi) && composerUsesCardLayout(multi), "multiline composer uses card layout");
         check(!composerEditorActionSubmits(4, 4, false, true), "multiline composer never submits on IME action");
         check(!composerEditorActionSubmits(0, 4, true, true), "multiline composer Enter inserts newline instead of sending");
-        Map<String, String> multiValues = composerActionValues(multi, "  Line 1\nLine 2  ");
+        Map<String, String> multiValues = composerActionValues(multi, "  Line 1\nLine 2  ", "");
         check("Line 1\nLine 2".equals(multiValues.get("body")), "multiline payload preserves internal newline: " + multiValues);
         check(!composerCanSubmit(multi, " \n\t\n ", true, false), "whitespace/newline-only multiline text must not submit");
 
@@ -408,6 +408,8 @@ public class ComposerHelpersFixture {
 
         JSONObject edit = new JSONObject(` + renderComposer("edit") + `);
         check("m4".equals(composerEditID(edit)) && composerEditID(def).isEmpty() && composerEditID(null).isEmpty(), "edit id");
+        check("m4".equals(composerActionValues(edit, "", "m4").get("_gfw_composer_edit")), "send captures the active edit id");
+        check("".equals(composerActionValues(edit, "draft", "").get("_gfw_composer_edit")), "the restored draft does not carry the screen's old edit id");
         check(composerCanSubmit(edit, " ", true, false) && !composerCanSubmit(edit, "", true, true), "allowEmpty sends without text");
         check("keep".equals(composerEditStep("", "", "")), "no edit leaves the draft");
         check("begin".equals(composerEditStep("m4", "", "")), "a new id begins an edit");

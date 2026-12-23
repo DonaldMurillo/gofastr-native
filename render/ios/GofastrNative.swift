@@ -4083,7 +4083,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let sentEdit = composerBar?.editID
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
         composerBar?.setSending(true)
-        perform(composer.action, extraValues: [valueKey: trimmed]) { [weak self] succeeded in
+        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self] succeeded in
             guard let self else { return }
             self.composerBar?.setSending(false)
             if succeeded {

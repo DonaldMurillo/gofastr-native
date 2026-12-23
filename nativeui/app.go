@@ -997,7 +997,7 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
 			return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
 		}
-		if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" {
+		if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey {
 			return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
 		}
 		if strings.TrimSpace(composer.SendLabel) == "" || !uitext.Plain(composer.SendLabel, 64) {

@@ -2539,8 +2539,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (sent.isEmpty()) return active.isEmpty() ? "clear" : "drop";
         return sent.equals(active) ? "restore" : "keep";
     }
-    static Map<String, String> composerActionValues(JSONObject composer, String raw) {
-        return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
+    static Map<String, String> composerActionValues(JSONObject composer, String raw, String editID) {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put(composerValueKey(composer), composerTrimmedPayload(raw));
+        values.put("_gfw_composer_edit", editID);
+        return values;
     }
     static int composerPinnedScrollY(int contentBottom, int scrollHeight, int paddingBottom) {
         return Math.max(0, contentBottom - scrollHeight + paddingBottom);
@@ -3599,7 +3602,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             // Keep the text until complete confirms the send: a handler
             // validation error must leave the message for the user to fix.
             mutate(this, "action", JSON.object("action", composer.optString("action")),
-                    composerActionValues(composer, raw),
+                    composerActionValues(composer, raw, sentEdit),
                     null,
                     () -> {
                         composerSending = false;
