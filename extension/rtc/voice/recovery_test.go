@@ -1,8 +1,10 @@
 package voice_test
 
 import (
+	"encoding/json"
 	"io"
 	"net"
+	"regexp"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/pion/webrtc/v4"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc/voice"
+	"github.com/DonaldMurillo/gofastr-native/internal/wsclient"
 )
 
 // stuckSpeaker has a speaker that does not answer until release is closed.
@@ -100,30 +103,32 @@ func (w wire) WriteTo(p []byte, to net.Addr) (int, error) {
 	return w.PacketConn.WriteTo(p, to)
 }
 
+func joinWithMediaCut(t *testing.T, r *room, name string, audio voice.Audio, cut *atomic.Bool) *voice.Call {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := webrtc.NewICEUDPMux(nil, wire{conn, cut})
+	t.Cleanup(func() { _ = mux.Close() })
+	settings := new(webrtc.SettingEngine)
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	settings.SetICEUDPMux(mux)
+	settings.SetICETimeouts(300*time.Millisecond, 600*time.Millisecond, 100*time.Millisecond)
+	c, err := voice.Join(voice.Config{URL: r.url(), AuthToken: name, Audio: audio, Settings: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(c.Close)
+	return c
+}
+
 func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 	r := newRoom(t)
 	var cut atomic.Bool
-	join := func(name string, audio voice.Audio) *voice.Call {
-		conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		mux := webrtc.NewICEUDPMux(nil, wire{conn, &cut})
-		t.Cleanup(func() { _ = mux.Close() })
-		settings := new(webrtc.SettingEngine)
-		settings.SetIncludeLoopbackCandidate(true)
-		settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
-		settings.SetICEUDPMux(mux)
-		settings.SetICETimeouts(300*time.Millisecond, 600*time.Millisecond, 100*time.Millisecond)
-		c, err := voice.Join(voice.Config{URL: r.url(), AuthToken: name, Audio: audio, Settings: settings})
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(c.Close)
-		return c
-	}
 	ada, bo := &tone{hertz: 440}, &tone{hertz: 700}
-	a, b := join("ada", ada), join("bo", bo)
+	a, b := joinWithMediaCut(t, r, "ada", ada, &cut), joinWithMediaCut(t, r, "bo", bo, &cut)
 	both := func() bool { return ada.level(700) > 3000 && bo.level(440) > 3000 }
 	eventually(t, "they hear each other", both)
 	for _, outage := range []time.Duration{1200 * time.Millisecond, 2 * time.Second, 5 * time.Second} {
@@ -136,4 +141,107 @@ func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 		cut.Store(false)
 		eventually(t, "sound returns after "+outage.String(), both)
 	}
+}
+
+func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
+	r := newRoom(t)
+	var cut atomic.Bool
+	call := joinWithMediaCut(t, r, "ada", &tone{hertz: 440}, &cut)
+	eventually(t, "Ada is in the call", func() bool { return call.State().Phase == voice.Connected })
+	socket, err := wsclient.Dial(t.Context(), r.url(), "legacy", 64*1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(socket.CloseImmediate)
+	settings := new(webrtc.SettingEngine)
+	settings.SetIncludeLoopbackCandidate(true)
+	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
+	pc, err := webrtc.NewAPI(webrtc.WithSettingEngine(*settings)).NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pc.Close() })
+	var packets atomic.Int64
+	pc.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
+		for {
+			if _, _, err := track.ReadRTP(); err != nil {
+				return
+			}
+			packets.Add(1)
+		}
+	})
+	sendSignal := func(kind string, data any) error {
+		out, err := json.Marshal(map[string]any{"kind": "signal", "to": "p-ada", "type": kind, "data": data})
+		if err != nil {
+			return err
+		}
+		return socket.WriteText(string(out))
+	}
+	pc.OnICECandidate(func(candidate *webrtc.ICECandidate) {
+		if candidate != nil {
+			_ = sendSignal("ice", map[string]any{"candidate": candidate.ToJSON()})
+		}
+	})
+	var offers atomic.Int64
+	var replaced atomic.Bool
+	done := make(chan struct{})
+	t.Cleanup(func() { socket.CloseImmediate(); <-done })
+	go func() {
+		defer close(done)
+		// Like an existing client, this peer answers on its original connection
+		// and sends only the standard SDP field in its answer.
+		fingerprint := regexp.MustCompile(`(?m)^a=fingerprint:[^\r\n]+`)
+		var remoteFingerprint string
+		for {
+			raw, _, err := socket.ReadText()
+			if err != nil {
+				return
+			}
+			var message struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Type string `json:"type"`
+					Data struct {
+						SDP       webrtc.SessionDescription `json:"sdp"`
+						Candidate webrtc.ICECandidateInit   `json:"candidate"`
+					} `json:"data"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal([]byte(raw), &message) != nil || message.Type != "signal" {
+				continue
+			}
+			data := message.Payload.Data
+			switch message.Payload.Type {
+			case "ice":
+				_ = pc.AddICECandidate(data.Candidate)
+			case "offer":
+				id := fingerprint.FindString(data.SDP.SDP)
+				if remoteFingerprint != "" && remoteFingerprint != id {
+					replaced.Store(true)
+					return
+				}
+				remoteFingerprint = id
+				if err := pc.SetRemoteDescription(data.SDP); err != nil {
+					return
+				}
+				answer, err := pc.CreateAnswer(nil)
+				if err != nil || pc.SetLocalDescription(answer) != nil {
+					return
+				}
+				offers.Add(1)
+				if sendSignal("answer", map[string]any{"sdp": pc.LocalDescription()}) != nil {
+					return
+				}
+			}
+		}
+	}()
+	eventually(t, "the legacy peer hears Ada", func() bool { return packets.Load() >= 5 })
+	cut.Store(true)
+	eventually(t, "recovery retries during the outage", func() bool { return offers.Load() >= 3 || replaced.Load() })
+	if replaced.Load() {
+		t.Fatal("recovery replaced the established connection of a legacy peer")
+	}
+	before := packets.Load()
+	cut.Store(false)
+	eventually(t, "audio returns on the original connection", func() bool { return packets.Load() >= before+5 })
 }
