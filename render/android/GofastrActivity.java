@@ -2539,6 +2539,51 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (sent.isEmpty()) return active.isEmpty() ? "clear" : "drop";
         return sent.equals(active) ? "restore" : "keep";
     }
+    /** The input as ComposerEditState sees it. draft returns a copy that keeps its spans. */
+    interface ComposerField {
+        CharSequence draft();
+        void show(CharSequence text);
+        void clear();
+    }
+    /** Which edit a composer shows, and the unsent draft that comes back after it. */
+    static final class ComposerEditState {
+        private String editing = "", ended = "";
+        private CharSequence aside;
+        /** The ID a send carries, empty for a new message. */
+        String editing() { return editing; }
+        /** Follows the edit of a new screen. True when the field has to show its content. */
+        boolean follow(String wanted, ComposerField field) {
+            String step = composerEditStep(wanted, editing, ended);
+            if (!wanted.equals(ended)) ended = "";
+            if (field == null || step.equals("keep")) return false;
+            if (step.equals("restore")) {
+                restore(field);
+                return false;
+            }
+            if (editing.isEmpty()) aside = field.draft();
+            editing = wanted;
+            return true;
+        }
+        /** Settles a confirmed send, where sent is what editing returned at Send. */
+        void sent(String sent, ComposerField field) {
+            switch (composerSentStep(sent, editing)) {
+                case "clear": field.clear(); break;
+                case "drop": aside = null; break;
+                case "restore": ended = sent; restore(field); break;
+                default: break;
+            }
+        }
+        void reset() {
+            editing = ended = "";
+            aside = null;
+        }
+        private void restore(ComposerField field) {
+            CharSequence draft = aside == null ? "" : aside;
+            editing = "";
+            aside = null;
+            field.show(draft);
+        }
+    }
     static Map<String, String> composerActionValues(JSONObject composer, String raw, String editID) {
         Map<String, String> values = new LinkedHashMap<>();
         values.put(composerValueKey(composer), composerTrimmedPayload(raw));
@@ -2598,8 +2643,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
         String composerActionsSignature = "";
-        String composerEditing = "", composerEditEnded = "";
-        android.text.SpannableStringBuilder composerDraftAside;
+        final ComposerEditState composerEdits = new ComposerEditState();
+        final ComposerField composerField = new ComposerField() {
+            @Override public CharSequence draft() {
+                Editable draft = composerInput.getText();
+                return draft == null ? null : new android.text.SpannableStringBuilder(draft);
+            }
+            @Override public void show(CharSequence text) { setComposerText(text); }
+            @Override public void clear() { if (composerInput != null) composerInput.setText(""); }
+        };
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending, composerCardMode, composerMultilineMode;
         View displayRoot() {
             if (composerHost != null) return composerHost;
@@ -3532,18 +3584,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void syncComposerEdit(JSONObject composer) {
             String wanted = composerEditID(composer);
-            String step = composerEditStep(wanted, composerEditing, composerEditEnded);
-            if (!wanted.equals(composerEditEnded)) composerEditEnded = "";
-            if (composerInput == null || step.equals("keep")) return;
-            if (step.equals("restore")) {
-                restoreComposerDraft();
-                return;
-            }
-            if (composerEditing.isEmpty()) {
-                Editable draft = composerInput.getText();
-                composerDraftAside = draft == null ? null : new android.text.SpannableStringBuilder(draft);
-            }
-            composerEditing = wanted;
+            if (!composerEdits.follow(wanted, composerInput == null ? null : composerField)) return;
             android.text.SpannableStringBuilder content = new android.text.SpannableStringBuilder();
             JSONArray parts = composer.optJSONObject("edit").optJSONArray("content");
             for (int i = 0; parts != null && i < parts.length(); i++) {
@@ -3563,17 +3604,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             setComposerText(content);
             EditText input = composerInput;
             input.post(() -> {
-                if (input != composerInput || !wanted.equals(composerEditing) || !input.isEnabled() || this != current) return;
+                if (input != composerInput || !wanted.equals(composerEdits.editing()) || !input.isEnabled() || this != current) return;
                 input.requestFocus();
                 android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (keyboard != null) keyboard.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
             });
-        }
-        void restoreComposerDraft() {
-            CharSequence draft = composerDraftAside == null ? "" : composerDraftAside;
-            composerEditing = "";
-            composerDraftAside = null;
-            setComposerText(draft);
         }
         private void setComposerText(CharSequence text) {
             if (composerInput == null) return;
@@ -3596,7 +3631,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String raw = composerSerializedInput();
             if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
             dismissComposerTriggerUI(false);
-            final String sentEdit = composerEditing;
+            final String sentEdit = composerEdits.editing();
             composerSending = true;
             updateComposerSendState();
             // Keep the text until complete confirms the send: a handler
@@ -3611,12 +3646,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     null, null,
                     () -> {
                         composerSending = false;
-                        switch (composerSentStep(sentEdit, composerEditing)) {
-                            case "clear": if (composerInput != null) composerInput.setText(""); break;
-                            case "drop": composerDraftAside = null; break;
-                            case "restore": composerEditEnded = sentEdit; restoreComposerDraft(); break;
-                            default: break;
-                        }
+                        composerEdits.sent(sentEdit, composerField);
                         composerActiveTrigger = null;
                         composerDismissedTriggerKey = "";
                         composerLastActionTriggerKey = "";
@@ -3659,9 +3689,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerCardMode = false;
                     composerMultilineMode = false;
                     composerSending = false;
-                    composerEditing = "";
-                    composerEditEnded = "";
-                    composerDraftAside = null;
+                    composerEdits.reset();
                 }
                 return;
             }

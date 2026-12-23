@@ -83,27 +83,26 @@ func TestAndroidComposerContracts(t *testing.T) {
 	// The admission callback runs before complete reports a handler
 	// validation error, so the text may only be cleared by the settled one.
 	submit := javaSectionBetween(t, text, "        void submitComposer() {", "        void syncComposerBar(")
-	clear := strings.Index(submit, `composerInput.setText("")`)
+	confirm := strings.Index(submit, "\n                        composerEdits.sent(sentEdit, composerField);")
 	settled := strings.Index(submit, "null, null,")
 	admission := strings.Index(submit, "composerActionValues(composer, raw, sentEdit),\n                    null,")
-	if clear < 0 || settled < 0 || admission < 0 || clear < settled {
-		t.Errorf("submitComposer must clear the input only in mutate's settledAccepted callback:\n%s", submit)
+	if confirm < 0 || settled < 0 || admission < 0 || confirm < settled || strings.Contains(submit, `setText("")`) {
+		t.Errorf("submitComposer must settle the text only in mutate's settledAccepted callback:\n%s", submit)
 	}
-	if capture := strings.Index(submit, "final String sentEdit = composerEditing;"); capture < 0 || capture >= admission {
+	if capture := strings.Index(submit, "\n            final String sentEdit = composerEdits.editing();"); capture < 0 || capture >= admission {
 		t.Error("submitComposer must capture the active edit ID before dispatch")
 	}
-	settlement := javaSectionBetween(t, submit, "switch (composerSentStep(sentEdit, composerEditing)) {", "default: break;")
-	if !strings.Contains(settlement, `case "drop": composerDraftAside = null; break;`) {
-		t.Error("a confirmed new message must discard its saved draft if an edit opened while sending")
+	syncEdit := javaSectionBetween(t, text, "        void syncComposerEdit(", "        private void setComposerText(")
+	if !strings.Contains(syncEdit, "\n            if (!composerEdits.follow(wanted, composerInput == null ? null : composerField)) return;") {
+		t.Error("syncComposerEdit must follow the screen's edit")
 	}
-	if !strings.Contains(settlement, `case "restore": composerEditEnded = sentEdit; restoreComposerDraft(); break;`) {
-		t.Error("a confirmed edit must record its ID and restore the saved draft")
+	if !strings.Contains(text, "return draft == null ? null : new android.text.SpannableStringBuilder(draft);") {
+		t.Error("the draft set aside must be a copy that keeps its spans")
 	}
-	syncEdit := javaSectionBetween(t, text, "        void syncComposerEdit(", "        void restoreComposerDraft()")
-	saveDraft := javaSectionBetween(t, syncEdit, "if (composerEditing.isEmpty()) {", "}")
-	if !strings.Contains(saveDraft, "Editable draft = composerInput.getText();") ||
-		!strings.Contains(saveDraft, "composerDraftAside = draft == null ? null : new android.text.SpannableStringBuilder(draft);") {
-		t.Error("syncComposerEdit must copy the live draft with its spans when first entering an edit")
+	for call, count := range map[string]int{"composerEdits.follow(": 1, "composerEdits.sent(": 1, "composerEdits.reset(": 1, "composerEdits.editing(": 2} {
+		if got := strings.Count(text, call); got != count {
+			t.Errorf("GofastrActivity.java calls %s %d times, want %d", call, got, count)
+		}
 	}
 	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
 		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
@@ -113,7 +112,7 @@ func TestAndroidComposerContracts(t *testing.T) {
 		t.Errorf("a live view patch must follow the bottom like a full refresh does:\n%s", patched)
 	}
 	syncBar := javaSectionBetween(t, text, "        void syncComposerBar(", "        void reconcileComponents()")
-	if !strings.Contains(syncBar, "syncComposerEdit(composer);") {
+	if !strings.Contains(syncBar, "\n            syncComposerEdit(composer);") {
 		t.Error("syncComposerBar must reconcile the active edit with the current screen")
 	}
 	bindHeader := strings.LastIndex(syncBar, "composerHeaderTree.bindNode(")
@@ -440,6 +439,51 @@ public class ComposerHelpersFixture {
         check("keep".equals(composerSentStep("m4", "")), "a late confirmation keeps the restored draft");
         JSONObject scrolls = new JSONObject("{\"autoScroll\":true}");
         check(composerSendScrolls("", scrolls) && !composerSendScrolls("m4", scrolls) && !composerSendScrolls("", null), "only a new message scrolls to the bottom");
+
+        // The field and the edit state together, as the activity uses them.
+        final StringBuilder shown = new StringBuilder("draft");
+        ComposerField field = new ComposerField() {
+            public CharSequence draft() { return shown.toString(); }
+            public void show(CharSequence text) { shown.setLength(0); shown.append(text); }
+            public void clear() { shown.setLength(0); }
+        };
+        ComposerEditState edits = new ComposerEditState();
+        check(!edits.follow("", field) && edits.editing().isEmpty() && shown.toString().equals("draft"), "no edit leaves the field alone");
+        check(edits.follow("m4", field) && edits.editing().equals("m4"), "an edit begins and a send carries its id");
+        field.show("message four");
+        check(!edits.follow("m4", field) && shown.toString().equals("message four"), "a refresh keeps the typed text");
+        check(edits.follow("m5", field) && edits.editing().equals("m5"), "another edit replaces the first");
+        field.show("message five");
+        check(!edits.follow("", field) && edits.editing().isEmpty() && shown.toString().equals("draft"), "cancelling after two edits brings the first draft back: " + shown);
+
+        check(edits.follow("m4", field), "edit again");
+        field.show("changed");
+        edits.sent("m4", field);
+        check(edits.editing().isEmpty() && shown.toString().equals("draft"), "a saved edit brings the draft back: " + shown);
+        check(!edits.follow("m4", field) && shown.toString().equals("draft"), "a late screen does not reopen the saved edit");
+        check(!edits.follow("m4", field) && shown.toString().equals("draft"), "nor does the next late screen");
+        check(!edits.follow("", field) && shown.toString().equals("draft"), "the screen without the edit keeps the draft");
+        check(edits.follow("m4", field), "the same id can be edited later");
+        field.show("changed twice");
+
+        edits.sent("", field);
+        check(edits.editing().equals("m4") && shown.toString().equals("changed twice"), "confirming an earlier message leaves the edit alone");
+        check(!edits.follow("", field) && shown.length() == 0, "the draft that was sent does not come back: " + shown);
+
+        field.show("new message");
+        edits.sent("", field);
+        check(shown.length() == 0, "a sent message clears the field");
+        field.show("next draft");
+        edits.sent("m4", field);
+        check(shown.toString().equals("next draft"), "a late confirmation keeps the text");
+
+        check(!edits.follow("m6", null) && edits.editing().isEmpty(), "without a field no edit begins");
+        check(edits.follow("m6", field), "it begins once there is one");
+        edits.sent("m6", field);
+        edits.reset();
+        check(edits.follow("m6", field), "a composer that was removed starts over");
+        edits.reset();
+        check(edits.editing().isEmpty() && !edits.follow("", field), "reset forgets the edit");
         System.out.println("PASS");
     }
 }

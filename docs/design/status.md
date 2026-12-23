@@ -4,8 +4,9 @@
 
 - **Voice calls without a WebView** (`extension/rtc/voice`): a Go program on
   Windows, macOS or Linux joins the same rooms as `extension/rtc`, with the
-  default microphone and speaker. Voice only, at 8 kHz. Simultaneous media loss
-  and interruption during audio startup have [known limitations](../rtc.md#voice-calls-without-a-webview).
+  default microphone and speaker. Voice only, at 8 kHz. When both sides lose
+  the media path, one side offers a new connection until sound returns. The
+  microphone closes when the call ends, also when the speaker does not answer.
 - **Editing in the composer** (`nativeui`, UIKit, Android, WebView): `Composer.Edit`
   shows existing text and brings the unsent draft back afterwards. A send carries
   the active edit ID, with an empty ID for a new message. The draft is in memory
@@ -26,8 +27,12 @@
   from starting ("adhoc signed but contains restricted entitlements").
 - **Verification, voice**: a microphone and speaker on Windows, and calls with
   Chromium. On macOS `TestSystemAudio` passed with a real microphone and speaker,
-  without a call. Real audio devices on Linux, Firefox, Safari and calls with the
-  phone extension are **NOT RUN**.
+  without a call. On Linux it passed with PulseAudio and a null sink. Losing the
+  media path is tested between two Go peers on loopback. A speaker that hangs is
+  tested with a test device, and was also run on Linux by killing PulseAudio 5 to
+  500 ms into a call: `Close` returned after 3 seconds. Real audio devices on
+  Linux, media loss with a browser, Firefox, Safari and calls with the phone
+  extension are **NOT RUN**.
 - **Verification, composer**: `TestComposerEditAndAllowEmpty` (Go),
   `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
   `TestUIKitComposerRuntime` (Mac Catalyst). In an app on an Android emulator
