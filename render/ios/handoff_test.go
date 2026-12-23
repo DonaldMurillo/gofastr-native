@@ -37,12 +37,13 @@ func TestSystemHandoffSwiftContracts(t *testing.T) {
 	add(handoff.Request{Operation: handoff.Mail}, "mailto:")
 	add(handoff.Request{Operation: handoff.Mail, Recipient: "demo+tag@example.invalid", Subject: "A & B", Body: "é=1#2"},
 		"mailto:demo%2Btag@example.invalid?subject=A%20%26%20B&body=%C3%A9%3D1%232")
+	add(handoff.Request{Operation: handoff.SMS, Body: "👩\u200d💻"}, "sms:&body=%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB")
 	for _, bad := range []handoff.Request{
 		{Operation: handoff.Dial}, {Operation: handoff.Dial, Number: "*21*5550101#"}, {Operation: handoff.Dial, Number: "5550101", Body: "Hi"},
 		{Operation: handoff.Dial, Number: "1234567890123456"}, {Operation: handoff.Dial, Number: "911\n"},
 		{Operation: handoff.SMS, Number: "5550101&body=x"}, {Operation: handoff.SMS, Subject: "Hi"},
 		{Operation: handoff.Mail, Recipient: "a@example.invalid?bcc=b@example.invalid"}, {Operation: handoff.Mail, Recipient: "a@example.invalid,b@example.invalid"},
-		{Operation: handoff.Mail, Number: "5550101"}, {Operation: handoff.Mail, Body: "two\nlines"},
+		{Operation: handoff.Mail, Number: "5550101"}, {Operation: handoff.Mail, Body: "two\nlines"}, {Operation: handoff.SMS, Body: "\u0085"},
 	} {
 		add(bad, "")
 	}
