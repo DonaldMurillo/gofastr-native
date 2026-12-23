@@ -119,7 +119,7 @@ final class FormControls {
         input.setCursorVisible(false);
     }
 
-    private static TextView newErrorView(Context context, Stylist stylist, String key) {
+    static TextView newErrorView(Context context, Stylist stylist, String key) {
         TextView error = new TextView(context);
         error.setText("");
         error.setVisibility(View.GONE);
