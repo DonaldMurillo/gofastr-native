@@ -364,7 +364,7 @@ func validateFieldSubmission(fields []Field, values map[string]string, required,
 }
 
 func invalidComponents(fields map[string]string) *ActionError {
-	return &ActionError{Code: "validation", Message: "Check the submitted controls and records.", Fields: fields, Err: ErrInvalidValues}
+	return &ActionError{Code: "validation", Message: "Check the form and try again.", Fields: fields, Err: ErrInvalidValues}
 }
 
 func listRows(list List) map[string]bool {
@@ -514,6 +514,10 @@ func checkSubmittedSelection(selection *Selection, available map[string]bool, va
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
 	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
 		// Render has already applied the ValueKey and MaxLength defaults.
+		editID, identified := values[ComposerEditValueKey]
+		if (!identified && composer.Edit != nil) || (editID != "" && (composer.Edit == nil || composer.Edit.ID != editID)) {
+			return Action{}, invalidComponents(map[string]string{composer.ValueKey: "This edit is no longer available."})
+		}
 		if text, ok := values[composer.ValueKey]; ok {
 			if !utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength {
 				return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})

@@ -149,7 +149,7 @@ final class MobileTypedControl: UIStackView {
             set.titleLabel?.font = .preferredFont(forTextStyle: .body)
             set.titleLabel?.adjustsFontForContentSizeCategory = true
             set.accessibilityIdentifier = "native.field.\(field.key).set"
-            set.addTarget(self, action: #selector(dateChanged), for: .touchUpInside)
+            set.addTarget(self, action: #selector(dateStarted), for: .touchUpInside)
             set.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             addArrangedSubview(set)
             clear.setTitle("Clear", for: .normal)
@@ -342,6 +342,11 @@ final class MobileTypedControl: UIStackView {
         guard enabled, field.disabled != true else { update(); return }
         storedValue = toggle.isOn ? "true" : "false"
         changed?()
+    }
+
+    @objc private func dateStarted() {
+        picker.setDate(MobileFieldDate.start(), animated: false)
+        dateChanged()
     }
 
     @objc private func dateChanged() {

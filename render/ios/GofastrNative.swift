@@ -1138,8 +1138,8 @@ public final class GofastrNativeRenderer {
         let outcome = startOutcome
         let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("app", isDirectory: true).path
-        // Export the device zone before backend.start so Go code that reads TZ or
-        // initializes time.Local during startup sees the device's local time zone.
+        // For C libraries that read TZ. Go does not use it on iOS:
+        // internal/localzone sets time.Local when the process loads.
         setenv("TZ", TimeZone.current.identifier, 0)
         host.queue.async {
             do { try backend.start(directory) } catch { outcome.error = error }
@@ -1224,6 +1224,34 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
     private var composerReturnsToBottom = false
+    /// An AutoScroll screen stays at its newest content from opening until the reader scrolls.
+    private var composerFollowsBottom = true
+    /// A smooth scroll waits for the next run loop, so layout must not jump there first.
+    private var composerSmoothScrollPending = false
+    private var composerFollowed: ComposerFollowedLayout?
+
+    private struct ComposerFollowedLayout {
+        weak var scroll: UIScrollView?
+        var contentHeight: CGFloat
+        var viewportHeight: CGFloat
+        var topInset: CGFloat
+        var bottomInset: CGFloat
+        var offsetY: CGFloat
+
+        init(_ scroll: UIScrollView) {
+            self.scroll = scroll
+            contentHeight = scroll.contentSize.height
+            viewportHeight = scroll.bounds.height
+            topInset = scroll.adjustedContentInset.top
+            bottomInset = scroll.adjustedContentInset.bottom
+            offsetY = scroll.contentOffset.y
+        }
+
+        func sameSizes(as other: Self) -> Bool {
+            scroll === other.scroll && contentHeight == other.contentHeight && viewportHeight == other.viewportHeight
+                && topInset == other.topInset && bottomInset == other.bottomInset
+        }
+    }
     private var progressView: MobileProgressView?
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
@@ -1235,6 +1263,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
     private var fieldErrors: [String: UILabel] = [:]
+    /// The topmost view of each field, for scrolling to it with its error.
+    private var fieldTops: [String: UIView] = [:]
+    /// Speaks why an action was refused. Checks replace it to read the text.
+    var announceFailure: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     private var groupedCards: [MobileGroupedCardView] = []
     private static let groupedControlKinds: Set<String> = ["select", "combobox", "toggle", "date", "time"]
     private var detailsGroup: MobileDisclosureGroup?
@@ -1408,9 +1440,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             syncComposerScrollViewportIfNeeded(scroll)
         }
         if !didInitialAutoScroll, screen.composer?.autoScroll == true,
-           let scroll = activeScrollView, scroll.bounds.height > 0, scroll.contentSize.height > 0 {
-            didInitialAutoScroll = true
-            scrollContentToBottom(animated: false)
+           let scroll = activeScrollView, scroll.bounds.height > 0 {
+            // The content is laid out after this pass. Without it the first scroll waits for viewDidAppear.
+            scroll.layoutIfNeeded()
+            if !didInitialAutoScroll, scroll.contentSize.height > 0 {
+                didInitialAutoScroll = true
+                pinComposerScroll(scroll, animated: false)
+            }
         }
         observeViewport()
     }
@@ -1460,6 +1496,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.dispose()
         if viewTreeHost != nil, screen.composer?.autoScroll == true, let scroll = activeScrollView {
             composerReturnsToBottom = isScrollNearBottom(scroll)
+            if !composerReturnsToBottom { composerFollowsBottom = false }
         }
         viewTreeHost?.dispose()
         if screen.theme?.fullBleed == true {
@@ -2390,6 +2427,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             status.removeFromSuperview()
             inputs.removeAll()
             fieldErrors.removeAll()
+            fieldTops.removeAll()
             loadMore = nil
             filterHeader = nil
             table?.removeFromSuperview()
@@ -3242,6 +3280,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         error.isHidden = true
         error.accessibilityIdentifier = "native.field.\(field.key).error"
         fieldErrors[field.key] = error
+        fieldTops[field.key] = rowView
         card.addRow(rowView, errorLabel: error)
     }
 
@@ -3353,7 +3392,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             input.setContentHuggingPriority(.required, for: .horizontal)
             if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { row.axis = .vertical; row.alignment = .fill }
             stack.addArrangedSubview(row)
-        } else { stack.addArrangedSubview(input) }
+            fieldTops[field.key] = row
+        } else {
+            stack.addArrangedSubview(input)
+            fieldTops[field.key] = label.superview == nil ? input : label
+        }
         let error = UILabel()
         error.font = .preferredFont(forTextStyle: .footnote)
         error.adjustsFontForContentSizeCategory = true
@@ -3420,6 +3463,34 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             label.isHidden = errors[key]?.isEmpty != false
         }
         sizeListHeader()
+    }
+
+    /// False for a field in a collapsed group, such as a list's filters.
+    private func showsFieldError(_ key: String) -> Bool {
+        var next: UIView? = fieldErrors[key]
+        guard next != nil else { return false }
+        while let current = next, current !== view {
+            if current.isHidden { return false }
+            next = current.superview
+        }
+        return next != nil
+    }
+
+    /// The form's scroll view ends at the keyboard, so its bounds are the part
+    /// people can see. The keyboard stays up and keeps its field.
+    private func revealFirstFieldError() {
+        guard let scroll = contentScroll, let key = fields.first(where: { showsFieldError($0.key) })?.key,
+              let error = fieldErrors[key], let top = fieldTops[key] else { return }
+        view.layoutIfNeeded()
+        var target = top.convert(top.bounds, to: scroll).union(error.convert(error.bounds, to: scroll)).insetBy(dx: 0, dy: -12)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).height
+        if target.height > visible {
+            // A field taller than the space keeps its error in view.
+            target = CGRect(x: target.minX, y: target.maxY - visible, width: target.width, height: visible)
+        }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25) {
+            scroll.scrollRectToVisible(target, animated: false)
+        }
     }
 
     private func buildFilePreview(_ preview: MobileFilePreview) {
@@ -3668,6 +3739,36 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, let scroll, self.activeScrollView === scroll else { return }
             self.syncComposerScrollViewportIfNeeded(scroll, previousHeight: oldHeight)
         }
+        scroll.onLayout = { [weak self, weak scroll] in
+            guard let self, let scroll, self.activeScrollView === scroll else { return }
+            self.followComposerBottom(scroll)
+        }
+    }
+
+    /// Keeps an opening screen at its newest content while the content gets its
+    /// size. It ends when the reader scrolls: by a drag, or by a move up that no
+    /// size change explains, such as VoiceOver or a tap on the status bar.
+    private func followComposerBottom(_ scroll: UIScrollView) {
+        guard composerFollowsBottom, screen.composer?.autoScroll == true,
+              scroll.bounds.height > 0, scroll.contentSize.height > 0 else { return }
+        if scroll.isDragging || scroll.isDecelerating {
+            composerFollowsBottom = false
+            return
+        }
+        guard !scroll.isTracking else { return }
+        let current = ComposerFollowedLayout(scroll)
+        if let last = composerFollowed, last.scroll === scroll, last.topInset == current.topInset,
+           current.offsetY < last.offsetY - 0.5, !isScrollNearBottom(scroll, threshold: 1) {
+            composerFollowsBottom = false
+            return
+        }
+        if let last = composerFollowed, last.sameSizes(as: current) {
+            composerFollowed = current
+            return
+        }
+        guard !composerSmoothScrollPending || composerIsFillingIn(scroll) else { return }
+        didInitialAutoScroll = true
+        pinComposerScroll(scroll, animated: false)
     }
 
     private func syncComposerScrollViewportIfNeeded(
@@ -4021,12 +4122,12 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         let sentEdit = composerBar?.editID
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
         composerBar?.setSending(true)
-        perform(composer.action, extraValues: [valueKey: trimmed]) { [weak self] succeeded in
+        perform(composer.action, extraValues: [valueKey: trimmed, "_gfw_composer_edit": sentEdit ?? ""]) { [weak self] succeeded in
             guard let self else { return }
             self.composerBar?.setSending(false)
             if succeeded {
                 self.composerBar?.finishSend(of: sentEdit)
-                if self.screen.composer?.autoScroll == true {
+                if sentEdit == nil, self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
             }
@@ -4035,24 +4136,49 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func scrollContentToBottom(animated: Bool) {
         guard let scroll = activeScrollView else { return }
+        if animated { composerSmoothScrollPending = true }
         DispatchQueue.main.async { [weak self, weak scroll] in
-            guard let self, let scroll else { return }
+            guard let self else { return }
+            guard let scroll else {
+                self.composerSmoothScrollPending = false
+                return
+            }
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
-            self.applyComposerScrollInsets(to: scroll, keyboardOverlap: self.currentKeyboardOverlap)
-            self.lastObservedComposerScroll = scroll
-            if scroll.bounds.height > 0 {
-                self.lastComposerScrollHeight = scroll.bounds.height
-            }
-            self.lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
-            let maxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
-                contentHeight: scroll.contentSize.height,
-                viewportHeight: scroll.bounds.height,
-                topInset: scroll.adjustedContentInset.top,
-                bottomInset: scroll.adjustedContentInset.bottom
-            )
-            scroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: animated)
+            self.pinComposerScroll(scroll, animated: animated)
+            self.composerSmoothScrollPending = false
         }
+    }
+
+    private func pinComposerScroll(_ scroll: UIScrollView, animated: Bool) {
+        applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+        lastObservedComposerScroll = scroll
+        if scroll.bounds.height > 0 {
+            lastComposerScrollHeight = scroll.bounds.height
+        }
+        lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
+        let smooth = animated && !composerIsFillingIn(scroll)
+        scroll.setContentOffset(CGPoint(x: 0, y: composerBottomOffset(scroll)), animated: smooth)
+        composerFollowed = ComposerFollowedLayout(scroll)
+    }
+
+    private func composerBottomOffset(_ scroll: UIScrollView) -> CGFloat {
+        MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: scroll.contentSize.height,
+            viewportHeight: scroll.bounds.height,
+            topInset: scroll.adjustedContentInset.top,
+            bottomInset: scroll.adjustedContentInset.bottom
+        )
+    }
+
+    /// Whether the content is still arriving on an opening screen: before the
+    /// push ends, or more than half a page at once, as when it replaces a loading
+    /// state. A smooth scroll would run past it.
+    private func composerIsFillingIn(_ scroll: UIScrollView) -> Bool {
+        guard composerFollowsBottom else { return false }
+        if !liveVisible || composerBottomOffset(scroll) - scroll.contentOffset.y > scroll.bounds.height { return true }
+        guard let last = composerFollowed, last.scroll === scroll else { return false }
+        return scroll.contentSize.height - last.contentHeight > scroll.bounds.height / 2
     }
 
     private func addImages(to stack: UIStackView) {
@@ -4678,8 +4804,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.foreground.finish(identifier, restoreFocus: restoreFocus, preserveFocus: preserveFocus, completion: completion)
     }
 
-    private func failureMessage(_ error: MobileFailure, editor: MobileEditor?) -> String {
-        ([error.message] + ((editor?.fields ?? error.fields)?.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" } ?? [])).joined(separator: "\n")
+    /// The message, then each field error it does not repeat, in form order. A
+    /// field goes by its label, never its key. `besideFields` leaves out errors
+    /// that are visible at their field.
+    private func failureMessage(_ error: MobileFailure, editor: MobileEditor?, besideFields: Bool = false) -> String {
+        let errors = editor?.fields ?? error.fields ?? [:]
+        let labels = Dictionary(fields.map { ($0.key, $0.label) }, uniquingKeysWith: { first, _ in first })
+        var lines = error.message.isEmpty ? [] : [error.message]
+        for key in fields.map(\.key) + errors.keys.filter({ labels[$0] == nil }).sorted() {
+            guard let text = errors[key], !text.isEmpty, text != error.message, !(besideFields && showsFieldError(key)) else { continue }
+            let label = labels[key] ?? ""
+            let line = label.isEmpty ? text : "\(label): \(text)"
+            if !lines.contains(line) { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
@@ -4687,16 +4825,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingFocusRowID = nil
         if error.code == "unknown" || error.code == "internal" || error.code == "pending" { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
-        status.text = message
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
+        status.text = failureMessage(error, editor: editor, besideFields: true)
         if screen.list != nil {
             let anchor = listScrollAnchor()
             showList()
             restoreListScroll(anchor)
         }
         updateBack()
-        UIAccessibility.post(notification: .announcement, argument: message)
-        if screen.form == nil {
+        if screen.form != nil || presentedViewController != nil {
+            // VoiceOver reads an alert by itself.
+            announceFailure(message)
+        }
+        if screen.form != nil {
+            revealFirstFieldError()
+        } else {
             showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: message, "code": error.code, "fields": error.fields ?? [:]]))
         }
     }

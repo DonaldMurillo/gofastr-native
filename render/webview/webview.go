@@ -796,10 +796,12 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 	if token := middleware.TokenFromContext(ctx); token != "" {
 		children = append(children, hidden("_csrf", middleware.MaskCSRFToken(token)))
 	}
-	editing := ""
+	editing, editID := "", ""
 	if composer.Edit != nil {
 		editing = composer.Edit.Text()
+		editID = composer.Edit.ID
 	}
+	children = append(children, hidden(nativeui.ComposerEditValueKey, editID))
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",

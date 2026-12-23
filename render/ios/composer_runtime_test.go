@@ -5,7 +5,8 @@ import "testing"
 // TestUIKitComposerRuntime runs MobileComposerBar and NativeScreenController
 // on Mac Catalyst: send enabling, accessibility labels, the length limit,
 // clearing only after a confirmed send, composer actions committing, and
-// which revealed screens re-read after navigation and when overlays reappear.
+// which revealed screens re-read after navigation, when overlays reappear, and
+// that an opening chat starts at its newest message.
 func TestUIKitComposerRuntime(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, `
@@ -14,6 +15,7 @@ import UIKit
 final class ComposerBackend {
     private let lock = NSLock()
     private var sent: [String] = []
+    private var sentEditIDs: [String?] = []
     private var actionsFired: [String] = []
     private var kinds: [String] = []
     private var replies: [String: String] = [:]
@@ -25,6 +27,7 @@ final class ComposerBackend {
     func enableViewMode() { lock.withLock { viewMode = true } }
 
     var bodies: [String] { lock.withLock { sent } }
+    var editIDs: [String?] { lock.withLock { sentEditIDs } }
     var firedActions: [String] { lock.withLock { actionsFired } }
     var commands: [String] { lock.withLock { kinds } }
 
@@ -37,10 +40,12 @@ final class ComposerBackend {
             switch kind {
             case "action":
                 let action = request["action"] as? String ?? ""
-                let body = (request["values"] as? [String: String])?["body"] ?? ""
+                let values = request["values"] as? [String: String]
+                let body = values?["body"] ?? ""
                 var reply = #"{"version":1,"revision":0,"response":{"version":1}}"#
                 if action == "send" {
                     sent.append(body)
+                    sentEditIDs.append(values?["_gfw_composer_edit"])
                     if body == "reject" || body == "reject\nline2" {
                         // The runtime answers a handler validation error with
                         // both a response and an error, on action and complete.
@@ -361,6 +366,15 @@ enum ComposerChecks {
         wait("The confirmed send did not clear the field") { field.text == "" && !controller.navigationBlocked }
         precondition(backend.bodies == ["reject", "hello"], "the composer sends trimmed text")
         wait("The screen did not refresh after the send") { backend.commands.contains("render-screen") }
+
+        enter("draft", in: field, bar: bar)
+        let editingMessage = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","edit":{"id":"m4","content":[{"text":"message"}]}}"#.utf8))
+        bar.update(editingMessage)
+        enter("updated", in: field, bar: bar)
+        _ = bar.textFieldShouldReturn(field)
+        wait("The edited send did not restore the draft") { field.text == "draft" && !controller.navigationBlocked }
+        precondition(backend.bodies == ["reject", "hello", "updated"] && backend.editIDs == ["", "", "m4"],
+                     "the active edit ID must accompany the edited text only")
 
         // A refresh without a composer hides the bar.
         backend.removeComposer()
@@ -702,6 +716,93 @@ enum ComposerChecks {
         settle()
         precondition(abs(chatScroll().contentOffset.y - 100) < 1, "a chat left in history must return to the same place (got \(chatScroll().contentOffset.y))")
 
+        // An opening chat is at its newest message in its first layout, before the
+        // push ends, and stays there while its content gets its size.
+        for startsLoading in [false, true] {
+            let openingBackend = ComposerBackend()
+            openingBackend.enableViewMode()
+            let openingHost = host(openingBackend, root: "/chat")
+            let body = startsLoading
+                ? #"{"kind":"text","text":"Loading"}"#
+                : #"{"kind":"text","text":"First message"},{"kind":"spacer","style":{"height":1200}},{"kind":"text","text":"Latest"}"#
+            let openingReply = try decoder.decode(MobileReply.self, from: Data(#"""
+                {"version":1,"instance":"opening","screen":{"route":"/chat","title":"Tally",
+                 "view":{"kind":"scroll","id":"chat-scroll","axis":"vertical","children":[\#(body)]},
+                 "composer":{"action":"send","valueKey":"body","placeholder":"Message Tally…","autoScroll":true}}}
+                """#.utf8))
+            let opening = NativeScreenController(openingReply.screen!, host: openingHost, reply: openingReply)
+            opening.loadViewIfNeeded()
+            // Outside a window the keyboard guide leaves the content no height.
+            let openingBar = opening.view.subviews.compactMap { $0 as? MobileComposerBar }.first!
+            for c in opening.view.constraints where c.firstItem === openingBar && c.firstAttribute == .bottom { c.isActive = false }
+            openingBar.bottomAnchor.constraint(equalTo: opening.view.bottomAnchor).isActive = true
+            opening.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+            opening.viewWillAppear(false)
+            opening.view.layoutIfNeeded()
+
+            func views<T: UIView>(_ type: T.Type, in root: UIView) -> [T] {
+                (root as? T).map { [$0] } ?? root.subviews.flatMap { views(type, in: $0) }
+            }
+            let openingScroll = views(UIScrollView.self, in: opening.view).first { !($0 is UITextView) }!
+            precondition(openingScroll.bounds.height > 400, "the fixture must have a viewport")
+            func fromBottom() -> CGFloat {
+                MobileComposerScrollPolicy.pinnedContentOffsetY(
+                    contentHeight: openingScroll.contentSize.height,
+                    viewportHeight: openingScroll.bounds.height,
+                    topInset: openingScroll.adjustedContentInset.top,
+                    bottomInset: openingScroll.adjustedContentInset.bottom
+                ) - openingScroll.contentOffset.y
+            }
+            // UIKit marks changed views for layout itself only inside a window.
+            func layOut() {
+                func mark(_ root: UIView) { root.setNeedsLayout(); root.subviews.forEach(mark) }
+                mark(opening.view)
+                opening.view.layoutIfNeeded()
+            }
+            func heightConstraints(in root: UIView) -> [NSLayoutConstraint] {
+                root.constraints.filter { $0.firstAttribute == .height } + root.subviews.flatMap { heightConstraints(in: $0) }
+            }
+            func grow(by points: CGFloat) {
+                let spacer = heightConstraints(in: openingScroll).filter { $0.constant >= 1200 }
+                precondition(!spacer.isEmpty, "the fixture must have a sized spacer")
+                let height = openingScroll.contentSize.height
+                spacer.forEach { $0.constant += points }
+                layOut()
+                precondition(abs(openingScroll.contentSize.height - height - points) < 1, "the fixture must grow the content")
+            }
+
+            if startsLoading {
+                opening.viewDidAppear(false)
+                openingHost.mutationRevision += 1
+                opening.viewWillAppear(false)
+                // One source at a time, so that a layout lands between the new
+                // content and the scroll that follows it.
+                let end = Date().addingTimeInterval(5)
+                layOut()
+                while openingScroll.contentSize.height <= 1200, Date() < end {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
+                    layOut()
+                }
+                precondition(openingScroll.contentSize.height > 1200, "the loaded content did not arrive")
+                precondition(abs(fromBottom()) < 1, "content that replaces a loading state must show its newest message at once (\(fromBottom()) points away)")
+                settle()
+                precondition(abs(fromBottom()) < 1, "the newest message must stay in place after the loading state (\(fromBottom()) points away)")
+            } else {
+                precondition(openingScroll.contentSize.height > 1200, "the opening content must overflow")
+                precondition(abs(fromBottom()) < 1, "a chat must be at its newest message before the push ends (\(fromBottom()) points away)")
+            }
+            grow(by: 150)
+            precondition(abs(fromBottom()) < 1, "content that gets its size later must keep the newest message in place (\(fromBottom()) points away)")
+
+            // The reader scrolls up without a drag, as VoiceOver does.
+            openingScroll.contentOffset = CGPoint(x: 0, y: 100)
+            openingScroll.layoutIfNeeded()
+            grow(by: 200)
+            opening.viewDidAppear(false)
+            settle()
+            precondition(abs(openingScroll.contentOffset.y - 100) < 1, "a reader who scrolled up must stay in place (got \(openingScroll.contentOffset.y))")
+        }
+
         // Real-device keyboardLayoutGuide viewport-resize regression suite.
         // Replaces bar.bottomAnchor == keyboardLayoutGuide.topAnchor with an
         // explicit controllable bottom offset constraint so we can drive real
@@ -926,14 +1027,22 @@ enum ComposerChecks {
             race5Backend.commands.filter { $0 == "open" }.count > race5OpensBefore && !race5VC.navigationBlocked
         }
         settle()
+        // The reply names another scroll view, so look at the one now shown.
+        func shownScroll(_ root: UIView) -> UIScrollView? {
+            if let scroll = root as? UIScrollView, !(scroll is UITextView) { return scroll }
+            return root.subviews.lazy.compactMap(shownScroll).first
+        }
+        let race5Shown = shownScroll(race5VC.view)!
+        precondition(race5Shown !== race5Scroll && race5Shown.contentSize.height > race5Shown.bounds.height,
+            "Test 5: the refreshed chat must show a new, scrollable view")
         let race5Pinned = MobileComposerScrollPolicy.pinnedContentOffsetY(
-            contentHeight: race5Scroll.contentSize.height,
-            viewportHeight: race5Scroll.bounds.height,
-            topInset: race5Scroll.adjustedContentInset.top,
-            bottomInset: race5Scroll.adjustedContentInset.bottom
+            contentHeight: race5Shown.contentSize.height,
+            viewportHeight: race5Shown.bounds.height,
+            topInset: race5Shown.adjustedContentInset.top,
+            bottomInset: race5Shown.adjustedContentInset.bottom
         )
-        precondition(race5Scroll.contentOffset.y >= race5Pinned - 2,
-            "Test 5: explicit send while scrolled up must jump to bottom (got \(race5Scroll.contentOffset.y), want >= \(race5Pinned - 2))")
+        precondition(race5Shown.contentOffset.y >= race5Pinned - 2,
+            "Test 5: explicit send while scrolled up must jump to bottom (got \(race5Shown.contentOffset.y), want >= \(race5Pinned - 2))")
 
         // Header view, triggers (popover/sheet/action + queryAction), and styled inline tokens.
         let triggerJSON = #"""

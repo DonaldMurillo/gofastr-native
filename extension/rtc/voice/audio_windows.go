@@ -57,6 +57,10 @@ func monoFormat() *waveFormat {
 	return &waveFormat{tag: 1, channels: 1, rate: SampleRate, bytesPerSec: SampleRate * 2, blockAlign: 2, bits: 16}
 }
 
+// waveCall keeps pointer arguments valid while Find loads the DLL and Call
+// passes them to Windows.
+//
+//go:uintptrescapes
 func waveCall(what string, proc *windows.LazyProc, args ...uintptr) error {
 	if err := proc.Find(); err != nil {
 		return fmt.Errorf("voice: %s: %w", what, err)

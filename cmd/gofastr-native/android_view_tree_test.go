@@ -839,22 +839,6 @@ class ViewTreeFrames {
         String optString(String name, String fallback) { return get(name) instanceof String ? (String) get(name) : fallback; }
         long optLong(String name) { return get(name) instanceof Number ? ((Number) get(name)).longValue() : 0; }
     }
-    static class android {
-        static class view {
-            interface ViewParent { ViewParent getParent(); }
-        }
-    }
-    static class View implements android.view.ViewParent {
-        static final int VISIBLE = 0;
-        public android.view.ViewParent getParent() { return null; }
-        void setVisibility(int visibility) {}
-    }
-    static class EditText extends View {
-        void setError(String message) {}
-    }
-    static class FormControls {
-        interface FieldControl { void setError(String message); }
-    }
     static class Log {
         static void w(String tag, String message) {}
     }
@@ -902,15 +886,13 @@ class ViewTreeFrames {
         final Tree viewTree = new Tree();
         final Map<String,ComponentSlot> components = new HashMap<>();
         final ArrayDeque<QueuedViewAction> queuedViewActions = new ArrayDeque<>();
-        final Map<String, View> controls = new HashMap<>();
-        final Map<String, FormControls.FieldControl> fieldControls = new HashMap<>();
-        View detailsPanel;
-        JSONObject lastError;
+        JSONObject lastError, fieldErrors;
         long revision;
         String instance = "instance";
         boolean busy, uncertain, retired;
         Frame() { screen.put("view", true); }
         void status(String message) {}
+        void showFieldErrors(String message, JSONObject errors) { fieldErrors = errors; }
         void bind() {
 `+callbacks+`
         }
@@ -976,8 +958,19 @@ class ViewTreeFrames {
         visible.viewTree.action.accept("before-error", Map.of());
         check(visible.queuedViewActions.size() == 1, "expected to queue input before an error");
         JSONObject rejected = new JSONObject();
-        rejected.put("error", new JSONObject());
+        JSONObject error = new JSONObject();
+        JSONObject fields = new JSONObject();
+        fields.put("date", "Choose a date");
+        error.put("fields", fields);
+        rejected.put("error", error);
         check(host.error(rejected, visible) && visible.queuedViewActions.isEmpty(), "error did not discard queued input");
+        check(visible.fieldErrors == fields, "error fields did not reach the frame");
+        visible.fieldErrors = null;
+        rejected.put("revision", 7L);
+        visible.revision = 8;
+        check(host.error(rejected, visible) && visible.fieldErrors == null, "errors of older text were shown at newer text");
+        visible.revision = 7;
+        check(host.error(rejected, visible) && visible.fieldErrors == fields, "errors of the current text were not shown");
         int sent = host.events.size();
         host.settle(visible, new JSONObject());
         check(host.events.size() == sent && host.refreshes == 1, "settlement after an error replayed old queued input");

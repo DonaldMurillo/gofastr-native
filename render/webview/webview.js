@@ -3401,6 +3401,15 @@
     }
   };
 
+  /** Marks the refused fields. Returns the message with the errors of fields that are not on the page. */
+  const refuse = (state, reply) => {
+    const fields = reply.editor?.fields || reply.error.fields || {};
+    showFields(state, fields);
+    const shown = new Set(Array.from(state.root.querySelectorAll('[data-gfw-field], [data-gfw-filter]'), field => field.dataset.gfwField ?? field.dataset.gfwFilter));
+    const rest = Object.keys(fields).filter(key => !shown.has(key) && fields[key] && fields[key] !== reply.error.message);
+    return [reply.error.message, ...rest.map(key => fields[key])].join('\n');
+  };
+
   const beginResponse = (state) => {
     state.live?.suspend();
     state.responseGeneration = (state.responseGeneration || 0) + 1;
@@ -3492,8 +3501,7 @@
       observe(root, state, reply);
       if (reply.error) {
         if (reply.response || !['invalid_request', 'validation'].includes(reply.error.code)) presentations.close(root, false);
-        showFields(state, reply.editor?.fields || reply.error.fields);
-        throw new Error(reply.error.message);
+        throw new Error(refuse(state, reply));
       }
       presentations.close(root, false);
       await applyResponse(root, state, requestId, reply, opener);
@@ -3520,8 +3528,7 @@
         observed = true;
         observe(root, state, reply);
         if (reply.error) {
-          showFields(state, reply.editor?.fields || reply.error.fields);
-          plan.reject(reply);
+          plan.reject(reply, refuse(state, reply));
         }
         plan.close();
         await applyResponse(root, state, requestId, reply, opener, kind === 'service-result');
@@ -3545,10 +3552,10 @@
       stale: () => !current(state),
       unconfirmed: reply => !reply.error || !reply.writeRejected || reply.error.code === 'pending',
       unconfirmedMessage: 'The file result has not been observed. It was not retried.',
-      reject: reply => {
+      reject: (reply, message) => {
         const retryable = reply.writeRejected && !reply.response && ['invalid_request', 'validation'].includes(reply.error.code);
         if (!retryable) files.close(root, false);
-        throw Object.assign(new Error(reply.error.message), { fileRetryable: retryable });
+        throw Object.assign(new Error(message), { fileRetryable: retryable });
       },
       close: () => files.close(root, false),
       settled: () => {
@@ -3567,7 +3574,7 @@
       stale: () => !current(state) || !root.isConnected,
       unconfirmed: reply => !reply.writeRejected || ['pending', 'unknown'].includes(reply.error?.code),
       unconfirmedMessage: 'The service result has not been observed. Only completion can be checked.',
-      reject: reply => {
+      reject: (reply, message) => {
         services.close(root, false);
         if (reply.error.code === 'draft' && reply.draftAppended && reply.revision === state.revision) {
           // Go kept the append in memory even though durable storage failed.
@@ -3575,7 +3582,7 @@
           remember(root, state);
           formResult(state, false);
         }
-        throw new Error(reply.error.message);
+        throw new Error(message);
       },
       close: () => services.close(root, false),
       uncertainMessage: 'The service result is uncertain. It was not retried.',
@@ -3599,8 +3606,7 @@
     if (!current(state) || !root.isConnected) return;
     observe(root, state, reply);
     if (reply.error) {
-      showFields(state, reply.editor?.fields || reply.error.fields);
-      throw new Error(reply.error.message);
+      throw new Error(refuse(state, reply));
     }
     components.remaskSecureFields(root, true);
     runtime?.invalidate?.('*');
@@ -3770,7 +3776,7 @@
         return;
       }
       const valueKey = composer.valueKey || 'body';
-      state.actionExtra = { [valueKey]: trimmed };
+      state.actionExtra = { [valueKey]: trimmed, _gfw_composer_edit: sentEdit };
       const requestId = crypto.randomUUID();
       const opener = event.submitter || input;
       const finish = beginResponse(state);
@@ -3780,7 +3786,7 @@
         if (!current(state) || !root.isConnected) return;
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
-        if (current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
+        if (!sentEdit && current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
           state.composerAutoScrollPending = true;
         }
         await applyResponse(root, state, requestId, reply, opener);

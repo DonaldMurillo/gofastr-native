@@ -61,6 +61,42 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	if !strings.Contains(activity, `else if(kind.equals("combobox"))`) || !strings.Contains(activity, `showComboboxDialog(field,key,(Button)v,filter)`) {
 		t.Fatalf("GofastrActivity addField must handle combobox via showComboboxDialog")
 	}
+	for section, wants := range map[string][]string{
+		javaSectionBetween(t, activity, "        void showFieldErrors(", "        void addField("): {
+			"fieldErrors.show(message,texts);",
+			"status(fieldErrors.status());",
+			"scroll.announceForAccessibility(fieldErrors.spoken());",
+			"if(parent==panel)return true;",
+			"return panel.getVisibility()==View.VISIBLE;",
+			"toggle.callOnClick();",
+		},
+		javaSectionBetween(t, activity, "        void addField(", "        void showComboboxDialog("): {
+			`identify(control,"native.field."+key,error);`,
+			"target.addView(error,",
+			"error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);",
+			"showError=fieldControls.get(key)::setError;",
+			// Right after both branches, so that every kind of field is registered.
+			"            } else showError=fieldControls.get(key)::setError;\n            fieldErrors.put(key,new FieldErrors.Field() {",
+			"panels.open(control);",
+			"control.requestRectangleOnScreen(",
+		},
+		buildSection: {
+			"addPanel(details,detailsToggle);",
+			"addPanel(filterControls,filtersButton);",
+		},
+		javaSectionBetween(t, activity, "        void changed(", "        void secureChanged("): {
+			"fieldErrors.clear(key);",
+		},
+		javaSectionBetween(t, activity, "    static void identify(View view,String id,TextView error)", "    public static void identify("): {
+			"info.setContentInvalid(invalid);info.setError(invalid?error.getText():null);",
+		},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(section, want) {
+				t.Fatalf("a refused action must show its errors at the fields, missing %q", want)
+			}
+		}
+	}
 	comboDialog := javaSectionBetween(t, activity, "        void showComboboxDialog(", "        void adoptEditor(")
 	for _, want := range []string{
 		`if(retired || field==null || field.optBoolean("disabled")) return;`,

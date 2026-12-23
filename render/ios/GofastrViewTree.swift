@@ -3402,6 +3402,9 @@ class MobileScrollView: UIScrollView {
     /// Invoked with (oldHeight, newHeight) whenever bounds.height changes by
     /// more than 0.5pt after the scroll view has laid out with a non-zero height.
     var onBoundsHeightChange: ((CGFloat, CGFloat) -> Void)?
+    /// Invoked at the end of every layout pass, when the content size and the
+    /// viewport are known and nothing has been drawn yet.
+    var onLayout: (() -> Void)?
     private var lastLayoutBoundsHeight: CGFloat = 0
 
     override init(frame: CGRect) {
@@ -3427,6 +3430,7 @@ class MobileScrollView: UIScrollView {
                 onBoundsHeightChange?(previousHeight, currentHeight)
             }
         }
+        onLayout?()
     }
 
     private func updateScrollEnabledForFit() {

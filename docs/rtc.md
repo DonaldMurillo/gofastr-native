@@ -216,9 +216,24 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
   louder than it, so someone on speakers does not send voices back. Headphones
   work best.
 - Without a microphone the call goes on and the others see the person as muted.
+- On Linux, `State.Microphone` and `State.Speaker` also say when the audio server
+  stops during a call. The devices are not opened again: to get sound back,
+  close the call and join again. Your own `Audio` can report the same with a
+  `Lost() <-chan error` method on the device it returns.
+  On Windows and macOS a device that disappears is not reported.
 - Video that others send is refused, so their cameras send nothing to it.
 - The address must be `wss`, or `ws` to the same computer.
 - `State.Err` says why a call ended on its own: `ErrElsewhere` when the same
   person joined from another device, `ErrFull`, `ErrOver`, `ErrRefused`, or the
   last connection error after eight tries.
+- When two people lose the connection between them, the Go client can replace
+  the failed connection if the peer supports replacement. Existing browser and
+  mobile peers get an ICE restart on the established connection. A connection
+  counts as failed about 30 seconds after it is lost, so sound can take that long
+  to return.
+- The microphone and the speaker open and close independently. Others see the
+  person as muted until the microphone is open.
+- `Close` closes both devices and waits for them, but at most three seconds. A
+  device that has not answered by then is closed as soon as it does. After
+  `Close`, no sound is sent or played.
 - Do not link it into a phone app. It brings its own WebRTC stack.
