@@ -67,8 +67,6 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`"native.composer.action." + id`,
 		`observeComposerScrollLayout();`,
 		`viewTree.primaryVerticalScrollView()`,
-		`composerHeaderTree.bindNode(headerNode,`,
-		`composerHeaderTree.view().setBackground(null);`,
 		`identify(composerHeaderTree.view(), "native.composer.header");`,
 		`identify(composerTriggerTray, "native.composer.trigger.popover");`,
 		`identify(sheet, "native.composer.trigger.sheet");`,
@@ -101,6 +99,12 @@ func TestAndroidComposerContracts(t *testing.T) {
 		t.Errorf("a live view patch must follow the bottom like a full refresh does:\n%s", patched)
 	}
 	syncBar := javaSectionBetween(t, text, "        void syncComposerBar(", "        void reconcileComponents()")
+	bindHeader := strings.LastIndex(syncBar, "composerHeaderTree.bindNode(")
+	clearHeader := strings.Index(syncBar, "composerHeaderTree.view().setBackground(null);")
+	showHeader := strings.Index(syncBar, "composerHeaderContainer.setVisibility(View.VISIBLE);")
+	if bindHeader < 0 || clearHeader <= bindHeader || showHeader <= clearHeader {
+		t.Error("syncComposerBar must clear the composer header background after binding and before showing it")
+	}
 	if strings.Contains(syncBar, "composerInput.setOnFocusChangeListener(") {
 		t.Errorf("syncComposerBar must not register a focus-change scroll listener that jumps a scrolled-up reader")
 	}
