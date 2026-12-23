@@ -775,13 +775,18 @@ enum ComposerChecks {
                 opening.viewDidAppear(false)
                 openingHost.mutationRevision += 1
                 opening.viewWillAppear(false)
-                var gap: CGFloat = 0
-                wait("the loaded content did not arrive") {
+                // One source at a time, so that a layout lands between the new
+                // content and the scroll that follows it.
+                let end = Date().addingTimeInterval(5)
+                layOut()
+                while openingScroll.contentSize.height <= 1200, Date() < end {
+                    RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01))
                     layOut()
-                    if openingScroll.contentSize.height > 1200 { gap = max(gap, fromBottom()) }
-                    return openingScroll.contentSize.height > 1200
                 }
-                precondition(abs(gap) < 1, "content that replaces a loading state must show its newest message at once (\(gap) points away)")
+                precondition(openingScroll.contentSize.height > 1200, "the loaded content did not arrive")
+                precondition(abs(fromBottom()) < 1, "content that replaces a loading state must show its newest message at once (\(fromBottom()) points away)")
+                settle()
+                precondition(abs(fromBottom()) < 1, "the newest message must stay in place after the loading state (\(fromBottom()) points away)")
             } else {
                 precondition(openingScroll.contentSize.height > 1200, "the opening content must overflow")
                 precondition(abs(fromBottom()) < 1, "a chat must be at its newest message before the push ends (\(fromBottom()) points away)")
