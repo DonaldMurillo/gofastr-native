@@ -49,6 +49,8 @@ nativeui.Route{
 | `TrailingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-right of the accessory rail beside the circular Send button. |
 | `Header` | `nil` | Optional composable `*nativeui.View` tree rendered inside the top of the composer card above the text input (for quote/reply banners, attached chips, or context cards). Validated with the standard view tree validator, shares the screen's `maxViewNodes` budget, and reconciles on live refreshes without clearing the user's draft text. Button actions and destinations inside `Header` are admitted as non-committing actions and refused when `Composer.Disabled` is `true`. |
 | `Triggers` | empty | Up to 8 (`nativeui.MaxComposerTriggers`) app-defined `ComposerTrigger` entries activated as the user types a 1–2 character printable ASCII prefix (such as `"@"`, `"#"`, `"[["`, `"/"`, or `":"`). |
+| `Edit` | `nil` | Existing text to change in the composer. See [Editing existing text](#editing-existing-text). |
+| `AllowEmpty` | `false` | Send works without text and the handler receives `""`. Set it while `Header` shows attachments that can go on their own. |
 
 Each `ComposerAction` declares `ID`, plain-text `Label` (non-empty, at most 64 bytes), optional semantic `Icon` (validated against the same icon set as `Action.Icon`), and optional `Disabled`. Each `ID` must be a safe token naming a declared route action, cannot duplicate `Composer.Action` or another `ComposerAction.ID`, and cannot conflict with `List.ReorderAction` or `FileDropAction`. Enabled accessory actions run as non-committing actions so they may open pickers, presentations, or services; disabled actions (or any accessory action while `Composer.Disabled` is `true`) are refused by Go.
 
@@ -76,7 +78,7 @@ the screen renderers decode both carry `ValueKey`, `SendLabel` and
 ## What the handler receives
 
 - Renderers trim leading and trailing whitespace and never send empty or
-  whitespace-only text. When `Multiline` is `true`, embedded `\n` newlines are
+  whitespace-only text unless `AllowEmpty` is set. When `Multiline` is `true`, embedded `\n` newlines are
   preserved and Go rejects empty or whitespace-only text with a `validation`
   error on `ValueKey` before the handler runs. In single-line mode, do not rely
   on client trimming alone: a plain form POST to the WebView action endpoint
@@ -104,6 +106,37 @@ view screens refresh in place from Go. The live input element and its focus
 survive that refresh. On UIKit a pop or dismiss returned by a committing
 action, including a composer send, also makes the revealed screen re-read
 itself; a non-committing action such as Cancel does not.
+
+## Editing existing text
+
+Set `Edit` to change a message where the reader writes new ones:
+
+```go
+if editing != nil {
+	composer.Edit = &nativeui.ComposerEdit{
+		ID:      fmt.Sprintf("message-%d", editing.ID),
+		Content: []nativeui.ComposerInsert{{Text: editing.Body}},
+	}
+	composer.SendLabel = "Save"
+	composer.Header = editingBanner(editing) // names the message and has a Cancel button
+}
+```
+
+- The first screen with an `ID` sets the unsent draft aside, shows `Content` and
+  focuses the field. Later screens with the same `ID` keep what the reader typed,
+  even when `Content` changes. Another `ID` replaces the text.
+- `Content` joins plain text and tokens exactly as given, without added spaces. A
+  part with a `TokenLabel` shows as a token and is sent as its `Text`. A
+  single-line composer shows a line break as a space.
+- The draft comes back when a screen has no `Edit`. It also comes back as soon as
+  a send is confirmed, and the same `ID` then stays closed until a screen
+  without it.
+- The composer action receives both new and changed text, so the handler has to
+  know what is being edited.
+- `ID` is plain text of at most 128 bytes. `Content` has at most
+  256 (`nativeui.MaxComposerEditParts`) parts, and its text has to fit
+  `MaxLength`. For longer text, open a form.
+- In a WebView, a screen that replaces the whole page loses the draft.
 
 ## AutoScroll and keyboard pinning
 
@@ -177,7 +210,8 @@ single-line and multiline `UITextView` input, accessory actions, composer
 `Header` views and actions, `Triggers` (`popover`, `sheet`, `action`, debounced
 `queryAction`), styled inline tokens with custom `NSAttributedString.Key`,
 atomic backspace deletion, wire `insertText` serialization, and keyboard/growth
-scroll pinning on `ViewScroll`.
+scroll pinning on `ViewScroll`. The Chromium, JVM and Catalyst tests also cover
+starting, cancelling and sending an edit and the draft that comes back.
 
 NOT RUN: iOS Simulator, Android emulator, physical hardware devices, real
 keyboards and IME composition on a device, VoiceOver and TalkBack.

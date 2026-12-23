@@ -2,6 +2,7 @@ package webview
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -117,6 +118,84 @@ func TestWebViewComposerBrowserInlineSubmit(t *testing.T) {
 		poll(`document.querySelector('[data-gfw-status]')?.textContent.includes('Rejected message.') &&
 			window.composerInput.value === 'reject' &&
 			document.querySelector('[data-gfw-composer-send]')?.disabled === false`),
+	)
+	if err != nil {
+		t.Fatalf("%v, browser errors %v, requests %v", err, session.Errors(), session.Requests())
+	}
+	if len(session.Errors()) != 0 {
+		t.Fatalf("unexpected browser errors: %v", session.Errors())
+	}
+}
+
+func TestWebViewComposerBrowserEdit(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	var mu sync.Mutex
+	message, editing := "[spec.pdf](/files/9) today", false
+	set := func(on bool) nativeui.Handle {
+		return func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			editing = on
+			return nativeui.Result{}, nil
+		}
+	}
+	app, err := nativeui.New("/chat", nativeui.Route{
+		Path: "/chat",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			header := nativeui.HStack(8, nativeui.ButtonNode("Edit", "edit", nil), nativeui.ButtonNode("Cancel", "cancel", nil))
+			composer := &nativeui.Composer{Action: "send", Multiline: true, Header: &header}
+			if editing {
+				composer.Edit = &nativeui.ComposerEdit{ID: "m4", Content: []nativeui.ComposerInsert{{Text: "[spec.pdf](/files/9)", TokenLabel: "spec.pdf"}, {Text: " today"}}}
+			}
+			return nativeui.Screen{Title: "Launch", Text: message, Composer: composer}, nil
+		},
+		Actions: map[string]nativeui.Handle{
+			"edit": set(true), "cancel": set(false),
+			"send": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				message, editing = req.Values["body"], false
+				return nativeui.Result{}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer, err := New(app, mobileui.IOS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := openWebViewBrowser(t, renderer, mobileui.IOS)
+	if err := session.Navigate("/chat"); err != nil {
+		t.Fatal(err)
+	}
+	poll := func(expression string) chromedp.Action[chromedp.Void] {
+		return chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(5*time.Second))
+	}
+	const input = `document.querySelector('[data-gfw-composer-input]')`
+	typed := func(text string) chromedp.Action[chromedp.Void] {
+		return chromedp.Evaluate[chromedp.Void](`(() => { const i = ` + input + `; i.value = ` + strconv.Quote(text) + `; i.dispatchEvent(new Event('input', { bubbles: true })); })()`)
+	}
+	press := func(action string) chromedp.Action[chromedp.Void] {
+		return chromedp.Click(chromedp.CSS(`[data-gfw-view-action="` + action + `"]`))
+	}
+	err = chromedp.Do(session.Context(),
+		poll(`document.querySelector('[data-gfw-instance]') && document.querySelector('[data-gfw-composer-send]')?.disabled === true`),
+		typed("my draft"),
+		press("edit"),
+		poll(input+`.value === 'spec.pdf today' && document.querySelectorAll('[data-gfw-composer-token]').length === 1 && document.activeElement === `+input),
+		press("cancel"),
+		poll(input+`.value === 'my draft' && document.querySelectorAll('[data-gfw-composer-token]').length === 0`),
+		press("edit"),
+		poll(input+`.value === 'spec.pdf today' && document.querySelector('[data-gfw-composer-send]')?.disabled === false`),
+		typed("spec.pdf tomorrow"),
+		chromedp.Click(chromedp.CSS(`[data-gfw-composer-send]`)),
+		poll(`document.querySelector('[data-gfw-text]')?.textContent === '[spec.pdf](/files/9) tomorrow' && `+input+`.value === 'my draft'`),
 	)
 	if err != nil {
 		t.Fatalf("%v, browser errors %v, requests %v", err, session.Errors(), session.Requests())

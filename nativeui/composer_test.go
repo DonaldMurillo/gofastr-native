@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1324,5 +1325,61 @@ func TestComposerIconAddDictationMenuAndInsert(t *testing.T) {
 				t.Fatalf("expected validation error for %s", tc.name)
 			}
 		})
+	}
+}
+
+func TestComposerEditAndAllowEmpty(t *testing.T) {
+	t.Parallel()
+	composer := Composer{Action: "send", Multiline: true}
+	var got []string
+	app, err := New("/", Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			c := composer
+			return Screen{Title: "Chat", Text: "Messages", Composer: &c}, nil
+		},
+		Actions: map[string]Handle{"send": func(_ context.Context, req Request) (Result, error) {
+			got = append(got, req.Values["body"])
+			return Result{}, nil
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := app.Dispatch(ctx, "/", "send", map[string]string{"body": " "}); err == nil {
+		t.Fatal("an empty text was sent")
+	}
+	composer.AllowEmpty = true
+	if _, err := app.Dispatch(ctx, "/", "send", map[string]string{"body": ""}); err != nil || len(got) != 1 || got[0] != "" {
+		t.Fatalf("allowEmpty: %v %q", err, got)
+	}
+
+	composer.Edit = &ComposerEdit{ID: "m4", Content: []ComposerInsert{{Text: "See "}, {Text: "[spec.pdf](/files/9)", TokenLabel: "spec.pdf", Tint: "#6366F1"}, {Text: "\n"}}}
+	screen, err := app.Render(ctx, "/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text := screen.Composer.Edit.Text(); text != "See [spec.pdf](/files/9)\n" {
+		t.Fatalf("text %q", text)
+	}
+	screen.Composer.Edit.Content[0].Text = "changed"
+	if composer.Edit.Content[0].Text != "See " {
+		t.Fatal("the rendered screen shares the app's content")
+	}
+
+	for name, edit := range map[string]ComposerEdit{
+		"no id":       {Content: []ComposerInsert{{Text: "a"}}},
+		"long id":     {ID: strings.Repeat("a", 129)},
+		"empty part":  {ID: "m4", Content: []ComposerInsert{{}}},
+		"blank label": {ID: "m4", Content: []ComposerInsert{{Text: "a", TokenLabel: " "}}},
+		"bad tint":    {ID: "m4", Content: []ComposerInsert{{Text: "a", TokenLabel: "a", Tint: "red"}}},
+		"many parts":  {ID: "m4", Content: slices.Repeat([]ComposerInsert{{Text: "a"}}, MaxComposerEditParts+1)},
+		"too long":    {ID: "m4", Content: []ComposerInsert{{Text: strings.Repeat("a", DefaultComposerMaxLength+1)}}},
+	} {
+		composer.Edit = &edit
+		if _, err := app.Render(ctx, "/", nil); err == nil {
+			t.Errorf("%s was accepted", name)
+		}
 	}
 }
