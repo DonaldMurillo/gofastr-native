@@ -44,6 +44,7 @@ const (
 	maxPendingICE   = 64
 	maxRetries      = 8
 	offerFallback   = 3 * time.Second
+	closeLimit      = 3 * time.Second
 	watchEvery      = 150 * time.Millisecond
 )
 
@@ -100,8 +101,9 @@ type State struct {
 	Muted bool
 	// Speaking is true while your microphone picks up speech and is not muted.
 	Speaking bool
-	// Microphone and Speaker are why a device is not in use. A call without a
-	// microphone goes on, and the others see you as muted.
+	// Microphone and Speaker are why a device is not in use, because it did not
+	// open or stopped during the call. A call without a microphone goes on, and
+	// the others see you as muted.
 	Microphone, Speaker error
 	// Peers is in the order they joined.
 	Peers []Peer
@@ -130,11 +132,12 @@ type Call struct {
 	pending  []int16
 
 	// Owned by the run goroutine.
-	conn  *signalingConn
-	self  peerInfo
-	peers map[string]*peer
-	ice   []webrtc.ICEServer
-	last  State
+	micOpen bool
+	conn    *signalingConn
+	self    peerInfo
+	peers   map[string]*peer
+	ice     []webrtc.ICEServer
+	last    State
 }
 
 type peerInfo struct {
@@ -150,13 +153,20 @@ type peerInfo struct {
 func (p peerInfo) muted() bool { return p.Status != nil && p.Status.Muted }
 
 type peer struct {
-	info      peerInfo
-	pc        *webrtc.PeerConnection
-	voice     *stream
-	pending   []webrtc.ICECandidateInit
-	connected bool
-	restarted bool
-	sawRemote bool
+	info       peerInfo
+	pc         *webrtc.PeerConnection
+	voice      *stream
+	pending    []webrtc.ICECandidateInit
+	connected  bool
+	sawRemote  bool
+	canReplace bool
+}
+
+type descriptionSignal struct {
+	SDP webrtc.SessionDescription `json:"sdp"`
+	// ReplacePeerConnection advertises that the sender can accept an offer
+	// from a replacement connection after the original transport fails.
+	ReplacePeerConnection bool `json:"replacePeerConnection,omitempty"`
 }
 
 // Join opens the room in the background and returns at once. Watch State for
@@ -260,13 +270,15 @@ func (c *Call) SetMuted(muted bool) {
 	}
 }
 
-// Close leaves the room, closes the devices and waits for both.
+// Close leaves the room, closes the devices and waits for both. It waits at
+// most three seconds for a device that does not answer. That device is closed
+// as soon as it does, and no sound is sent or played after Close.
 func (c *Call) Close() {
 	c.cancel()
 	<-c.done
 }
 
-// Done is closed when the call is over and its devices are closed.
+// Done is closed when the call is over, with the same limit as Close.
 func (c *Call) Done() <-chan struct{} { return c.done }
 
 func (c *Call) do(task func()) {
@@ -284,7 +296,16 @@ func (c *Call) update(change func(*State)) {
 
 func (c *Call) run() {
 	defer close(c.done)
-	microphone, speaker := c.openAudio()
+	devices := []<-chan struct{}{
+		c.device(func() (io.Closer, error) { return c.cfg.Audio.Capture(c.heard) }, func(err error) {
+			c.micOpen = err == nil
+			c.update(func(s *State) { s.Microphone = err })
+			c.sendStatus()
+		}),
+		c.device(func() (io.Closer, error) { return c.cfg.Audio.Play(c.fill) }, func(err error) {
+			c.update(func(s *State) { s.Speaker = err })
+		}),
+	}
 	go c.connect()
 	tick := time.NewTicker(watchEvery)
 	defer tick.Stop()
@@ -300,9 +321,12 @@ func (c *Call) run() {
 	for _, p := range c.peers {
 		_ = p.pc.Close()
 	}
-	for _, device := range []io.Closer{microphone, speaker} {
-		if device != nil {
-			_ = device.Close()
+	limit, stop := context.WithTimeout(context.Background(), closeLimit)
+	defer stop()
+	for _, closed := range devices {
+		select {
+		case <-closed:
+		case <-limit.Done():
 		}
 	}
 	c.update(func(s *State) { s.Phase, s.Peers = Ended, nil })
@@ -318,14 +342,36 @@ func (c *Call) report() {
 	}
 }
 
-func (c *Call) openAudio() (microphone, speaker io.Closer) {
-	microphone, micErr := c.cfg.Audio.Capture(c.heard)
-	speaker, speakerErr := c.cfg.Audio.Play(c.fill)
-	c.update(func(s *State) { s.Microphone, s.Speaker = micErr, speakerErr })
-	return microphone, speaker
+// device opens a microphone or speaker and closes it when the call ends. Each
+// has its own goroutine, so one that hangs keeps neither the call waiting nor
+// the other device open. The channel is closed once the device is.
+func (c *Call) device(open func() (io.Closer, error), opened func(error)) <-chan struct{} {
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		device, err := open()
+		c.do(func() { opened(err) })
+		if device == nil {
+			return
+		}
+		var lost <-chan error
+		if d, ok := device.(interface{ Lost() <-chan error }); ok {
+			lost = d.Lost()
+		}
+		select {
+		case <-c.ctx.Done():
+		case err := <-lost:
+			c.do(func() { opened(err) })
+		}
+		_ = device.Close()
+	}()
+	return closed
 }
 
 func (c *Call) heard(pcm []int16) {
+	if c.ctx.Err() != nil {
+		return
+	}
 	c.mu.Lock()
 	c.pending = append(c.pending, pcm...)
 	muted := c.state.Muted
@@ -354,6 +400,10 @@ func (c *Call) heard(pcm []int16) {
 }
 
 func (c *Call) fill(pcm []int16) {
+	if c.ctx.Err() != nil {
+		clear(pcm)
+		return
+	}
 	now := time.Now()
 	sum := make([]int32, len(pcm))
 	c.mu.Lock()
@@ -511,7 +561,7 @@ func (c *Call) signal(to, kind string, data any) {
 
 func (c *Call) sendStatus() {
 	s := c.State()
-	c.send(map[string]any{"kind": "status", "data": map[string]bool{"muted": s.Muted || s.Microphone != nil, "video": false, "sharing": false}})
+	c.send(map[string]any{"kind": "status", "data": map[string]bool{"muted": s.Muted || !c.micOpen, "video": false, "sharing": false}})
 }
 
 type signalMessage struct {
@@ -693,7 +743,7 @@ func (c *Call) open(p *peer) error {
 	if p.pc != nil {
 		_ = p.pc.Close()
 	}
-	p.pc, p.voice, p.pending, p.connected, p.restarted, p.sawRemote = pc, new(stream), nil, false, false, false
+	p.pc, p.voice, p.pending, p.connected, p.sawRemote = pc, new(stream), nil, false, false
 	c.mu.Lock()
 	c.voices[p.info.ID] = p.voice
 	c.mu.Unlock()
@@ -715,16 +765,38 @@ func (c *Call) open(p *peer) error {
 				return
 			}
 			p.connected = state == webrtc.PeerConnectionStateConnected
-			if p.connected {
-				p.restarted = false
-			} else if state == webrtc.PeerConnectionStateFailed && !p.restarted {
-				p.restarted = true
-				c.offer(p, true)
+			if state == webrtc.PeerConnectionStateFailed {
+				c.recoverPeer(p)
 			}
 			c.publish()
 		})
 	})
 	return nil
+}
+
+// recoverPeer gives the other side a chance to offer first when it has
+// priority. Only replace a connection if the peer advertised support.
+// Older clients expect an ICE restart on the established connection.
+func (c *Call) recoverPeer(p *peer) {
+	pc := p.pc
+	again := func() {
+		if c.peers[p.info.ID] != p || p.pc != pc || pc.ConnectionState() != webrtc.PeerConnectionStateFailed {
+			return
+		}
+		if !p.canReplace {
+			c.offer(p, true)
+			return
+		}
+		if c.open(p) == nil {
+			c.offer(p, false)
+			c.publish()
+		}
+	}
+	if c.yields(p.info) {
+		time.AfterFunc(offerFallback, func() { c.do(again) })
+		return
+	}
+	again()
 }
 
 func listen(remote *webrtc.TrackRemote, voice *stream) {
@@ -748,15 +820,15 @@ func listen(remote *webrtc.TrackRemote, voice *stream) {
 	}
 }
 
-func (c *Call) offer(p *peer, restart bool) {
+func (c *Call) offer(p *peer, restartICE bool) {
 	if p.pc.SignalingState() != webrtc.SignalingStateStable {
 		return
 	}
-	offer, err := p.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: restart})
+	offer, err := p.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: restartICE})
 	if err != nil || p.pc.SetLocalDescription(offer) != nil {
 		return
 	}
-	c.signal(p.info.ID, "offer", map[string]any{"sdp": p.pc.LocalDescription()})
+	c.signal(p.info.ID, "offer", descriptionSignal{SDP: *p.pc.LocalDescription(), ReplacePeerConnection: true})
 }
 
 func (c *Call) relayed(from, kind string, data json.RawMessage) {
@@ -766,16 +838,15 @@ func (c *Call) relayed(from, kind string, data json.RawMessage) {
 	}
 	switch kind {
 	case "offer", "answer":
-		var body struct {
-			SDP webrtc.SessionDescription `json:"sdp"`
-		}
+		var body descriptionSignal
 		if json.Unmarshal(data, &body) != nil || body.SDP.Type.String() != kind {
 			return
 		}
 		p.sawRemote = true
 		if kind == "offer" {
-			c.answer(p, body.SDP)
+			c.answer(p, body)
 		} else if p.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer && p.pc.SetRemoteDescription(body.SDP) == nil {
+			p.canReplace = body.ReplacePeerConnection
 			p.flush()
 		}
 	case "ice":
@@ -800,7 +871,8 @@ func (p *peer) flush() {
 	p.pending = nil
 }
 
-func (c *Call) answer(p *peer, offer webrtc.SessionDescription) {
+func (c *Call) answer(p *peer, body descriptionSignal) {
+	offer := body.SDP
 	busy := p.pc.SignalingState() != webrtc.SignalingStateStable
 	if busy && !c.yields(p.info) {
 		return
@@ -818,12 +890,25 @@ func (c *Call) answer(p *peer, offer webrtc.SessionDescription) {
 	if p.pc.SetRemoteDescription(offer) != nil {
 		return
 	}
+	p.canReplace = body.ReplacePeerConnection
+	refuseVideo(p.pc)
 	p.flush()
 	answer, err := p.pc.CreateAnswer(nil)
 	if err != nil || p.pc.SetLocalDescription(answer) != nil {
 		return
 	}
-	c.signal(p.info.ID, "answer", map[string]any{"sdp": p.pc.LocalDescription()})
+	c.signal(p.info.ID, "answer", descriptionSignal{SDP: *p.pc.LocalDescription(), ReplacePeerConnection: true})
+}
+
+// refuseVideo stops what the other side offered besides sound. Left as it is,
+// the connection could answer but never again make an offer of its own: it
+// wants to receive video, has no codec for it, and CreateOffer gives up.
+func refuseVideo(pc *webrtc.PeerConnection) {
+	for _, transceiver := range pc.GetTransceivers() {
+		if transceiver.Kind() == webrtc.RTPCodecTypeVideo {
+			_ = transceiver.Stop()
+		}
+	}
 }
 
 func fingerprint(sdp string) string {

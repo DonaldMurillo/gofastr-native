@@ -5,7 +5,15 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
+## v0.15.0 (2026-12-23)
+
+Voice calls without a WebView and editing in the composer. Editing, sending
+without text and the composer header ran in an app on an Android emulator
+(API 34) and on an iPhone 17 Pro simulator, there also with files uploading.
+Nothing in this release has run on a physical phone. Voice calls ran with a real
+microphone and speaker on Windows and with Chromium as the other side. On macOS
+the voice tests passed with a real microphone and speaker, without a call. On
+Linux `TestSystemAudio` ran with PulseAudio and a null sink.
 
 ### Added
 
@@ -14,8 +22,10 @@ This repository holds two Go modules, tagged separately:
   GoFastr's browser client, uses the default microphone and speaker, and needs
   no C compiler. See [Voice calls without a WebView](docs/rtc.md#voice-calls-without-a-webview).
 - `Composer.Edit`: change existing text, such as a sent message, in the composer.
-  The unsent draft is set aside and comes back afterwards. See
-  [Editing existing text](docs/composer.md#editing-existing-text).
+  The unsent draft is set aside and comes back afterwards. Handlers must read
+  `nativeui.ComposerEditValueKey` to distinguish an edit from a new message. Go
+  refuses an edit the screen no longer shows. `Composer.ValueKey` cannot use
+  the reserved edit key. See [Editing existing text](docs/composer.md#editing-existing-text).
 - `Composer.AllowEmpty`: send a message that is only attachments. A multiline
   composer refused every send without text.
 - UIKit: `ServiceRequest.Handoff` opens the mail and message composers and the
@@ -27,9 +37,31 @@ This repository holds two Go modules, tagged separately:
 - iOS and Android composers count characters the way Go does. An emoji used to
   take two of `MaxLength`. Text over the limit is no longer cut. Send stays off
   until it fits.
+- A form refused for its field values says "Check the form and try again." when
+  the app gives no message. It said "Check the submitted controls and records."
 
 ### Fixed
 
+- iOS and Android: `time.Local` is the phone's time zone. Go leaves it at UTC
+  there, so an app showed UTC times and read an entered time as UTC. Importing
+  `nativeui` sets it when the process starts. Times from `time.Now()` now carry
+  the phone's offset, also in JSON. Send `time.Now().UTC()` where a server
+  expects UTC or sorts times as text. See
+  [Local time in Go](docs/deviceinfo.md#local-time-in-go).
+- iOS: an empty date or time field starts at the phone's date and time when
+  someone taps Set. It started at the UTC ones.
+- iOS: a refused form scrolls to its first field with an error, above the
+  keyboard. The message uses field labels. It showed keys such as `remind_time`.
+- Android: a refused form or filter opens what hides a field and scrolls to the
+  first error. Toggle, select, combobox, date and time fields show their error,
+  which they never did. Text fields show it below the field, not only while
+  focused. TalkBack reads the errors with their labels.
+- Android and WebView: the error of a field that is not on the screen is added to
+  the status line.
+- Android: a composer header no longer shows a rectangle in the page background
+  behind rounded corners.
+- iOS: a screen with composer `AutoScroll` opens at its newest content. It used to
+  show the oldest until the push ended.
 - iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
   refuses to launch an app whose ad hoc signature claims Keychain groups, so the
   simulator now gets the app's entitlements from the executable's

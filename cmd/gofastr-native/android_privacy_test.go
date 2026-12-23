@@ -48,6 +48,8 @@ class PrivacyLock {
         boolean retired, updating;
         JSONObject screen=new JSONObject();
         Map<String,View> controls=new HashMap<>(), values=controls, secureValues=controls, secureRevisions=controls;
+        Map<String,View> fieldErrors=new HashMap<>();
+        List<View> panels=new ArrayList<>();
         Object editor, tableView, deferredResponse, deferredReply, richTextView;
         View content=new View();
         Frame richText=this, listRenderer=this;
@@ -93,9 +95,14 @@ class PrivacyLock {
         stack().set(0,new Frame());
         lockProtectedFrames();
         if(!dialog.visible || presentation!=dialog) throw new AssertionError("dismissed another frame's dialog");
-        stack().add(current);
+        Frame protectedFrame=current;
+        protectedFrame.fieldErrors.put("date",new View());
+        protectedFrame.panels.add(new View());
+        stack().add(protectedFrame);
         lockProtectedFrames();
         if(dialog.visible || presentation!=null || presentationOwner!=null || current!=null || dialog.cancel!=null) throw new AssertionError("protected dialog survived pause");
+        if(!protectedFrame.fieldErrors.isEmpty()) throw new AssertionError("protected field errors survived pause");
+        if(!protectedFrame.panels.isEmpty()) throw new AssertionError("protected field panels survived pause");
         queued.accept(dialog);
         if(responses!=0) throw new AssertionError("stale dialog submitted a response");
     }

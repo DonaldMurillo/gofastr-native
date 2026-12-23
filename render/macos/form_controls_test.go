@@ -643,7 +643,7 @@ func checkFormControlsRendererWiring(in dir: URL, fixturesPath: String) throws {
             numberActions += 1
             let values = input["values"] as? [String: String] ?? [:]
             if values["offset"] == "99" {
-                return try reply(["error": ["code": "validation", "message": "Check the submitted controls and records.", "fields": ["offset": "Enter a number from -10.5 to 10.5."]]])
+                return try reply(["error": ["code": "validation", "message": "Check the form and try again.", "fields": ["offset": "Enter a number from -10.5 to 10.5."]]])
             }
             return try reply(["response": ["version": 1, "announcement": "Offset saved."]])
         case "complete":

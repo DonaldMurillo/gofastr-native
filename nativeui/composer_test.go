@@ -239,6 +239,11 @@ func TestComposerValidation(t *testing.T) {
 			actions:  map[string]Handle{"send": noop},
 		},
 		{
+			name:     "reserved composer edit value key",
+			composer: &Composer{Action: "send", ValueKey: ComposerEditValueKey},
+			actions:  map[string]Handle{"send": noop},
+		},
+		{
 			name:     "invalid value key token",
 			composer: &Composer{Action: "send", ValueKey: "bad key"},
 			actions:  map[string]Handle{"send": noop},
@@ -1332,6 +1337,7 @@ func TestComposerEditAndAllowEmpty(t *testing.T) {
 	t.Parallel()
 	composer := Composer{Action: "send", Multiline: true}
 	var got []string
+	var editID string
 	app, err := New("/", Route{
 		Path: "/",
 		Screen: func(context.Context, Request) (Screen, error) {
@@ -1340,6 +1346,7 @@ func TestComposerEditAndAllowEmpty(t *testing.T) {
 		},
 		Actions: map[string]Handle{"send": func(_ context.Context, req Request) (Result, error) {
 			got = append(got, req.Values["body"])
+			editID = req.Values[ComposerEditValueKey]
 			return Result{}, nil
 		}},
 	})
@@ -1366,6 +1373,24 @@ func TestComposerEditAndAllowEmpty(t *testing.T) {
 	screen.Composer.Edit.Content[0].Text = "changed"
 	if composer.Edit.Content[0].Text != "See " {
 		t.Fatal("the rendered screen shares the app's content")
+	}
+	for _, values := range []map[string]string{
+		{"body": "no identity"},
+		{"body": "stale edit", ComposerEditValueKey: "m5"},
+	} {
+		if _, err := app.Dispatch(ctx, "/", "send", values); err == nil || len(got) != 1 {
+			t.Fatalf("unexpected dispatch for %v: %v, sends %q", values, err, got)
+		}
+	}
+	if _, err := app.Dispatch(ctx, "/", "send", map[string]string{"body": "updated", ComposerEditValueKey: "m4"}); err != nil || len(got) != 2 || editID != "m4" {
+		t.Fatalf("edit send: %v, sends %q, edit ID %q", err, got, editID)
+	}
+	if _, err := app.Dispatch(ctx, "/", "send", map[string]string{"body": "new", ComposerEditValueKey: ""}); err != nil || len(got) != 3 || editID != "" {
+		t.Fatalf("draft send on a screen still showing the edit: %v, sends %q, edit ID %q", err, got, editID)
+	}
+	composer.Edit = nil
+	if _, err := app.Dispatch(ctx, "/", "send", map[string]string{"body": "stale edit", ComposerEditValueKey: "m4"}); err == nil || len(got) != 3 {
+		t.Fatalf("unexpected edit dispatch after cancel: %v, sends %q", err, got)
 	}
 
 	for name, edit := range map[string]ComposerEdit{

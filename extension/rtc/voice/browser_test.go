@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,6 +26,11 @@ function open(peer) {
   pc = new RTCPeerConnection()
   pc.onicecandidate = e => e.candidate && send('ice', {candidate: e.candidate.toJSON()})
   pc.onnegotiationneeded = () => { if (!polite || pc.remoteDescription) offer().catch(e => log.push(String(e))) }
+  let restarted = false
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'connected') restarted = false
+    else if (pc.connectionState === 'failed' && !restarted) { restarted = true; pc.restartIce() }
+  }
   pc.ontrack = e => {
     const audio = new Audio(); audio.srcObject = new MediaStream([e.track]); audio.play()
     const ctx = new AudioContext(), node = ctx.createAnalyser(); ctx.resume()
@@ -62,7 +68,8 @@ async function camera() {
 join().catch(e => log.push(String(e)))
 </script>`
 
-func TestCallWithChrome(t *testing.T) {
+func chromePath(t *testing.T) string {
+	t.Helper()
 	path := os.Getenv("CHROME_PATH")
 	for _, name := range []string{"google-chrome", "chromium", "chrome"} {
 		if path == "" {
@@ -79,23 +86,49 @@ func TestCallWithChrome(t *testing.T) {
 	if path == "" {
 		t.Skip("Chrome is not installed")
 	}
+	return path
+}
+
+func openChrome(t *testing.T, path string) context.Context {
+	t.Helper()
+	options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path),
+		chromedp.Flag("use-fake-device-for-media-stream", true), chromedp.Flag("use-fake-ui-for-media-stream", true),
+		chromedp.Flag("autoplay-policy", "no-user-gesture-required"), chromedp.Flag("mute-audio", true),
+		chromedp.Flag("allow-loopback-in-peer-connection", true), chromedp.Flag("disable-features", "WebRtcHideLocalIpsWithMdns"))
+	if os.Getenv("CI") != "" {
+		options = append(options, chromedp.NoSandbox)
+	}
+	alloc, stop := chromedp.NewExecAllocator(t.Context(), options...)
+	t.Cleanup(stop)
+	ctx, cancel := chromedp.NewContext(alloc)
+	t.Cleanup(cancel)
+	ctx, cancel = context.WithTimeout(ctx, 3*time.Minute)
+	t.Cleanup(cancel)
+	return ctx
+}
+
+func both(t *testing.T, ctx context.Context, call *voice.Call, what string) {
+	t.Helper()
+	var heard float64
+	end := time.Now().Add(20 * time.Second)
+	for ; time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		s := call.State()
+		heard, _ = chromedp.Run(ctx, chromedp.Evaluate[float64](`level`))
+		if heard > 0.05 && len(s.Peers) == 1 && s.Peers[0].Connected && s.Peers[0].Speaking {
+			return
+		}
+	}
+	log, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify(log)+' '+pc?.connectionState+' '+pc?.signalingState+' '+pc?.remoteDescription?.sdp`))
+	t.Fatalf("%s: Chrome hears %.3f, state %+v, page %s", what, heard, call.State(), log)
+}
+
+func TestCallWithChrome(t *testing.T) {
+	path := chromePath(t)
 	for _, first := range []string{"terminal", "browser"} {
 		t.Run(first+" joins first", func(t *testing.T) {
 			r := newRoom(t)
 			r.page = browserPage
-			options := append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path),
-				chromedp.Flag("use-fake-device-for-media-stream", true), chromedp.Flag("use-fake-ui-for-media-stream", true),
-				chromedp.Flag("autoplay-policy", "no-user-gesture-required"), chromedp.Flag("mute-audio", true))
-			if os.Getenv("CI") != "" {
-				options = append(options, chromedp.NoSandbox)
-			}
-			alloc, stop := chromedp.NewExecAllocator(t.Context(), options...)
-			defer stop()
-			ctx, cancel := chromedp.NewContext(alloc)
-			defer cancel()
-			ctx, cancel = context.WithTimeout(ctx, 90*time.Second)
-			defer cancel()
-
+			ctx := openChrome(t, path)
 			ada := &tone{hertz: 440}
 			var call *voice.Call
 			if first == "terminal" {
@@ -109,21 +142,7 @@ func TestCallWithChrome(t *testing.T) {
 				eventually(t, "the page is in the call", func() bool { v, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!self?.id`)); return v })
 				call = r.join(t, "ada", ada)
 			}
-			both := func(what string) {
-				t.Helper()
-				var heard float64
-				end := time.Now().Add(20 * time.Second)
-				for ; time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
-					s := call.State()
-					heard, _ = chromedp.Run(ctx, chromedp.Evaluate[float64](`level`))
-					if heard > 0.05 && len(s.Peers) == 1 && s.Peers[0].Connected && s.Peers[0].Speaking {
-						return
-					}
-				}
-				log, _ := chromedp.Run(ctx, chromedp.Evaluate[string](`JSON.stringify(log)+' '+pc?.connectionState+' '+pc?.signalingState+' '+pc?.remoteDescription?.sdp`))
-				t.Fatalf("%s: Chrome hears %.3f, state %+v, page %s", what, heard, call.State(), log)
-			}
-			both("both hear each other")
+			both(t, ctx, call, "both hear each other")
 			for n := 1; n <= 2; n++ {
 				if _, err := chromedp.Run(ctx, chromedp.Evaluate[chromedp.Void](`camera().catch(e => log.push(String(e))),0`)); err != nil {
 					t.Fatal(err)
@@ -132,8 +151,53 @@ func TestCallWithChrome(t *testing.T) {
 					ok, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`refused === %d && !log.length`, n)))
 					return ok
 				})
-				both("sound goes on after the browser turned its camera on")
+				both(t, ctx, call, "sound goes on after the browser turned its camera on")
 			}
 		})
+	}
+}
+
+func TestSoundReturnsAfterChromeLosesTheNetwork(t *testing.T) {
+	path := chromePath(t)
+	for _, first := range []string{"terminal", "browser"} {
+		for cameras := range 3 {
+			t.Run(fmt.Sprintf("%s joins first, camera turned on %d times", first, cameras), func(t *testing.T) {
+				t.Parallel()
+				r := newRoom(t)
+				r.page = browserPage
+				ctx := openChrome(t, path)
+				var cut atomic.Bool
+				ada := &tone{hertz: 440}
+				var call *voice.Call
+				if first == "terminal" {
+					call = joinWithMediaCut(t, r, "ada", ada, &cut)
+					eventually(t, "Ada is in the call", func() bool { return call.State().Phase == voice.Connected })
+				}
+				if _, err := chromedp.Run(ctx, chromedp.Navigate(r.server.URL+"/page")); err != nil {
+					t.Fatal(err)
+				}
+				if call == nil {
+					eventually(t, "the page is in the call", func() bool { v, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](`!!self?.id`)); return v })
+					call = joinWithMediaCut(t, r, "ada", ada, &cut)
+				}
+				both(t, ctx, call, "both hear each other")
+				for n := 1; n <= cameras; n++ {
+					if _, err := chromedp.Run(ctx, chromedp.Evaluate[chromedp.Void](`camera().catch(e => log.push(String(e))),0`)); err != nil {
+						t.Fatal(err)
+					}
+					eventually(t, "the video is refused", func() bool {
+						ok, _ := chromedp.Run(ctx, chromedp.Evaluate[bool](fmt.Sprintf(`refused === %d`, n)))
+						return ok
+					})
+				}
+				for _, outage := range []time.Duration{3 * time.Second, 30 * time.Second} {
+					cut.Store(true)
+					eventually(t, "the call loses Chrome", func() bool { return !call.State().Peers[0].Connected })
+					time.Sleep(outage)
+					cut.Store(false)
+					both(t, ctx, call, "sound returns after "+outage.String())
+				}
+			})
+		}
 	}
 }

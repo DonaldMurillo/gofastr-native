@@ -1,30 +1,60 @@
 # Status
 
-## Unreleased composer editing
+## v0.15.0
 
-- **Editing** (`nativeui`, UIKit, Android, WebView): `Composer.Edit` shows existing
-  text in the composer and brings the unsent draft back afterwards. The draft is
-  in memory only, and a WebView page that is replaced loses it.
+- **Voice calls without a WebView** (`extension/rtc/voice`): a Go program on
+  Windows, macOS or Linux joins the same rooms as `extension/rtc`, with the
+  default microphone and speaker. Voice only, at 8 kHz. When both sides lose
+  the media path, peers that support replacement can negotiate a new connection.
+  Existing browser and mobile peers receive an ICE restart. The microphone closes
+  when the call ends, even when the speaker does not answer.
+- **Editing in the composer** (`nativeui`, UIKit, Android, WebView): `Composer.Edit`
+  shows existing text and brings the unsent draft back afterwards. A send carries
+  the active edit ID, with an empty ID for a new message. The draft is in memory
+  only, and a WebView page that is replaced loses it.
 - **Sending without text**: `Composer.AllowEmpty` lets a message be only the
   attachments its header shows.
-- **Verification**: `TestComposerEditAndAllowEmpty` (Go),
-  `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
-  `TestUIKitComposerRuntime` (Mac Catalyst). Both on a phone, simulator or emulator
-  are **NOT RUN**.
-
-## Unreleased simulator entitlements
-
+- **Composer length** (UIKit, Android): counted in code points, as in Go. Text over
+  the limit stays and Send is off.
+- **Composer header** (`render/android`): it no longer paints the page background
+  behind itself.
+- **Opening at the newest content** (`render/ios`): an `AutoScroll` view screen is at
+  the bottom in its first frame, during the push too, and stays there while its
+  content arrives, until the reader scrolls.
 - **Simulator apps with secure storage** (`cmd/gofastr-native`): the Keychain and
   App Group entitlements are linked into the executable's
   `__TEXT,__entitlements` section, with push and Associated Domains, and left out
   of the ad hoc signature. On macOS 27.2.1 the earlier signature stopped the app
   from starting ("adhoc signed but contains restricted entitlements").
-- **Verification**: `TestIOSSimulatorHostEntitlementsAreLinkedNotSigned` checks
-  the build plan. On an iPhone 17 Pro simulator with iOS 26.5,
-  `examples/devicefeatures` started, stored a secret, read it after a relaunch and
-  deleted it, and published a widget summary to its App Group container. Showing
-  that summary in a Home Screen widget, the Share extension, biometric secrets and
-  a physical iPhone are **NOT RUN**.
+- **Local time** (`internal/localzone`, imported by `nativeui`): `time.Local` is the
+  phone's zone on iOS and Android, read once at process start. Go leaves it at UTC.
+- **Verification, voice**: a microphone and speaker on Windows, and calls with
+  Chromium. On macOS `TestSystemAudio` passed with a real microphone and speaker,
+  without a call. On Linux it passed with PulseAudio and a null sink. Losing the
+  media path is tested on loopback, including against a peer that keeps its
+  original connection. The same outage with Chrome, 3 and 30 seconds long, passed on
+  Windows with its camera never on, turned on once and turned on twice. A speaker
+  that hangs is tested with a test device, and was also run on Linux by killing PulseAudio 5 to
+  500 ms into a call: `Close` returned after 3 seconds. Real audio devices on
+  Linux, Firefox, Safari and calls with the phone extension are **NOT RUN**.
+- **Verification, local time**: `internal/localzone` tests on the host. In an app on
+  an Android emulator (API 34) and an iPhone 17 Pro simulator (iOS 26.5, New York),
+  chat times showed in the device's zone. On iOS a time picked in a form reached Go
+  as that local time. An empty iOS date or time field starts at the local ones:
+  checked by `render/ios` tests for three zones, **NOT RUN** in an app.
+- **Verification, composer**: `TestComposerEditAndAllowEmpty` (Go),
+  `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
+  `TestUIKitComposerRuntime` (Mac Catalyst). In an app on an Android emulator
+  (API 34): editing a sent message with a draft waiting, a message of only
+  attachments, and the header. In an app on an iPhone 17 Pro simulator: the same,
+  files uploading in the header, and opening a chat from a list and from a link.
+  Physical devices are **NOT RUN**.
+- **Verification, simulator entitlements**:
+  `TestIOSSimulatorHostEntitlementsAreLinkedNotSigned` checks the build plan. On an
+  iPhone 17 Pro simulator with iOS 26.5, `examples/devicefeatures` started, stored
+  a secret, read it after a relaunch and deleted it, and published a widget summary
+  to its App Group container. Showing that summary in a Home Screen widget, the
+  Share extension, biometric secrets and a physical iPhone are **NOT RUN**.
 
 ## v0.14.0
 

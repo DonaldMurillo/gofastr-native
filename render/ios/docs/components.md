@@ -46,6 +46,10 @@ Labels and error messages use Dynamic Type. Disabled controls retain Go-authored
 values even when action buttons are reenabled. Full field snapshots include all
 typed controls, text, and multiline values. Inline field errors come from the
 same action/complete/checkpoint policy; UIKit does not replace Go validation.
+After a refused action the form scrolls to its first field with an error, in form
+order. The keyboard and its field stay. The status line omits errors visible at
+their field. VoiceOver, alerts and sheets give all of them by field label, without
+repeating the main message. An error for an unknown field shows only its text.
 Editor completion updates only a clean current buffer and never touches marked
 text. Text views, caret/selection, IME, and sessions are not rebuilt by attachment
 refresh or tab switching. Checkpoints remain debounced by 250ms off the UI thread.

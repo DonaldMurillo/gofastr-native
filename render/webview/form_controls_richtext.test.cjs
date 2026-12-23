@@ -56,7 +56,7 @@ test('number field selects inputmode for integer vs decimal, preserves partial e
     if (command.kind === 'action') {
       actionPayload = command.values;
       return {
-        error: { code: 'validation', message: 'Check the submitted controls and records.', fields: { offset: 'Enter a decimal number such as -1.5.' } },
+        error: { code: 'validation', message: 'Check the form and try again.', fields: { offset: 'Enter a decimal number such as -1.5.', owner: 'Choose an owner.' } },
       };
     }
     return {};
@@ -109,6 +109,7 @@ test('number field selects inputmode for integer vs decimal, preserves partial e
   assert.equal(fixture.num.getAttribute('aria-invalid'), 'true');
   assert.equal(fixture.num.getAttribute('aria-describedby'), 'gfw-field-0-error');
   assert.equal(fixture.numError.textContent, 'Enter a decimal number such as -1.5.');
+  assert.equal(fixture.document.querySelector('[data-gfw-status]').textContent, 'Check the form and try again.\nChoose an owner.', 'the status adds only errors without a field');
   assert.equal(fixture.document.activeElement, fixture.num);
   fixture.depart();
 });

@@ -132,19 +132,35 @@ if editing != nil {
 - The draft comes back when a screen has no `Edit`. It also comes back as soon as
   a send is confirmed, and the same `ID` then stays closed until a screen
   without it.
-- The composer action receives both new and changed text, so the handler has to
-  know what is being edited.
 - `ID` is plain text of at most 128 bytes. `Content` has at most
   256 (`nativeui.MaxComposerEditParts`) parts, and its text has to fit
   `MaxLength`. For longer text, open a form.
 - In a WebView, a screen that replaces the whole page loses the draft.
 
+Read `nativeui.ComposerEditValueKey` in the send handler. An empty ID means a
+new message, even if the previous edit is still in the app's screen state.
+Use the app's own storage and authorization checks to save the identified edit.
+Return an error for an expired or unauthorized edit so the text stays in the
+composer. This example uses the default `ValueKey`, `body`.
+
+```go
+send := func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
+	body := req.Values["body"]
+	if id := req.Values[nativeui.ComposerEditValueKey]; id != "" {
+		return nativeui.Result{}, saveAuthorizedEdit(ctx, id, body)
+	}
+	return nativeui.Result{}, postNewMessage(ctx, body)
+}
+```
+
 ## AutoScroll and keyboard pinning
 
 With `AutoScroll` set, the content scrolls to the bottom:
 
-- when the screen first opens;
-- after a confirmed send;
+- when the screen first opens. On UIKit a view screen then stays there while its
+  content arrives, until the reader scrolls;
+- after a confirmed send, but not after saving an `Edit`, which can be far from
+  the newest message;
 - on a refresh, only if the reader was already near the bottom, so a reader
   scrolled up into history is not moved;
 - on UIKit, when the reader comes back from a screen that covered it, only if

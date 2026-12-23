@@ -130,7 +130,7 @@ type Composer struct {
 	// action and cannot be the list reorder or file drop action.
 	Action string `json:"action"`
 	// ValueKey is the submitted value key. It defaults to "body" and cannot
-	// be "row", "_csrf" or "_gfw_selection".
+	// be "row", "_csrf", "_gfw_selection" or ComposerEditValueKey.
 	ValueKey string `json:"valueKey,omitempty"`
 	// Placeholder is plain text of at most 256 bytes. Renderers also use it
 	// as the input's accessibility label ("Message" when empty).
@@ -140,7 +140,7 @@ type Composer struct {
 	// Disabled shows the bar but refuses input and dispatch.
 	Disabled bool `json:"disabled,omitempty"`
 	// AutoScroll scrolls the content to the bottom when the screen opens,
-	// after a successful send, on keyboard/height changes while near the
+	// after a successful send of new text, on keyboard/height changes while near the
 	// bottom, and on refreshes while the reader is already near the bottom.
 	AutoScroll bool `json:"autoScroll,omitempty"`
 	// MaxLength caps the submitted text in Unicode code points. Zero means
@@ -183,6 +183,11 @@ type ComposerEdit struct {
 	ID      string           `json:"id"`
 	Content []ComposerInsert `json:"content,omitempty"`
 }
+
+// ComposerEditValueKey is the request value containing the edit ID captured
+// when the reader pressed Send. It is empty for a new message. Authorize the
+// requested edit in the handler before saving it.
+const ComposerEditValueKey = "_gfw_composer_edit"
 
 // Text returns the text that sending the unchanged Content would submit,
 // before trimming.

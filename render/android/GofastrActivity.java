@@ -8,6 +8,7 @@ import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.Sensor;
@@ -917,7 +918,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
-                frame.controls.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
+                frame.controls.clear();frame.fieldErrors.clear();frame.panels.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
                 frame.content.removeAllViews();iterator.remove();
@@ -2151,8 +2152,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean error(JSONObject reply,Frame f) {
         JSONObject err=reply.optJSONObject("error"); if(err==null)return false;
-        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
-            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) for(String key:f.controls.keySet()){View control=f.controls.get(key);String message=fields.optString(key);FormControls.FieldControl fieldControl=f.fieldControls.get(key);if(fieldControl!=null)fieldControl.setError(message);else if(control instanceof EditText)((EditText)control).setError(message.isEmpty()?null:message);if(!message.isEmpty() && f.detailsPanel!=null){for(android.view.ViewParent parent=control.getParent();parent!=null;parent=parent.getParent())if(parent==f.detailsPanel)f.detailsPanel.setVisibility(View.VISIBLE);}}
+        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; String message=err.optString("message","The action failed."); f.status(message); JSONObject fields=err.optJSONObject("fields");
+            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) f.showFieldErrors(message,fields);
         }else failure(err.optString("message"),null);
         return true;
     }
@@ -2531,13 +2532,125 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (wanted.isEmpty()) return active.isEmpty() ? "keep" : "restore";
         return wanted.equals(active) || wanted.equals(ended) ? "keep" : "begin";
     }
+    static boolean composerSendScrolls(String sentEdit, JSONObject composer) {
+        return sentEdit.isEmpty() && composer != null && composer.optBoolean("autoScroll", false);
+    }
     /** What a confirmed send does: "clear" the draft, "restore" it, "drop" the one set aside, or "keep". */
     static String composerSentStep(String sent, String active) {
         if (sent.isEmpty()) return active.isEmpty() ? "clear" : "drop";
         return sent.equals(active) ? "restore" : "keep";
     }
-    static Map<String, String> composerActionValues(JSONObject composer, String raw) {
-        return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
+    /** The input as ComposerEditState sees it. draft returns a copy that keeps its spans. */
+    interface ComposerField {
+        CharSequence draft();
+        void show(CharSequence text);
+        void clear();
+    }
+    /** Puts the errors of a refused action at their fields, in the order of the form. */
+    static final class FieldErrors {
+        interface Field {
+            String label();
+            void setError(String message);
+            void open();
+            void reveal();
+        }
+        private final Map<String, Field> fields = new LinkedHashMap<>();
+        private String status = "", spoken = "";
+        void put(String key, Field field) { fields.put(key, field); }
+        void clear() { fields.clear(); }
+        boolean isEmpty() { return fields.isEmpty(); }
+        void clear(String key) {
+            Field field = fields.get(key);
+            if (field != null) field.setError("");
+        }
+        /** Marks every field, opens what hides one and scrolls to the first. */
+        void show(String message, Map<String, String> errors) {
+            Field first = null;
+            StringBuilder lines = new StringBuilder();
+            for (Map.Entry<String, Field> entry : fields.entrySet()) {
+                Field field = entry.getValue();
+                String error = errors.getOrDefault(entry.getKey(), "");
+                field.setError(error);
+                if (error.isEmpty()) continue;
+                if (first == null) first = field;
+                field.open();
+                if (!error.equals(message)) lines.append(lines.length() == 0 ? "" : "\n").append(field.label()).append(": ").append(error);
+            }
+            spoken = lines.toString();
+            StringBuilder rest = new StringBuilder(message);
+            for (Map.Entry<String, String> entry : errors.entrySet()) {
+                String error = entry.getValue();
+                if (!fields.containsKey(entry.getKey()) && !error.isEmpty() && !error.equals(message)) rest.append('\n').append(error);
+            }
+            status = rest.toString();
+            if (first != null) first.reveal();
+        }
+        /** The message and the errors of fields that are not on the screen. */
+        String status() { return status; }
+        /** The errors the status line leaves out, with their labels. */
+        String spoken() { return spoken; }
+    }
+
+    /** The details and the filters, which hide their fields until they open. */
+    static final class FieldPanels {
+        interface Panel {
+            boolean holds(Object field);
+            boolean isOpen();
+            void toggle();
+        }
+        private final List<Panel> panels = new ArrayList<>();
+        void add(Panel panel) { panels.add(panel); }
+        void clear() { panels.clear(); }
+        /** Opens what hides a field. A panel that is open stays open. */
+        void open(Object field) {
+            for (Panel panel : panels) if (panel.holds(field) && !panel.isOpen()) panel.toggle();
+        }
+    }
+
+    /** Which edit a composer shows, and the unsent draft that comes back after it. */
+    static final class ComposerEditState {
+        private String editing = "", ended = "";
+        private CharSequence aside;
+        /** The ID a send carries, empty for a new message. */
+        String editing() { return editing; }
+        /** Follows the edit of a new screen. True when the field has to show its content. */
+        boolean follow(String wanted, ComposerField field) {
+            String step = composerEditStep(wanted, editing, ended);
+            if (!wanted.equals(ended)) ended = "";
+            if (field == null || step.equals("keep")) return false;
+            if (step.equals("restore")) {
+                restore(field);
+                return false;
+            }
+            if (editing.isEmpty()) aside = field.draft();
+            editing = wanted;
+            return true;
+        }
+        /** Settles a confirmed send, where sent is what editing returned at Send. */
+        void sent(String sent, ComposerField field) {
+            switch (composerSentStep(sent, editing)) {
+                case "clear": field.clear(); break;
+                case "drop": aside = null; break;
+                case "restore": ended = sent; restore(field); break;
+                default: break;
+            }
+        }
+        void reset() {
+            editing = ended = "";
+            aside = null;
+        }
+        private void restore(ComposerField field) {
+            CharSequence draft = aside == null ? "" : aside;
+            editing = "";
+            aside = null;
+            field.show(draft);
+        }
+    }
+    static Map<String, String> composerActionValues(JSONObject composer, String raw, String editID) {
+        Map<String, String> values = new LinkedHashMap<>();
+        values.put(composerValueKey(composer), composerTrimmedPayload(raw));
+        values.put("_gfw_composer_edit", editID);
+        return values;
     }
     static int composerPinnedScrollY(int contentBottom, int scrollHeight, int paddingBottom) {
         return Math.max(0, contentBottom - scrollHeight + paddingBottom);
@@ -2592,8 +2705,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
         String composerActionsSignature = "";
-        String composerEditing = "", composerEditEnded = "";
-        android.text.SpannableStringBuilder composerDraftAside;
+        final ComposerEditState composerEdits = new ComposerEditState();
+        final ComposerField composerField = new ComposerField() {
+            @Override public CharSequence draft() {
+                Editable draft = composerInput.getText();
+                return draft == null ? null : new android.text.SpannableStringBuilder(draft);
+            }
+            @Override public void show(CharSequence text) { setComposerText(text); }
+            @Override public void clear() { if (composerInput != null) composerInput.setText(""); }
+        };
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending, composerCardMode, composerMultilineMode;
         View displayRoot() {
             if (composerHost != null) return composerHost;
@@ -2605,6 +2725,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,JSONObject> fieldDefs=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
+        final FieldErrors fieldErrors=new FieldErrors();
+        final FieldPanels panels=new FieldPanels();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
         final List<FormControls.SliderControl> sliderControls=new ArrayList<>();
         final Map<String,String> secureValues=new LinkedHashMap<>();
@@ -2750,6 +2872,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             JSONObject previousTheme = buildingTheme;
             buildingTheme = screen == null ? null : screen.optJSONObject("theme");
             try {
+            panels.clear();
             scroll=ViewTree.newScreenScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
             content=column();content.setPadding(dp(20),dp(12),dp(20),dp(28)); scroll.addView(content);
             if(screen.optBoolean("largeTitle")){TextView heading=text(screen.optString("title"),34);appearance.typography(heading,Appearance.Tone.HEADING);heading.setPadding(0,0,0,dp(4));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);content.addView(heading);}
@@ -2768,7 +2891,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(details.getChildCount()>0) {
                     String detailsTitle=form.optString("detailsTitle","Details");
                     detailsToggle=button(detailsTitle,"native.details",v->{details.setVisibility(details.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure(detailsToggle,detailsTitle,details.getVisibility()==View.VISIBLE);});
-                    appearance.apply(detailsToggle,Appearance.Tone.OUTLINE);detailsToggle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);disclosure(detailsToggle,detailsTitle,false);detailsPanel=details;details.setVisibility(View.GONE);
+                    appearance.apply(detailsToggle,Appearance.Tone.OUTLINE);detailsToggle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);disclosure(detailsToggle,detailsTitle,false);detailsPanel=details;addPanel(details,detailsToggle);details.setVisibility(View.GONE);
                 }
             }
             if(list!=null) {
@@ -2781,7 +2904,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 JSONArray filters=JSON.array(list,"filters");LinearLayout filterControls=column();for(int i=0;i<filters.length();i++)addField(filters.optJSONObject(i),filterControls,true);
                 LinearLayout tools=row();tools.setPadding(0,dp(8),0,dp(8));
-                if(filters.length()>0){Button filtersButton=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);tools.addView(filtersButton);}
+                if(filters.length()>0){Button filtersButton=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);addPanel(filterControls,filtersButton);tools.addView(filtersButton);}
                 tools.addView(new View(GofastrActivity.this),new LinearLayout.LayoutParams(0,1,1));
                 if(list.has("selection"))tools.addView(button("Select","native.select",v->{if(!interactionsAllowed(this))return;selectionMode=!selectionMode;((Button)v).setText(selectionMode?"Done":"Select");if(!selectionMode){values.put(list.optJSONObject("selection").optString("key"),"[]");revision++;}update();}));
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
@@ -2798,6 +2921,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void changed(String key,String value,boolean filter) {
             if(updating || value.equals(values.get(key)))return; values.put(key,value);revision++;
+            fieldErrors.clear(key);
             if(filter)scheduleRefresh();else { main.removeCallbacks(checkpointTask);main.postDelayed(checkpointTask,350); status(screen.optJSONObject("form").optJSONObject("draft")==null?"":screen.optJSONObject("form").optJSONObject("draft").optString("changed")); }
         }
         void secureChanged(String key,String value) {
@@ -2842,10 +2966,27 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             boolean interactive=this==current && !busy && !uncertain && !retired && presentation==null && !services.busy();
             for(FormControls.SliderControl slider:sliderControls) slider.setInteractive(interactive);
         }
+        void showFieldErrors(String message,JSONObject errors) {
+            Map<String,String> texts=new LinkedHashMap<>();
+            for(Iterator<String> keys=errors.keys();keys.hasNext();){String key=keys.next();texts.put(key,errors.optString(key));}
+            fieldErrors.show(message,texts);
+            status(fieldErrors.status());
+            if(!fieldErrors.spoken().isEmpty())scroll.announceForAccessibility(fieldErrors.spoken());
+        }
+        void addPanel(View panel,Button toggle) {
+            panels.add(new FieldPanels.Panel() {
+                @Override public boolean holds(Object field) {
+                    for(android.view.ViewParent parent=((View)field).getParent();parent!=null;parent=parent.getParent())if(parent==panel)return true;
+                    return false;
+                }
+                @Override public boolean isOpen() { return panel.getVisibility()==View.VISIBLE; }
+                @Override public void toggle() { toggle.callOnClick(); }
+            });
+        }
         void addField(JSONObject field,LinearLayout target,boolean filter) {
             String key=field.optString("key"),kind=field.optString("kind"),value=values.getOrDefault(key,field.optString("value"));
             if(!kind.equals("secure-text")) values.put(key,value);
-            String label=field.optString("label"); boolean disabled=field.optBoolean("disabled"); View control;
+            String label=field.optString("label"); boolean disabled=field.optBoolean("disabled"); View control; Consumer<String> showError;
             if(kind.equals("toggle")) {
                 Switch toggle=new Switch(GofastrActivity.this);toggle.setText(label);appearance.apply(toggle,Appearance.Tone.BODY);toggle.setTextSize(15);toggle.setMinHeight(dp(52));toggle.setChecked(value.equals("true"));toggle.setOnCheckedChangeListener((v,checked)->changed(key,Boolean.toString(checked),filter));control=toggle;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
             } else if(kind.equals("select")) {
@@ -2907,7 +3048,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     input.setBackgroundColor(Color.TRANSPARENT);input.setPadding(0,dp(10),0,dp(14));
                 }else {appearance.apply(input,Appearance.Tone.INPUT);input.setTextSize(16);input.setPadding(dp(12),dp(12),dp(12),dp(12));}
             }
-            if(!fieldControls.containsKey(key)){control.setEnabled(!disabled);identify(control,"native.field."+key);}
+            if(!fieldControls.containsKey(key)) {
+                TextView error=FormControls.newErrorView(GofastrActivity.this,formStylist,key);
+                control.setEnabled(!disabled);identify(control,"native.field."+key,error);
+                target.addView(error,new LinearLayout.LayoutParams(-1,-2));
+                showError=message->{error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);};
+            } else showError=fieldControls.get(key)::setError;
+            fieldErrors.put(key,new FieldErrors.Field() {
+                @Override public String label() { return label; }
+                @Override public void setError(String message) { showError.accept(message); }
+                @Override public void open() { panels.open(control); }
+                @Override public void reveal() {
+                    // Room for the label above the control and the error below it.
+                    control.post(()->control.requestRectangleOnScreen(new Rect(0,-dp(48),control.getWidth(),control.getHeight()+dp(48))));
+                }
+            });
             controls.put(key,control);
             fieldDefs.put(key,field);
         }
@@ -3526,18 +3681,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void syncComposerEdit(JSONObject composer) {
             String wanted = composerEditID(composer);
-            String step = composerEditStep(wanted, composerEditing, composerEditEnded);
-            if (!wanted.equals(composerEditEnded)) composerEditEnded = "";
-            if (composerInput == null || step.equals("keep")) return;
-            if (step.equals("restore")) {
-                restoreComposerDraft();
-                return;
-            }
-            if (composerEditing.isEmpty()) {
-                Editable draft = composerInput.getText();
-                composerDraftAside = draft == null ? null : new android.text.SpannableStringBuilder(draft);
-            }
-            composerEditing = wanted;
+            if (!composerEdits.follow(wanted, composerInput == null ? null : composerField)) return;
             android.text.SpannableStringBuilder content = new android.text.SpannableStringBuilder();
             JSONArray parts = composer.optJSONObject("edit").optJSONArray("content");
             for (int i = 0; parts != null && i < parts.length(); i++) {
@@ -3557,17 +3701,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             setComposerText(content);
             EditText input = composerInput;
             input.post(() -> {
-                if (input != composerInput || !wanted.equals(composerEditing) || !input.isEnabled() || this != current) return;
+                if (input != composerInput || !wanted.equals(composerEdits.editing()) || !input.isEnabled() || this != current) return;
                 input.requestFocus();
                 android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
                 if (keyboard != null) keyboard.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
             });
-        }
-        void restoreComposerDraft() {
-            CharSequence draft = composerDraftAside == null ? "" : composerDraftAside;
-            composerEditing = "";
-            composerDraftAside = null;
-            setComposerText(draft);
         }
         private void setComposerText(CharSequence text) {
             if (composerInput == null) return;
@@ -3590,13 +3728,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String raw = composerSerializedInput();
             if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
             dismissComposerTriggerUI(false);
-            final String sentEdit = composerEditing;
+            final String sentEdit = composerEdits.editing();
             composerSending = true;
             updateComposerSendState();
             // Keep the text until complete confirms the send: a handler
             // validation error must leave the message for the user to fix.
             mutate(this, "action", JSON.object("action", composer.optString("action")),
-                    composerActionValues(composer, raw),
+                    composerActionValues(composer, raw, sentEdit),
                     null,
                     () -> {
                         composerSending = false;
@@ -3605,18 +3743,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     null, null,
                     () -> {
                         composerSending = false;
-                        switch (composerSentStep(sentEdit, composerEditing)) {
-                            case "clear": if (composerInput != null) composerInput.setText(""); break;
-                            case "drop": composerDraftAside = null; break;
-                            case "restore": composerEditEnded = sentEdit; restoreComposerDraft(); break;
-                            default: break;
-                        }
+                        composerEdits.sent(sentEdit, composerField);
                         composerActiveTrigger = null;
                         composerDismissedTriggerKey = "";
                         composerLastActionTriggerKey = "";
                         composerLastQueryKey = "";
                         JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
-                        if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                        if (composerSendScrolls(sentEdit, currentComposer)) {
                             composerAutoScrollPending = true;
                         }
                         updateComposerSendState();
@@ -3653,9 +3786,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerCardMode = false;
                     composerMultilineMode = false;
                     composerSending = false;
-                    composerEditing = "";
-                    composerEditEnded = "";
-                    composerDraftAside = null;
+                    composerEdits.reset();
                 }
                 return;
             }
@@ -3888,6 +4019,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                 ComponentSlot slot = components.get(compId);
                                 return slot == null ? null : slot.component.view();
                             });
+                    // The tree paints the page background. The header sits on the composer card.
+                    composerHeaderTree.view().setBackground(null);
                     composerHeaderContainer.setVisibility(View.VISIBLE);
                 } else {
                     if (composerHeaderTree != null) {
@@ -4471,6 +4604,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     TextView sectionLabel(String label){TextView v=text(label,13);appearance.typography(v,Appearance.Tone.SECTION);v.setPadding(dp(4),dp(16),dp(4),dp(8));return v;}
     void disclosure(Button button,String label,boolean expanded){button.setCompoundDrawables(null,null,appearance.icon(expanded?"down":"chevron",muted(),16),null);button.setCompoundDrawablePadding(dp(8));button.setContentDescription(label+", "+(expanded?"expanded":"collapsed"));}
+    /** Names a field for tests and tells accessibility services about its error. */
+    static void identify(View view,String id,TextView error){ view.setTag(id); view.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setViewIdResourceName(id);boolean invalid=error.length()>0;info.setContentInvalid(invalid);info.setError(invalid?error.getText():null);}}); }
     public static void identify(View view,String id){ view.setTag(id); view.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setViewIdResourceName(id);}}); }
     public boolean canUseCamera(){return cameraEnabled();}
     public boolean canUseMicrophone(){return microphoneEnabled();}

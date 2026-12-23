@@ -386,6 +386,9 @@ func TestIOSDeviceDryRunPlan(t *testing.T) {
 
 func checkIOSSigningPlan(t *testing.T, plan string, wantBundles int, appStore bool) {
 	t.Helper()
+	if strings.Contains(plan, "__entitlements") || strings.Contains(plan, "SimulatorLinked.entitlements") {
+		t.Errorf("device plan links simulator entitlements:\n%s", plan)
+	}
 	if got := strings.Count(plan, "--generate-entitlement-der --timestamp=none "); got != wantBundles {
 		t.Errorf("plan contains %d offline signing commands, want %d:\n%s", got, wantBundles, plan)
 	}
