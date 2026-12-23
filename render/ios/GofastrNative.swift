@@ -1223,6 +1223,34 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var didInitialAutoScroll = false
     private var composerAutoScrollPending = false
     private var composerReturnsToBottom = false
+    /// An AutoScroll screen stays at its newest content from opening until the reader scrolls.
+    private var composerFollowsBottom = true
+    /// A smooth scroll waits for the next run loop, so layout must not jump there first.
+    private var composerSmoothScrollPending = false
+    private var composerFollowed: ComposerFollowedLayout?
+
+    private struct ComposerFollowedLayout {
+        weak var scroll: UIScrollView?
+        var contentHeight: CGFloat
+        var viewportHeight: CGFloat
+        var topInset: CGFloat
+        var bottomInset: CGFloat
+        var offsetY: CGFloat
+
+        init(_ scroll: UIScrollView) {
+            self.scroll = scroll
+            contentHeight = scroll.contentSize.height
+            viewportHeight = scroll.bounds.height
+            topInset = scroll.adjustedContentInset.top
+            bottomInset = scroll.adjustedContentInset.bottom
+            offsetY = scroll.contentOffset.y
+        }
+
+        func sameSizes(as other: Self) -> Bool {
+            scroll === other.scroll && contentHeight == other.contentHeight && viewportHeight == other.viewportHeight
+                && topInset == other.topInset && bottomInset == other.bottomInset
+        }
+    }
     private var progressView: MobileProgressView?
     private var textLabel: UILabel?
     private var imageGallery: MobileImageGallery?
@@ -1407,9 +1435,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             syncComposerScrollViewportIfNeeded(scroll)
         }
         if !didInitialAutoScroll, screen.composer?.autoScroll == true,
-           let scroll = activeScrollView, scroll.bounds.height > 0, scroll.contentSize.height > 0 {
-            didInitialAutoScroll = true
-            scrollContentToBottom(animated: false)
+           let scroll = activeScrollView, scroll.bounds.height > 0 {
+            // The content is laid out after this pass. Without it the first scroll waits for viewDidAppear.
+            scroll.layoutIfNeeded()
+            if !didInitialAutoScroll, scroll.contentSize.height > 0 {
+                didInitialAutoScroll = true
+                pinComposerScroll(scroll, animated: false)
+            }
         }
         observeViewport()
     }
@@ -1459,6 +1491,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         componentViews?.dispose()
         if viewTreeHost != nil, screen.composer?.autoScroll == true, let scroll = activeScrollView {
             composerReturnsToBottom = isScrollNearBottom(scroll)
+            if !composerReturnsToBottom { composerFollowsBottom = false }
         }
         viewTreeHost?.dispose()
         if screen.theme?.fullBleed == true {
@@ -3667,6 +3700,36 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             guard let self, let scroll, self.activeScrollView === scroll else { return }
             self.syncComposerScrollViewportIfNeeded(scroll, previousHeight: oldHeight)
         }
+        scroll.onLayout = { [weak self, weak scroll] in
+            guard let self, let scroll, self.activeScrollView === scroll else { return }
+            self.followComposerBottom(scroll)
+        }
+    }
+
+    /// Keeps an opening screen at its newest content while the content gets its
+    /// size. It ends when the reader scrolls: by a drag, or by a move up that no
+    /// size change explains, such as VoiceOver or a tap on the status bar.
+    private func followComposerBottom(_ scroll: UIScrollView) {
+        guard composerFollowsBottom, screen.composer?.autoScroll == true,
+              scroll.bounds.height > 0, scroll.contentSize.height > 0 else { return }
+        if scroll.isDragging || scroll.isDecelerating {
+            composerFollowsBottom = false
+            return
+        }
+        guard !scroll.isTracking else { return }
+        let current = ComposerFollowedLayout(scroll)
+        if let last = composerFollowed, last.scroll === scroll, last.topInset == current.topInset,
+           current.offsetY < last.offsetY - 0.5, !isScrollNearBottom(scroll, threshold: 1) {
+            composerFollowsBottom = false
+            return
+        }
+        if let last = composerFollowed, last.sameSizes(as: current) {
+            composerFollowed = current
+            return
+        }
+        guard !composerSmoothScrollPending || composerIsFillingIn(scroll) else { return }
+        didInitialAutoScroll = true
+        pinComposerScroll(scroll, animated: false)
     }
 
     private func syncComposerScrollViewportIfNeeded(
@@ -4034,24 +4097,45 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func scrollContentToBottom(animated: Bool) {
         guard let scroll = activeScrollView else { return }
+        if animated { composerSmoothScrollPending = true }
         DispatchQueue.main.async { [weak self, weak scroll] in
-            guard let self, let scroll else { return }
+            guard let self else { return }
+            guard let scroll else {
+                self.composerSmoothScrollPending = false
+                return
+            }
             self.view.layoutIfNeeded()
             scroll.layoutIfNeeded()
-            self.applyComposerScrollInsets(to: scroll, keyboardOverlap: self.currentKeyboardOverlap)
-            self.lastObservedComposerScroll = scroll
-            if scroll.bounds.height > 0 {
-                self.lastComposerScrollHeight = scroll.bounds.height
-            }
-            self.lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
-            let maxY = MobileComposerScrollPolicy.pinnedContentOffsetY(
-                contentHeight: scroll.contentSize.height,
-                viewportHeight: scroll.bounds.height,
-                topInset: scroll.adjustedContentInset.top,
-                bottomInset: scroll.adjustedContentInset.bottom
-            )
-            scroll.setContentOffset(CGPoint(x: 0, y: maxY), animated: animated)
+            self.pinComposerScroll(scroll, animated: animated)
+            self.composerSmoothScrollPending = false
         }
+    }
+
+    private func pinComposerScroll(_ scroll: UIScrollView, animated: Bool) {
+        applyComposerScrollInsets(to: scroll, keyboardOverlap: currentKeyboardOverlap)
+        lastObservedComposerScroll = scroll
+        if scroll.bounds.height > 0 {
+            lastComposerScrollHeight = scroll.bounds.height
+        }
+        lastComposerScrollBottomInset = scroll.adjustedContentInset.bottom
+        let smooth = animated && !composerIsFillingIn(scroll)
+        scroll.setContentOffset(CGPoint(x: 0, y: composerBottomOffset(scroll)), animated: smooth)
+        composerFollowed = ComposerFollowedLayout(scroll)
+    }
+
+    private func composerBottomOffset(_ scroll: UIScrollView) -> CGFloat {
+        MobileComposerScrollPolicy.pinnedContentOffsetY(
+            contentHeight: scroll.contentSize.height,
+            viewportHeight: scroll.bounds.height,
+            topInset: scroll.adjustedContentInset.top,
+            bottomInset: scroll.adjustedContentInset.bottom
+        )
+    }
+
+    /// Whether the content is still arriving on an opening screen: before the
+    /// push ends, or more than a page at once. A smooth scroll would run past it.
+    private func composerIsFillingIn(_ scroll: UIScrollView) -> Bool {
+        composerFollowsBottom && (!liveVisible || composerBottomOffset(scroll) - scroll.contentOffset.y > scroll.bounds.height)
     }
 
     private func addImages(to stack: UIStackView) {

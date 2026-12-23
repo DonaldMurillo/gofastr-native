@@ -143,7 +143,8 @@ if editing != nil {
 
 With `AutoScroll` set, the content scrolls to the bottom:
 
-- when the screen first opens;
+- when the screen first opens. On UIKit a view screen then stays there while its
+  content arrives, until the reader scrolls;
 - after a confirmed send, but not after saving an `Edit`, which can be far from
   the newest message;
 - on a refresh, only if the reader was already near the bottom, so a reader

@@ -14,20 +14,25 @@
   the limit stays and Send is off.
 - **Composer header** (`render/android`): it no longer paints the page background
   behind itself.
+- **Opening at the newest content** (`render/ios`): an `AutoScroll` view screen is at
+  the bottom in its first frame, during the push too, and stays there while its
+  content arrives, until the reader scrolls.
 - **Simulator apps with secure storage** (`cmd/gofastr-native`): the Keychain and
   App Group entitlements are linked into the executable's
   `__TEXT,__entitlements` section, with push and Associated Domains, and left out
   of the ad hoc signature. On macOS 27.2.1 the earlier signature stopped the app
   from starting ("adhoc signed but contains restricted entitlements").
 - **Verification, voice**: a microphone and speaker on Windows, and calls with
-  Chromium. Real audio devices on macOS and Linux, Firefox, Safari and calls with
-  the phone extension are **NOT RUN**.
+  Chromium. On macOS `TestSystemAudio` passed with a real microphone and speaker,
+  without a call. Real audio devices on Linux, Firefox, Safari and calls with the
+  phone extension are **NOT RUN**.
 - **Verification, composer**: `TestComposerEditAndAllowEmpty` (Go),
   `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
   `TestUIKitComposerRuntime` (Mac Catalyst). In an app on an Android emulator
   (API 34): editing a sent message with a draft waiting, a message of only
-  attachments, and the header. An iPhone simulator and physical devices are
-  **NOT RUN**.
+  attachments, and the header. In an app on an iPhone 17 Pro simulator: the same,
+  files uploading in the header, and opening a chat from a list and from a link.
+  Physical devices are **NOT RUN**.
 - **Verification, simulator entitlements**:
   `TestIOSSimulatorHostEntitlementsAreLinkedNotSigned` checks the build plan. On an
   iPhone 17 Pro simulator with iOS 26.5, `examples/devicefeatures` started, stored
