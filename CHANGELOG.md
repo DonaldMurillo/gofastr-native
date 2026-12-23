@@ -25,6 +25,14 @@ This repository holds two Go modules, tagged separately:
   take two of `MaxLength`. Text over the limit is no longer cut. Send stays off
   until it fits.
 
+### Fixed
+
+- iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
+  refuses to launch an app whose ad hoc signature claims Keychain groups, so the
+  simulator now gets the app's entitlements from the executable's
+  `__TEXT,__entitlements` section, as it already did for push. Device builds are
+  signed as before.
+
 ## v0.14.0 (2026-12-22)
 
 ### Upgrading

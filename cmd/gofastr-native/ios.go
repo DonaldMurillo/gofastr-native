@@ -154,17 +154,13 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		"-o", filepath.Join(appDir, a.Exe)}
 	args = append(args, iosFrameworkArgs(a.Extensions)...)
 	args = append(args, sources...)
-	// The simulator supports push and Associated Domains through linker entitlements.
-	if !t.device && (a.Push || len(a.IOSAssociatedDomains()) != 0) {
+	// The simulator reads entitlements from this section. They stay out of the
+	// ad hoc signature, because macOS refuses to start a process whose ad hoc
+	// signature claims restricted ones such as keychain-access-groups.
+	if !t.device && (a.Push || a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0) {
 		entitlements := filepath.Join(work, "ios", "SimulatorLinked.entitlements")
 		if err := r.do("embed simulator entitlements", func() error {
-			simulator := app{
-				Renderer:         a.Renderer,
-				Push:             a.Push,
-				AppLinkHosts:     a.AppLinkHosts,
-				IOSPasskeysRPIDs: a.IOSPasskeysRPIDs,
-			}
-			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, simulator)
+			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
 		}); err != nil {
 			return "", err
 		}
@@ -194,18 +190,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	if signer != nil {
 		return appDir, signer.sign(r, "app", a.ID, appDir)
 	}
-	signArgs := []string{"--force", "--sign", "-", "--timestamp=none"}
-	if a.AppGroup != "" || a.SecureStorage {
-		entitlements := filepath.Join(work, "ios", "Host.entitlements")
-		if err := r.do("generate simulator host entitlements", func() error {
-			signing := app{ID: a.ID, AppGroup: a.AppGroup, SecureStorage: a.SecureStorage}
-			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, signing)
-		}); err != nil {
-			return "", err
-		}
-		signArgs = append(signArgs, "--entitlements", entitlements)
-	}
-	if err := r.run("sign the bundle ad hoc", "codesign", append(signArgs, appDir)...); err != nil {
+	if err := r.run("sign the bundle ad hoc", "codesign", "--force", "--sign", "-", "--timestamp=none", appDir); err != nil {
 		return "", err
 	}
 	return appDir, nil
