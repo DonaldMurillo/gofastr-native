@@ -17,6 +17,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	_ "github.com/DonaldMurillo/gofastr-native/internal/localzone"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 

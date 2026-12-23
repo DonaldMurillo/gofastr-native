@@ -106,6 +106,20 @@ Android SDK and generated Go bindings. The device-features example builds as
 a debug-signed APK for x86-64 and ARM64. Emulator, physical battery and
 accessibility acceptance for subscriptions are **NOT RUN**.
 
+## Local time in Go
+
+Go sets `time.Local` to UTC on iOS and Android. `nativeui` replaces it with the
+phone's time zone before any app code runs, so `time.Now()`, `t.Local()` and
+`time.ParseInLocation(layout, value, time.Local)` use the phone's local time.
+There is nothing to call.
+
+- The zone is read once, when the process starts. After someone changes the time
+  zone, a running app keeps the old one until it starts again. On Android,
+  `SubscribeLocale` reports the change.
+- When neither the phone nor Go has the zone's rules, `time.Local` has the
+  current offset only, and dates on the other side of a clock change are an hour
+  off. Import `time/tzdata` in the app to rule that out. It adds about 450 KB.
+
 ## Observe locale and time zone changes on Android
 
 Check `contract.OperationSupport(nativeui.CapabilityDeviceInfo, string(deviceinfo.ReadLocale))`
