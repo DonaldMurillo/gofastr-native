@@ -12,6 +12,20 @@
   `TestUIKitComposerRuntime` (Mac Catalyst). Both on a phone, simulator or emulator
   are **NOT RUN**.
 
+## Unreleased simulator entitlements
+
+- **Simulator apps with secure storage** (`cmd/gofastr-native`): the Keychain and
+  App Group entitlements are linked into the executable's
+  `__TEXT,__entitlements` section, with push and Associated Domains, and left out
+  of the ad hoc signature. On macOS 27.2.1 the earlier signature stopped the app
+  from starting ("adhoc signed but contains restricted entitlements").
+- **Verification**: `TestIOSSimulatorHostEntitlementsAreLinkedNotSigned` checks
+  the build plan. On an iPhone 17 Pro simulator with iOS 26.5,
+  `examples/devicefeatures` started, stored a secret, read it after a relaunch and
+  deleted it, and published a widget summary to its App Group container. Showing
+  that summary in a Home Screen widget, the Share extension, biometric secrets and
+  a physical iPhone are **NOT RUN**.
+
 ## v0.14.0
 
 - **Live updates after a dialog** (`render/ios`): live reads wait while anything
