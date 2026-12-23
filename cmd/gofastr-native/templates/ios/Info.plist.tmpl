@@ -56,7 +56,13 @@
 {{end}}{{if .IOSDevice}}	<key>ITSAppUsesNonExemptEncryption</key>
 {{if .IOSNonExemptEncryption}}	<true/>
 {{else}}	<false/>
-{{end}}{{end}}	<key>LSRequiresIPhoneOS</key>
+{{end}}{{end}}	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>mailto</string>
+		<string>sms</string>
+		<string>tel</string>
+	</array>
+	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>
 	<string>{{xml .MinOS}}</string>

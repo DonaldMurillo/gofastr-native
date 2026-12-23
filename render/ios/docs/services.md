@@ -596,6 +596,25 @@ accepted the handoff — never that StoreKit displayed a prompt or that a review
 was submitted. Interactive iOS Simulator runs, physical iOS device / TestFlight /
 App Store review prompt presentation, and VoiceOver acceptance are **NOT RUN**.
 
+## Composers and dialer
+
+`GofastrSystemHandoff.swift` opens the mail or message composer, or the dialer,
+for a `ServiceRequest.Handoff` from `device/handoff`. The fields and limits are
+the same as on [Android](../../../docs/android.md#composers-and-dialer), and Swift
+checks them again before it builds a `mailto:`, `sms:` or `tel:` address.
+
+Native UIKit advertises `system-handoff/v1` with the operations that
+`UIApplication.canOpenURL` confirms when the app connects, so an iPad without a
+phone app offers no `dial`. iOS answers only for schemes listed in the app's
+`Info.plist`. Generated apps list them. A host that embeds the renderer has to add
+`mailto`, `sms` and `tel` to `LSApplicationQueriesSchemes`, or the
+capability is unavailable.
+
+`completed` means iOS accepted the handoff. Sending or calling stays with the
+person and is not reported. iOS asks before it calls a number. `unsupported`
+means no app took it. Hosted iOS WKWebView runners (`nativeServices: false`)
+refuse the request as `unsupported`.
+
 ## Passkeys
 
 Opt-in native iOS builds (`--ios-passkeys-rp-id <domain>`) embed
