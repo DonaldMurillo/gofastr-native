@@ -10,7 +10,7 @@ import (
 )
 
 // TestAndroidFieldErrorsJVM runs the class that puts the errors of a refused
-// action at their fields.
+// action at their fields, and the one that opens what hides them.
 func TestAndroidFieldErrorsJVM(t *testing.T) {
 	t.Parallel()
 	javac, err := exec.LookPath("javac")
@@ -39,6 +39,14 @@ public class FieldErrorsFixture {
         public void setError(String message) { error = message; }
         public void open() { opened++; }
         public void reveal() { revealed++; }
+    }
+    static final class Section implements FieldPanels.Panel {
+        final List<Object> fields;
+        boolean open;
+        Section(Object... fields) { this.fields = Arrays.asList(fields); }
+        public boolean holds(Object field) { return fields.contains(field); }
+        public boolean isOpen() { return open; }
+        public void toggle() { open = !open; }
     }
     static void check(boolean ok, String what) { if (!ok) throw new AssertionError(what); }
 
@@ -75,6 +83,23 @@ public class FieldErrorsFixture {
         check(!form.isEmpty(), "the fields stay");
         form.clear();
         check(form.isEmpty(), "a locked screen forgets them");
+
+        FieldPanels panels = new FieldPanels();
+        Section details = new Section("labels", "estimate"), filters = new Section("team");
+        panels.add(details);
+        panels.add(filters);
+        panels.open("title");
+        check(!details.open && !filters.open, "a field outside opens nothing");
+        panels.open("labels");
+        check(details.open && !filters.open, "only what hides the field opens");
+        panels.open("estimate");
+        check(details.open, "a second error in it does not close it");
+        panels.open("team");
+        check(details.open && filters.open, "each panel opens");
+        filters.open = false;
+        panels.clear();
+        panels.open("team");
+        check(!filters.open, "a locked screen forgets its panels");
         System.out.println("PASS");
     }
 }

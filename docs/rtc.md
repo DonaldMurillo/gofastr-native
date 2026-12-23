@@ -217,8 +217,9 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
   work best.
 - Without a microphone the call goes on and the others see the person as muted.
 - On Linux, `State.Microphone` and `State.Speaker` also say when the audio server
-  stops during a call. The devices are not opened again. Your own `Audio` can
-  report the same with a `Lost() <-chan error` method on the device it returns.
+  stops during a call. The devices are not opened again: to get sound back,
+  close the call and join again. Your own `Audio` can report the same with a
+  `Lost() <-chan error` method on the device it returns.
   On Windows and macOS a device that disappears is not reported.
 - Video that others send is refused, so their cameras send nothing to it.
 - The address must be `wss`, or `ws` to the same computer.
