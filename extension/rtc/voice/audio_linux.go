@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"time"
 
 	"github.com/jfreymuth/pulse"
 )
@@ -50,8 +51,13 @@ func closePulse(client *pulse.Client, stream interface{ Close() }) io.Closer {
 	var once sync.Once
 	return closerFunc(func() error {
 		once.Do(func() {
+			// stream.Close waits for the server's reply. Closing the
+			// connection ends the stream too, so do not wait long for one.
+			cut := time.AfterFunc(500*time.Millisecond, client.Close)
 			stream.Close()
-			client.Close()
+			if cut.Stop() {
+				client.Close()
+			}
 		})
 		return nil
 	})

@@ -47,13 +47,6 @@ Linux `TestSystemAudio` ran with PulseAudio and a null sink.
   `__TEXT,__entitlements` section, as it already did for push. Device builds are
   signed as before.
 
-### Known limitations
-
-- Standalone Go voice calls may stay silent if both peers lose the media path.
-  On Linux, ending a call can also hang with the microphone open if the audio
-  server stops while the speaker is opening. Use the existing browser calling
-  client where automatic recovery or prompt microphone release is required.
-
 ## v0.14.0 (2026-12-22)
 
 ### Upgrading

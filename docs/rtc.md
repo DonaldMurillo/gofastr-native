@@ -221,11 +221,13 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
 - `State.Err` says why a call ended on its own: `ErrElsewhere` when the same
   person joined from another device, `ErrFull`, `ErrOver`, `ErrRefused`, or the
   last connection error after eight tries.
-- If both sides lose their media path, sound may stay silent after the network
-  returns. `Close` can also wait indefinitely with the microphone open if
-  PulseAudio stops while the speaker is opening. Use the existing browser calling
-  client in apps that require automatic media recovery or prompt microphone
-  release when a call ends.
-- With a custom `Audio`, `Close` waits for `Capture` and `Play` to return if a
-  device is still opening. Keep both methods bounded to avoid blocking shutdown.
+- When two people lose the connection between them, each failed connection is
+  replaced by a new one for as long as both are in the room. A connection counts
+  as failed about 30 seconds after it was lost, so sound can take that long to
+  return.
+- The microphone and the speaker open and close independently. Others see the
+  person as muted until the microphone is open.
+- `Close` closes both devices and waits for them, but at most three seconds. A
+  device that has not answered by then is closed as soon as it does. After
+  `Close`, no sound is sent or played.
 - Do not link it into a phone app. It brings its own WebRTC stack.
