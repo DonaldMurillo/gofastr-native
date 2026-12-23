@@ -71,6 +71,27 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 				},
 			},
 		},
+		nativeui.Route{
+			Path: "/edit",
+			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+				return nativeui.Screen{
+					Title: "Edit message",
+					Text:  "Messages",
+					Composer: &nativeui.Composer{
+						Action: "post",
+						Edit: &nativeui.ComposerEdit{ID: "message-1", Content: []nativeui.ComposerInsert{
+							{Text: "Tea & cakes\n"},
+							{Text: "[menu](/menu)", TokenLabel: "Menu"},
+						}},
+					},
+				}, nil
+			},
+			Actions: map[string]nativeui.Handle{
+				"post": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+					return nativeui.Result{}, nil
+				},
+			},
+		},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +133,18 @@ func TestWebViewComposerMarkupAndDispatch(t *testing.T) {
 		if !strings.Contains(html, want) {
 			t.Fatalf("chat HTML missing %q:\n%s", want, html)
 		}
+	}
+	editResponse, err := http.Get(server.URL + "/edit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	editHTML, err := io.ReadAll(editResponse.Body)
+	_ = editResponse.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if editResponse.StatusCode != http.StatusOK || !strings.Contains(string(editHTML), `value="Tea &amp; cakes [menu](/menu)"`) {
+		t.Fatalf("classic editor did not render its input value: status %d", editResponse.StatusCode)
 	}
 
 	// 2. Disabled composer renders disabled controls and custom key/label.

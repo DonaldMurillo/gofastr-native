@@ -319,7 +319,11 @@ and `MaxLength` (`nativeui.DefaultComposerMaxLength`, 2000; hard cap
   actions whenever `Composer.Disabled` is `true`. Go rejects invalid UTF-8 and
   text exceeding `MaxLength` code points before the handler runs; when
   `Multiline` is `true`, embedded `\n` newlines are preserved and empty or
-  whitespace-only text is rejected with a `validation` error on `ValueKey`.
+  whitespace-only text is rejected with a `validation` error on `ValueKey`,
+  unless `Composer.AllowEmpty` is `true`.
+- **Editing**: `Composer.Edit` (`ComposerEdit{ID, Content}`) shows existing text and
+  tokens while the unsent draft is set aside. One `ID` starts one edit. A screen
+  without `Edit` or a confirmed send ends it and restores the draft.
 - **Keyboard and scroll pinning**: When `Multiline` is `true`, mobile/touch
   Return inserts a newline while Cmd/Ctrl+Enter or the Send button submits. When
   `Multiline` is `false`, Return submits Send (never an accessory button).

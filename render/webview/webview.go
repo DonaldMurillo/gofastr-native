@@ -796,6 +796,10 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 	if token := middleware.TokenFromContext(ctx); token != "" {
 		children = append(children, hidden("_csrf", middleware.MaskCSRFToken(token)))
 	}
+	editing := ""
+	if composer.Edit != nil {
+		editing = composer.Edit.Text()
+	}
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",
@@ -806,6 +810,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 			"autocomplete":            "off",
 			"maxlength":               strconv.Itoa(maxLength),
 			"data-gfw-composer-input": "",
+		}
+		if editing != "" {
+			inputAttrs["value"] = strings.ReplaceAll(editing, "\n", " ")
 		}
 		buttonAttrs := map[string]string{
 			"type":                   "submit",
@@ -840,7 +847,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		if composer.Disabled {
 			taAttrs["disabled"] = ""
 		}
-		inputNode = render.Tag("textarea", taAttrs)
+		inputNode = render.Tag("textarea", taAttrs, render.Text(editing))
 	} else {
 		inAttrs := map[string]string{
 			"type":                    "text",
@@ -854,6 +861,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		}
 		if composer.Disabled {
 			inAttrs["disabled"] = ""
+		}
+		if editing != "" {
+			inAttrs["value"] = strings.ReplaceAll(editing, "\n", " ")
 		}
 		inputNode = render.VoidTag("input", inAttrs)
 	}
