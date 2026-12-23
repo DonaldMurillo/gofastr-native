@@ -1,4 +1,6 @@
-package rtc
+// Package wsclient is a small RFC 6455 WebSocket client for text messages. It
+// sends the bearer token in the upgrade header, never in the address.
+package wsclient
 
 import (
 	"bufio"
@@ -33,9 +35,8 @@ const (
 
 // testHooksMu guards test-only hooks for race-free -race test runs.
 var (
-	testHooksMu              sync.RWMutex
-	testTLSConfigHook        func() *tls.Config
-	signalReconnectBaseDelay = 600 * time.Millisecond
+	testHooksMu       sync.RWMutex
+	testTLSConfigHook func() *tls.Config
 )
 
 func getTestTLSConfig() *tls.Config {
@@ -48,26 +49,36 @@ func getTestTLSConfig() *tls.Config {
 	return fn()
 }
 
-func getReconnectBaseDelay() time.Duration {
-	testHooksMu.RLock()
-	d := signalReconnectBaseDelay
-	testHooksMu.RUnlock()
-	return d
+// SetTestTLSConfig overrides the TLS configuration of wss:// dials in tests and
+// returns a function that restores it.
+func SetTestTLSConfig(fn func() *tls.Config) func() {
+	testHooksMu.Lock()
+	prev := testTLSConfigHook
+	testTLSConfigHook = fn
+	testHooksMu.Unlock()
+	return func() {
+		testHooksMu.Lock()
+		testTLSConfigHook = prev
+		testHooksMu.Unlock()
+	}
 }
 
-type wsHandshakeError struct {
-	statusCode int
+// HandshakeError is an upgrade the server answered with another HTTP status.
+type HandshakeError struct {
+	StatusCode int
 	err        error
 }
 
-func (e *wsHandshakeError) Error() string {
+func (e *HandshakeError) Error() string {
 	if e.err != nil {
 		return e.err.Error()
 	}
-	return fmt.Sprintf("rtc: websocket handshake HTTP %d", e.statusCode)
+	return fmt.Sprintf("websocket: websocket handshake HTTP %d", e.StatusCode)
 }
 
-type wsConn struct {
+// Conn is one open WebSocket. Writes may come from several goroutines, reads
+// from one.
+type Conn struct {
 	conn          net.Conn
 	br            *bufio.Reader
 	maxFrameBytes int
@@ -92,7 +103,8 @@ func headerHasToken(values []string, want string) bool {
 	return false
 }
 
-func dialWS(ctx context.Context, rawURL, authToken string, maxFrameBytes int) (*wsConn, error) {
+// Dial opens rawURL (ws or wss) and refuses messages above maxFrameBytes.
+func Dial(ctx context.Context, rawURL, authToken string, maxFrameBytes int) (*Conn, error) {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
@@ -179,24 +191,24 @@ func dialWS(ctx context.Context, rawURL, authToken string, maxFrameBytes int) (*
 
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		_ = conn.Close()
-		return nil, &wsHandshakeError{statusCode: resp.StatusCode}
+		return nil, &HandshakeError{StatusCode: resp.StatusCode}
 	}
 	if !strings.EqualFold(strings.TrimSpace(resp.Header.Get("Upgrade")), "websocket") ||
 		!headerHasToken(resp.Header.Values("Connection"), "upgrade") ||
 		strings.TrimSpace(resp.Header.Get("Sec-WebSocket-Accept")) != computeWSAcceptKey(secKey) {
 		_ = conn.Close()
-		return nil, errors.New("rtc: invalid websocket upgrade response")
+		return nil, errors.New("websocket: invalid websocket upgrade response")
 	}
 
 	_ = conn.SetDeadline(time.Time{})
-	return &wsConn{
+	return &Conn{
 		conn:          conn,
 		br:            br,
 		maxFrameBytes: maxFrameBytes,
 	}, nil
 }
 
-func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
+func (c *Conn) writeFrame(opcode byte, payload []byte) error {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 
@@ -239,9 +251,10 @@ func (c *wsConn) writeFrame(opcode byte, payload []byte) error {
 	return err
 }
 
-func (c *wsConn) writeText(text string) error {
+// WriteText sends one text message.
+func (c *Conn) WriteText(text string) error {
 	if len(text) > c.maxFrameBytes {
-		return errors.New("rtc: outbound signaling message exceeds limit")
+		return errors.New("websocket: outbound signaling message exceeds limit")
 	}
 	return c.writeFrame(wsOpText, []byte(text))
 }
@@ -253,7 +266,8 @@ func isWireValidCloseCode(code uint16) bool {
 	return true
 }
 
-func (c *wsConn) closeImmediate() {
+// CloseImmediate closes the connection without a close frame.
+func (c *Conn) CloseImmediate() {
 	c.closedMu.Lock()
 	if c.closed {
 		c.closedMu.Unlock()
@@ -264,7 +278,8 @@ func (c *wsConn) closeImmediate() {
 	_ = c.conn.Close()
 }
 
-func (c *wsConn) closeWithCode(code uint16, reason string) {
+// CloseWithCode sends a close frame and closes the connection.
+func (c *Conn) CloseWithCode(code uint16, reason string) {
 	c.closedMu.Lock()
 	if c.closed {
 		c.closedMu.Unlock()
@@ -302,7 +317,8 @@ func (c *wsConn) closeWithCode(code uint16, reason string) {
 	_ = c.conn.Close()
 }
 
-func (c *wsConn) readTextMessage() (string, int, error) {
+// ReadText returns the next text message, or the close code and an error.
+func (c *Conn) ReadText() (string, int, error) {
 	var msgBuf []byte
 	inFragment := false
 
@@ -318,8 +334,8 @@ func (c *wsConn) readTextMessage() (string, int, error) {
 		length := uint64(hdr[1] & 0x7F)
 
 		if rsv != 0 || masked {
-			c.closeWithCode(1002, "protocol error")
-			return "", 1002, errors.New("rtc: invalid server websocket frame")
+			c.CloseWithCode(1002, "protocol error")
+			return "", 1002, errors.New("websocket: invalid server websocket frame")
 		}
 
 		switch length {
@@ -340,8 +356,8 @@ func (c *wsConn) readTextMessage() (string, int, error) {
 		isControl := (opcode & 0x08) != 0
 		if isControl {
 			if !fin || length > 125 {
-				c.closeWithCode(1002, "invalid control frame")
-				return "", 1002, errors.New("rtc: invalid websocket control frame")
+				c.CloseWithCode(1002, "invalid control frame")
+				return "", 1002, errors.New("websocket: invalid websocket control frame")
 			}
 			ctrl := make([]byte, int(length))
 			if length > 0 {
@@ -359,18 +375,18 @@ func (c *wsConn) readTextMessage() (string, int, error) {
 				if len(ctrl) >= 2 {
 					code = int(binary.BigEndian.Uint16(ctrl[:2]))
 				}
-				c.closeWithCode(uint16(code), "")
+				c.CloseWithCode(uint16(code), "")
 				return "", code, io.EOF
 			default:
-				c.closeWithCode(1002, "unknown control opcode")
-				return "", 1002, errors.New("rtc: unknown control opcode")
+				c.CloseWithCode(1002, "unknown control opcode")
+				return "", 1002, errors.New("websocket: unknown control opcode")
 			}
 			continue
 		}
 
 		if length > uint64(c.maxFrameBytes) || uint64(len(msgBuf))+length > uint64(c.maxFrameBytes) {
-			c.closeWithCode(1009, "message too big")
-			return "", 1009, errors.New("rtc: signaling frame exceeds maximum size")
+			c.CloseWithCode(1009, "message too big")
+			return "", 1009, errors.New("websocket: signaling frame exceeds maximum size")
 		}
 
 		payload := make([]byte, int(length))
@@ -383,32 +399,32 @@ func (c *wsConn) readTextMessage() (string, int, error) {
 		switch opcode {
 		case wsOpText:
 			if inFragment {
-				c.closeWithCode(1002, "unexpected text frame")
-				return "", 1002, errors.New("rtc: unexpected text frame during fragmentation")
+				c.CloseWithCode(1002, "unexpected text frame")
+				return "", 1002, errors.New("websocket: unexpected text frame during fragmentation")
 			}
 			msgBuf = append(msgBuf[:0], payload...)
 			inFragment = !fin
 		case wsOpContinuation:
 			if !inFragment {
-				c.closeWithCode(1002, "unexpected continuation frame")
-				return "", 1002, errors.New("rtc: unexpected continuation frame")
+				c.CloseWithCode(1002, "unexpected continuation frame")
+				return "", 1002, errors.New("websocket: unexpected continuation frame")
 			}
 			msgBuf = append(msgBuf, payload...)
 			if fin {
 				inFragment = false
 			}
 		case wsOpBinary:
-			c.closeWithCode(1003, "binary unsupported")
-			return "", 1003, errors.New("rtc: binary signaling frame unsupported")
+			c.CloseWithCode(1003, "binary unsupported")
+			return "", 1003, errors.New("websocket: binary signaling frame unsupported")
 		default:
-			c.closeWithCode(1002, "unknown opcode")
-			return "", 1002, errors.New("rtc: unknown websocket opcode")
+			c.CloseWithCode(1002, "unknown opcode")
+			return "", 1002, errors.New("websocket: unknown websocket opcode")
 		}
 
 		if !inFragment {
 			if !utf8.Valid(msgBuf) {
-				c.closeWithCode(1007, "invalid utf8")
-				return "", 1007, errors.New("rtc: invalid utf8 signaling message")
+				c.CloseWithCode(1007, "invalid utf8")
+				return "", 1007, errors.New("websocket: invalid utf8 signaling message")
 			}
 			return string(msgBuf), 0, nil
 		}
