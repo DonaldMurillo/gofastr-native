@@ -87,6 +87,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         capabilities().merging([
             "notification-actions/v1": "available",
             "open-url/v1": "available",
+            "system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available",
             "ar/v1": "available",
             "audio/v1": "available",
             "store-review/v1": "available",
@@ -94,6 +95,10 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             "print/v1": GofastrPrint.isPrintingAvailable ? "available" : "unavailable"
         ]) { _, native in native }
             .merging(speechCapabilities.facts) { _, native in native }
+    }
+
+    static var handoffOperations: [String] {
+        MobileSystemHandoffRequest.operations(canOpen: UIApplication.shared.canOpenURL)
     }
 
     private static var speechCapabilities: MobileSpeechCapabilities {
@@ -202,7 +207,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     }
 
     private func execute(_ request: MobileServiceRequest, token: UUID) {
-        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil {
+        if !nativeServices, request.speech != nil || request.openURL != nil || request.ar != nil || request.handoff != nil || request.print != nil || request.storeReview != nil || request.passkey != nil || request.audioRoute != nil {
             finish(token, MobileServiceResult(status: "unsupported", message: "This device service requires the native iOS renderer."))
             return
         }
@@ -344,16 +349,19 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
             performClipboard(clipboard, token: token)
             return
         }
-        if let request = request.openURL {
+        if request.openURL != nil || request.handoff != nil {
             // UIKit owns the handoff once submitted. Wait for its result.
             durableServiceActive = true
-            request.perform(open: { url, completed in
+            let open: (URL, @escaping (Bool) -> Void) -> Void = { url, completed in
                 UIApplication.shared.open(url, options: [:], completionHandler: completed)
-            }) { [weak self] result in
+            }
+            let settle: (MobileServiceResult) -> Void = { [weak self] result in
                 guard let self, self.settlement.active == token else { return }
                 self.durableServiceActive = false
                 self.finish(token, result)
             }
+            request.openURL?.perform(open: open, completion: settle)
+            request.handoff?.perform(open: open, completion: settle)
             return
         }
         guard let presenter, let window = presenter.viewIfLoaded?.window, presenter.presentedViewController == nil else {
