@@ -38,8 +38,10 @@
   500 ms into a call: `Close` returned after 3 seconds. Real audio devices on
   Linux, Firefox, Safari and calls with the phone extension are **NOT RUN**.
 - **Verification, local time**: `internal/localzone` tests on the host. In an app on
-  an Android emulator (API 34) chat times showed in the emulator's zone. iOS is
-  **NOT RUN**.
+  an Android emulator (API 34) and an iPhone 17 Pro simulator (iOS 26.5, New York),
+  chat times showed in the device's zone. On iOS a time picked in a form reached Go
+  as that local time. An empty iOS date or time field starts at the local ones:
+  checked by `render/ios` tests for three zones, **NOT RUN** in an app.
 - **Verification, composer**: `TestComposerEditAndAllowEmpty` (Go),
   `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
   `TestUIKitComposerRuntime` (Mac Catalyst). In an app on an Android emulator
