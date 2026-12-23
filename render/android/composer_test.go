@@ -294,9 +294,9 @@ public class ComposerHelpersFixture {
         check(!composerCanSubmit(def, "Hello", true, true), "in-flight send must not double-submit");
         check(!composerCanSubmit(disabled, "Hello", true, false), "disabled composer must not submit");
         check(!composerCanSubmit(null, "Hello", true, false), "null composer must not submit");
-        check(composerAllowsTextChange("😀😀😀", "😀😀😀😀", 4), "four emoji fit a four-code-point limit");
-        check(!composerAllowsTextChange("😀😀😀😀", "😀😀😀😀a", 4), "adding beyond the limit is refused");
-        check(composerAllowsTextChange("😀😀😀😀😀", "😀😀😀😀", 3), "an oversized draft can be shortened");
+        check(composerAllowsTextChange("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", 4), "four emoji fit a four-code-point limit");
+        check(!composerAllowsTextChange("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00a", 4), "adding beyond the limit is refused");
+        check(composerAllowsTextChange("\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", "\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00", 3), "an oversized draft can be shortened");
         check(!composerAllowsTextChange("a", "a\u0301", 1), "combining marks count separately");
 
         Map<String, String> defValues = composerActionValues(def, "  Hello Android  ");

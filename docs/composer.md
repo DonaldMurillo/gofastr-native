@@ -85,9 +85,10 @@ the screen renderers decode both carry `ValueKey`, `SendLabel` and
   can carry anything, so check for empty text yourself.
 - Go rejects text longer than `MaxLength` code points, or text that is not
   valid UTF-8, with a `validation` error on the `ValueKey` field before your
-  handler runs. Renderers stop input at the limit. They count UTF-16 units,
-  which is never fewer than Go's code points, so text a renderer accepts always
-  fits.
+  handler runs. Renderers stop input at the limit. iOS and Android count code
+  points like Go. The WebView's `maxlength` counts UTF-16 units, which is never
+  fewer. Text that is longer anyway, such as a restored draft after the limit
+  got smaller, stays complete. iOS and Android turn Send off until it fits.
 - The composer action is a committing action, like an `Action` with
   `Commit: true`. On the runtime protocol an unexpected handler error is an
   unknown outcome that is never retried, and the action takes the runtime's
