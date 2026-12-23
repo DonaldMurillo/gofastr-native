@@ -85,6 +85,7 @@ struct MobileServiceRequest: Codable {
     var print: MobilePrintRequest? = nil
     var browser: MobileBrowserRequest? = nil
     var openURL: MobileOpenURLRequest? = nil
+    var handoff: MobileSystemHandoffRequest? = nil
     let clipboard: MobileClipboardRequest?
     let audio: MobileAudioRequest?
     var audioRoute: MobileAudioRouteSelectionRequest? = nil
@@ -111,7 +112,7 @@ struct MobileServiceRequest: Codable {
 
     func validate() throws {
         guard !id.isEmpty, id.utf8.count <= 256, !id.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
+              [deviceInfo != nil, network != nil, speech != nil, push != nil, browser != nil, openURL != nil, handoff != nil, contacts != nil, notification != nil, share != nil, print != nil, clipboard != nil, audio != nil, audioRoute != nil, incomingShare != nil, secureStorage != nil, widget != nil, location != nil, scan != nil, ar != nil, storeReview != nil, authentication != nil, passkey != nil, calendar != nil, refresh != nil, iap != nil, `extension` != nil].filter({ $0 }).count == 1 else {
             throw MobileServiceFailure.invalid
         }
         try contacts?.validate()
@@ -123,6 +124,10 @@ struct MobileServiceRequest: Codable {
         }
         try browser?.validate()
         try openURL?.validate()
+        if let handoff {
+            guard commit != true else { throw MobileServiceFailure.invalid }
+            try handoff.validate()
+        }
         try clipboard?.validate()
         try audio?.validate()
         if let audioRoute {

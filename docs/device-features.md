@@ -19,6 +19,7 @@ OS prompts, storage, intents, and extension processes. All three are opt-in.
 | Store review | `ServiceRequest.StoreReview` | [Foreground store handoff](store-review.md) when an app store is installed (`store-review/v1`) | `SKStoreReviewController` [foreground handoff](store-review.md) (`store-review/v1`, UIKit only) |
 | In-app browser | `ServiceRequest.Browser` | [Custom Tabs](android.md#in-app-browsing) when a provider is installed (`browser/v1`) | SFSafariViewController (`browser/v1`) |
 | Open web URL in another app | `ServiceRequest.OpenURL` | `ACTION_VIEW` handoff (`open-url/v1`), see [Android](android.md#opening-web-urls-and-receiving-android-app-links) | `UIApplication.open` completion (`open-url/v1`), see [iOS](ios-web-links.md) |
+| Mail and message composers, dialer | `ServiceRequest.Handoff` | [`mail`, `sms`, `dial`](android.md#composers-and-dialer) per installed app (`system-handoff/v1`) | [`mail`, `sms`, `dial`](../render/ios/docs/services.md#composers-and-dialer) per installed app (`system-handoff/v1`, UIKit only) |
 | Receive shares | `ServiceRequest.IncomingShare` | SEND intents and a private inbox | Share extension and App Group inbox |
 | Secrets and authentication | `ServiceRequest.SecureStorage` | Keystore AES-GCM and BiometricPrompt | Keychain and LocalAuthentication |
 | [Passkeys](passkeys.md) | `ServiceRequest.Passkey` | Opt-in platform `CredentialManager` (`passkeys/v1`, `create` and `sign-in`) on API 34+ with `--android-passkeys-rp-id` | Unavailable |

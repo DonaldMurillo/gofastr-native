@@ -589,7 +589,7 @@ func TestSpeechServiceRefusesWebViewAndUnconfiguredUIKit(t *testing.T) {
 	}
 }
 
-func TestSystemHandoffRequiresAnAndroidScreenAction(t *testing.T) {
+func TestSystemHandoffRequiresANativeScreenAction(t *testing.T) {
 	definition := &ServiceRequest{ID: "device", Handoff: &handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}}
 	t.Run("webview", func(t *testing.T) {
 		runtime, command := serviceFixture(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
@@ -606,6 +606,16 @@ func TestSystemHandoffRequiresAnAndroidScreenAction(t *testing.T) {
 			t.Fatalf("handoff task was not refused: %+v", reply)
 		}
 	})
+	for _, renderer := range []string{"android", "uikit"} {
+		t.Run(renderer, func(t *testing.T) {
+			runtime, command := serviceFixtureForRenderer(t, definition, func(context.Context, Request, ServiceResult) (Result, error) {
+				return Result{}, nil
+			}, nil, renderer)
+			if shown := admitService(t, runtime, command); shown.ServiceID == "" {
+				t.Fatalf("handoff task was not admitted: %+v", shown)
+			}
+		})
+	}
 	t.Run("continuation", func(t *testing.T) {
 		first := &ServiceRequest{ID: "device", OpenURL: &links.Open{URL: "https://example.org/"}}
 		runtime, command := serviceFixtureForRenderer(t, first, func(context.Context, Request, ServiceResult) (Result, error) {

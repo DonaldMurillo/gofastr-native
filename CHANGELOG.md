@@ -28,6 +28,9 @@ Linux `TestSystemAudio` ran with PulseAudio and a null sink.
   the reserved edit key. See [Editing existing text](docs/composer.md#editing-existing-text).
 - `Composer.AllowEmpty`: send a message that is only attachments. A multiline
   composer refused every send without text.
+- UIKit: `ServiceRequest.Handoff` opens the mail and message composers and the
+  dialer, as on Android. A host that embeds the renderer has to list `mailto`,
+  `sms` and `tel` under `LSApplicationQueriesSchemes`. Generated apps do.
 
 ### Changed
 
