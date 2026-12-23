@@ -5,8 +5,7 @@ package voice
 import (
 	"fmt"
 	"io"
-	"sync"
-	"time"
+	"runtime"
 
 	"github.com/jfreymuth/pulse"
 )
@@ -27,7 +26,7 @@ func (systemAudio) Capture(heard func([]int16)) (io.Closer, error) {
 		return nil, fmt.Errorf("voice: open the microphone: %w", err)
 	}
 	stream.Start()
-	return closePulse(client, stream), nil
+	return closePulse(client), nil
 }
 
 func (systemAudio) Play(fill func([]int16)) (io.Closer, error) {
@@ -43,22 +42,34 @@ func (systemAudio) Play(fill func([]int16)) (io.Closer, error) {
 		client.Close()
 		return nil, fmt.Errorf("voice: open the speaker: %w", err)
 	}
-	stream.Start()
-	return closePulse(client, stream), nil
+	if err := startPulsePlayback(stream); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("voice: start the speaker: %w", err)
+	}
+	return closePulse(client), nil
 }
 
-func closePulse(client *pulse.Client, stream interface{ Close() }) io.Closer {
-	var once sync.Once
-	return closerFunc(func() error {
-		once.Do(func() {
-			// stream.Close waits for the server's reply. Closing the
-			// connection ends the stream too, so do not wait long for one.
-			cut := time.AfterFunc(500*time.Millisecond, client.Close)
-			stream.Close()
-			if cut.Stop() {
-				client.Close()
+func startPulsePlayback(stream *pulse.PlaybackStream) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			// PulseAudio can disconnect between Start's initial request and
+			// its send on the request channel closed by the library reader.
+			if failure, ok := value.(runtime.Error); ok && failure.Error() == "send on closed channel" {
+				err = pulse.ErrConnectionClosed
+				return
 			}
-		})
+			panic(value)
+		}
+	}()
+	stream.Start()
+	return nil
+}
+
+func closePulse(client *pulse.Client) io.Closer {
+	return closerFunc(func() error {
+		// Each device has its own connection. Closing it releases the stream
+		// server-side and lets the library reader close its request channel.
+		client.Close()
 		return nil
 	})
 }
