@@ -64,7 +64,7 @@ struct MobileSystemHandoffRequest: Codable {
     }
 
     private static func plain(_ value: String, maximum: Int) -> Bool {
-        value.utf8.count <= maximum && !value.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        value.utf8.count <= maximum && !value.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
     }
 
     private static func phone(_ value: String) -> Bool {
