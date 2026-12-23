@@ -19,6 +19,12 @@ This repository holds two Go modules, tagged separately:
 - `Composer.AllowEmpty`: send a message that is only attachments. A multiline
   composer refused every send without text.
 
+### Changed
+
+- iOS and Android composers count characters the way Go does. An emoji used to
+  take two of `MaxLength`. Text over the limit is no longer cut. Send stays off
+  until it fits.
+
 ## v0.14.0 (2026-12-22)
 
 ### Upgrading
