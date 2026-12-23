@@ -1241,6 +1241,33 @@ enum ComposerChecks {
         editSend.sendActions(for: .touchUpInside)
         precondition(emptySends == [""], "allowEmpty must send an empty text")
         editBar.dispose()
+
+        // The document limit counts Unicode scalars in the submitted text.
+        for multiline in [false, true] {
+            let model = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","multiline":\#(multiline),"maxLength":4,"edit":{"id":"emoji","content":[{"text":"😀😀😀😀"}]}}"#.utf8))
+            let bar = MobileComposerBar(model)
+            precondition(bar.currentSerializedText == "😀😀😀😀")
+            let deletion = NSRange(location: 6, length: 2)
+            let insertion = NSRange(location: 8, length: 0)
+            if multiline {
+                let view = find(UITextView.self, "native.composer.input", in: bar)!
+                precondition(bar.textView(view, shouldChangeTextIn: deletion, replacementText: ""), "deleting an emoji must work at the limit")
+                precondition(!bar.textView(view, shouldChangeTextIn: insertion, replacementText: "x"), "a fifth code point must be refused")
+                bar.textViewDidChange(view)
+                precondition(bar.currentSerializedText == "😀😀😀😀", "valid text must survive the change callback")
+                let send = find(UIButton.self, "native.composer.send", in: bar)!
+                view.text = "😀😀😀😀😀😀"
+                bar.textViewDidChange(view)
+                precondition(bar.currentSerializedText == "😀😀😀😀😀😀", "an oversized buffer must stay editable")
+                precondition(!send.isEnabled, "an oversized buffer cannot be sent")
+                precondition(bar.textView(view, shouldChangeTextIn: deletion, replacementText: ""), "an edit can shorten an oversized buffer")
+            } else {
+                let field = find(UITextField.self, "native.composer.input", in: bar)!
+                precondition(bar.textField(field, shouldChangeCharactersIn: deletion, replacementString: ""), "deleting an emoji must work at the limit")
+                precondition(!bar.textField(field, shouldChangeCharactersIn: insertion, replacementString: "x"), "a fifth code point must be refused")
+            }
+            bar.dispose()
+        }
     }
 }
 `)

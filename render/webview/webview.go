@@ -796,6 +796,10 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 	if token := middleware.TokenFromContext(ctx); token != "" {
 		children = append(children, hidden("_csrf", middleware.MaskCSRFToken(token)))
 	}
+	editing := ""
+	if composer.Edit != nil {
+		editing = composer.Edit.Text()
+	}
 	if !usesCard {
 		inputAttrs := map[string]string{
 			"type":                    "text",
@@ -806,6 +810,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 			"autocomplete":            "off",
 			"maxlength":               strconv.Itoa(maxLength),
 			"data-gfw-composer-input": "",
+		}
+		if editing != "" {
+			inputAttrs["value"] = strings.ReplaceAll(editing, "\n", " ")
 		}
 		buttonAttrs := map[string]string{
 			"type":                   "submit",
@@ -825,10 +832,6 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		return render.Tag("form", formAttrs, children...)
 	}
 
-	editing := ""
-	if composer.Edit != nil {
-		editing = composer.Edit.Text()
-	}
 	var inputNode render.HTML
 	if composer.Multiline {
 		taAttrs := map[string]string{
