@@ -103,6 +103,15 @@ func (w wire) WriteTo(p []byte, to net.Addr) (int, error) {
 	return w.PacketConn.WriteTo(p, to)
 }
 
+func (w wire) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, from, err := w.PacketConn.ReadFrom(p)
+		if err != nil || !w.cut.Load() {
+			return n, from, err
+		}
+	}
+}
+
 func joinWithMediaCut(t *testing.T, r *room, name string, audio voice.Audio, cut *atomic.Bool) *voice.Call {
 	t.Helper()
 	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")

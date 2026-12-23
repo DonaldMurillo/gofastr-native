@@ -881,12 +881,24 @@ func (c *Call) answer(p *peer, body descriptionSignal) {
 		return
 	}
 	p.canReplace = body.ReplacePeerConnection
+	refuseVideo(p.pc)
 	p.flush()
 	answer, err := p.pc.CreateAnswer(nil)
 	if err != nil || p.pc.SetLocalDescription(answer) != nil {
 		return
 	}
 	c.signal(p.info.ID, "answer", descriptionSignal{SDP: *p.pc.LocalDescription(), ReplacePeerConnection: true})
+}
+
+// refuseVideo stops what the other side offered besides sound. Left as it is,
+// the connection could answer but never again make an offer of its own: it
+// wants to receive video, has no codec for it, and CreateOffer gives up.
+func refuseVideo(pc *webrtc.PeerConnection) {
+	for _, transceiver := range pc.GetTransceivers() {
+		if transceiver.Kind() == webrtc.RTPCodecTypeVideo {
+			_ = transceiver.Stop()
+		}
+	}
 }
 
 func fingerprint(sdp string) string {

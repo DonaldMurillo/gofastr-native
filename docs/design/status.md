@@ -26,15 +26,20 @@
   `__TEXT,__entitlements` section, with push and Associated Domains, and left out
   of the ad hoc signature. On macOS 27.2.1 the earlier signature stopped the app
   from starting ("adhoc signed but contains restricted entitlements").
+- **Local time** (`internal/localzone`, imported by `nativeui`): `time.Local` is the
+  phone's zone on iOS and Android, read once at process start. Go leaves it at UTC.
 - **Verification, voice**: a microphone and speaker on Windows, and calls with
   Chromium. On macOS `TestSystemAudio` passed with a real microphone and speaker,
   without a call. On Linux it passed with PulseAudio and a null sink. Losing the
   media path is tested on loopback, including against a peer that keeps its
-  original connection. A speaker that hangs is
-  tested with a test device, and was also run on Linux by killing PulseAudio 5 to
+  original connection. The same outage with Chrome, 3 and 30 seconds long, passed on
+  Windows with its camera never on, turned on once and turned on twice. A speaker
+  that hangs is tested with a test device, and was also run on Linux by killing PulseAudio 5 to
   500 ms into a call: `Close` returned after 3 seconds. Real audio devices on
-  Linux, media loss with a browser, Firefox, Safari and calls with the phone
-  extension are **NOT RUN**.
+  Linux, Firefox, Safari and calls with the phone extension are **NOT RUN**.
+- **Verification, local time**: `internal/localzone` tests on the host. In an app on
+  an Android emulator (API 34) chat times showed in the emulator's zone. iOS is
+  **NOT RUN**.
 - **Verification, composer**: `TestComposerEditAndAllowEmpty` (Go),
   `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
   `TestUIKitComposerRuntime` (Mac Catalyst). In an app on an Android emulator

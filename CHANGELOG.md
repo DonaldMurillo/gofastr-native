@@ -37,6 +37,10 @@ Linux `TestSystemAudio` ran with PulseAudio and a null sink.
 
 ### Fixed
 
+- iOS and Android: `time.Local` is the phone's time zone. Go leaves it at UTC
+  there, so an app showed UTC times and read an entered time as UTC. Importing
+  `nativeui` sets it when the process starts. See
+  [Local time in Go](docs/deviceinfo.md#local-time-in-go).
 - Android: a composer header no longer shows a rectangle in the page background
   behind rounded corners.
 - iOS: a screen with composer `AutoScroll` opens at its newest content. It used to
