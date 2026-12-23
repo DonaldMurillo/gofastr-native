@@ -514,6 +514,10 @@ func checkSubmittedSelection(selection *Selection, available map[string]bool, va
 func availableAction(screen Screen, action string, values map[string]string) (Action, error) {
 	if composer := screen.Composer; composer != nil && !composer.Disabled && composer.Action == action {
 		// Render has already applied the ValueKey and MaxLength defaults.
+		editID, identified := values[ComposerEditValueKey]
+		if (!identified && composer.Edit != nil) || (editID != "" && (composer.Edit == nil || composer.Edit.ID != editID)) {
+			return Action{}, invalidComponents(map[string]string{composer.ValueKey: "This edit is no longer available."})
+		}
 		if text, ok := values[composer.ValueKey]; ok {
 			if !utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength {
 				return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})

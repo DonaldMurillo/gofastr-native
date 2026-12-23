@@ -22,13 +22,14 @@ import (
 // tone is a microphone that hums at one frequency and a speaker that measures
 // how much of each frequency it was given.
 type tone struct {
-	hertz  float64
-	noMic  bool
-	mu     sync.Mutex
-	played []int16
+	hertz                    float64
+	noMic                    bool
+	mu                       sync.Mutex
+	played                   []int16
+	micClosed, speakerClosed bool
 }
 
-func every20ms(work func()) io.Closer {
+func every20ms(work, onClose func()) io.Closer {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
@@ -43,7 +44,12 @@ func every20ms(work func()) io.Closer {
 			}
 		}
 	}()
-	return closer(func() error { close(stop); <-done; return nil })
+	return closer(func() error {
+		close(stop)
+		<-done
+		onClose()
+		return nil
+	})
 }
 
 type closer func() error
@@ -62,6 +68,10 @@ func (d *tone) Capture(heard func([]int16)) (io.Closer, error) {
 			n++
 		}
 		heard(pcm)
+	}, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.micClosed = true
 	}), nil
 }
 
@@ -75,7 +85,20 @@ func (d *tone) Play(fill func([]int16)) (io.Closer, error) {
 			d.played = d.played[over:]
 		}
 		d.mu.Unlock()
+	}, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.speakerClosed = true
 	}), nil
+}
+
+func (d *tone) checkClosed(t *testing.T) {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.micClosed || !d.speakerClosed {
+		t.Errorf("devices after call ended: microphone closed=%t, speaker closed=%t", d.micClosed, d.speakerClosed)
+	}
 }
 
 // level is the amplitude of one frequency in the last half second (Goertzel).
@@ -190,6 +213,7 @@ func TestThreePeopleHearEachOther(t *testing.T) {
 	eventually(t, "sound returns after muting", func() bool { return ada.level(700) > 3000 && !a.State().Peers[0].Muted })
 
 	c.Close()
+	cy.checkClosed(t)
 	if s := c.State(); s.Phase != voice.Ended || s.Err != nil {
 		t.Fatalf("after leaving %+v", s)
 	}
@@ -234,7 +258,8 @@ func TestRefusedAndFinishedCallsEnd(t *testing.T) {
 		r.mu.Lock()
 		r.status = status
 		r.mu.Unlock()
-		c := r.join(t, "ada", &tone{hertz: 440})
+		audio := &tone{hertz: 440}
+		c := r.join(t, "ada", audio)
 		select {
 		case <-c.Done():
 		case <-time.After(10 * time.Second):
@@ -243,6 +268,7 @@ func TestRefusedAndFinishedCallsEnd(t *testing.T) {
 		if err := c.State().Err; !errors.Is(err, want) {
 			t.Fatalf("HTTP %d gave %v", status, err)
 		}
+		audio.checkClosed(t)
 	}
 }
 
@@ -250,8 +276,18 @@ func TestTheServerComesBack(t *testing.T) {
 	r := newRoom(t)
 	ada, bo := &tone{hertz: 440}, &tone{hertz: 700}
 	a := r.join(t, "ada", ada)
-	b := r.join(t, "bo", bo)
-	eventually(t, "they hear each other", func() bool { return ada.level(700) > 3000 && bo.level(440) > 3000 })
+	settings := new(webrtc.SettingEngine)
+	settings.SetIncludeLoopbackCandidate(true)
+	b, err := voice.Join(voice.Config{URL: r.url(), AuthToken: "bo", Audio: bo, Muted: true, Settings: settings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	boListensMuted := func() bool {
+		s := a.State()
+		return len(s.Peers) == 1 && s.Peers[0].Muted && b.State().Muted && ada.level(700) < 100 && bo.level(440) > 3000
+	}
+	eventually(t, "Bo starts muted and can still hear Ada", boListensMuted)
 
 	// httptest does not close connections once the server has upgraded them.
 	r.mu.Lock()
@@ -273,6 +309,8 @@ func TestTheServerComesBack(t *testing.T) {
 		r.mu.Unlock()
 		return connected && a.State().Phase == voice.Connected && b.State().Phase == voice.Connected
 	})
+	eventually(t, "Bo stays muted after reconnecting", boListensMuted)
+	b.SetMuted(false)
 	eventually(t, "they hear each other again", func() bool {
 		s := a.State()
 		return s.Phase == voice.Connected && len(s.Peers) == 1 && s.Peers[0].Connected && ada.level(700) > 3000 && bo.level(440) > 3000

@@ -39,6 +39,8 @@ Linux only the tests without audio devices ran.
 
 - Android: a composer header no longer shows a rectangle in the page background
   behind rounded corners.
+- Composer sends identify the active edit so a handler can distinguish edited
+  text from a new message after a delayed screen refresh.
 - iOS: a screen with composer `AutoScroll` opens at its newest content. It used to
   show the oldest until the push ended.
 - iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
@@ -46,6 +48,13 @@ Linux only the tests without audio devices ran.
   simulator now gets the app's entitlements from the executable's
   `__TEXT,__entitlements` section, as it already did for push. Device builds are
   signed as before.
+
+### Known limitations
+
+- Standalone Go voice calls may stay silent if both peers lose the media path.
+  On Linux, ending a call can also hang with the microphone open if the audio
+  server stops while the speaker is opening. Use the existing browser calling
+  client where automatic recovery or prompt microphone release is required.
 
 ## v0.14.0 (2026-12-22)
 
