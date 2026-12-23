@@ -1,5 +1,17 @@
 # Status
 
+## Unreleased composer editing
+
+- **Editing** (`nativeui`, UIKit, Android, WebView): `Composer.Edit` shows existing
+  text in the composer and brings the unsent draft back afterwards. The draft is
+  in memory only, and a WebView page that is replaced loses it.
+- **Sending without text**: `Composer.AllowEmpty` lets a message be only the
+  attachments its header shows.
+- **Verification**: `TestComposerEditAndAllowEmpty` (Go),
+  `TestWebViewComposerBrowserEdit` (Chromium), `TestAndroidComposerHelpersJVM` and
+  `TestUIKitComposerRuntime` (Mac Catalyst). Both on a phone, simulator or emulator
+  are **NOT RUN**.
+
 ## v0.14.0
 
 - **Live updates after a dialog** (`render/ios`): live reads wait while anything

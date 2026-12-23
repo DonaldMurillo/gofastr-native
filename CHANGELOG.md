@@ -13,6 +13,17 @@ This repository holds two Go modules, tagged separately:
   Linux, such as a terminal app. It joins the same rooms as `extension/rtc` and
   GoFastr's browser client, uses the default microphone and speaker, and needs
   no C compiler. See [Voice calls without a WebView](docs/rtc.md#voice-calls-without-a-webview).
+- `Composer.Edit`: change existing text, such as a sent message, in the composer.
+  The unsent draft is set aside and comes back afterwards. See
+  [Editing existing text](docs/composer.md#editing-existing-text).
+- `Composer.AllowEmpty`: send a message that is only attachments. A multiline
+  composer refused every send without text.
+
+### Changed
+
+- iOS and Android composers count characters the way Go does. An emoji used to
+  take two of `MaxLength`. Text over the limit is no longer cut. Send stays off
+  until it fits.
 
 ## v0.14.0 (2026-12-22)
 

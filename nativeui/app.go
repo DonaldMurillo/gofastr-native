@@ -637,6 +637,11 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 			}
 			composer.Triggers = triggers
 		}
+		if composer.Edit != nil {
+			edit := *composer.Edit
+			edit.Content = slices.Clone(edit.Content)
+			composer.Edit = &edit
+		}
 		screen.Composer = &composer
 	}
 	if err := validateScreen(screen, route.Actions); err != nil {
@@ -1019,6 +1024,9 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 		if err := validateComposerTriggers(screen, composer, actions); err != nil {
 			return definitionPart("composer", err)
 		}
+		if err := validateComposerEdit(composer); err != nil {
+			return definitionPart("composer", err)
+		}
 		triggerPrefixes := make(map[string]bool, len(composer.Triggers))
 		for _, trig := range composer.Triggers {
 			triggerPrefixes[trig.Prefix] = true
@@ -1140,6 +1148,34 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 				return definitionPart("composer", errors.New("nativeui: composer header action cannot be the file drop action"))
 			}
 		}
+	}
+	return nil
+}
+
+func validateComposerEdit(composer *Composer) error {
+	edit := composer.Edit
+	if edit == nil {
+		return nil
+	}
+	if strings.TrimSpace(edit.ID) == "" || !uitext.Plain(edit.ID, 128) {
+		return errors.New("nativeui: composer edit requires a plain id of at most 128 bytes")
+	}
+	if len(edit.Content) > MaxComposerEditParts {
+		return fmt.Errorf("nativeui: composer edit allows at most %d parts", MaxComposerEditParts)
+	}
+	for _, part := range edit.Content {
+		if part.Text == "" || !uitext.Multiline(part.Text, 4*MaxComposerLength) {
+			return errors.New("nativeui: invalid composer edit text")
+		}
+		if part.TokenLabel != "" && (strings.TrimSpace(part.TokenLabel) == "" || !uitext.Plain(part.TokenLabel, 96)) {
+			return errors.New("nativeui: invalid composer edit tokenLabel")
+		}
+		if part.Tint != "" && !validHexColorRGB(part.Tint) {
+			return fmt.Errorf("nativeui: invalid composer edit tint %q", part.Tint)
+		}
+	}
+	if utf8.RuneCountInString(edit.Text()) > composer.MaxLength {
+		return fmt.Errorf("nativeui: composer edit exceeds maxLength %d", composer.MaxLength)
 	}
 	return nil
 }

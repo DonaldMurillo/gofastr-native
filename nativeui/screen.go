@@ -4,6 +4,7 @@ package nativeui
 
 import (
 	"context"
+	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/device/speech"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
@@ -164,6 +165,33 @@ type Composer struct {
 	// Triggers declares up to MaxComposerTriggers prefix-activated inline
 	// suggestion pickers or direct actions.
 	Triggers []ComposerTrigger `json:"triggers,omitempty"`
+	// Edit puts existing text in the composer for the reader to change. See
+	// ComposerEdit.
+	Edit *ComposerEdit `json:"edit,omitempty"`
+	// AllowEmpty lets the reader send without text, for a message that is
+	// only the attachments Header shows. The handler then receives "".
+	AllowEmpty bool `json:"allowEmpty,omitempty"`
+}
+
+// ComposerEdit is text the reader changes in the composer, such as a message
+// that was already sent. When a screen first carries an ID, the renderer sets
+// the unsent draft aside, shows Content and focuses the field. Later screens
+// with the same ID keep what the reader typed. The draft comes back when a
+// screen has no Edit, or as soon as a send is confirmed. Content holds plain
+// text and tokens in order, joined exactly as given.
+type ComposerEdit struct {
+	ID      string           `json:"id"`
+	Content []ComposerInsert `json:"content,omitempty"`
+}
+
+// Text returns the text that sending the unchanged Content would submit,
+// before trimming.
+func (edit ComposerEdit) Text() string {
+	var text strings.Builder
+	for _, part := range edit.Content {
+		text.WriteString(part.Text)
+	}
+	return text.String()
 }
 
 const (
@@ -186,6 +214,9 @@ const (
 	// MaxComposerTotalTriggerItems is the maximum total number of trigger
 	// items across all Triggers on a single Composer.
 	MaxComposerTotalTriggerItems = 500
+	// MaxComposerEditParts is the largest number of Content parts a
+	// ComposerEdit may hold.
+	MaxComposerEditParts = 256
 )
 
 // ScreenProtection marks foreground-only content. Native hosts hide it in app

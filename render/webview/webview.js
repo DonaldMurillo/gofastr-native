@@ -1408,6 +1408,65 @@
     syncComposerSend(root, state);
   };
 
+  const setComposerText = (root, state, form, value, tokens) => {
+    const input = form?.querySelector?.('[data-gfw-composer-input]');
+    if (!input) return;
+    closeComposerTriggerPopover(root, state, false);
+    input.value = value;
+    state.composerTokens = tokens;
+    state.composerPrevValue = value;
+    state.composerDismissedTriggerKey = '';
+    state.composerLastActionTriggerKey = '';
+    state.composerLastQueryKey = '';
+    try { input.setSelectionRange?.(value.length, value.length); } catch {}
+    renderComposerTokenPills(root, state, form, input);
+    resizeComposerInput(root, state, input);
+  };
+
+  const restoreComposerDraft = (root, state, form) => {
+    const draft = state.composerDraftAside || { value: '', tokens: [] };
+    state.composerEditID = '';
+    state.composerDraftAside = null;
+    setComposerText(root, state, form, draft.value, draft.tokens);
+  };
+
+  const syncComposerEdit = (root, state, form, edit, initial = false) => {
+    const wanted = typeof edit?.id === 'string' ? edit.id : '';
+    if (wanted !== state.composerEditEnded) state.composerEditEnded = '';
+    if (!wanted) {
+      if (state.composerEditID) restoreComposerDraft(root, state, form);
+      return;
+    }
+    if (wanted === state.composerEditID || wanted === state.composerEditEnded) return;
+    const input = form.querySelector('[data-gfw-composer-input]');
+    if (!input) return;
+    if (!state.composerEditID && !initial) {
+      state.composerDraftAside = { value: input.value || '', tokens: state.composerTokens || [] };
+    }
+    state.composerEditID = wanted;
+    let value = '';
+    const tokens = [];
+    for (const part of Array.isArray(edit.content) ? edit.content : []) {
+      if (typeof part?.text !== 'string') continue;
+      const label = typeof part.tokenLabel === 'string' ? part.tokenLabel.trim() : '';
+      if (label) tokens.push({ label, wire: part.text, tint: part.tint || '', start: value.length, end: value.length + label.length });
+      value += label || (input.tagName === 'TEXTAREA' ? part.text : part.text.replaceAll('\n', ' '));
+    }
+    setComposerText(root, state, form, value, tokens);
+    if (!input.disabled) input.focus?.({ preventScroll: true });
+  };
+
+  // The app's next screen can arrive before or after a send is confirmed.
+  const finishComposerSend = (root, state, form, sentEdit) => {
+    if (!sentEdit) {
+      if (state.composerEditID) state.composerDraftAside = null;
+      else setComposerText(root, state, form, '', []);
+    } else if (state.composerEditID === sentEdit) {
+      state.composerEditEnded = sentEdit;
+      restoreComposerDraft(root, state, form);
+    }
+  };
+
   const toggleComposerActionMenu = (root, state, form, act) => {
     const existing = root?.querySelector?.('[data-gfw-composer-menu]');
     if (existing) {
@@ -1572,7 +1631,7 @@
     }
     const serialized = serializeComposerValue(state, input && typeof input.value === 'string' ? input.value : '');
     const hasText = serialized.trim().length > 0;
-    const sendDisabled = disabled || Boolean(state?.busy) || !hasText;
+    const sendDisabled = disabled || Boolean(state?.busy) || !hasText && !composer.allowEmpty;
     if (button) button.disabled = sendDisabled;
     if (defaultSubmit) defaultSubmit.disabled = sendDisabled;
     const actionsById = new Map();
@@ -1796,6 +1855,7 @@
     if (Array.isArray(composer.triggers) && composer.triggers.length) form.dataset.gfwComposerTriggers = 'true';
     else delete form.dataset.gfwComposerTriggers;
     reconcileComposerChrome(root, form, state, composer, sendLabel);
+    syncComposerEdit(root, state, form, composer.edit);
     const input = form.querySelector('[data-gfw-composer-input]');
     if (input) {
       input.name = valueKey;
@@ -2407,6 +2467,8 @@
       root.dataset.gfwCapabilities = JSON.stringify(capabilities());
       for (const slider of form.querySelectorAll('input[type="range"][data-gfw-field]')) components.syncSlider(slider);
       components.remaskSecureFields(root, false);
+      const composerForm = config.composer?.edit && root.querySelector('[data-gfw-composer]');
+      if (composerForm) syncComposerEdit(root, state, composerForm, config.composer.edit, true);
       syncComposerSend(root, state);
       if (config.composer?.autoScroll) {
         state.didInitialAutoScroll = true;
@@ -3698,7 +3760,8 @@
       closeComposerTriggerPopover(root, state, false);
       closeComposerTriggerSheet(root, state, false);
       const trimmed = serializeComposerValue(state, input.value || '').trim();
-      if (!trimmed) return;
+      if (!trimmed && !composer.allowEmpty) return;
+      const sentEdit = state.composerEditID || '';
       const action = composer.action || '';
       const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
         state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
@@ -3722,14 +3785,7 @@
         }
         await applyResponse(root, state, requestId, reply, opener);
         if (current(state) && root.isConnected && !reply.error) {
-          input.value = '';
-          state.composerTokens = [];
-          state.composerPrevValue = '';
-          state.composerDismissedTriggerKey = '';
-          state.composerLastActionTriggerKey = '';
-          state.composerLastQueryKey = '';
-          renderComposerTokenPills(root, state, form, input);
-          resizeComposerInput(root, state, input);
+          finishComposerSend(root, state, form, sentEdit);
         }
       } catch (error) {
         if (current(state)) {

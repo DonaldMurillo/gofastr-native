@@ -1190,6 +1190,84 @@ enum ComposerChecks {
         precondition(upBar.currentSerializedText == "[ENG-42](/task/ENG-42) [spec.pdf](/files/9) check this out",
                      "final transcript must replace partial directly in textView (got \(upBar.currentSerializedText))")
         upBar.dispose()
+
+        // An edit sets the draft aside, keeps what is typed across refreshes and
+        // gives the draft back when the app or a confirmed send ends it.
+        func editing(_ extra: String) throws -> MobileComposer {
+            try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","multiline":true\#(extra)}"#.utf8))
+        }
+        let edit4 = #","edit":{"id":"m4","content":[{"text":"See "},{"text":"[spec.pdf](/files/9)","tokenLabel":"spec.pdf"},{"text":"\ntoday"}]}"#
+        let edit5 = #","edit":{"id":"m5","content":[{"text":"Other"}]}"#
+        let editBar = MobileComposerBar(try editing(""))
+        let editHost = UIViewController()
+        editHost.view.addSubview(editBar)
+        editBar.frame = CGRect(x: 0, y: 0, width: 375, height: 110)
+        editBar.layoutIfNeeded()
+        let editView = find(UITextView.self, "native.composer.input", in: editBar)!
+        let editSend = find(UIButton.self, "native.composer.send", in: editBar)!
+        editBar.insertFromResult(try decoder.decode(MobileComposerInsert.self, from: Data(#"{"text":"my draft"}"#.utf8)))
+        editBar.update(try editing(edit4))
+        precondition(editBar.editID == "m4" && editBar.currentSerializedText == "See [spec.pdf](/files/9)\ntoday",
+                     "an edit must show the text with its tokens (got \(editBar.currentSerializedText))")
+        precondition(editSend.isEnabled && editView.selectedRange.location == (editView.text as NSString).length)
+        editView.text = "Changed"
+        editBar.update(try editing(edit4))
+        precondition(editBar.currentSerializedText == "Changed", "a refresh must keep the typed text")
+        editBar.update(try editing(edit5))
+        precondition(editBar.currentSerializedText == "Other", "another id must replace the text")
+        editBar.update(try editing(""))
+        precondition(editBar.editID == nil && editBar.currentSerializedText == "my draft",
+                     "ending the edit must restore the draft (got \(editBar.currentSerializedText))")
+
+        editBar.update(try editing(edit4))
+        editBar.finishSend(of: "m4")
+        precondition(editBar.currentSerializedText == "my draft", "a confirmed edit must restore the draft")
+        editBar.update(try editing(edit4))
+        precondition(editBar.currentSerializedText == "my draft", "a late screen must not reopen a sent edit")
+        editBar.update(try editing(""))
+        editBar.finishSend(of: "m4")
+        precondition(editBar.currentSerializedText == "my draft", "a late confirmation must not clear the draft")
+        editBar.update(try editing(edit4))
+        precondition(editBar.editID == "m4", "the same text can be edited again")
+        editBar.finishSend(of: nil)
+        editBar.update(try editing(""))
+        precondition(editBar.currentSerializedText.isEmpty, "a draft sent before the edit began must not come back")
+
+        precondition(!editSend.isEnabled, "an empty composer cannot send")
+        editBar.update(try editing(#","allowEmpty":true"#))
+        var emptySends: [String] = []
+        editBar.onSend = { emptySends.append($0) }
+        precondition(editSend.isEnabled, "allowEmpty must enable Send")
+        editSend.sendActions(for: .touchUpInside)
+        precondition(emptySends == [""], "allowEmpty must send an empty text")
+        editBar.dispose()
+
+        // The document limit counts Unicode scalars in the submitted text.
+        for multiline in [false, true] {
+            let model = try decoder.decode(MobileComposer.self, from: Data(#"{"action":"send","multiline":\#(multiline),"maxLength":4,"edit":{"id":"emoji","content":[{"text":"😀😀😀😀"}]}}"#.utf8))
+            let bar = MobileComposerBar(model)
+            precondition(bar.currentSerializedText == "😀😀😀😀")
+            let deletion = NSRange(location: 6, length: 2)
+            let insertion = NSRange(location: 8, length: 0)
+            if multiline {
+                let view = find(UITextView.self, "native.composer.input", in: bar)!
+                precondition(bar.textView(view, shouldChangeTextIn: deletion, replacementText: ""), "deleting an emoji must work at the limit")
+                precondition(!bar.textView(view, shouldChangeTextIn: insertion, replacementText: "x"), "a fifth code point must be refused")
+                bar.textViewDidChange(view)
+                precondition(bar.currentSerializedText == "😀😀😀😀", "valid text must survive the change callback")
+                let send = find(UIButton.self, "native.composer.send", in: bar)!
+                view.text = "😀😀😀😀😀😀"
+                bar.textViewDidChange(view)
+                precondition(bar.currentSerializedText == "😀😀😀😀😀😀", "an oversized buffer must stay editable")
+                precondition(!send.isEnabled, "an oversized buffer cannot be sent")
+                precondition(bar.textView(view, shouldChangeTextIn: deletion, replacementText: ""), "an edit can shorten an oversized buffer")
+            } else {
+                let field = find(UITextField.self, "native.composer.input", in: bar)!
+                precondition(bar.textField(field, shouldChangeCharactersIn: deletion, replacementString: ""), "deleting an emoji must work at the limit")
+                precondition(!bar.textField(field, shouldChangeCharactersIn: insertion, replacementString: "x"), "a fifth code point must be refused")
+            }
+            bar.dispose()
+        }
     }
 }
 `)

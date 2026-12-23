@@ -82,6 +82,11 @@ struct MobileComposerInsert: Decodable, Equatable {
     let tint: String?
 }
 
+struct MobileComposerEdit: Decodable, Equatable {
+    let id: String
+    let content: [MobileComposerInsert]?
+}
+
 struct MobileComposerTriggerItem: Decodable, Equatable {
     let id: String
     let label: String
@@ -123,6 +128,8 @@ struct MobileComposer: Decodable {
     let trailingActions: [MobileComposerAction]?
     let header: MobileViewNode?
     let triggers: [MobileComposerTrigger]?
+    let edit: MobileComposerEdit?
+    let allowEmpty: Bool?
 
     /// Go defaults MaxLength to 2000 and caps it at 8192 code points.
     var resolvedMaxLength: Int {
@@ -4009,14 +4016,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func sendComposerText(_ text: String) {
         guard !navigationBlocked, !busy, let composer = screen.composer, composer.disabled != true else { return }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || composer.allowEmpty == true else { return }
+        let sentEdit = composerBar?.editID
         let valueKey = composer.valueKey?.isEmpty == false ? composer.valueKey! : "body"
         composerBar?.setSending(true)
         perform(composer.action, extraValues: [valueKey: trimmed]) { [weak self] succeeded in
             guard let self else { return }
             self.composerBar?.setSending(false)
             if succeeded {
-                self.composerBar?.clearText()
+                self.composerBar?.finishSend(of: sentEdit)
                 if self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
@@ -5113,6 +5121,10 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var queryDebounceWorkItem: DispatchWorkItem?
     private var lastDispatchedQueryKey: String?
     private var updatingAttributedText = false
+    private var allowsEmpty = false
+    private(set) var editID: String?
+    private var endedEditID: String?
+    private var draftAside: NSAttributedString?
     private var inlineDictation: MobileInlineDictation?
     private var dictatingActionID: String?
     private var dictationRange: NSRange?
@@ -5490,6 +5502,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             }
         }
         updateHeaderInteractivity()
+        allowsEmpty = model.allowEmpty == true
+        syncEdit(model.edit)
 
         // Place sendSlot in singleLineRow (classic pill) or trailingActionsStack (card layout).
         if usesCardLayout {
@@ -5712,6 +5726,79 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         if isMultiline {
             updateTextViewHeight(notify: true)
         }
+    }
+
+    // MARK: - Editing existing text
+
+    private func syncEdit(_ edit: MobileComposerEdit?) {
+        guard let edit else {
+            endedEditID = nil
+            if editID != nil { restoreDraft() }
+            return
+        }
+        guard edit.id != editID, edit.id != endedEditID else { return }
+        endedEditID = nil
+        if editID == nil {
+            draftAside = (isMultiline ? textView.attributedText : textField.attributedText) ?? NSAttributedString()
+        }
+        editID = edit.id
+        let content = NSMutableAttributedString()
+        for part in edit.content ?? [] {
+            let label = part.tokenLabel?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if label.isEmpty {
+                let text = isMultiline ? part.text : part.text.replacingOccurrences(of: "\n", with: " ")
+                content.append(NSAttributedString(string: text, attributes: defaultTypingAttributes))
+            } else {
+                content.append(tokenAttributedString(label: label, wireText: part.text, tintHex: part.tint))
+            }
+        }
+        setBuffer(content)
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, self.editID == edit.id, !self.isDisabled else { return }
+            if self.isMultiline {
+                self.textView.becomeFirstResponder()
+            } else {
+                self.textField.becomeFirstResponder()
+            }
+        }
+    }
+
+    private func restoreDraft() {
+        editID = nil
+        let draft = draftAside ?? NSAttributedString()
+        draftAside = nil
+        setBuffer(draft)
+        recolorPlainTextRuns(in: textView, color: MobileFormChrome(theme: currentTheme).textColor)
+    }
+
+    private func setBuffer(_ text: NSAttributedString) {
+        clearText()
+        updatingAttributedText = true
+        if isMultiline {
+            textView.attributedText = text
+            textView.selectedRange = NSRange(location: text.length, length: 0)
+            textView.typingAttributes = defaultTypingAttributes
+        } else {
+            textField.attributedText = text
+        }
+        updatingAttributedText = false
+        placeholderLabel.isHidden = text.length > 0
+        updateSendButtonState()
+        if isMultiline {
+            updateTextViewHeight(notify: true)
+        }
+    }
+
+    /// Ends the send that began while `sentEdit` was being edited. The app's
+    /// next screen can arrive before or after this.
+    func finishSend(of sentEdit: String?) {
+        guard let sentEdit else {
+            if editID == nil { clearText() } else { draftAside = nil }
+            return
+        }
+        guard editID == sentEdit else { return }
+        endedEditID = sentEdit
+        restoreDraft()
     }
 
     var currentSerializedText: String {
@@ -6007,32 +6094,30 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     @discardableResult
     private func replaceBufferRange(_ range: NSRange, with replacement: NSAttributedString) -> Bool {
         if isMultiline {
-            let current = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
+            let current = textView.attributedText ?? NSAttributedString()
             guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
-            current.replaceCharacters(in: range, with: replacement)
+            guard allowsTextChange(from: current, to: preview) else { return false }
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
-            textView.attributedText = current
+            textView.attributedText = preview
             textView.selectedRange = NSRange(location: newCursor, length: 0)
             textView.typingAttributes = defaultTypingAttributes
             updatingAttributedText = false
-            placeholderLabel.isHidden = current.length > 0
+            placeholderLabel.isHidden = preview.length > 0
             updateSendButtonState()
             updateTextViewHeight(notify: true)
             return true
         } else {
-            let current = NSMutableAttributedString(attributedString: textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes))
+            let current = textField.attributedText ?? NSAttributedString(string: textField.text ?? "", attributes: defaultTypingAttributes)
             guard range.location != NSNotFound, NSMaxRange(range) <= current.length else { return false }
             let preview = NSMutableAttributedString(attributedString: current)
             preview.replaceCharacters(in: range, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
-            current.replaceCharacters(in: range, with: replacement)
+            guard allowsTextChange(from: current, to: preview) else { return false }
             let newCursor = range.location + replacement.length
             updatingAttributedText = true
-            textField.attributedText = current
+            textField.attributedText = preview
             if let pos = textField.position(from: textField.beginningOfDocument, offset: newCursor) {
                 textField.selectedTextRange = textField.textRange(from: pos, to: pos)
             }
@@ -6040,6 +6125,11 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
             updateSendButtonState()
             return true
         }
+    }
+
+    private func allowsTextChange(from current: NSAttributedString, to next: NSAttributedString) -> Bool {
+        let length = Self.serializeAttributedText(next).unicodeScalars.count
+        return length <= maxLength || length < Self.serializeAttributedText(current).unicodeScalars.count
     }
 
     func selectTriggerItem(_ item: MobileComposerTriggerItem, explicitMatch: MobileComposerTriggerEngine.Match? = nil) {
@@ -6152,8 +6242,8 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     private func updateSendButtonState() {
-        let hasText = !currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let enabled = hasText && !sending && !isBusy && !isDisabled
+        let text = currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let enabled = (!text.isEmpty || allowsEmpty) && text.unicodeScalars.count <= maxLength && !sending && !isBusy && !isDisabled
         let chrome = MobileFormChrome(theme: currentTheme)
         sendButton.isEnabled = enabled
         sendButton.alpha = sending ? 0 : 1
@@ -6177,7 +6267,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         stopDictationIfActive()
         if isMultiline && textView.markedTextRange != nil { return }
         let trimmed = currentSerializedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !trimmed.isEmpty || allowsEmpty, trimmed.unicodeScalars.count <= maxLength else { return }
         dismissActiveTrigger()
         onSend?(trimmed)
     }
@@ -6189,16 +6279,14 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         if let tokenRange = expandedTokenRange(for: range, in: attr) {
             let target = NSUnionRange(range, tokenRange)
             let replacement = NSAttributedString(string: string, attributes: defaultTypingAttributes)
-            let preview = NSMutableAttributedString(attributedString: attr)
-            preview.replaceCharacters(in: target, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
-            replaceBufferRange(target, with: replacement)
-            evaluateTriggers(allowSideEffects: true)
+            if replaceBufferRange(target, with: replacement) {
+                evaluateTriggers(allowSideEffects: true)
+            }
             return false
         }
         let preview = NSMutableAttributedString(attributedString: attr)
         preview.replaceCharacters(in: range, with: NSAttributedString(string: string, attributes: defaultTypingAttributes))
-        return (Self.serializeAttributedText(preview) as NSString).length <= maxLength
+        return allowsTextChange(from: attr, to: preview)
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {
@@ -6225,11 +6313,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         if let tokenRange = expandedTokenRange(for: range, in: attr) {
             let target = NSUnionRange(range, tokenRange)
             let replacement = NSAttributedString(string: text, attributes: defaultTypingAttributes)
-            let preview = NSMutableAttributedString(attributedString: attr)
-            preview.replaceCharacters(in: target, with: replacement)
-            if (Self.serializeAttributedText(preview) as NSString).length > maxLength { return false }
-            replaceBufferRange(target, with: replacement)
-            evaluateTriggers(allowSideEffects: true)
+            if replaceBufferRange(target, with: replacement) {
+                evaluateTriggers(allowSideEffects: true)
+            }
             return false
         }
         // Reset typing attributes so typing adjacent to a token stays plain text.
@@ -6237,7 +6323,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         // Return inserts a newline in multiline mode; never submits.
         let preview = NSMutableAttributedString(attributedString: attr)
         preview.replaceCharacters(in: range, with: NSAttributedString(string: text, attributes: defaultTypingAttributes))
-        return (Self.serializeAttributedText(preview) as NSString).length <= maxLength
+        return allowsTextChange(from: attr, to: preview)
     }
 
     func textViewDidChangeSelection(_ textView: UITextView) {
@@ -6262,20 +6348,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     func textViewDidChange(_ textView: UITextView) {
         guard !updatingAttributedText else { return }
         stopDictationIfActive()
-        if textView.markedTextRange == nil {
-            let current = (textView.text ?? "") as NSString
-            if current.length > maxLength {
-                let bounded = current.rangeOfComposedCharacterSequences(for: NSRange(location: 0, length: maxLength))
-                let cut = bounded.location + bounded.length <= maxLength ? bounded.location + bounded.length : maxLength
-                let attr = NSMutableAttributedString(attributedString: textView.attributedText ?? NSAttributedString())
-                if cut < attr.length {
-                    attr.deleteCharacters(in: NSRange(location: cut, length: attr.length - cut))
-                    updatingAttributedText = true
-                    textView.attributedText = attr
-                    updatingAttributedText = false
-                }
-            }
-        }
+        // An IME can commit text past the limit. Keep it editable and disable Send until it fits.
         textView.typingAttributes = defaultTypingAttributes
         placeholderLabel.isHidden = !(textView.text ?? "").isEmpty
         updateSendButtonState()
