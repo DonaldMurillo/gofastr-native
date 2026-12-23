@@ -140,7 +140,7 @@ type Composer struct {
 	// Disabled shows the bar but refuses input and dispatch.
 	Disabled bool `json:"disabled,omitempty"`
 	// AutoScroll scrolls the content to the bottom when the screen opens,
-	// after a successful send, on keyboard/height changes while near the
+	// after a successful send of new text, on keyboard/height changes while near the
 	// bottom, and on refreshes while the reader is already near the bottom.
 	AutoScroll bool `json:"autoScroll,omitempty"`
 	// MaxLength caps the submitted text in Unicode code points. Zero means

@@ -2531,6 +2531,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (wanted.isEmpty()) return active.isEmpty() ? "keep" : "restore";
         return wanted.equals(active) || wanted.equals(ended) ? "keep" : "begin";
     }
+    static boolean composerSendScrolls(String sentEdit, JSONObject composer) {
+        return sentEdit.isEmpty() && composer != null && composer.optBoolean("autoScroll", false);
+    }
     /** What a confirmed send does: "clear" the draft, "restore" it, "drop" the one set aside, or "keep". */
     static String composerSentStep(String sent, String active) {
         if (sent.isEmpty()) return active.isEmpty() ? "clear" : "drop";
@@ -3616,7 +3619,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         composerLastActionTriggerKey = "";
                         composerLastQueryKey = "";
                         JSONObject currentComposer = screen == null ? null : screen.optJSONObject("composer");
-                        if (currentComposer != null && currentComposer.optBoolean("autoScroll", false)) {
+                        if (composerSendScrolls(sentEdit, currentComposer)) {
                             composerAutoScrollPending = true;
                         }
                         updateComposerSendState();

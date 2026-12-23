@@ -144,7 +144,8 @@ if editing != nil {
 With `AutoScroll` set, the content scrolls to the bottom:
 
 - when the screen first opens;
-- after a confirmed send;
+- after a confirmed send, but not after saving an `Edit`, which can be far from
+  the newest message;
 - on a refresh, only if the reader was already near the bottom, so a reader
   scrolled up into history is not moved;
 - on UIKit, when the reader comes back from a screen that covered it, only if

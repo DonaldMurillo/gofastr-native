@@ -4025,7 +4025,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             self.composerBar?.setSending(false)
             if succeeded {
                 self.composerBar?.finishSend(of: sentEdit)
-                if self.screen.composer?.autoScroll == true {
+                if sentEdit == nil, self.screen.composer?.autoScroll == true {
                     self.composerAutoScrollPending = true
                 }
             }
