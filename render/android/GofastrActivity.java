@@ -2152,8 +2152,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean error(JSONObject reply,Frame f) {
         JSONObject err=reply.optJSONObject("error"); if(err==null)return false;
-        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
-            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) f.showFieldErrors(fields);
+        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; String message=err.optString("message","The action failed."); f.status(message); JSONObject fields=err.optJSONObject("fields");
+            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) f.showFieldErrors(message,fields);
         }else failure(err.optString("message"),null);
         return true;
     }
@@ -2546,6 +2546,51 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void show(CharSequence text);
         void clear();
     }
+    /** Puts the errors of a refused action at their fields, in the order of the form. */
+    static final class FieldErrors {
+        interface Field {
+            String label();
+            void setError(String message);
+            void open();
+            void reveal();
+        }
+        private final Map<String, Field> fields = new LinkedHashMap<>();
+        private String status = "", spoken = "";
+        void put(String key, Field field) { fields.put(key, field); }
+        void clear() { fields.clear(); }
+        boolean isEmpty() { return fields.isEmpty(); }
+        void clear(String key) {
+            Field field = fields.get(key);
+            if (field != null) field.setError("");
+        }
+        /** Marks every field, opens what hides one and scrolls to the first. */
+        void show(String message, Map<String, String> errors) {
+            Field first = null;
+            StringBuilder lines = new StringBuilder();
+            for (Map.Entry<String, Field> entry : fields.entrySet()) {
+                Field field = entry.getValue();
+                String error = errors.getOrDefault(entry.getKey(), "");
+                field.setError(error);
+                if (error.isEmpty()) continue;
+                if (first == null) first = field;
+                field.open();
+                if (!error.equals(message)) lines.append(lines.length() == 0 ? "" : "\n").append(field.label()).append(": ").append(error);
+            }
+            spoken = lines.toString();
+            StringBuilder rest = new StringBuilder(message);
+            for (Map.Entry<String, String> entry : errors.entrySet()) {
+                String error = entry.getValue();
+                if (!fields.containsKey(entry.getKey()) && !error.isEmpty() && !error.equals(message)) rest.append('\n').append(error);
+            }
+            status = rest.toString();
+            if (first != null) first.reveal();
+        }
+        /** The message and the errors of fields that are not on the screen. */
+        String status() { return status; }
+        /** The errors the status line leaves out, with their labels. */
+        String spoken() { return spoken; }
+    }
+
     /** Which edit a composer shows, and the unsent draft that comes back after it. */
     static final class ComposerEditState {
         private String editing = "", ended = "";
@@ -2629,7 +2674,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
+        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel,filterPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,filterToggle,composerSend;
         ViewTree composerHeaderTree;
         ComposerTriggerMatch composerActiveTrigger;
         String composerDismissedTriggerKey = "", composerLastActionTriggerKey = "", composerLastQueryKey = "";
@@ -2664,7 +2709,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,JSONObject> fieldDefs=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
-        final Map<String,TextView> fieldErrors=new LinkedHashMap<>();
+        final FieldErrors fieldErrors=new FieldErrors();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
         final List<FormControls.SliderControl> sliderControls=new ArrayList<>();
         final Map<String,String> secureValues=new LinkedHashMap<>();
@@ -2841,7 +2886,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 JSONArray filters=JSON.array(list,"filters");LinearLayout filterControls=column();for(int i=0;i<filters.length();i++)addField(filters.optJSONObject(i),filterControls,true);
                 LinearLayout tools=row();tools.setPadding(0,dp(8),0,dp(8));
-                if(filters.length()>0){Button filtersButton=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);tools.addView(filtersButton);}
+                if(filters.length()>0){filterPanel=filterControls;Button filtersButton=filterToggle=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);tools.addView(filtersButton);}
                 tools.addView(new View(GofastrActivity.this),new LinearLayout.LayoutParams(0,1,1));
                 if(list.has("selection"))tools.addView(button("Select","native.select",v->{if(!interactionsAllowed(this))return;selectionMode=!selectionMode;((Button)v).setText(selectionMode?"Done":"Select");if(!selectionMode){values.put(list.optJSONObject("selection").optString("key"),"[]");revision++;}update();}));
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
@@ -2858,7 +2903,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void changed(String key,String value,boolean filter) {
             if(updating || value.equals(values.get(key)))return; values.put(key,value);revision++;
-            if(fieldErrors.containsKey(key))showFieldError(key,"");
+            fieldErrors.clear(key);
             if(filter)scheduleRefresh();else { main.removeCallbacks(checkpointTask);main.postDelayed(checkpointTask,350); status(screen.optJSONObject("form").optJSONObject("draft")==null?"":screen.optJSONObject("form").optJSONObject("draft").optString("changed")); }
         }
         void secureChanged(String key,String value) {
@@ -2903,30 +2948,24 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             boolean interactive=this==current && !busy && !uncertain && !retired && presentation==null && !services.busy();
             for(FormControls.SliderControl slider:sliderControls) slider.setInteractive(interactive);
         }
-        void showFieldErrors(JSONObject errors) {
-            View first=null;
-            for(Map.Entry<String,View> entry:controls.entrySet()) {
-                String message=errors.optString(entry.getKey());
-                showFieldError(entry.getKey(),message);
-                if(message.isEmpty())continue;
-                if(first==null)first=entry.getValue();
-                if(detailsPanel!=null)for(android.view.ViewParent parent=entry.getValue().getParent();parent!=null;parent=parent.getParent())if(parent==detailsPanel)detailsPanel.setVisibility(View.VISIBLE);
-            }
-            if(first==null)return;
-            View control=first;
-            // Room for the label above the control and the error below it.
-            control.post(()->control.requestRectangleOnScreen(new Rect(0,-dp(48),control.getWidth(),control.getHeight()+dp(48))));
+        void showFieldErrors(String message,JSONObject errors) {
+            Map<String,String> texts=new LinkedHashMap<>();
+            for(Iterator<String> keys=errors.keys();keys.hasNext();){String key=keys.next();texts.put(key,errors.optString(key));}
+            fieldErrors.show(message,texts);
+            status(fieldErrors.status());
+            if(!fieldErrors.spoken().isEmpty())scroll.announceForAccessibility(fieldErrors.spoken());
         }
-        void showFieldError(String key,String message) {
-            FormControls.FieldControl fieldControl=fieldControls.get(key);TextView error=fieldErrors.get(key);
-            if(fieldControl!=null)fieldControl.setError(message);
-            else if(error!=null) {error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);}
-            else if(controls.get(key) instanceof EditText)((EditText)controls.get(key)).setError(message.isEmpty()?null:message);
+        /** Opens the details or the filters around a field. */
+        void openPanels(View field) {
+            for(android.view.ViewParent parent=field.getParent();parent!=null;parent=parent.getParent()) {
+                Button toggle=parent==detailsPanel?detailsToggle:parent==filterPanel?filterToggle:null;
+                if(toggle!=null && ((View)parent).getVisibility()!=View.VISIBLE)toggle.callOnClick();
+            }
         }
         void addField(JSONObject field,LinearLayout target,boolean filter) {
             String key=field.optString("key"),kind=field.optString("kind"),value=values.getOrDefault(key,field.optString("value"));
             if(!kind.equals("secure-text")) values.put(key,value);
-            String label=field.optString("label"); boolean disabled=field.optBoolean("disabled"); View control;
+            String label=field.optString("label"); boolean disabled=field.optBoolean("disabled"); View control; Consumer<String> showError;
             if(kind.equals("toggle")) {
                 Switch toggle=new Switch(GofastrActivity.this);toggle.setText(label);appearance.apply(toggle,Appearance.Tone.BODY);toggle.setTextSize(15);toggle.setMinHeight(dp(52));toggle.setChecked(value.equals("true"));toggle.setOnCheckedChangeListener((v,checked)->changed(key,Boolean.toString(checked),filter));control=toggle;target.addView(control,new LinearLayout.LayoutParams(-1,-2));
             } else if(kind.equals("select")) {
@@ -2989,12 +3028,20 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }else {appearance.apply(input,Appearance.Tone.INPUT);input.setTextSize(16);input.setPadding(dp(12),dp(12),dp(12),dp(12));}
             }
             if(!fieldControls.containsKey(key)) {
-                control.setEnabled(!disabled);identify(control,"native.field."+key);
-                if(!(control instanceof EditText)) {
-                    TextView error=FormControls.newErrorView(GofastrActivity.this,formStylist,key);
-                    fieldErrors.put(key,error);target.addView(error,new LinearLayout.LayoutParams(-1,-2));
+                TextView error=FormControls.newErrorView(GofastrActivity.this,formStylist,key);
+                control.setEnabled(!disabled);identify(control,"native.field."+key,error);
+                target.addView(error,new LinearLayout.LayoutParams(-1,-2));
+                showError=message->{error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);};
+            } else showError=fieldControls.get(key)::setError;
+            fieldErrors.put(key,new FieldErrors.Field() {
+                @Override public String label() { return label; }
+                @Override public void setError(String message) { showError.accept(message); }
+                @Override public void open() { openPanels(control); }
+                @Override public void reveal() {
+                    // Room for the label above the control and the error below it.
+                    control.post(()->control.requestRectangleOnScreen(new Rect(0,-dp(48),control.getWidth(),control.getHeight()+dp(48))));
                 }
-            }
+            });
             controls.put(key,control);
             fieldDefs.put(key,field);
         }
@@ -4536,6 +4583,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     TextView sectionLabel(String label){TextView v=text(label,13);appearance.typography(v,Appearance.Tone.SECTION);v.setPadding(dp(4),dp(16),dp(4),dp(8));return v;}
     void disclosure(Button button,String label,boolean expanded){button.setCompoundDrawables(null,null,appearance.icon(expanded?"down":"chevron",muted(),16),null);button.setCompoundDrawablePadding(dp(8));button.setContentDescription(label+", "+(expanded?"expanded":"collapsed"));}
+    /** Names a field for tests and tells accessibility services about its error. */
+    static void identify(View view,String id,TextView error){ view.setTag(id); view.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setViewIdResourceName(id);boolean invalid=error.length()>0;info.setContentInvalid(invalid);info.setError(invalid?error.getText():null);}}); }
     public static void identify(View view,String id){ view.setTag(id); view.setAccessibilityDelegate(new View.AccessibilityDelegate(){@Override public void onInitializeAccessibilityNodeInfo(View host,AccessibilityNodeInfo info){super.onInitializeAccessibilityNodeInfo(host,info);info.setViewIdResourceName(id);}}); }
     public boolean canUseCamera(){return cameraEnabled();}
     public boolean canUseMicrophone(){return microphoneEnabled();}

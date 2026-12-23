@@ -892,7 +892,7 @@ class ViewTreeFrames {
         boolean busy, uncertain, retired;
         Frame() { screen.put("view", true); }
         void status(String message) {}
-        void showFieldErrors(JSONObject errors) { fieldErrors = errors; }
+        void showFieldErrors(String message, JSONObject errors) { fieldErrors = errors; }
         void bind() {
 `+callbacks+`
         }
@@ -965,6 +965,12 @@ class ViewTreeFrames {
         rejected.put("error", error);
         check(host.error(rejected, visible) && visible.queuedViewActions.isEmpty(), "error did not discard queued input");
         check(visible.fieldErrors == fields, "error fields did not reach the frame");
+        visible.fieldErrors = null;
+        rejected.put("revision", 7L);
+        visible.revision = 8;
+        check(host.error(rejected, visible) && visible.fieldErrors == null, "errors of older text were shown at newer text");
+        visible.revision = 7;
+        check(host.error(rejected, visible) && visible.fieldErrors == fields, "errors of the current text were not shown");
         int sent = host.events.size();
         host.settle(visible, new JSONObject());
         check(host.events.size() == sent && host.refreshes == 1, "settlement after an error replayed old queued input");

@@ -3,6 +3,7 @@ package voice_test
 import (
 	"math"
 	"os"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ func TestSystemAudio(t *testing.T) {
 	if os.Getenv("VOICE_DEVICE_TEST") == "" {
 		t.Skip("set VOICE_DEVICE_TEST=1 to use the real microphone and speaker")
 	}
+	before := runtime.NumGoroutine()
 	var heard, played, loudest atomic.Int64
 	microphone, err := voice.SystemAudio().Capture(func(pcm []int16) {
 		heard.Add(int64(len(pcm)))
@@ -48,6 +50,12 @@ func TestSystemAudio(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 	if heard.Load()+played.Load() != after {
 		t.Error("a device went on after it was closed")
+	}
+	for end := time.Now().Add(3 * time.Second); runtime.NumGoroutine() > before; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Errorf("%d goroutines before the devices opened, %d after they closed", before, runtime.NumGoroutine())
+			break
+		}
 	}
 	t.Logf("2 seconds: %d samples heard, loudest %d, %d played", heard.Load(), loudest.Load(), played.Load())
 	for name, n := range map[string]int64{"microphone": heard.Load(), "speaker": played.Load()} {

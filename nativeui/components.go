@@ -364,7 +364,7 @@ func validateFieldSubmission(fields []Field, values map[string]string, required,
 }
 
 func invalidComponents(fields map[string]string) *ActionError {
-	return &ActionError{Code: "validation", Message: "Check the submitted controls and records.", Fields: fields, Err: ErrInvalidValues}
+	return &ActionError{Code: "validation", Message: "Check the form and try again.", Fields: fields, Err: ErrInvalidValues}
 }
 
 func listRows(list List) map[string]bool {
