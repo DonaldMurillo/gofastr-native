@@ -68,6 +68,7 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`observeComposerScrollLayout();`,
 		`viewTree.primaryVerticalScrollView()`,
 		`composerHeaderTree.bindNode(headerNode,`,
+		`composerHeaderTree.view().setBackground(null);`,
 		`identify(composerHeaderTree.view(), "native.composer.header");`,
 		`identify(composerTriggerTray, "native.composer.trigger.popover");`,
 		`identify(sheet, "native.composer.trigger.sheet");`,

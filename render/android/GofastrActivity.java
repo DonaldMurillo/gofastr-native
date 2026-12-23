@@ -3888,6 +3888,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                 ComponentSlot slot = components.get(compId);
                                 return slot == null ? null : slot.component.view();
                             });
+                    // The tree paints the page background. The header sits on the composer card.
+                    composerHeaderTree.view().setBackground(null);
                     composerHeaderContainer.setVisibility(View.VISIBLE);
                 } else {
                     if (composerHeaderTree != null) {
