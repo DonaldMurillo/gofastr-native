@@ -43,6 +43,8 @@ Linux `TestSystemAudio` ran with PulseAudio and a null sink.
   [Local time in Go](docs/deviceinfo.md#local-time-in-go).
 - iOS: an empty date or time field starts at the phone's date and time when
   someone taps Set. It started at the UTC ones.
+- iOS: a refused form scrolls to its first field with an error, above the
+  keyboard. The message uses field labels. It showed keys such as `remind_time`.
 - Android: a refused form scrolls to its first error. Toggle, select, combobox,
   date and time fields show their error, which they never did.
 - Android: a composer header no longer shows a rectangle in the page background

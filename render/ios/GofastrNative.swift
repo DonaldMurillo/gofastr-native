@@ -1262,6 +1262,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var componentViews: MobileComponentViews?
     private var viewTreeHost: MobileViewTreeHost?
     private var fieldErrors: [String: UILabel] = [:]
+    /// The topmost view of each field, for scrolling to it with its error.
+    private var fieldTops: [String: UIView] = [:]
+    /// Speaks why an action was refused. Checks replace it to read the text.
+    var announceFailure: (String) -> Void = { UIAccessibility.post(notification: .announcement, argument: $0) }
     private var groupedCards: [MobileGroupedCardView] = []
     private static let groupedControlKinds: Set<String> = ["select", "combobox", "toggle", "date", "time"]
     private var detailsGroup: MobileDisclosureGroup?
@@ -2422,6 +2426,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             status.removeFromSuperview()
             inputs.removeAll()
             fieldErrors.removeAll()
+            fieldTops.removeAll()
             loadMore = nil
             filterHeader = nil
             table?.removeFromSuperview()
@@ -3274,6 +3279,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         error.isHidden = true
         error.accessibilityIdentifier = "native.field.\(field.key).error"
         fieldErrors[field.key] = error
+        fieldTops[field.key] = rowView
         card.addRow(rowView, errorLabel: error)
     }
 
@@ -3385,7 +3391,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             input.setContentHuggingPriority(.required, for: .horizontal)
             if traitCollection.preferredContentSizeCategory.isAccessibilityCategory { row.axis = .vertical; row.alignment = .fill }
             stack.addArrangedSubview(row)
-        } else { stack.addArrangedSubview(input) }
+            fieldTops[field.key] = row
+        } else {
+            stack.addArrangedSubview(input)
+            fieldTops[field.key] = label.superview == nil ? input : label
+        }
         let error = UILabel()
         error.font = .preferredFont(forTextStyle: .footnote)
         error.adjustsFontForContentSizeCategory = true
@@ -3452,6 +3462,34 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             label.isHidden = errors[key]?.isEmpty != false
         }
         sizeListHeader()
+    }
+
+    /// False for a field in a collapsed group, such as a list's filters.
+    private func showsFieldError(_ key: String) -> Bool {
+        var next: UIView? = fieldErrors[key]
+        guard next != nil else { return false }
+        while let current = next, current !== view {
+            if current.isHidden { return false }
+            next = current.superview
+        }
+        return next != nil
+    }
+
+    /// The form's scroll view ends at the keyboard, so its bounds are the part
+    /// people can see. The keyboard stays up and keeps its field.
+    private func revealFirstFieldError() {
+        guard let scroll = contentScroll, let key = fields.first(where: { showsFieldError($0.key) })?.key,
+              let error = fieldErrors[key], let top = fieldTops[key] else { return }
+        view.layoutIfNeeded()
+        var target = top.convert(top.bounds, to: scroll).union(error.convert(error.bounds, to: scroll)).insetBy(dx: 0, dy: -12)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).height
+        if target.height > visible {
+            // A field taller than the space keeps its error in view.
+            target = CGRect(x: target.minX, y: target.maxY - visible, width: target.width, height: visible)
+        }
+        UIView.animate(withDuration: UIAccessibility.isReduceMotionEnabled ? 0 : 0.25) {
+            scroll.scrollRectToVisible(target, animated: false)
+        }
     }
 
     private func buildFilePreview(_ preview: MobileFilePreview) {
@@ -4761,8 +4799,20 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         host.foreground.finish(identifier, restoreFocus: restoreFocus, preserveFocus: preserveFocus, completion: completion)
     }
 
-    private func failureMessage(_ error: MobileFailure, editor: MobileEditor?) -> String {
-        ([error.message] + ((editor?.fields ?? error.fields)?.sorted { $0.key < $1.key }.map { "\($0.key): \($0.value)" } ?? [])).joined(separator: "\n")
+    /// The message, then each field error it does not repeat, in form order. A
+    /// field goes by its label, never its key. `besideFields` leaves out errors
+    /// that are visible at their field.
+    private func failureMessage(_ error: MobileFailure, editor: MobileEditor?, besideFields: Bool = false) -> String {
+        let errors = editor?.fields ?? error.fields ?? [:]
+        let labels = Dictionary(fields.map { ($0.key, $0.label) }, uniquingKeysWith: { first, _ in first })
+        var lines = error.message.isEmpty ? [] : [error.message]
+        for key in fields.map(\.key) + errors.keys.filter({ labels[$0] == nil }).sorted() {
+            guard let text = errors[key], !text.isEmpty, text != error.message, !(besideFields && showsFieldError(key)) else { continue }
+            let label = labels[key] ?? ""
+            let line = label.isEmpty ? text : "\(label): \(text)"
+            if !lines.contains(line) { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
@@ -4770,16 +4820,21 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingFocusRowID = nil
         if error.code == "unknown" || error.code == "internal" || error.code == "pending" { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
-        status.text = message
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
+        status.text = failureMessage(error, editor: editor, besideFields: true)
         if screen.list != nil {
             let anchor = listScrollAnchor()
             showList()
             restoreListScroll(anchor)
         }
         updateBack()
-        UIAccessibility.post(notification: .announcement, argument: message)
-        if screen.form == nil {
+        if screen.form != nil || presentedViewController != nil {
+            // VoiceOver reads an alert by itself.
+            announceFailure(message)
+        }
+        if screen.form != nil {
+            revealFirstFieldError()
+        } else {
             showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: message, "code": error.code, "fields": error.fields ?? [:]]))
         }
     }
