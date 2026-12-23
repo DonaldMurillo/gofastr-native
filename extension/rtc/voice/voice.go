@@ -152,12 +152,20 @@ type peerInfo struct {
 func (p peerInfo) muted() bool { return p.Status != nil && p.Status.Muted }
 
 type peer struct {
-	info      peerInfo
-	pc        *webrtc.PeerConnection
-	voice     *stream
-	pending   []webrtc.ICECandidateInit
-	connected bool
-	sawRemote bool
+	info       peerInfo
+	pc         *webrtc.PeerConnection
+	voice      *stream
+	pending    []webrtc.ICECandidateInit
+	connected  bool
+	sawRemote  bool
+	canReplace bool
+}
+
+type descriptionSignal struct {
+	SDP webrtc.SessionDescription `json:"sdp"`
+	// ReplacePeerConnection advertises that the sender can accept an offer
+	// from a replacement connection after the original transport fails.
+	ReplacePeerConnection bool `json:"replacePeerConnection,omitempty"`
 }
 
 // Join opens the room in the background and returns at once. Watch State for
@@ -678,14 +686,14 @@ func (c *Call) add(info peerInfo) {
 	}
 	c.peers[info.ID] = p
 	if !c.yields(info) {
-		c.offer(p)
+		c.offer(p, false)
 		return
 	}
 	pc := p.pc
 	time.AfterFunc(offerFallback, func() {
 		c.do(func() {
 			if p.pc == pc && !p.sawRemote && c.peers[info.ID] == p {
-				c.offer(p)
+				c.offer(p, false)
 			}
 		})
 	})
@@ -748,7 +756,7 @@ func (c *Call) open(p *peer) error {
 			}
 			p.connected = state == webrtc.PeerConnectionStateConnected
 			if state == webrtc.PeerConnectionStateFailed {
-				c.replace(p)
+				c.recoverPeer(p)
 			}
 			c.publish()
 		})
@@ -756,15 +764,21 @@ func (c *Call) open(p *peer) error {
 	return nil
 }
 
-// replace swaps a failed connection for a new one, which fails and comes
-// back here for as long as there is no way to the peer. Both sides usually
-// lose it together, and two offers at once would leave each with half of a
-// different connection. So the side that gives way lets the other offer first.
-func (c *Call) replace(p *peer) {
+// recoverPeer gives the other side a chance to offer first when it has
+// priority. Only replace a connection if the peer advertised support.
+// Older clients expect an ICE restart on the established connection.
+func (c *Call) recoverPeer(p *peer) {
 	pc := p.pc
 	again := func() {
-		if c.peers[p.info.ID] == p && p.pc == pc && pc.ConnectionState() == webrtc.PeerConnectionStateFailed && c.open(p) == nil {
-			c.offer(p)
+		if c.peers[p.info.ID] != p || p.pc != pc || pc.ConnectionState() != webrtc.PeerConnectionStateFailed {
+			return
+		}
+		if !p.canReplace {
+			c.offer(p, true)
+			return
+		}
+		if c.open(p) == nil {
+			c.offer(p, false)
 			c.publish()
 		}
 	}
@@ -796,15 +810,15 @@ func listen(remote *webrtc.TrackRemote, voice *stream) {
 	}
 }
 
-func (c *Call) offer(p *peer) {
+func (c *Call) offer(p *peer, restartICE bool) {
 	if p.pc.SignalingState() != webrtc.SignalingStateStable {
 		return
 	}
-	offer, err := p.pc.CreateOffer(nil)
+	offer, err := p.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: restartICE})
 	if err != nil || p.pc.SetLocalDescription(offer) != nil {
 		return
 	}
-	c.signal(p.info.ID, "offer", map[string]any{"sdp": p.pc.LocalDescription()})
+	c.signal(p.info.ID, "offer", descriptionSignal{SDP: *p.pc.LocalDescription(), ReplacePeerConnection: true})
 }
 
 func (c *Call) relayed(from, kind string, data json.RawMessage) {
@@ -814,16 +828,15 @@ func (c *Call) relayed(from, kind string, data json.RawMessage) {
 	}
 	switch kind {
 	case "offer", "answer":
-		var body struct {
-			SDP webrtc.SessionDescription `json:"sdp"`
-		}
+		var body descriptionSignal
 		if json.Unmarshal(data, &body) != nil || body.SDP.Type.String() != kind {
 			return
 		}
 		p.sawRemote = true
 		if kind == "offer" {
-			c.answer(p, body.SDP)
+			c.answer(p, body)
 		} else if p.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer && p.pc.SetRemoteDescription(body.SDP) == nil {
+			p.canReplace = body.ReplacePeerConnection
 			p.flush()
 		}
 	case "ice":
@@ -848,7 +861,8 @@ func (p *peer) flush() {
 	p.pending = nil
 }
 
-func (c *Call) answer(p *peer, offer webrtc.SessionDescription) {
+func (c *Call) answer(p *peer, body descriptionSignal) {
+	offer := body.SDP
 	busy := p.pc.SignalingState() != webrtc.SignalingStateStable
 	if busy && !c.yields(p.info) {
 		return
@@ -866,12 +880,13 @@ func (c *Call) answer(p *peer, offer webrtc.SessionDescription) {
 	if p.pc.SetRemoteDescription(offer) != nil {
 		return
 	}
+	p.canReplace = body.ReplacePeerConnection
 	p.flush()
 	answer, err := p.pc.CreateAnswer(nil)
 	if err != nil || p.pc.SetLocalDescription(answer) != nil {
 		return
 	}
-	c.signal(p.info.ID, "answer", map[string]any{"sdp": p.pc.LocalDescription()})
+	c.signal(p.info.ID, "answer", descriptionSignal{SDP: *p.pc.LocalDescription(), ReplacePeerConnection: true})
 }
 
 func fingerprint(sdp string) string {

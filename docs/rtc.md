@@ -221,10 +221,11 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
 - `State.Err` says why a call ended on its own: `ErrElsewhere` when the same
   person joined from another device, `ErrFull`, `ErrOver`, `ErrRefused`, or the
   last connection error after eight tries.
-- When two people lose the connection between them, each failed connection is
-  replaced by a new one for as long as both are in the room. A connection counts
-  as failed about 30 seconds after it was lost, so sound can take that long to
-  return.
+- When two people lose the connection between them, the Go client can replace
+  the failed connection if the peer supports replacement. Existing browser and
+  mobile peers get an ICE restart on the established connection. A connection
+  counts as failed about 30 seconds after it is lost, so sound can take that long
+  to return.
 - The microphone and the speaker open and close independently. Others see the
   person as muted until the microphone is open.
 - `Close` closes both devices and waits for them, but at most three seconds. A
