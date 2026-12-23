@@ -5,7 +5,7 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## v0.15.0 (2026-12-22)
+## v0.15.0 (2026-12-23)
 
 Voice calls without a WebView and editing in the composer. Editing, sending
 without text and the composer header ran in an app on an Android emulator
@@ -34,19 +34,27 @@ Linux `TestSystemAudio` ran with PulseAudio and a null sink.
 - iOS and Android composers count characters the way Go does. An emoji used to
   take two of `MaxLength`. Text over the limit is no longer cut. Send stays off
   until it fits.
+- A form refused for its field values says "Check the form and try again." when
+  the app gives no message. It said "Check the submitted controls and records."
 
 ### Fixed
 
 - iOS and Android: `time.Local` is the phone's time zone. Go leaves it at UTC
   there, so an app showed UTC times and read an entered time as UTC. Importing
-  `nativeui` sets it when the process starts. See
+  `nativeui` sets it when the process starts. Times from `time.Now()` now carry
+  the phone's offset, also in JSON. Send `time.Now().UTC()` where a server
+  expects UTC or sorts times as text. See
   [Local time in Go](docs/deviceinfo.md#local-time-in-go).
 - iOS: an empty date or time field starts at the phone's date and time when
   someone taps Set. It started at the UTC ones.
 - iOS: a refused form scrolls to its first field with an error, above the
   keyboard. The message uses field labels. It showed keys such as `remind_time`.
-- Android: a refused form scrolls to its first error. Toggle, select, combobox,
-  date and time fields show their error, which they never did.
+- Android: a refused form or filter opens what hides a field and scrolls to the
+  first error. Toggle, select, combobox, date and time fields show their error,
+  which they never did. Text fields show it below the field, not only while
+  focused. TalkBack reads the errors with their labels.
+- Android and WebView: the error of a field that is not on the screen is added to
+  the status line.
 - Android: a composer header no longer shows a rectangle in the page background
   behind rounded corners.
 - iOS: a screen with composer `AutoScroll` opens at its newest content. It used to

@@ -101,8 +101,9 @@ type State struct {
 	Muted bool
 	// Speaking is true while your microphone picks up speech and is not muted.
 	Speaking bool
-	// Microphone and Speaker are why a device is not in use. A call without a
-	// microphone goes on, and the others see you as muted.
+	// Microphone and Speaker are why a device is not in use, because it did not
+	// open or stopped during the call. A call without a microphone goes on, and
+	// the others see you as muted.
 	Microphone, Speaker error
 	// Peers is in the order they joined.
 	Peers []Peer
@@ -350,10 +351,19 @@ func (c *Call) device(open func() (io.Closer, error), opened func(error)) <-chan
 		defer close(closed)
 		device, err := open()
 		c.do(func() { opened(err) })
-		if device != nil {
-			<-c.ctx.Done()
-			_ = device.Close()
+		if device == nil {
+			return
 		}
+		var lost <-chan error
+		if d, ok := device.(interface{ Lost() <-chan error }); ok {
+			lost = d.Lost()
+		}
+		select {
+		case <-c.ctx.Done():
+		case err := <-lost:
+			c.do(func() { opened(err) })
+		}
+		_ = device.Close()
 	}()
 	return closed
 }

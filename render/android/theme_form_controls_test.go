@@ -61,19 +61,35 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	if !strings.Contains(activity, `else if(kind.equals("combobox"))`) || !strings.Contains(activity, `showComboboxDialog(field,key,(Button)v,filter)`) {
 		t.Fatalf("GofastrActivity addField must handle combobox via showComboboxDialog")
 	}
-	fieldErrors := javaSectionBetween(t, activity, "        void showFieldErrors(", "        void addField(")
-	for _, want := range []string{
-		"if(first==null)first=entry.getValue();",
-		"control.requestRectangleOnScreen(",
-		"error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);",
+	for section, wants := range map[string][]string{
+		javaSectionBetween(t, activity, "        void showFieldErrors(", "        void addField("): {
+			"fieldErrors.show(message,texts);",
+			"status(fieldErrors.status());",
+			"scroll.announceForAccessibility(fieldErrors.spoken());",
+			"parent==detailsPanel?detailsToggle:parent==filterPanel?filterToggle:null",
+			"toggle.callOnClick();",
+		},
+		javaSectionBetween(t, activity, "        void addField(", "        void showComboboxDialog("): {
+			`identify(control,"native.field."+key,error);`,
+			"target.addView(error,",
+			"error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);",
+			"showError=fieldControls.get(key)::setError;",
+			"fieldErrors.put(key,new FieldErrors.Field() {",
+			"openPanels(control);",
+			"control.requestRectangleOnScreen(",
+		},
+		javaSectionBetween(t, activity, "        void changed(", "        void secureChanged("): {
+			"fieldErrors.clear(key);",
+		},
+		javaSectionBetween(t, activity, "    static void identify(View view,String id,TextView error)", "    public static void identify("): {
+			"info.setContentInvalid(invalid);info.setError(invalid?error.getText():null);",
+		},
 	} {
-		if !strings.Contains(fieldErrors, want) {
-			t.Fatalf("a refused form must show each error at its field and scroll to the first, missing %q", want)
+		for _, want := range wants {
+			if !strings.Contains(section, want) {
+				t.Fatalf("a refused action must show its errors at the fields, missing %q", want)
+			}
 		}
-	}
-	addField := javaSectionBetween(t, activity, "        void addField(", "        void showComboboxDialog(")
-	if !strings.Contains(addField, "fieldErrors.put(key,error);target.addView(error,") {
-		t.Fatal("toggle, select, combobox, date and time fields need a place for their error")
 	}
 	comboDialog := javaSectionBetween(t, activity, "        void showComboboxDialog(", "        void adoptEditor(")
 	for _, want := range []string{

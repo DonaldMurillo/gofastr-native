@@ -2,6 +2,7 @@ package voice_test
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"regexp"
@@ -78,6 +79,48 @@ func TestOthersSeeMutedUntilTheMicrophoneOpens(t *testing.T) {
 	})
 	release()
 	eventually(t, "Bo hears Ada", func() bool { return bo.level(440) > 3000 && !b.State().Peers[0].Muted })
+}
+
+func TestTheCallSaysWhenADeviceStops(t *testing.T) {
+	r := newRoom(t)
+	ada, bo := &unplugged{tone: tone{hertz: 440}, lost: make(chan error, 2)}, &tone{hertz: 700}
+	a, b := r.join(t, "ada", ada), r.join(t, "bo", bo)
+	eventually(t, "they hear each other", func() bool { return ada.level(700) > 3000 && bo.level(440) > 3000 })
+	stopped := errors.New("the audio server stopped")
+	ada.lost <- stopped
+	ada.lost <- stopped
+	eventually(t, "Ada's app knows, and Bo sees Ada as muted", func() bool {
+		s, peers := a.State(), b.State().Peers
+		return s.Microphone == stopped && s.Speaker == stopped && s.Phase == voice.Connected && len(peers) == 1 && peers[0].Muted
+	})
+	eventually(t, "both devices are closed", func() bool {
+		ada.mu.Lock()
+		defer ada.mu.Unlock()
+		return ada.micClosed && ada.speakerClosed
+	})
+}
+
+// unplugged has devices that stop on their own.
+type unplugged struct {
+	tone
+	lost chan error
+}
+
+type lostDevice struct {
+	io.Closer
+	lost chan error
+}
+
+func (d lostDevice) Lost() <-chan error { return d.lost }
+
+func (d *unplugged) Capture(heard func([]int16)) (io.Closer, error) {
+	device, err := d.tone.Capture(heard)
+	return lostDevice{device, d.lost}, err
+}
+
+func (d *unplugged) Play(fill func([]int16)) (io.Closer, error) {
+	device, err := d.tone.Play(fill)
+	return lostDevice{device, d.lost}, err
 }
 
 type slowMicrophone struct {
@@ -162,6 +205,16 @@ func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 }
 
 func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
+	recoverWithPeer(t, false)
+}
+
+func TestAPeerThatCanTakeANewConnectionGetsOne(t *testing.T) {
+	recoverWithPeer(t, true)
+}
+
+// recoverWithPeer cuts the media to a peer that says whether it can take a new
+// connection, and checks which kind of offer it gets.
+func recoverWithPeer(t *testing.T, takesNew bool) {
 	r := newRoom(t)
 	var cut atomic.Bool
 	call := joinWithMediaCut(t, r, "ada", &tone{hertz: 440}, &cut)
@@ -206,8 +259,7 @@ func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
 	t.Cleanup(func() { socket.CloseImmediate(); <-done })
 	go func() {
 		defer close(done)
-		// Like an existing client, this peer answers on its original connection
-		// and sends only the standard SDP field in its answer.
+		// This peer answers on its original connection, like an existing client.
 		fingerprint := regexp.MustCompile(`(?m)^a=fingerprint:[^\r\n]+`)
 		var remoteFingerprint string
 		for {
@@ -247,14 +299,18 @@ func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
 					return
 				}
 				offers.Add(1)
-				if sendSignal("answer", map[string]any{"sdp": pc.LocalDescription()}) != nil {
+				if sendSignal("answer", map[string]any{"sdp": pc.LocalDescription(), "replacePeerConnection": takesNew}) != nil {
 					return
 				}
 			}
 		}
 	}()
-	eventually(t, "the legacy peer hears Ada", func() bool { return packets.Load() >= 5 })
+	eventually(t, "the peer hears Ada", func() bool { return packets.Load() >= 5 })
 	cut.Store(true)
+	if takesNew {
+		eventually(t, "an offer from a new connection", replaced.Load)
+		return
+	}
 	eventually(t, "recovery retries during the outage", func() bool { return offers.Load() >= 3 || replaced.Load() })
 	if replaced.Load() {
 		t.Fatal("recovery replaced the established connection of a legacy peer")
