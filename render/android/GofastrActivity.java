@@ -918,7 +918,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
-                frame.controls.clear();frame.fieldErrors.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
+                frame.controls.clear();frame.fieldErrors.clear();frame.panels.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
                 frame.content.removeAllViews();iterator.remove();
@@ -2591,6 +2591,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String spoken() { return spoken; }
     }
 
+    /** The details and the filters, which hide their fields until they open. */
+    static final class FieldPanels {
+        interface Panel {
+            boolean holds(Object field);
+            boolean isOpen();
+            void toggle();
+        }
+        private final List<Panel> panels = new ArrayList<>();
+        void add(Panel panel) { panels.add(panel); }
+        void clear() { panels.clear(); }
+        /** Opens what hides a field. A panel that is open stays open. */
+        void open(Object field) {
+            for (Panel panel : panels) if (panel.holds(field) && !panel.isOpen()) panel.toggle();
+        }
+    }
+
     /** Which edit a composer shows, and the unsent draft that comes back after it. */
     static final class ComposerEditState {
         private String editing = "", ended = "";
@@ -2674,7 +2690,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String lastHandoff = "", lastAudioRoute = "";
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
-        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel,filterPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,filterToggle,composerSend;
+        ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
         ViewTree composerHeaderTree;
         ComposerTriggerMatch composerActiveTrigger;
         String composerDismissedTriggerKey = "", composerLastActionTriggerKey = "", composerLastQueryKey = "";
@@ -2710,6 +2726,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,JSONObject> fieldDefs=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
         final FieldErrors fieldErrors=new FieldErrors();
+        final FieldPanels panels=new FieldPanels();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
         final List<FormControls.SliderControl> sliderControls=new ArrayList<>();
         final Map<String,String> secureValues=new LinkedHashMap<>();
@@ -2855,6 +2872,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             JSONObject previousTheme = buildingTheme;
             buildingTheme = screen == null ? null : screen.optJSONObject("theme");
             try {
+            panels.clear();
             scroll=ViewTree.newScreenScrollView(GofastrActivity.this); scroll.setFillViewport(true); identify(scroll,"native.screen");
             content=column();content.setPadding(dp(20),dp(12),dp(20),dp(28)); scroll.addView(content);
             if(screen.optBoolean("largeTitle")){TextView heading=text(screen.optString("title"),34);appearance.typography(heading,Appearance.Tone.HEADING);heading.setPadding(0,0,0,dp(4));if(android.os.Build.VERSION.SDK_INT>=28)heading.setAccessibilityHeading(true);content.addView(heading);}
@@ -2873,7 +2891,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 if(details.getChildCount()>0) {
                     String detailsTitle=form.optString("detailsTitle","Details");
                     detailsToggle=button(detailsTitle,"native.details",v->{details.setVisibility(details.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure(detailsToggle,detailsTitle,details.getVisibility()==View.VISIBLE);});
-                    appearance.apply(detailsToggle,Appearance.Tone.OUTLINE);detailsToggle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);disclosure(detailsToggle,detailsTitle,false);detailsPanel=details;details.setVisibility(View.GONE);
+                    appearance.apply(detailsToggle,Appearance.Tone.OUTLINE);detailsToggle.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);disclosure(detailsToggle,detailsTitle,false);detailsPanel=details;addPanel(details,detailsToggle);details.setVisibility(View.GONE);
                 }
             }
             if(list!=null) {
@@ -2886,7 +2904,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 }
                 JSONArray filters=JSON.array(list,"filters");LinearLayout filterControls=column();for(int i=0;i<filters.length();i++)addField(filters.optJSONObject(i),filterControls,true);
                 LinearLayout tools=row();tools.setPadding(0,dp(8),0,dp(8));
-                if(filters.length()>0){filterPanel=filterControls;Button filtersButton=filterToggle=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);tools.addView(filtersButton);}
+                if(filters.length()>0){Button filtersButton=button("Filters","native.filters",v->{filterControls.setVisibility(filterControls.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);disclosure((Button)v,"Filters",filterControls.getVisibility()==View.VISIBLE);});disclosure(filtersButton,"Filters",false);addPanel(filterControls,filtersButton);tools.addView(filtersButton);}
                 tools.addView(new View(GofastrActivity.this),new LinearLayout.LayoutParams(0,1,1));
                 if(list.has("selection"))tools.addView(button("Select","native.select",v->{if(!interactionsAllowed(this))return;selectionMode=!selectionMode;((Button)v).setText(selectionMode?"Done":"Select");if(!selectionMode){values.put(list.optJSONObject("selection").optString("key"),"[]");revision++;}update();}));
                 if(list.optBoolean("refreshable"))tools.addView(button("Refresh","native.refresh",v->{recovered=false;refresh(this);}));content.addView(tools);
@@ -2955,12 +2973,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             status(fieldErrors.status());
             if(!fieldErrors.spoken().isEmpty())scroll.announceForAccessibility(fieldErrors.spoken());
         }
-        /** Opens the details or the filters around a field. */
-        void openPanels(View field) {
-            for(android.view.ViewParent parent=field.getParent();parent!=null;parent=parent.getParent()) {
-                Button toggle=parent==detailsPanel?detailsToggle:parent==filterPanel?filterToggle:null;
-                if(toggle!=null && ((View)parent).getVisibility()!=View.VISIBLE)toggle.callOnClick();
-            }
+        void addPanel(View panel,Button toggle) {
+            panels.add(new FieldPanels.Panel() {
+                @Override public boolean holds(Object field) {
+                    for(android.view.ViewParent parent=((View)field).getParent();parent!=null;parent=parent.getParent())if(parent==panel)return true;
+                    return false;
+                }
+                @Override public boolean isOpen() { return panel.getVisibility()==View.VISIBLE; }
+                @Override public void toggle() { toggle.callOnClick(); }
+            });
         }
         void addField(JSONObject field,LinearLayout target,boolean filter) {
             String key=field.optString("key"),kind=field.optString("kind"),value=values.getOrDefault(key,field.optString("value"));
@@ -3036,7 +3057,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             fieldErrors.put(key,new FieldErrors.Field() {
                 @Override public String label() { return label; }
                 @Override public void setError(String message) { showError.accept(message); }
-                @Override public void open() { openPanels(control); }
+                @Override public void open() { panels.open(control); }
                 @Override public void reveal() {
                     // Room for the label above the control and the error below it.
                     control.post(()->control.requestRectangleOnScreen(new Rect(0,-dp(48),control.getWidth(),control.getHeight()+dp(48))));

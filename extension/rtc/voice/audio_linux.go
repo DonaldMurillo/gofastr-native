@@ -47,11 +47,23 @@ func (systemAudio) Play(fill func([]int16)) (io.Closer, error) {
 		client.Close()
 		return nil, fmt.Errorf("voice: open the speaker: %w", err)
 	}
-	if err := startPulsePlayback(stream); err != nil {
-		client.Close()
-		return nil, fmt.Errorf("voice: start the speaker: %w", err)
+	device := openedPulse(client, stream)
+	started := make(chan error, 1)
+	go func() { started <- startPulsePlayback(stream) }()
+	// Start waits for the server, also after it is gone. Its goroutine stays
+	// then, but the call goes on and says why there is no sound.
+	select {
+	case err = <-started:
+		if err != nil {
+			err = fmt.Errorf("voice: start the speaker: %w", err)
+		}
+	case err = <-device.Lost():
 	}
-	return openedPulse(client, stream), nil
+	if err != nil {
+		_ = device.Close()
+		return nil, err
+	}
+	return device, nil
 }
 
 func startPulsePlayback(stream *pulse.PlaybackStream) (err error) {

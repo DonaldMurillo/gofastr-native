@@ -66,7 +66,8 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 			"fieldErrors.show(message,texts);",
 			"status(fieldErrors.status());",
 			"scroll.announceForAccessibility(fieldErrors.spoken());",
-			"parent==detailsPanel?detailsToggle:parent==filterPanel?filterToggle:null",
+			"if(parent==panel)return true;",
+			"return panel.getVisibility()==View.VISIBLE;",
 			"toggle.callOnClick();",
 		},
 		javaSectionBetween(t, activity, "        void addField(", "        void showComboboxDialog("): {
@@ -74,9 +75,14 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 			"target.addView(error,",
 			"error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);",
 			"showError=fieldControls.get(key)::setError;",
-			"fieldErrors.put(key,new FieldErrors.Field() {",
-			"openPanels(control);",
+			// Right after both branches, so that every kind of field is registered.
+			"            } else showError=fieldControls.get(key)::setError;\n            fieldErrors.put(key,new FieldErrors.Field() {",
+			"panels.open(control);",
 			"control.requestRectangleOnScreen(",
+		},
+		buildSection: {
+			"addPanel(details,detailsToggle);",
+			"addPanel(filterControls,filtersButton);",
 		},
 		javaSectionBetween(t, activity, "        void changed(", "        void secureChanged("): {
 			"fieldErrors.clear(key);",
