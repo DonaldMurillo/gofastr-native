@@ -262,8 +262,8 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if definition.Handoff != nil {
-		if session.contract.Renderer != "android" {
-			reply.Error = commandFailure("unsupported", "System handoffs require the native Android renderer.")
+		if session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
+			reply.Error = commandFailure("unsupported", "System handoffs require a native iOS or Android renderer.")
 			return
 		}
 		if record.resolves != "" {

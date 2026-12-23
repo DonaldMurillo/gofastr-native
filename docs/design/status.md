@@ -7892,6 +7892,22 @@ the Android SDK and generated Go bindings. Emulator acceptance is NOT RUN
 because the Android 14 emulator exited before coming online. Installed
 provider, physical-device, and accessibility acceptance are NOT RUN.
 
+## UIKit composers and dialer
+
+Native UIKit advertises `mail`, `sms` and `dial` under `system-handoff/v1` for
+the schemes `UIApplication.canOpenURL` confirms, and settles once from the
+`UIApplication.open` callback. Generated `Info.plist` files list the three
+schemes. Go and Swift read the same request samples in
+`TestSystemHandoffSwiftContracts`, which covers the encoded addresses, refused
+requests, both callback outcomes and the missing-app case.
+
+On an iOS 26.5 simulator with Messages but no Mail or Phone app, the generated
+features example offered only the SMS composer. Messages opened with the sample
+draft and one recipient, and the screen reported the accepted handoff after the
+return. That simulator draws every recipient chip as "No Name", including one
+opened from a plain `sms:` address, so the visible number was not confirmed.
+Mail, the dialer, a physical iPhone and VoiceOver are NOT RUN.
+
 ## Android collection grids
 
 Native Android advertises `grid/v1` and renders `List.Grid` collections with up
