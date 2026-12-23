@@ -533,6 +533,15 @@ enum MobileFieldDate {
         guard let date = formatter.date(from: value), formatter.string(from: date) == value else { return nil }
         return date
     }
+
+    /// The local date and time, as the UTC date the formatter and picker read.
+    static func start(at now: Date = Date(), in zone: TimeZone = .current) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let local = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: now)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        return calendar.date(from: local) ?? now
+    }
 }
 
 struct MobileSecureFieldStore {

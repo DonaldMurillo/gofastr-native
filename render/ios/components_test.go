@@ -65,6 +65,7 @@ func TestComponentsUIKitContracts(t *testing.T) {
 		},
 		"GofastrFieldControl.swift": {
 			`UISwitch()`, `UIDatePicker()`, `select.menu = UIMenu(children: options)`, `option.disabled == true ? [.disabled] : []`,
+			`set.addTarget(self, action: #selector(dateStarted), for: .touchUpInside)`, `picker.setDate(MobileFieldDate.start(), animated: false)`,
 			`toggle.isOn ? "true" : "false"`, `"native.field.\(field.key)"`, `"native.row-action.\(row.id).\(action.id)"`, `preferredFont(forTextStyle: .body)`,
 		},
 		"GofastrNavigation.swift": {
@@ -162,6 +163,11 @@ enum ComponentChecks {
         }
         for value in ["", "24:00", "12:60", "9:05", "12:05:00"] {
             precondition(MobileFieldDate.parse(value, kind: "time") == nil)
+        }
+        let newYear = ISO8601DateFormatter().date(from: "2026-01-01T03:07:30Z")!
+        for (zone, day, time) in [("America/New_York", "2025-12-31", "22:07"), ("Asia/Kolkata", "2026-01-01", "08:37"), ("UTC", "2026-01-01", "03:07")] {
+            let start = MobileFieldDate.start(at: newYear, in: TimeZone(identifier: zone)!)
+            precondition(MobileFieldDate.formatter("date").string(from: start) == day && MobileFieldDate.formatter("time").string(from: start) == time)
         }
 
         for (url, expected) in [

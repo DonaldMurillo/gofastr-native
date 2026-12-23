@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+//gofastr:test-reads nativeui/
+
 func TestResolvePrefersTheMostPreciseZone(t *testing.T) {
 	summer := time.Date(2026, 7, 1, 12, 0, 0, 0, time.UTC)
 	winter := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
