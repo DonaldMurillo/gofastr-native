@@ -8,6 +8,7 @@ import android.app.TimePickerDialog;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.hardware.Sensor;
@@ -917,7 +918,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 frame.retired=true;frame.updating=true;frame.dispose();
                 for(View control:frame.controls.values())if(control instanceof EditText)((EditText)control).setText("");
                 frame.richText.clear(frame.richTextView);frame.richTextView=null;
-                frame.controls.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
+                frame.controls.clear();frame.fieldErrors.clear();frame.values.clear();frame.secureValues.clear();frame.secureRevisions.clear();frame.editor=null;frame.tableView=null;
                 frame.deferredResponse=null;frame.deferredReply=null;
                 frame.screen=JSON.object("route",protection.optString("lockRoute"),"title","Locked","text","Protected note locked.");
                 frame.content.removeAllViews();iterator.remove();
@@ -2152,7 +2153,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean error(JSONObject reply,Frame f) {
         JSONObject err=reply.optJSONObject("error"); if(err==null)return false;
         if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; f.status(err.optString("message","The action failed.")); JSONObject fields=err.optJSONObject("fields");
-            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) for(String key:f.controls.keySet()){View control=f.controls.get(key);String message=fields.optString(key);FormControls.FieldControl fieldControl=f.fieldControls.get(key);if(fieldControl!=null)fieldControl.setError(message);else if(control instanceof EditText)((EditText)control).setError(message.isEmpty()?null:message);if(!message.isEmpty() && f.detailsPanel!=null){for(android.view.ViewParent parent=control.getParent();parent!=null;parent=parent.getParent())if(parent==f.detailsPanel)f.detailsPanel.setVisibility(View.VISIBLE);}}
+            if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) f.showFieldErrors(fields);
         }else failure(err.optString("message"),null);
         return true;
     }
@@ -2663,6 +2664,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String,View> controls=new LinkedHashMap<>();
         final Map<String,JSONObject> fieldDefs=new LinkedHashMap<>();
         final Map<String,FormControls.FieldControl> fieldControls=new LinkedHashMap<>();
+        final Map<String,TextView> fieldErrors=new LinkedHashMap<>();
         final Map<String,FormControls.SecureTextControl> secureControls=new LinkedHashMap<>();
         final List<FormControls.SliderControl> sliderControls=new ArrayList<>();
         final Map<String,String> secureValues=new LinkedHashMap<>();
@@ -2856,6 +2858,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void changed(String key,String value,boolean filter) {
             if(updating || value.equals(values.get(key)))return; values.put(key,value);revision++;
+            if(fieldErrors.containsKey(key))showFieldError(key,"");
             if(filter)scheduleRefresh();else { main.removeCallbacks(checkpointTask);main.postDelayed(checkpointTask,350); status(screen.optJSONObject("form").optJSONObject("draft")==null?"":screen.optJSONObject("form").optJSONObject("draft").optString("changed")); }
         }
         void secureChanged(String key,String value) {
@@ -2899,6 +2902,26 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         void syncSliderInteractivity() {
             boolean interactive=this==current && !busy && !uncertain && !retired && presentation==null && !services.busy();
             for(FormControls.SliderControl slider:sliderControls) slider.setInteractive(interactive);
+        }
+        void showFieldErrors(JSONObject errors) {
+            View first=null;
+            for(Map.Entry<String,View> entry:controls.entrySet()) {
+                String message=errors.optString(entry.getKey());
+                showFieldError(entry.getKey(),message);
+                if(message.isEmpty())continue;
+                if(first==null)first=entry.getValue();
+                if(detailsPanel!=null)for(android.view.ViewParent parent=entry.getValue().getParent();parent!=null;parent=parent.getParent())if(parent==detailsPanel)detailsPanel.setVisibility(View.VISIBLE);
+            }
+            if(first==null)return;
+            View control=first;
+            // Room for the label above the control and the error below it.
+            control.post(()->control.requestRectangleOnScreen(new Rect(0,-dp(48),control.getWidth(),control.getHeight()+dp(48))));
+        }
+        void showFieldError(String key,String message) {
+            FormControls.FieldControl fieldControl=fieldControls.get(key);TextView error=fieldErrors.get(key);
+            if(fieldControl!=null)fieldControl.setError(message);
+            else if(error!=null) {error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);}
+            else if(controls.get(key) instanceof EditText)((EditText)controls.get(key)).setError(message.isEmpty()?null:message);
         }
         void addField(JSONObject field,LinearLayout target,boolean filter) {
             String key=field.optString("key"),kind=field.optString("kind"),value=values.getOrDefault(key,field.optString("value"));
@@ -2965,7 +2988,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     input.setBackgroundColor(Color.TRANSPARENT);input.setPadding(0,dp(10),0,dp(14));
                 }else {appearance.apply(input,Appearance.Tone.INPUT);input.setTextSize(16);input.setPadding(dp(12),dp(12),dp(12),dp(12));}
             }
-            if(!fieldControls.containsKey(key)){control.setEnabled(!disabled);identify(control,"native.field."+key);}
+            if(!fieldControls.containsKey(key)) {
+                control.setEnabled(!disabled);identify(control,"native.field."+key);
+                if(!(control instanceof EditText)) {
+                    TextView error=FormControls.newErrorView(GofastrActivity.this,formStylist,key);
+                    fieldErrors.put(key,error);target.addView(error,new LinearLayout.LayoutParams(-1,-2));
+                }
+            }
             controls.put(key,control);
             fieldDefs.put(key,field);
         }

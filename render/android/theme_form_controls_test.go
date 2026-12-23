@@ -61,6 +61,20 @@ func TestAndroidThemeFormControlsContracts(t *testing.T) {
 	if !strings.Contains(activity, `else if(kind.equals("combobox"))`) || !strings.Contains(activity, `showComboboxDialog(field,key,(Button)v,filter)`) {
 		t.Fatalf("GofastrActivity addField must handle combobox via showComboboxDialog")
 	}
+	fieldErrors := javaSectionBetween(t, activity, "        void showFieldErrors(", "        void addField(")
+	for _, want := range []string{
+		"if(first==null)first=entry.getValue();",
+		"control.requestRectangleOnScreen(",
+		"error.setText(message);error.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);",
+	} {
+		if !strings.Contains(fieldErrors, want) {
+			t.Fatalf("a refused form must show each error at its field and scroll to the first, missing %q", want)
+		}
+	}
+	addField := javaSectionBetween(t, activity, "        void addField(", "        void showComboboxDialog(")
+	if !strings.Contains(addField, "fieldErrors.put(key,error);target.addView(error,") {
+		t.Fatal("toggle, select, combobox, date and time fields need a place for their error")
+	}
 	comboDialog := javaSectionBetween(t, activity, "        void showComboboxDialog(", "        void adoptEditor(")
 	for _, want := range []string{
 		`if(retired || field==null || field.optBoolean("disabled")) return;`,
