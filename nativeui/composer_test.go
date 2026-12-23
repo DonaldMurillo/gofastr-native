@@ -239,6 +239,11 @@ func TestComposerValidation(t *testing.T) {
 			actions:  map[string]Handle{"send": noop},
 		},
 		{
+			name:     "reserved composer edit value key",
+			composer: &Composer{Action: "send", ValueKey: ComposerEditValueKey},
+			actions:  map[string]Handle{"send": noop},
+		},
+		{
 			name:     "invalid value key token",
 			composer: &Composer{Action: "send", ValueKey: "bad key"},
 			actions:  map[string]Handle{"send": noop},

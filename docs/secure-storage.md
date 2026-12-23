@@ -54,9 +54,9 @@ Biometric records add a `biometryCurrentSet` access control. A fresh
 `LAContext` prompts for Face ID or Touch ID before each protected read or write,
 and the same context is used for the Keychain operation. No device-passcode
 fallback releases a biometric record. Keychain groups remain separate from
-share-extension and widget app groups. Simulator signing uses a per-app group;
-a physical build must use its provisioned application identifier and access
-groups.
+share-extension and widget app groups. The simulator app gets its per-app
+Keychain group from entitlements linked into its executable. Device signing uses
+the application identifier and access groups in the provisioning profile.
 
 Deletion returns no bytes and does not request authentication. Deleting a
 missing record succeeds. An invalidated biometric key can be removed explicitly

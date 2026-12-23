@@ -37,8 +37,6 @@ func TestAndroidComposerContracts(t *testing.T) {
 		`identify(composerInput, "native.composer.input");`,
 		`composerSend = button(composerSendLabel(composer), "native.composer.send", v -> submitComposer());`,
 		`EditorInfo.IME_ACTION_SEND`,
-		`composerActionValues(composer, raw, sentEdit)`,
-		`if (composerInput != null) composerInput.setText("");`,
 		`scrollContentToBottom()`,
 		`consumeInitialComposerAutoScroll()`,
 		`shouldAutoScrollOnRefresh(screen.optJSONObject("composer"))`,
@@ -91,6 +89,22 @@ func TestAndroidComposerContracts(t *testing.T) {
 	if clear < 0 || settled < 0 || admission < 0 || clear < settled {
 		t.Errorf("submitComposer must clear the input only in mutate's settledAccepted callback:\n%s", submit)
 	}
+	if capture := strings.Index(submit, "final String sentEdit = composerEditing;"); capture < 0 || capture >= admission {
+		t.Error("submitComposer must capture the active edit ID before dispatch")
+	}
+	settlement := javaSectionBetween(t, submit, "switch (composerSentStep(sentEdit, composerEditing)) {", "default: break;")
+	if !strings.Contains(settlement, `case "drop": composerDraftAside = null; break;`) {
+		t.Error("a confirmed new message must discard its saved draft if an edit opened while sending")
+	}
+	if !strings.Contains(settlement, `case "restore": composerEditEnded = sentEdit; restoreComposerDraft(); break;`) {
+		t.Error("a confirmed edit must record its ID and restore the saved draft")
+	}
+	syncEdit := javaSectionBetween(t, text, "        void syncComposerEdit(", "        void restoreComposerDraft()")
+	saveDraft := javaSectionBetween(t, syncEdit, "if (composerEditing.isEmpty()) {", "}")
+	if !strings.Contains(saveDraft, "Editable draft = composerInput.getText();") ||
+		!strings.Contains(saveDraft, "composerDraftAside = draft == null ? null : new android.text.SpannableStringBuilder(draft);") {
+		t.Error("syncComposerEdit must copy the live draft with its spans when first entering an edit")
+	}
 	if strings.Contains(text, "fullScroll(View.FOCUS_DOWN)") {
 		t.Errorf("GofastrActivity.java must not call fullScroll(View.FOCUS_DOWN), which steals focus from composerInput")
 	}
@@ -99,6 +113,9 @@ func TestAndroidComposerContracts(t *testing.T) {
 		t.Errorf("a live view patch must follow the bottom like a full refresh does:\n%s", patched)
 	}
 	syncBar := javaSectionBetween(t, text, "        void syncComposerBar(", "        void reconcileComponents()")
+	if !strings.Contains(syncBar, "syncComposerEdit(composer);") {
+		t.Error("syncComposerBar must reconcile the active edit with the current screen")
+	}
 	bindHeader := strings.LastIndex(syncBar, "composerHeaderTree.bindNode(")
 	clearHeader := strings.Index(syncBar, "composerHeaderTree.view().setBackground(null);")
 	showHeader := strings.Index(syncBar, "composerHeaderContainer.setVisibility(View.VISIBLE);")

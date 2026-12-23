@@ -226,4 +226,6 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
   PulseAudio stops while the speaker is opening. Use the existing browser calling
   client in apps that require automatic media recovery or prompt microphone
   release when a call ends.
+- With a custom `Audio`, `Close` waits for `Capture` and `Play` to return if a
+  device is still opening. Keep both methods bounded to avoid blocking shutdown.
 - Do not link it into a phone app. It brings its own WebRTC stack.

@@ -5,8 +5,6 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
-
 ## v0.15.0 (2026-12-22)
 
 Voice calls without a WebView and editing in the composer. Editing, sending
@@ -15,7 +13,7 @@ without text and the composer header ran in an app on an Android emulator
 Nothing in this release has run on a physical phone. Voice calls ran with a real
 microphone and speaker on Windows and with Chromium as the other side. On macOS
 the voice tests passed with a real microphone and speaker, without a call. On
-Linux only the tests without audio devices ran.
+Linux `TestSystemAudio` ran with PulseAudio and a null sink.
 
 ### Added
 
@@ -24,8 +22,10 @@ Linux only the tests without audio devices ran.
   GoFastr's browser client, uses the default microphone and speaker, and needs
   no C compiler. See [Voice calls without a WebView](docs/rtc.md#voice-calls-without-a-webview).
 - `Composer.Edit`: change existing text, such as a sent message, in the composer.
-  The unsent draft is set aside and comes back afterwards. See
-  [Editing existing text](docs/composer.md#editing-existing-text).
+  The unsent draft is set aside and comes back afterwards. Handlers must read
+  `nativeui.ComposerEditValueKey` to distinguish an edit from a new message. Go
+  refuses an edit the screen no longer shows. `Composer.ValueKey` cannot use
+  the reserved edit key. See [Editing existing text](docs/composer.md#editing-existing-text).
 - `Composer.AllowEmpty`: send a message that is only attachments. A multiline
   composer refused every send without text.
 
@@ -39,8 +39,6 @@ Linux only the tests without audio devices ran.
 
 - Android: a composer header no longer shows a rectangle in the page background
   behind rounded corners.
-- Composer sends identify the active edit so a handler can distinguish edited
-  text from a new message after a delayed screen refresh.
 - iOS: a screen with composer `AutoScroll` opens at its newest content. It used to
   show the oldest until the push ended.
 - iOS Simulator apps built with `--secure-storage` start again. macOS 27.2.1
