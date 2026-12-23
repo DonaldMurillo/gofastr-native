@@ -518,7 +518,7 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 			if !utf8.ValidString(text) || utf8.RuneCountInString(text) > composer.MaxLength {
 				return Action{}, invalidComponents(map[string]string{composer.ValueKey: fmt.Sprintf("Shorten this message to %d characters.", composer.MaxLength)})
 			}
-			if composer.Multiline && strings.TrimSpace(text) == "" {
+			if composer.Multiline && !composer.AllowEmpty && strings.TrimSpace(text) == "" {
 				return Action{}, invalidComponents(map[string]string{composer.ValueKey: "Type a message."})
 			}
 		} else if composer.Multiline {

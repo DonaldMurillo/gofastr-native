@@ -825,6 +825,10 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		return render.Tag("form", formAttrs, children...)
 	}
 
+	editing := ""
+	if composer.Edit != nil {
+		editing = composer.Edit.Text()
+	}
 	var inputNode render.HTML
 	if composer.Multiline {
 		taAttrs := map[string]string{
@@ -840,7 +844,7 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		if composer.Disabled {
 			taAttrs["disabled"] = ""
 		}
-		inputNode = render.Tag("textarea", taAttrs)
+		inputNode = render.Tag("textarea", taAttrs, render.Text(editing))
 	} else {
 		inAttrs := map[string]string{
 			"type":                    "text",
@@ -854,6 +858,9 @@ func composerMarkup(ctx context.Context, screen nativeui.Screen, slotted map[str
 		}
 		if composer.Disabled {
 			inAttrs["disabled"] = ""
+		}
+		if editing != "" {
+			inAttrs["value"] = strings.ReplaceAll(editing, "\n", " ")
 		}
 		inputNode = render.VoidTag("input", inAttrs)
 	}

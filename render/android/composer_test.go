@@ -145,6 +145,9 @@ func TestAndroidComposerHelpersJVM(t *testing.T) {
 				composer.TrailingActions = []nativeui.ComposerAction{
 					{ID: "voice", Label: "Voice", Icon: nativeui.IconAudio},
 				}
+			case "edit":
+				composer.AllowEmpty = true
+				composer.Edit = &nativeui.ComposerEdit{ID: "m4", Content: []nativeui.ComposerInsert{{Text: "Hello"}}}
 			case "header_triggers":
 				hdr := nativeui.HStack(8, nativeui.TextNode("Quoting note", nil), nativeui.ButtonNode("Clear", "clear_hdr", nil))
 				composer.Header = &hdr
@@ -390,6 +393,20 @@ public class ComposerHelpersFixture {
             Arrays.asList(new int[]{4, 10}, new int[]{17, 24}),
             Arrays.asList("<@u1>", "[[d1]]"));
         check("Ask <@u1> about [[d1]] please".equals(serialized), "serialized tokens: " + serialized);
+
+        JSONObject edit = new JSONObject(` + renderComposer("edit") + `);
+        check("m4".equals(composerEditID(edit)) && composerEditID(def).isEmpty() && composerEditID(null).isEmpty(), "edit id");
+        check(composerCanSubmit(edit, " ", true, false) && !composerCanSubmit(edit, "", true, true), "allowEmpty sends without text");
+        check("keep".equals(composerEditStep("", "", "")), "no edit leaves the draft");
+        check("begin".equals(composerEditStep("m4", "", "")), "a new id begins an edit");
+        check("keep".equals(composerEditStep("m4", "m4", "")), "a refresh keeps the typed text");
+        check("begin".equals(composerEditStep("m5", "m4", "")), "another id replaces the text");
+        check("restore".equals(composerEditStep("", "m4", "")), "ending an edit restores the draft");
+        check("keep".equals(composerEditStep("m4", "", "m4")), "a late screen does not reopen a sent edit");
+        check("clear".equals(composerSentStep("", "")), "a sent draft is cleared");
+        check("drop".equals(composerSentStep("", "m4")), "a draft sent before an edit does not come back");
+        check("restore".equals(composerSentStep("m4", "m4")), "a sent edit restores the draft");
+        check("keep".equals(composerSentStep("m4", "")), "a late confirmation keeps the restored draft");
         System.out.println("PASS");
     }
 }

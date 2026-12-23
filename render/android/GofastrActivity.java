@@ -2514,7 +2514,21 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 && !composer.optString("action", "").isEmpty()
                 && canAct
                 && !sending
-                && !composerTrimmedPayload(raw).isEmpty();
+                && (composer.optBoolean("allowEmpty", false) || !composerTrimmedPayload(raw).isEmpty());
+    }
+    static String composerEditID(JSONObject composer) {
+        JSONObject edit = composer == null ? null : composer.optJSONObject("edit");
+        return edit == null ? "" : edit.optString("id", "");
+    }
+    /** What a new screen does to the text: "keep", "begin" an edit or "restore" the draft. */
+    static String composerEditStep(String wanted, String active, String ended) {
+        if (wanted.isEmpty()) return active.isEmpty() ? "keep" : "restore";
+        return wanted.equals(active) || wanted.equals(ended) ? "keep" : "begin";
+    }
+    /** What a confirmed send does: "clear" the draft, "restore" it, "drop" the one set aside, or "keep". */
+    static String composerSentStep(String sent, String active) {
+        if (sent.isEmpty()) return active.isEmpty() ? "clear" : "drop";
+        return sent.equals(active) ? "restore" : "keep";
     }
     static Map<String, String> composerActionValues(JSONObject composer, String raw) {
         return Collections.singletonMap(composerValueKey(composer), composerTrimmedPayload(raw));
@@ -2572,6 +2586,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final List<JSONObject> composerActionModels = new ArrayList<>();
         final List<View> composerActionViews = new ArrayList<>();
         String composerActionsSignature = "";
+        String composerEditing = "", composerEditEnded = "";
+        android.text.SpannableStringBuilder composerDraftAside;
         boolean composerSending, didInitialAutoScroll, composerAutoScrollPending, composerCardMode, composerMultilineMode;
         View displayRoot() {
             if (composerHost != null) return composerHost;
@@ -3502,11 +3518,66 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             composerUpdatingInput = false;
             updateComposerSendState();
         }
+        void syncComposerEdit(JSONObject composer) {
+            String wanted = composerEditID(composer);
+            String step = composerEditStep(wanted, composerEditing, composerEditEnded);
+            if (!wanted.equals(composerEditEnded)) composerEditEnded = "";
+            if (composerInput == null || step.equals("keep")) return;
+            if (step.equals("restore")) {
+                restoreComposerDraft();
+                return;
+            }
+            if (composerEditing.isEmpty()) {
+                Editable draft = composerInput.getText();
+                composerDraftAside = draft == null ? null : new android.text.SpannableStringBuilder(draft);
+            }
+            composerEditing = wanted;
+            android.text.SpannableStringBuilder content = new android.text.SpannableStringBuilder();
+            JSONArray parts = composer.optJSONObject("edit").optJSONArray("content");
+            for (int i = 0; parts != null && i < parts.length(); i++) {
+                JSONObject part = parts.optJSONObject(i);
+                if (part == null) continue;
+                String text = part.optString("text", ""), label = part.optString("tokenLabel", "").trim();
+                if (label.isEmpty()) {
+                    content.append(composerMultilineMode ? text : text.replace('\n', ' '));
+                    continue;
+                }
+                int tint = parseComposerTint(part.optString("tint", ""));
+                int start = content.length();
+                content.append(label);
+                content.setSpan(new ComposerTokenSpan(label, text, tint, Color.argb(46, Color.red(tint), Color.green(tint), Color.blue(tint)), dp(6), dp(8)),
+                        start, content.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            setComposerText(content);
+            EditText input = composerInput;
+            input.post(() -> {
+                if (input != composerInput || !wanted.equals(composerEditing) || !input.isEnabled() || this != current) return;
+                input.requestFocus();
+                android.view.inputmethod.InputMethodManager keyboard = (android.view.inputmethod.InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (keyboard != null) keyboard.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            });
+        }
+        void restoreComposerDraft() {
+            CharSequence draft = composerDraftAside == null ? "" : composerDraftAside;
+            composerEditing = "";
+            composerDraftAside = null;
+            setComposerText(draft);
+        }
+        private void setComposerText(CharSequence text) {
+            if (composerInput == null) return;
+            dismissComposerTriggerUI(false);
+            composerUpdatingInput = true;
+            composerInput.setText(text);
+            composerInput.setSelection(composerInput.getText() == null ? 0 : composerInput.getText().length());
+            composerUpdatingInput = false;
+            updateComposerSendState();
+        }
         void submitComposer() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
             String raw = composerSerializedInput();
             if (!composerCanSubmit(composer, raw, canAct(this), composerSending)) return;
             dismissComposerTriggerUI(false);
+            final String sentEdit = composerEditing;
             composerSending = true;
             updateComposerSendState();
             // Keep the text until complete confirms the send: a handler
@@ -3521,7 +3592,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     null, null,
                     () -> {
                         composerSending = false;
-                        if (composerInput != null) composerInput.setText("");
+                        switch (composerSentStep(sentEdit, composerEditing)) {
+                            case "clear": if (composerInput != null) composerInput.setText(""); break;
+                            case "drop": composerDraftAside = null; break;
+                            case "restore": composerEditEnded = sentEdit; restoreComposerDraft(); break;
+                            default: break;
+                        }
                         composerActiveTrigger = null;
                         composerDismissedTriggerKey = "";
                         composerLastActionTriggerKey = "";
@@ -3564,6 +3640,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerCardMode = false;
                     composerMultilineMode = false;
                     composerSending = false;
+                    composerEditing = "";
+                    composerEditEnded = "";
+                    composerDraftAside = null;
                 }
                 return;
             }
@@ -3763,6 +3842,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     composerBar.addView(row, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
                 }
             }
+            syncComposerEdit(composer);
             if (composerCardMode && composerHeaderContainer != null) {
                 JSONObject headerNode = composer.optJSONObject("header");
                 if (headerNode != null) {
