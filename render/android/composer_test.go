@@ -419,6 +419,8 @@ public class ComposerHelpersFixture {
         check("drop".equals(composerSentStep("", "m4")), "a draft sent before an edit does not come back");
         check("restore".equals(composerSentStep("m4", "m4")), "a sent edit restores the draft");
         check("keep".equals(composerSentStep("m4", "")), "a late confirmation keeps the restored draft");
+        JSONObject scrolls = new JSONObject("{\"autoScroll\":true}");
+        check(composerSendScrolls("", scrolls) && !composerSendScrolls("m4", scrolls) && !composerSendScrolls("", null), "only a new message scrolls to the bottom");
         System.out.println("PASS");
     }
 }

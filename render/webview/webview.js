@@ -3780,7 +3780,7 @@
         if (!current(state) || !root.isConnected) return;
         clearTimeout(state.checkpointTimer);
         const reply = await completeResponse(root, state, 'action', requestId, { action });
-        if (current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
+        if (!sentEdit && current(state) && root.isConnected && !reply.error && state.config.composer?.autoScroll) {
           state.composerAutoScrollPending = true;
         }
         await applyResponse(root, state, requestId, reply, opener);
