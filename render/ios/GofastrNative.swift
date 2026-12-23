@@ -4171,9 +4171,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     /// Whether the content is still arriving on an opening screen: before the
-    /// push ends, or more than a page at once. A smooth scroll would run past it.
+    /// push ends, or more than half a page at once, as when it replaces a loading
+    /// state. A smooth scroll would run past it.
     private func composerIsFillingIn(_ scroll: UIScrollView) -> Bool {
-        composerFollowsBottom && (!liveVisible || composerBottomOffset(scroll) - scroll.contentOffset.y > scroll.bounds.height)
+        guard composerFollowsBottom else { return false }
+        if !liveVisible || composerBottomOffset(scroll) - scroll.contentOffset.y > scroll.bounds.height { return true }
+        guard let last = composerFollowed, last.scroll === scroll else { return false }
+        return scroll.contentSize.height - last.contentHeight > scroll.bounds.height / 2
     }
 
     private func addImages(to stack: UIStackView) {
