@@ -72,7 +72,10 @@ App Group entitlement. Neither extension links the Go runtime. The host's
 Keychain group stays private to the host. App Group names must match the
 registered group and provisioning profiles for a physical device. The current
 CLI builds simulator apps with ad-hoc signing; physical signing is still a
-separate release step.
+separate release step. A simulator app's Keychain group, App Group, push and
+Associated Domains entitlements are linked into its executable, not claimed by
+the signature: macOS does not start an ad hoc signed app that claims a Keychain
+group.
 
 The demo reviews or discards incoming shares. It does not import them into Notes.
 For an app import, save using the stable incoming identifier for deduplication,

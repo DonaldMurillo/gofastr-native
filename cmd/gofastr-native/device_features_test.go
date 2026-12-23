@@ -236,6 +236,48 @@ func TestIOSFeatureExtensionPlanKeepsExecutablesAndKeychainSeparate(t *testing.T
 	}
 }
 
+// macOS refuses to start a simulator app whose ad hoc signature claims
+// keychain-access-groups, so the host's entitlements belong in the section the
+// simulator reads and never in the signature.
+func TestIOSSimulatorHostEntitlementsAreLinkedNotSigned(t *testing.T) {
+	const linked = "__TEXT -Xlinker __entitlements"
+	for _, test := range []struct {
+		name string
+		set  func(*app)
+		want bool
+	}{
+		{"none", func(*app) {}, false},
+		{"secure storage", func(a *app) { a.SecureStorage = true }, true},
+		{"app group", func(a *app) { a.AppGroup = "group.dev.gofastr.features" }, true},
+		{"push", func(a *app) { a.Push = true }, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			a := nativeApp(t)
+			test.set(&a)
+			var out bytes.Buffer
+			if _, err := buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &out}, a, filepath.Join(t.TempDir(), "sim")); err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(out.String(), linked); got != test.want {
+				t.Errorf("linked entitlements = %t, want %t", got, test.want)
+			}
+			signed := false
+			for _, line := range strings.Split(out.String(), "\n") {
+				if !strings.Contains(line, "$ codesign ") {
+					continue
+				}
+				signed = true
+				if strings.Contains(line, "--entitlements") {
+					t.Errorf("the ad hoc signature claims entitlements: %s", line)
+				}
+			}
+			if !signed {
+				t.Error("the plan never signs the bundle")
+			}
+		})
+	}
+}
+
 func TestAndroidWidgetResourcesCompileAndLink(t *testing.T) {
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
