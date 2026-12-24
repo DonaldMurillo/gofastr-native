@@ -2850,6 +2850,22 @@ assert.equal(gumCalls.length, gumBefore + 1, 'an update after Leave must not ask
 auto.update(asComponent({ ...chosen, id: 'call-next' }));
 await new Promise(r => setImmediate(r));
 assert.equal(createdWS.length, wsBefore + 2, 'another call joins');
+auto.update(asComponent(chosen));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 2, 'going back to an earlier call must not join');
+const incoming = { ...chosen, id: 'call-in', autoJoin: false };
+auto.update(asComponent(incoming));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 2, 'an incoming call waits for an answer');
+auto.update(asComponent({ ...incoming, state: 'active', autoJoin: true }));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 3, 'answering in the app joins the shown call');
+for (const [code, said] of [[1000, 'You are no longer in this call'], [4410, 'This call has ended'], [4409, 'This call is full'], [4403, 'Signaling refused (code 4403)']]) {
+  auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active' }));
+  await new Promise(r => setImmediate(r));
+  createdWS[createdWS.length - 1].onclose({ code });
+  assert.equal(autoBox.findAll(n => 'data-gfw-rtc-notice' in n.attributes)[0].textContent, said);
+}
 auto.dispose();
 
 for (const bad of badPayloads) {

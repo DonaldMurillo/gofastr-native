@@ -252,6 +252,14 @@ expect(!auto.takeAutoJoin(), "an update after Leave never joins")
 let nextCall = try GofastrRTCSession.decode("{\"id\":\"call-3\",\"state\":\"active\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\",\"autoJoin\":true}")
 auto.applySession(nextCall, bridge: bridge)
 expect(auto.takeAutoJoin(), "another call joins")
+auto.applySession(chosen, bridge: bridge)
+expect(!auto.takeAutoJoin(), "going back to an earlier call waits for a tap")
+let incoming = try GofastrRTCSession.decode("{\"id\":\"call-4\",\"state\":\"ringing\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\"}")
+let answered = try GofastrRTCSession.decode("{\"id\":\"call-4\",\"state\":\"active\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\",\"autoJoin\":true}")
+auto.applySession(incoming, bridge: bridge)
+expect(!auto.takeAutoJoin(), "an incoming call waits for an answer")
+expect(!auto.applySession(answered, bridge: bridge) && auto.takeAutoJoin(), "answering in the app joins the shown call")
+expect(auto.requestJoin(wantVideo: false, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: true), "the answered call joins")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [

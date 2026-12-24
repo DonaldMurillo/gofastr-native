@@ -132,9 +132,10 @@ Without `AutoJoin`, mounting or updating `gofastr.rtc/v1` never calls
 ### Joining without a second tap
 
 Set `Session.AutoJoin` when the person just started or answered this call with a
-button in your app. The stage then joins when it appears, with the camera if
-`StartVideo` is set. It does this once for each `ID`. After **Leave**, or after
-the app was in the background, joining again takes a tap.
+button in your app. The stage then joins when it appears, or at once if it is
+already showing the call, with the camera if `StartVideo` is set. It does this
+once for each `ID`. After **Leave**, or after the app was in the background,
+joining again takes a tap.
 
 Start or answer the call in an action handler, then navigate to the stage. Do not
 do it in the stage's `Screen` function: Go renders a screen again before each of

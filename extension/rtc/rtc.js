@@ -20,6 +20,10 @@
   const VALID_KINDS = new Set(['', 'audio', 'video']);
   const VALID_STATES = new Set(['', 'ringing', 'active', 'connecting', 'ended']);
   const TERMINAL_WS_CODES = new Set([1000, 4003, 4401, 4403, 4404, 4409, 4410]);
+  const closedNotice = code => ({
+    1000: 'You are no longer in this call', 4404: 'This call has ended',
+    4409: 'This call is full', 4410: 'This call has ended',
+  })[code] || `Signaling refused (code ${code})`;
   const FORBIDDEN_CRED_KEYS = new Set([
     'token', 'access_token', 'auth_token', 'auth', 'key', 'apikey', 'api_key', 'secret', 'password', 'jwt', 'session', 'bearer',
   ]);
@@ -1215,7 +1219,7 @@
               syncUI();
             } else if (pRes.state === 'closed') {
               S.phase = 'disconnected';
-              S.notice = pRes.error || (pRes.closeCode ? `Signaling refused (code ${pRes.closeCode})` : 'Signaling disconnected');
+              S.notice = pRes.error || (pRes.closeCode ? closedNotice(pRes.closeCode) : 'Signaling disconnected');
               if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = 0; }
               syncUI();
             }
@@ -1259,7 +1263,7 @@
         const code = ev && typeof ev.code === 'number' ? ev.code : 1006;
         if (TERMINAL_WS_CODES.has(code)) {
           S.phase = 'disconnected';
-          S.notice = `Signaling refused (code ${code})`;
+          S.notice = closedNotice(code);
           syncUI();
           return;
         }
@@ -1330,6 +1334,7 @@
         return;
       }
       const gen = S.generation;
+      settledCalls.add(session.id);
       S.joined = true;
       S.cameraOn = Boolean(wantVideo);
       S.startedEpoch = resolveStartEpoch(session);
@@ -1367,9 +1372,13 @@
       });
     };
 
-    // Each call joins by itself once. A later update must not bring back a call
-    // the person left or moved to another device.
-    let autoJoinedID = '';
+    // Calls the person joined or left here. A later update must not bring one
+    // back by itself, even after another call.
+    const settledCalls = new Set();
+    const autoJoinIfAsked = () => {
+      if (session.autoJoin && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')
+          && !settledCalls.has(session.id)) joinCall(session.startVideo);
+    };
     const prepareSession = () => {
       S.joined = false;
       S.startedEpoch = resolveStartEpoch(session);
@@ -1410,10 +1419,7 @@
           ? 'Tap Join Huddle to connect your microphone'
           : 'Tap Join Call to connect your microphone');
       syncUI();
-      if (session.autoJoin && session.id !== autoJoinedID) {
-        autoJoinedID = session.id;
-        joinCall(session.startVideo);
-      }
+      autoJoinIfAsked();
     };
 
     // Controls
@@ -1627,6 +1633,7 @@
       if (disposed) return;
       const eventKey = endForAll ? session.endAllEvent : session.leaveEvent;
       S.phase = 'ended';
+      settledCalls.add(session.id);
       teardownEngine();
       syncUI();
       const hasBinding = eventKey && (
@@ -1669,6 +1676,7 @@
           }
           if (!S.hasLiveRoster) seedInitialPeers();
           syncUI();
+          autoJoinIfAsked();
           return;
         }
 

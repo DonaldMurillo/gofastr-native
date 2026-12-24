@@ -249,13 +249,24 @@ public final class RTCCoreTest {
         check(!auto.takeAutoJoin(), "an update after Leave never joins");
         auto.applySession(autoCall("call-3", "rtc-0123456789abcdef"), mockBridge);
         check(auto.takeAutoJoin(), "another call joins");
+        auto.applySession(chosen, mockBridge);
+        check(!auto.takeAutoJoin(), "going back to an earlier call waits for a tap");
+        auto.applySession(call("call-4", "ringing", "rtc-0123456789abcdef", false), mockBridge);
+        check(!auto.takeAutoJoin(), "an incoming call waits for an answer");
+        check(!auto.applySession(autoCall("call-4", "rtc-0123456789abcdef"), mockBridge) && auto.takeAutoJoin(),
+                "answering in the app joins the shown call");
+        check(auto.requestJoin(false), "the answered call joins");
     }
 
     private static RTCCore.SessionData autoCall(String id, String signaling) {
+        return call(id, "active", signaling, true);
+    }
+
+    private static RTCCore.SessionData call(String id, String state, String signaling, boolean autoJoin) {
         return new RTCCore.SessionData(
-                id, "room-2", "Call", "direct", "audio", "active",
+                id, "room-2", "Call", "direct", "audio", state,
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", signaling, false, true,
+                "https://rtc.example.com", "", signaling, false, autoJoin,
                 "leave", "", Collections.emptyList());
     }
 }
