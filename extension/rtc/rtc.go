@@ -3,9 +3,9 @@
 //
 // Adapters speak GoFastr's battery/rtc /rtc/signal WebSocket wire protocol
 // (snapshot, roster, join, leave, signal offer/answer/ice, status, iceServers),
-// require an explicit user Join or Answer action before capturing media or
-// opening signaling, and preserve active sessions across same-ID component
-// updates.
+// wait for Join or Answer before capturing media or opening signaling, unless
+// the app sets Session.AutoJoin for a call the person just chose, and preserve
+// active sessions across same-ID component updates.
 //
 // Authenticated signaling uses RegisterSignaling so bearer tokens remain in Go
 // process memory behind an opaque SignalingSession token ("rtc-<hex>") and
@@ -116,26 +116,31 @@ type Participant struct {
 
 // Session configures one voice/video call or multi-party huddle stage.
 type Session struct {
-	ID               string        `json:"id"`
-	Room             string        `json:"room,omitempty"`
-	Title            string        `json:"title,omitempty"`
-	Mode             string        `json:"mode,omitempty"`
-	Kind             string        `json:"kind,omitempty"`
-	State            string        `json:"state,omitempty"`
-	StartedAt        int64         `json:"startedAt,omitempty"`
-	AnsweredAt       int64         `json:"answeredAt,omitempty"`
-	ViewerID         string        `json:"viewerId,omitempty"`
-	ViewerName       string        `json:"viewerName,omitempty"`
-	CanEndAll        bool          `json:"canEndAll,omitempty"`
-	OfflineMode      bool          `json:"offlineMode,omitempty"`
-	ConnectionLabel  string        `json:"connectionLabel,omitempty"`
-	ServerURL        string        `json:"serverUrl,omitempty"`
-	WSURL            string        `json:"wsUrl,omitempty"`
-	SignalingSession string        `json:"signalingSession,omitempty"`
-	StartVideo       bool          `json:"startVideo,omitempty"`
-	LeaveEvent       string        `json:"leaveEvent,omitempty"`
-	EndAllEvent      string        `json:"endAllEvent,omitempty"`
-	Participants     []Participant `json:"participants,omitempty"`
+	ID               string `json:"id"`
+	Room             string `json:"room,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Mode             string `json:"mode,omitempty"`
+	Kind             string `json:"kind,omitempty"`
+	State            string `json:"state,omitempty"`
+	StartedAt        int64  `json:"startedAt,omitempty"`
+	AnsweredAt       int64  `json:"answeredAt,omitempty"`
+	ViewerID         string `json:"viewerId,omitempty"`
+	ViewerName       string `json:"viewerName,omitempty"`
+	CanEndAll        bool   `json:"canEndAll,omitempty"`
+	OfflineMode      bool   `json:"offlineMode,omitempty"`
+	ConnectionLabel  string `json:"connectionLabel,omitempty"`
+	ServerURL        string `json:"serverUrl,omitempty"`
+	WSURL            string `json:"wsUrl,omitempty"`
+	SignalingSession string `json:"signalingSession,omitempty"`
+	StartVideo       bool   `json:"startVideo,omitempty"`
+	// AutoJoin joins as soon as the stage appears, with StartVideo choosing the
+	// camera. Set it only for a call the person just started or answered with a
+	// button in your app. Everyone else gets the Join or Answer button. After
+	// Leave, or a pause in the background, joining again takes a tap.
+	AutoJoin     bool          `json:"autoJoin,omitempty"`
+	LeaveEvent   string        `json:"leaveEvent,omitempty"`
+	EndAllEvent  string        `json:"endAllEvent,omitempty"`
+	Participants []Participant `json:"participants,omitempty"`
 }
 
 //go:embed gofastr-native.extension.json GofastrRTC.swift RTCCore.java GofastrRTC.java rtc.js

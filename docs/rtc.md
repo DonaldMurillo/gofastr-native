@@ -62,6 +62,7 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `WSURL` | `wsUrl` | Optional credential-free `wss://` (or loopback `ws://`) URL without userinfo, fragments, or credential query parameters (`token`, `access_token`, `auth`, `key`, `secret`, `password`, `jwt`, `session`, `bearer`). |
 | `SignalingSession` | `signalingSession` | Optional opaque Go signaling token (`rtc-<hex>`, validated as `behavior.SafeToken`). |
 | `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
+| `AutoJoin` | `autoJoin` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
 
@@ -104,9 +105,9 @@ Component payloads and WebSocket URLs never carry bearer tokens or secrets:
 
 ## Explicit Answer and Join gate
 
-Mounting or updating `gofastr.rtc/v1` never calls `getUserMedia` or opens
-signaling automatically—including when `state` is `"ringing"`, `"connecting"`,
-or `"active"`:
+Without `AutoJoin`, mounting or updating `gofastr.rtc/v1` never calls
+`getUserMedia` or opens signaling, also when `state` is `"ringing"`,
+`"connecting"` or `"active"`:
 
 - When `state` is `"ringing"`, all three adapters start in an incoming-call gate
   with explicit **Answer** (and **Answer Video** for video calls) and
@@ -115,6 +116,9 @@ or `"active"`:
   Call** or **Join Huddle** control alongside **Leave**/**End**.
 - Media capture and signaling begin only after the user explicitly taps
   **Answer**, **Answer Video**, **Join Call**, or **Join Huddle**.
+- Signaling connects after the microphone is ready or refused. A room sends its
+  people and their offers as soon as you connect, and an answer without the
+  microphone would carry no sound.
 - On iOS, `WKWebView`'s media capture permission delegate requires all three of:
   an explicit user join, main-frame origin match on `https://rtc.gofastr.local`,
   and the required `Info.plist` purpose string (`NSMicrophoneUsageDescription`,
@@ -124,6 +128,21 @@ or `"active"`:
   `AudioManager` routing. On iOS, entering the background similarly tears down
   the `WKWebView`, stops tracks, closes Go signaling, and deactivates
   `AVAudioSession`.
+
+### Joining without a second tap
+
+Set `Session.AutoJoin` when the person just started or answered this call with a
+button in your app. The stage then joins when it appears, with the camera if
+`StartVideo` is set. It does this once per session. After the app was in the
+background, joining again takes a tap.
+
+Start or answer the call in an action handler, then navigate to the stage. Do not
+do it in the stage's `Screen` function: Go renders a screen again before each of
+its actions, so **End** would start another call.
+
+To show that the other person hung up, give the stage's route a `Watch` and return
+a different screen once the call is over. The room closes the connection with code
+`1000` both when a call ends and when the person joins from another device.
 
 ## Runtime bounds
 

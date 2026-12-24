@@ -314,6 +314,7 @@ final class RTCCore {
         final String wsUrl;
         final String signalingSession;
         final boolean startVideo;
+        final boolean autoJoin;
         final String leaveEvent;
         final String endAllEvent;
         final List<ParticipantData> participants;
@@ -322,7 +323,7 @@ final class RTCCore {
                 String id, String room, String title, String mode, String kind, String state,
                 long startedAt, long answeredAt, String viewerId, String viewerName,
                 boolean canEndAll, boolean offlineMode, String connectionLabel,
-                String serverUrl, String wsUrl, String signalingSession, boolean startVideo,
+                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean autoJoin,
                 String leaveEvent, String endAllEvent,
                 List<ParticipantData> participants) {
             if (!isSafeToken(id)) {
@@ -418,6 +419,7 @@ final class RTCCore {
             this.wsUrl = ws;
             this.signalingSession = sig;
             this.startVideo = startVideo;
+            this.autoJoin = autoJoin;
             this.leaveEvent = leave;
             this.endAllEvent = endAll;
             this.participants = Collections.unmodifiableList(list);
@@ -452,6 +454,8 @@ final class RTCCore {
         private String noticeText = "";
         private int generation;
         private String activeRelaySession = "";
+        private boolean signalingStarted;
+        private boolean autoJoinPending;
         private boolean disposed;
 
         SessionData session() { return session; }
@@ -509,6 +513,7 @@ final class RTCCore {
 
         private void prepareGateForSession(SessionData s) {
             joined = false;
+            autoJoinPending = s.autoJoin;
             if ("ended".equals(s.state)) {
                 phase = "ended";
                 noticeText = "Call ended";
@@ -529,24 +534,45 @@ final class RTCCore {
             }
         }
 
-        /**
-         * Explicit user Join/Answer action. Starts Go signaling when
-         * {@code signalingSession} is configured.
-         */
-        boolean requestJoin(boolean wantVideo, Bridge bridge) {
+        /** True once per session, for a call the person already chose to join in the app. */
+        boolean takeAutoJoin() {
+            if (!autoJoinPending || disposed || suspended || joined
+                    || !("ready".equals(phase) || "ringing".equals(phase))) {
+                return false;
+            }
+            autoJoinPending = false;
+            return true;
+        }
+
+        /** Join or Answer. Go signaling connects later, in {@link #engineReady}. */
+        boolean requestJoin(boolean wantVideo) {
             if (disposed || suspended || joined || session == null
                     || "ended".equals(phase) || session.offlineMode || !session.hasSignalingTarget()) {
                 return false;
             }
             joined = true;
+            autoJoinPending = false;
             cameraOn = wantVideo;
             speakerOn = wantVideo || session.isHuddle() || speakerOn;
             phase = "connecting";
             noticeText = "";
-            if (!session.signalingSession.isEmpty() && bridge != null) {
-                activeRelaySession = session.signalingSession;
-                bridge.connect(activeRelaySession);
+            activeRelaySession = session.signalingSession;
+            return true;
+        }
+
+        /**
+         * Connects Go signaling once the engine page has loaded and its
+         * microphone has settled. A room sends its people and their offers right
+         * away. Before the page is ready they would be lost, and before the
+         * microphone is ready they would be answered without sound.
+         */
+        boolean engineReady(Bridge bridge) {
+            if (disposed || suspended || !joined || signalingStarted
+                    || activeRelaySession.isEmpty() || bridge == null) {
+                return false;
             }
+            signalingStarted = true;
+            bridge.connect(activeRelaySession);
             return true;
         }
 
@@ -584,6 +610,7 @@ final class RTCCore {
         void suspend(Bridge bridge) {
             boolean wasJoined = joined;
             suspended = true;
+            autoJoinPending = false;
             releaseMediaAndSignaling(bridge);
             if (wasJoined && !"ended".equals(phase)) {
                 phase = (session != null && "ringing".equals(session.state)) ? "ringing" : "ready";
@@ -607,6 +634,7 @@ final class RTCCore {
         void releaseMediaAndSignaling(Bridge bridge) {
             generation++;
             joined = false;
+            signalingStarted = false;
             if (!activeRelaySession.isEmpty()) {
                 String toClose = activeRelaySession;
                 activeRelaySession = "";

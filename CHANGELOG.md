@@ -5,6 +5,29 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.16.0 (2026-12-23)
+
+Calls you answer or join second now connect. RELEASE_EVIDENCE
+
+### Added
+
+- `rtc.Session.AutoJoin`: join as soon as the stage appears, for a call the person
+  just started or answered with a button in your app. They had to tap twice. See
+  [Joining without a second tap](docs/rtc.md#joining-without-a-second-tap).
+
+### Changed
+
+- The stage says "Ringing…" while the other person has not answered, and "You are
+  no longer in this call", "This call has ended" or "This call is full" when the
+  room closes the connection. It said "Signaling refused" with a code.
+
+### Fixed
+
+- iOS and Android: joining a call that someone is already in connects. The app
+  opened signaling before its call page had loaded, so the list of people and
+  their offers were lost, and the call stayed on "Connecting…". It now waits for
+  the page and the microphone, as the WebView adapter does.
+
 ## v0.15.0 (2026-12-23)
 
 Voice calls without a WebView and editing in the composer. Editing, sending

@@ -168,6 +168,7 @@ let coord = GofastrRTCStageCoordinator(
 expect(!coord.userJoined, "coordinator must not auto-join on init")
 expect(!coord.awaitingSystemPermission, "not awaiting permission before join")
 expect(coord.phase == "ready", "ready gate phase")
+expect(!coord.takeAutoJoin(), "a session without autoJoin waits for the person")
 expect(workQ.isEmpty, "no bridge work before join")
 
 // Pre-load mute preserved into CFG!
@@ -185,6 +186,9 @@ expect(!coord.noticeText.isEmpty && !coord.userJoined && !coord.awaitingSystemPe
 expect(coord.requestJoin(wantVideo: true, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: false), "join with audio-only fallback succeeds")
 expect(coord.userJoined && !coord.isCameraOn && coord.isMuted, "audio-only fallback keeps pre-load mute")
 expect(coord.awaitingSystemPermission, "awaitingSystemPermission set on join")
+expect(workQ.isEmpty, "signaling waits for the engine page and its microphone")
+expect(coord.engineReady(bridge: bridge), "ready engine connects")
+expect(!coord.engineReady(bridge: bridge), "a repeated ready message changes nothing")
 expect(workQ.count == 1, "connect queued")
 workQ.removeFirst()()
 expect(connects == ["rtc-0123456789abcdef"], "bridge.connect invoked")
@@ -222,10 +226,23 @@ expect(pollResults.count == 1, "stale poll after suspend dropped by generation f
 coord.resume()
 expect(!coord.isSuspended, "resume clears suspended")
 expect(coord.requestJoin(wantVideo: true, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: true), "rejoin succeeds")
+expect(coord.engineReady(bridge: bridge), "rejoined engine connects")
 workQ.removeFirst()()
 coord.dispose(bridge: bridge)
 workQ.removeFirst()()
 expect(closes == ["rtc-0123456789abcdef", "rtc-0123456789abcdef"], "dispose calls bridge.close")
+
+// autoJoin joins once, and never again by itself after a pause.
+let chosen = try GofastrRTCSession.decode("{\"id\":\"call-2\",\"state\":\"active\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\",\"autoJoin\":true}")
+let auto = GofastrRTCStageCoordinator(session: chosen, dispatchWork: { workQ.append($0) }, dispatchMain: { mainQ.append($0) })
+expect(!auto.userJoined, "a session never joins by itself")
+expect(auto.takeAutoJoin() && auto.requestJoin(wantVideo: false, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: true), "autoJoin joins")
+expect(!auto.takeAutoJoin(), "autoJoin is used once")
+expect(!auto.applySession(chosen, bridge: bridge) && auto.userJoined && !auto.takeAutoJoin(), "an update keeps the call")
+auto.suspend(bridge: bridge)
+auto.resume()
+auto.applySession(chosen, bridge: bridge)
+expect(!auto.takeAutoJoin(), "a paused call waits for a tap")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [

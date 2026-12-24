@@ -258,6 +258,7 @@
       wsUrl,
       signalingSession,
       startVideo: Boolean(raw.startVideo),
+      autoJoin: Boolean(raw.autoJoin),
       leaveEvent,
       endAllEvent,
       participants,
@@ -729,7 +730,7 @@
 
       const conn = session.connectionLabel || (session.offlineMode ? 'Offline' : 'Live');
       const count = Math.max(peerCount, session.participants.length || 1);
-      let statusText = isHuddle ? 'Joining Huddle\u2026' : 'Connecting\u2026';
+      let statusText = isHuddle ? 'Joining Huddle\u2026' : session.state === 'ringing' ? 'Ringing\u2026' : 'Connecting\u2026';
       let tone = 'indigo';
       if (S.phase === 'connected') {
         statusText = isHuddle
@@ -1398,7 +1399,7 @@
         return;
       }
 
-      // Explicit user action gate: never acquire media or open signaling on mount.
+      // Media and signaling wait for Join or Answer, unless the session has autoJoin.
       S.phase = session.state === 'ringing' ? 'ringing' : 'ready';
       S.notice = session.state === 'ringing'
         ? 'Tap Answer to connect your microphone and join this call'
@@ -1406,6 +1407,7 @@
           ? 'Tap Join Huddle to connect your microphone'
           : 'Tap Join Call to connect your microphone');
       syncUI();
+      if (session.autoJoin) joinCall(session.startVideo);
     };
 
     // Controls
