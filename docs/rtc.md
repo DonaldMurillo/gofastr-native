@@ -235,8 +235,9 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
 - On macOS the terminal program asks for the microphone, not your app. If access
   was refused, macOS sends silence and no error.
 - There is no echo removal. The microphone is turned down while the others are
-  louder than it, so someone on speakers does not send voices back. Headphones
-  work best.
+  louder than it and for 0.4 seconds after, so someone on speakers does not send
+  voices back. A quiet reply right after someone stops can lose its first word.
+  Headphones do not change this.
 - Without a microphone the call goes on and the others see the person as muted.
 - On Linux, `State.Microphone` and `State.Speaker` also say when the audio server
   stops during a call. The devices are not opened again: to get sound back,

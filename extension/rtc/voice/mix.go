@@ -93,26 +93,43 @@ func rms(pcm []int16) float64 {
 // person on speakers would send everyone their own voice back.
 type echoGuard struct {
 	mu   sync.Mutex
-	far  float64
+	far  []playedLevel // what was played during guardHold, loudest first
 	gain float64
+}
+
+type playedLevel struct {
+	level float64
+	at    time.Time
 }
 
 const (
 	guardFloor = 0.05
 	guardRatio = 0.5
+	// What is played now is still in the speaker's and microphone's buffers
+	// after the others stop. On a MacBook it came back for up to 0.3 s.
+	guardHold = 400 * time.Millisecond
 )
 
-func (g *echoGuard) heard(level float64) {
+func (g *echoGuard) heard(level float64, now time.Time) {
 	g.mu.Lock()
-	g.far = max(level, g.far*0.85)
-	g.mu.Unlock()
+	defer g.mu.Unlock()
+	for len(g.far) > 0 && g.far[len(g.far)-1].level <= level {
+		g.far = g.far[:len(g.far)-1]
+	}
+	g.far = append(g.far, playedLevel{level, now})
 }
 
-func (g *echoGuard) apply(pcm []int16) {
-	near := rms(pcm)
+func (g *echoGuard) apply(pcm []int16, now time.Time) {
+	near, far := rms(pcm), 0.0
 	g.mu.Lock()
+	for len(g.far) > 0 && now.Sub(g.far[0].at) > guardHold {
+		g.far = g.far[1:]
+	}
+	if len(g.far) > 0 {
+		far = g.far[0].level
+	}
 	want := 1.0
-	if g.far > speechRMS && near < g.far*guardRatio {
+	if far > speechRMS && near < far*guardRatio {
 		want = guardFloor
 	}
 	from := g.gain

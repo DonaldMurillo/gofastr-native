@@ -86,11 +86,12 @@ func TestUIKitRefusedActionShowsFieldErrors(t *testing.T) {
 			fields = append(fields, nativeui.Field{Key: "remind_date", Label: "Reminder date", Kind: "date"},
 				nativeui.Field{Key: "remind_time", Label: "Reminder time", Kind: "time"})
 			return nativeui.Screen{Title: "Add To-do", Form: &nativeui.Form{Fields: fields},
-				Actions: []nativeui.Action{{ID: "past", Label: "Past"}, {ID: "mixed", Label: "Mixed"}, {ID: "ask", Label: "Ask"}}}, nil
+				Actions: []nativeui.Action{{ID: "past", Label: "Past"}, {ID: "mixed", Label: "Mixed"}, {ID: "plain", Label: "Plain"}, {ID: "ask", Label: "Ask"}}}, nil
 		},
 		Actions: map[string]nativeui.Handle{
 			"past":  action(refuse(past, map[string]string{"remind_time": past})),
 			"mixed": action(mixed),
+			"plain": action(refuse("Can't reach the server.", nil)),
 			"ask": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 				return nativeui.Result{Presentation: &nativeui.Presentation{ID: "ask", Kind: nativeui.PresentationSheet, Title: "Add it?",
 					Choices: []nativeui.PresentationChoice{{ID: "yes", Label: "Yes"}}}}, nil
@@ -496,6 +497,10 @@ enum FormControlsRuntimeChecks {
         let all = "Check the to-do.\nNote: Write less.\nReminder time: \(past)\nThe list is closed."
         refuse("mixed", on: controller, status: "Check the to-do.\nThe list is closed.", spoken: all)
         wait("The first field with an error is not in view") { visible("native.field.note") && visible("native.field.note.error") }
+
+        expect(!visible("native.status"), "The message at the form's end must start out of view")
+        refuse("plain", on: controller, status: "Can't reach the server.", spoken: "Can't reach the server.")
+        wait("The message of a failure without a field is not in view") { visible("native.status") }
 
         controller.perform("ask")
         wait("The sheet did not open") { controller.presentedViewController?.isBeingPresented == false }
