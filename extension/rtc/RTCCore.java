@@ -455,8 +455,9 @@ final class RTCCore {
         private int generation;
         private String activeRelaySession = "";
         private boolean signalingStarted;
-        private boolean autoJoinPending;
-        private String autoJoinId = "";
+        // Calls the person joined, left or paused here. A later update must not
+        // bring one back by itself, even after another call.
+        private final java.util.Set<String> settledCallIds = new java.util.HashSet<>();
         private boolean disposed;
 
         SessionData session() { return session; }
@@ -514,12 +515,6 @@ final class RTCCore {
 
         private void prepareGateForSession(SessionData s) {
             joined = false;
-            // Each call joins by itself once. A later update must not bring back a
-            // call the person left or moved to another device.
-            autoJoinPending = s.autoJoin && (autoJoinPending || !s.id.equals(autoJoinId));
-            if (s.autoJoin) {
-                autoJoinId = s.id;
-            }
             if ("ended".equals(s.state)) {
                 phase = "ended";
                 noticeText = "Call ended";
@@ -542,12 +537,11 @@ final class RTCCore {
 
         /** True once per call, for a call the person already chose to join in the app. */
         boolean takeAutoJoin() {
-            if (!autoJoinPending || disposed || suspended || joined
+            if (session == null || !session.autoJoin || disposed || suspended || joined
                     || !("ready".equals(phase) || "ringing".equals(phase))) {
                 return false;
             }
-            autoJoinPending = false;
-            return true;
+            return settledCallIds.add(session.id);
         }
 
         /** Join or Answer. Go signaling connects later, in {@link #engineReady}. */
@@ -557,7 +551,7 @@ final class RTCCore {
                 return false;
             }
             joined = true;
-            autoJoinPending = false;
+            settledCallIds.add(session.id);
             cameraOn = wantVideo;
             speakerOn = wantVideo || session.isHuddle() || speakerOn;
             phase = "connecting";
@@ -616,7 +610,9 @@ final class RTCCore {
         void suspend(Bridge bridge) {
             boolean wasJoined = joined;
             suspended = true;
-            autoJoinPending = false;
+            if (session != null && session.autoJoin) {
+                settledCallIds.add(session.id);
+            }
             releaseMediaAndSignaling(bridge);
             if (wasJoined && !"ended".equals(phase)) {
                 phase = (session != null && "ringing".equals(session.state)) ? "ringing" : "ready";
@@ -632,7 +628,9 @@ final class RTCCore {
         }
 
         void markEnded(Bridge bridge) {
-            autoJoinPending = false;
+            if (session != null) {
+                settledCallIds.add(session.id);
+            }
             phase = "ended";
             noticeText = "Call ended";
             releaseMediaAndSignaling(bridge);

@@ -395,8 +395,9 @@ final class GofastrRTCStageCoordinator {
     private(set) var activeRelaySession = ""
     private(set) var signalingStarted = false
     private(set) var disposed = false
-    private var autoJoinPending = false
-    private var autoJoinID = ""
+    // Calls the person joined, left or paused here. A later update must not
+    // bring one back by itself, even after another call.
+    private var settledCallIDs: Set<String> = []
 
     private let dispatchWork: (@escaping () -> Void) -> Void
     private let dispatchMain: (@escaping () -> Void) -> Void
@@ -454,11 +455,6 @@ final class GofastrRTCStageCoordinator {
     private func prepareGate(for s: GofastrRTCSession) {
         userJoined = false
         awaitingSystemPermission = false
-        // Each call joins by itself once. A later update must not bring back a
-        // call the person left or moved to another device.
-        let asked = s.autoJoin == true
-        autoJoinPending = asked && (autoJoinPending || s.id != autoJoinID)
-        if asked { autoJoinID = s.id }
         if s.state == "ended" {
             phase = "ended"
             noticeText = "Call ended"
@@ -481,10 +477,9 @@ final class GofastrRTCStageCoordinator {
 
     /// True once per call, for a call the person already chose to join in the app.
     func takeAutoJoin() -> Bool {
-        guard autoJoinPending, !disposed, !isSuspended, !userJoined,
+        guard session.autoJoin == true, !disposed, !isSuspended, !userJoined,
               phase == "ready" || phase == "ringing" else { return false }
-        autoJoinPending = false
-        return true
+        return settledCallIDs.insert(session.id).inserted
     }
 
     @discardableResult
@@ -519,7 +514,7 @@ final class GofastrRTCStageCoordinator {
         }
 
         userJoined = true
-        autoJoinPending = false
+        settledCallIDs.insert(session.id)
         isCameraOn = effectiveVideo
         if effectiveVideo || session.isHuddle {
             isSpeakerOn = true
@@ -555,7 +550,7 @@ final class GofastrRTCStageCoordinator {
     func suspend(bridge: IOSRTCBridge?) {
         let wasJoined = userJoined
         isSuspended = true
-        autoJoinPending = false
+        if session.autoJoin == true { settledCallIDs.insert(session.id) }
         releaseMediaAndSignaling(bridge: bridge)
         if wasJoined && phase != "ended" {
             phase = (session.state == "ringing") ? "ringing" : "ready"
@@ -569,7 +564,7 @@ final class GofastrRTCStageCoordinator {
     }
 
     func markEnded(bridge: IOSRTCBridge?) {
-        autoJoinPending = false
+        settledCallIDs.insert(session.id)
         phase = "ended"
         noticeText = "Call ended"
         releaseMediaAndSignaling(bridge: bridge)
@@ -1076,6 +1071,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             }
             updateChrome()
             syncGrid()
+            autoJoinIfAsked()
             return
         }
 
@@ -2308,6 +2304,10 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
           const MAX_SIG_Q = 64;
           const MAX_RETRIES = 5;
           const TERMINAL = new Set([1000, 4003, 4401, 4403, 4404, 4409, 4410]);
+          const closedNotice = (code) => ({
+            1000: 'You are no longer in this call', 4404: 'This call has ended',
+            4409: 'This call is full', 4410: 'This call has ended',
+          })[code] || 'Signaling refused (code ' + code + ')';
           const postNative = (msg) => {
             try { window.webkit?.messageHandlers?.gofastrRTC?.postMessage(msg); } catch (_) {}
           };
@@ -2879,7 +2879,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               if (S.dead || S.ws !== ws) return;
               if (TERMINAL.has(ev.code)) {
                 S.phase = 'disconnected';
-                S.notice = 'Signaling refused (code ' + ev.code + ')';
+                S.notice = closedNotice(ev.code);
                 syncLayoutAndNotify();
                 return;
               }
@@ -2910,7 +2910,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 syncLayoutAndNotify();
               } else if (st.state === 'closed') {
                 S.phase = 'disconnected';
-                S.notice = st.error || (st.closeCode ? ('Signaling refused (code ' + st.closeCode + ')') : 'Signaling disconnected');
+                S.notice = st.error || (st.closeCode ? closedNotice(st.closeCode) : 'Signaling disconnected');
                 syncLayoutAndNotify();
               } else if (st.state === 'open') {
                 if (S.notice && S.notice.startsWith('Signaling')) S.notice = '';

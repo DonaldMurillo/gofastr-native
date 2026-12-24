@@ -3392,10 +3392,11 @@ private final class MobilePaddedButton: UIButton {
     var padding: MobileViewEdgeInsets?
 
     override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
-        let around = UIEdgeInsets(
-            top: -CGFloat(padding?.top ?? 0), left: -CGFloat(padding?.leading ?? 0),
-            bottom: -CGFloat(padding?.bottom ?? 0), right: -CGFloat(padding?.trailing ?? 0))
-        return bounds.inset(by: around).contains(point)
+        let leading = -CGFloat(padding?.leading ?? 0), trailing = -CGFloat(padding?.trailing ?? 0)
+        let mirrored = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return bounds.inset(by: UIEdgeInsets(
+            top: -CGFloat(padding?.top ?? 0), left: mirrored ? trailing : leading,
+            bottom: -CGFloat(padding?.bottom ?? 0), right: mirrored ? leading : trailing)).contains(point)
     }
 }
 
