@@ -27,6 +27,8 @@ Calls you answer or join second now connect. RELEASE_EVIDENCE
   opened signaling before its call page had loaded, so the list of people and
   their offers were lost, and the call stayed on "Connecting…". It now waits for
   the page and the microphone, as the WebView adapter does.
+- iOS: a view button reacts on all of its background. Taps on its padding did
+  nothing.
 
 ## v0.15.0 (2026-12-23)
 
