@@ -137,6 +137,13 @@ public interface ExtensionHost {
     }
 
     /**
+     * Whether the app was paused after the person's last action. The answer to
+     * that action must then not open the microphone or camera. The default
+     * reports false.
+     */
+    default boolean leftSinceAction() { return false; }
+
+    /**
      * Sends one event from a compiled extension to Go, where
      * AppEvents.SubscribeExtension(extensionName) receives it. extensionName is
      * the library's manifest name and payload a JSON object of at most 64 KiB.

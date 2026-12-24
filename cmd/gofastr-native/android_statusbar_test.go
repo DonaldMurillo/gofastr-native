@@ -207,7 +207,7 @@ public class StatusBarActivityChecks extends Activity {
         }
     }
 
-    private boolean destroyed, foreground, topResumed;
+    private boolean destroyed, foreground, leftSinceAction, topResumed;
     private long foregroundGeneration, clipboardGeneration;
     private Extensions.ForegroundScope extensionScope;
     private Frame current;

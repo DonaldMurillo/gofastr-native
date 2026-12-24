@@ -1443,6 +1443,8 @@ for (const [i, [old, next]] of [['- [ ] Milk', '- [x] Milk'], ['- Milk', '- [ ] 
 for (const [name, next, shown, at] of [
   ['changed', 'New\n\nQQAB', ['New', 'QQAB '], 1],
   ['changed-below', 'ABQQ\n\nNew', ['ABQQ ', 'New'], 0],
+  ['around', 'New\n\nsome AB more', ['New', 'some AB more '], 1],
+  ['inside', 'someABmore', ['', 'someABmore'], 0],
   ['deleted', 'New', ['', 'New'], 0],
   ['list', '1. New\n2. Newer', ['', 'New', 'Newer'], 0],
 ]) {
@@ -1454,7 +1456,7 @@ for (const [name, next, shown, at] of [
   assert.equal(document.activeElement, areas()[at], name);
   type(at, areas()[at].value + 'W');
   saveBtn.dispatch('click');
-  assert.equal(lastSave().markdown, name === 'deleted' ? 'W\n\nNew' : name === 'list' ? 'W\n\n1. New\n2. Newer' : next.replace('QQAB', 'QQAB W').replace('ABQQ', 'ABQQ W'), name);
+  assert.equal(lastSave().markdown, name === 'deleted' ? 'W\n\nNew' : name === 'inside' ? 'W\n\nsomeABmore' : name === 'list' ? 'W\n\n1. New\n2. Newer' : next.replace('QQAB', 'QQAB W').replace('ABQQ', 'ABQQ W').replace('AB more', 'AB more W'), name);
   await settle();
   document.activeElement = null;
 }

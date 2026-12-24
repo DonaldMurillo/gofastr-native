@@ -433,7 +433,7 @@ class GeofencesEligibilityAndLifecycleChecks {
     }
 
     static class HelloEligibilityHarness {
-        boolean locEnabled, geoEnabled, bgLocEnabled, foreground;
+        boolean locEnabled, geoEnabled, bgLocEnabled, foreground, leftSinceAction;
         final Executor snapshots = Runnable::run;
         final FakeHandler main = new FakeHandler();
         final Runnable geofenceMaintenance = this::maintainGeofences;

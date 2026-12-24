@@ -18,8 +18,15 @@ app. Nothing in this release has run on a physical phone.
 - `rtc.Session.JoinToken` and `rtc.NewJoinToken`: join as soon as the stage
   appears, for a call the person just started or answered with a button in your
   app. They had to tap twice. A token works once, so going back to a call the
-  person left does not open the microphone. See
+  person left does not open the microphone. It is also used up when the app was in
+  the background since the tap, and when WebView can't store it. See
   [Joining without a second tap](docs/rtc.md#joining-without-a-second-tap).
+
+- `rtc.Session.Outgoing`: the viewer started this call. While it rings, the stage
+  offers Join. Without it, a caller who came back from the background saw "Incoming
+  Call" with Answer and Decline.
+- Android: compiled extensions can read `ExtensionHost.leftSinceAction()`, whether
+  the app was paused after the person's last action.
 
 ### Changed
 
@@ -27,7 +34,8 @@ app. Nothing in this release has run on a physical phone.
   no longer in this call", "This call has ended" or "This call is full" when the
   room closes the connection. It said "Signaling refused" with a code. The other
   codes say "Sign in again to join this call" or "You cannot join this call". The
-  stage releases the microphone and camera then, not only after Leave.
+  stage releases the microphone and camera then, and when reconnecting gives up,
+  not only after Leave.
 
 ### Fixed
 
@@ -42,6 +50,9 @@ app. Nothing in this release has run on a physical phone.
   until the app was restarted. An unknown save still blocks it, as on Android.
 - iOS: a failed form scrolls to its message when no field has an error. The message
   is at the form's end and stayed behind the keyboard.
+- `extension/blockeditor`: when newer text adds words on both sides of the paragraph
+  someone types in, the cursor stays in it. It moved to a new empty paragraph, and
+  what they typed next was saved there.
 - `extension/rtc/voice`: someone on speakers no longer sends the others the end of
   their own words. The microphone was turned up again before the last sound had
   left the buffers.

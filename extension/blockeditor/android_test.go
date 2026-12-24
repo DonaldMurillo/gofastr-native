@@ -587,7 +587,7 @@ public final class BlockEditorCoreTest {
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
         check(got.size() == 2 && got.get(0) == typing.get(0) && got.get(1).text.isEmpty(), "a deleted paragraph leaves an empty one to type in");
         check(BlockEditorCore.TextBase.follow(1, typing, got) == 1, "and the cursor is there");
-        for (String[] c : new String[][] {{"New\n\nQQAB", "1", "QQAB "}, {"ABQQ\n\nNew", "0", "ABQQ "}, {"New", "0", ""}, {"1. New\n2. Newer", "0", ""}}) {
+        for (String[] c : new String[][] {{"New\n\nQQAB", "1", "QQAB "}, {"ABQQ\n\nNew", "0", "ABQQ "}, {"New\n\nsome AB more", "1", "some AB more "}, {"someABmore", "0", ""}, {"New", "0", ""}, {"1. New\n2. Newer", "0", ""}}) {
             List<BlockEditorCore.Block> mine = BlockEditorCore.parseMarkdown("AB");
             mine.get(0).text = "AB ";
             got = BlockEditorCore.TextBase.keep(mine, BlockEditorCore.parseMarkdown(c[0]), 0);

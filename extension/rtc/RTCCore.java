@@ -314,6 +314,8 @@ final class RTCCore {
         final String wsUrl;
         final String signalingSession;
         final boolean startVideo;
+        /** Someone is calling the viewer, who has not answered yet. */
+        final boolean incoming;
         final String joinToken;
         final String leaveEvent;
         final String endAllEvent;
@@ -323,7 +325,7 @@ final class RTCCore {
                 String id, String room, String title, String mode, String kind, String state,
                 long startedAt, long answeredAt, String viewerId, String viewerName,
                 boolean canEndAll, boolean offlineMode, String connectionLabel,
-                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, String joinToken,
+                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean outgoing, String joinToken,
                 String leaveEvent, String endAllEvent,
                 List<ParticipantData> participants) {
             if (!isSafeToken(id)) {
@@ -423,6 +425,7 @@ final class RTCCore {
             this.wsUrl = ws;
             this.signalingSession = sig;
             this.startVideo = startVideo;
+            this.incoming = "ringing".equals(st) && !outgoing;
             this.joinToken = token;
             this.leaveEvent = leave;
             this.endAllEvent = endAll;
@@ -509,7 +512,7 @@ final class RTCCore {
                     noticeText = "Call ended";
                     releaseMediaAndSignaling(bridge);
                 } else if (!joined && !next.offlineMode && next.hasSignalingTarget()) {
-                    phase = "ringing".equals(next.state) ? "ringing" : "ready";
+                    phase = next.incoming ? "ringing" : "ready";
                 }
                 return false;
             }
@@ -533,7 +536,7 @@ final class RTCCore {
             } else if (!s.hasSignalingTarget()) {
                 phase = "disconnected";
                 noticeText = "Signaling unavailable — reconnect to join this call";
-            } else if ("ringing".equals(s.state)) {
+            } else if (s.incoming) {
                 phase = "ringing";
                 noticeText = "Tap Answer to connect your microphone and join this call";
             } else {
@@ -623,7 +626,7 @@ final class RTCCore {
             suspended = true;
             releaseMediaAndSignaling(bridge);
             if (wasJoined && !"ended".equals(phase)) {
-                phase = (session != null && "ringing".equals(session.state)) ? "ringing" : "ready";
+                phase = (session != null && session.incoming) ? "ringing" : "ready";
                 noticeText = "Call paused in background — tap Join to reconnect";
             }
         }

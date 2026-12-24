@@ -532,7 +532,7 @@ expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("O
 let unlike = GofastrBlockEditorTextBase.keep(
     GofastrBlockMarkdown.parse("Team plan", ensureNonEmpty: true), in: GofastrBlockMarkdown.parse("Tour of duty", ensureNonEmpty: true), typing: 0)
 expect(unlike.count == 2 && unlike[0].text.isEmpty, "one letter in common does not make it the same paragraph")
-for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
+for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New\n\nsome AB more", 1, "some AB more "), ("someABmore", 0, ""), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
     var mine = GofastrBlockMarkdown.parse("AB")
     mine[0].text = "AB "
     let got = GofastrBlockEditorTextBase.keep(mine, in: GofastrBlockMarkdown.parse(next), typing: 0)

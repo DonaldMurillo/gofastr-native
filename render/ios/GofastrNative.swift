@@ -932,6 +932,7 @@ public final class GofastrNativeRenderer {
             self?.suspend(preservePermissionPrompts: true)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MobileComponentExtensions.leftSinceAction = true
             self?.suspend()
             self?.host.publishVisibility(false)
             self?.lockProtectedScreens()
@@ -4563,6 +4564,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
+        MobileComponentExtensions.leftSinceAction = false
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false

@@ -129,7 +129,7 @@ public final class RTCCoreTest {
         boolean threw = false;
         try {
             new RTCCore.SessionData("call-1", "", "", "direct", "audio", "active", 0, 0, "", "",
-                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, "", "", "", null);
+                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, false, "", "", "", null);
         } catch (IllegalArgumentException expected) {
             threw = true;
         }
@@ -168,7 +168,7 @@ public final class RTCCoreTest {
         RTCCore.SessionData ringing = new RTCCore.SessionData(
                 "call-1", "room-1", "Incoming Call", "direct", "video", "ringing",
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, "",
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, false, "",
                 "leave", "", Collections.emptyList());
 
         // 1. Mount / applySession MUST NOT auto-join or connect signaling!
@@ -269,13 +269,19 @@ public final class RTCCoreTest {
         stage.suspend(mockBridge);
         stage.resume();
         check(!stage.takeJoinToken(true), "and does not join after a pause");
+        stage.applySession(call("call-6", "ringing", ""), mockBridge);
+        check("ringing".equals(stage.phase()), "someone is calling");
+        stage.applySession(call("call-7", "outgoing", ""), mockBridge);
+        check("ready".equals(stage.phase()) && stage.requestJoin(false), "a call the person started is not incoming");
+        stage.suspend(mockBridge);
+        check("ready".equals(stage.phase()), "nor after a pause while it rings");
     }
 
     private static RTCCore.SessionData call(String id, String state, String joinToken) {
         return new RTCCore.SessionData(
-                id, "room-2", "Call", "direct", "audio", state,
+                id, "room-2", "Call", "direct", "audio", state.equals("outgoing") ? "ringing" : state,
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, joinToken,
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, state.equals("outgoing"), joinToken,
                 "leave", "", Collections.emptyList());
     }
 }

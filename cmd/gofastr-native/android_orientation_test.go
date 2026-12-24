@@ -244,7 +244,7 @@ public class OrientationActivityChecks extends Activity {
         }
     }
 
-    private boolean destroyed, foreground, topResumed;
+    private boolean destroyed, foreground, leftSinceAction, topResumed;
     private long foregroundGeneration, clipboardGeneration;
     private Frame current;
     private Events events;
