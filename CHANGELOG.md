@@ -7,7 +7,11 @@ This repository holds two Go modules, tagged separately:
 
 ## v0.16.0 (2026-12-23)
 
-Calls you answer or join second now connect. RELEASE_EVIDENCE
+Calls you answer or join second now connect. Starting, answering, declining and
+joining calls ran in an app on an iPhone 17 Pro simulator, with a terminal app
+and Chromium as the other side and WebKit's test microphone and camera. On
+Android the same change passed its compile and JVM tests and did not run in an
+app. Nothing in this release has run on a physical phone.
 
 ### Added
 
