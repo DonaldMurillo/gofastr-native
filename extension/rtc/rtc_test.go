@@ -2824,6 +2824,24 @@ const badPayloads = [
   { id: 'c1', participants: Array.from({ length: 33 }, (_, i) => ({ id: 'u-' + i, name: 'P' })) },
   { id: 'c1', participants: [{ id: 'u-1', name: 'A' }, { id: 'u-1', name: 'B' }] },
 ];
+// autoJoin joins without a tap, once, and an update keeps the call.
+const chosen = {
+  id: 'call-auto', state: 'ringing', serverUrl: 'https://rtc.example.com',
+  wsUrl: 'wss://rtc.example.com/rtc/signal?room=call-auto', autoJoin: true,
+};
+const asComponent = session => ({ id: 'auto', name: 'gofastr.rtc/v1', payload: JSON.stringify(session), destinations: {} });
+const gumBefore = gumCalls.length, wsBefore = createdWS.length;
+const autoBox = new MockNode('div');
+const auto = defs[0].mount(autoBox, asComponent(chosen), { open: () => {} });
+await new Promise(r => setImmediate(r));
+assert.equal(gumCalls.length, gumBefore + 1, 'autoJoin must ask for the microphone');
+assert.equal(createdWS.length, wsBefore + 1, 'autoJoin must connect');
+assert.equal(autoBox.findAll(n => 'data-gfw-rtc-status-text' in n.attributes)[0].textContent, 'Ringing\u2026');
+auto.update(asComponent({ ...chosen, state: 'active' }));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 1, 'an update must not join again');
+auto.dispose();
+
 for (const bad of badPayloads) {
   assert.throws(() => defs[0].mount(new MockNode('div'), {
     id: 'bad', name: 'gofastr.rtc/v1', payload: JSON.stringify(bad), destinations: {},
@@ -2892,6 +2910,38 @@ func TestEmbeddedEngineJSSyntax(t *testing.T) {
 const vm = require('node:vm');
 new vm.Script(process.env.SWIFT_JS, { filename: 'GofastrRTC.swift.js' });
 new vm.Script(process.env.JAVA_JS, { filename: 'GofastrRTC.java.js' });
+
+// Signaling may start only after the page has loaded and the microphone has
+// settled. Each engine says so once.
+const element = () => ({ style: {}, append() {}, remove() {}, replaceChildren() {}, play: () => Promise.resolve() });
+async function readyMessages(code) {
+  const posted = [];
+  let allow;
+  const context = {
+    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, Uint8Array,
+    MediaStream: class { constructor() { this.t = []; } getTracks() { return this.t; } getVideoTracks() { return []; }
+      getAudioTracks() { return this.t; } addTrack(x) { this.t.push(x); } removeTrack() {} },
+    document: { getElementById: element, createElement: element },
+    navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { allow = resolve; }) } },
+    webkit: { messageHandlers: { gofastrRTC: { postMessage: m => posted.push(m) }, gofastrRTCSignal: { postMessage() {} } } },
+    GofastrRTCBridge: { postState: raw => posted.push(JSON.parse(raw)), sendSignal() {} },
+  };
+  context.window = context;
+  vm.runInNewContext(code, context);
+  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+  await settle();
+  const before = posted.filter(m => m.engineReady).length;
+  const mic = { enabled: true, kind: 'audio', stop() {} };
+  allow({ getTracks: () => [mic], getAudioTracks: () => [mic], getVideoTracks: () => [] });
+  await settle();
+  return [before, posted.filter(m => m.engineReady).length];
+}
+(async () => {
+  for (const [name, code] of [['Swift', process.env.SWIFT_JS], ['Java', process.env.JAVA_JS]]) {
+    const [before, after] = await readyMessages(code);
+    if (before !== 0 || after !== 1) throw new Error(name + ' engine reported ready ' + before + ' times before the microphone and ' + after + ' in all');
+  }
+})().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-e", checkScript)
 	cmd.Env = append(os.Environ(), "SWIFT_JS="+swiftJS, "JAVA_JS="+javaJS.String())

@@ -265,6 +265,20 @@ func isTerminalCloseCode(code int) bool {
 	}
 }
 
+// closedNotice says why the room closed the connection for good. Rooms close
+// with 1000 both when a call ends and when the person joins somewhere else.
+func closedNotice(code int) string {
+	switch code {
+	case 1000:
+		return "You are no longer in this call"
+	case 4404, 4410:
+		return "This call has ended"
+	case 4409:
+		return "This call is full"
+	}
+	return fmt.Sprintf("Signaling refused (code %d)", code)
+}
+
 func handshakeTerminalCode(err error) (int, bool) {
 	var hsErr *wsclient.HandshakeError
 	if !errors.As(err, &hsErr) {
@@ -299,7 +313,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 				return
 			}
 			if code, terminal := handshakeTerminalCode(err); terminal {
-				e.setClosed(gen, code, fmt.Sprintf("Signaling refused (code %d)", code))
+				e.setClosed(gen, code, closedNotice(code))
 				return
 			}
 			retries++
@@ -378,7 +392,7 @@ func (e *signalSessionEntry) runLoop(ctx context.Context, gen uint64, outbound <
 			closeCode = 1006
 		}
 		if isTerminalCloseCode(closeCode) {
-			e.setClosed(gen, closeCode, fmt.Sprintf("Signaling refused (code %d)", closeCode))
+			e.setClosed(gen, closeCode, closedNotice(closeCode))
 			return
 		}
 		retries++

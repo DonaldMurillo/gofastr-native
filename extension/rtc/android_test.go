@@ -129,7 +129,7 @@ public final class RTCCoreTest {
         boolean threw = false;
         try {
             new RTCCore.SessionData("call-1", "", "", "direct", "audio", "active", 0, 0, "", "",
-                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, "", "", null);
+                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, false, "", "", null);
         } catch (IllegalArgumentException expected) {
             threw = true;
         }
@@ -168,7 +168,7 @@ public final class RTCCoreTest {
         RTCCore.SessionData ringing = new RTCCore.SessionData(
                 "call-1", "room-1", "Incoming Call", "direct", "video", "ringing",
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", true,
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, false,
                 "leave", "", Collections.emptyList());
 
         // 1. Mount / applySession MUST NOT auto-join or connect signaling!
@@ -184,10 +184,15 @@ public final class RTCCoreTest {
         check(core.isMuted(), "pre-join mute preserved");
 
         // 3. Explicit user Answer/Join connects Go signaling and unlocks permission ONLY for opaque origin!
-        check(core.requestJoin(true, mockBridge), "explicit join succeeds");
+        check(!core.takeAutoJoin(), "a session without autoJoin waits for the person");
+        check(!core.engineReady(mockBridge), "nothing connects before join");
+        check(core.requestJoin(true), "explicit join succeeds");
         check(core.isJoined(), "joined true");
         check(core.isMuted(), "pre-load mute stays true after join");
         check(core.isCameraOn(), "video enabled");
+        check(connects.isEmpty(), "signaling waits for the engine page and its microphone");
+        check(core.engineReady(mockBridge), "ready engine connects");
+        check(!core.engineReady(mockBridge), "a repeated ready message changes nothing");
         check(connects.size() == 1 && "rtc-0123456789abcdef".equals(connects.get(0)), "bridge.connect invoked");
         check(core.canGrantWebPermission("https", "rtc.gofastr.local", 443, null, true, true, true, true),
                 "opaque origin granted after join + OS perms");
@@ -213,16 +218,34 @@ public final class RTCCoreTest {
         check(closes.size() == 1 && "rtc-0123456789abcdef".equals(closes.get(0)), "suspend calls bridge.close");
         check(!core.canGrantWebPermission("https", "rtc.gofastr.local", 443, null, true, false, true, true),
                 "permission denied while suspended");
-        check(!core.requestJoin(false, mockBridge), "cannot join while suspended");
+        check(!core.requestJoin(false), "cannot join while suspended");
+        check(!core.engineReady(mockBridge), "a late ready message after suspend is ignored");
 
         // 5. resume() clears suspended and allows explicit rejoin, then dispose() closes cleanly.
         core.resume();
         check(!core.isSuspended(), "suspended false after resume");
-        check(core.requestJoin(false, mockBridge), "explicit rejoin after resume succeeds");
+        check(core.requestJoin(false), "explicit rejoin after resume succeeds");
+        check(core.engineReady(mockBridge), "rejoined engine connects");
         check(connects.size() == 2, "rejoin reconnects");
         core.dispose(mockBridge);
         check(closes.size() == 2, "dispose calls bridge.close");
-        check(!core.requestJoin(false, mockBridge), "disposed blocks join");
+        check(!core.requestJoin(false), "disposed blocks join");
+
+        // 6. autoJoin joins once, and never again by itself after a pause.
+        RTCCore.StageState auto = new RTCCore.StageState();
+        RTCCore.SessionData chosen = new RTCCore.SessionData(
+                "call-2", "room-2", "Call", "direct", "audio", "active",
+                1730000000L, 0L, "u1", "Alex", false, false, "Live",
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, true,
+                "leave", "", Collections.emptyList());
+        check(auto.applySession(chosen, mockBridge) && !auto.isJoined(), "applying a session never joins by itself");
+        check(auto.takeAutoJoin() && auto.requestJoin(false), "autoJoin joins");
+        check(!auto.takeAutoJoin(), "autoJoin is used once");
+        check(!auto.applySession(chosen, mockBridge) && auto.isJoined() && !auto.takeAutoJoin(), "an update keeps the call");
+        auto.suspend(mockBridge);
+        auto.resume();
+        auto.applySession(chosen, mockBridge);
+        check(!auto.takeAutoJoin(), "a paused call waits for a tap");
     }
 }
 `
