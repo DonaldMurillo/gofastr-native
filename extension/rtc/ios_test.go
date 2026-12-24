@@ -243,6 +243,15 @@ auto.suspend(bridge: bridge)
 auto.resume()
 auto.applySession(chosen, bridge: bridge)
 expect(!auto.takeAutoJoin(), "a paused call waits for a tap")
+let moved = try GofastrRTCSession.decode("{\"id\":\"call-2\",\"state\":\"active\",\"answeredAt\":5,\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-fedcba9876543210\",\"autoJoin\":true}")
+auto.applySession(moved, bridge: bridge)
+expect(!auto.takeAutoJoin(), "new signaling for the same call waits for a tap")
+auto.markEnded(bridge: bridge)
+auto.applySession(chosen, bridge: bridge)
+expect(!auto.takeAutoJoin(), "an update after Leave never joins")
+let nextCall = try GofastrRTCSession.decode("{\"id\":\"call-3\",\"state\":\"active\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\",\"autoJoin\":true}")
+auto.applySession(nextCall, bridge: bridge)
+expect(auto.takeAutoJoin(), "another call joins")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [

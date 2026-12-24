@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -2203,7 +2205,7 @@ const context = vm.createContext({
   setTimeout, clearTimeout, setInterval, clearInterval,
 });
 window.window = window;
-vm.runInContext(process.env.RTC_JS, context);
+vm.runInContext(require('node:fs').readFileSync(process.env.RTC_JS_FILE, 'utf8'), context);
 
 (async () => {
 const defs = window.__gofastr_component_extension_definitions;
@@ -2840,6 +2842,14 @@ assert.equal(autoBox.findAll(n => 'data-gfw-rtc-status-text' in n.attributes)[0]
 auto.update(asComponent({ ...chosen, state: 'active' }));
 await new Promise(r => setImmediate(r));
 assert.equal(createdWS.length, wsBefore + 1, 'an update must not join again');
+autoBox.findAll(n => 'data-gfw-rtc-hangup' in n.attributes)[0].dispatch('click');
+auto.update(asComponent({ ...chosen, state: 'active', answeredAt: 5 }));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 1, 'an update after Leave must not join');
+assert.equal(gumCalls.length, gumBefore + 1, 'an update after Leave must not ask for the microphone');
+auto.update(asComponent({ ...chosen, id: 'call-next' }));
+await new Promise(r => setImmediate(r));
+assert.equal(createdWS.length, wsBefore + 2, 'another call joins');
 auto.dispose();
 
 for (const bad of badPayloads) {
@@ -2853,8 +2863,14 @@ assert.equal(container.children.length, 0);
 assert.equal(createdTracks.every(t => t.stopped), true, 'all media tracks must be stopped on dispose');
 })().catch(err => { console.error(err); process.exit(1); });
 `
-	cmd := exec.Command(node, "-e", harness)
-	cmd.Env = append(os.Environ(), "RTC_JS="+string(script))
+	// Windows can't pass this much text as an argument or a variable.
+	dir := t.TempDir()
+	file, adapter := filepath.Join(dir, "harness.cjs"), filepath.Join(dir, "rtc.js")
+	if err := errors.Join(os.WriteFile(file, []byte(harness), 0o600), os.WriteFile(adapter, script, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(node, file)
+	cmd.Env = append(os.Environ(), "RTC_JS_FILE="+adapter)
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("WebView adapter test: %v\n%s", err, output)
 	}

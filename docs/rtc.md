@@ -133,12 +133,14 @@ Without `AutoJoin`, mounting or updating `gofastr.rtc/v1` never calls
 
 Set `Session.AutoJoin` when the person just started or answered this call with a
 button in your app. The stage then joins when it appears, with the camera if
-`StartVideo` is set. It does this once per session. After the app was in the
-background, joining again takes a tap.
+`StartVideo` is set. It does this once for each `ID`. After **Leave**, or after
+the app was in the background, joining again takes a tap.
 
 Start or answer the call in an action handler, then navigate to the stage. Do not
 do it in the stage's `Screen` function: Go renders a screen again before each of
-its actions, so **End** would start another call.
+its actions, so **End** would start another call. For the same reason, register
+the signaling session once per call and pass the same `SignalingSession` each
+time. A new one disconnects a running call.
 
 To show that the other person hung up, give the stage's route a `Watch` and return
 a different screen once the call is over. The room closes the connection with code

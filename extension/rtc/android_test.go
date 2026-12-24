@@ -233,11 +233,7 @@ public final class RTCCoreTest {
 
         // 6. autoJoin joins once, and never again by itself after a pause.
         RTCCore.StageState auto = new RTCCore.StageState();
-        RTCCore.SessionData chosen = new RTCCore.SessionData(
-                "call-2", "room-2", "Call", "direct", "audio", "active",
-                1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, true,
-                "leave", "", Collections.emptyList());
+        RTCCore.SessionData chosen = autoCall("call-2", "rtc-0123456789abcdef");
         check(auto.applySession(chosen, mockBridge) && !auto.isJoined(), "applying a session never joins by itself");
         check(auto.takeAutoJoin() && auto.requestJoin(false), "autoJoin joins");
         check(!auto.takeAutoJoin(), "autoJoin is used once");
@@ -246,6 +242,21 @@ public final class RTCCoreTest {
         auto.resume();
         auto.applySession(chosen, mockBridge);
         check(!auto.takeAutoJoin(), "a paused call waits for a tap");
+        auto.applySession(autoCall("call-2", "rtc-fedcba9876543210"), mockBridge);
+        check(!auto.takeAutoJoin(), "new signaling for the same call waits for a tap");
+        auto.markEnded(mockBridge);
+        auto.applySession(chosen, mockBridge);
+        check(!auto.takeAutoJoin(), "an update after Leave never joins");
+        auto.applySession(autoCall("call-3", "rtc-0123456789abcdef"), mockBridge);
+        check(auto.takeAutoJoin(), "another call joins");
+    }
+
+    private static RTCCore.SessionData autoCall(String id, String signaling) {
+        return new RTCCore.SessionData(
+                id, "room-2", "Call", "direct", "audio", "active",
+                1730000000L, 0L, "u1", "Alex", false, false, "Live",
+                "https://rtc.example.com", "", signaling, false, true,
+                "leave", "", Collections.emptyList());
     }
 }
 `

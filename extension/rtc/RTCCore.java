@@ -456,6 +456,7 @@ final class RTCCore {
         private String activeRelaySession = "";
         private boolean signalingStarted;
         private boolean autoJoinPending;
+        private String autoJoinId = "";
         private boolean disposed;
 
         SessionData session() { return session; }
@@ -513,7 +514,12 @@ final class RTCCore {
 
         private void prepareGateForSession(SessionData s) {
             joined = false;
-            autoJoinPending = s.autoJoin;
+            // Each call joins by itself once. A later update must not bring back a
+            // call the person left or moved to another device.
+            autoJoinPending = s.autoJoin && (autoJoinPending || !s.id.equals(autoJoinId));
+            if (s.autoJoin) {
+                autoJoinId = s.id;
+            }
             if ("ended".equals(s.state)) {
                 phase = "ended";
                 noticeText = "Call ended";
@@ -534,7 +540,7 @@ final class RTCCore {
             }
         }
 
-        /** True once per session, for a call the person already chose to join in the app. */
+        /** True once per call, for a call the person already chose to join in the app. */
         boolean takeAutoJoin() {
             if (!autoJoinPending || disposed || suspended || joined
                     || !("ready".equals(phase) || "ringing".equals(phase))) {
@@ -626,6 +632,7 @@ final class RTCCore {
         }
 
         void markEnded(Bridge bridge) {
+            autoJoinPending = false;
             phase = "ended";
             noticeText = "Call ended";
             releaseMediaAndSignaling(bridge);

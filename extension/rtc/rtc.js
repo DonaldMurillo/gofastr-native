@@ -1367,6 +1367,9 @@
       });
     };
 
+    // Each call joins by itself once. A later update must not bring back a call
+    // the person left or moved to another device.
+    let autoJoinedID = '';
     const prepareSession = () => {
       S.joined = false;
       S.startedEpoch = resolveStartEpoch(session);
@@ -1407,7 +1410,10 @@
           ? 'Tap Join Huddle to connect your microphone'
           : 'Tap Join Call to connect your microphone');
       syncUI();
-      if (session.autoJoin) joinCall(session.startVideo);
+      if (session.autoJoin && session.id !== autoJoinedID) {
+        autoJoinedID = session.id;
+        joinCall(session.startVideo);
+      }
     };
 
     // Controls
