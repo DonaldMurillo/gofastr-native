@@ -4,7 +4,7 @@
 // Adapters speak GoFastr's battery/rtc /rtc/signal WebSocket wire protocol
 // (snapshot, roster, join, leave, signal offer/answer/ice, status, iceServers),
 // wait for Join or Answer before capturing media or opening signaling, unless
-// the app sets Session.AutoJoin for a call the person just chose, and preserve
+// the app passes a Session.JoinToken for a call the person just chose, and preserve
 // active sessions across same-ID component updates.
 //
 // Authenticated signaling uses RegisterSignaling so bearer tokens remain in Go
@@ -42,6 +42,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -133,11 +134,11 @@ type Session struct {
 	WSURL            string `json:"wsUrl,omitempty"`
 	SignalingSession string `json:"signalingSession,omitempty"`
 	StartVideo       bool   `json:"startVideo,omitempty"`
-	// AutoJoin joins as soon as the stage appears, with StartVideo choosing the
-	// camera. Set it only for a call the person just started or answered with a
-	// button in your app. Everyone else gets the Join or Answer button. After
-	// Leave, or a pause in the background, joining again takes a tap.
-	AutoJoin     bool          `json:"autoJoin,omitempty"`
+	// JoinToken joins as soon as the stage appears, with StartVideo choosing the
+	// camera. Get one from [NewJoinToken] when the person starts or answers this
+	// call with a button in your app. Without one the stage shows its own Join
+	// or Answer button.
+	JoinToken    string        `json:"joinToken,omitempty"`
 	LeaveEvent   string        `json:"leaveEvent,omitempty"`
 	EndAllEvent  string        `json:"endAllEvent,omitempty"`
 	Participants []Participant `json:"participants,omitempty"`
@@ -256,6 +257,9 @@ func BlockWithActions(id string, session Session, destinations, actions map[stri
 	}
 	if err := checkEventBindings(session, destinations, actions); err != nil {
 		return extension.Component{}, err
+	}
+	if !joinTokenValid(session.JoinToken, session.ID, time.Now()) {
+		session.JoinToken = ""
 	}
 	data, err := json.Marshal(session)
 	if err != nil {
@@ -388,6 +392,9 @@ func Validate(s Session) error {
 	}
 	if s.SignalingSession != "" && !validSignalingSession(s.SignalingSession) {
 		return errors.New("rtc: invalid signalingSession")
+	}
+	if s.JoinToken != "" && !behavior.SafeToken(s.JoinToken) {
+		return errors.New("rtc: invalid joinToken")
 	}
 	if s.LeaveEvent != "" && (!behavior.SafeToken(s.LeaveEvent) || len(s.LeaveEvent) > MaxEventKeyBytes) {
 		return errors.New("rtc: invalid leaveEvent")

@@ -314,7 +314,7 @@ final class RTCCore {
         final String wsUrl;
         final String signalingSession;
         final boolean startVideo;
-        final boolean autoJoin;
+        final String joinToken;
         final String leaveEvent;
         final String endAllEvent;
         final List<ParticipantData> participants;
@@ -323,7 +323,7 @@ final class RTCCore {
                 String id, String room, String title, String mode, String kind, String state,
                 long startedAt, long answeredAt, String viewerId, String viewerName,
                 boolean canEndAll, boolean offlineMode, String connectionLabel,
-                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean autoJoin,
+                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, String joinToken,
                 String leaveEvent, String endAllEvent,
                 List<ParticipantData> participants) {
             if (!isSafeToken(id)) {
@@ -381,6 +381,10 @@ final class RTCCore {
             if (!sig.isEmpty() && !isValidSignalingSession(sig)) {
                 throw new IllegalArgumentException("rtc: invalid signalingSession");
             }
+            String token = joinToken == null ? "" : joinToken;
+            if (!token.isEmpty() && !isSafeToken(token)) {
+                throw new IllegalArgumentException("rtc: invalid joinToken");
+            }
             String leave = leaveEvent == null ? "" : leaveEvent;
             if (!leave.isEmpty() && !isSafeToken(leave)) {
                 throw new IllegalArgumentException("rtc: invalid leaveEvent");
@@ -419,7 +423,7 @@ final class RTCCore {
             this.wsUrl = ws;
             this.signalingSession = sig;
             this.startVideo = startVideo;
-            this.autoJoin = autoJoin;
+            this.joinToken = token;
             this.leaveEvent = leave;
             this.endAllEvent = endAll;
             this.participants = Collections.unmodifiableList(list);
@@ -457,7 +461,12 @@ final class RTCCore {
         private boolean signalingStarted;
         // Calls the person joined, left or paused here. A later update must not
         // bring one back by itself, even after another call.
-        private final java.util.Set<String> settledCallIds = new java.util.HashSet<>();
+        private static final int MAX_JOIN_TOKENS = 64;
+        /**
+         * Join tokens this app has seen, oldest first. It outlives the stage, so
+         * opening a call again never joins it again. Main thread only.
+         */
+        private static final java.util.LinkedHashSet<String> SEEN_JOIN_TOKENS = new java.util.LinkedHashSet<>();
         private boolean disposed;
 
         SessionData session() { return session; }
@@ -535,13 +544,16 @@ final class RTCCore {
             }
         }
 
-        /** True once per call, for a call the person already chose to join in the app. */
-        boolean takeAutoJoin() {
-            if (session == null || !session.autoJoin || disposed || suspended || joined
-                    || !("ready".equals(phase) || "ringing".equals(phase))) {
+        /** Uses up the session's join token. True if the stage may join with it now. */
+        boolean takeJoinToken(boolean visible) {
+            if (session == null || session.joinToken.isEmpty() || !SEEN_JOIN_TOKENS.add(session.joinToken)) {
                 return false;
             }
-            return settledCallIds.add(session.id);
+            if (SEEN_JOIN_TOKENS.size() > MAX_JOIN_TOKENS) {
+                SEEN_JOIN_TOKENS.remove(SEEN_JOIN_TOKENS.iterator().next());
+            }
+            return visible && !disposed && !suspended && !joined
+                    && ("ready".equals(phase) || "ringing".equals(phase));
         }
 
         /** Join or Answer. Go signaling connects later, in {@link #engineReady}. */
@@ -551,7 +563,6 @@ final class RTCCore {
                 return false;
             }
             joined = true;
-            settledCallIds.add(session.id);
             cameraOn = wantVideo;
             speakerOn = wantVideo || session.isHuddle() || speakerOn;
             phase = "connecting";
@@ -610,9 +621,6 @@ final class RTCCore {
         void suspend(Bridge bridge) {
             boolean wasJoined = joined;
             suspended = true;
-            if (session != null && session.autoJoin) {
-                settledCallIds.add(session.id);
-            }
             releaseMediaAndSignaling(bridge);
             if (wasJoined && !"ended".equals(phase)) {
                 phase = (session != null && "ringing".equals(session.state)) ? "ringing" : "ready";
@@ -628,9 +636,6 @@ final class RTCCore {
         }
 
         void markEnded(Bridge bridge) {
-            if (session != null) {
-                settledCallIds.add(session.id);
-            }
             phase = "ended";
             noticeText = "Call ended";
             releaseMediaAndSignaling(bridge);

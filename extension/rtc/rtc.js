@@ -23,7 +23,24 @@
   const closedNotice = code => ({
     1000: 'You are no longer in this call', 4404: 'This call has ended',
     4409: 'This call is full', 4410: 'This call has ended',
+    4401: 'Sign in again to join this call',
+    4003: 'You cannot join this call', 4403: 'You cannot join this call',
   })[code] || `Signaling refused (code ${code})`;
+  // Join tokens this browser has seen, also before a reload or in another tab.
+  const JOIN_TOKENS_KEY = 'gofastr.rtc.joinTokens';
+  const MAX_JOIN_TOKENS = 64;
+  const seenJoinTokens = new Set();
+  const firstSight = token => {
+    let stored = [];
+    try {
+      const list = JSON.parse(localStorage.getItem(JOIN_TOKENS_KEY));
+      if (Array.isArray(list)) stored = list;
+    } catch {}
+    if (seenJoinTokens.has(token) || stored.includes(token)) return false;
+    seenJoinTokens.add(token);
+    try { localStorage.setItem(JOIN_TOKENS_KEY, JSON.stringify([...stored, token].slice(-MAX_JOIN_TOKENS))); } catch {}
+    return true;
+  };
   const FORBIDDEN_CRED_KEYS = new Set([
     'token', 'access_token', 'auth_token', 'auth', 'key', 'apikey', 'api_key', 'secret', 'password', 'jwt', 'session', 'bearer',
   ]);
@@ -210,6 +227,9 @@
     const endAllEvent = typeof raw.endAllEvent === 'string' ? raw.endAllEvent : '';
     if (endAllEvent && !isSafeToken(endAllEvent)) throw new Error('Invalid rtc endAllEvent');
 
+    const joinToken = typeof raw.joinToken === 'string' ? raw.joinToken : '';
+    if (joinToken && !isSafeToken(joinToken)) throw new Error('Invalid rtc joinToken');
+
     const room = typeof raw.room === 'string' ? raw.room : '';
     if (!isPlainLine(room, MAX_ROOM_BYTES)) throw new Error('Invalid rtc room');
     const title = typeof raw.title === 'string' ? raw.title : '';
@@ -262,7 +282,7 @@
       wsUrl,
       signalingSession,
       startVideo: Boolean(raw.startVideo),
-      autoJoin: Boolean(raw.autoJoin),
+      joinToken,
       leaveEvent,
       endAllEvent,
       participants,
@@ -1175,6 +1195,37 @@
       syncUI();
     };
 
+    const stopMedia = () => {
+      S.camOpSeq++;
+      S.peers.forEach((_, id) => removePeer(id));
+      S.peers.clear();
+      tileCache.clear();
+      gridEl.replaceChildren();
+      if (S.localStream && typeof S.localStream.getTracks === 'function') {
+        for (const t of S.localStream.getTracks()) {
+          try { t.stop(); } catch {}
+          try { S.localStream.removeTrack(t); } catch {}
+        }
+      }
+      S.micTrack = null;
+      S.camTrack = null;
+      S.localLevel = null;
+      S.speaking = false;
+      S.hasRemoteVideo = false;
+      S.isFlipping = false;
+      S.isTogglingCamera = false;
+      selfVideoEl.srcObject = null;
+    };
+
+    // The room closed the connection for good. The call is over, so nothing
+    // may keep the microphone or camera until the person leaves the stage.
+    const releaseMedia = () => {
+      stopMedia();
+      S.over = true;
+      S.muted = true;
+      S.cameraOn = false;
+    };
+
     const connectRelay = gen => {
       const sigSession = session.signalingSession;
       if (disposed || gen !== S.generation || !isValidSignalingSession(sigSession)) return;
@@ -1220,6 +1271,7 @@
             } else if (pRes.state === 'closed') {
               S.phase = 'disconnected';
               S.notice = pRes.error || (pRes.closeCode ? closedNotice(pRes.closeCode) : 'Signaling disconnected');
+              if (TERMINAL_WS_CODES.has(pRes.closeCode)) releaseMedia();
               if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = 0; }
               syncUI();
             }
@@ -1264,6 +1316,7 @@
         if (TERMINAL_WS_CODES.has(code)) {
           S.phase = 'disconnected';
           S.notice = closedNotice(code);
+          releaseMedia();
           syncUI();
           return;
         }
@@ -1283,7 +1336,6 @@
 
     const teardownEngine = () => {
       S.generation++;
-      S.camOpSeq++;
       S.joined = false;
       if (S.reconnectTimer) { clearTimeout(S.reconnectTimer); S.reconnectTimer = 0; }
       if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = 0; }
@@ -1301,24 +1353,8 @@
         S.ws = null;
         try { ws.close(1000, 'hangup'); } catch {}
       }
-      S.peers.forEach((_, id) => removePeer(id));
-      S.peers.clear();
-      tileCache.clear();
-      gridEl.replaceChildren();
-      if (S.localStream && typeof S.localStream.getTracks === 'function') {
-        for (const t of S.localStream.getTracks()) {
-          try { t.stop(); } catch {}
-          try { S.localStream.removeTrack(t); } catch {}
-        }
-      }
-      S.micTrack = null;
-      S.camTrack = null;
-      S.localLevel = null;
-      S.speaking = false;
-      S.hasRemoteVideo = false;
-      S.isFlipping = false;
-      S.isTogglingCamera = false;
-      selfVideoEl.srcObject = null;
+      stopMedia();
+      S.over = false;
       if (S.audioCtx && typeof S.audioCtx.close === 'function') {
         try { S.audioCtx.close(); } catch {}
       }
@@ -1334,7 +1370,6 @@
         return;
       }
       const gen = S.generation;
-      settledCalls.add(session.id);
       S.joined = true;
       S.cameraOn = Boolean(wantVideo);
       S.startedEpoch = resolveStartEpoch(session);
@@ -1372,12 +1407,11 @@
       });
     };
 
-    // Calls the person joined or left here. A later update must not bring one
-    // back by itself, even after another call.
-    const settledCalls = new Set();
-    const autoJoinIfAsked = () => {
-      if (session.autoJoin && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')
-          && !settledCalls.has(session.id)) joinCall(session.startVideo);
+    // The first sight of a token uses it up, also when the stage can't join
+    // now. A later update, visit or reload must not open the microphone.
+    const joinWithToken = () => {
+      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden'
+          && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')) joinCall(session.startVideo);
     };
     const prepareSession = () => {
       S.joined = false;
@@ -1411,7 +1445,7 @@
         return;
       }
 
-      // Media and signaling wait for Join or Answer, unless the session has autoJoin.
+      // Media and signaling wait for Join or Answer, unless the session has a new joinToken.
       S.phase = session.state === 'ringing' ? 'ringing' : 'ready';
       S.notice = session.state === 'ringing'
         ? 'Tap Answer to connect your microphone and join this call'
@@ -1419,7 +1453,7 @@
           ? 'Tap Join Huddle to connect your microphone'
           : 'Tap Join Call to connect your microphone');
       syncUI();
-      autoJoinIfAsked();
+      joinWithToken();
     };
 
     // Controls
@@ -1445,7 +1479,7 @@
 
     cameraBtn.addEventListener('click', async () => {
       if (disposed || S.isFlipping) return;
-      if (!S.joined && !session.offlineMode) return;
+      if (S.over || !S.joined && !session.offlineMode) return;
       const gen = S.generation;
       const opSeq = ++S.camOpSeq;
       const nextOn = !S.cameraOn;
@@ -1633,7 +1667,6 @@
       if (disposed) return;
       const eventKey = endForAll ? session.endAllEvent : session.leaveEvent;
       S.phase = 'ended';
-      settledCalls.add(session.id);
       teardownEngine();
       syncUI();
       const hasBinding = eventKey && (
@@ -1676,7 +1709,7 @@
           }
           if (!S.hasLiveRoster) seedInitialPeers();
           syncUI();
-          autoJoinIfAsked();
+          joinWithToken();
           return;
         }
 

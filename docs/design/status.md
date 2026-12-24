@@ -5,8 +5,9 @@
 - **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
   the embedded adapters connect signaling after the call page has loaded and the
   microphone is ready or refused. The room's first messages were lost before.
-- **`Session.AutoJoin`** (`extension/rtc`): one tap in the app starts or answers a
-  call. Each `ID` joins by itself once.
+- **`Session.JoinToken`** (`extension/rtc`): one tap in the app starts or answers a
+  call. A token works once on a device, for one call, for two minutes, and not
+  after the app restarts or while it is in the background.
 - **Button padding** (`render/ios`): a view button reacts on all of its background.
 - **Failed actions** (`render/ios`): a failure with code `internal` no longer blocks
   the screen. Only an unknown or pending outcome does.

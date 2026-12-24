@@ -62,7 +62,7 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `WSURL` | `wsUrl` | Optional credential-free `wss://` (or loopback `ws://`) URL without userinfo, fragments, or credential query parameters (`token`, `access_token`, `auth`, `key`, `secret`, `password`, `jwt`, `session`, `bearer`). |
 | `SignalingSession` | `signalingSession` | Optional opaque Go signaling token (`rtc-<hex>`, validated as `behavior.SafeToken`). |
 | `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
-| `AutoJoin` | `autoJoin` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
+| `JoinToken` | `joinToken` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
 
@@ -105,7 +105,7 @@ Component payloads and WebSocket URLs never carry bearer tokens or secrets:
 
 ## Explicit Answer and Join gate
 
-Without `AutoJoin`, mounting or updating `gofastr.rtc/v1` never calls
+Without a new `JoinToken`, mounting or updating `gofastr.rtc/v1` never calls
 `getUserMedia` or opens signaling, also when `state` is `"ringing"`,
 `"connecting"` or `"active"`:
 
@@ -131,21 +131,32 @@ Without `AutoJoin`, mounting or updating `gofastr.rtc/v1` never calls
 
 ### Joining without a second tap
 
-Set `Session.AutoJoin` when the person just started or answered this call with a
-button in your app. The stage then joins when it appears, or at once if it is
-already showing the call, with the camera if `StartVideo` is set. It does this
-once for each `ID`. After **Leave**, or after the app was in the background,
-joining again takes a tap.
+When the person starts, answers or joins a call with a button in your app, get a
+token in that button's action handler with `rtc.NewJoinToken(sessionID)`. Keep it
+with the call and pass it as `Session.JoinToken` each time you render the stage.
+The stage then joins when it appears, or at once if it is already showing the
+call, with the camera if `StartVideo` is set.
 
-Start or answer the call in an action handler, then navigate to the stage. Do not
-do it in the stage's `Screen` function: Go renders a screen again before each of
-its actions, so **End** would start another call. For the same reason, register
+A token stands for one tap:
+
+- The stage uses it up when it first sees it. After **Leave**, a pause in the
+  background, going back to the stage or a reload, joining again takes a tap: on
+  the stage's own button, or on your button, which gets a new token.
+- It is also used up when the stage opens while the app is in the background, so
+  a call never starts behind the lock screen.
+- It works for one `ID`, for two minutes, in the process that made it. `Block`
+  leaves out any other token. A route Android restores after a restart does not
+  join by itself.
+
+Do not make tokens, or start calls, in the stage's `Screen` function: Go renders a
+screen again before each of its actions, so **End** would start another call. For the same reason, register
 the signaling session once per call and pass the same `SignalingSession` each
 time. A new one disconnects a running call.
 
 To show that the other person hung up, give the stage's route a `Watch` and return
 a different screen once the call is over. The room closes the connection with code
-`1000` both when a call ends and when the person joins from another device.
+`1000` both when a call ends and when the person joins from another device. The
+stage then says so and releases the microphone and camera.
 
 ## Runtime bounds
 

@@ -15,15 +15,19 @@ app. Nothing in this release has run on a physical phone.
 
 ### Added
 
-- `rtc.Session.AutoJoin`: join as soon as the stage appears, for a call the person
-  just started or answered with a button in your app. They had to tap twice. See
+- `rtc.Session.JoinToken` and `rtc.NewJoinToken`: join as soon as the stage
+  appears, for a call the person just started or answered with a button in your
+  app. They had to tap twice. A token works once, so going back to a call the
+  person left does not open the microphone. See
   [Joining without a second tap](docs/rtc.md#joining-without-a-second-tap).
 
 ### Changed
 
 - The stage says "Ringing…" while the other person has not answered, and "You are
   no longer in this call", "This call has ended" or "This call is full" when the
-  room closes the connection. It said "Signaling refused" with a code.
+  room closes the connection. It said "Signaling refused" with a code. The other
+  codes say "Sign in again to join this call" or "You cannot join this call". The
+  stage releases the microphone and camera then, not only after Leave.
 
 ### Fixed
 
