@@ -29,6 +29,9 @@ Calls you answer or join second now connect. RELEASE_EVIDENCE
   the page and the microphone, as the WebView adapter does.
 - iOS: a view button reacts on all of its background. Taps on its padding did
   nothing.
+- iOS: an action that fails no longer blocks the screen. When a handler returned
+  a plain error, or an `ActionError` with a code of its own, no button worked
+  until the app was restarted. An unknown save still blocks it, as on Android.
 
 ## v0.15.0 (2026-12-23)
 

@@ -454,6 +454,9 @@ struct MobileFailure: Decodable, LocalizedError {
     let fields: [String: String]?
 
     var errorDescription: String? { message }
+    // Only these codes leave the result in doubt. "internal" is a known failure:
+    // Go sends "unknown" when a save may have happened.
+    var outcomeUnknown: Bool { code == "unknown" || code == "pending" }
 }
 
 struct MobileContract: Decodable {
@@ -4823,7 +4826,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
         queuedViewActions.removeAll()
         pendingFocusRowID = nil
-        if error.code == "unknown" || error.code == "internal" || error.code == "pending" { operationUnconfirmed = true }
+        if error.outcomeUnknown { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
         status.text = failureMessage(error, editor: editor, besideFields: true)
