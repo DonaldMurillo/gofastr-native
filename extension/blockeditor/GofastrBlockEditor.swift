@@ -346,9 +346,22 @@ struct GofastrBlockEditorTextBase {
         return blocks
     }
 
+    /// Whether b is a with whole words added before and after it.
+    private static func surrounds(_ b: [UInt16], _ a: [UInt16]) -> Bool {
+        guard !a.isEmpty, a.count <= b.count else { return false }
+        func joins(_ at: Int) -> Bool {
+            guard b.indices.contains(at) else { return false }
+            return (48...57).contains(b[at]) || (65...90).contains(b[at]) || (97...122).contains(b[at])
+        }
+        return (0...(b.count - a.count)).contains { at in
+            b[at] == a[0] && !joins(at - 1) && !joins(at + a.count) && b[at..<(at + a.count)].elementsEqual(a)
+        }
+    }
+
     /// How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
     private static func likeness(_ a: [UInt16], _ b: [UInt16]) -> Int {
         let shared = min(a.count, b.count)
+        if surrounds(b, a) || surrounds(a, b) { return shared }
         var start = 0
         while start < shared, a[start] == b[start] { start += 1 }
         var end = 0

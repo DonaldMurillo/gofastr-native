@@ -311,6 +311,7 @@ The renderer still checks live availability when it dispatches a service.
 | `choose(Intent, Consumer<Uri>)` | Start an activity for a result inside the current file or service task. Cancellation and failure settle the task for you. |
 | `capturePhoto(Consumer<Uri>)`, `releaseCapture()` | The system camera into a private file; needs `--camera-usage`. |
 | `canUseCamera()`, `canUseMicrophone()`, `canUseLocation()` | Whether the app was built with that access. |
+| `leftSinceAction()` | Whether the app was paused after the person's last action. The answer to that action must then not open the microphone or camera. |
 | `requestExtensionPermissions(String[], Consumer<Map<String,Boolean>>)` | Runtime permissions after a user action; survives activity recreation. |
 | `readBounded(InputStream, int)` | Read at most N bytes or fail. |
 | `document(name, mediaType, bytes)` | The `file` object of a completed file result. |

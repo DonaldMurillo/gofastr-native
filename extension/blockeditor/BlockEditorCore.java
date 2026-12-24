@@ -390,9 +390,24 @@ final class BlockEditorCore {
             return blocks;
         }
 
+        /** Whether b is a with whole words added before and after it. */
+        private static boolean surrounds(String b, String a) {
+            for (int at = a.isEmpty() ? -1 : b.indexOf(a); at >= 0; at = b.indexOf(a, at + 1)) {
+                if (!joins(b, at - 1) && !joins(b, at + a.length())) return true;
+            }
+            return false;
+        }
+
+        private static boolean joins(String s, int at) {
+            if (at < 0 || at >= s.length()) return false;
+            char c = s.charAt(at);
+            return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
+        }
+
         /** How many characters two texts share at their start and end, or 0 when that is too few to be the same text. */
         private static int likeness(String a, String b) {
             int shared = Math.min(a.length(), b.length());
+            if (surrounds(b, a) || surrounds(a, b)) return shared;
             int start = 0;
             while (start < shared && a.charAt(start) == b.charAt(start)) start++;
             int end = 0;

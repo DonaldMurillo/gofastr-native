@@ -277,6 +277,12 @@ expect(join(stage) && !stage.takeJoinToken(visible: true), "a token for a joined
 stage.suspend(bridge: bridge)
 stage.resume()
 expect(!stage.takeJoinToken(visible: true), "and does not join after a pause")
+stage.applySession(try call("call-6", "", state: "ringing"), bridge: bridge)
+expect(stage.phase == "ringing", "someone is calling")
+stage.applySession(try call("call-7", "", state: "ringing\",\"outgoing\":true,\"title\":\"Call"), bridge: bridge)
+expect(stage.phase == "ready" && join(stage), "a call the person started is not incoming")
+stage.suspend(bridge: bridge)
+expect(stage.phase == "ready", "nor after a pause while it rings")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [

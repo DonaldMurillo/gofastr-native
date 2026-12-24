@@ -30,6 +30,12 @@
   const JOIN_TOKENS_KEY = 'gofastr.rtc.joinTokens';
   const MAX_JOIN_TOKENS = 64;
   const seenJoinTokens = new Set();
+  // A slow answer to a tap may arrive after the person left the page and came
+  // back. The call must not open the microphone then.
+  let leftSinceTap = false;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftSinceTap = true; });
+  document.addEventListener('click', () => { leftSinceTap = false; }, true);
+  // A token that can't be stored could join again after a reload, so it doesn't count.
   const firstSight = token => {
     let stored = [];
     try {
@@ -38,7 +44,7 @@
     } catch {}
     if (seenJoinTokens.has(token) || stored.includes(token)) return false;
     seenJoinTokens.add(token);
-    try { localStorage.setItem(JOIN_TOKENS_KEY, JSON.stringify([...stored, token].slice(-MAX_JOIN_TOKENS))); } catch {}
+    try { localStorage.setItem(JOIN_TOKENS_KEY, JSON.stringify([...stored, token].slice(-MAX_JOIN_TOKENS))); } catch { return false; }
     return true;
   };
   const FORBIDDEN_CRED_KEYS = new Set([
@@ -282,6 +288,7 @@
       wsUrl,
       signalingSession,
       startVideo: Boolean(raw.startVideo),
+      incoming: state === 'ringing' && !raw.outgoing,
       joinToken,
       leaveEvent,
       endAllEvent,
@@ -600,7 +607,7 @@
       if (!S.joined) {
         if (session.offlineMode) {
           timerEl.textContent = 'Offline';
-        } else if (session.state === 'ringing') {
+        } else if (session.incoming) {
           timerEl.textContent = 'Incoming';
         } else {
           timerEl.textContent = 'Not joined';
@@ -737,7 +744,7 @@
 
     const renderChrome = peerCount => {
       const isHuddle = session.mode === 'huddle';
-      const isRinging = session.state === 'ringing';
+      const isRinging = session.incoming;
       const canJoin = !S.joined && S.phase !== 'ended' && !session.offlineMode && hasSignalingTarget(session);
       const wantsVideoOption = session.startVideo || session.kind === 'video';
 
@@ -1217,7 +1224,7 @@
       selfVideoEl.srcObject = null;
     };
 
-    // The room closed the connection for good. The call is over, so nothing
+    // The connection closed for good. The call is over, so nothing
     // may keep the microphone or camera until the person leaves the stage.
     const releaseMedia = () => {
       stopMedia();
@@ -1240,6 +1247,7 @@
           S.relayState = 'closed';
           S.phase = 'disconnected';
           S.notice = (res && res.error) ? res.error : 'Signaling unavailable';
+          releaseMedia();
           syncUI();
           return;
         }
@@ -1254,6 +1262,7 @@
               S.relayState = 'closed';
               S.phase = 'disconnected';
               S.notice = (pRes && pRes.error) ? pRes.error : 'Signaling disconnected';
+              releaseMedia();
               if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = 0; }
               syncUI();
               return;
@@ -1271,7 +1280,7 @@
             } else if (pRes.state === 'closed') {
               S.phase = 'disconnected';
               S.notice = pRes.error || (pRes.closeCode ? closedNotice(pRes.closeCode) : 'Signaling disconnected');
-              if (TERMINAL_WS_CODES.has(pRes.closeCode)) releaseMedia();
+              releaseMedia();
               if (S.pollTimer) { clearInterval(S.pollTimer); S.pollTimer = 0; }
               syncUI();
             }
@@ -1323,6 +1332,7 @@
         if (S.reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
           S.phase = 'disconnected';
           S.notice = 'Signaling disconnected \u00b7 reconnect limit reached';
+          releaseMedia();
           syncUI();
           return;
         }
@@ -1410,7 +1420,7 @@
     // The first sight of a token uses it up, also when the stage can't join
     // now. A later update, visit or reload must not open the microphone.
     const joinWithToken = () => {
-      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden'
+      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden' && !leftSinceTap
           && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')) joinCall(session.startVideo);
     };
     const prepareSession = () => {
@@ -1446,8 +1456,8 @@
       }
 
       // Media and signaling wait for Join or Answer, unless the session has a new joinToken.
-      S.phase = session.state === 'ringing' ? 'ringing' : 'ready';
-      S.notice = session.state === 'ringing'
+      S.phase = session.incoming ? 'ringing' : 'ready';
+      S.notice = session.incoming
         ? 'Tap Answer to connect your microphone and join this call'
         : (session.mode === 'huddle'
           ? 'Tap Join Huddle to connect your microphone'
@@ -1458,7 +1468,7 @@
 
     // Controls
     joinBtn.addEventListener('click', () => {
-      const wantVideo = session.state === 'ringing'
+      const wantVideo = session.incoming
         ? false
         : (session.startVideo || session.kind === 'video');
       joinCall(wantVideo);
@@ -1705,7 +1715,7 @@
             S.notice = 'Call ended';
             teardownEngine();
           } else if (!S.joined && !parsed.offlineMode && hasSignalingTarget(parsed)) {
-            S.phase = parsed.state === 'ringing' ? 'ringing' : 'ready';
+            S.phase = parsed.incoming ? 'ringing' : 'ready';
           }
           if (!S.hasLiveRoster) seedInitialPeers();
           syncUI();

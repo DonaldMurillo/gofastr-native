@@ -7,7 +7,14 @@
   microphone is ready or refused. The room's first messages were lost before.
 - **`Session.JoinToken`** (`extension/rtc`): one tap in the app starts or answers a
   call. A token works once on a device, for one call, for two minutes, and not
-  after the app restarts or while it is in the background.
+  after the app restarts or was in the background since the tap. On WebView it
+  needs `localStorage`.
+- **`Session.Outgoing`** (`extension/rtc`): the viewer started the call, so the
+  stage never offers Answer and Decline while it rings.
+- **Microphone after a lost connection** (`extension/rtc`): the stage releases it
+  whenever signaling closes for good, also when reconnecting gave up.
+- **Block editor**: words added on both sides of the paragraph someone types in no
+  longer move the cursor to a new empty paragraph.
 - **Button padding** (`render/ios`): a view button reacts on all of its background.
 - **Failed actions** (`render/ios`): a failure with code `internal` no longer blocks
   the screen. Only an unknown or pending outcome does.

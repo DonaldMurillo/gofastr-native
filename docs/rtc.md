@@ -62,6 +62,7 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `WSURL` | `wsUrl` | Optional credential-free `wss://` (or loopback `ws://`) URL without userinfo, fragments, or credential query parameters (`token`, `access_token`, `auth`, `key`, `secret`, `password`, `jwt`, `session`, `bearer`). |
 | `SignalingSession` | `signalingSession` | Optional opaque Go signaling token (`rtc-<hex>`, validated as `behavior.SafeToken`). |
 | `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
+| `Outgoing` | `outgoing` | The viewer started this call. While it rings, the stage offers **Join** instead of **Answer** and **Decline**. |
 | `JoinToken` | `joinToken` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
@@ -142,8 +143,12 @@ A token stands for one tap:
 - The stage uses it up when it first sees it. After **Leave**, a pause in the
   background, going back to the stage or a reload, joining again takes a tap: on
   the stage's own button, or on your button, which gets a new token.
-- It is also used up when the stage opens while the app is in the background, so
-  a call never starts behind the lock screen.
+- It is also used up when the stage opens while the app is in the background, or
+  when the app was there since the person's last action. A slow answer to a tap
+  then does not open the microphone when the person comes back. WebView counts
+  from the last click in the page.
+- On WebView it needs `localStorage`. When site data is blocked or full, the
+  person taps **Join** on the stage.
 - It works for one `ID`, for two minutes, in the process that made it. `Block`
   leaves out any other token. A route Android restores after a restart does not
   join by itself.
@@ -156,7 +161,8 @@ time. A new one disconnects a running call.
 To show that the other person hung up, give the stage's route a `Watch` and return
 a different screen once the call is over. The room closes the connection with code
 `1000` both when a call ends and when the person joins from another device. The
-stage then says so and releases the microphone and camera.
+stage then says so. It releases the microphone and camera whenever signaling
+closes for good, also when reconnecting gave up.
 
 ## Runtime bounds
 

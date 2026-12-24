@@ -2180,9 +2180,11 @@ const navigator = {
 const fetchCalls = [];
 let pollMessagesQueue = [];
 let pollOverride = null;
+let connectOverride = null;
 const fetch = (url, opts) => {
   fetchCalls.push({ url, opts });
   const body = JSON.parse(opts.body);
+  if (body.op === 'connect' && connectOverride) return connectOverride();
   if (body.op === 'connect') {
     return Promise.resolve({ ok: true, type: 'basic', json: async () => ({ ok: true, state: 'open' }) });
   }
@@ -2194,7 +2196,12 @@ const fetch = (url, opts) => {
   return Promise.resolve({ ok: true, type: 'basic', json: async () => ({ ok: true }) });
 };
 
-const document = { createElement: tag => new MockNode(tag) };
+const pageListeners = {};
+const document = {
+  createElement: tag => new MockNode(tag),
+  addEventListener: (type, fn) => (pageListeners[type] ||= []).push(fn),
+};
+const page = type => { for (const fn of pageListeners[type] || []) fn(); };
 const window = {};
 const kept = new Map();
 const localStorage = { getItem: k => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)) };
@@ -2893,6 +2900,36 @@ document.visibilityState = 'visible';
 auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'token-5' }));
 await settle();
 assert.equal(joins(), 4, 'a call that opens in the background waits for a tap');
+document.visibilityState = 'hidden';
+page('visibilitychange');
+document.visibilityState = 'visible';
+page('visibilitychange');
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
+await settle();
+assert.equal(joins(), 4, 'a slow answer to a tap must not join after the person left the page and came back');
+page('click');
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
+await settle();
+assert.equal(joins(), 4, 'and that token is used up');
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-7' }));
+await settle();
+assert.equal(joins(), 5, 'the next tap joins');
+const setItem = localStorage.setItem;
+localStorage.setItem = () => { throw new Error('site data is blocked'); };
+auto.update(asComponent({ ...chosen, id: 'call-private', joinToken: 'token-8' }));
+await settle();
+assert.equal(joins(), 5, 'a token that would work again after a reload must not join');
+localStorage.setItem = setItem;
+for (let i = 0; i < 70; i++) auto.update(asComponent({ ...chosen, id: 'call-many', joinToken: 'many-' + i }));
+await settle();
+const storedTokens = JSON.parse([...kept.values()][0]);
+assert.equal(storedTokens.length, 64);
+assert.equal(storedTokens[63], 'many-69', 'the newest tokens are the ones to remember');
+auto.update(asComponent({ ...chosen, id: 'call-out', joinToken: '', outgoing: true }));
+await settle();
+assert.equal(part('data-gfw-rtc-status-text').textContent, 'Ready to Join', 'the person called, so nobody is calling them');
+assert.equal(part('data-gfw-rtc-join').textContent, 'Join Call');
+assert.equal(part('data-gfw-rtc-hangup').textContent, 'End');
 for (const [code, said] of [[1000, 'You are no longer in this call'], [4410, 'This call has ended'], [4409, 'This call is full'],
   [4401, 'Sign in again to join this call'], [4403, 'You cannot join this call']]) {
   auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active', joinToken: 'token-' + code }));
@@ -2907,6 +2944,54 @@ const asked = gumCalls.length;
 part('data-gfw-rtc-camera').dispatch('click');
 await settle();
 assert.equal(gumCalls.length, asked, 'a closed call must not open the camera');
+
+// The same when reconnecting gave up, when Go owns the connection, and for a
+// camera that is still opening.
+const over = async (id, session, close) => {
+  auto.update(asComponent({ ...chosen, id, state: 'active', joinToken: 'over-' + id, ...session }));
+  await settle();
+  const mic = createdTracks[createdTracks.length - 1];
+  assert.equal(mic.stopped, false, id + ' must use the microphone');
+  await close();
+  for (let i = 0; i < 5; i++) await settle();
+  assert.equal(mic.stopped, true, id + ' must release the microphone');
+};
+const timers = [];
+const realSetTimeout = context.setTimeout;
+context.setTimeout = fn => timers.push(fn);
+await over('gave-up', {}, () => {
+  for (let i = 0; i < 6; i++) {
+    createdWS[createdWS.length - 1].onclose({ code: 1006 });
+    if (timers.length) timers.pop()();
+  }
+});
+assert.match(part('data-gfw-rtc-notice').textContent, /reconnect limit reached/);
+context.setTimeout = realSetTimeout;
+const relayed = { signalingSession: 'rtc-0123456789abcdef', wsUrl: '' };
+const reply = body => () => Promise.resolve({ ok: true, type: 'basic', json: async () => body });
+const wait = ms => new Promise(r => setTimeout(r, ms));
+for (const [id, body] of [['relay-closed', { ok: true, state: 'closed', closeCode: 4410 }], ['relay-gave-up', { ok: true, state: 'closed', closeCode: 1006 }],
+  ['relay-lost', { ok: false, error: 'unknown signaling session' }]]) {
+  pollOverride = reply({ ok: true, state: 'open' });
+  await over(id, relayed, async () => { pollOverride = reply(body); await wait(200); });
+}
+pollOverride = null;
+let refuse;
+connectOverride = () => new Promise(resolve => { refuse = resolve; });
+await over('relay-refused', relayed, () => refuse({ ok: true, type: 'basic', json: async () => ({ ok: false, error: 'no such session' }) }));
+connectOverride = null;
+await over('camera', {}, async () => {
+  let opened;
+  gumOverride = () => new Promise(resolve => { opened = resolve; });
+  part('data-gfw-rtc-camera').dispatch('click');
+  await settle();
+  createdWS[createdWS.length - 1].onclose({ code: 4410 });
+  const camera = new MockTrack('video');
+  opened(new MockMediaStream([camera]));
+  await settle();
+  gumOverride = null;
+  assert.equal(camera.stopped, true, 'a camera that opens after the call closed must be stopped');
+});
 auto.dispose();
 
 for (const bad of badPayloads) {
@@ -2951,7 +3036,7 @@ func TestEmbeddedEngineJSSyntax(t *testing.T) {
 	if !ok {
 		t.Fatal("missing </script> block in GofastrRTC.swift")
 	}
-	swiftJS = strings.ReplaceAll(swiftJS, `\(cfgJSON)`, `{}`)
+	swiftJS = strings.ReplaceAll(swiftJS, `\(cfgJSON)`, `testConfig`)
 
 	javaRaw, err := os.ReadFile("GofastrRTC.java")
 	if err != nil {
@@ -2973,7 +3058,7 @@ func TestEmbeddedEngineJSSyntax(t *testing.T) {
 		}
 		trimmed = strings.TrimPrefix(trimmed, `+ "`)
 		trimmed = strings.TrimSuffix(trimmed, `"`)
-		trimmed = strings.ReplaceAll(trimmed, `" + cfgJson + "`, `{}`)
+		trimmed = strings.ReplaceAll(trimmed, `" + cfgJson + "`, `testConfig`)
 		trimmed = strings.ReplaceAll(trimmed, `\"`, `"`)
 		javaJS.WriteString(trimmed)
 		javaJS.WriteByte('\n')
@@ -2987,21 +3072,22 @@ new vm.Script(process.env.JAVA_JS, { filename: 'GofastrRTC.java.js' });
 // Signaling may start only after the page has loaded and the microphone has
 // settled. Each engine says so once.
 const element = () => ({ style: {}, append() {}, remove() {}, replaceChildren() {}, play: () => Promise.resolve() });
-async function readyMessages(code) {
-  const posted = [];
+const settle = () => new Promise(resolve => setTimeout(resolve, 5));
+async function readyMessages(code, testConfig, close, notice) {
+  const posted = [], sockets = [], timers = [];
   let allow;
   const context = {
-    console, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, Uint8Array,
+    testConfig, console, clearTimeout() {}, setTimeout: fn => timers.push(fn), setInterval: () => 0, clearInterval() {}, Uint8Array,
     MediaStream: class { constructor() { this.t = []; } getTracks() { return this.t; } getVideoTracks() { return []; }
       getAudioTracks() { return this.t; } addTrack(x) { this.t.push(x); } removeTrack() {} },
     document: { getElementById: element, createElement: element },
     navigator: { mediaDevices: { getUserMedia: () => new Promise(resolve => { allow = resolve; }) } },
     webkit: { messageHandlers: { gofastrRTC: { postMessage: m => posted.push(m) }, gofastrRTCSignal: { postMessage() {} } } },
+    WebSocket: class { constructor() { sockets.push(this); } close() {} send() {} },
     GofastrRTCBridge: { postState: raw => posted.push(JSON.parse(raw)), sendSignal() {} },
   };
   context.window = context;
   vm.runInNewContext(code, context);
-  const settle = () => new Promise(resolve => setTimeout(resolve, 5));
   await settle();
   const before = posted.filter(m => m.engineReady).length;
   let stopped = 0;
@@ -3011,24 +3097,81 @@ async function readyMessages(code) {
   const ready = posted.filter(m => m.engineReady).length;
   // The call page must let go of the microphone when the room closes the call.
   allow = null;
-  context.__gofastrRTC.onGoSignalState({ state: 'closed', closeCode: 4410 });
+  close(context.__gofastrRTC, sockets, timers);
   const last = posted.filter(m => m.phase).pop();
-  await context.__gofastrRTC.setCamera(true, 1);
-  if (stopped !== 1 || last.notice !== 'This call has ended' || !last.localMuted || allow) {
+  // Not awaited: a camera that was asked for never answers here.
+  void context.__gofastrRTC.setCamera(true, 1);
+  await settle();
+  if (stopped !== 1 || last.phase !== 'disconnected' || !notice.test(last.notice) || !last.localMuted || allow) {
     throw new Error('closed call: stopped ' + stopped + ' ' + JSON.stringify(last) + (allow ? ' and opened the camera' : ''));
   }
   return [before, ready];
 }
 (async () => {
   for (const [name, code] of [['Swift', process.env.SWIFT_JS], ['Java', process.env.JAVA_JS]]) {
-    const [before, after] = await readyMessages(code);
-    if (before !== 0 || after !== 1) throw new Error(name + ' engine reported ready ' + before + ' times before the microphone and ' + after + ' in all');
+    for (const [how, config, close, notice] of [
+      ['Go, room closed', { useGoSignaling: true }, rtc => rtc.onGoSignalState({ state: 'closed', closeCode: 4410 }), /^This call has ended$/],
+      ['Go, gave up', { useGoSignaling: true }, rtc => rtc.onGoSignalState({ state: 'closed', closeCode: 1006, error: 'Gave up' }), /^Gave up$/],
+      ['socket, room closed', { wsUrl: 'wss://rtc.example.com' }, (_, sockets) => sockets[0].onclose({ code: 4410 }), /^This call has ended$/],
+      ['socket, gave up', { wsUrl: 'wss://rtc.example.com' }, (_, sockets, timers) => {
+        for (let i = 0; i < 6; i++) {
+          sockets[sockets.length - 1].onclose({ code: 1006 });
+          if (i < 5) timers.pop()();
+        }
+      }, /reconnect limit reached/],
+    ]) {
+      try {
+        const [before, after] = await readyMessages(code, config, close, notice);
+        if (before !== 0 || after !== 1) throw new Error('reported ready ' + before + ' times before the microphone and ' + after + ' in all');
+      } catch (err) {
+        throw new Error(name + ' engine, ' + how + ': ' + err.message);
+      }
+    }
   }
+  console.log('checked');
 })().catch(err => { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(node, "-e", checkScript)
 	cmd.Env = append(os.Environ(), "SWIFT_JS="+swiftJS, "JAVA_JS="+javaJS.String())
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("embedded JS syntax check failed: %v\n%s", err, output)
+	// Node exits with 0 when it runs out of work before the last check.
+	if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "checked") {
+		t.Fatalf("embedded JS check failed: %v\n%s", err, output)
+	}
+}
+
+// The native stages don't run here, so these lines are checked in the source.
+// Each one keeps the microphone closed until the person asks for it.
+func TestNativeStagesGuardTheMicrophone(t *testing.T) {
+	java, swift := "GofastrRTC.java", "GofastrRTC.swift"
+	activity := filepath.Join("..", "..", "render", "android", "GofastrActivity.java")
+	app := filepath.Join("..", "..", "render", "ios", "GofastrNative.swift")
+	for _, c := range []struct{ file, after, want, why string }{
+		{java, "private void takeJoinToken() {", "if (core.takeJoinToken(resumed && !host.leftSinceAction())) {", "joins only while the app is in front since the tap"},
+		{java, "public void suspend() {", "resumed = false;", "a paused stage does not join"},
+		{java, "if (resumed) {\ntakeJoinToken();\n} else {", "host.post(this::takeJoinToken);", "a stage that opens while paused uses the token up"},
+		{java, `if (!res.optBoolean("ok", false)) {`, `closed.put("state", "closed");`, "a lost connection releases the microphone"},
+		{activity, "protected void onPause() {", "leftSinceAction=true;", "a pause is remembered"},
+		{activity, "Long orientationReceipt,Runnable settledAccepted) {", `if("action".equals(kind))leftSinceAction=!foreground;`, "the next tap starts over"},
+		{swift, "private func joinWithToken() {", "core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction)", "joins only if the app stayed open since the tap"},
+		{swift, "if !res.ok {", `postSignalState(["state": "closed", "error": res.error ?? ""], to: wv)`, "a lost connection releases the microphone"},
+		{app, "UIApplication.didEnterBackgroundNotification", "MobileComponentExtensions.leftSinceAction = true", "the background is remembered"},
+		{app, "guard !navigationBlocked, !listLoading, !modalBlocking else", "MobileComponentExtensions.leftSinceAction = false", "the next tap starts over"},
+	} {
+		raw, err := os.ReadFile(c.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for line := range strings.Lines(string(raw)) {
+			lines = append(lines, strings.TrimSpace(line))
+		}
+		_, body, ok := strings.Cut(strings.Join(lines, "\n"), c.after)
+		if !ok {
+			t.Errorf("%s: %q is gone", c.file, c.after)
+			continue
+		}
+		if !strings.Contains(body[:min(len(body), 700)], c.want) {
+			t.Errorf("%s: %q must follow %q: %s", c.file, c.want, c.after, c.why)
+		}
 	}
 }

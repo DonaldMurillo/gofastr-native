@@ -134,6 +134,9 @@ type Session struct {
 	WSURL            string `json:"wsUrl,omitempty"`
 	SignalingSession string `json:"signalingSession,omitempty"`
 	StartVideo       bool   `json:"startVideo,omitempty"`
+	// Outgoing says that the viewer started this call. While it rings, the stage
+	// offers Join instead of Answer and Decline.
+	Outgoing bool `json:"outgoing,omitempty"`
 	// JoinToken joins as soon as the stage appears, with StartVideo choosing the
 	// camera. Get one from [NewJoinToken] when the person starts or answers this
 	// call with a button in your app. Without one the stage shows its own Join

@@ -2164,9 +2164,19 @@
       return out;
     };
 
+    // Whether b is a with whole words added before and after it.
+    const surrounds = (b, a) => {
+      const joins = c => /[A-Za-z0-9]/.test(c || '');
+      for (let at = a ? b.indexOf(a) : -1; at >= 0; at = b.indexOf(a, at + 1)) {
+        if (!joins(b[at - 1]) && !joins(b[at + a.length])) return true;
+      }
+      return false;
+    };
+
     // How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
     const likeness = (a, b) => {
       const shared = Math.min(a.length, b.length);
+      if (surrounds(b, a) || surrounds(a, b)) return shared;
       let start = 0;
       while (start < shared && a[start] === b[start]) start++;
       let end = 0;

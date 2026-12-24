@@ -234,8 +234,8 @@ When a refresh brings new text for the same document:
 - An editor with no unsaved changes shows it, even while focused. Unchanged
   blocks keep the cursor, the selection and inline tokens. If the focused block
   itself changed, the cursor moves to the new block whose text is most like it.
-  The start and end they share must cover half of the shorter text. If no new
-  block does, the cursor moves to an empty paragraph in the same place, so typing
+  The start and end they share must cover half of the shorter text, or one text
+  is the other with words added before and after it. If no new block fits, the cursor moves to an empty paragraph in the same place, so typing
   changes nobody else's text. That paragraph is stored only once it has text.
 - An editor with unsaved changes, or a save in flight, keeps its text and its
   revision and shows `"Newer version available"`. Its next save carries the old
