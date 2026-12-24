@@ -769,8 +769,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onPause() {
         clipboardGeneration++;
         keepAwake.pause();
-        foreground=false;
         leftSinceAction=true;
+        foreground=false;
         main.removeCallbacks(geofenceMaintenance);
         endForegroundScreen();
         releaseOrientation();

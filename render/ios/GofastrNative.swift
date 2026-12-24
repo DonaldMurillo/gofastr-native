@@ -932,8 +932,8 @@ public final class GofastrNativeRenderer {
             self?.suspend(preservePermissionPrompts: true)
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            MobileComponentExtensions.leftSinceAction = true
             self?.suspend()
+            MobileComponentExtensions.leftSinceAction = true
             self?.host.publishVisibility(false)
             self?.lockProtectedScreens()
         })
