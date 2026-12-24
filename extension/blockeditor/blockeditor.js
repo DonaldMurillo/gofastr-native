@@ -2164,25 +2164,26 @@
       return out;
     };
 
-    // Whether b is a with whole words added before and after it.
-    const surrounds = (b, a) => {
-      const joins = c => /[A-Za-z0-9]/.test(c || '');
-      for (let at = a ? b.indexOf(a) : -1; at >= 0; at = b.indexOf(a, at + 1)) {
-        if (!joins(b[at - 1]) && !joins(b[at + a.length])) return true;
-      }
-      return false;
+    // Where a is in b, when b is a with whole words added on both sides, or -1.
+    // Also -1 when that is a guess: a is there twice, or is a small part of b.
+    // Any letter outside ASCII counts as part of a word.
+    const placeIn = (b, a) => {
+      const at = a && 3 * a.length >= b.length ? b.indexOf(a) : -1;
+      const joins = c => /[A-Za-z0-9_'\u0080-\uffff]/.test(c || '');
+      return at < 0 || b.indexOf(a, at + 1) >= 0 || joins(b[at - 1]) || joins(b[at + a.length]) ? -1 : at;
     };
 
     // How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
-    const likeness = (a, b) => {
+    const sharedEnds = (a, b) => {
       const shared = Math.min(a.length, b.length);
-      if (surrounds(b, a) || surrounds(a, b)) return shared;
       let start = 0;
       while (start < shared && a[start] === b[start]) start++;
       let end = 0;
       while (end < shared - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
       return 2 * (start + end) >= shared ? start + end : 0;
     };
+    const likeness = (a, b) =>
+      sharedEnds(a, b) || (placeIn(b, a) >= 0 || placeIn(a, b) >= 0 ? Math.min(a.length, b.length) : 0);
 
     // The new block whose text is most like the one at index, or -1.
     const changedBlock = (index, old, next) => {
@@ -2302,6 +2303,21 @@
 
     // Tells where offsets in a text are after the text around them changed.
     const follower = (old, next) => {
+      const was = old.trim();
+      const now = next.trim();
+      if (!sharedEnds(was, now)) {
+        const added = placeIn(now, was);
+        const removed = added < 0 ? placeIn(was, now) : -1;
+        if (added >= 0 || removed >= 0) {
+          const from = old.indexOf(was) + Math.max(0, removed);
+          const to = next.indexOf(now) + Math.max(0, added);
+          const length = Math.min(was.length, now.length);
+          return offset => {
+            const at = to + Math.max(0, Math.min(offset - from, length));
+            return offset - from > length && /\s/.test(next[at] || '') ? at + 1 : at;
+          };
+        }
+      }
       const shared = Math.min(old.length, next.length);
       let start = 0;
       while (start < shared && old[start] === next[start]) start++;

@@ -27,6 +27,8 @@ app. Nothing in this release has run on a physical phone.
   Call" with Answer and Decline.
 - Android: compiled extensions can read `ExtensionHost.leftSinceAction()`, whether
   the app was paused after the person's last action.
+- WebView: extensions can listen for `gofastr:action` on `document`, sent with each
+  action.
 
 ### Changed
 
@@ -50,9 +52,12 @@ app. Nothing in this release has run on a physical phone.
   until the app was restarted. An unknown save still blocks it, as on Android.
 - iOS: a failed form scrolls to its message when no field has an error. The message
   is at the form's end and stayed behind the keyboard.
-- `extension/blockeditor`: when newer text adds words on both sides of the paragraph
-  someone types in, the cursor stays in it. It moved to a new empty paragraph, and
-  what they typed next was saved there.
+- `extension/blockeditor`: when newer text adds or removes words on both sides of the
+  paragraph someone types in, the cursor stays at its word. It moved to a new empty
+  paragraph, and what they typed next was saved there. That still happens where the
+  place would be a guess, such as a word that is there twice.
+- `extension/rtc` on WebView: one failed request no longer ends a call with Go-owned
+  signaling. It retries for about ten seconds.
 - `extension/rtc/voice`: someone on speakers no longer sends the others the end of
   their own words. The microphone was turned up again before the last sound had
   left the buffers.

@@ -145,8 +145,8 @@ A token stands for one tap:
   the stage's own button, or on your button, which gets a new token.
 - It is also used up when the stage opens while the app is in the background, or
   when the app was there since the person's last action. A slow answer to a tap
-  then does not open the microphone when the person comes back. WebView counts
-  from the last click in the page.
+  then does not open the microphone when the person comes back. The same goes for
+  a page that was loaded again, or an activity Android made again, in between.
 - On WebView it needs `localStorage`. When site data is blocked or full, the
   person taps **Join** on the stage.
 - It works for one `ID`, for two minutes, in the process that made it. `Block`

@@ -29,12 +29,16 @@
   // Join tokens this browser has seen, also before a reload or in another tab.
   const JOIN_TOKENS_KEY = 'gofastr.rtc.joinTokens';
   const MAX_JOIN_TOKENS = 64;
+  // Polls without any answer before a relayed call is over, and the skipped polls between them, about a second.
+  const MAX_LOST_POLLS = 10;
+  const LOST_POLL_PAUSE = 12;
   const seenJoinTokens = new Set();
   // A slow answer to a tap may arrive after the person left the page and came
   // back. The call must not open the microphone then.
-  let leftSinceTap = false;
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftSinceTap = true; });
-  document.addEventListener('click', () => { leftSinceTap = false; }, true);
+  // A new page counts as one the person came back to.
+  let leftSinceAction = true;
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftSinceAction = true; });
+  document.addEventListener('gofastr:action', () => { leftSinceAction = document.visibilityState === 'hidden'; });
   // A token that can't be stored could join again after a reload, so it doesn't count.
   const firstSight = token => {
     let stored = [];
@@ -415,6 +419,9 @@
       relayState: 'idle',
       pollTimer: 0,
       pollInFlight: false,
+      lostPolls: 0,
+      pollPause: 0,
+      phaseBeforeLoss: '',
       reconnectAttempt: 0,
       reconnectTimer: 0,
       clockTimer: 0,
@@ -1239,6 +1246,7 @@
       S.relaySession = sigSession;
       S.relayState = 'connecting';
       S.phase = 'connecting';
+      S.lostPolls = S.pollPause = 0;
       syncUI();
 
       void postRelay({ op: 'connect', session: sigSession }).then(res => {
@@ -1254,10 +1262,21 @@
         S.relayState = res.state || 'connecting';
         const runPoll = () => {
           if (disposed || gen !== S.generation || S.relaySession !== sigSession || S.pollInFlight) return;
+          if (S.pollPause > 0) { S.pollPause--; return; }
           S.pollInFlight = true;
           void postRelay({ op: 'poll', session: sigSession }).then(pRes => {
             S.pollInFlight = false;
             if (disposed || gen !== S.generation || S.relaySession !== sigSession) return;
+            if (!pRes && S.lostPolls < MAX_LOST_POLLS) {
+              S.pollPause = LOST_POLL_PAUSE;
+              if (++S.lostPolls === 2) {
+                S.phaseBeforeLoss = S.phase;
+                S.phase = 'reconnecting';
+                S.notice = 'Signaling disconnected \u00b7 retrying\u2026';
+                syncUI();
+              }
+              return;
+            }
             if (!pRes || !pRes.ok) {
               S.relayState = 'closed';
               S.phase = 'disconnected';
@@ -1267,6 +1286,12 @@
               syncUI();
               return;
             }
+            if (S.lostPolls > 1) {
+              S.phase = S.phaseBeforeLoss;
+              S.notice = '';
+              syncUI();
+            }
+            S.lostPolls = 0;
             S.relayState = pRes.state || S.relayState;
             if (Array.isArray(pRes.messages)) {
               for (const rawMsg of pRes.messages) {
@@ -1420,7 +1445,7 @@
     // The first sight of a token uses it up, also when the stage can't join
     // now. A later update, visit or reload must not open the microphone.
     const joinWithToken = () => {
-      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden' && !leftSinceTap
+      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden' && !leftSinceAction
           && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')) joinCall(session.startVideo);
     };
     const prepareSession = () => {

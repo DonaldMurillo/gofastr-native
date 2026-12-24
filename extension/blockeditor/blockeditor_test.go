@@ -992,6 +992,30 @@ assert.equal(defs[0].name, 'gofastr.blockeditor/v1');
 assert.equal(defs[0].capabilities()['gofastr.blockeditor/v1'], 'available');
 `
 
+// cursorMoves are a paragraph with the cursor at |, newer text, and what the
+// editor shows then. A lone | is a new paragraph of its own.
+var cursorMoves = [][3]string{
+	{"hello| world", "Well, hello world again", "Well, hello| world again"},
+	{"Team| meeting", "Our Team meeting today", "Our Team| meeting today"},
+	{"hello world|", "Well, hello world again", "Well, hello world| again"},
+	{"hello world |", "Well, hello world again", "Well, hello world |again "},
+	{"Well, hello| world again", "hello world", "hello| world"},
+	{"Well,| hello world again", "hello world", "|hello world"},
+	{"и|", "Привет мир", "|"},
+	{"can|", "I can't go", "|"},
+	{"Is it OK to ship today?|", "OK", "|"},
+	{"no go|", "A no go or no go B", "|"},
+	{"Buy milk| today", "please Buy oat milk today now", "|"},
+}
+
+func cursorMoveLiterals(open, end string) string {
+	var out strings.Builder
+	for _, m := range cursorMoves {
+		fmt.Fprintf(&out, "%s%q, %q, %q%s, ", open, m[0], m[1], m[2], end)
+	}
+	return strings.TrimSuffix(out.String(), ", ")
+}
+
 func TestWebViewAdapterRuns(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -1443,7 +1467,8 @@ for (const [i, [old, next]] of [['- [ ] Milk', '- [x] Milk'], ['- Milk', '- [ ] 
 for (const [name, next, shown, at] of [
   ['changed', 'New\n\nQQAB', ['New', 'QQAB '], 1],
   ['changed-below', 'ABQQ\n\nNew', ['ABQQ ', 'New'], 0],
-  ['around', 'New\n\nsome AB more', ['New', 'some AB more '], 1],
+  ['around', 'New\n\na AB c', ['New', 'a AB c '], 1],
+  ['far-longer', 'some AB more', ['', 'some AB more'], 0],
   ['inside', 'someABmore', ['', 'someABmore'], 0],
   ['deleted', 'New', ['', 'New'], 0],
   ['list', '1. New\n2. Newer', ['', 'New', 'Newer'], 0],
@@ -1456,8 +1481,22 @@ for (const [name, next, shown, at] of [
   assert.equal(document.activeElement, areas()[at], name);
   type(at, areas()[at].value + 'W');
   saveBtn.dispatch('click');
-  assert.equal(lastSave().markdown, name === 'deleted' ? 'W\n\nNew' : name === 'inside' ? 'W\n\nsomeABmore' : name === 'list' ? 'W\n\n1. New\n2. Newer' : next.replace('QQAB', 'QQAB W').replace('ABQQ', 'ABQQ W').replace('AB more', 'AB more W'), name);
+  assert.equal(lastSave().markdown, name === 'deleted' ? 'W\n\nNew' : name === 'inside' ? 'W\n\nsomeABmore' : name === 'far-longer' ? 'W\n\nsome AB more' : name === 'list' ? 'W\n\n1. New\n2. Newer' : next.replace('QQAB', 'QQAB W').replace('ABQQ', 'ABQQ W').replace('AB c', 'AB c W'), name);
   await settle();
+  document.activeElement = null;
+}
+// With words added or removed on both sides, the cursor stays at its own word.
+// Where that would be a guess, what is typed next gets its own paragraph.
+for (const [i, [before, next, after]] of [` + cursorMoveLiterals("[", "]") + `].entries()) {
+  const at = before.indexOf('|');
+  show('move-' + i, before.replace('|', '').trim());
+  type(0, before.replace('|', ''));
+  areas()[0].setSelectionRange(at, at);
+  show('move-' + i + '-2', next);
+  await tick();
+  assert.equal(document.activeElement, areas()[0], before);
+  const area = areas()[0], from = area.selectionStart;
+  assert.equal(area.value.slice(0, from) + '|' + area.value.slice(from), after, before + ' in ' + next);
   document.activeElement = null;
 }
 // One letter in common does not make it the same paragraph.

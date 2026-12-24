@@ -12,9 +12,11 @@
 - **`Session.Outgoing`** (`extension/rtc`): the viewer started the call, so the
   stage never offers Answer and Decline while it rings.
 - **Microphone after a lost connection** (`extension/rtc`): the stage releases it
-  whenever signaling closes for good, also when reconnecting gave up.
-- **Block editor**: words added on both sides of the paragraph someone types in no
-  longer move the cursor to a new empty paragraph.
+  whenever signaling closes for good, also when reconnecting gave up. On WebView a
+  relayed call goes on after a failed request, for up to ten seconds.
+- **Block editor**: with words added or removed on both sides of the paragraph
+  someone types in, the cursor stays at its word. Where that would be a guess, a new
+  paragraph takes what they type, as before.
 - **Button padding** (`render/ios`): a view button reacts on all of its background.
 - **Failed actions** (`render/ios`): a failure with code `internal` no longer blocks
   the screen. Only an unknown or pending outcome does.

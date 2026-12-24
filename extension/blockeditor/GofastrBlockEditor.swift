@@ -346,27 +346,39 @@ struct GofastrBlockEditorTextBase {
         return blocks
     }
 
-    /// Whether b is a with whole words added before and after it.
-    private static func surrounds(_ b: [UInt16], _ a: [UInt16]) -> Bool {
-        guard !a.isEmpty, a.count <= b.count else { return false }
+    /// Where a is in b, when b is a with whole words added on both sides. Nil
+    /// also when that is a guess: a is there twice, or is a small part of b.
+    fileprivate static func place(of a: [UInt16], in b: [UInt16]) -> Int? {
+        guard !a.isEmpty, a.count <= b.count, 3 * a.count >= b.count else { return nil }
+        // Any letter outside ASCII counts as part of a word.
         func joins(_ at: Int) -> Bool {
             guard b.indices.contains(at) else { return false }
-            return (48...57).contains(b[at]) || (65...90).contains(b[at]) || (97...122).contains(b[at])
+            let c = b[at]
+            return (48...57).contains(c) || (65...90).contains(c) || (97...122).contains(c) || c == 95 || c == 39 || c >= 0x80
         }
-        return (0...(b.count - a.count)).contains { at in
-            b[at] == a[0] && !joins(at - 1) && !joins(at + a.count) && b[at..<(at + a.count)].elementsEqual(a)
+        var found: Int?
+        for at in 0...(b.count - a.count) where b[at] == a[0] && b[at..<(at + a.count)].elementsEqual(a) {
+            if found != nil { return nil }
+            found = at
         }
+        guard let found, !joins(found - 1), !joins(found + a.count) else { return nil }
+        return found
     }
 
     /// How many characters two texts share at their start and end, or 0 when that is too few to be the same text.
-    private static func likeness(_ a: [UInt16], _ b: [UInt16]) -> Int {
+    fileprivate static func sharedEnds(_ a: [UInt16], _ b: [UInt16]) -> Int {
         let shared = min(a.count, b.count)
-        if surrounds(b, a) || surrounds(a, b) { return shared }
         var start = 0
         while start < shared, a[start] == b[start] { start += 1 }
         var end = 0
         while end < shared - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
         return 2 * (start + end) >= shared ? start + end : 0
+    }
+
+    private static func likeness(_ a: [UInt16], _ b: [UInt16]) -> Int {
+        let ends = sharedEnds(a, b)
+        if ends > 0 { return ends }
+        return place(of: a, in: b) != nil || place(of: b, in: a) != nil ? min(a.count, b.count) : 0
     }
 
     /// The new block whose text is most like the one at index.
@@ -465,9 +477,12 @@ struct GofastrTextFollower {
     private let oldCount: Int
     private let start: Int
     private let end: Int
+    /// Where the shorter text is in both when it is whole in both.
+    private let whole: (from: Int, to: Int, count: Int)?
 
     init(from old: String, to new: String) {
         let a = Array(old.utf16), b = Array(new.utf16)
+        whole = Self.whole(a, b)
         let shared = min(a.count, b.count)
         var start = 0
         while start < shared, a[start] == b[start] { start += 1 }
@@ -481,12 +496,37 @@ struct GofastrTextFollower {
         self.end = end
     }
 
+    private static func isSpace(_ c: UInt16) -> Bool {
+        Unicode.Scalar(c).map { CharacterSet.whitespacesAndNewlines.contains($0) } ?? false
+    }
+
+    private static func whole(_ a: [UInt16], _ b: [UInt16]) -> (from: Int, to: Int, count: Int)? {
+        func words(_ text: [UInt16]) -> ArraySlice<UInt16> {
+            guard let first = text.firstIndex(where: { !isSpace($0) }), let last = text.lastIndex(where: { !isSpace($0) }) else { return [] }
+            return text[first...last]
+        }
+        let was = words(a), now = words(b)
+        let old = Array(was), new = Array(now)
+        guard GofastrBlockEditorTextBase.sharedEnds(old, new) == 0 else { return nil }
+        if let added = GofastrBlockEditorTextBase.place(of: old, in: new) {
+            return (was.startIndex, now.startIndex + added, old.count)
+        }
+        if let removed = GofastrBlockEditorTextBase.place(of: new, in: old) {
+            return (was.startIndex + removed, now.startIndex, new.count)
+        }
+        return nil
+    }
+
     /// Whether at is between the two halves of a character such as an emoji.
     private static func splits(_ text: [UInt16], _ at: Int) -> Bool {
         at > 0 && at < text.count && UTF16.isLeadSurrogate(text[at - 1]) && UTF16.isTrailSurrogate(text[at])
     }
 
     func follow(_ offset: Int) -> Int {
+        if let whole {
+            let at = whole.to + max(0, min(offset - whole.from, whole.count))
+            return offset - whole.from > whole.count && next.indices.contains(at) && Self.isSpace(next[at]) ? at + 1 : at
+        }
         if offset <= start { return offset }
         let at = offset >= oldCount - end ? max(0, offset + next.count - oldCount) : min(offset, next.count - end)
         return Self.splits(next, at) ? at - 1 : at
