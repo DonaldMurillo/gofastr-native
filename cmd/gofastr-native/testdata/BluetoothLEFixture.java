@@ -659,7 +659,7 @@ final class GofastrActivity extends Activity {
     final PackageManager packages = new PackageManager();
     final Handler main = new Handler();
     BluetoothManager manager = new BluetoothManager();
-    boolean enabled = true, foreground = true, topResumed = true, scanGranted, connectGranted;
+    boolean enabled = true, foreground = true, leftSinceAction, topResumed = true, scanGranted, connectGranted;
     String expectedPermission = Manifest.permission.BLUETOOTH_SCAN;
     int permissionRequests, permissionCode, permissionChecks;
     AlertDialog dialog;

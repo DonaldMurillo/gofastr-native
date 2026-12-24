@@ -3,9 +3,9 @@
 //
 // Adapters speak GoFastr's battery/rtc /rtc/signal WebSocket wire protocol
 // (snapshot, roster, join, leave, signal offer/answer/ice, status, iceServers),
-// require an explicit user Join or Answer action before capturing media or
-// opening signaling, and preserve active sessions across same-ID component
-// updates.
+// wait for Join or Answer before capturing media or opening signaling, unless
+// the app passes a Session.JoinToken for a call the person just chose, and preserve
+// active sessions across same-ID component updates.
 //
 // Authenticated signaling uses RegisterSignaling so bearer tokens remain in Go
 // process memory behind an opaque SignalingSession token ("rtc-<hex>") and
@@ -42,6 +42,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -116,26 +117,34 @@ type Participant struct {
 
 // Session configures one voice/video call or multi-party huddle stage.
 type Session struct {
-	ID               string        `json:"id"`
-	Room             string        `json:"room,omitempty"`
-	Title            string        `json:"title,omitempty"`
-	Mode             string        `json:"mode,omitempty"`
-	Kind             string        `json:"kind,omitempty"`
-	State            string        `json:"state,omitempty"`
-	StartedAt        int64         `json:"startedAt,omitempty"`
-	AnsweredAt       int64         `json:"answeredAt,omitempty"`
-	ViewerID         string        `json:"viewerId,omitempty"`
-	ViewerName       string        `json:"viewerName,omitempty"`
-	CanEndAll        bool          `json:"canEndAll,omitempty"`
-	OfflineMode      bool          `json:"offlineMode,omitempty"`
-	ConnectionLabel  string        `json:"connectionLabel,omitempty"`
-	ServerURL        string        `json:"serverUrl,omitempty"`
-	WSURL            string        `json:"wsUrl,omitempty"`
-	SignalingSession string        `json:"signalingSession,omitempty"`
-	StartVideo       bool          `json:"startVideo,omitempty"`
-	LeaveEvent       string        `json:"leaveEvent,omitempty"`
-	EndAllEvent      string        `json:"endAllEvent,omitempty"`
-	Participants     []Participant `json:"participants,omitempty"`
+	ID               string `json:"id"`
+	Room             string `json:"room,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Mode             string `json:"mode,omitempty"`
+	Kind             string `json:"kind,omitempty"`
+	State            string `json:"state,omitempty"`
+	StartedAt        int64  `json:"startedAt,omitempty"`
+	AnsweredAt       int64  `json:"answeredAt,omitempty"`
+	ViewerID         string `json:"viewerId,omitempty"`
+	ViewerName       string `json:"viewerName,omitempty"`
+	CanEndAll        bool   `json:"canEndAll,omitempty"`
+	OfflineMode      bool   `json:"offlineMode,omitempty"`
+	ConnectionLabel  string `json:"connectionLabel,omitempty"`
+	ServerURL        string `json:"serverUrl,omitempty"`
+	WSURL            string `json:"wsUrl,omitempty"`
+	SignalingSession string `json:"signalingSession,omitempty"`
+	StartVideo       bool   `json:"startVideo,omitempty"`
+	// Outgoing says that the viewer started this call. While it rings, the stage
+	// offers Join instead of Answer and Decline.
+	Outgoing bool `json:"outgoing,omitempty"`
+	// JoinToken joins as soon as the stage appears, with StartVideo choosing the
+	// camera. Get one from [NewJoinToken] when the person starts or answers this
+	// call with a button in your app. Without one the stage shows its own Join
+	// or Answer button.
+	JoinToken    string        `json:"joinToken,omitempty"`
+	LeaveEvent   string        `json:"leaveEvent,omitempty"`
+	EndAllEvent  string        `json:"endAllEvent,omitempty"`
+	Participants []Participant `json:"participants,omitempty"`
 }
 
 //go:embed gofastr-native.extension.json GofastrRTC.swift RTCCore.java GofastrRTC.java rtc.js
@@ -251,6 +260,9 @@ func BlockWithActions(id string, session Session, destinations, actions map[stri
 	}
 	if err := checkEventBindings(session, destinations, actions); err != nil {
 		return extension.Component{}, err
+	}
+	if !joinTokenValid(session.JoinToken, session.ID, time.Now()) {
+		session.JoinToken = ""
 	}
 	data, err := json.Marshal(session)
 	if err != nil {
@@ -383,6 +395,9 @@ func Validate(s Session) error {
 	}
 	if s.SignalingSession != "" && !validSignalingSession(s.SignalingSession) {
 		return errors.New("rtc: invalid signalingSession")
+	}
+	if s.JoinToken != "" && !behavior.SafeToken(s.JoinToken) {
+		return errors.New("rtc: invalid joinToken")
 	}
 	if s.LeaveEvent != "" && (!behavior.SafeToken(s.LeaveEvent) || len(s.LeaveEvent) > MaxEventKeyBytes) {
 		return errors.New("rtc: invalid leaveEvent")

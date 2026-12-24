@@ -57,6 +57,25 @@ func TestUIKitViewActionQueueLifecycleContracts(t *testing.T) {
 	}
 }
 
+// TestUIKitFailedActionKeepsTheScreenUsable pins which failures block the
+// screen: only the ones that leave the result in doubt. Go answers a plain
+// handler error with "internal", and the screen must still work after it.
+func TestUIKitFailedActionKeepsTheScreenUsable(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	requireTokens(t, native, "a known failure must not block the screen",
+		`var outcomeUnknown: Bool { code == "unknown" || code == "pending" }`)
+	const set = "operationUnconfirmed = "
+	allowed := []string{
+		"private var operationUnconfirmed = false",
+		"if error.outcomeUnknown { operationUnconfirmed = true }",
+		"if reply.error == nil { self.operationUnconfirmed = reply.editor?.unknown == true || reply.editor?.pending == true }",
+	}
+	if found := strings.Count(native, set); found != len(allowed) {
+		t.Fatalf("%d places set operationUnconfirmed, want %d", found, len(allowed))
+	}
+	requireTokens(t, native, "unexpected reason to block the screen", allowed...)
+}
+
 // TestUIKitViewRefreshSurvivesDisappear pins the view-screen read flag.
 // refreshViewTree sets viewLoading and only its reply clears it, but
 // disappearing or suspending bumps revision, which drops that reply. Unless

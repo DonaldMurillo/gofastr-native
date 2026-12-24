@@ -532,13 +532,23 @@ expect(GofastrBlockEditorTextBase.keep(typing, in: GofastrBlockMarkdown.parse("O
 let unlike = GofastrBlockEditorTextBase.keep(
     GofastrBlockMarkdown.parse("Team plan", ensureNonEmpty: true), in: GofastrBlockMarkdown.parse("Tour of duty", ensureNonEmpty: true), typing: 0)
 expect(unlike.count == 2 && unlike[0].text.isEmpty, "one letter in common does not make it the same paragraph")
-for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
+for (next, want, text) in [("New\n\nQQAB", 1, "QQAB "), ("ABQQ\n\nNew", 0, "ABQQ "), ("New\n\na AB c", 1, "a AB c "), ("some AB more", 0, ""), ("someABmore", 0, ""), ("New", 0, ""), ("1. New\n2. Newer", 0, "")] {
     var mine = GofastrBlockMarkdown.parse("AB")
     mine[0].text = "AB "
     let got = GofastrBlockEditorTextBase.keep(mine, in: GofastrBlockMarkdown.parse(next), typing: 0)
     let at = GofastrBlockEditorTextBase.follow(0, from: mine, to: got)
     expect(at == want && got[want].text == text, "typing goes on in the same paragraph of \(next), got \(String(describing: at))")
     expect(GofastrBlockMarkdown.render(got) == next, "which changes nothing stored in \(next)")
+}
+for (before, next, after) in [` + cursorMoveLiterals("(", ")") + `] {
+    let old = before.replacingOccurrences(of: "|", with: "")
+    let mine = [GofastrEditorBlock(kind: .paragraph, text: old)]
+    let got = GofastrBlockEditorTextBase.keep(mine, in: GofastrBlockMarkdown.parse(next), typing: 0)
+    let text = got[GofastrBlockEditorTextBase.follow(0, from: mine, to: got) ?? 0].text
+    let cursor = before.utf16.distance(from: before.startIndex, to: before.firstIndex(of: "|")!)
+    let at = String.Index(utf16Offset: GofastrBlockEditorTextBase.follow(cursor, from: old, to: text), in: text)
+    let shown = text[..<at] + "|" + text[at...]
+    expect(shown == after, "the cursor of \(before) in \(next) is at \(shown)")
 }
 let numberedBlocks = GofastrBlockMarkdown.parse("1. One\n2. AB\n3. Three")
 let unsplit = GofastrBlockEditorTextBase.keep(numberedBlocks, in: GofastrBlockMarkdown.parse("1. One\n2. Three"), typing: 1)

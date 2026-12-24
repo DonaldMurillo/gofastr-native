@@ -587,13 +587,22 @@ public final class BlockEditorCoreTest {
         got = BlockEditorCore.TextBase.keep(typing, BlockEditorCore.parseMarkdown("One"), 1);
         check(got.size() == 2 && got.get(0) == typing.get(0) && got.get(1).text.isEmpty(), "a deleted paragraph leaves an empty one to type in");
         check(BlockEditorCore.TextBase.follow(1, typing, got) == 1, "and the cursor is there");
-        for (String[] c : new String[][] {{"New\n\nQQAB", "1", "QQAB "}, {"ABQQ\n\nNew", "0", "ABQQ "}, {"New", "0", ""}, {"1. New\n2. Newer", "0", ""}}) {
+        for (String[] c : new String[][] {{"New\n\nQQAB", "1", "QQAB "}, {"ABQQ\n\nNew", "0", "ABQQ "}, {"New\n\na AB c", "1", "a AB c "}, {"some AB more", "0", ""}, {"someABmore", "0", ""}, {"New", "0", ""}, {"1. New\n2. Newer", "0", ""}}) {
             List<BlockEditorCore.Block> mine = BlockEditorCore.parseMarkdown("AB");
             mine.get(0).text = "AB ";
             got = BlockEditorCore.TextBase.keep(mine, BlockEditorCore.parseMarkdown(c[0]), 0);
             int at = BlockEditorCore.TextBase.follow(0, mine, got);
             check(at == Integer.parseInt(c[1]) && c[2].equals(got.get(at).text), "typing goes on in the same paragraph of " + c[0] + ", got " + at);
             check(BlockEditorCore.renderMarkdown(got).equals(c[0]), "which changes nothing stored in " + c[0]);
+        }
+        for (String[] c : new String[][] {` + cursorMoveLiterals("{", "}") + `}) {
+            List<BlockEditorCore.Block> mine = new ArrayList<>();
+            mine.add(new BlockEditorCore.Block("paragraph", c[0].replace("|", ""), false, ""));
+            got = BlockEditorCore.TextBase.keep(mine, BlockEditorCore.parseMarkdown(c[1]), 0);
+            String shown = got.get(BlockEditorCore.TextBase.follow(0, mine, got)).text;
+            int at = BlockEditorCore.TextBase.follow(c[0].indexOf('|'), mine.get(0).text, shown);
+            shown = shown.substring(0, at) + "|" + shown.substring(at);
+            check(shown.equals(c[2]), "the cursor of " + c[0] + " in " + c[1] + " is at " + shown);
         }
         got = BlockEditorCore.TextBase.keep(BlockEditorCore.parseMarkdown("Team plan"), BlockEditorCore.parseMarkdown("Tour of duty"), 0);
         check(got.size() == 2 && got.get(0).text.isEmpty(), "one letter in common does not make it the same paragraph");

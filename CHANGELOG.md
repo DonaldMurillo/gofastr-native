@@ -5,6 +5,63 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## v0.16.0 (2026-12-23)
+
+Calls you answer or join second now connect. Starting, answering, declining and
+joining calls ran in an app on an iPhone 17 Pro simulator, with a terminal app
+and Chromium as the other side and WebKit's test microphone and camera. On
+Android the same change passed its compile and JVM tests and did not run in an
+app. Nothing in this release has run on a physical phone.
+
+### Added
+
+- `rtc.Session.JoinToken` and `rtc.NewJoinToken`: join as soon as the stage
+  appears, for a call the person just started or answered with a button in your
+  app. They had to tap twice. A token works once, so going back to a call the
+  person left does not open the microphone. It is also used up when the app was in
+  the background since the tap, and when WebView can't store it. See
+  [Joining without a second tap](docs/rtc.md#joining-without-a-second-tap).
+
+- `rtc.Session.Outgoing`: the viewer started this call. While it rings, the stage
+  offers Join. Without it, a caller who came back from the background saw "Incoming
+  Call" with Answer and Decline.
+- Android: compiled extensions can read `ExtensionHost.leftSinceAction()`, whether
+  the app was paused after the person's last action.
+- WebView: extensions can listen for `gofastr:action` on `document`, sent with each
+  action.
+
+### Changed
+
+- The stage says "Ringing…" while the other person has not answered, and "You are
+  no longer in this call", "This call has ended" or "This call is full" when the
+  room closes the connection. It said "Signaling refused" with a code. The other
+  codes say "Sign in again to join this call" or "You cannot join this call". The
+  stage releases the microphone and camera then, and when reconnecting gives up,
+  not only after Leave.
+
+### Fixed
+
+- iOS and Android: joining a call that someone is already in connects. The app
+  opened signaling before its call page had loaded, so the list of people and
+  their offers were lost, and the call stayed on "Connecting…". It now waits for
+  the page and the microphone, as the WebView adapter does.
+- iOS: a view button reacts on all of its background. Taps on its padding did
+  nothing.
+- iOS: an action that fails no longer blocks the screen. When a handler returned
+  a plain error, or an `ActionError` with a code of its own, no button worked
+  until the app was restarted. An unknown save still blocks it, as on Android.
+- iOS: a failed form scrolls to its message when no field has an error. The message
+  is at the form's end and stayed behind the keyboard.
+- `extension/blockeditor`: when newer text adds or removes words on both sides of the
+  paragraph someone types in, the cursor stays at its word. It moved to a new empty
+  paragraph, and what they typed next was saved there. That still happens where the
+  place would be a guess, such as a word that is there twice.
+- `extension/rtc` on WebView: one failed request no longer ends a call with Go-owned
+  signaling. It retries for about ten seconds.
+- `extension/rtc/voice`: someone on speakers no longer sends the others the end of
+  their own words. The microphone was turned up again before the last sound had
+  left the buffers.
+
 ## v0.15.0 (2026-12-23)
 
 Voice calls without a WebView and editing in the composer. Editing, sending

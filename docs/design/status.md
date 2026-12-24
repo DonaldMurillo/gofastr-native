@@ -1,5 +1,33 @@
 # Status
 
+## v0.16.0
+
+- **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
+  the embedded adapters connect signaling after the call page has loaded and the
+  microphone is ready or refused. The room's first messages were lost before.
+- **`Session.JoinToken`** (`extension/rtc`): one tap in the app starts or answers a
+  call. A token works once on a device, for one call, for two minutes, and not
+  after the app restarts or was in the background since the tap. On WebView it
+  needs `localStorage`.
+- **`Session.Outgoing`** (`extension/rtc`): the viewer started the call, so the
+  stage never offers Answer and Decline while it rings.
+- **Microphone after a lost connection** (`extension/rtc`): the stage releases it
+  whenever signaling closes for good, also when reconnecting gave up. On WebView a
+  relayed call goes on after a failed request, for up to ten seconds.
+- **Block editor**: with words added or removed on both sides of the paragraph
+  someone types in, the cursor stays at its word. Where that would be a guess, a new
+  paragraph takes what they type, as before.
+- **Button padding** (`render/ios`): a view button reacts on all of its background.
+- **Failed actions** (`render/ios`): a failure with code `internal` no longer blocks
+  the screen. Only an unknown or pending outcome does.
+- **Verification**: an app on an iPhone 17 Pro simulator, with WebKit's test
+  microphone and camera. As the second person it connected in 7 of 7 joins, against
+  0 of 8 before. A call stayed connected for two minutes. Declined and unanswered
+  calls ended by themselves and closing them did not ring again. The other side was
+  a terminal app, then Chromium. Android compiled and passed its JVM tests.
+- **NOT RUN**: calls in an Android app, on a physical phone, and against Firefox or
+  Safari.
+
 ## v0.15.0
 
 - **Voice calls without a WebView** (`extension/rtc/voice`): a Go program on

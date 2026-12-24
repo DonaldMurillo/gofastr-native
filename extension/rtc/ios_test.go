@@ -168,6 +168,7 @@ let coord = GofastrRTCStageCoordinator(
 expect(!coord.userJoined, "coordinator must not auto-join on init")
 expect(!coord.awaitingSystemPermission, "not awaiting permission before join")
 expect(coord.phase == "ready", "ready gate phase")
+expect(!coord.takeJoinToken(visible: true), "a session without a join token waits for the person")
 expect(workQ.isEmpty, "no bridge work before join")
 
 // Pre-load mute preserved into CFG!
@@ -185,6 +186,9 @@ expect(!coord.noticeText.isEmpty && !coord.userJoined && !coord.awaitingSystemPe
 expect(coord.requestJoin(wantVideo: true, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: false), "join with audio-only fallback succeeds")
 expect(coord.userJoined && !coord.isCameraOn && coord.isMuted, "audio-only fallback keeps pre-load mute")
 expect(coord.awaitingSystemPermission, "awaitingSystemPermission set on join")
+expect(workQ.isEmpty, "signaling waits for the engine page and its microphone")
+expect(coord.engineReady(bridge: bridge), "ready engine connects")
+expect(!coord.engineReady(bridge: bridge), "a repeated ready message changes nothing")
 expect(workQ.count == 1, "connect queued")
 workQ.removeFirst()()
 expect(connects == ["rtc-0123456789abcdef"], "bridge.connect invoked")
@@ -222,10 +226,63 @@ expect(pollResults.count == 1, "stale poll after suspend dropped by generation f
 coord.resume()
 expect(!coord.isSuspended, "resume clears suspended")
 expect(coord.requestJoin(wantVideo: true, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: true), "rejoin succeeds")
+expect(coord.engineReady(bridge: bridge), "rejoined engine connects")
 workQ.removeFirst()()
 coord.dispose(bridge: bridge)
 workQ.removeFirst()()
 expect(closes == ["rtc-0123456789abcdef", "rtc-0123456789abcdef"], "dispose calls bridge.close")
+
+// A join token works once in this app, whichever stage sees it first.
+func call(_ id: String, _ token: String, state: String = "active") throws -> GofastrRTCSession {
+    try GofastrRTCSession.decode("{\"id\":\"\(id)\",\"state\":\"\(state)\",\"serverUrl\":\"https://rtc.example.com\",\"signalingSession\":\"rtc-0123456789abcdef\",\"joinToken\":\"\(token)\"}")
+}
+func join(_ stage: GofastrRTCStageCoordinator) -> Bool {
+    stage.requestJoin(wantVideo: false, bridge: bridge, hasMicPurpose: true, hasCameraPurpose: true)
+}
+func newStage(_ session: GofastrRTCSession) -> GofastrRTCStageCoordinator {
+    GofastrRTCStageCoordinator(session: session, dispatchWork: { workQ.append($0) }, dispatchMain: { mainQ.append($0) })
+}
+let chosen = try call("call-2", "token-1")
+var stage = newStage(chosen)
+expect(!stage.userJoined, "a session never joins by itself")
+expect(stage.takeJoinToken(visible: true) && join(stage), "a new token joins")
+expect(!stage.applySession(chosen, bridge: bridge) && stage.userJoined && !stage.takeJoinToken(visible: true), "an update keeps the call")
+stage.suspend(bridge: bridge)
+stage.resume()
+stage.applySession(chosen, bridge: bridge)
+expect(!stage.takeJoinToken(visible: true), "a paused call waits for a tap")
+stage.markEnded(bridge: bridge)
+stage.applySession(chosen, bridge: bridge)
+expect(!stage.takeJoinToken(visible: true), "an update after Leave never joins")
+stage.dispose(bridge: bridge)
+
+stage = newStage(chosen)
+expect(!stage.takeJoinToken(visible: true), "going back to a call the person left waits for a tap")
+stage.applySession(try call("call-2", "token-2"), bridge: bridge)
+expect(stage.takeJoinToken(visible: true) && join(stage), "tapping the app's button again joins again")
+stage.applySession(try call("call-3", "token-3"), bridge: bridge)
+expect(stage.takeJoinToken(visible: true) && join(stage), "another call joins")
+stage.applySession(chosen, bridge: bridge)
+expect(!stage.takeJoinToken(visible: true), "going back to an earlier call waits for a tap")
+
+stage.applySession(try call("call-4", "", state: "ringing"), bridge: bridge)
+expect(!stage.takeJoinToken(visible: true), "an incoming call waits for an answer")
+expect(!stage.applySession(try call("call-4", "token-4"), bridge: bridge) && stage.takeJoinToken(visible: true), "answering in the app joins the shown call")
+
+stage.applySession(try call("call-5", "token-5"), bridge: bridge)
+expect(!stage.takeJoinToken(visible: false), "a stage that opens in the background does not join")
+expect(!stage.takeJoinToken(visible: true), "nor when the app is back")
+stage.applySession(try call("call-5", "token-6"), bridge: bridge)
+expect(join(stage) && !stage.takeJoinToken(visible: true), "a token for a joined call changes nothing")
+stage.suspend(bridge: bridge)
+stage.resume()
+expect(!stage.takeJoinToken(visible: true), "and does not join after a pause")
+stage.applySession(try call("call-6", "", state: "ringing"), bridge: bridge)
+expect(stage.phase == "ringing", "someone is calling")
+stage.applySession(try call("call-7", "", state: "ringing\",\"outgoing\":true,\"title\":\"Call"), bridge: bridge)
+expect(stage.phase == "ready" && join(stage), "a call the person started is not incoming")
+stage.suspend(bridge: bridge)
+expect(stage.phase == "ready", "nor after a pause while it rings")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [
@@ -236,6 +293,7 @@ let invalidPayloads = [
     "{\"id\":\"c1\",\"room\":\"bad\\rroom\"}",
     "{\"id\":\"c1\",\"participants\":[{\"id\":\"u1\",\"name\":\"bad\\u0000name\"}]}",
     "{\"id\":\"c1\",\"mode\":\"invalid\"}",
+    "{\"id\":\"c1\",\"joinToken\":\"a b\"}",
     "{\"id\":\"c1\",\"kind\":\"invalid\"}",
     "{\"id\":\"c1\",\"state\":\"invalid\"}",
     "{\"id\":\"c1\",\"serverUrl\":\"http://rtc.example.com\"}",

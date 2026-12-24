@@ -231,6 +231,9 @@ extension MobileComponentExtensionFactory {
 
 enum MobileComponentExtensions {
     private(set) static var factories: [String: MobileComponentExtensionFactory.Type] = [:]
+    /// Whether the app went to the background after the person's last action.
+    /// The answer to that action must then not open the microphone. Main thread.
+    static var leftSinceAction = false
 
     static func install(_ definitions: [MobileComponentExtensionFactory.Type]) {
         precondition(Thread.isMainThread)
