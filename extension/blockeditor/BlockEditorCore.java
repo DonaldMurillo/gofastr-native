@@ -390,29 +390,37 @@ final class BlockEditorCore {
             return blocks;
         }
 
-        /** Whether b is a with whole words added before and after it. */
-        private static boolean surrounds(String b, String a) {
-            for (int at = a.isEmpty() ? -1 : b.indexOf(a); at >= 0; at = b.indexOf(a, at + 1)) {
-                if (!joins(b, at - 1) && !joins(b, at + a.length())) return true;
-            }
-            return false;
+        /**
+         * Where a is in b, when b is a with whole words added on both sides, or
+         * -1. Also -1 when that is a guess: a is there twice, or is a small part
+         * of b.
+         */
+        private static int placeIn(String b, String a) {
+            int at = a.isEmpty() || 3 * a.length() < b.length() ? -1 : b.indexOf(a);
+            return at < 0 || b.indexOf(a, at + 1) >= 0 || joins(b, at - 1) || joins(b, at + a.length()) ? -1 : at;
         }
 
+        /** Whether the character at an index can be part of a word. Any letter outside ASCII counts. */
         private static boolean joins(String s, int at) {
             if (at < 0 || at >= s.length()) return false;
             char c = s.charAt(at);
-            return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z';
+            return c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_' || c == '\'' || c >= 0x80;
         }
 
         /** How many characters two texts share at their start and end, or 0 when that is too few to be the same text. */
-        private static int likeness(String a, String b) {
+        private static int sharedEnds(String a, String b) {
             int shared = Math.min(a.length(), b.length());
-            if (surrounds(b, a) || surrounds(a, b)) return shared;
             int start = 0;
             while (start < shared && a.charAt(start) == b.charAt(start)) start++;
             int end = 0;
             while (end < shared - start && a.charAt(a.length() - 1 - end) == b.charAt(b.length() - 1 - end)) end++;
             return 2 * (start + end) >= shared ? start + end : 0;
+        }
+
+        private static int likeness(String a, String b) {
+            int ends = sharedEnds(a, b);
+            if (ends > 0) return ends;
+            return placeIn(b, a) >= 0 || placeIn(a, b) >= 0 ? Math.min(a.length(), b.length()) : 0;
         }
 
         /** The new block whose text is most like the one at index, or -1. */
@@ -528,10 +536,25 @@ final class BlockEditorCore {
             private final String next;
             private final int start;
             private final int end;
+            /** Where the shorter text is in old and in next when it is whole in both, or -1. */
+            private int from = -1;
+            private int to = -1;
+            private int length;
 
             Follower(String old, String next) {
                 this.old = old;
                 this.next = next;
+                String was = old.trim();
+                String now = next.trim();
+                if (sharedEnds(was, now) == 0) {
+                    int added = placeIn(now, was);
+                    int removed = added < 0 ? placeIn(was, now) : -1;
+                    if (added >= 0 || removed >= 0) {
+                        from = old.indexOf(was) + Math.max(0, removed);
+                        to = next.indexOf(now) + Math.max(0, added);
+                        length = Math.min(was.length(), now.length());
+                    }
+                }
                 int shared = Math.min(old.length(), next.length());
                 int same = 0;
                 while (same < shared && old.charAt(same) == next.charAt(same)) same++;
@@ -542,6 +565,11 @@ final class BlockEditorCore {
             }
 
             int follow(int offset) {
+                if (to >= 0) {
+                    int place = to + Math.max(0, Math.min(offset - from, length));
+                    boolean spaced = place < next.length() && Character.isWhitespace(next.charAt(place));
+                    return offset - from > length && spaced ? place + 1 : place;
+                }
                 if (offset <= start) return offset;
                 int at = offset >= old.length() - end ? Math.max(0, offset + next.length() - old.length()) : Math.min(offset, next.length() - end);
                 return splits(next, at) ? at - 1 : at;

@@ -2850,7 +2850,15 @@ const joins = () => {
 };
 const part = name => autoBox.findAll(n => name in n.attributes)[0];
 let autoBox = new MockNode('div');
-let auto = defs[0].mount(autoBox, asComponent(chosen), { open: () => {} });
+let auto = defs[0].mount(autoBox, asComponent({ ...chosen, joinToken: 'token-0' }), { open: () => {} });
+await settle();
+assert.equal(joins(), 0, 'a slow answer to a tap on an earlier page must not join');
+page('click');
+auto.update(asComponent({ ...chosen, joinToken: 'token-00' }));
+await settle();
+assert.equal(joins(), 0, 'nor after a tap that sent no action');
+page('gofastr:action');
+auto.update(asComponent(chosen));
 await settle();
 assert.equal(joins(), 1, 'a new token joins');
 assert.equal(part('data-gfw-rtc-status-text').textContent, 'Ringing\u2026');
@@ -2907,7 +2915,7 @@ page('visibilitychange');
 auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
 await settle();
 assert.equal(joins(), 4, 'a slow answer to a tap must not join after the person left the page and came back');
-page('click');
+page('gofastr:action');
 auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
 await settle();
 assert.equal(joins(), 4, 'and that token is used up');
@@ -2975,6 +2983,33 @@ for (const [id, body] of [['relay-closed', { ok: true, state: 'closed', closeCod
   pollOverride = reply({ ok: true, state: 'open' });
   await over(id, relayed, async () => { pollOverride = reply(body); await wait(200); });
 }
+// One lost request does not end a call whose media still works.
+const ticks = [];
+const realSetInterval = context.setInterval;
+context.setInterval = (fn, ms) => { if (ms === 80) ticks.push(fn); return 0; };
+const lost = () => Promise.reject(new Error('offline'));
+pollOverride = reply({ ok: true, state: 'open' });
+const polls = async n => { for (let i = 0; i < n; i++) { ticks[ticks.length - 1](); await settle(); await settle(); } };
+await over('relay-blip', relayed, async () => {
+  const mic = createdTracks[createdTracks.length - 1];
+  const status = () => part('data-gfw-rtc-status-text').textContent;
+  const before = status();
+  pollOverride = lost;
+  await polls(13);
+  assert.equal(status(), before, 'one lost poll says nothing');
+  await polls(13);
+  assert.equal(status(), 'Reconnecting\u2026');
+  pollOverride = reply({ ok: true, state: 'open' });
+  await polls(13);
+  assert.equal(status(), before, 'an answer goes on with the call');
+  assert.equal(part('data-gfw-rtc-notice').textContent, '');
+  pollOverride = lost;
+  await polls(9 * 13 + 1);
+  assert.equal(mic.stopped, false, 'the microphone stays on while it retries');
+  await polls(20);
+  assert.equal(status(), 'Disconnected');
+});
+context.setInterval = realSetInterval;
 pollOverride = null;
 let refuse;
 connectOverride = () => new Promise(resolve => { refuse = resolve; });
@@ -3145,11 +3180,16 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 	java, swift := "GofastrRTC.java", "GofastrRTC.swift"
 	activity := filepath.Join("..", "..", "render", "android", "GofastrActivity.java")
 	app := filepath.Join("..", "..", "render", "ios", "GofastrNative.swift")
+	web := filepath.Join("..", "..", "render", "webview", "webview.js")
 	for _, c := range []struct{ file, after, want, why string }{
+		{web, "const completeResponse = async (root, state, kind, requestId, extra) => {", "if (kind === 'action') document.dispatchEvent(new CustomEvent('gofastr:action'));", "the stage hears of every action"},
 		{java, "private void takeJoinToken() {", "if (core.takeJoinToken(resumed && !host.leftSinceAction())) {", "joins only while the app is in front since the tap"},
 		{java, "public void suspend() {", "resumed = false;", "a paused stage does not join"},
 		{java, "if (resumed) {\ntakeJoinToken();\n} else {", "host.post(this::takeJoinToken);", "a stage that opens while paused uses the token up"},
 		{java, `if (!res.optBoolean("ok", false)) {`, `closed.put("state", "closed");`, "a lost connection releases the microphone"},
+		{java, `closed.put("state", "closed");`, "evalEngine(\"window.__gofastrRTC && window.__gofastrRTC.onGoSignalState(\"\n+ RTCCore.escapeJSONForScript(closed.toString()) + \");\");", "and the call page hears of it"},
+		{activity, "private boolean appVisible;", "private boolean leftSinceAction=true;", "a new activity is one the person came back to"},
+		{activity, "@Override public boolean leftSinceAction()", "{ return leftSinceAction; }", "extensions can ask"},
 		{activity, "protected void onPause() {", "leftSinceAction=true;", "a pause is remembered"},
 		{activity, "Long orientationReceipt,Runnable settledAccepted) {", `if("action".equals(kind))leftSinceAction=!foreground;`, "the next tap starts over"},
 		{swift, "private func joinWithToken() {", "core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction)", "joins only if the app stayed open since the tap"},

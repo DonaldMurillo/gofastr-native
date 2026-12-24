@@ -89,7 +89,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean backendAcquired;
     private boolean eventSource;
     private boolean appVisible;
-    private boolean leftSinceAction;
+    private boolean leftSinceAction=true;
     private AppEventRelay events;
     private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
     private boolean acceptsReplies;
