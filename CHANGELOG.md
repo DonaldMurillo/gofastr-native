@@ -36,6 +36,11 @@ app. Nothing in this release has run on a physical phone.
 - iOS: an action that fails no longer blocks the screen. When a handler returned
   a plain error, or an `ActionError` with a code of its own, no button worked
   until the app was restarted. An unknown save still blocks it, as on Android.
+- iOS: a failed form scrolls to its message when no field has an error. The message
+  is at the form's end and stayed behind the keyboard.
+- `extension/rtc/voice`: someone on speakers no longer sends the others the end of
+  their own words. The microphone was turned up again before the last sound had
+  left the buffers.
 
 ## v0.15.0 (2026-12-23)
 

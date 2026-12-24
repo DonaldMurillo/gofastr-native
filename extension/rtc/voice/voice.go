@@ -385,7 +385,7 @@ func (c *Call) heard(pcm []int16) {
 		if muted {
 			clear(frame)
 		}
-		c.guard.apply(frame)
+		c.guard.apply(frame, time.Now())
 		if rms(frame) > speechRMS {
 			c.mu.Lock()
 			c.micSpoke = time.Now()
@@ -414,7 +414,7 @@ func (c *Call) fill(pcm []int16) {
 	for i, v := range sum {
 		pcm[i] = int16(max(-32768, min(32767, v)))
 	}
-	c.guard.heard(rms(pcm))
+	c.guard.heard(rms(pcm), now)
 }
 
 type signalingConn struct {
