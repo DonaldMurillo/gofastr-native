@@ -396,6 +396,7 @@ final class GofastrRTCStageCoordinator {
     private(set) var signalingStarted = false
     private(set) var disposed = false
     private var autoJoinPending = false
+    private var autoJoinID = ""
 
     private let dispatchWork: (@escaping () -> Void) -> Void
     private let dispatchMain: (@escaping () -> Void) -> Void
@@ -453,7 +454,11 @@ final class GofastrRTCStageCoordinator {
     private func prepareGate(for s: GofastrRTCSession) {
         userJoined = false
         awaitingSystemPermission = false
-        autoJoinPending = s.autoJoin == true
+        // Each call joins by itself once. A later update must not bring back a
+        // call the person left or moved to another device.
+        let asked = s.autoJoin == true
+        autoJoinPending = asked && (autoJoinPending || s.id != autoJoinID)
+        if asked { autoJoinID = s.id }
         if s.state == "ended" {
             phase = "ended"
             noticeText = "Call ended"
@@ -474,7 +479,7 @@ final class GofastrRTCStageCoordinator {
         }
     }
 
-    /// True once per session, for a call the person already chose to join in the app.
+    /// True once per call, for a call the person already chose to join in the app.
     func takeAutoJoin() -> Bool {
         guard autoJoinPending, !disposed, !isSuspended, !userJoined,
               phase == "ready" || phase == "ringing" else { return false }
@@ -564,6 +569,7 @@ final class GofastrRTCStageCoordinator {
     }
 
     func markEnded(bridge: IOSRTCBridge?) {
+        autoJoinPending = false
         phase = "ended"
         noticeText = "Call ended"
         releaseMediaAndSignaling(bridge: bridge)
