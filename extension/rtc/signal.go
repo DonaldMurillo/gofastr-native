@@ -275,6 +275,10 @@ func closedNotice(code int) string {
 		return "This call has ended"
 	case 4409:
 		return "This call is full"
+	case 4401:
+		return "Sign in again to join this call"
+	case 4003, 4403:
+		return "You cannot join this call"
 	}
 	return fmt.Sprintf("Signaling refused (code %d)", code)
 }

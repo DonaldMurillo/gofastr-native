@@ -2196,8 +2196,10 @@ const fetch = (url, opts) => {
 
 const document = { createElement: tag => new MockNode(tag) };
 const window = {};
+const kept = new Map();
+const localStorage = { getItem: k => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)) };
 const context = vm.createContext({
-  window, document, navigator, fetch, TextEncoder, URL,
+  window, document, navigator, fetch, TextEncoder, URL, localStorage,
   WebSocket: MockWebSocket,
   RTCPeerConnection: MockRTCPeerConnection,
   MediaStream: MockMediaStream,
@@ -2805,6 +2807,7 @@ const badPayloads = [
   { id: 'c1', room: 'a'.repeat(257) },
   { id: 'c1', participants: [{ id: 'u-1', name: 'bad\u0000name' }] },
   { id: 'c1', mode: 'invalid' },
+  { id: 'c1', joinToken: 'a b' },
   { id: 'c1', kind: 'invalid' },
   { id: 'c1', state: 'invalid' },
   { id: 'c1', serverUrl: 'http://rtc.example.com' },
@@ -2826,46 +2829,84 @@ const badPayloads = [
   { id: 'c1', participants: Array.from({ length: 33 }, (_, i) => ({ id: 'u-' + i, name: 'P' })) },
   { id: 'c1', participants: [{ id: 'u-1', name: 'A' }, { id: 'u-1', name: 'B' }] },
 ];
-// autoJoin joins without a tap, once, and an update keeps the call.
+// A join token joins without a tap, once in this browser.
 const chosen = {
   id: 'call-auto', state: 'ringing', serverUrl: 'https://rtc.example.com',
-  wsUrl: 'wss://rtc.example.com/rtc/signal?room=call-auto', autoJoin: true,
+  wsUrl: 'wss://rtc.example.com/rtc/signal?room=call-auto', joinToken: 'token-1',
 };
 const asComponent = session => ({ id: 'auto', name: 'gofastr.rtc/v1', payload: JSON.stringify(session), destinations: {} });
+const settle = () => new Promise(r => setImmediate(r));
 const gumBefore = gumCalls.length, wsBefore = createdWS.length;
-const autoBox = new MockNode('div');
-const auto = defs[0].mount(autoBox, asComponent(chosen), { open: () => {} });
-await new Promise(r => setImmediate(r));
-assert.equal(gumCalls.length, gumBefore + 1, 'autoJoin must ask for the microphone');
-assert.equal(createdWS.length, wsBefore + 1, 'autoJoin must connect');
-assert.equal(autoBox.findAll(n => 'data-gfw-rtc-status-text' in n.attributes)[0].textContent, 'Ringing\u2026');
+const joins = () => {
+  assert.equal(gumCalls.length - gumBefore, createdWS.length - wsBefore, 'a join uses the microphone and connects');
+  return createdWS.length - wsBefore;
+};
+const part = name => autoBox.findAll(n => name in n.attributes)[0];
+let autoBox = new MockNode('div');
+let auto = defs[0].mount(autoBox, asComponent(chosen), { open: () => {} });
+await settle();
+assert.equal(joins(), 1, 'a new token joins');
+assert.equal(part('data-gfw-rtc-status-text').textContent, 'Ringing\u2026');
 auto.update(asComponent({ ...chosen, state: 'active' }));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 1, 'an update must not join again');
-autoBox.findAll(n => 'data-gfw-rtc-hangup' in n.attributes)[0].dispatch('click');
+await settle();
+assert.equal(joins(), 1, 'an update must not join again');
+part('data-gfw-rtc-hangup').dispatch('click');
 auto.update(asComponent({ ...chosen, state: 'active', answeredAt: 5 }));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 1, 'an update after Leave must not join');
-assert.equal(gumCalls.length, gumBefore + 1, 'an update after Leave must not ask for the microphone');
-auto.update(asComponent({ ...chosen, id: 'call-next' }));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 2, 'another call joins');
+await settle();
+assert.equal(joins(), 1, 'an update after Leave must not join');
+auto.dispose();
+
+autoBox = new MockNode('div');
+auto = defs[0].mount(autoBox, asComponent({ ...chosen, state: 'active' }), { open: () => {} });
+await settle();
+assert.equal(joins(), 1, 'going back to a call the person left must not join');
+const reloaded = { ...context, window: { __gofastrNative: window.__gofastrNative } };
+reloaded.window.window = reloaded.window;
+vm.runInNewContext(require('node:fs').readFileSync(process.env.RTC_JS_FILE, 'utf8'), reloaded);
+reloaded.window.__gofastr_component_extension_definitions[0]
+  .mount(new MockNode('div'), asComponent({ ...chosen, state: 'active' }), { open: () => {} }).dispose();
+await settle();
+assert.equal(joins(), 1, 'a reload must not join');
+auto.update(asComponent({ ...chosen, state: 'active', joinToken: 'token-2' }));
+await settle();
+assert.equal(joins(), 2, "tapping the app's button again joins again");
+auto.update(asComponent({ ...chosen, id: 'call-next', joinToken: 'token-3' }));
+await settle();
+assert.equal(joins(), 3, 'another call joins');
 auto.update(asComponent(chosen));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 2, 'going back to an earlier call must not join');
-const incoming = { ...chosen, id: 'call-in', autoJoin: false };
+await settle();
+assert.equal(joins(), 3, 'going back to an earlier call must not join');
+const incoming = { ...chosen, id: 'call-in', joinToken: '' };
 auto.update(asComponent(incoming));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 2, 'an incoming call waits for an answer');
-auto.update(asComponent({ ...incoming, state: 'active', autoJoin: true }));
-await new Promise(r => setImmediate(r));
-assert.equal(createdWS.length, wsBefore + 3, 'answering in the app joins the shown call');
-for (const [code, said] of [[1000, 'You are no longer in this call'], [4410, 'This call has ended'], [4409, 'This call is full'], [4403, 'Signaling refused (code 4403)']]) {
-  auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active' }));
-  await new Promise(r => setImmediate(r));
+await settle();
+assert.equal(joins(), 3, 'an incoming call waits for an answer');
+part('data-gfw-rtc-hangup').dispatch('click');
+auto.update(asComponent({ ...incoming, joinToken: 'token-1' }));
+await settle();
+assert.equal(joins(), 3, 'a declined call must not join with a used token');
+auto.update(asComponent({ ...incoming, state: 'active', joinToken: 'token-4' }));
+await settle();
+assert.equal(joins(), 4, 'answering in the app joins the shown call');
+document.visibilityState = 'hidden';
+auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'token-5' }));
+document.visibilityState = 'visible';
+auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'token-5' }));
+await settle();
+assert.equal(joins(), 4, 'a call that opens in the background waits for a tap');
+for (const [code, said] of [[1000, 'You are no longer in this call'], [4410, 'This call has ended'], [4409, 'This call is full'],
+  [4401, 'Sign in again to join this call'], [4403, 'You cannot join this call']]) {
+  auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active', joinToken: 'token-' + code }));
+  await settle();
+  const mic = createdTracks[createdTracks.length - 1];
+  assert.equal(mic.stopped, false, 'the call must use the microphone');
   createdWS[createdWS.length - 1].onclose({ code });
-  assert.equal(autoBox.findAll(n => 'data-gfw-rtc-notice' in n.attributes)[0].textContent, said);
+  assert.equal(part('data-gfw-rtc-notice').textContent, said);
+  assert.equal(mic.stopped, true, 'a closed call must release the microphone');
 }
+const asked = gumCalls.length;
+part('data-gfw-rtc-camera').dispatch('click');
+await settle();
+assert.equal(gumCalls.length, asked, 'a closed call must not open the camera');
 auto.dispose();
 
 for (const bad of badPayloads) {
@@ -2963,10 +3004,20 @@ async function readyMessages(code) {
   const settle = () => new Promise(resolve => setTimeout(resolve, 5));
   await settle();
   const before = posted.filter(m => m.engineReady).length;
-  const mic = { enabled: true, kind: 'audio', stop() {} };
+  let stopped = 0;
+  const mic = { enabled: true, kind: 'audio', stop() { stopped++; } };
   allow({ getTracks: () => [mic], getAudioTracks: () => [mic], getVideoTracks: () => [] });
   await settle();
-  return [before, posted.filter(m => m.engineReady).length];
+  const ready = posted.filter(m => m.engineReady).length;
+  // The call page must let go of the microphone when the room closes the call.
+  allow = null;
+  context.__gofastrRTC.onGoSignalState({ state: 'closed', closeCode: 4410 });
+  const last = posted.filter(m => m.phase).pop();
+  await context.__gofastrRTC.setCamera(true, 1);
+  if (stopped !== 1 || last.notice !== 'This call has ended' || !last.localMuted || allow) {
+    throw new Error('closed call: stopped ' + stopped + ' ' + JSON.stringify(last) + (allow ? ' and opened the camera' : ''));
+  }
+  return [before, ready];
 }
 (async () => {
   for (const [name, code] of [['Swift', process.env.SWIFT_JS], ['Java', process.env.JAVA_JS]]) {

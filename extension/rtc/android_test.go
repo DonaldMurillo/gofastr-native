@@ -129,7 +129,7 @@ public final class RTCCoreTest {
         boolean threw = false;
         try {
             new RTCCore.SessionData("call-1", "", "", "direct", "audio", "active", 0, 0, "", "",
-                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, false, "", "", null);
+                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, "", "", "", null);
         } catch (IllegalArgumentException expected) {
             threw = true;
         }
@@ -168,7 +168,7 @@ public final class RTCCoreTest {
         RTCCore.SessionData ringing = new RTCCore.SessionData(
                 "call-1", "room-1", "Incoming Call", "direct", "video", "ringing",
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, false,
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, "",
                 "leave", "", Collections.emptyList());
 
         // 1. Mount / applySession MUST NOT auto-join or connect signaling!
@@ -184,7 +184,7 @@ public final class RTCCoreTest {
         check(core.isMuted(), "pre-join mute preserved");
 
         // 3. Explicit user Answer/Join connects Go signaling and unlocks permission ONLY for opaque origin!
-        check(!core.takeAutoJoin(), "a session without autoJoin waits for the person");
+        check(!core.takeJoinToken(true), "a session without a join token waits for the person");
         check(!core.engineReady(mockBridge), "nothing connects before join");
         check(core.requestJoin(true), "explicit join succeeds");
         check(core.isJoined(), "joined true");
@@ -231,42 +231,51 @@ public final class RTCCoreTest {
         check(closes.size() == 2, "dispose calls bridge.close");
         check(!core.requestJoin(false), "disposed blocks join");
 
-        // 6. autoJoin joins once, and never again by itself after a pause.
-        RTCCore.StageState auto = new RTCCore.StageState();
-        RTCCore.SessionData chosen = autoCall("call-2", "rtc-0123456789abcdef");
-        check(auto.applySession(chosen, mockBridge) && !auto.isJoined(), "applying a session never joins by itself");
-        check(auto.takeAutoJoin() && auto.requestJoin(false), "autoJoin joins");
-        check(!auto.takeAutoJoin(), "autoJoin is used once");
-        check(!auto.applySession(chosen, mockBridge) && auto.isJoined() && !auto.takeAutoJoin(), "an update keeps the call");
-        auto.suspend(mockBridge);
-        auto.resume();
-        auto.applySession(chosen, mockBridge);
-        check(!auto.takeAutoJoin(), "a paused call waits for a tap");
-        auto.applySession(autoCall("call-2", "rtc-fedcba9876543210"), mockBridge);
-        check(!auto.takeAutoJoin(), "new signaling for the same call waits for a tap");
-        auto.markEnded(mockBridge);
-        auto.applySession(chosen, mockBridge);
-        check(!auto.takeAutoJoin(), "an update after Leave never joins");
-        auto.applySession(autoCall("call-3", "rtc-0123456789abcdef"), mockBridge);
-        check(auto.takeAutoJoin(), "another call joins");
-        auto.applySession(chosen, mockBridge);
-        check(!auto.takeAutoJoin(), "going back to an earlier call waits for a tap");
-        auto.applySession(call("call-4", "ringing", "rtc-0123456789abcdef", false), mockBridge);
-        check(!auto.takeAutoJoin(), "an incoming call waits for an answer");
-        check(!auto.applySession(autoCall("call-4", "rtc-0123456789abcdef"), mockBridge) && auto.takeAutoJoin(),
+        // 6. A join token works once in this app, whichever stage sees it first.
+        RTCCore.StageState stage = new RTCCore.StageState();
+        RTCCore.SessionData chosen = call("call-2", "active", "token-1");
+        check(stage.applySession(chosen, mockBridge) && !stage.isJoined(), "applying a session never joins by itself");
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "a new token joins");
+        check(!stage.applySession(chosen, mockBridge) && stage.isJoined() && !stage.takeJoinToken(true), "an update keeps the call");
+        stage.suspend(mockBridge);
+        stage.resume();
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "a paused call waits for a tap");
+        stage.markEnded(mockBridge);
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "an update after Leave never joins");
+        stage.dispose(mockBridge);
+
+        stage = new RTCCore.StageState();
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "going back to a call the person left waits for a tap");
+        stage.applySession(call("call-2", "active", "token-2"), mockBridge);
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "tapping the app's button again joins again");
+        stage.applySession(call("call-3", "active", "token-3"), mockBridge);
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "another call joins");
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "going back to an earlier call waits for a tap");
+
+        stage.applySession(call("call-4", "ringing", ""), mockBridge);
+        check(!stage.takeJoinToken(true), "an incoming call waits for an answer");
+        check(!stage.applySession(call("call-4", "active", "token-4"), mockBridge) && stage.takeJoinToken(true),
                 "answering in the app joins the shown call");
-        check(auto.requestJoin(false), "the answered call joins");
+
+        stage.applySession(call("call-5", "active", "token-5"), mockBridge);
+        check(!stage.takeJoinToken(false), "a stage that opens while the app is paused does not join");
+        check(!stage.takeJoinToken(true), "nor when the app is back");
+        stage.applySession(call("call-5", "active", "token-6"), mockBridge);
+        check(stage.requestJoin(false) && !stage.takeJoinToken(true), "a token for a joined call changes nothing");
+        stage.suspend(mockBridge);
+        stage.resume();
+        check(!stage.takeJoinToken(true), "and does not join after a pause");
     }
 
-    private static RTCCore.SessionData autoCall(String id, String signaling) {
-        return call(id, "active", signaling, true);
-    }
-
-    private static RTCCore.SessionData call(String id, String state, String signaling, boolean autoJoin) {
+    private static RTCCore.SessionData call(String id, String state, String joinToken) {
         return new RTCCore.SessionData(
                 id, "room-2", "Call", "direct", "audio", state,
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", signaling, false, autoJoin,
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, joinToken,
                 "leave", "", Collections.emptyList());
     }
 }
