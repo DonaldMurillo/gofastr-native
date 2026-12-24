@@ -387,6 +387,39 @@ func TestRuntimeUnknownSaveIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestRuntimeWorksAfterAnActionFails(t *testing.T) {
+	var calls atomic.Int32
+	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Home", Text: "Call", Actions: []Action{{ID: "ring", Label: "Ring"}}}, nil
+	}, Actions: map[string]Handle{"ring": func(context.Context, Request) (Result, error) {
+		if calls.Add(1) == 1 {
+			return Result{}, errors.New("no answer")
+		}
+		return Result{}, nil
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := NewRuntime(app, RuntimeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	hello := runtime.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}}})
+	opened := runtime.Handle(ctx, Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
+	if opened.Error != nil {
+		t.Fatalf("open: %+v", opened.Error)
+	}
+	command := Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "first", Action: "ring", Revision: opened.Revision}
+	if reply := runtime.Handle(ctx, command); reply.Error == nil || reply.Error.Code != "internal" || reply.Editor != nil && reply.Editor.Unknown {
+		t.Fatalf("a failed action must be a known failure: %+v", reply)
+	}
+	command.RequestID = "second"
+	if reply := runtime.Handle(ctx, command); reply.Error != nil || calls.Load() != 2 {
+		t.Fatalf("the action must work again: %+v calls=%d", reply.Error, calls.Load())
+	}
+}
+
 func TestRuntimeRejectsStaleAndForeignInstances(t *testing.T) {
 	runtime, connection, instance := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
 	command := Command{Version: 1, Kind: "checkpoint", Connection: connection, Instance: instance, Revision: 2, Values: map[string]string{"title": "new"}}
