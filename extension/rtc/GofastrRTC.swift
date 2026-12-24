@@ -105,6 +105,8 @@ struct GofastrRTCSession: Decodable, Equatable {
     let wsUrl: String?
     let signalingSession: String?
     let startVideo: Bool?
+    let outgoing: Bool?
+    let joinToken: String?
     let leaveEvent: String?
     let endAllEvent: String?
     let participants: [GofastrRTCParticipant]?
@@ -112,6 +114,8 @@ struct GofastrRTCSession: Decodable, Equatable {
     var isHuddle: Bool { (mode ?? "direct").lowercased() == "huddle" }
     var isVideo: Bool { (startVideo == true) || (kind ?? "audio").lowercased() == "video" }
     var isOffline: Bool { offlineMode == true }
+    /// Someone is calling the viewer, who has not answered yet.
+    var isIncoming: Bool { state == "ringing" && outgoing != true }
     var hasSignalingTarget: Bool {
         if let sig = signalingSession, Self.isValidSignalingSession(sig) {
             return true
@@ -355,6 +359,9 @@ struct GofastrRTCSession: Decodable, Equatable {
         if let sig = session.signalingSession, !sig.isEmpty, !isValidSignalingSession(sig) {
             throw MobileComponentFailure.invalidPayload
         }
+        if let token = session.joinToken, !token.isEmpty, !isSafeToken(token) {
+            throw MobileComponentFailure.invalidPayload
+        }
         if let ev = session.leaveEvent, !ev.isEmpty, !isSafeToken(ev) {
             throw MobileComponentFailure.invalidPayload
         }
@@ -392,7 +399,12 @@ final class GofastrRTCStageCoordinator {
     private(set) var awaitingSystemPermission = false
     private(set) var generation: UInt64 = 0
     private(set) var activeRelaySession = ""
+    private(set) var signalingStarted = false
     private(set) var disposed = false
+    /// Join tokens this app has seen, oldest first. It outlives the stage, so
+    /// opening a call again never joins it again. Main thread only.
+    private static var seenJoinTokens: [String] = []
+    private static let maximumJoinTokens = 64
 
     private let dispatchWork: (@escaping () -> Void) -> Void
     private let dispatchMain: (@escaping () -> Void) -> Void
@@ -434,7 +446,7 @@ final class GofastrRTCStageCoordinator {
                 noticeText = "Call ended"
                 releaseMediaAndSignaling(bridge: bridge)
             } else if !userJoined && !next.isOffline && next.hasSignalingTarget {
-                phase = (next.state == "ringing") ? "ringing" : "ready"
+                phase = next.isIncoming ? "ringing" : "ready"
             }
             return false
         }
@@ -459,7 +471,7 @@ final class GofastrRTCStageCoordinator {
         } else if !s.hasSignalingTarget {
             phase = "disconnected"
             noticeText = "Signaling unavailable — reconnect to join this call"
-        } else if s.state == "ringing" {
+        } else if s.isIncoming {
             phase = "ringing"
             noticeText = "Tap Answer to connect your microphone and join this call"
         } else {
@@ -468,6 +480,14 @@ final class GofastrRTCStageCoordinator {
                 ? "Tap Join Huddle to connect your microphone"
                 : "Tap Join Call to connect your microphone"
         }
+    }
+
+    /// Uses up the session's join token. True if the stage may join with it now.
+    func takeJoinToken(visible: Bool) -> Bool {
+        guard let token = session.joinToken, !token.isEmpty, !Self.seenJoinTokens.contains(token) else { return false }
+        Self.seenJoinTokens.append(token)
+        if Self.seenJoinTokens.count > Self.maximumJoinTokens { Self.seenJoinTokens.removeFirst() }
+        return visible && !disposed && !isSuspended && !userJoined && (phase == "ready" || phase == "ringing")
     }
 
     @discardableResult
@@ -493,13 +513,12 @@ final class GofastrRTCStageCoordinator {
         }
 
         if let sig = session.signalingSession, GofastrRTCSession.isValidSignalingSession(sig) {
-            guard let bridge else {
+            guard bridge != nil else {
                 phase = "disconnected"
                 noticeText = "Signaling bridge unavailable"
                 return false
             }
             activeRelaySession = sig
-            dispatchWork { _ = bridge.connect(sig) }
         }
 
         userJoined = true
@@ -510,6 +529,19 @@ final class GofastrRTCStageCoordinator {
         phase = "connecting"
         noticeText = initialNotice
         awaitingSystemPermission = true
+        return true
+    }
+
+    /// Connects signaling once the engine page has loaded and its microphone has
+    /// settled. A room sends its people and their offers right away. Before the
+    /// page is ready they would be lost, and before the microphone is ready they
+    /// would be answered without sound.
+    func engineReady(bridge: IOSRTCBridge?) -> Bool {
+        guard !disposed, !isSuspended, userJoined, !signalingStarted,
+              !activeRelaySession.isEmpty, let bridge else { return false }
+        signalingStarted = true
+        let target = activeRelaySession
+        dispatchWork { _ = bridge.connect(target) }
         return true
     }
 
@@ -527,7 +559,7 @@ final class GofastrRTCStageCoordinator {
         isSuspended = true
         releaseMediaAndSignaling(bridge: bridge)
         if wasJoined && phase != "ended" {
-            phase = (session.state == "ringing") ? "ringing" : "ready"
+            phase = session.isIncoming ? "ringing" : "ready"
             noticeText = "Call paused in background — tap Join to reconnect"
         }
     }
@@ -546,6 +578,7 @@ final class GofastrRTCStageCoordinator {
     func releaseMediaAndSignaling(bridge: IOSRTCBridge?) {
         generation &+= 1
         userJoined = false
+        signalingStarted = false
         awaitingSystemPermission = false
         if !activeRelaySession.isEmpty {
             let closing = activeRelaySession
@@ -992,8 +1025,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil && !core.disposed {
-            // Mount the full-screen modal overlay, but NEVER auto-acquire media or connect signaling.
+            // Media and signaling wait for Join or Answer, unless the session has a new joinToken.
             mountFullScreenOverlayIfNeeded()
+            joinWithToken()
         }
     }
 
@@ -1042,6 +1076,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             }
             updateChrome()
             syncGrid()
+            joinWithToken()
             return
         }
 
@@ -1062,6 +1097,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         updateChrome()
         updateTimerLabel()
         syncGrid()
+        joinWithToken()
     }
 
     private func resetWebViewOnly() {
@@ -1152,6 +1188,11 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
 
     // MARK: - Explicit Join & Audio Session
 
+    private func joinWithToken() {
+        guard window != nil, core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction) else { return }
+        joinCall(wantVideo: core.session.startVideo ?? false)
+    }
+
     private func joinCall(wantVideo: Bool) {
         let hasMic = GofastrRTCSession.hasPurpose("NSMicrophoneUsageDescription")
         let hasCam = GofastrRTCSession.hasPurpose("NSCameraUsageDescription")
@@ -1167,9 +1208,6 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         }
         configureAudioSession()
         startWebRTCEngine()
-        if !core.activeRelaySession.isEmpty {
-            startSignalingPollTimer()
-        }
         seedInitialPeers()
         updateChrome()
         updateTimerLabel()
@@ -1194,6 +1232,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             pollTimer?.invalidate()
             pollTimer = nil
             updateChrome()
+            postSignalState(["state": "closed", "error": res.error ?? ""], to: wv)
             return
         }
         if let messages = res.messages {
@@ -1206,21 +1245,18 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             }
         }
         if let st = res.state, !st.isEmpty {
-            let stateObj: [String: Any] = [
-                "state": st,
-                "closeCode": res.closeCode ?? 0,
-                "error": res.error ?? ""
-            ]
-            if let data = try? JSONSerialization.data(withJSONObject: stateObj),
-               let jsonStr = String(data: data, encoding: .utf8) {
-                let safe = GofastrRTCSession.escapeJSONForScript(jsonStr)
-                wv.evaluateJavaScript("window.__gofastrRTC && window.__gofastrRTC.onGoSignalState(\(safe));", completionHandler: nil)
-            }
+            postSignalState(["state": st, "closeCode": res.closeCode ?? 0, "error": res.error ?? ""], to: wv)
             if st == "closed" {
                 pollTimer?.invalidate()
                 pollTimer = nil
             }
         }
+    }
+
+    private func postSignalState(_ state: [String: Any], to wv: WKWebView) {
+        guard let data = try? JSONSerialization.data(withJSONObject: state),
+              let json = String(data: data, encoding: .utf8) else { return }
+        wv.evaluateJavaScript("window.__gofastrRTC && window.__gofastrRTC.onGoSignalState(\(GofastrRTCSession.escapeJSONForScript(json)));", completionHandler: nil)
     }
 
     private func seedInitialPeers() {
@@ -1516,7 +1552,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
 
         configureDockButton(joinButton, identifier: "gofastr.rtc.join", label: "Join call") { [weak self] in
             guard let self else { return }
-            let wantVideo = (self.core.session.state != "ringing") && self.core.session.isVideo
+            let wantVideo = !self.core.session.isIncoming && self.core.session.isVideo
             self.joinCall(wantVideo: wantVideo)
         }
         joinButton.backgroundColor = GofastrRTCPalette.emerald
@@ -1808,14 +1844,14 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         if !core.userJoined {
             if session.isOffline {
                 timerLabel.text = "Offline"
-            } else if session.state == "ringing" {
+            } else if session.isIncoming {
                 timerLabel.text = "Incoming"
             } else {
                 timerLabel.text = "Not joined"
             }
             return
         }
-        if !session.isOffline && session.state == "ringing" && phase != "connected" {
+        if !session.isOffline && session.state == "ringing" && phase != "connected" && phase != "disconnected" {
             timerLabel.text = "Ringing…"
             return
         }
@@ -1827,7 +1863,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         let session = core.session
         let phase = core.phase
         let joined = core.userJoined
-        let isRinging = session.state == "ringing"
+        let isRinging = session.isIncoming
         let canJoin = !joined && phase != "ended" && !session.isOffline && session.hasSignalingTarget
 
         let fallbackTitle = session.isHuddle ? "Huddle" : "Voice Call"
@@ -1878,7 +1914,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             statusColor = GofastrRTCPalette.amber
             statusBg = GofastrRTCPalette.amberSoft
         default:
-            statusText = session.isHuddle ? "Joining Huddle…" : "Connecting…"
+            statusText = session.isHuddle ? "Joining Huddle…" : (session.state == "ringing" ? "Ringing…" : "Connecting…")
             statusColor = GofastrRTCPalette.indigo
             statusBg = GofastrRTCPalette.indigoSoft
         }
@@ -2153,6 +2189,13 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             return
         }
 
+        if (body["engineReady"] as? Bool) == true {
+            if core.engineReady(bridge: bridge) {
+                startSignalingPollTimer()
+            }
+            return
+        }
+
         if let pending = body["permissionPending"] as? Bool {
             core.setAwaitingSystemPermission(pending)
         }
@@ -2264,6 +2307,12 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
           const MAX_SIG_Q = 64;
           const MAX_RETRIES = 5;
           const TERMINAL = new Set([1000, 4003, 4401, 4403, 4404, 4409, 4410]);
+          const closedNotice = (code) => ({
+            1000: 'You are no longer in this call', 4404: 'This call has ended',
+            4409: 'This call is full', 4410: 'This call has ended',
+            4401: 'Sign in again to join this call',
+            4003: "You cannot join this call", 4403: "You cannot join this call",
+          })[code] || 'Signaling refused (code ' + code + ')';
           const postNative = (msg) => {
             try { window.webkit?.messageHandlers?.gofastrRTC?.postMessage(msg); } catch (_) {}
           };
@@ -2819,6 +2868,22 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             }
           }
 
+          // The connection closed for good. The call is over, so
+          // nothing may keep the microphone or camera until the person leaves.
+          function releaseMedia() {
+            S.suspended = true;
+            S.camOpSeq++;
+            for (const t of S.localStream.getTracks()) { try { t.stop(); } catch (_) {} S.localStream.removeTrack(t); }
+            S.micTrack = null;
+            S.camTrack = null;
+            S.localLevel = null;
+            S.speaking = false;
+            S.muted = true;
+            S.video = false;
+            selfVideoEl.srcObject = null;
+            S.peers.forEach((_, id) => removePeer(id));
+          }
+
           function connectWS() {
             if (S.dead || S.suspended || CFG.useGoSignaling || !CFG.wsUrl) return;
             S.phase = S.reconnectAttempt > 0 ? 'reconnecting' : 'connecting';
@@ -2835,13 +2900,15 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               if (S.dead || S.ws !== ws) return;
               if (TERMINAL.has(ev.code)) {
                 S.phase = 'disconnected';
-                S.notice = 'Signaling refused (code ' + ev.code + ')';
+                S.notice = closedNotice(ev.code);
+                releaseMedia();
                 syncLayoutAndNotify();
                 return;
               }
               if (S.reconnectAttempt >= MAX_RETRIES) {
                 S.phase = 'disconnected';
                 S.notice = 'Signaling disconnected · reconnect limit reached';
+                releaseMedia();
                 syncLayoutAndNotify();
                 return;
               }
@@ -2866,7 +2933,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 syncLayoutAndNotify();
               } else if (st.state === 'closed') {
                 S.phase = 'disconnected';
-                S.notice = st.error || (st.closeCode ? ('Signaling refused (code ' + st.closeCode + ')') : 'Signaling disconnected');
+                S.notice = st.error || (st.closeCode ? closedNotice(st.closeCode) : 'Signaling disconnected');
+                releaseMedia();
                 syncLayoutAndNotify();
               } else if (st.state === 'open') {
                 if (S.notice && S.notice.startsWith('Signaling')) S.notice = '';
@@ -3089,7 +3157,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
           }, 220);
 
           acquireMedia(!!CFG.startVideo).finally(() => {
-            if (!S.dead && !S.suspended) connectWS();
+            if (S.dead || S.suspended) return;
+            postNative({ engineReady: true });
+            connectWS();
           });
         })();
         </script>

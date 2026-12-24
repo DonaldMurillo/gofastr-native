@@ -129,7 +129,7 @@ public final class RTCCoreTest {
         boolean threw = false;
         try {
             new RTCCore.SessionData("call-1", "", "", "direct", "audio", "active", 0, 0, "", "",
-                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, "", "", null);
+                    false, false, "", "", "wss://rtc.example.com/rtc/signal?token=secret", "", false, false, "", "", "", null);
         } catch (IllegalArgumentException expected) {
             threw = true;
         }
@@ -168,7 +168,7 @@ public final class RTCCoreTest {
         RTCCore.SessionData ringing = new RTCCore.SessionData(
                 "call-1", "room-1", "Incoming Call", "direct", "video", "ringing",
                 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", true,
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", true, false, "",
                 "leave", "", Collections.emptyList());
 
         // 1. Mount / applySession MUST NOT auto-join or connect signaling!
@@ -184,10 +184,15 @@ public final class RTCCoreTest {
         check(core.isMuted(), "pre-join mute preserved");
 
         // 3. Explicit user Answer/Join connects Go signaling and unlocks permission ONLY for opaque origin!
-        check(core.requestJoin(true, mockBridge), "explicit join succeeds");
+        check(!core.takeJoinToken(true), "a session without a join token waits for the person");
+        check(!core.engineReady(mockBridge), "nothing connects before join");
+        check(core.requestJoin(true), "explicit join succeeds");
         check(core.isJoined(), "joined true");
         check(core.isMuted(), "pre-load mute stays true after join");
         check(core.isCameraOn(), "video enabled");
+        check(connects.isEmpty(), "signaling waits for the engine page and its microphone");
+        check(core.engineReady(mockBridge), "ready engine connects");
+        check(!core.engineReady(mockBridge), "a repeated ready message changes nothing");
         check(connects.size() == 1 && "rtc-0123456789abcdef".equals(connects.get(0)), "bridge.connect invoked");
         check(core.canGrantWebPermission("https", "rtc.gofastr.local", 443, null, true, true, true, true),
                 "opaque origin granted after join + OS perms");
@@ -213,16 +218,71 @@ public final class RTCCoreTest {
         check(closes.size() == 1 && "rtc-0123456789abcdef".equals(closes.get(0)), "suspend calls bridge.close");
         check(!core.canGrantWebPermission("https", "rtc.gofastr.local", 443, null, true, false, true, true),
                 "permission denied while suspended");
-        check(!core.requestJoin(false, mockBridge), "cannot join while suspended");
+        check(!core.requestJoin(false), "cannot join while suspended");
+        check(!core.engineReady(mockBridge), "a late ready message after suspend is ignored");
 
         // 5. resume() clears suspended and allows explicit rejoin, then dispose() closes cleanly.
         core.resume();
         check(!core.isSuspended(), "suspended false after resume");
-        check(core.requestJoin(false, mockBridge), "explicit rejoin after resume succeeds");
+        check(core.requestJoin(false), "explicit rejoin after resume succeeds");
+        check(core.engineReady(mockBridge), "rejoined engine connects");
         check(connects.size() == 2, "rejoin reconnects");
         core.dispose(mockBridge);
         check(closes.size() == 2, "dispose calls bridge.close");
-        check(!core.requestJoin(false, mockBridge), "disposed blocks join");
+        check(!core.requestJoin(false), "disposed blocks join");
+
+        // 6. A join token works once in this app, whichever stage sees it first.
+        RTCCore.StageState stage = new RTCCore.StageState();
+        RTCCore.SessionData chosen = call("call-2", "active", "token-1");
+        check(stage.applySession(chosen, mockBridge) && !stage.isJoined(), "applying a session never joins by itself");
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "a new token joins");
+        check(!stage.applySession(chosen, mockBridge) && stage.isJoined() && !stage.takeJoinToken(true), "an update keeps the call");
+        stage.suspend(mockBridge);
+        stage.resume();
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "a paused call waits for a tap");
+        stage.markEnded(mockBridge);
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "an update after Leave never joins");
+        stage.dispose(mockBridge);
+
+        stage = new RTCCore.StageState();
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "going back to a call the person left waits for a tap");
+        stage.applySession(call("call-2", "active", "token-2"), mockBridge);
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "tapping the app's button again joins again");
+        stage.applySession(call("call-3", "active", "token-3"), mockBridge);
+        check(stage.takeJoinToken(true) && stage.requestJoin(false), "another call joins");
+        stage.applySession(chosen, mockBridge);
+        check(!stage.takeJoinToken(true), "going back to an earlier call waits for a tap");
+
+        stage.applySession(call("call-4", "ringing", ""), mockBridge);
+        check(!stage.takeJoinToken(true), "an incoming call waits for an answer");
+        check(!stage.applySession(call("call-4", "active", "token-4"), mockBridge) && stage.takeJoinToken(true),
+                "answering in the app joins the shown call");
+
+        stage.applySession(call("call-5", "active", "token-5"), mockBridge);
+        check(!stage.takeJoinToken(false), "a stage that opens while the app is paused does not join");
+        check(!stage.takeJoinToken(true), "nor when the app is back");
+        stage.applySession(call("call-5", "active", "token-6"), mockBridge);
+        check(stage.requestJoin(false) && !stage.takeJoinToken(true), "a token for a joined call changes nothing");
+        stage.suspend(mockBridge);
+        stage.resume();
+        check(!stage.takeJoinToken(true), "and does not join after a pause");
+        stage.applySession(call("call-6", "ringing", ""), mockBridge);
+        check("ringing".equals(stage.phase()), "someone is calling");
+        stage.applySession(call("call-7", "outgoing", ""), mockBridge);
+        check("ready".equals(stage.phase()) && stage.requestJoin(false), "a call the person started is not incoming");
+        stage.suspend(mockBridge);
+        check("ready".equals(stage.phase()), "nor after a pause while it rings");
+    }
+
+    private static RTCCore.SessionData call(String id, String state, String joinToken) {
+        return new RTCCore.SessionData(
+                id, "room-2", "Call", "direct", "audio", state.equals("outgoing") ? "ringing" : state,
+                1730000000L, 0L, "u1", "Alex", false, false, "Live",
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, state.equals("outgoing"), joinToken,
+                "leave", "", Collections.emptyList());
     }
 }
 `

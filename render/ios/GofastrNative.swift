@@ -454,6 +454,9 @@ struct MobileFailure: Decodable, LocalizedError {
     let fields: [String: String]?
 
     var errorDescription: String? { message }
+    // Only these codes leave the result in doubt. "internal" is a known failure:
+    // Go sends "unknown" when a save may have happened.
+    var outcomeUnknown: Bool { code == "unknown" || code == "pending" }
 }
 
 struct MobileContract: Decodable {
@@ -930,6 +933,7 @@ public final class GofastrNativeRenderer {
         })
         lifecycleObservers.append(NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.suspend()
+            MobileComponentExtensions.leftSinceAction = true
             self?.host.publishVisibility(false)
             self?.lockProtectedScreens()
         })
@@ -3476,11 +3480,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         return next != nil
     }
 
-    /// The form's scroll view ends at the keyboard, so its bounds are the part
-    /// people can see. The keyboard stays up and keeps its field.
-    private func revealFirstFieldError() {
-        guard let scroll = contentScroll, let key = fields.first(where: { showsFieldError($0.key) })?.key,
-              let error = fieldErrors[key], let top = fieldTops[key] else { return }
+    /// Shows the first field with an error, or else the message at the form's
+    /// end. The form's scroll view ends at the keyboard, so its bounds are the
+    /// part people can see. The keyboard stays up and keeps its field.
+    private func revealFormFailure() {
+        guard let scroll = contentScroll else { return }
+        let key = fields.first { showsFieldError($0.key) }?.key ?? ""
+        let error: UIView = fieldErrors[key] ?? status
+        let top = fieldTops[key] ?? error
+        guard error.isDescendant(of: scroll) else { return }
         view.layoutIfNeeded()
         var target = top.convert(top.bounds, to: scroll).union(error.convert(error.bounds, to: scroll)).insetBy(dx: 0, dy: -12)
         let visible = scroll.bounds.inset(by: scroll.adjustedContentInset).height
@@ -4556,6 +4564,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
+        MobileComponentExtensions.leftSinceAction = false
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
@@ -4823,7 +4832,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
         queuedViewActions.removeAll()
         pendingFocusRowID = nil
-        if error.code == "unknown" || error.code == "internal" || error.code == "pending" { operationUnconfirmed = true }
+        if error.outcomeUnknown { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
         showFieldErrors(editor?.fields ?? error.fields ?? [:])
         status.text = failureMessage(error, editor: editor, besideFields: true)
@@ -4838,7 +4847,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             announceFailure(message)
         }
         if screen.form != nil {
-            revealFirstFieldError()
+            revealFormFailure()
         } else {
             showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: message, "code": error.code, "fields": error.fields ?? [:]]))
         }

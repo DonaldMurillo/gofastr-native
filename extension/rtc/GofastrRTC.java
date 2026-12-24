@@ -128,6 +128,8 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                 optStr(payload, "wsUrl"),
                 optStr(payload, "signalingSession"),
                 payload.optBoolean("startVideo", false),
+                payload.optBoolean("outgoing", false),
+                optStr(payload, "joinToken"),
                 optStr(payload, "leaveEvent"),
                 optStr(payload, "endAllEvent"),
                 participants);
@@ -211,6 +213,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
         private final Map<String, ParticipantTileHolder> tileViewsById = new HashMap<>();
         private final List<String> renderedPeerIds = new ArrayList<>();
         private boolean clockRunning;
+        private boolean resumed;
         private boolean pollScheduled;
         private boolean audioConfigured;
 
@@ -403,7 +406,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             host.identifyView(joinButton, "gofastr.rtc.join");
             joinButton.setOnClickListener(v -> {
                 RTCCore.SessionData s = core.session();
-                boolean wantVideo = s != null && !"ringing".equals(s.state) && s.isVideo();
+                boolean wantVideo = s != null && !s.incoming && s.isVideo();
                 joinCall(wantVideo);
             });
 
@@ -482,6 +485,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                 }
                 updateChrome();
                 syncGrid();
+                joinWithToken();
                 return;
             }
 
@@ -504,6 +508,23 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             updateChrome();
             updateTimerLabel();
             syncGrid();
+            joinWithToken();
+        }
+
+        // A new stage is resumed right after it is mounted, unless the app is
+        // paused. Then the token is used up, and the person has to tap.
+        private void joinWithToken() {
+            if (resumed) {
+                takeJoinToken();
+            } else {
+                host.post(this::takeJoinToken);
+            }
+        }
+
+        private void takeJoinToken() {
+            if (core.takeJoinToken(resumed && !host.leftSinceAction())) {
+                joinCall(core.session().startVideo);
+            }
         }
 
         @Override
@@ -511,13 +532,16 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             if (core.isDisposed() || core.session() == null) {
                 return;
             }
+            resumed = true;
             core.resume();
             updateChrome();
             updateTimerLabel();
+            takeJoinToken();
         }
 
         @Override
         public void suspend() {
+            resumed = false;
             stopClock();
             cancelPoll();
             // Fully release all media tracks, peer connections, Go signaling, and audio routing.
@@ -564,26 +588,10 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             host.removeCallbacks(clockTick);
         }
 
-        private void schedulePoll() {
-            if (pollScheduled || core.isDisposed() || !core.isJoined() || core.activeRelaySession().isEmpty()) {
-                return;
-            }
-            pollScheduled = true;
-            host.postDelayed(pollTick, 60L);
-        }
-
-        private void cancelPoll() {
-            pollScheduled = false;
-            host.removeCallbacks(pollTick);
-        }
-
-        private void joinCall(boolean wantVideo) {
-            RTCCore.SessionData session = core.session();
-            if (core.isDisposed() || session == null) {
-                return;
-            }
-            // Start Go signaling asynchronously via signalExecutor rather than on UI thread.
-            RTCCore.Bridge asyncConnectBridge = new RTCCore.Bridge() {
+        // Connects off the UI thread. The executor runs one task at a time, so the
+        // first poll follows the connect.
+        private void startSignaling() {
+            RTCCore.Bridge background = new RTCCore.Bridge() {
                 @Override
                 public String connect(String sigSession) {
                     signalExecutor.execute(() -> bridge.connect(sigSession));
@@ -605,7 +613,30 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     bridge.close(sigSession);
                 }
             };
-            if (!core.requestJoin(wantVideo, asyncConnectBridge)) {
+            if (core.engineReady(background)) {
+                schedulePoll();
+            }
+        }
+
+        private void schedulePoll() {
+            if (pollScheduled || core.isDisposed() || !core.isJoined() || core.activeRelaySession().isEmpty()) {
+                return;
+            }
+            pollScheduled = true;
+            host.postDelayed(pollTick, 60L);
+        }
+
+        private void cancelPoll() {
+            pollScheduled = false;
+            host.removeCallbacks(pollTick);
+        }
+
+        private void joinCall(boolean wantVideo) {
+            RTCCore.SessionData session = core.session();
+            if (core.isDisposed() || session == null) {
+                return;
+            }
+            if (!core.requestJoin(wantVideo)) {
                 updateChrome();
                 return;
             }
@@ -613,9 +644,6 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             startClock();
             configureAudioRouting(core.isSpeakerOn());
             startWebRTCEngine();
-            if (!core.activeRelaySession().isEmpty()) {
-                schedulePoll();
-            }
             seedInitialPeers();
             updateChrome();
             updateTimerLabel();
@@ -764,6 +792,11 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     String err = optStr(res, "error");
                     core.setNoticeText(err.isEmpty() ? "Signaling disconnected" : err);
                     updateChrome();
+                    JSONObject closed = new JSONObject();
+                    closed.put("state", "closed");
+                    closed.put("error", err);
+                    evalEngine("window.__gofastrRTC && window.__gofastrRTC.onGoSignalState("
+                            + RTCCore.escapeJSONForScript(closed.toString()) + ");");
                     return;
                 }
                 String st = optStr(res, "state");
@@ -907,14 +940,15 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             if (!core.isJoined()) {
                 if (session.offlineMode) {
                     timerView.setText("Offline");
-                } else if ("ringing".equals(session.state)) {
+                } else if (session.incoming) {
                     timerView.setText("Incoming");
                 } else {
                     timerView.setText("Not joined");
                 }
                 return;
             }
-            if (!session.offlineMode && "ringing".equals(session.state) && !"connected".equals(phase)) {
+            if (!session.offlineMode && "ringing".equals(session.state) && !"connected".equals(phase)
+                    && !"disconnected".equals(phase)) {
                 timerView.setText("Ringing\u2026");
                 return;
             }
@@ -929,7 +963,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             }
             String phase = core.phase();
             boolean joined = core.isJoined();
-            boolean isRinging = "ringing".equals(session.state);
+            boolean isRinging = session.incoming;
             boolean canJoin = !joined && !"ended".equals(phase) && !session.offlineMode && session.hasSignalingTarget();
 
             String fallbackTitle = session.isHuddle() ? "Huddle" : "Voice Call";
@@ -1003,7 +1037,8 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     statusBg = COLOR_AMBER_SOFT;
                     break;
                 default:
-                    statusText = session.isHuddle() ? "Joining Huddle\u2026" : "Connecting\u2026";
+                    statusText = session.isHuddle() ? "Joining Huddle\u2026"
+                            : ("ringing".equals(session.state) ? "Ringing\u2026" : "Connecting\u2026");
                     statusColor = COLOR_INDIGO;
                     statusBg = COLOR_INDIGO_SOFT;
                     break;
@@ -1367,6 +1402,10 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     }
                     try {
                         JSONObject msg = new JSONObject(rawJson);
+                        if (msg.optBoolean("engineReady", false)) {
+                            startSignaling();
+                            return;
+                        }
                         int ackedSeq = msg.optInt("ackedControlSeq", 0);
                         boolean camBusy = msg.optBoolean("camBusy", false);
                         if (!camBusy && ackedSeq >= flipControlSeq) {
@@ -1471,6 +1510,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     + "const CFG=" + cfgJson + ";"
                     + "const MAX_PEERS=16,MAX_MSG=65536,MAX_SDP=65536,MAX_ICE=4096,MAX_PENDING_ICE=64,MAX_SIG_Q=64,MAX_RETRIES=5;"
                     + "const TERMINAL=new Set([1000,4003,4401,4403,4404,4409,4410]);"
+                    + "const closedNotice=(c)=>({1000:'You are no longer in this call',4404:'This call has ended',4409:'This call is full',4410:'This call has ended',4401:'Sign in again to join this call',4003:'You cannot join this call',4403:'You cannot join this call'})[c]||'Signaling refused (code '+c+')';"
                     + "const postNative=(m)=>{try{window.GofastrRTCBridge&&window.GofastrRTCBridge.postState(JSON.stringify(m));}catch(_){}};"
                     + "const S={ws:null,goOpen:false,dead:false,suspended:!!CFG.suspended,camOpSeq:0,ackedControlSeq:0,camBusy:0,mediaInitialized:false,hasLiveRoster:false,reconnectAttempt:0,reconnectTimer:0,self:null,iceServers:[],peers:new Map(),localStream:new MediaStream(),micTrack:null,camTrack:null,muted:!!CFG.muted,video:!!CFG.startVideo,speaking:false,facingMode:'user',notice:'',audioCtx:null,localLevel:null,levelTimer:0,phase:'connecting'};"
                     + "const gridEl=document.getElementById('grid'),pipEl=document.getElementById('pip'),selfVideoEl=document.getElementById('selfVideo'),audioSinkEl=document.getElementById('audioSink');"
@@ -1500,10 +1540,13 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                     + "async function onSig(d){if(S.dead)return;const p=S.peers.get(d.from);if(!p||!p.pc||!d.data)return;const pc=p.pc;const lp=!p.polite;if(d.type==='offer'||d.type==='answer'){const desc=d.data.sdp||d.data;if(!desc||!desc.type)return;if(typeof desc.sdp==='string'&&desc.sdp.length>MAX_SDP)return;p.sawRemote=true;const coll=(d.type==='offer')&&(p.makingOffer||pc.signalingState!=='stable');if(!lp&&coll)return;p.settingRemoteAnswer=(d.type==='answer');try{if(coll&&pc.signalingState!=='stable'){await pc.setLocalDescription({type:'rollback'});}if(S.dead||p.pc!==pc)return;await pc.setRemoteDescription(desc);if(p.fallbackTimer){clearTimeout(p.fallbackTimer);p.fallbackTimer=0;}while(p.pendingIce.length>0&&p.pc===pc){await pc.addIceCandidate(p.pendingIce.shift()).catch(()=>{});}if(d.type==='offer'&&!S.dead&&p.pc===pc){await pc.setLocalDescription();sendWS({kind:'signal',to:p.id,type:'answer',data:{sdp:pc.localDescription}});}}catch(_){}finally{p.settingRemoteAnswer=false;}return;}if(d.type==='ice'){const c=d.data.candidate||d.data;if(!c)return;let sz=0;try{sz=(typeof c==='string'?c:JSON.stringify(c)).length;}catch(_){return;}if(sz>MAX_ICE)return;if(!pc.remoteDescription){if(p.pendingIce.length<MAX_PENDING_ICE)p.pendingIce.push(c);}else await pc.addIceCandidate(c).catch(()=>{});}}"
                     + "function applyIce(sv){S.iceServers=sv||[];S.peers.forEach((p)=>{if(p.pc&&typeof p.pc.setConfiguration==='function'){try{p.pc.setConfiguration({iceServers:S.iceServers});}catch(_){}}});}"
                     + "function handleEnvelope(raw){if(S.dead||typeof raw!=='string'||raw.length>MAX_MSG)return;let env;try{env=JSON.parse(raw);}catch(_){return;}if(!env||typeof env!=='object')return;S.reconnectAttempt=0;const p=env.payload||{};if(env.type==='snapshot'){S.self=p.self||null;S.hasLiveRoster=true;if(S.notice&&S.notice.startsWith('Signaling'))S.notice='';applyIce(p.iceServers||[]);const keep=new Set();for(const info of(p.peers||[])){keep.add(info.id);upsert(info);}S.peers.forEach((_,id)=>{if(!keep.has(id))removePeer(id);});broadcastStatus();sync();}else if(env.type==='roster'){S.hasLiveRoster=true;const keep=new Set();for(const info of(p.peers||[])){if(S.self&&info.id===S.self.id)continue;keep.add(info.id);upsert(info);}S.peers.forEach((_,id)=>{if(!keep.has(id))removePeer(id);});sync();}else if(env.type==='join'){S.hasLiveRoster=true;upsert(p);sync();}else if(env.type==='leave'){removePeer(p.id);sync();}else if(env.type==='status'){const peer=S.peers.get(p.id);if(peer){peer.status=p.status||{};sync();}}else if(env.type==='iceServers'){applyIce(p.iceServers||[]);}else if(env.type==='signal'){enqueueSig(p);}}"
-                    + "function connect(){if(S.dead||S.suspended||CFG.useGoSignaling||!CFG.wsUrl)return;S.phase=S.reconnectAttempt>0?'reconnecting':'connecting';sync();const ws=new WebSocket(CFG.wsUrl);S.ws=ws;ws.onmessage=(ev)=>{if(S.dead||S.ws!==ws)return;handleEnvelope(ev.data);};ws.onclose=(ev)=>{if(S.dead||S.ws!==ws)return;if(TERMINAL.has(ev.code)){S.phase='disconnected';S.notice='Signaling refused (code '+ev.code+')';sync();return;}if(S.reconnectAttempt>=MAX_RETRIES){S.phase='disconnected';S.notice='Signaling disconnected · reconnect limit reached';sync();return;}S.phase='reconnecting';S.notice='Signaling disconnected · retrying…';sync();S.reconnectTimer=setTimeout(connect,Math.min(8000,600*Math.pow(2,S.reconnectAttempt++)));};}"
-                    + "window.__gofastrRTC={onGoSignal(raw){handleEnvelope(raw);},onGoSignalState(st){if(S.dead||!st)return;S.goOpen=st.state==='open';if(st.state==='reconnecting'){S.phase='reconnecting';S.notice=st.error||'Signaling disconnected · retrying…';sync();}else if(st.state==='closed'){S.phase='disconnected';S.notice=st.error||(st.closeCode?'Signaling refused (code '+st.closeCode+')':'Signaling disconnected');sync();}else if(st.state==='open'){if(S.notice&&S.notice.startsWith('Signaling'))S.notice='';sync();}},setMuted(m,q){S.muted=!!m;if(S.micTrack)S.micTrack.enabled=!S.suspended&&!S.muted;if(S.muted)S.speaking=false;ackControl(q);broadcastStatus();sync();},async setCamera(on,q){const seq=++S.camOpSeq;if(!on){S.video=false;if(S.camTrack){const old=S.camTrack;S.camTrack=null;S.localStream.removeTrack(old);S.peers.forEach((p)=>{if(!p.pc)return;for(const s of p.pc.getSenders()){if(s.track===old)p.pc.removeTrack(s);}});try{old.stop();}catch(_){}selfVideoEl.srcObject=null;}ackControl(q);broadcastStatus();sync();return;}if(S.suspended||!navigator.mediaDevices?.getUserMedia){S.video=false;S.notice='Camera unavailable';ackControl(q);broadcastStatus();sync();return;}S.video=true;S.camBusy++;sync();try{const st=await openCam(S.facingMode,S.facingMode==='environment');if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(st);return;}const tr=st.getVideoTracks()[0];if(!tr){stopStream(st);S.video=false;return;}if(S.camTrack&&S.camTrack!==tr){const prev=S.camTrack;S.localStream.removeTrack(prev);try{prev.stop();}catch(_){}}S.camTrack=tr;S.video=true;S.localStream.addTrack(tr);selfVideoEl.srcObject=new MediaStream([tr]);selfVideoEl.play().catch(()=>{});S.peers.forEach((p)=>{if(p.pc){try{p.pc.addTrack(tr,S.localStream);}catch(_){}}});S.notice='';}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.video=false;S.notice='Camera permission denied or unavailable';}finally{S.camBusy=Math.max(0,S.camBusy-1);ackControl(q);if(!S.dead&&seq===S.camOpSeq){broadcastStatus();sync();}else if(!S.dead){sync();}}},async flipCamera(q){const seq=++S.camOpSeq;const pf=S.facingMode;const nf=pf==='user'?'environment':'user';if(!S.camTrack||!navigator.mediaDevices?.getUserMedia){S.facingMode=nf;ackControl(q);sync();return;}const old=S.camTrack;const senders=[];S.peers.forEach((p)=>{if(!p.pc)return;for(const s of p.pc.getSenders()){if(s.track===old)senders.push({pc:p.pc,sender:s});}});S.camTrack=null;S.localStream.removeTrack(old);selfVideoEl.srcObject=null;try{old.stop();}catch(_){}S.facingMode=nf;S.camBusy++;sync();const attach=(nt)=>{S.camTrack=nt;S.video=true;S.localStream.addTrack(nt);for(const e of senders){e.sender.replaceTrack(nt).catch(()=>{});}selfVideoEl.srcObject=new MediaStream([nt]);selfVideoEl.play().catch(()=>{});};try{await waitMs(120);if(S.dead||S.suspended||seq!==S.camOpSeq)return;const st=await openCam(nf,true);if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(st);return;}const nt=st.getVideoTracks()[0];if(!nt){stopStream(st);throw new Error('no video');}attach(nt);S.notice='';}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.facingMode=pf;try{await waitMs(120);if(S.dead||S.suspended||seq!==S.camOpSeq)return;const fb=await openCam(pf,false);if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(fb);return;}const rt=fb.getVideoTracks()[0];if(rt){attach(rt);S.notice='Unable to switch camera';}else{stopStream(fb);S.video=false;for(const e of senders){try{e.pc.removeTrack(e.sender);}catch(_){}}S.notice='Camera unavailable';broadcastStatus();}}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.video=false;for(const e of senders){try{e.pc.removeTrack(e.sender);}catch(_){}}S.notice='Camera unavailable';broadcastStatus();}}finally{S.camBusy=Math.max(0,S.camBusy-1);ackControl(q);if(!S.dead)sync();}},hangup(){if(S.dead)return;S.dead=true;S.camOpSeq++;clearTimeout(S.reconnectTimer);clearInterval(S.levelTimer);const ws=S.ws;S.ws=null;try{ws&&ws.close(1000,'hangup');}catch(_){}S.peers.forEach((_,id)=>removePeer(id));for(const t of S.localStream.getTracks()){try{t.stop();}catch(_){}}S.micTrack=null;S.camTrack=null;S.localLevel=null;selfVideoEl.srcObject=null;try{S.audioCtx&&S.audioCtx.close();}catch(_){}}};"
+                    // The room closed the connection for good. The call is over, so nothing
+                    // may keep the microphone or camera until the person leaves.
+                    + "function releaseMedia(){S.suspended=true;S.camOpSeq++;for(const t of S.localStream.getTracks()){try{t.stop();}catch(_){}S.localStream.removeTrack(t);}S.micTrack=null;S.camTrack=null;S.localLevel=null;S.speaking=false;S.muted=true;S.video=false;selfVideoEl.srcObject=null;S.peers.forEach((_,id)=>removePeer(id));}"
+                    + "function connect(){if(S.dead||S.suspended||CFG.useGoSignaling||!CFG.wsUrl)return;S.phase=S.reconnectAttempt>0?'reconnecting':'connecting';sync();const ws=new WebSocket(CFG.wsUrl);S.ws=ws;ws.onmessage=(ev)=>{if(S.dead||S.ws!==ws)return;handleEnvelope(ev.data);};ws.onclose=(ev)=>{if(S.dead||S.ws!==ws)return;if(TERMINAL.has(ev.code)){S.phase='disconnected';S.notice=closedNotice(ev.code);releaseMedia();sync();return;}if(S.reconnectAttempt>=MAX_RETRIES){S.phase='disconnected';S.notice='Signaling disconnected · reconnect limit reached';releaseMedia();sync();return;}S.phase='reconnecting';S.notice='Signaling disconnected · retrying…';sync();S.reconnectTimer=setTimeout(connect,Math.min(8000,600*Math.pow(2,S.reconnectAttempt++)));};}"
+                    + "window.__gofastrRTC={onGoSignal(raw){handleEnvelope(raw);},onGoSignalState(st){if(S.dead||!st)return;S.goOpen=st.state==='open';if(st.state==='reconnecting'){S.phase='reconnecting';S.notice=st.error||'Signaling disconnected · retrying…';sync();}else if(st.state==='closed'){S.phase='disconnected';S.notice=st.error||(st.closeCode?closedNotice(st.closeCode):'Signaling disconnected');releaseMedia();sync();}else if(st.state==='open'){if(S.notice&&S.notice.startsWith('Signaling'))S.notice='';sync();}},setMuted(m,q){S.muted=!!m;if(S.micTrack)S.micTrack.enabled=!S.suspended&&!S.muted;if(S.muted)S.speaking=false;ackControl(q);broadcastStatus();sync();},async setCamera(on,q){const seq=++S.camOpSeq;if(!on){S.video=false;if(S.camTrack){const old=S.camTrack;S.camTrack=null;S.localStream.removeTrack(old);S.peers.forEach((p)=>{if(!p.pc)return;for(const s of p.pc.getSenders()){if(s.track===old)p.pc.removeTrack(s);}});try{old.stop();}catch(_){}selfVideoEl.srcObject=null;}ackControl(q);broadcastStatus();sync();return;}if(S.suspended||!navigator.mediaDevices?.getUserMedia){S.video=false;S.notice='Camera unavailable';ackControl(q);broadcastStatus();sync();return;}S.video=true;S.camBusy++;sync();try{const st=await openCam(S.facingMode,S.facingMode==='environment');if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(st);return;}const tr=st.getVideoTracks()[0];if(!tr){stopStream(st);S.video=false;return;}if(S.camTrack&&S.camTrack!==tr){const prev=S.camTrack;S.localStream.removeTrack(prev);try{prev.stop();}catch(_){}}S.camTrack=tr;S.video=true;S.localStream.addTrack(tr);selfVideoEl.srcObject=new MediaStream([tr]);selfVideoEl.play().catch(()=>{});S.peers.forEach((p)=>{if(p.pc){try{p.pc.addTrack(tr,S.localStream);}catch(_){}}});S.notice='';}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.video=false;S.notice='Camera permission denied or unavailable';}finally{S.camBusy=Math.max(0,S.camBusy-1);ackControl(q);if(!S.dead&&seq===S.camOpSeq){broadcastStatus();sync();}else if(!S.dead){sync();}}},async flipCamera(q){const seq=++S.camOpSeq;const pf=S.facingMode;const nf=pf==='user'?'environment':'user';if(!S.camTrack||!navigator.mediaDevices?.getUserMedia){S.facingMode=nf;ackControl(q);sync();return;}const old=S.camTrack;const senders=[];S.peers.forEach((p)=>{if(!p.pc)return;for(const s of p.pc.getSenders()){if(s.track===old)senders.push({pc:p.pc,sender:s});}});S.camTrack=null;S.localStream.removeTrack(old);selfVideoEl.srcObject=null;try{old.stop();}catch(_){}S.facingMode=nf;S.camBusy++;sync();const attach=(nt)=>{S.camTrack=nt;S.video=true;S.localStream.addTrack(nt);for(const e of senders){e.sender.replaceTrack(nt).catch(()=>{});}selfVideoEl.srcObject=new MediaStream([nt]);selfVideoEl.play().catch(()=>{});};try{await waitMs(120);if(S.dead||S.suspended||seq!==S.camOpSeq)return;const st=await openCam(nf,true);if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(st);return;}const nt=st.getVideoTracks()[0];if(!nt){stopStream(st);throw new Error('no video');}attach(nt);S.notice='';}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.facingMode=pf;try{await waitMs(120);if(S.dead||S.suspended||seq!==S.camOpSeq)return;const fb=await openCam(pf,false);if(S.dead||S.suspended||seq!==S.camOpSeq){stopStream(fb);return;}const rt=fb.getVideoTracks()[0];if(rt){attach(rt);S.notice='Unable to switch camera';}else{stopStream(fb);S.video=false;for(const e of senders){try{e.pc.removeTrack(e.sender);}catch(_){}}S.notice='Camera unavailable';broadcastStatus();}}catch(_){if(S.dead||seq!==S.camOpSeq)return;S.video=false;for(const e of senders){try{e.pc.removeTrack(e.sender);}catch(_){}}S.notice='Camera unavailable';broadcastStatus();}}finally{S.camBusy=Math.max(0,S.camBusy-1);ackControl(q);if(!S.dead)sync();}},hangup(){if(S.dead)return;S.dead=true;S.camOpSeq++;clearTimeout(S.reconnectTimer);clearInterval(S.levelTimer);const ws=S.ws;S.ws=null;try{ws&&ws.close(1000,'hangup');}catch(_){}S.peers.forEach((_,id)=>removePeer(id));for(const t of S.localStream.getTracks()){try{t.stop();}catch(_){}}S.micTrack=null;S.camTrack=null;S.localLevel=null;selfVideoEl.srcObject=null;try{S.audioCtx&&S.audioCtx.close();}catch(_){}}};"
                     + "S.levelTimer=setInterval(()=>{if(S.dead||S.suspended)return;let ch=false;const ln=!S.muted&&!!S.micTrack&&isLoud(S.localLevel);if(ln!==S.speaking){S.speaking=ln;broadcastStatus();ch=true;}S.peers.forEach((p)=>{const ld=!p.status?.muted&&isLoud(p.level);if(ld!==p.speaking){p.speaking=ld;ch=true;}});if(ch)sync();},220);"
-                    + "acquire(!!CFG.startVideo).finally(()=>{if(!S.dead&&!S.suspended)connect();});"
+                    + "acquire(!!CFG.startVideo).finally(()=>{if(S.dead||S.suspended)return;try{window.GofastrRTCBridge&&window.GofastrRTCBridge.postState('{\"engineReady\":true}');}catch(_){}connect();});"
                     + "})();"
                     + "</script></body></html>";
         }

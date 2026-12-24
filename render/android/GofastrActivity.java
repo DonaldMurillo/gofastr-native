@@ -89,6 +89,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean backendAcquired;
     private boolean eventSource;
     private boolean appVisible;
+    private boolean leftSinceAction=true;
     private AppEventRelay events;
     private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
     private boolean acceptsReplies;
@@ -768,6 +769,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     @Override protected void onPause() {
         clipboardGeneration++;
         keepAwake.pause();
+        leftSinceAction=true;
         foreground=false;
         main.removeCallbacks(geofenceMaintenance);
         endForegroundScreen();
@@ -1847,6 +1849,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         JSONObject extras=JSON.object("action",action);
         mutate(f,"action",extras,extra,null,rejected);
     }
+    @Override public boolean leftSinceAction() { return leftSinceAction; }
     BooleanSupplier foregroundAction(Object owner, long generation) {
         Frame frame = current;
         if (frame == null || owner != frame) return () -> false;
@@ -1880,6 +1883,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     // which is too early for anything the handler may still reject.
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
+        if("action".equals(kind))leftSinceAction=!foreground;
         // A pause or screen change ends the action's foreground authority.
         boolean activeWindow = foreground && (android.os.Build.VERSION.SDK_INT < 29 || topResumed);
         long actionGeneration = activeWindow && "action".equals(kind) ? foregroundGeneration : -1;

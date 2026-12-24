@@ -88,22 +88,47 @@ func TestStreamDoesNotFallBehind(t *testing.T) {
 
 func TestEchoGuard(t *testing.T) {
 	g := echoGuard{gain: 1}
-	quiet := frame(1000)
-	g.apply(quiet)
-	if quiet[FrameSamples-1] != 1000 {
-		t.Fatal("changed the microphone while nobody else spoke")
+	now := time.Unix(100, 0)
+	sent := func(level int16) int16 {
+		pcm := frame(level)
+		g.apply(pcm, now)
+		return pcm[FrameSamples-1]
 	}
-	g.heard(8000)
-	echo := frame(1000)
-	g.apply(echo)
-	if echo[FrameSamples-1] > 100 {
-		t.Fatalf("let the echo through at %d", echo[FrameSamples-1])
+	// One 20 ms block: the others at far, this microphone at near.
+	block := func(far, near int16) int16 {
+		now = now.Add(20 * time.Millisecond)
+		g.heard(float64(far), now)
+		return sent(near)
+	}
+	if got := sent(1000); got != 1000 {
+		t.Fatalf("changed the microphone to %d while nobody else spoke", got)
+	}
+	// A loud syllable, then quieter ones. The echo arrives late, so it goes on
+	// after the others stop.
+	for i := range 60 {
+		far := int16(8000)
+		if i > 5 {
+			far = 5000
+		}
+		if got := block(far, 1000); got > 100 {
+			t.Fatalf("let the echo through at %d in block %d", got, i)
+		}
+	}
+	for i := range 15 {
+		if got := block(0, 2000); got > 200 {
+			t.Fatalf("let the echo through at %d, %d ms after the others stopped", got, 20*i+20)
+		}
+	}
+	for range 10 {
+		block(0, 1000)
+	}
+	if got := block(0, 1000); got != 1000 {
+		t.Fatalf("still held the microphone at %d half a second after the others stopped", got)
 	}
 	for range 4 {
-		g.apply(frame(7000))
+		block(8000, 7000)
 	}
-	louder := frame(7000)
-	if g.apply(louder); louder[FrameSamples-1] != 7000 {
-		t.Fatalf("held back someone who talks over the others: %d", louder[FrameSamples-1])
+	if got := block(8000, 7000); got != 7000 {
+		t.Fatalf("held back someone who talks over the others: %d", got)
 	}
 }

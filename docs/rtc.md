@@ -62,6 +62,8 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `WSURL` | `wsUrl` | Optional credential-free `wss://` (or loopback `ws://`) URL without userinfo, fragments, or credential query parameters (`token`, `access_token`, `auth`, `key`, `secret`, `password`, `jwt`, `session`, `bearer`). |
 | `SignalingSession` | `signalingSession` | Optional opaque Go signaling token (`rtc-<hex>`, validated as `behavior.SafeToken`). |
 | `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
+| `Outgoing` | `outgoing` | The viewer started this call. While it rings, the stage offers **Join** instead of **Answer** and **Decline**. |
+| `JoinToken` | `joinToken` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
 
@@ -104,9 +106,9 @@ Component payloads and WebSocket URLs never carry bearer tokens or secrets:
 
 ## Explicit Answer and Join gate
 
-Mounting or updating `gofastr.rtc/v1` never calls `getUserMedia` or opens
-signaling automatically—including when `state` is `"ringing"`, `"connecting"`,
-or `"active"`:
+Without a new `JoinToken`, mounting or updating `gofastr.rtc/v1` never calls
+`getUserMedia` or opens signaling, also when `state` is `"ringing"`,
+`"connecting"` or `"active"`:
 
 - When `state` is `"ringing"`, all three adapters start in an incoming-call gate
   with explicit **Answer** (and **Answer Video** for video calls) and
@@ -115,6 +117,9 @@ or `"active"`:
   Call** or **Join Huddle** control alongside **Leave**/**End**.
 - Media capture and signaling begin only after the user explicitly taps
   **Answer**, **Answer Video**, **Join Call**, or **Join Huddle**.
+- Signaling connects after the microphone is ready or refused. A room sends its
+  people and their offers as soon as you connect, and an answer without the
+  microphone would carry no sound.
 - On iOS, `WKWebView`'s media capture permission delegate requires all three of:
   an explicit user join, main-frame origin match on `https://rtc.gofastr.local`,
   and the required `Info.plist` purpose string (`NSMicrophoneUsageDescription`,
@@ -124,6 +129,40 @@ or `"active"`:
   `AudioManager` routing. On iOS, entering the background similarly tears down
   the `WKWebView`, stops tracks, closes Go signaling, and deactivates
   `AVAudioSession`.
+
+### Joining without a second tap
+
+When the person starts, answers or joins a call with a button in your app, get a
+token in that button's action handler with `rtc.NewJoinToken(sessionID)`. Keep it
+with the call and pass it as `Session.JoinToken` each time you render the stage.
+The stage then joins when it appears, or at once if it is already showing the
+call, with the camera if `StartVideo` is set.
+
+A token stands for one tap:
+
+- The stage uses it up when it first sees it. After **Leave**, a pause in the
+  background, going back to the stage or a reload, joining again takes a tap: on
+  the stage's own button, or on your button, which gets a new token.
+- It is also used up when the stage opens while the app is in the background, or
+  when the app was there since the person's last action. A slow answer to a tap
+  then does not open the microphone when the person comes back. The same goes for
+  a page that was loaded again, or an activity Android made again, in between.
+- On WebView it needs `localStorage`. When site data is blocked or full, the
+  person taps **Join** on the stage.
+- It works for one `ID`, for two minutes, in the process that made it. `Block`
+  leaves out any other token. A route Android restores after a restart does not
+  join by itself.
+
+Do not make tokens, or start calls, in the stage's `Screen` function: Go renders a
+screen again before each of its actions, so **End** would start another call. For the same reason, register
+the signaling session once per call and pass the same `SignalingSession` each
+time. A new one disconnects a running call.
+
+To show that the other person hung up, give the stage's route a `Watch` and return
+a different screen once the call is over. The room closes the connection with code
+`1000` both when a call ends and when the person joins from another device. The
+stage then says so. It releases the microphone and camera whenever signaling
+closes for good, also when reconnecting gave up.
 
 ## Runtime bounds
 
@@ -213,8 +252,9 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
 - On macOS the terminal program asks for the microphone, not your app. If access
   was refused, macOS sends silence and no error.
 - There is no echo removal. The microphone is turned down while the others are
-  louder than it, so someone on speakers does not send voices back. Headphones
-  work best.
+  louder than it and for 0.4 seconds after, so someone on speakers does not send
+  voices back. A quiet reply right after someone stops can lose its first word.
+  Headphones do not change this.
 - Without a microphone the call goes on and the others see the person as muted.
 - On Linux, `State.Microphone` and `State.Speaker` also say when the audio server
   stops during a call. The devices are not opened again: to get sound back,

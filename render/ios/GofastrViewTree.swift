@@ -1337,7 +1337,8 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func buildButtonMounted(_ node: MobileViewNode) -> (UIButton, () -> Void) {
-        let btn = UIButton(type: .system)
+        let btn = MobilePaddedButton(type: .system)
+        btn.padding = node.style?.padding
         btn.setTitle(node.label ?? "", for: .normal)
         btn.isEnabled = node.disabled != true
         if let lbl = btn.titleLabel {
@@ -1467,6 +1468,7 @@ final class MobileViewTreeHost: UIView {
                 m.paddingConstraints[1].constant = CGFloat(pad?.leading ?? 0)
                 m.paddingConstraints[2].constant = -CGFloat(pad?.trailing ?? 0)
                 m.paddingConstraints[3].constant = -CGFloat(pad?.bottom ?? 0)
+                (m.innerView as? MobilePaddedButton)?.padding = pad
             }
             applyWrapperStyle(m, wrapper: wrapper, style: next.style)
         }
@@ -3384,6 +3386,19 @@ final class MobileViewTreeHost: UIView {
 }
 
 // MARK: - Styled + Touch-Guarded Node Container
+
+/// A button that also reacts to touches on the padding drawn around it.
+private final class MobilePaddedButton: UIButton {
+    var padding: MobileViewEdgeInsets?
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        let leading = -CGFloat(padding?.leading ?? 0), trailing = -CGFloat(padding?.trailing ?? 0)
+        let mirrored = effectiveUserInterfaceLayoutDirection == .rightToLeft
+        return bounds.inset(by: UIEdgeInsets(
+            top: -CGFloat(padding?.top ?? 0), left: mirrored ? trailing : leading,
+            bottom: -CGFloat(padding?.bottom ?? 0), right: mirrored ? leading : trailing)).contains(point)
+    }
+}
 
 private final class MobilePassthroughView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {

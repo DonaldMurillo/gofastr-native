@@ -525,6 +525,38 @@ enum ViewPrimitiveChecks {
         precondition(sizingScroll.isScrollEnabled, "a smaller viewport must enable scrolling without a content size change")
     }
 
+    /// A button reacts on its padding too, also after a patch changes it.
+    static func checkButtonPadding(mirrored: Bool) {
+        let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+        func mount(_ leading: Int, _ trailing: Int) -> UIView {
+            host.reconcile(node("""
+            {"kind":"vstack","align":"start","children":[
+              {"id":"go","kind":"button","label":"Go","action":"go",
+               "style":{"padding":{"top":8,"leading":\(leading),"bottom":8,"trailing":\(trailing)},"background":{"solidHex":"#336699"}}}]}
+            """), components: [])
+            for view in [host] + all(host) {
+                view.semanticContentAttribute = mirrored ? .forceRightToLeft : .forceLeftToRight
+                view.setNeedsLayout()
+            }
+            host.layoutIfNeeded()
+            guard let button = all(host).compactMap({ $0 as? UIButton }).first else { fatalError("the button must mount") }
+            return button
+        }
+        for (leading, trailing) in [(13, 13), (30, 6)] {
+            let button = mount(leading, trailing)
+            let (left, right) = mirrored ? (trailing, leading) : (leading, trailing)
+            let drawn = button.convert(button.bounds, to: host).inset(by: UIEdgeInsets(
+                top: -8, left: -CGFloat(left), bottom: -8, right: -CGFloat(right)))
+            for point in [CGPoint(x: drawn.minX + 1, y: drawn.minY + 1), CGPoint(x: drawn.maxX - 1, y: drawn.maxY - 1),
+                          CGPoint(x: drawn.midX, y: drawn.midY)] {
+                precondition(host.hitTest(point, with: nil) === button, "a tap at \(point) in \(drawn) must reach the button")
+            }
+            for x in [drawn.minX - 2, drawn.maxX + 2] {
+                precondition(host.hitTest(CGPoint(x: x, y: drawn.midY), with: nil) !== button, "a tap beside the button must miss it")
+            }
+        }
+    }
+
     /// DragSource.HoldDelayMs swaps pan-to-drag for a long press, and
     /// ExtractFromID dims and shrinks the named node during the drag and puts
     /// back its own alpha and transform when the drag ends or is cancelled.
@@ -608,6 +640,8 @@ enum ViewPrimitiveChecks {
     static func main() {
         checkDrawOverlay()
         checkScrollViews()
+        checkButtonPadding(mirrored: false)
+        checkButtonPadding(mirrored: true)
         checkDragHoldAndExtract()
         let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 1600))
         host.reducesMotion = { true }
