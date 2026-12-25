@@ -103,7 +103,7 @@ jobs:
           macos_uikit=$(has_match 'gofastr-native/render/ios$')
           macos_canvas=$(has_match 'gofastr-native/extension/canvas$')
           macos_blockeditor=$(has_match 'gofastr-native/extension/blockeditor$')
-          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|medialibrary|wallet|transfers|health|watch|car|blockeditor|rtc))$')
+          macos_extensions=$(has_match 'gofastr-native/(cmd/gofastr-native|extension/(camera|canvas|medialibrary|wallet|transfers|health|watch|car|blockeditor|rtc))$')
 
           {
             echo "all=false"
@@ -381,13 +381,20 @@ jobs:
             go-ext-${{ runner.os }}-
             go-test-${{ runner.os }}-
 
+      - name: Java and Android SDK version
+        id: java-ver
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          ver=$( (javac -version 2>&1; ls -1 "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/platforms" 2>/dev/null | sort) | sha256sum | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+
       - name: Java renderer cache (restore)
         id: java-cache
         if: steps.gate.outputs.run == 'true'
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
-          key: java-renderer-v1-${{ runner.os }}-${{ hashFiles('render/android/*.java') }}
+          key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -427,12 +434,12 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
-          key: java-renderer-v1-${{ runner.os }}-${{ hashFiles('render/android/*.java') }}
+          key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
 
   test-cli:
     # cmd/gofastr-native carries ~500 tests (~200 JVM/codegen); with memoized
     # gobind outputs, cached multi-scenario Java fixtures, and parallel JVM
-    # subtests, 2 shards keep Linux wall clock under ~1.5 minutes while saving
+    # subtests, 2 shards keep Linux wall clock around ~2.3 minutes while saving
     # a full runner VM.
     name: test · cli (${{ matrix.shard }}/2)
     needs: scope
@@ -992,6 +999,7 @@ jobs:
           set -euo pipefail
           all_ext_pkgs=(
             ./extension/camera
+            ./extension/canvas
             ./extension/medialibrary
             ./extension/wallet
             ./extension/transfers

@@ -155,23 +155,67 @@ func (p *PrecompiledRenderer) Classpath() string {
 }
 
 // CompileExtras compiles extraSources against the precompiled renderer classes
-// and Android SDK jar, returning the output classes directory.
+// and Android SDK jar, returning the output classes directory. It also fails if
+// any compiled class collides with a class already defined by render/android,
+// matching the duplicate-class check of a combined javac invocation.
 func (p *PrecompiledRenderer) CompileExtras(ctx context.Context, t *testing.T, extraJavacArgs []string, extraSources ...string) string {
 	t.Helper()
 	classes := filepath.Join(t.TempDir(), "classes")
-	if err := os.MkdirAll(classes, 0o700); err != nil {
-		t.Fatal(err)
+	if err := p.compileExtras(ctx, classes, extraJavacArgs, extraSources...); err != nil {
+		t.Fatalf("%v", err)
+	}
+	return classes
+}
+
+func (p *PrecompiledRenderer) compileExtras(ctx context.Context, classesDir string, extraJavacArgs []string, extraSources ...string) error {
+	if err := os.MkdirAll(classesDir, 0o700); err != nil {
+		return err
 	}
 	args := []string{"--release", "11", "-encoding", "UTF-8"}
 	args = append(args, extraJavacArgs...)
-	args = append(args, "-classpath", p.Classpath(), "-d", classes)
+	args = append(args, "-classpath", p.Classpath(), "-d", classesDir)
 	args = append(args, extraSources...)
 	cmd := exec.CommandContext(ctx, p.Javac, args...)
 	cmd.WaitDelay = commandWaitDelay
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("javac against android-%d failed: %v\n%s", p.API, err, output)
+		return fmt.Errorf("javac against android-%d failed: %w\n%s", p.API, err, output)
 	}
-	return classes
+	if err := checkDuplicateClasses(p.ClassesDir, classesDir); err != nil {
+		return fmt.Errorf("javac against android-%d: %w", p.API, err)
+	}
+	return nil
+}
+
+// checkDuplicateClasses reports an error if extraClassesDir contains any .class
+// file whose relative path already exists in rendererClassesDir.
+func checkDuplicateClasses(rendererClassesDir, extraClassesDir string) error {
+	var dupes []string
+	err := filepath.WalkDir(extraClassesDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".class") {
+			return nil
+		}
+		rel, err := filepath.Rel(extraClassesDir, path)
+		if err != nil {
+			return err
+		}
+		if info, err := os.Stat(filepath.Join(rendererClassesDir, rel)); err == nil && !info.IsDir() {
+			className := strings.TrimSuffix(filepath.ToSlash(rel), ".class")
+			className = strings.ReplaceAll(className, "/", ".")
+			dupes = append(dupes, className)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(dupes) > 0 {
+		slices.Sort(dupes)
+		return fmt.Errorf("duplicate class already defined by render/android: %s", strings.Join(dupes, ", "))
+	}
+	return nil
 }
 
 // RequireRenderer ensures javac and an Android SDK platform >= minAPI are
@@ -198,6 +242,10 @@ func RequireRenderer(ctx context.Context, t *testing.T, minAPI int) *Precompiled
 }
 
 func prepareRenderer(ctx context.Context, javac, ver, androidJar string, api int) (*PrecompiledRenderer, error) {
+	return prepareRendererFromFS(ctx, javac, ver, androidJar, api, renderandroid.Sources)
+}
+
+func prepareRendererFromFS(ctx context.Context, javac, ver, androidJar string, api int, sourcesFS fs.FS) (*PrecompiledRenderer, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, defaultPrepareTimeout)
@@ -207,7 +255,7 @@ func prepareRenderer(ctx context.Context, javac, ver, androidJar string, api int
 	if err != nil {
 		return nil, fmt.Errorf("stat %s: %w", androidJar, err)
 	}
-	names, err := fs.Glob(renderandroid.Sources, "*.java")
+	names, err := fs.Glob(sourcesFS, "*.java")
 	if err != nil {
 		return nil, fmt.Errorf("list render/android sources: %w", err)
 	}
@@ -223,12 +271,12 @@ func prepareRenderer(ctx context.Context, javac, ver, androidJar string, api int
 		_, _ = h.Write([]byte(s))
 		_, _ = h.Write([]byte{0})
 	}
-	writePart("v1")
+	writePart("v2")
 	writePart(ver)
 	writePart(strconv.Itoa(api))
 	writePart(strconv.FormatInt(jarInfo.Size(), 10))
 	for _, name := range names {
-		data, err := renderandroid.Sources.ReadFile(name)
+		data, err := fs.ReadFile(sourcesFS, name)
 		if err != nil {
 			return nil, fmt.Errorf("read render/android/%s: %w", name, err)
 		}
@@ -248,12 +296,21 @@ func prepareRenderer(ctx context.Context, javac, ver, androidJar string, api int
 	readyPath := filepath.Join(entryDir, "ready")
 
 	entryReady := func() bool {
-		info, err := os.Stat(readyPath)
-		if err != nil || !info.Mode().IsRegular() {
+		raw, err := os.ReadFile(readyPath)
+		if err != nil {
 			return false
 		}
-		cinfo, err := os.Stat(classesDir)
-		return err == nil && cinfo.IsDir()
+		lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+		if len(lines) == 0 || lines[0] == "" {
+			return false
+		}
+		for _, rel := range lines {
+			info, err := os.Stat(filepath.Join(classesDir, filepath.FromSlash(rel)))
+			if err != nil || info.IsDir() {
+				return false
+			}
+		}
+		return true
 	}
 	result := func() *PrecompiledRenderer {
 		return &PrecompiledRenderer{
@@ -327,17 +384,57 @@ func prepareRenderer(ctx context.Context, javac, ver, androidJar string, api int
 		return nil, compileErr
 	}
 	// Remove materialized sources before publishing so the cached entry holds
-	// only compiled .class files and the ready sentinel.
+	// only compiled .class files and the ready manifest.
 	_ = os.RemoveAll(srcDir)
-	if err := os.WriteFile(filepath.Join(tmpDir, "ready"), []byte("ok\n"), 0o600); err != nil {
+	classFiles, err := listClassFiles(tmpClasses)
+	if err != nil {
 		return nil, err
 	}
-	_ = os.RemoveAll(entryDir)
+	if len(classFiles) == 0 {
+		return nil, fmt.Errorf("javac produced no .class files")
+	}
+	if err := os.WriteFile(filepath.Join(tmpDir, "ready"), []byte(strings.Join(classFiles, "\n")+"\n"), 0o600); err != nil {
+		return nil, err
+	}
+	// Publish non-destructively: never remove an already-ready entry that
+	// another process may be reading.
+	if entryReady() {
+		return result(), nil
+	}
 	if err := os.Rename(tmpDir, entryDir); err != nil {
 		if entryReady() {
 			return result(), nil
 		}
-		return nil, err
+		_ = os.RemoveAll(entryDir)
+		if err2 := os.Rename(tmpDir, entryDir); err2 != nil {
+			if entryReady() {
+				return result(), nil
+			}
+			return nil, err2
+		}
 	}
 	return result(), nil
+}
+
+func listClassFiles(classesDir string) ([]string, error) {
+	var out []string
+	err := filepath.WalkDir(classesDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".class") {
+			return nil
+		}
+		rel, err := filepath.Rel(classesDir, path)
+		if err != nil {
+			return err
+		}
+		out = append(out, filepath.ToSlash(rel))
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(out)
+	return out, nil
 }
