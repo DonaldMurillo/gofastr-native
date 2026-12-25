@@ -623,6 +623,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
+          restore-keys: |
+            swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}-partial-
 
       - name: Swift SDK module cache (restore)
         id: swift-modcache
@@ -631,6 +633,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
           key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}-partial-
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -647,6 +651,7 @@ jobs:
         run: go vet ./internal/swiftcheck/... ./render/desktop/... ./render/macos/...
 
       - name: Desktop and AppKit renderer tests
+        id: test
         if: steps.gate.outputs.run == 'true'
         run: go test -count=1 -timeout=12m ./internal/swiftcheck ./render/desktop/... ./render/macos/...
 
@@ -666,6 +671,8 @@ jobs:
       - name: Prepare Swift caches for save (main only)
         id: swift-save
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
           rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
           has_obj=false
@@ -676,22 +683,27 @@ jobs:
           if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/macosx" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/macosx" -type f -print -quit)" ]; then
             has_mod=true
           fi
+          key_suffix=""
+          if [ "$TEST_OUTCOME" != success ]; then
+            key_suffix="-partial-${GITHUB_SHA}"
+          fi
           echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
           echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
+          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
+          key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
-          key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}
+          key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
 
   macos-uikit-opt:
     # Runs both optimized UIKit simulator compiles (dylib + WMO object check)
@@ -755,6 +767,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
           key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}-partial-
 
       - uses: actions/setup-go@v7
         if: steps.gate.outputs.run == 'true'
@@ -763,6 +777,7 @@ jobs:
           cache: false
 
       - name: Optimized UIKit simulator library and WMO compiles
+        id: test
         if: steps.gate.outputs.run == 'true'
         run: >-
           go test -v -count=1 -timeout=12m ./render/ios
@@ -771,19 +786,26 @@ jobs:
       - name: Prepare Swift caches for save (main only)
         id: swift-save
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
           has_mod=false
           if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" -type f -print -quit)" ]; then
             has_mod=true
           fi
+          key_suffix=""
+          if [ "$TEST_OUTCOME" != success ]; then
+            key_suffix="-partial-${GITHUB_SHA}"
+          fi
           echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
+          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
-          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
+          key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
 
   macos-uikit:
     # Runs all render/ios Mac Catalyst runtime/contract checks alongside canvas
@@ -859,6 +881,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
+          restore-keys: |
+            swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}-partial-
 
       - name: Swift SDK module cache (restore)
         id: swift-modcache
@@ -867,6 +891,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
           key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}-partial-
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -879,6 +905,7 @@ jobs:
           cache: false
 
       - name: UIKit Mac Catalyst runtime, canvas, and blockeditor checks
+        id: test
         if: steps.gate.outputs.run == 'true'
         env:
           RUN_UIKIT: ${{ steps.gate.outputs.run_uikit }}
@@ -908,6 +935,8 @@ jobs:
       - name: Prepare Swift caches for save (main only)
         id: swift-save
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
           rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
           has_obj=false
@@ -918,22 +947,27 @@ jobs:
           if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" -type f -print -quit)" ]; then
             has_mod=true
           fi
+          key_suffix=""
+          if [ "$TEST_OUTCOME" != success ]; then
+            key_suffix="-partial-${GITHUB_SHA}"
+          fi
           echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
           echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
+          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
-          key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}
+          key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
 
   macos-extensions:
     # Runs the iOS extension SDK compiles, independent-component UIKit check,
@@ -1008,6 +1042,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
+          restore-keys: |
+            swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}-partial-
 
       - name: Swift SDK module cache (restore)
         id: swift-modcache
@@ -1016,6 +1052,8 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
           key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}
+          restore-keys: |
+            swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}-partial-
 
       - name: Age restored Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
@@ -1028,6 +1066,7 @@ jobs:
           cache: false
 
       - name: Extension, independent-component, and App Store bundle checks
+        id: test
         if: steps.gate.outputs.run == 'true'
         run: |
           set -euo pipefail
@@ -1098,6 +1137,8 @@ jobs:
       - name: Prepare Swift caches for save (main only)
         id: swift-save
         if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        env:
+          TEST_OUTCOME: ${{ steps.test.outcome }}
         run: |
           rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
           has_obj=false
@@ -1108,19 +1149,24 @@ jobs:
           if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache" -type f -print -quit)" ]; then
             has_mod=true
           fi
+          key_suffix=""
+          if [ "$TEST_OUTCOME" != success ]; then
+            key_suffix="-partial-${GITHUB_SHA}"
+          fi
           echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
           echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
+          echo "key_suffix=$key_suffix" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
-          key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
+          key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
-          key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}
+          key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
