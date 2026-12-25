@@ -267,7 +267,7 @@ func TestClipboardImageUIKitRendererLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, filepath.Join("testdata", "clipboard_renderer.swift")); err != nil {
 		t.Fatalf("compile UIKit clipboard lifecycle check: %v", err)

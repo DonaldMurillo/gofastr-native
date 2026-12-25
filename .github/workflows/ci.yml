@@ -663,19 +663,31 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-desktop-${{ runner.os }}-${{ github.sha }}
 
-      - name: Clean temporary Swift cache directories
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+      - name: Prepare Swift caches for save (main only)
+        id: swift-save
+        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        run: |
+          rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+          has_obj=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/objects" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/objects" -type f -print -quit)" ]; then
+            has_obj=true
+          fi
+          has_mod=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/macosx" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/macosx" -type f -print -quit)" ]; then
+            has_mod=true
+          fi
+          echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
+          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
 
       - name: Save Swift SDK module cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-modcache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
@@ -756,8 +768,18 @@ jobs:
           go test -v -count=1 -timeout=12m ./render/ios
           -run '^(TestComponentsUIKitOptimizedCompiles|TestFileStreamsUIKitSimulatorCompile)$'
 
+      - name: Prepare Swift caches for save (main only)
+        id: swift-save
+        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        run: |
+          has_mod=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/iphonesimulator" -type f -print -quit)" ]; then
+            has_mod=true
+          fi
+          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
+
       - name: Save Swift SDK module cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-modcache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
@@ -867,7 +889,7 @@ jobs:
           if [ "$RUN_UIKIT" = true ]; then pkgs+=(./render/ios); fi
           if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); fi
           if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); fi
-          go test -v -count=1 -timeout=15m "${pkgs[@]}" \
+          go test -v -count=1 -p 2 -timeout=15m "${pkgs[@]}" \
             -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitRefusedActionShowsFieldErrors|TestSystemHandoffSwiftContracts|TestUIKitLiveReadsResumeAfterADialog|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime|TestCanvasUIKitAccessibility|TestCanvasAccessibilitySourceContracts|TestUIKitEditor.*)$'
 
       - name: Prune Go cache (main only)
@@ -883,19 +905,31 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
 
-      - name: Clean temporary Swift cache directories
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+      - name: Prepare Swift caches for save (main only)
+        id: swift-save
+        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        run: |
+          rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+          has_obj=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/objects" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/objects" -type f -print -quit)" ]; then
+            has_obj=true
+          fi
+          has_mod=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache/maccatalyst" -type f -print -quit)" ]; then
+            has_mod=true
+          fi
+          echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
+          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
 
       - name: Save Swift SDK module cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-modcache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
@@ -1061,19 +1095,31 @@ jobs:
             ~/Library/Caches/go-build
           key: go-macos-ext-${{ runner.os }}-${{ github.sha }}
 
-      - name: Clean temporary Swift cache directories
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
-        run: rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+      - name: Prepare Swift caches for save (main only)
+        id: swift-save
+        if: ${{ !cancelled() && steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-ver.outputs.key != '' }}
+        run: |
+          rm -rf "${RUNNER_TEMP}/gofastr-swift/objects/"*.tmp.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.stale.* "${RUNNER_TEMP}/gofastr-swift/objects/"*.lock
+          has_obj=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/objects" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/objects" -type f -print -quit)" ]; then
+            has_obj=true
+          fi
+          has_mod=false
+          if [ -d "${RUNNER_TEMP}/gofastr-swift/module-cache" ] && [ -n "$(find "${RUNNER_TEMP}/gofastr-swift/module-cache" -type f -print -quit)" ]; then
+            has_mod=true
+          fi
+          echo "has_obj=$has_obj" >> "$GITHUB_OUTPUT"
+          echo "has_mod=$has_mod" >> "$GITHUB_OUTPUT"
 
       - name: Save Swift object cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-cache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
 
       - name: Save Swift SDK module cache (main only)
-        if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.swift-modcache.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
