@@ -15,6 +15,7 @@ import (
 )
 
 func TestIOSMediaLibraryCompile(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("UIKit compilation requires Xcode on macOS")
 	}
@@ -33,6 +34,7 @@ func TestIOSMediaLibraryCompile(t *testing.T) {
 }
 
 func TestIOSMediaLibraryPolicy(t *testing.T) {
+	t.Parallel()
 	swift, err := exec.LookPath("swiftc")
 	if err != nil || runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("Swift policy checks require a macOS or Linux Swift toolchain")
@@ -102,6 +104,7 @@ func ordered(t *testing.T, what, text string, parts ...string) {
 // refused before the picker, and list-albums only where it would prompt.
 // Runs on any OS; the Swift executable and UIKit compile need a toolchain.
 func TestIOSMediaLibraryAdmittedActionGate(t *testing.T) {
+	t.Parallel()
 	data, err := Definition().Assets.ReadFile("GofastrMediaLibrary.swift")
 	if err != nil {
 		t.Fatal(err)

@@ -38,6 +38,7 @@ func fileNamed(t *testing.T, files []File, name string) File {
 }
 
 func TestGenerateGolden(t *testing.T) {
+	t.Parallel()
 	files := generateFixture(t)
 	kotlin, err := Generate(Config{Dir: "testdata/wire", Languages: []Language{Kotlin}, Skeleton: true})
 	if err != nil {
@@ -79,6 +80,7 @@ func TestGenerateGolden(t *testing.T) {
 }
 
 func TestGenerateMapsFieldsFromJSONTags(t *testing.T) {
+	t.Parallel()
 	files, err := Generate(Config{Dir: "testdata/wire", Languages: []Language{Swift}})
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +152,7 @@ func structNames(t *testing.T, cfg Config) []string {
 }
 
 func TestTypeDiscovery(t *testing.T) {
+	t.Parallel()
 	const source = `package ble_scan
 
 type Peer struct{ Name string ` + "`json:\"name\"`" + ` }
@@ -198,6 +201,7 @@ type hidden struct{ Value int }
 }
 
 func TestGenerateRejectsUnsupportedTypes(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, body, want string
 	}{
@@ -251,6 +255,7 @@ func TestGenerateRejectsUnsupportedTypes(t *testing.T) {
 }
 
 func TestLowerCamel(t *testing.T) {
+	t.Parallel()
 	for name, want := range map[string]string{
 		"ID": "id", "TokenJSON": "tokenJSON", "HTTPStatus": "httpStatus", "AmountMinor": "amountMinor",
 		"A": "a", "X1": "x1", "ID2": "id2", "Last4": "last4", "lower": "lower",
@@ -384,6 +389,7 @@ func writeFiles(t *testing.T, dir string, files []File) []string {
 }
 
 func TestGeneratedSwiftCompilesAndRoundTrips(t *testing.T) {
+	t.Parallel()
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("NOT RUN: swiftc is not on PATH")
@@ -457,6 +463,7 @@ func javaStubs(t *testing.T) []string {
 }
 
 func TestGeneratedJavaCompilesAndRoundTrips(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("NOT RUN: javac is not on PATH")
@@ -530,6 +537,7 @@ public final class RoundTrip {
 }
 
 func TestComponentSkeletonsCompile(t *testing.T) {
+	t.Parallel()
 	const manifest = `{"name":"example.badge/v1","api":2,"kind":"component","capabilities":["example.badge/v1"],"ios":{"factory":"BadgeFactory","sources":["BadgeFactory.swift"]},"android":{"factory":"BadgeFactory","sources":["BadgeFactory.java"]}}`
 	dir := writePackage(t, "package badge\n\ntype Props struct {\n\tTitle string `json:\"title\"`\n}\n", "gofastr-native.extension.json", manifest)
 	files, err := Generate(Config{Dir: dir, Skeleton: true})
@@ -595,6 +603,7 @@ func rendererSwift(t *testing.T) []string {
 // against the real UIKit renderer and the iOS simulator SDK, as an app
 // build compiles them.
 func TestSkeletonsTypeCheckAgainstUIKitRenderer(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("NOT RUN: skeleton type check against the UIKit renderer (-short)")
 	}

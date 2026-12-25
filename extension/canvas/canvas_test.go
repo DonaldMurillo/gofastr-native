@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/canvas"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
 func TestContract(t *testing.T) {
@@ -687,29 +690,26 @@ func androidJar() string {
 }
 
 func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("slow: typechecks the UIKit renderer")
 	}
-	if _, err := exec.LookPath("xcrun"); err != nil {
-		t.Skip("Xcode unavailable")
+	if runtime.GOOS != "darwin" {
+		t.Skip("UIKit compilation requires macOS and Xcode")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
 		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	dir := t.TempDir()
 	catalog := filepath.Join(dir, "CanvasCatalog.swift")
 	if err := os.WriteFile(catalog, []byte("func installCanvas() { MobileComponentExtensions.install([GofastrCanvasComponent.self]) }\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-typecheck",
-		"-target", "arm64-apple-ios16.0-simulator", "-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache"), catalog, "GofastrCanvas.swift"}, host...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("typecheck UIKit adapter with renderer: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("prepare UIKit simulator renderer: %v", err)
+	}
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, catalog, "GofastrCanvas.swift"); err != nil {
+		t.Fatalf("compile UIKit adapter with renderer: %v", err)
 	}
 }

@@ -2,16 +2,14 @@ package offlinemaps_test
 
 import (
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/offlinemaps"
-	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 )
 
 func TestAndroidOfflineMapsPolicyJVM(t *testing.T) {
@@ -336,8 +334,9 @@ public final class Extensions {
 	}
 
 	t.Run("adapter", func(t *testing.T) {
-		output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
-			filepath.Join(dir, "work")).CombinedOutput()
+		t.Parallel()
+		output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
+			filepath.Join(dir, "work"))...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("run GofastrOfflineMapsAdapterTest: %v\n%s", err, output)
 		}
@@ -345,6 +344,7 @@ public final class Extensions {
 	})
 
 	t.Run("clear symlinks", func(t *testing.T) {
+		t.Parallel()
 		base := t.TempDir()
 		packs := filepath.Join(base, "gofastr-offlinemaps")
 		outside := filepath.Join(base, "outside")
@@ -366,8 +366,8 @@ public final class Extensions {
 				t.Skipf("cannot create test symlink: %v", err)
 			}
 		}
-		output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
-			"--clear-symlinks", base).CombinedOutput()
+		output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrOfflineMapsAdapterTest",
+			"--clear-symlinks", base)...).CombinedOutput()
 		if err != nil {
 			t.Errorf("clear symlinks: %v\n%s", err, output)
 		}
@@ -384,97 +384,7 @@ public final class Extensions {
 
 func TestAndroidOfflineMapsCompileAgainstSDK(t *testing.T) {
 	t.Parallel()
-	javac, err := exec.LookPath("javac")
-	if err != nil {
-		t.Skip("JDK unavailable")
-	}
-	androidJar := findAndroidJar()
-	if androidJar == "" {
-		t.Skip("Android SDK platform android.jar unavailable")
-	}
-
-	dir := t.TempDir()
-	rendererDir := filepath.Join(dir, "renderer")
-	if err := os.MkdirAll(rendererDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	rendererFiles, err := fs.Glob(renderandroid.Sources, "*.java")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sources := make([]string, 0, len(rendererFiles)+2)
-	for _, name := range rendererFiles {
-		content, err := renderandroid.Sources.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dest := filepath.Join(rendererDir, name)
-		if err := os.WriteFile(dest, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		sources = append(sources, dest)
-	}
-	sources = append(sources, "OfflineMapsPolicy.java", "GofastrOfflineMaps.java")
-
-	classes := filepath.Join(dir, "classes")
-	if err := os.MkdirAll(classes, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	args := append([]string{
-		"--release", "11",
-		"-encoding", "UTF-8",
-		"-classpath", androidJar,
-		"-d", classes,
-	}, sources...)
-	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
-		t.Fatalf("javac against %s failed: %v\n%s", filepath.Base(filepath.Dir(androidJar)), err, output)
-	}
-	t.Logf("compiled against %s", filepath.Base(filepath.Dir(androidJar)))
-}
-
-func findAndroidJar() string {
-	var roots []string
-	for _, env := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
-		if value := os.Getenv(env); value != "" {
-			roots = append(roots, value)
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		roots = append(roots,
-			filepath.Join(os.Getenv("LOCALAPPDATA"), "Android", "Sdk"),
-			filepath.Join(home, "Library", "Android", "sdk"),
-			filepath.Join(home, "Android", "Sdk"),
-		)
-	}
-	for _, root := range roots {
-		platformsDir := filepath.Join(root, "platforms")
-		entries, err := os.ReadDir(platformsDir)
-		if err != nil {
-			continue
-		}
-		bestAPI := 0
-		bestJar := ""
-		for _, entry := range entries {
-			if !entry.IsDir() {
-				continue
-			}
-			suffix, ok := strings.CutPrefix(entry.Name(), "android-")
-			if !ok {
-				continue
-			}
-			api, err := strconv.Atoi(suffix)
-			if err != nil || api < 24 {
-				continue
-			}
-			candidate := filepath.Join(platformsDir, entry.Name(), "android.jar")
-			if info, err := os.Stat(candidate); err == nil && !info.IsDir() && api > bestAPI {
-				bestAPI = api
-				bestJar = candidate
-			}
-		}
-		if bestJar != "" {
-			return bestJar
-		}
-	}
-	return ""
+	pre := javacheck.RequireRenderer(t.Context(), t, 24)
+	pre.CompileExtras(t.Context(), t, nil, "OfflineMapsPolicy.java", "GofastrOfflineMaps.java")
+	t.Logf("compiled against android-%d", pre.API)
 }

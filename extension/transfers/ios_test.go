@@ -15,6 +15,7 @@ import (
 )
 
 func TestIOSManifestAndEmbeddedSource(t *testing.T) {
+	t.Parallel()
 	def := transfers.Definition()
 	ios := def.Manifest.IOS
 	if ios.Factory != "GofastrTransfers" || !slices.Equal(ios.Sources, []string{"GofastrTransfers.swift"}) ||
@@ -32,6 +33,7 @@ func TestIOSManifestAndEmbeddedSource(t *testing.T) {
 }
 
 func TestIOSTransfersCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS compilation requires macOS and Xcode")
 	}
@@ -66,6 +68,7 @@ func TestIOSTransfersCompileAgainstSDK(t *testing.T) {
 }
 
 func TestIOSTransfersSwiftPolicy(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("executable Foundation checks require macOS")
 	}

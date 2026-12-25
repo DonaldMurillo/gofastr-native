@@ -417,6 +417,7 @@ func compileMacSwift(t *testing.T, mainSource string, extraLibraries ...string) 
 }
 
 func TestRendererCompilesAndDecides(t *testing.T) {
+	t.Parallel()
 	const expectHelper = `
 let filesTemp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
 func expect(_ condition: Bool, _ message: String) {

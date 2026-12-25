@@ -18,6 +18,7 @@ import (
 )
 
 func TestIOSWalletAssetsAndCodes(t *testing.T) {
+	t.Parallel()
 	def := mustDefinition(t, validConfig())
 	if !slices.Equal(def.Manifest.IOS.Sources, []string{"GofastrWallet.swift"}) {
 		t.Fatalf("unexpected iOS sources: %v", def.Manifest.IOS.Sources)
@@ -75,6 +76,7 @@ var invalidWalletTokens = []string{
 }
 
 func TestIOSWalletResultContract(t *testing.T) {
+	t.Parallel()
 	for _, token := range invalidWalletTokens {
 		raw, err := json.Marshal(wallet.Result{Operation: wallet.Pay, Payment: &wallet.PaymentResult{
 			Provider: wallet.ProviderGooglePay, Network: wallet.NetworkVisa, TokenJSON: token,
@@ -104,6 +106,7 @@ func TestIOSWalletResultContract(t *testing.T) {
 }
 
 func TestIOSWalletSwiftPolicyAndCallbacks(t *testing.T) {
+	t.Parallel()
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("Swift compiler unavailable")
@@ -161,6 +164,7 @@ func TestIOSWalletSwiftPolicyAndCallbacks(t *testing.T) {
 }
 
 func TestIOSWalletSDKCompilation(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires macOS")
 	}

@@ -2,15 +2,13 @@ package medialibrary_test
 
 import (
 	"bytes"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
-	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 )
 
 func TestAndroidMediaLibraryPolicyJVM(t *testing.T) {
@@ -572,7 +570,8 @@ public final class Extensions {
 		"SelectedItemRevalidation", "PickerFailures", "CursorBudget", "StagingQuota", "AdmittedActionGate",
 	} {
 		t.Run(name, func(t *testing.T) {
-			args := []string{"-cp", classes, "dev.gofastr.nativeui.GofastrMediaLibraryAdapterTest"}
+			t.Parallel()
+			args := javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrMediaLibraryAdapterTest")
 			if name != "ExistingBehavior" {
 				args = append(args, name)
 			}
@@ -585,80 +584,7 @@ public final class Extensions {
 
 func TestAndroidMediaLibraryCompileAgainstSDK(t *testing.T) {
 	t.Parallel()
-	javac, err := exec.LookPath("javac")
-	if err != nil {
-		t.Skip("JDK unavailable")
-	}
-	androidJar, api := findAndroidJar(33)
-	if androidJar == "" {
-		t.Skip("Android SDK platform API 33+ unavailable")
-	}
-	dir := t.TempDir()
-	rendererDir := filepath.Join(dir, "renderer")
-	if err := os.MkdirAll(rendererDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	rendererNames, err := fs.Glob(renderandroid.Sources, "*.java")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sources []string
-	for _, name := range rendererNames {
-		content, err := renderandroid.Sources.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		dst := filepath.Join(rendererDir, name)
-		if err := os.WriteFile(dst, content, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		sources = append(sources, dst)
-	}
-	sources = append(sources, "MediaLibraryPolicy.java", "GofastrMediaLibrary.java")
-	classes := filepath.Join(dir, "classes")
-	if err := os.MkdirAll(classes, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	args := append([]string{"--release", "11", "-encoding", "UTF-8", "-classpath", androidJar, "-d", classes}, sources...)
-	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
-		t.Fatalf("javac against android-%d failed: %v\n%s", api, err, output)
-	}
-	t.Logf("compiled GofastrMediaLibrary.java and MediaLibraryPolicy.java against android-%d", api)
-}
-
-func findAndroidJar(minAPI int) (string, int) {
-	var roots []string
-	for _, env := range []string{"ANDROID_SDK_ROOT", "ANDROID_HOME"} {
-		if value := strings.TrimSpace(os.Getenv(env)); value != "" {
-			roots = append(roots, value)
-		}
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-			roots = append(roots, filepath.Join(local, "Android", "Sdk"))
-		}
-		roots = append(roots, filepath.Join(home, "Library", "Android", "sdk"), filepath.Join(home, "Android", "Sdk"))
-	}
-	bestJar, bestAPI := "", 0
-	for _, root := range roots {
-		platformsDir := filepath.Join(root, "platforms")
-		entries, err := os.ReadDir(platformsDir)
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "android-") {
-				continue
-			}
-			api, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "android-"))
-			if err != nil || api < minAPI || api <= bestAPI {
-				continue
-			}
-			jar := filepath.Join(platformsDir, entry.Name(), "android.jar")
-			if info, err := os.Stat(jar); err == nil && !info.IsDir() {
-				bestJar, bestAPI = jar, api
-			}
-		}
-	}
-	return bestJar, bestAPI
+	pre := javacheck.RequireRenderer(t.Context(), t, 33)
+	pre.CompileExtras(t.Context(), t, nil, "MediaLibraryPolicy.java", "GofastrMediaLibrary.java")
+	t.Logf("compiled GofastrMediaLibrary.java and MediaLibraryPolicy.java against android-%d", pre.API)
 }

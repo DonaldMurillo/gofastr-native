@@ -880,6 +880,7 @@ func checkAdmissionAndStop() throws {
 `
 
 func TestFileDropRoundTripWithRuntime(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, runtimeDropDriver)
 	for _, scenario := range []string{"round-trip", "missing-contract", "hover", "modal", "stop-admission", "stop-copy"} {
 		t.Run(scenario, func(t *testing.T) { testFileDropWithRuntime(t, exe, scenario) })

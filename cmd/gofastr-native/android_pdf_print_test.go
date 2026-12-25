@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -694,7 +695,8 @@ public class PrintManager {
 	}
 	for _, scenario := range []string{"existing", "print-retry", "print-destination", "shared-cache", "retired-preview"} {
 		t.Run(scenario, func(t *testing.T) {
-			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidPdfPrintFixture", scenario).CombinedOutput(); err != nil {
+			t.Parallel()
+			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.AndroidPdfPrintFixture", scenario)...).CombinedOutput(); err != nil {
 				t.Fatalf("Android PDF preview/print fixture failed: %v\n%s", err, output)
 			}
 		})

@@ -17,6 +17,7 @@ import (
 )
 
 func TestIOSHealthManifest(t *testing.T) {
+	t.Parallel()
 	def := health.Definition()
 	ios := def.Manifest.IOS
 	if ios.Factory != "GofastrHealth" || !slices.Equal(ios.Sources, []string{"GofastrHealth.swift"}) {
@@ -53,6 +54,7 @@ func healthSwiftSources(t *testing.T, dir string, host []string) []string {
 }
 
 func TestIOSHealthCompilesWithUIKit(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("HealthKit compilation requires Xcode on macOS")
 	}
@@ -71,6 +73,7 @@ func TestIOSHealthCompilesWithUIKit(t *testing.T) {
 }
 
 func TestIOSHealthPolicy(t *testing.T) {
+	t.Parallel()
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("Swift compiler unavailable")
@@ -107,6 +110,7 @@ func TestIOSHealthPolicy(t *testing.T) {
 // prompts only from an admitted action, and status and read never prompt.
 // Runs on any OS; the UIKit compile needs Xcode.
 func TestIOSHealthAdmittedActionGate(t *testing.T) {
+	t.Parallel()
 	data, err := health.Definition().Assets.ReadFile("GofastrHealth.swift")
 	if err != nil {
 		t.Fatal(err)

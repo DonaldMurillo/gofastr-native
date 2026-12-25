@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -70,7 +71,8 @@ func TestAndroidMultiImportBehavior(t *testing.T) {
 	}
 	for _, scenario := range []string{"existing", "picker-resume", "truncated-file", "folder"} {
 		t.Run(scenario, func(t *testing.T) {
-			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.AndroidMultiImportFixture", scenario).CombinedOutput(); err != nil {
+			t.Parallel()
+			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.AndroidMultiImportFixture", scenario)...).CombinedOutput(); err != nil {
 				t.Fatalf("Android multi-import fixture: %v\n%s", err, output)
 			}
 		})

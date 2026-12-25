@@ -21,6 +21,7 @@ import (
 // with hit regions and for a static scene, plus Reduce Motion handling. It
 // does not run VoiceOver itself.
 func TestCanvasUIKitAccessibility(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("slow: compiles the UIKit renderer")
 	}
@@ -181,6 +182,7 @@ func runCanvasCatalyst(t *testing.T, dir, program string, arguments ...string) {
 // device or emulator to exercise: TalkBack node roles, the system animator
 // scale and Reduce Motion observation.
 func TestCanvasAccessibilitySourceContracts(t *testing.T) {
+	t.Parallel()
 	read := func(name string) string {
 		data, err := os.ReadFile(name)
 		if err != nil {
