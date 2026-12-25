@@ -62,6 +62,7 @@ func compileKotlin(t *testing.T, toolchain kotlintoolchain.Toolchain, classes st
 }
 
 func TestGeneratedKotlinCompilesAndRoundTrips(t *testing.T) {
+	t.Parallel()
 	files, err := Generate(Config{Dir: "testdata/wire", Languages: []Language{Kotlin}, Skeleton: true})
 	if err != nil {
 		t.Fatal(err)
@@ -143,6 +144,7 @@ fun main(args: Array<String>) {
 }
 
 func TestKotlinComponentSkeletonCompiles(t *testing.T) {
+	t.Parallel()
 	const manifest = `{"name":"example.badge/v1","api":2,"kind":"component","capabilities":["example.badge/v1"],"ios":{"factory":"BadgeFactory","sources":["BadgeFactory.swift"]},"android":{"factory":"BadgeFactory","sources":["BadgeFactory.kt","BadgeWire.kt"]}}`
 	dir := writePackage(t, "package badge\n\ntype Props struct {\n\tTitle string `json:\"title\"`\n}\n", "gofastr-native.extension.json", manifest)
 	files, err := Generate(Config{Dir: dir, Skeleton: true})
