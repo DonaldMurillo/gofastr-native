@@ -57,6 +57,7 @@ func TestAndroidBackgroundRefreshManifestAndHost(t *testing.T) {
 // The job service calls the bound package's BackgroundRefresh and
 // CancelBackgroundRefresh, so it compiles only against a package that exports them.
 func TestAndroidBackgroundRefreshCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	sdk, err := findAndroidSDK(false)
 	if err != nil {
 		t.Skipf("Android SDK/JDK unavailable: %v", err)

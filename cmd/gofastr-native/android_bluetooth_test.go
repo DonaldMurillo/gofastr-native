@@ -178,6 +178,7 @@ public class BluetoothLEHelloDowngrade {
 }
 
 func TestAndroidBluetoothLEProvider(t *testing.T) {
+	t.Parallel()
 	fixture, err := os.ReadFile("testdata/BluetoothLEFixture.java")
 	if err != nil {
 		t.Fatal(err)
@@ -241,8 +242,8 @@ func TestAndroidBluetoothLEProvider(t *testing.T) {
 		"        // Production BLE dispatch\n", dispatch,
 	).Replace(string(fixture))
 	source := imports.String() + body + "\nfinal class BluetoothLE" + scanBody + "\nfinal class BluetoothLEGatt" + gattBody
-	t.Run("provider", func(t *testing.T) { runAndroidJavaFixture(t, "BluetoothLEFixture", source) })
+	t.Run("provider", func(t *testing.T) { t.Parallel(); runAndroidJavaFixture(t, "BluetoothLEFixture", source) })
 	for _, scenario := range []string{"read-retry", "write-retry", "notification-cleanup", "stale-action"} {
-		t.Run(scenario, func(t *testing.T) { runAndroidJavaFixture(t, "BluetoothLEFixture", source, scenario) })
+		t.Run(scenario, func(t *testing.T) { t.Parallel(); runAndroidJavaFixture(t, "BluetoothLEFixture", source, scenario) })
 	}
 }

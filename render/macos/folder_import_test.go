@@ -67,6 +67,7 @@ func TestFolderImportWiringGuards(t *testing.T) {
 }
 
 func TestMacFolderImportSwiftZeroWarnings(t *testing.T) {
+	t.Parallel()
 	requireMacSwiftZeroWarnings(t)
 }
 
@@ -1107,6 +1108,7 @@ try checkHelloAndLegacyDowngrade(in: rootDir)
 `
 
 func TestMacFolderImportAdapter(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, folderImportAdapterChecks)
 	dir := t.TempDir()
 	t.Cleanup(func() {
@@ -1260,6 +1262,7 @@ _ = try rpc.call(["op": "done"])
 `
 
 func TestMacFolderImportRoundTripWithRuntime(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, runtimeFolderImportDriver)
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")

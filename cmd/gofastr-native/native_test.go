@@ -130,6 +130,7 @@ func TestNativeBindingBootstrap(t *testing.T) {
 }
 
 func TestNativeBootstrapMatchesGeneratedObjC(t *testing.T) {
+	t.Parallel()
 	application := nativeApp(t)
 	output := gobindPackageOut(t, application.PkgPath)
 	header, err := os.ReadFile(filepath.Join(output, "src", "gobind", application.Prefix+".objc.h"))

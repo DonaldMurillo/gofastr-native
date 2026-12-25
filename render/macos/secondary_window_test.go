@@ -1154,6 +1154,7 @@ func checkSecondaryWindowsShouldTerminate(in dir: URL) throws {
 `
 
 func TestAppKitSecondaryWindowsNativeUIContract(t *testing.T) {
+	t.Parallel()
 	screens, err := gallery.New()
 	if err != nil {
 		t.Fatal(err)
@@ -1535,6 +1536,7 @@ func (store *quitDraftStore) ClearIfRevision(ctx context.Context, key string, re
 }
 
 func TestAppKitSecondaryWindowsWithNativeUIRuntime(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, realRuntimeBridgeProgram)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()

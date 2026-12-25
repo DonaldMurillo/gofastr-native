@@ -17,6 +17,7 @@ import (
 )
 
 func TestIOSWatchManifestAndAssets(t *testing.T) {
+	t.Parallel()
 	def := watch.Definition()
 	ios := def.Manifest.IOS
 	wantSources := []string{"GofastrWatch.swift", "WatchCompanionPolicy.swift"}
@@ -36,6 +37,7 @@ func TestIOSWatchManifestAndAssets(t *testing.T) {
 }
 
 func TestIOSWatchPolicyAndWireContract(t *testing.T) {
+	t.Parallel()
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 		t.Skip("Swift policy checks require a macOS or Linux Swift toolchain")
@@ -162,6 +164,7 @@ func TestIOSWatchPolicyAndWireContract(t *testing.T) {
 }
 
 func TestIOSWatchCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires Xcode on macOS")
 	}
