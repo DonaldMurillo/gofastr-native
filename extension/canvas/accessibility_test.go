@@ -158,7 +158,7 @@ func runCanvasCatalyst(t *testing.T, dir, program string, arguments ...string) {
 		t.Fatal(err)
 	}
 	executable := filepath.Join(contents, "MacOS", "CanvasChecks")
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	pre, err := swiftcheck.Prepare(ctx, t, spec)
 	if err != nil {

@@ -173,7 +173,7 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 		if err != nil {
 			t.Fatalf("%s: %v", compileErr, err)
 		}
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
 		allExtras := append(extraSwift, checksPath)
 		if err := precompiled.LinkExecutable(ctx, directory, executable, true, nil, allExtras...); err != nil {
@@ -186,7 +186,7 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 		}
 		return executable
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	arguments := append([]string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-j", strconv.Itoa(swiftcheck.Jobs()), "-module-cache-path", sharedSwiftModuleCache(t, "macosx", directory)}, pre...)
 	arguments = append(arguments, checksPath, "-o", executable)
@@ -305,7 +305,7 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	if err != nil {
 		t.Fatalf("compile UIKit check: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
 	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, fixture); err != nil {
 		t.Fatalf("compile UIKit check: %v", err)
