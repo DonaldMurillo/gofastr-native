@@ -20,6 +20,7 @@ func TestFileStreamsSwiftContracts(t *testing.T) {
 }
 
 func TestFileStreamsUIKitSimulatorCompile(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	sources := swiftDirectorySources(t, directory, Sources)
 	ofm := make(map[string]map[string]string, len(sources))

@@ -544,6 +544,7 @@ func TestAndroidNFCProvider(t *testing.T) {
 		"format-cancel-during-connect",
 	} {
 		t.Run(group, func(t *testing.T) {
+			t.Parallel()
 			runAndroidJavaFixture(t, "NfcReaderFixture", source, group)
 		})
 	}
@@ -556,6 +557,7 @@ func TestAndroidNFCProvider(t *testing.T) {
 		{"format-cancel-before-format", "formatable.beforeIO.run();", "formatable.format(task.write.message);"},
 	} {
 		t.Run(tc.group, func(t *testing.T) {
+			t.Parallel()
 			if strings.Count(body, tc.call) != 1 {
 				t.Fatalf("expected one call site for %s", tc.call)
 			}

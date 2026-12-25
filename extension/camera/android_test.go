@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -29,7 +30,7 @@ func TestAndroidCameraControlState(t *testing.T) {
 	).CombinedOutput(); err != nil {
 		t.Fatalf("compile camera control state and fixture: %v\n%s", err, output)
 	}
-	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.CameraControlStateTest").CombinedOutput()
+	output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.CameraControlStateTest")...).CombinedOutput()
 	if err != nil {
 		t.Fatalf("run camera control state fixture: %v\n%s", err, output)
 	}
@@ -77,7 +78,8 @@ func TestAndroidCameraAdapter(t *testing.T) {
 		"crop-focus", "zoom-ratio-focus",
 	} {
 		t.Run(scenario, func(t *testing.T) {
-			output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest", scenario).CombinedOutput()
+			t.Parallel()
+			output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.CameraAdapterTest", scenario)...).CombinedOutput()
 			if err != nil {
 				t.Fatalf("run camera adapter fixture: %v\n%s", err, output)
 			}

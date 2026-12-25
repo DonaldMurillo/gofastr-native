@@ -19,6 +19,7 @@ func TestComponentsWireRoutesAndState(t *testing.T) {
 }
 
 func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
+	t.Parallel()
 	directory := t.TempDir()
 	arguments := uikitSimulatorArguments(t, directory,
 		"-O", "-j", strconv.Itoa(swiftcheck.Jobs()), "-parse-as-library", "-emit-library", "-module-name", "GofastrComponentsChecks",

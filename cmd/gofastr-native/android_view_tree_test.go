@@ -13,6 +13,7 @@ import (
 )
 
 func TestAndroidViewTreeTapHoldUsesOnlyOneTouchPath(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)
@@ -818,6 +819,7 @@ class ViewTree {
 }
 
 func TestAndroidViewTreeHostCallbacksRequireCurrentFrame(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("GofastrActivity.java")
 	if err != nil {
 		t.Fatal(err)
@@ -993,6 +995,7 @@ class ViewTreeFrames {
 }
 
 func TestAndroidHapticsAdapterRequestAndVisibility(t *testing.T) {
+	t.Parallel()
 	body, err := fs.ReadFile(haptics.Definition().Assets, "GofastrHaptics.java")
 	if err != nil {
 		t.Fatal(err)
@@ -1056,6 +1059,7 @@ class HapticsFixture {
 }
 
 func TestAndroidViewTreePatchAndMotionMath(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)
@@ -1238,6 +1242,7 @@ const androidJSONFixtureStubs = `    static class JSONException extends RuntimeE
 `
 
 func TestAndroidViewTreeSwipeAndTapMultiply(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)
@@ -2322,6 +2327,7 @@ class DisplayRootSyncFixture {
 }
 
 func TestAndroidViewScrollViewsAndOverlayFit(t *testing.T) {
+	t.Parallel()
 	body, err := renderandroid.Sources.ReadFile("ViewTree.java")
 	if err != nil {
 		t.Fatal(err)

@@ -123,9 +123,11 @@ func both(t *testing.T, ctx context.Context, call *voice.Call, what string) {
 }
 
 func TestCallWithChrome(t *testing.T) {
+	t.Parallel()
 	path := chromePath(t)
 	for _, first := range []string{"terminal", "browser"} {
 		t.Run(first+" joins first", func(t *testing.T) {
+			t.Parallel()
 			r := newRoom(t)
 			r.page = browserPage
 			ctx := openChrome(t, path)
@@ -158,6 +160,7 @@ func TestCallWithChrome(t *testing.T) {
 }
 
 func TestSoundReturnsAfterChromeLosesTheNetwork(t *testing.T) {
+	t.Parallel()
 	path := chromePath(t)
 	for _, first := range []string{"terminal", "browser"} {
 		for cameras := range 3 {
