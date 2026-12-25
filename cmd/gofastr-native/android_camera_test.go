@@ -1,12 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -146,17 +150,75 @@ func androidJavaSection(t *testing.T, source, start, end string) string {
 	return start + body
 }
 
+var (
+	javaFixtureCacheMu sync.Mutex
+	javaFixtureCache   = map[string]*javaFixtureCacheEntry{}
+)
+
+type javaFixtureCacheEntry struct {
+	once sync.Once
+	dir  string
+	out  []byte
+	err  error
+}
+
 func runAndroidJavaFixture(t *testing.T, class, source string, args ...string) {
 	t.Helper()
 	java, err := exec.LookPath("java")
 	if err != nil {
 		t.Skip("Java runtime unavailable")
 	}
+	// Multi-scenario fixtures pass distinct arguments against identical Java
+	// source; compile once with javac and reuse the bytecode across scenarios.
+	if len(args) > 0 && !strings.HasPrefix(strings.TrimSpace(source), "package ") && !strings.Contains(source, "\npackage ") {
+		if javac, _, err := javacheck.LookJavac(); err == nil {
+			if root, err := sharedTestCacheRoot(); err == nil {
+				sum := sha256.Sum256([]byte(class + "\x00" + source))
+				key := hex.EncodeToString(sum[:12])
+				javaFixtureCacheMu.Lock()
+				entry, ok := javaFixtureCache[key]
+				if !ok {
+					entry = &javaFixtureCacheEntry{}
+					javaFixtureCache[key] = entry
+				}
+				javaFixtureCacheMu.Unlock()
+
+				entry.once.Do(func() {
+					dir, err := os.MkdirTemp(root, "java-fixture-*")
+					if err != nil {
+						entry.err = err
+						return
+					}
+					srcPath := filepath.Join(dir, class+".java")
+					if err := os.WriteFile(srcPath, []byte(source), 0o600); err != nil {
+						entry.err = err
+						return
+					}
+					classes := filepath.Join(dir, "classes")
+					if err := os.MkdirAll(classes, 0o700); err != nil {
+						entry.err = err
+						return
+					}
+					out, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, srcPath).CombinedOutput()
+					entry.dir, entry.out, entry.err = classes, out, err
+				})
+				if entry.err != nil {
+					t.Fatalf("compile Java fixture %s: %v\n%s", class, entry.err, entry.out)
+				}
+				runArgs := javacheck.JavaArgs(append([]string{"-cp", entry.dir, class}, args...)...)
+				if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
+					t.Fatalf("Java fixture %s: %v\n%s", class, err, output)
+				}
+				return
+			}
+		}
+	}
 	path := filepath.Join(t.TempDir(), class+".java")
 	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if output, err := exec.Command(java, append([]string{path}, args...)...).CombinedOutput(); err != nil {
+	runArgs := javacheck.JavaArgs(append([]string{path}, args...)...)
+	if output, err := exec.Command(java, runArgs...).CombinedOutput(); err != nil {
 		t.Fatalf("Java fixture %s: %v\n%s", class, err, output)
 	}
 }

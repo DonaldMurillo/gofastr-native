@@ -1177,7 +1177,9 @@ func TestMain(m *testing.M) {
 	if args := os.Getenv("GOFASTR_TEST_RUN_ARGS"); args != "" {
 		os.Exit(runWithSignals(strings.Split(args, "\x1f"), os.Stdout, os.Stderr))
 	}
-	os.Exit(m.Run())
+	code := m.Run()
+	cleanupSharedTestCaches()
+	os.Exit(code)
 }
 
 // Ctrl-C on `share | tee log` stops tee too, closing share's stdout. share

@@ -17,19 +17,15 @@ import (
 )
 
 func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("slow: typechecks the UIKit renderer")
 	}
-	if _, err := exec.LookPath("xcrun"); err != nil {
-		t.Skip("Xcode unavailable")
+	if runtime.GOOS != "darwin" {
+		t.Skip("UIKit compilation requires macOS and Xcode")
 	}
-	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
-	if err != nil {
+	if _, err := swiftcheck.SDKPath("iphonesimulator"); err != nil {
 		t.Skipf("iOS simulator SDK unavailable: %v", err)
-	}
-	host, err := filepath.Glob(filepath.Join("..", "..", "render", "ios", "*.swift"))
-	if err != nil || len(host) == 0 {
-		t.Fatalf("locate UIKit sources: %v", err)
 	}
 	dir := t.TempDir()
 	catalog := filepath.Join(dir, "BlockEditorCatalog.swift")
@@ -45,15 +41,17 @@ func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
 	if err := os.WriteFile(catalog, []byte(catalogSrc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-typecheck",
-		"-target", "arm64-apple-ios16.0-simulator", "-sdk", strings.TrimSpace(string(sdk)),
-		"-module-cache-path", filepath.Join(dir, "module-cache"), catalog, "GofastrBlockEditor.swift"}, host...)
-	if output, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
-		t.Fatalf("typecheck UIKit adapter with renderer: %v\n%s", err, output)
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	if err != nil {
+		t.Fatalf("prepare UIKit simulator renderer: %v", err)
+	}
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, catalog, "GofastrBlockEditor.swift"); err != nil {
+		t.Fatalf("compile UIKit adapter with renderer: %v", err)
 	}
 }
 
 func TestIOSFoundationMarkdownAndDecode(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("slow: compiles Foundation Swift fixture")
 	}
@@ -852,6 +850,7 @@ final class EditorDriver {
 // cursor in its block, a dirty one keeps its text and the revision it started
 // from, and a focused editor without revisions ignores new text.
 func TestUIKitEditorRevisions(t *testing.T) {
+	t.Parallel()
 	const program = `
 func runChecks(_ editor: EditorDriver) {
     // A clean editor shows the newer text and follows the focused block.
@@ -915,6 +914,7 @@ func runChecks(_ editor: EditorDriver) {
 // editor at moments when showing it could lose typing, the cursor, a mention,
 // the scroll position or the notice that newer text exists.
 func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
+	t.Parallel()
 	const program = `
 func runChecks(_ e: EditorDriver) {
     let below = "Zero\n\nOne\n\nTwo"
@@ -1342,6 +1342,7 @@ func runBlockEditorCatalyst(t *testing.T, program, want string) {
 // a pause and in the background, hands over its text when it closes, and opens
 // with a draft.
 func TestUIKitEditorSavesByItself(t *testing.T) {
+	t.Parallel()
 	const program = `
 func runChecks(_ e: EditorDriver) {
     let auto: [String: Any] = ["autoSave": true]

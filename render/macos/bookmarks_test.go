@@ -69,6 +69,7 @@ func TestBookmarkWiringGuards(t *testing.T) {
 }
 
 func TestMacBookmarksSwiftZeroWarnings(t *testing.T) {
+	t.Parallel()
 	requireMacSwiftZeroWarnings(t)
 }
 
@@ -1181,6 +1182,7 @@ print("ok")
 `
 
 func TestMacBookmarksStoreAndAdapter(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, bookmarkAdapterChecks)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -1352,6 +1354,7 @@ _ = try rpc.call(["op": "done"])
 `
 
 func TestMacBookmarksRoundTripWithRuntime(t *testing.T) {
+	t.Parallel()
 	exe := compileMacSwift(t, runtimeBookmarkDriver)
 	workDir := t.TempDir()
 	dataDir := filepath.Join(workDir, "data")

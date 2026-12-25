@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -47,6 +48,40 @@ func notesApp(t *testing.T) app {
 	return a
 }
 
+var (
+	testCacheRootOnce sync.Once
+	testCacheRootDir  string
+	testCacheRootErr  error
+
+	gobindBinOnce sync.Once
+	gobindBinPath string
+	gobindBinOut  []byte
+	gobindBinErr  error
+
+	gobindCacheMu sync.Mutex
+	gobindCache   = map[string]*gobindCacheEntry{}
+)
+
+type gobindCacheEntry struct {
+	once sync.Once
+	dir  string
+	out  []byte
+	err  error
+}
+
+func sharedTestCacheRoot() (string, error) {
+	testCacheRootOnce.Do(func() {
+		testCacheRootDir, testCacheRootErr = os.MkdirTemp("", "gofastr-native-cli-test-cache-*")
+	})
+	return testCacheRootDir, testCacheRootErr
+}
+
+func cleanupSharedTestCaches() {
+	if testCacheRootDir != "" {
+		_ = os.RemoveAll(testCacheRootDir)
+	}
+}
+
 // gobindOut runs the module's pinned gobind over the notes bind package
 // and returns its output directory: the exact Objective-C and Java API
 // gomobile will hand the generated hosts.
@@ -57,26 +92,52 @@ func gobindOut(t *testing.T) string {
 
 func gobindPackageOut(t *testing.T, packages ...string) string {
 	t.Helper()
-	dir := t.TempDir()
-	bin := filepath.Join(dir, executableName("gobind"))
-	if out, err := exec.Command("go", "build", "-o", bin, "golang.org/x/mobile/cmd/gobind").CombinedOutput(); err != nil {
+	root, err := sharedTestCacheRoot()
+	if err != nil {
+		t.Fatalf("create shared test cache dir: %v", err)
+	}
+	gobindBinOnce.Do(func() {
+		bin := filepath.Join(root, executableName("gobind"))
+		out, err := exec.Command("go", "build", "-o", bin, "golang.org/x/mobile/cmd/gobind").CombinedOutput()
+		gobindBinPath, gobindBinOut, gobindBinErr = bin, out, err
+	})
+	if gobindBinErr != nil {
 		if os.Getenv("CI") != "" {
-			t.Fatalf("cannot build gobind in CI: %v\n%s", err, out)
+			t.Fatalf("cannot build gobind in CI: %v\n%s", gobindBinErr, gobindBinOut)
 		}
-		t.Skipf("cannot build gobind (offline module cache?): %v\n%s", err, out)
+		t.Skipf("cannot build gobind (offline module cache?): %v\n%s", gobindBinErr, gobindBinOut)
 	}
-	out := filepath.Join(dir, "out")
-	cmd := exec.Command(bin, append([]string{"-lang=java,objc", "-outdir", out}, packages...)...)
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("gobind: %v\n%s", err, b)
+	key := strings.Join(packages, "\x00")
+	gobindCacheMu.Lock()
+	entry, ok := gobindCache[key]
+	if !ok {
+		entry = &gobindCacheEntry{}
+		gobindCache[key] = entry
 	}
-	return out
+	gobindCacheMu.Unlock()
+
+	entry.once.Do(func() {
+		dir, err := os.MkdirTemp(root, "gobind-out-*")
+		if err != nil {
+			entry.err = err
+			return
+		}
+		out := filepath.Join(dir, "out")
+		cmd := exec.Command(gobindBinPath, append([]string{"-lang=java,objc", "-outdir", out}, packages...)...)
+		b, err := cmd.CombinedOutput()
+		entry.dir, entry.out, entry.err = out, b, err
+	})
+	if entry.err != nil {
+		t.Fatalf("gobind: %v\n%s", entry.err, entry.out)
+	}
+	return entry.dir
 }
 
 // The Swift host calls the functions and methods gomobile really
 // generates, with the shapes Swift imports them as: C functions keep their
 // NSError** out-parameter, methods with one become `throws`.
 func TestSwiftTemplateMatchesGeneratedObjC(t *testing.T) {
+	t.Parallel()
 	out := gobindOut(t)
 	header, err := os.ReadFile(filepath.Join(out, "src", "gobind", "Notesmobile.objc.h"))
 	if err != nil {
@@ -116,6 +177,7 @@ func TestSwiftTemplateMatchesGeneratedObjC(t *testing.T) {
 // The Java host compiles against gomobile's real Java bindings and
 // signature-exact stand-ins for the Android SDK classes it touches.
 func TestJavaTemplateCompilesAgainstGeneratedBindings(t *testing.T) {
+	t.Parallel()
 	javac, err := exec.LookPath("javac")
 	if err != nil {
 		t.Skip("no javac")

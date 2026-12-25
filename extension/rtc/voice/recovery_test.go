@@ -177,6 +177,7 @@ func joinWithMediaCut(t *testing.T, r *room, name string, audio voice.Audio, cut
 }
 
 func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
+	t.Parallel()
 	r := newRoom(t)
 	var cut atomic.Bool
 	ada, bo := &tone{hertz: 440}, &tone{hertz: 700}
@@ -205,10 +206,12 @@ func TestSoundReturnsAfterBothSidesLoseTheNetwork(t *testing.T) {
 }
 
 func TestMediaReturnsToPeerThatKeepsItsConnection(t *testing.T) {
+	t.Parallel()
 	recoverWithPeer(t, false)
 }
 
 func TestAPeerThatCanTakeANewConnectionGetsOne(t *testing.T) {
+	t.Parallel()
 	recoverWithPeer(t, true)
 }
 

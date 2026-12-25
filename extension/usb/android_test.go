@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -81,7 +82,8 @@ func TestAndroidUSBAdapterJVM(t *testing.T) {
 	}
 	for _, name := range []string{"stalePermission", "deviceExtra", "verifiedGrant", "receiverProtection", "pendingIntentCleanup", "detachRebind", "grantWaitsForOwner", "pauseDuringOpen", "staleAdmission", "staleAdmissionWithGrant"} {
 		t.Run(name, func(t *testing.T) {
-			if output, err := exec.Command(java, "-cp", dir, "dev.gofastr.nativeui.USBAdapterTest", name).CombinedOutput(); err != nil {
+			t.Parallel()
+			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", dir, "dev.gofastr.nativeui.USBAdapterTest", name)...).CombinedOutput(); err != nil {
 				t.Fatalf("USB adapter fixture: %v\n%s", err, output)
 			}
 		})
@@ -106,7 +108,8 @@ func TestAndroidUSBPolicyJVM(t *testing.T) {
 	}
 	for _, name := range []string{"policy", "pauseClosesSessions", "grantWaitsForResume", "cancelledWorker"} {
 		t.Run(name, func(t *testing.T) {
-			args := []string{"-cp", classes, "dev.gofastr.nativeui.USBPolicyTest"}
+			t.Parallel()
+			args := javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.USBPolicyTest")
 			if name != "policy" {
 				args = append(args, name)
 			}
