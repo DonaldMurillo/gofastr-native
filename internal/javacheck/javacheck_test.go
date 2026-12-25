@@ -144,6 +144,22 @@ func TestPrepareRendererCacheKeyCoversSourcesAndInvalidates(t *testing.T) {
 		t.Fatalf("modified renderer source reused cache key %q", pre1.ClassesDir)
 	}
 
+	// Changing javac version or Android API level must produce distinct cache keys.
+	preVer, err := prepareRendererFromFS(ctx, javac, ver+"-other", fakeJar, 35, srcV1)
+	if err != nil {
+		t.Fatalf("prepareRendererFromFS(other javac version): %v", err)
+	}
+	if preVer.ClassesDir == pre1.ClassesDir {
+		t.Fatalf("different javac version reused cache key %q", pre1.ClassesDir)
+	}
+	preAPI, err := prepareRendererFromFS(ctx, javac, ver, fakeJar, 34, srcV1)
+	if err != nil {
+		t.Fatalf("prepareRendererFromFS(other API level): %v", err)
+	}
+	if preAPI.ClassesDir == pre1.ClassesDir {
+		t.Fatalf("different API level reused cache key %q", pre1.ClassesDir)
+	}
+
 	// Breaking a renderer source must fail even when earlier versions are cached.
 	srcBroken := fstest.MapFS{
 		"ViewTree.java": {Data: []byte("package dev.gofastr.nativeui;\npublic class ViewTree { BROKEN }\n")},

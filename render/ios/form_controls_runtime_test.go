@@ -138,6 +138,7 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 	t.Parallel()
 	requireSwift(t)
 	t.Run("number draft", func(t *testing.T) {
+		t.Parallel()
 		var submitted []string
 		var saved string
 		route := nativeui.Route{
@@ -199,6 +200,7 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 		}
 	})
 	t.Run("busy progress reopen", func(t *testing.T) {
+		t.Parallel()
 		route := nativeui.Route{
 			Path: "/controls",
 			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
@@ -222,6 +224,7 @@ func TestUIKitFormAndProgressRuntime(t *testing.T) {
 		}
 	})
 	t.Run("theme and controls", func(t *testing.T) {
+		t.Parallel()
 		runUIKitCatalystChecks(t, formControlsUIKitHarness+`
 final class ThemeControlsApplication: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
