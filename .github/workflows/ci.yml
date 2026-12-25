@@ -764,9 +764,8 @@ jobs:
           key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
 
   macos-uikit:
-    # Runs all render/ios Mac Catalyst runtime/contract checks alongside canvas
-    # accessibility and blockeditor UIKit checks so every Mac Catalyst suite
-    # shares one warm Swift base object and SDK module cache.
+    # Runs all render/ios Mac Catalyst runtime and contract checks with its own
+    # Swift base object and SDK module cache (saved on main).
     name: macOS UIKit
     needs: scope
     if: ${{ !cancelled() }}
@@ -777,36 +776,26 @@ jobs:
         id: gate
         env:
           SCOPE: ${{ needs.scope.result }}
-          RUN_UIKIT: ${{ needs.scope.outputs.macos_uikit }}
-          RUN_CANVAS: ${{ needs.scope.outputs.macos_canvas }}
-          RUN_BLOCKEDITOR: ${{ needs.scope.outputs.macos_blockeditor }}
+          RUN: ${{ needs.scope.outputs.macos_uikit }}
         run: |
           if [ "$SCOPE" != success ]; then
             echo "::error::scope job did not succeed ($SCOPE)"
             exit 1
           fi
-          for v in "$RUN_UIKIT" "$RUN_CANVAS" "$RUN_BLOCKEDITOR"; do
-            case "$v" in
-              true|false) ;;
-              *)
-                echo "::error::unexpected scope output '$v'"
-                exit 1
-                ;;
-            esac
-          done
-          if [ "$RUN_UIKIT" = true ] || [ "$RUN_CANVAS" = true ] || [ "$RUN_BLOCKEDITOR" = true ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-            echo "run_uikit=$RUN_UIKIT" >> "$GITHUB_OUTPUT"
-            echo "run_canvas=$RUN_CANVAS" >> "$GITHUB_OUTPUT"
-            echo "run_blockeditor=$RUN_BLOCKEDITOR" >> "$GITHUB_OUTPUT"
-            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
-            echo "run_uikit=false" >> "$GITHUB_OUTPUT"
-            echo "run_canvas=false" >> "$GITHUB_OUTPUT"
-            echo "run_blockeditor=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::render/ios, extension/canvas, and extension/blockeditor are outside this change's closure; skipped (runs on main)."
-          fi
+          case "$RUN" in
+            true)
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+              ;;
+            false)
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::render/ios is outside this change's import-graph closure; skipped (runs on main)."
+              ;;
+            *)
+              echo "::error::unexpected scope output RUN='$RUN'"
+              exit 1
+              ;;
+          esac
 
       - uses: actions/checkout@v7
         if: steps.gate.outputs.run == 'true'
@@ -856,19 +845,11 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: UIKit Mac Catalyst runtime, canvas, and blockeditor checks
+      - name: UIKit Mac Catalyst runtime and contract checks
         if: steps.gate.outputs.run == 'true'
-        env:
-          RUN_UIKIT: ${{ steps.gate.outputs.run_uikit }}
-          RUN_CANVAS: ${{ steps.gate.outputs.run_canvas }}
-          RUN_BLOCKEDITOR: ${{ steps.gate.outputs.run_blockeditor }}
-        run: |
-          pkgs=()
-          if [ "$RUN_UIKIT" = true ]; then pkgs+=(./render/ios); fi
-          if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); fi
-          if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); fi
-          go test -v -count=1 -timeout=15m "${pkgs[@]}" \
-            -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitRefusedActionShowsFieldErrors|TestSystemHandoffSwiftContracts|TestUIKitLiveReadsResumeAfterADialog|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime|TestCanvasUIKitAccessibility|TestCanvasAccessibilitySourceContracts|TestUIKitEditor.*)$'
+        run: >-
+          go test -v -count=1 -timeout=15m ./render/ios
+          -run '^(TestFileStreamsSwiftContracts|TestStreamedFilePickerLifecycle|TestClipboardImageSwiftExecutableFixtures|TestClipboardImageUIKitRendererLifecycle|TestPushInboxSwiftCallbacks|TestFormAndProgressControlsSwiftContracts|TestUIKitFormAndProgressRuntime|TestUIKitRefusedActionShowsFieldErrors|TestSystemHandoffSwiftContracts|TestUIKitLiveReadsResumeAfterADialog|TestUIKitSecureSettlementAndNegotiatedPreflight|TestUIKitTableGridRichTextWireKeysAndRuntimeAdmission|TestUIKitGridDisposalAndRefreshOwnership|TestUIKitScanARAdmissionGate|TestSectionedListAndReorderSwiftContracts|TestUIKitReorderKeepsBackOnPushedList|TestUIKitViewAccessibilityContracts|TestViewportSwiftContract|TestUIKitIAPJWSOverlayAndDynamicTypeContracts|TestUIKitViewLocalStateAndSequences|TestUIKitViewPrimitiveControls|TestUIKitViewNodeDeepDecodeOn512KBStackAndCOW|TestUIKitViewPrimitivePatchRoundTrip|TestUIKitViewPatchAndMotionRoundTrip|TestUIKitComposerRuntime)$'
 
       - name: Prune Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
@@ -900,6 +881,102 @@ jobs:
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
           key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}
+
+  macos-uikit-extensions:
+    # Runs extension/canvas accessibility and extension/blockeditor Mac Catalyst
+    # checks in parallel with macos-uikit, restoring the shared UIKit Swift
+    # object and SDK module caches (read-only).
+    name: macOS UIKit (canvas & blockeditor)
+    needs: scope
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check scope
+        id: gate
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RUN_CANVAS: ${{ needs.scope.outputs.macos_canvas }}
+          RUN_BLOCKEDITOR: ${{ needs.scope.outputs.macos_blockeditor }}
+        run: |
+          if [ "$SCOPE" != success ]; then
+            echo "::error::scope job did not succeed ($SCOPE)"
+            exit 1
+          fi
+          for v in "$RUN_CANVAS" "$RUN_BLOCKEDITOR"; do
+            case "$v" in
+              true|false) ;;
+              *)
+                echo "::error::unexpected scope output '$v'"
+                exit 1
+                ;;
+            esac
+          done
+          if [ "$RUN_CANVAS" = true ] || [ "$RUN_BLOCKEDITOR" = true ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "run_canvas=$RUN_CANVAS" >> "$GITHUB_OUTPUT"
+            echo "run_blockeditor=$RUN_BLOCKEDITOR" >> "$GITHUB_OUTPUT"
+            echo "GOFASTR_SWIFT_CACHE=$RUNNER_TEMP/gofastr-swift" >> "$GITHUB_ENV"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "run_canvas=false" >> "$GITHUB_OUTPUT"
+            echo "run_blockeditor=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::extension/canvas and extension/blockeditor are outside this change's closure; skipped (runs on main)."
+          fi
+
+      - uses: actions/checkout@v7
+        if: steps.gate.outputs.run == 'true'
+
+      - name: Go cache (restore only)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/Library/Caches/go-build
+          key: go-macos-uikit-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            go-macos-uikit-${{ runner.os }}-
+
+      - name: Swift toolchain version
+        id: swift-ver
+        if: steps.gate.outputs.run == 'true'
+        run: |
+          ver=$( (xcrun swiftc --version; xcrun --sdk macosx --show-sdk-build-version) | shasum -a 256 | cut -c1-12 )
+          echo "key=$ver" >> "$GITHUB_OUTPUT"
+
+      - name: Swift object cache (restore only)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/objects
+          key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
+
+      - name: Swift SDK module cache (restore only)
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
+          key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}
+
+      - uses: actions/setup-go@v7
+        if: steps.gate.outputs.run == 'true'
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: UIKit Mac Catalyst canvas and blockeditor checks
+        if: steps.gate.outputs.run == 'true'
+        env:
+          RUN_CANVAS: ${{ steps.gate.outputs.run_canvas }}
+          RUN_BLOCKEDITOR: ${{ steps.gate.outputs.run_blockeditor }}
+        run: |
+          pkgs=()
+          if [ "$RUN_CANVAS" = true ]; then pkgs+=(./extension/canvas); fi
+          if [ "$RUN_BLOCKEDITOR" = true ]; then pkgs+=(./extension/blockeditor); fi
+          go test -v -count=1 -timeout=12m "${pkgs[@]}" \
+            -run '^(TestCanvasUIKitAccessibility|TestCanvasAccessibilitySourceContracts|TestUIKitEditor.*)$'
+
 
   macos-extensions:
     # Runs the iOS extension SDK compiles, independent-component UIKit check,
