@@ -19,6 +19,7 @@ import (
 const sentinelAckEventID = "carevt-00000000000000000000000000000000"
 
 func TestIOSCarManifestAndAssets(t *testing.T) {
+	t.Parallel()
 	def := car.Definition()
 	ios := def.Manifest.IOS
 	wantSources := []string{"GofastrCar.swift", "CarTemplatePolicy.swift"}
@@ -38,6 +39,7 @@ func TestIOSCarManifestAndAssets(t *testing.T) {
 }
 
 func TestIOSCarPolicyAndWireContract(t *testing.T) {
+	t.Parallel()
 	swiftc, err := exec.LookPath("swiftc")
 	if err != nil || (runtime.GOOS != "darwin" && runtime.GOOS != "linux") {
 		t.Skip("Swift policy checks require a macOS or Linux Swift toolchain")
@@ -216,6 +218,7 @@ func TestIOSCarPolicyAndWireContract(t *testing.T) {
 }
 
 func TestIOSCarCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("iOS SDK compilation requires Xcode on macOS")
 	}

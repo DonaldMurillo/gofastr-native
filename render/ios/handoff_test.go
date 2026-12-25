@@ -13,6 +13,7 @@ import (
 // TestSystemHandoffSwiftContracts checks that Swift takes what Go sends, builds the address the
 // system app reads, and refuses the same requests as Go.
 func TestSystemHandoffSwiftContracts(t *testing.T) {
+	t.Parallel()
 	requireSwift(t)
 	type sample struct {
 		Request json.RawMessage `json:"request"`

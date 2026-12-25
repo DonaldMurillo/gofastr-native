@@ -15,6 +15,7 @@ import (
 )
 
 func TestIOSCameraManifest(t *testing.T) {
+	t.Parallel()
 	def := camera.Definition()
 	adapter := def.Manifest.IOS
 	if adapter.Factory != "GofastrCamera" || len(adapter.Bind) != 0 ||
@@ -46,6 +47,7 @@ func TestIOSCameraManifest(t *testing.T) {
 }
 
 func TestIOSCameraState(t *testing.T) {
+	t.Parallel()
 	swift, err := exec.LookPath("swiftc")
 	if err != nil {
 		t.Skip("Swift compiler unavailable")
@@ -75,6 +77,7 @@ func TestIOSCameraState(t *testing.T) {
 }
 
 func TestIOSCameraCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("UIKit compilation requires macOS and Xcode")
 	}
