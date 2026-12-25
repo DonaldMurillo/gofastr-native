@@ -335,7 +335,6 @@ jobs:
       GOFASTR_TEST_ALL: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
-      GOFASTR_JAVA_CACHE: ${{ runner.temp }}/gofastr-java
     steps:
       - name: Check scope
         id: gate
@@ -350,6 +349,7 @@ jobs:
           case "$RUN" in
             true)
               echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "GOFASTR_JAVA_CACHE=$RUNNER_TEMP/gofastr-java" >> "$GITHUB_ENV"
               ;;
             false)
               echo "run=false" >> "$GITHUB_OUTPUT"
