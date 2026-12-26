@@ -10,6 +10,41 @@ import (
 	"time"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestRequestValidation(t *testing.T) {
 	for _, name := range []Name{"sync", "upload-2", "a" + Name(strings.Repeat("_", 63))} {
 		if err := name.Validate(); err != nil {
@@ -17,9 +52,7 @@ func TestRequestValidation(t *testing.T) {
 		}
 	}
 	for _, name := range []Name{"", "a b", "0a", "Sync", "sync/path", "α", "s" + Name(strings.Repeat("a", 64))} {
-		if name.Validate() == nil {
-			t.Errorf("accepted invalid name %q", name)
-		}
+		mustErrLogIf(t, name.Validate() == nil, "accepted invalid name %q", name)
 	}
 	for _, test := range []struct {
 		operation Operation
@@ -76,27 +109,17 @@ func TestProgressValidation(t *testing.T) {
 		{Completed: 1, Total: 2, Label: "bad\xffutf8"},
 	}
 	for _, progress := range invalid {
-		if progress.Validate() == nil {
-			t.Errorf("accepted invalid progress %+v", progress)
-		}
+		mustErrLogIf(t, progress.Validate() == nil, "accepted invalid progress %+v", progress)
 	}
 }
 
 func TestStateValidationAndAccept(t *testing.T) {
-	// Legacy renderer states that populate only Name and Scheduled stay valid.
 	legacyScheduled := State{Name: "sync", Scheduled: true}
 	legacyUnscheduled := State{Name: "sync", Scheduled: false}
-	if err := legacyScheduled.Validate(); err != nil {
-		t.Fatalf("legacy scheduled rejected: %v", err)
-	}
-	if err := legacyUnscheduled.Validate(); err != nil {
-		t.Fatalf("legacy unscheduled rejected: %v", err)
-	}
+	mustErrf(t, legacyScheduled.Validate(), "legacy scheduled rejected")
+	mustErrf(t, legacyUnscheduled.Validate(), "legacy unscheduled rejected")
 	encoded, err := json.Marshal(legacyUnscheduled)
-	if err != nil || string(encoded) != `{"name":"sync","scheduled":false}` {
-		t.Fatalf("unexpected legacy JSON: %s (%v)", encoded, err)
-	}
-
+	mustErrIf(t, err != nil || string(encoded) != `{"name":"sync","scheduled":false}`, "unexpected legacy JSON: %s (%v)", encoded, err)
 	validStates := []State{
 		{Name: "sync", Scheduled: false, Phase: PhaseIdle},
 		{Name: "sync", Scheduled: true, Phase: PhaseScheduled, Persisted: true},
@@ -113,7 +136,6 @@ func TestStateValidationAndAccept(t *testing.T) {
 			t.Errorf("rejected valid state %+v: %v", state, err)
 		}
 	}
-
 	invalidStates := []State{
 		{Name: "BadName", Scheduled: false},
 		{Name: "sync", Scheduled: false, Phase: "unknown"},
@@ -135,40 +157,19 @@ func TestStateValidationAndAccept(t *testing.T) {
 		{Name: "sync", Scheduled: false, Phase: PhaseFailed, LastErrorCode: "a" + strings.Repeat("b", MaxErrorCodeBytes)},
 	}
 	for _, state := range invalidStates {
-		if state.Validate() == nil {
-			t.Errorf("accepted invalid state %+v", state)
-		}
+		mustErrLogIf(t, state.Validate() == nil, "accepted invalid state %+v", state)
 	}
-
 	scheduleReq := Request{Operation: Schedule, Name: "sync", Spec: &Spec{Kind: OneShot}}
-	if err := scheduleReq.Accept(legacyScheduled); err != nil {
-		t.Fatalf("schedule rejected legacy state: %v", err)
-	}
-	if err := scheduleReq.Accept(State{Name: "sync", Scheduled: true, Phase: PhaseScheduled, Persisted: true}); err != nil {
-		t.Fatalf("schedule rejected persisted scheduled state: %v", err)
-	}
-	if scheduleReq.Accept(State{Name: "sync", Scheduled: true, Phase: PhaseFailed, LastErrorCode: ErrorCodeFailed}) == nil {
-		t.Fatal("schedule accepted failed phase")
-	}
-
+	mustErrf(t, scheduleReq.Accept(legacyScheduled), "schedule rejected legacy state")
+	mustErrf(t, scheduleReq.Accept(State{Name: "sync", Scheduled: true, Phase: PhaseScheduled, Persisted: true}), "schedule rejected persisted scheduled state")
+	mustErrIf(t, scheduleReq.Accept(State{Name: "sync", Scheduled: true, Phase: PhaseFailed, LastErrorCode: ErrorCodeFailed}) == nil, "schedule accepted failed phase")
 	cancelReq := Request{Operation: Cancel, Name: "sync"}
-	if err := cancelReq.Accept(legacyUnscheduled); err != nil {
-		t.Fatalf("cancel rejected legacy state: %v", err)
-	}
-	if err := cancelReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseCancelled}); err != nil {
-		t.Fatalf("cancel rejected cancelled phase: %v", err)
-	}
-	if cancelReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseSucceeded}) == nil {
-		t.Fatal("cancel accepted succeeded phase")
-	}
-
+	mustErrf(t, cancelReq.Accept(legacyUnscheduled), "cancel rejected legacy state")
+	mustErrf(t, cancelReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseCancelled}), "cancel rejected cancelled phase")
+	mustErrIf(t, cancelReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseSucceeded}) == nil, "cancel accepted succeeded phase")
 	statusReq := Request{Operation: Status, Name: "sync"}
-	if err := statusReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseSucceeded, Progress: &Progress{Completed: 4, Total: 4, Label: "Finished"}, AttemptCount: 2, LastRunAtMillis: 12345}); err != nil {
-		t.Fatalf("status rejected completed one-shot state: %v", err)
-	}
-	if statusReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseFailed, LastErrorCode: "stack\ntrace"}) == nil {
-		t.Fatal("status accepted unsafe error code")
-	}
+	mustErrf(t, statusReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseSucceeded, Progress: &Progress{Completed: 4, Total: 4, Label: "Finished"}, AttemptCount: 2, LastRunAtMillis: 12345}), "status rejected completed one-shot state")
+	mustErrIf(t, statusReq.Accept(State{Name: "sync", Scheduled: false, Phase: PhaseFailed, LastErrorCode: "stack\ntrace"}) == nil, "status accepted unsafe error code")
 }
 
 type recordingSink struct {
@@ -198,64 +199,42 @@ func TestRunnerProgressAndErrorCodes(t *testing.T) {
 		"coded": func(ctx context.Context) error {
 			return WithErrorCode(ErrorCodeNetworkUnavailable, errors.New("dial tcp 10.0.0.1:443: i/o timeout"))
 		},
-		"raw": func(ctx context.Context) error {
-			return WithErrorCode("/etc/passwd", errors.New("raw internal path"))
-		},
+		"raw": func(ctx context.Context) error { return WithErrorCode("/etc/passwd", errors.New("raw internal path")) },
 		"slow": func(ctx context.Context) error {
 			<-ctx.Done()
 			return ctx.Err()
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	mustErr(t, err)
 	sink := &recordingSink{}
 	run, err := runner.Prepare("sync", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	run.SetProgressSink(sink)
-	if err := run.Execute(); err != nil {
-		t.Fatalf("sync execute failed: %v", err)
-	}
+	mustErrf(t, run.Execute(), "sync execute failed")
 	if run.LastErrorCode() != "" {
 		t.Fatalf("successful run recorded error code %q", run.LastErrorCode())
 	}
-	if len(sink.updates) != 2 || sink.updates[0] != (Progress{Completed: 1, Total: 3, Label: "Fetching"}) || sink.updates[1] != (Progress{Completed: 3, Total: 3, Label: "Done"}) {
-		t.Fatalf("unexpected progress updates: %+v", sink.updates)
-	}
-
+	mustErrIf(t, len(sink.updates) != 2 || sink.updates[0] != (Progress{Completed: 1, Total: 3, Label: "Fetching"}) || sink.updates[1] != (Progress{Completed: 3, Total: 3, Label: "Done"}),
+		"unexpected progress updates: %+v", sink.updates)
 	rejectedRun, err := runner.Prepare("sync", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	sink.reject = true
 	rejectedRun.SetProgressSink(sink)
 	if err := rejectedRun.Execute(); err == nil || rejectedRun.LastErrorCode() != ErrorCodeFailed {
 		t.Fatalf("rejected host write returned err=%v code=%q", err, rejectedRun.LastErrorCode())
 	}
-
 	codedRun, err := runner.Prepare("coded", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if codedRun.Execute() == nil || codedRun.LastErrorCode() != ErrorCodeNetworkUnavailable {
 		t.Fatalf("expected %q, got %q", ErrorCodeNetworkUnavailable, codedRun.LastErrorCode())
 	}
-
 	rawRun, err := runner.Prepare("raw", 5000)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if rawRun.Execute() == nil || rawRun.LastErrorCode() != ErrorCodeFailed {
 		t.Fatalf("unsafe error code was not normalized to failed: %q", rawRun.LastErrorCode())
 	}
-
 	slowRun, err := runner.Prepare("slow", 20)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if err := slowRun.Execute(); !errors.Is(err, context.DeadlineExceeded) || slowRun.LastErrorCode() != ErrorCodeTimeout {
 		t.Fatalf("timeout returned err=%v code=%q", err, slowRun.LastErrorCode())
 	}
@@ -269,9 +248,7 @@ func TestRunnerCancellationBelongsToOneExecution(t *testing.T) {
 			calls++
 			when, _ := ctx.Deadline()
 			remaining := time.Until(when)
-			if remaining <= 0 || remaining > MaxRunDuration {
-				t.Errorf("unexpected run budget %s", remaining)
-			}
+			mustErrLogIf(t, remaining <= 0 || remaining > MaxRunDuration, "unexpected run budget %s", remaining)
 			return nil
 		},
 		"upload": func(ctx context.Context) error {
@@ -281,23 +258,18 @@ func TestRunnerCancellationBelongsToOneExecution(t *testing.T) {
 		},
 	}
 	runner, err := NewRunner(handlers)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	delete(handlers, "sync")
 	prepare := func(name Name, timeoutMillis int64) *Run {
 		t.Helper()
 		run, err := runner.Prepare(name, timeoutMillis)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		t.Cleanup(run.Cancel)
 		return run
 	}
 	if _, err := runner.Prepare("missing", 1000); err == nil {
 		t.Fatal("undeclared handler prepared")
 	}
-
 	old := prepare("sync", 1000)
 	next := prepare("sync", math.MaxInt64)
 	other := prepare("upload", 5000)

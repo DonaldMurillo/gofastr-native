@@ -7,6 +7,41 @@ import (
 	"testing"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestNoVCSStamp(t *testing.T) {
 	if got := noVCSStamp(""); got != "-buildvcs=false" {
 		t.Fatalf("empty: got %q", got)
@@ -45,22 +80,10 @@ func TestReadPattern(t *testing.T) {
 
 func TestAffectedSelectionRepo(t *testing.T) {
 	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	var stderr bytes.Buffer
-
-	// Editing a render/ios Swift file must select render/ios, extension/camera,
-	// extension/canvas, extension/medialibrary, cmd/gofastr-native, and internal/repocheck.
-	pkgs, err := compute(options{
-		root:   root,
-		files:  []string{"render/ios/GofastrNative.swift"},
-		format: "dir",
-		stderr: &stderr,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	pkgs, err := compute(options{root: root, files: []string{"render/ios/GofastrNative.swift"}, format: "dir", stderr: &stderr})
+	mustErr(t, err)
 	for _, want := range []string{
 		"./render/ios",
 		"./extension/camera",
@@ -69,90 +92,41 @@ func TestAffectedSelectionRepo(t *testing.T) {
 		"./cmd/gofastr-native",
 		"./internal/repocheck",
 	} {
-		if !slices.Contains(pkgs, want) {
-			t.Errorf("expected %s to be affected by render/ios/GofastrNative.swift; got %v", want, pkgs)
-		}
+		mustErrLogIf(t, !slices.Contains(pkgs, want), "expected %s to be affected by render/ios/GofastrNative.swift; got %v", want, pkgs)
 	}
-	// Editing a Swift file in render/ios must NOT select unrelated packages like render/macos.
-	if slices.Contains(pkgs, "./render/macos") {
-		t.Errorf("did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
-	}
-
-	// Editing ViewTree.java / GofastrViewTreeControls.swift / webview.js must select nativeui.
+	mustErrLogIf(t, slices.Contains(pkgs, "./render/macos"), "did not expect ./render/macos to be affected by render/ios/GofastrNative.swift")
 	for _, f := range []string{
 		"render/android/ViewTree.java",
 		"render/ios/GofastrViewTreeControls.swift",
 		"render/webview/webview.js",
 	} {
 		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(got, "./nativeui") {
-			t.Errorf("expected ./nativeui to be affected by %s; got %v", f, got)
-		}
-		if !slices.Contains(got, "./cmd/gofastr-native") {
-			t.Errorf("expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
-		}
+		mustErr(t, err)
+		mustErrLogIf(t, !slices.Contains(got, "./nativeui"), "expected ./nativeui to be affected by %s; got %v", f, got)
+		mustErrLogIf(t, !slices.Contains(got, "./cmd/gofastr-native"), "expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
 	}
-
-	// Editing ocr.png must select render/desktop (and render/windows on windows).
-	ocrPkgs, err := compute(options{
-		root:   root,
-		files:  []string{"examples/gallery/gallery/testdata/ocr.png"},
-		format: "dir",
-		stderr: &stderr,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(ocrPkgs, "./render/desktop") {
-		t.Errorf("expected ./render/desktop to be affected by ocr.png; got %v", ocrPkgs)
-	}
-
-	// Scaffold-imported packages must select cmd/gofastr-native.
+	ocrPkgs, err := compute(options{root: root, files: []string{"examples/gallery/gallery/testdata/ocr.png"}, format: "dir", stderr: &stderr})
+	mustErr(t, err)
+	mustErrLogIf(t, !slices.Contains(ocrPkgs, "./render/desktop"), "expected ./render/desktop to be affected by ocr.png; got %v", ocrPkgs)
 	for _, f := range []string{
 		"nativeui/nativeuitest/session.go",
 		"browsersim/sim.go",
 		"mobilehost/host.go",
 	} {
 		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(got, "./cmd/gofastr-native") {
-			t.Errorf("expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
-		}
+		mustErr(t, err)
+		mustErrLogIf(t, !slices.Contains(got, "./cmd/gofastr-native"), "expected ./cmd/gofastr-native to be affected by %s; got %v", f, got)
 	}
-
-	// Editing any sibling under examples/notes/ must select examples/notes/notesnative.
 	for _, f := range []string{
 		"examples/notes/notesmobile/main.go",
 		"examples/notes/README.md",
 	} {
 		got, err := compute(options{root: root, files: []string{f}, format: "dir", stderr: &stderr})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(got, "./examples/notes/notesnative") {
-			t.Errorf("expected ./examples/notes/notesnative to be affected by %s; got %v", f, got)
-		}
+		mustErr(t, err)
+		mustErrLogIf(t, !slices.Contains(got, "./examples/notes/notesnative"), "expected ./examples/notes/notesnative to be affected by %s; got %v", f, got)
 	}
-
-	// Editing a docs-only file must still select internal/repocheck, and not render/ios.
-	docPkgs, err := compute(options{
-		root:   root,
-		files:  []string{"docs/README.md"},
-		format: "dir",
-		stderr: &stderr,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Contains(docPkgs, "./internal/repocheck") {
-		t.Errorf("expected ./internal/repocheck on docs edit; got %v", docPkgs)
-	}
-	if slices.Contains(docPkgs, "./render/ios") {
-		t.Errorf("did not expect ./render/ios on docs edit; got %v", docPkgs)
-	}
+	docPkgs, err := compute(options{root: root, files: []string{"docs/README.md"}, format: "dir", stderr: &stderr})
+	mustErr(t, err)
+	mustErrLogIf(t, !slices.Contains(docPkgs, "./internal/repocheck"), "expected ./internal/repocheck on docs edit; got %v", docPkgs)
+	mustErrLogIf(t, slices.Contains(docPkgs, "./render/ios"), "did not expect ./render/ios on docs edit; got %v", docPkgs)
 }

@@ -1,0 +1,1968 @@
+package ios
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"text/template"
+	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/device/audio"
+	"github.com/DonaldMurillo/gofastr-native/device/authentication"
+	"github.com/DonaldMurillo/gofastr-native/device/browser"
+	"github.com/DonaldMurillo/gofastr-native/device/calendar"
+	"github.com/DonaldMurillo/gofastr-native/device/contacts"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
+	"github.com/DonaldMurillo/gofastr-native/device/handoff"
+	"github.com/DonaldMurillo/gofastr-native/device/links"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
+	"github.com/DonaldMurillo/gofastr-native/device/notifications"
+	"github.com/DonaldMurillo/gofastr-native/device/passkeys"
+	"github.com/DonaldMurillo/gofastr-native/device/push"
+	"github.com/DonaldMurillo/gofastr-native/device/refresh"
+	"github.com/DonaldMurillo/gofastr-native/device/securestore"
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/device/storereview"
+	"github.com/DonaldMurillo/gofastr-native/device/widgets"
+	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
+	webhost "github.com/DonaldMurillo/gofastr-native/mobilehost/ios"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+)
+
+func assertNativeOnlyDispatch(t *testing.T, capName, dispatchSnippet string) {
+	t.Helper()
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	_, afterCaps, found := strings.Cut(runner, "public static func capabilities()")
+	capsBlock, _, closed := strings.Cut(afterCaps, "public func perform(")
+	if !found || !closed || strings.Contains(capsBlock, capName) {
+		t.Fatalf("WebView-shared capabilities() must exist and not advertise %s", capName)
+	}
+	if d, g := strings.Index(runner, dispatchSnippet), strings.Index(runner, "The service has no available foreground presenter."); d < 0 || g < 0 || d >= g {
+		t.Fatalf("%s dispatch must run before the generic missing-presenter failed guard", capName)
+	}
+}
+
+func TestPasskeysSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	b64u := base64.RawURLEncoding.EncodeToString
+	challenge, userID := b64u([]byte("0123456789abcdef0123456789abcdef")), b64u([]byte("user-canary-42"))
+	excludeID, allowID := b64u([]byte{0x01, 0x02, 0xfb, 0xff}), b64u([]byte{0x03, 0x04, 0xfe, 0xff})
+	createReq := nativeui.ServiceRequest{ID: "passkey-create", Passkey: &passkeys.Request{
+		Operation:   passkeys.Create,
+		RequestJSON: `{"challenge":"` + challenge + `","rp":{"id":"example.com","name":"Example"},"user":{"id":"` + userID + `","name":"alice@example.com","displayName":"Alice"},"attestation":"direct","authenticatorSelection":{"userVerification":"required"},"excludeCredentials":[{"type":"public-key","id":"` + excludeID + `"}],"pubKeyCredParams":[{"type":"public-key","alg":-7},{"type":"public-key","alg":-257}]}`,
+	}}
+	signInReq := nativeui.ServiceRequest{ID: "passkey-signin", Passkey: &passkeys.Request{
+		Operation:   passkeys.SignIn,
+		RequestJSON: `{"challenge":"` + challenge + `","rpId":"auth.example.com","userVerification":"preferred","allowCredentials":[{"type":"public-key","id":"` + allowID + `"}]}`,
+	}}
+	out := func(name string) string { return filepath.Join(dir, name) }
+	createReqPath, signInReqPath := writeJSON(t, dir, "create-request.json", createReq), writeJSON(t, dir, "signin-request.json", signInReq)
+	createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut :=
+		out("create-result.json"), out("signin-result.json"), out("signin-nohandle-result.json"),
+		out("create-crossplatform-result.json"), out("signin-crossplatform-result.json"), out("signin-omitted-attachment-result.json")
+	runFoundationChecks(t, "passkeys-checks", "", passkeysSwiftChecks, "passkeys Swift checks do not compile", "passkeys Swift contract regression",
+		[]string{"-O"}, createReqPath, signInReqPath, createOut, signInOut, signInNoHandleOut, createCrossOut, signInCrossOut, signInOmittedOut)
+
+	decodeResult := func(path string, req *passkeys.Request) map[string]any {
+		t.Helper()
+		raw := mustVal(os.ReadFile(path))(t)
+		var result nativeui.ServiceResult
+		if err := json.Unmarshal(raw, &result); err != nil || result.Status != nativeui.EffectCompleted || result.Passkey == nil {
+			t.Fatalf("unexpected Swift passkey result %s: %+v err=%v", filepath.Base(path), result, err)
+		}
+		if err := req.Accept(result.Passkey); err != nil {
+			t.Fatalf("Go passkeys validator rejected Swift result %s: %v", filepath.Base(path), err)
+		}
+		if strings.Contains(result.Passkey.ResponseJSON, `\/`) {
+			t.Fatalf("responseJSON escaped forward slashes: %s", result.Passkey.ResponseJSON)
+		}
+		if result.Permission != "" || result.Identifier != "" || result.File != nil || result.DurationMillis != 0 || result.Transcript != "" {
+			t.Fatalf("Swift passkey result carried unexpected extra fields: %+v", result)
+		}
+		var payload map[string]any
+		must(t, json.Unmarshal([]byte(result.Passkey.ResponseJSON), &payload))
+		return payload
+	}
+	wantCredID := b64u([]byte{0xfb, 0xff, 0xfe, 0x10, 0x20})
+	regPayload := decodeResult(createOut, createReq.Passkey)
+	if regPayload["id"] != wantCredID || regPayload["rawId"] != wantCredID || regPayload["type"] != "public-key" || regPayload["authenticatorAttachment"] != "platform" {
+		t.Fatalf("unexpected registration credential envelope: %+v", regPayload)
+	}
+	regResp, _ := regPayload["response"].(map[string]any)
+	if got, err := base64.RawURLEncoding.DecodeString(regResp["clientDataJSON"].(string)); err != nil || string(got) != `{"type":"webauthn.create","origin":"https://example.com"}` {
+		t.Fatalf("registration clientDataJSON mismatch: %q, err=%v", got, err)
+	}
+	if got, err := base64.RawURLEncoding.DecodeString(regResp["attestationObject"].(string)); err != nil || !bytes.Equal(got, []byte{0xa1, 0xfb, 0xff, 0x01}) {
+		t.Fatalf("registration attestationObject mismatch: %x, err=%v", got, err)
+	}
+	assertPayload := decodeResult(signInOut, signInReq.Passkey)
+	if assertPayload["id"] != wantCredID || assertPayload["rawId"] != wantCredID || assertPayload["type"] != "public-key" || assertPayload["authenticatorAttachment"] != "platform" {
+		t.Fatalf("unexpected assertion credential envelope: %+v", assertPayload)
+	}
+	assertResp, _ := assertPayload["response"].(map[string]any)
+	if got, err := base64.RawURLEncoding.DecodeString(assertResp["authenticatorData"].(string)); err != nil || !bytes.Equal(got, []byte{0x11, 0x22, 0xfb, 0xfe}) {
+		t.Fatalf("assertion authenticatorData mismatch: %x, err=%v", got, err)
+	}
+	if got, err := base64.RawURLEncoding.DecodeString(assertResp["signature"].(string)); err != nil || !bytes.Equal(got, []byte{0x30, 0x44, 0xff, 0x02}) {
+		t.Fatalf("assertion signature mismatch: %x, err=%v", got, err)
+	}
+	if got, err := base64.RawURLEncoding.DecodeString(assertResp["userHandle"].(string)); err != nil || string(got) != "user-canary-42" {
+		t.Fatalf("assertion userHandle mismatch: %q, err=%v", got, err)
+	}
+	if _, present := decodeResult(signInNoHandleOut, signInReq.Passkey)["response"].(map[string]any)["userHandle"]; present {
+		t.Fatal("empty/nil userHandle must be omitted from assertion responseJSON")
+	}
+	if got := decodeResult(createCrossOut, createReq.Passkey)["authenticatorAttachment"]; got != "cross-platform" {
+		t.Fatalf("cross-platform registration authenticatorAttachment = %v", got)
+	}
+	if got := decodeResult(signInCrossOut, signInReq.Passkey)["authenticatorAttachment"]; got != "cross-platform" {
+		t.Fatalf("cross-platform assertion authenticatorAttachment = %v", got)
+	}
+	if _, present := decodeResult(signInOmittedOut, signInReq.Passkey)["authenticatorAttachment"]; present {
+		t.Fatal("unknown/nil authenticatorAttachment must be omitted from responseJSON")
+	}
+}
+
+func TestPasskeysUIKitWiringAndSimulatorCompile(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrPasskeys.swift": {
+			"import AuthenticationServices", "ASAuthorizationPlatformPublicKeyCredentialProvider", "ASAuthorizationController",
+			"ASAuthorizationPublicKeyCredentialAttachment", "registration.attachment", "assertion.attachment",
+			"registration.excludedCredentials", "MobilePasskeysFlightFence", "FlightDelegate", "es256Algorithm",
+			"presentationAnchor(for controller: ASAuthorizationController)", "windowScene.activationState == .foregroundActive",
+			"UIApplication.shared.applicationState == .active", "presenter.presentedViewController == nil",
+			".withoutEscapingSlashes", "active?.cancel()",
+		},
+		"GofastrServiceRunner.swift": {
+			`"passkeys/v1": passkeys.isAvailable ? "available" : "unavailable"`, "request.passkey != nil",
+			"performPasskeys(passkey, token: token)", "passkeysController.cancel()", "UIKitPasskeysPresenter(presenter: presenter)",
+		},
+		"GofastrForeground.swift": {"func suspendPasskeys()", "func cancelPasskeys(for source: UIViewController)", "passkeysConfiguration: MobilePasskeysConfiguration = .disabled"},
+		"GofastrNative.swift": {
+			`operations["passkeys/v1"] = ["create", "sign-in"]`, "passkeys: MobilePasskeysConfiguration = .disabled",
+			"host.foreground.suspendPasskeys()", "host.foreground.cancelPasskeys(for: self)", "passkeysConfiguration: host.backend.passkeys",
+		},
+		"GofastrComponents.swift": {`"passkeys/v1"`},
+	}, "%s lost passkeys UIKit guard")
+	assertNativeOnlyDispatch(t, "passkeys/v1", "if let passkey = request.passkey")
+	forbidTokens(t, readSource(t, Sources, "GofastrPasskeys.swift"), "GofastrPasskeys.swift must not log", "NSLog(", "print(", "os_log(", "Logger(")
+	dir := t.TempDir()
+	args := append(uikitSimulatorArguments(t, dir, "-O", "-parse-as-library", "-emit-library", "-module-name", "GofastrPasskeysChecks", "-o", filepath.Join(dir, "libGofastrPasskeysChecks.dylib")), swiftDirectorySources(t, dir, Sources)...)
+	output, err := exec.Command("xcrun", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("iOS Simulator SDK passkeys compilation failed: %v\n%s", err, output)
+	}
+	if strings.Contains(string(output), "GofastrPasskeys.swift:") {
+		t.Fatalf("GofastrPasskeys.swift produced compiler warnings:\n%s", output)
+	}
+}
+
+func TestServicesSwiftWireBoundsAndOneShotLifecycle(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	file := fixtures.WAV(16000, 4)
+	fixturePath := writeJSON(t, dir, "go-wire.json", map[string]any{
+		"requests": []nativeui.ServiceRequest{
+			{ID: "copy", Clipboard: &sharing.Clipboard{Text: "explicit copy"}},
+			{ID: "share", Share: &sharing.Request{Title: "Files", Text: "Share these", Files: []files.Document{file}}},
+			{ID: "reminder", Notification: &notifications.Request{Operation: notifications.Schedule, Identifier: "notes:1", Title: "Reminder", Route: "/notes/1", Date: "2027-03-14", Time: "03:30"}},
+			{ID: "record", Audio: &audio.Request{Title: "Voice note"}, Commit: true},
+			{ID: "browser", Browser: &browser.Request{URL: "https://example.com", ReaderMode: true, DismissLabel: "close"}},
+			{ID: "oauth", Authentication: &authentication.Request{Operation: authentication.OAuth, AuthorizationURL: "https://example.com/authorize", RedirectURI: "dev.example.app:/oauth", State: "state"}},
+			{ID: "push", Push: &push.Request{Operation: push.Register}},
+			{ID: "info", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}},
+			{ID: "battery", DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadBattery}},
+		},
+		"contacts": contacts.Selection{Contacts: []contacts.Contact{{ID: "opaque", GivenName: "Ada", FamilyName: "Lovelace", Phones: []contacts.Labeled{{Label: "mobile", Value: "+123"}}}}},
+		"audio":    audio.Document{File: file, DurationMillis: 1},
+		"result":   nativeui.ServiceResult{Status: nativeui.EffectCompleted, File: &file, DurationMillis: 1},
+		"reply":    map[string]any{"version": 1, "instance": "instance", "revision": 0, "serviceId": "opaque-service", "dataVersion": "epoch:2", "changed": true},
+	})
+	resultPath := filepath.Join(dir, "swift-result.json")
+	runFoundationChecks(t, "service-checks", "", serviceChecks,
+		"service Foundation checks do not compile", "service DTO, local calendar, bounds, cancellation, or stale read regression",
+		[]string{"-O"}, fixturePath, resultPath)
+	encoded := mustVal(os.ReadFile(resultPath))(t)
+	var result nativeui.ServiceResult
+	must(t, json.Unmarshal(encoded, &result))
+	if result.Status != nativeui.EffectCompleted || result.File == nil {
+		t.Fatalf("Swift result is not valid nativeui wire: %s", encoded)
+	}
+	if err := (audio.Request{Title: "Voice note"}).Accept(*result.File, result.DurationMillis); err != nil {
+		t.Fatalf("Swift audio result must pass the actual Go validator: %v", err)
+	}
+}
+
+func TestNotificationRoutesRetryAfterRendererResume(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	start, end := strings.Index(native, "public func resume()"), strings.Index(native, "private func lockProtectedScreens()")
+	if start < 0 || end <= start {
+		t.Fatal("missing renderer resume boundary")
+	}
+	resume := native[start:end]
+	if active, flush := strings.Index(resume, "host.active = true"), strings.Index(resume, "MobileNotificationRouter.shared.flush()"); active < 0 || flush <= active {
+		t.Fatal("notification routes must retry after the renderer becomes active")
+	}
+}
+
+func TestServiceRunnerAndVisibleLiveContracts(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			"if !nativeServices", "GofastrDeviceSnapshot.read(deviceInfo)", "GofastrNetworkSnapshot()",
+			"public final class GofastrServiceRunner", "public convenience init(presenter: UIViewController, openRoute: @escaping (String) -> Bool)",
+			"public static func capabilities() -> [String: String]", "public func perform(requestJSON: String, completion: @escaping (String) -> Void)", "public func cancel()",
+			"NSMicrophoneUsageDescription", "UNUserNotificationCenterDelegate", "UNNotificationDefaultActionIdentifier", "self.routes.enqueue(route", "completionHandler([.banner, .sound])",
+			"notifications.schedule(", "notifications.cancel(", "notifications.status(",
+			"UIActivityViewController(activityItems: items", "completionWithItemsHandler", "removeItem(at: temporary)",
+			"performClipboard(clipboard, token: token)", "UIPasteboard.general.data(forPasteboardType: type)", "UIPasteboard.general.items = [[type: data]]",
+			"settlement.finish(token)", "queue.async", "DispatchQueue.main.async",
+			"guard speech.operation == .speak || Self.speechCapabilities.recognitionConfigured else",
+			"guard MobileSpeechController.isActive(window.windowScene) else",
+		},
+		"GofastrNotifications.swift": {
+			"request.scheduledDate(", "includeBadge ? [.alert, .sound, .badge] : [.alert, .sound]",
+			"getPendingNotificationRequests", "removePendingNotificationRequests", "removeDeliveredNotifications",
+			"UNTextInputNotificationAction", "UNNotificationAction", "UNNotificationCategory",
+			"UNNotificationAttachment", "UNNotificationAttachmentOptionsTypeHintKey", "content.badge = NSNumber(value: badgeCount)",
+		},
+		"GofastrAudio.swift": {
+			"AVAudioRecorder", "requestRecordPermission", "recorder?.pause()", "record(forDuration:", "recorder.stop()", "configure(previewButton,", "configure(useButton,",
+			"AVAudioSession.interruptionNotification", "UIApplication.didEnterBackgroundNotification", "MobileServiceBounds.read", "self.request.accept(file, durationMillis: duration)",
+			`status: "cancelled"`, `status: "completed"`, "file: payload, durationMillis: durationMillis", "self.document.validatedBytes()", "player?.currentTime = Double(seek.value)",
+		},
+		"GofastrNative.swift": {
+			"let service: MobileServiceRequest?", "let serviceId: String?", "let live: MobileLive?", "let dataVersion: String?", "let changed: Bool?",
+			`send("service-result", extra: ["requestId": request, "serviceId": identifier, "serviceResult": result.wire, "values": submitted], numbers: numbers)`,
+			"serviceID: reply.serviceId", "observedServices.insert(serviceID).inserted", "reply.response?.service != nil", "response.service == nil",
+			`"live/v1": "available"`, "GofastrServiceRunner.nativeCapabilities()", "liveVisible", "screen.form == nil, (screen.list != nil || screen.view != nil)", "watchGeneration.accepts(token)",
+			`"kind": "watch"`, `"values": query, "dataVersion": version`, "self.instance == instance", "selection.reconcile(list.orderedRows)",
+			"restoreListScroll(anchor)", "private func cancelListRead()", "private func cancelWatch()", "operation.cancel()", "watchWorkers", `"native.list.retry"`, `"native.list.cancel"`,
+			"liveReadRecovery.recover(error.code)", "self.reloadLiveContent(reopen: true)", "else { refreshViewTree(reopen: reopen) }",
+			"liveReadRecovery.reset()", `openReadOnlyRefresh(keeping: \.view, values: query`, "self.liveVersion = reply.dataVersion ?? model.live?.version",
+			`if capabilities["speech-recognition/v1"] == "available" { operations["speech-recognition/v1"] = ["recognize"] }`,
+		},
+		"GofastrForeground.swift":  {"final class MobileServiceTask: MobileForegroundTask", "runner.perform(requestJSON: json)", "runner.cancel()", "focus.restore(source)"},
+		"GofastrAttachments.swift": {"let audio: MobileAudioDocument?", "MobileAudioPreview(audio, identifier: file.id)", "players.forEach { $0.stop() }"},
+	}, "%s lost native services contract")
+	runner := readSource(t, Sources, "GofastrServiceRunner.swift")
+	forbidTokens(t, runner, "runner must not read text clipboard, decode UIPasteboard.general.image, or import application bindings",
+		"UIPasteboard.general.string\n", "UIPasteboard.general.image", "import Go")
+	if c, f, cr := strings.Index(runner, "Self.speechCapabilities.recognitionConfigured else"),
+		strings.Index(runner, "guard MobileSpeechController.isActive(window.windowScene) else"),
+		strings.Index(runner, "MobileSpeechController(speech, scene:"); c < 0 || f <= c || cr <= f {
+		t.Fatal("dictation must check purpose text and an active scene before creating the speech controller")
+	}
+	native := readSource(t, Sources, "GofastrNative.swift")
+	start := strings.Index(native, "private func serviceResult(")
+	end := -1
+	if start >= 0 {
+		end = strings.Index(native[start:], "private func finishForeground(") + start
+	}
+	if start < 0 || end <= start {
+		t.Fatal("missing one-shot service result boundary")
+	}
+	submission := native[start:end]
+	if strings.Count(submission, `send("service-result"`) != 1 ||
+		!strings.Contains(submission, "self.complete(request, clipboardGeneration: clipboardGeneration, foregroundID: identifier,") ||
+		!strings.Contains(submission, "numbers: self.host.supportsDraftNumbers || commits ? numbers : [:], fileGeneration: fileGeneration)") {
+		t.Fatal("service results must write once and recover through read-only completion")
+	}
+}
+
+func TestStoreReviewSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	requestPath := writeJSON(t, dir, "request.json", nativeui.ServiceRequest{ID: "review", StoreReview: &storereview.Request{Operation: storereview.RequestReview}})
+	resultPath := filepath.Join(dir, "result.json")
+	runFoundationChecks(t, "store-review-checks", "", storeReviewChecks,
+		"store review checks do not compile", "store review handoff, hello downgrade, or gating regression",
+		[]string{"-O"}, requestPath, resultPath)
+	encoded := mustVal(os.ReadFile(resultPath))(t)
+	var result nativeui.ServiceResult
+	if err := json.Unmarshal(encoded, &result); err != nil || result.Status != nativeui.EffectCompleted || result.StoreReview == nil || !result.StoreReview.HandedOff {
+		t.Fatalf("unexpected Swift store-review result: %+v err=%v", result, err)
+	}
+	must(t, (storereview.Request{Operation: storereview.RequestReview}).Accept(*result.StoreReview))
+	if result.Permission != "" || result.Identifier != "" || result.File != nil || result.DurationMillis != 0 || result.Transcript != "" {
+		t.Fatalf("Swift store-review result carried unexpected extra fields: %+v", result)
+	}
+}
+
+func TestStoreReviewUIKitWiringAndGuards(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrStoreReview.swift": {
+			"import StoreKit", "precondition(Thread.isMainThread)", "UIApplication.shared.applicationState == .active",
+			"presenter.presentedViewController == nil", "let windowScene = window.windowScene",
+			"windowScene.activationState == .foregroundActive", "SKStoreReviewController.requestReview(in: windowScene)",
+		},
+		"GofastrServiceRunner.swift": {
+			`"store-review/v1": "available"`, "request.storeReview != nil", "MobileStoreReviewCoordinator.perform(",
+			"GofastrStoreReviewProvider(presenter: presenter)", `(error as? MobileServiceFailure) == .unsupported ? "unsupported" : "failed"`,
+		},
+		"GofastrNative.swift": {
+			`operations["store-review/v1"] = ["request"]`, "MobileHelloNegotiation(capabilities: capabilities, operations: operations)",
+			"retry(protocolError: reply.error?.message)", "var foregroundGeneration = 0", "host.foregroundGeneration += 1",
+			"let actionGeneration = host.foregroundGeneration", "actionGeneration == self.host.foregroundGeneration", "admittedAction: admittedAction",
+		},
+		"GofastrForeground.swift": {"admittedAction: Bool = false", "isForegroundActive: @escaping () -> Bool", "admittedAction: admittedAction, isForegroundActive: isForegroundActive"},
+	}, "%s lost store-review UIKit guard")
+	assertNativeOnlyDispatch(t, "store-review/v1", "if let storeReview = request.storeReview")
+	forbidTokens(t, readSource(t, Sources, "GofastrStoreReview.swift"), "GofastrStoreReview.swift must not log", "NSLog(", "print(", "os_log(", "Logger(")
+}
+
+func TestReliabilitySwiftCheckpointOrderingAndRestoration(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	compileRunChecks(t, dir, "reliability-checks", reliabilityChecks,
+		"reliability checks do not compile", "checkpoint, expiration, or retained restoration regression",
+		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrReliability.swift")...), nil)
+}
+
+func TestReliabilityUIKitLifecycleContracts(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	requireTokens(t, native, "native reliability contract missing",
+		"public func checkpoint(completion: @escaping (Bool) -> Void)", "public func suspend()", "public func resume()",
+		"UIApplication.willResignActiveNotification", "UIApplication.didEnterBackgroundNotification", "UIApplication.didBecomeActiveNotification",
+		"beginBackgroundTask(withName:", "UIApplication.shared.endBackgroundTask(task)", "batch.expire()", "expireCheckpoints()",
+		"retainedScreens.forEach { $0.suspendReads() }", "retainedScreens.forEach { $0.resumeVisibleReads() }",
+		"view.window != nil, navigationController?.topViewController === self", "guard liveVisible, host.active",
+		"commandSequencer.prepare(operation", "checkpointFence.invalidate()", "checkpointFence.accepts(ticket",
+		"checkpointDeferral.hold(completion)", "defer { self.finishCheckpointDeferral(discarded: self.privacyRevoked) }", "guard remainingReads > 0 else",
+		"self.instance == instance, case .success(let reply) = result, reply.error == nil", "bufferRevision = reply?.revision ?? 0")
+	start, end := strings.Index(native, "    public func checkpoint()"), strings.Index(native, "    private func finishStartup()")
+	if start < 0 || end <= start {
+		t.Fatal("missing lifecycle boundary")
+	}
+	forbidTokens(t, native[start:end], "lifecycle must not replay mutations or OS effects",
+		`send("action"`, `send("respond"`, `send("file-result"`, `send("service-result"`, "host.dispatch(", "host.foreground.show(")
+}
+
+func TestUIKitAppEventWiring(t *testing.T) {
+	native := readSource(t, Sources, "GofastrNative.swift")
+	requireTokens(t, native, "UIKit app-event wiring missing",
+		`"lifecycle/v1": "available"`, `appEvents = reply.appEvents == true`,
+		`guard appEvents, let command = backend.command else { return }`,
+		`host.publishVisibility(UIApplication.shared.applicationState != .background)`,
+		"UIApplication.willEnterForegroundNotification", "self?.host.publishVisibility(true)",
+		"UIApplication.didEnterBackgroundNotification", "self?.host.publishVisibility(false)",
+		`sendAppEvent(["kind": "events-close"])`, `operations["network/v1"] = ["status"]`)
+	_, stop, ok := strings.Cut(native, "    public func stop()")
+	if !ok || !strings.Contains(stop, "host.closeAppEvents()\n        host.queue.async") {
+		t.Fatal("UIKit must close app events on the startup queue before stopping the backend")
+	}
+}
+
+func TestWebLinksSwiftContracts(t *testing.T) {
+	requireSwift(t)
+	app := mustVal(nativeui.New("/",
+		nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Root", Text: "Home"}, nil
+		}},
+		nativeui.Route{Path: "/notes/{id}", Screen: func(_ context.Context, req nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Note " + req.Params["id"], Text: req.Values["tag"] + " note"}, nil
+		}},
+	))(t)
+	screens := map[string]string{}
+	for _, route := range []string{"/", "/notes/1", "/notes/1?tag=work%20now", "/missing"} {
+		encoded, err := app.RenderJSON(t.Context(), route, "{}")
+		if route == "/missing" {
+			if !errors.Is(err, nativeui.ErrScreenNotFound) {
+				t.Fatalf("Go render of %q = %v", route, err)
+			}
+		} else {
+			must(t, err)
+		}
+		screens[route] = encoded
+	}
+	path := writeJSON(t, t.TempDir(), "web-links.json", map[string]any{
+		"request": nativeui.ServiceRequest{ID: "web", OpenURL: &links.Open{URL: "https://example.org/help?topic=links"}},
+		"screens": screens,
+	})
+	runFoundationChecks(t, "web-link-checks", "", webLinkChecks, "web link checks do not compile", "web link handoff or route admission regression", nil, path)
+}
+
+func TestCalendarSwiftContract(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	now := time.Date(2026, 1, 1, 12, 0, 0, 123456789, time.UTC)
+	lunch := &calendar.Event{Title: "Lunch", Start: now, End: now.Add(time.Hour), Location: "Office", Notes: "Bring lunch"}
+	day := time.Date(2026, 3, 8, 0, 0, 0, 0, time.FixedZone("UTC+14", 14*3600))
+	path := writeJSON(t, dir, "wire.json", []calendar.Request{
+		{Operation: calendar.Status}, {Operation: calendar.Add, Event: lunch}, {Operation: calendar.Read, From: now, To: now.Add(time.Hour)},
+		{Operation: calendar.Edit, Event: lunch}, {Operation: calendar.Calendars},
+		{Operation: calendar.Update, Identifier: "event-1", CalendarIdentifier: "work", Event: lunch}, {Operation: calendar.Delete, Identifier: "event-1"},
+		{Operation: calendar.Edit, CalendarIdentifier: "work", Event: &calendar.Event{Title: "Away", AllDay: true, Start: day, End: day.AddDate(0, 0, 1)}},
+	})
+	compileRunChecks(t, dir, "calendar", calendarChecks, "calendar compile", "calendar contract", swiftSources(t, dir, Sources, "GofastrCalendar.swift"), []string{path})
+}
+
+func TestCalendarSourceContract(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrCalendar.swift": {
+			"guard !recurring(event) else { throw MobileCalendarFailure.recurring }",
+			"guard event.calendar?.allowsContentModifications == true else { throw MobileCalendarFailure.readOnly }",
+			"guard target.allowsContentModifications else { throw MobileCalendarFailure.readOnly }",
+			`if operation == "status" || operation == "edit" && (calendarIdentifier ?? "").isEmpty && editorCanSaveWithoutPermission { return .none }`,
+			"if #available(iOS 17.0, *) { editorCanSaveWithoutPermission = true }", "else { editorCanSaveWithoutPermission = false }",
+			"let access = request.access(editorCanSaveWithoutPermission: editorCanSaveWithoutPermission)",
+			"if access == .writeOnly { store.requestWriteOnlyAccessToEvents(completion: granted) }",
+			"guard let self, self.settlement.active == token else { return }",
+			"guard editor === controller, let token = settlement.active else { return }",
+			"guard settlement.finish(token) else { return }",
+		},
+		"GofastrNative.swift": {`operations["calendar/v1"] = MobileCalendarRequest.operations(enabled: true)`},
+	}, "%s lost calendar contract")
+}
+
+func TestLocationSwiftContract(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	fixturePath := writeJSON(t, dir, "wire.json", map[string]any{
+		"requests": []nativeui.ServiceRequest{
+			{ID: "status", Location: &location.Request{Operation: location.Status}},
+			{ID: "authorize", Location: &location.Request{Operation: location.Authorize, Reason: "Nearby places"}},
+			{ID: "current", Location: &location.Request{Operation: location.Current, Accuracy: location.Best}},
+			{ID: "track", Location: &location.Request{Operation: location.Track, Accuracy: location.Balanced, MaxSamples: 5, DurationMillis: 1000, DistanceFilterMeters: 10}},
+		},
+		"result": location.Result{Permission: location.WhenInUse, ServicesEnabled: true, Fixes: []location.Fix{{Latitude: 37.3349, Longitude: -122.009, HorizontalAccuracyMeters: 5, VerticalAccuracyMeters: -1, SpeedMetersPerSecond: -1, CourseDegrees: -1, TimestampMillis: 1234}}},
+	})
+	resultPath := filepath.Join(dir, "result.json")
+	compileRunChecks(t, dir, "location-checks", locationChecks, "location wire checks compile", "location wire checks",
+		swiftSources(t, dir, Sources, rendererSourceFiles...), []string{fixturePath, resultPath})
+	content := mustVal(os.ReadFile(resultPath))(t)
+	var result nativeui.ServiceResult
+	must(t, json.Unmarshal(content, &result))
+	if result.Status != nativeui.EffectCompleted || result.Location == nil {
+		t.Fatalf("missing location: %s", content)
+	}
+	must(t, (location.Request{Operation: location.Current}).Accept(*result.Location))
+}
+
+func TestLocationUIKitTypechecks(t *testing.T) {
+	dir := t.TempDir()
+	requireXcrun(t, "location adapter and service runner must compile without Go bindings",
+		append(uikitSimulatorArguments(t, dir, "-parse-as-library", "-typecheck", "-module-name", "GofastrLocationChecks"), swiftDirectorySources(t, dir, Sources)...)...)
+}
+
+func TestLocationServiceNegotiationAndLifecycle(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {`"location/v1": GofastrLocation.enabled ? "available" : "unavailable"`, "location.perform(locationRequest)", "if locationActive { location.cancel(); return }"},
+		"GofastrLocation.swift":      {"import CoreLocation", "manager.requestWhenInUseAuthorization()", "locationManagerDidChangeAuthorization", "manager === self.manager", "timer?.invalidate()", "manager?.stopUpdatingLocation()", "manager?.delegate = nil", "self.completion = nil", "UIApplicationDidEnterBackgroundNotification", "kCLLocationAccuracyBest", "kCLLocationAccuracyHundredMeters", "kCLLocationAccuracyKilometer", "manager.allowsBackgroundLocationUpdates = false"},
+	}, "%s lost location lifecycle wiring")
+	native := readSource(t, Sources, "GofastrNative.swift")
+	start, end := strings.Index(native, "private var advertisedCapabilities:"), strings.Index(native, "func open(")
+	if start < 0 || end <= start || !strings.Contains(native[start:end], ".merging(GofastrServiceRunner.nativeCapabilities())") ||
+		!strings.Contains(native[start:end], "let capabilities = advertisedCapabilities") || !strings.Contains(readSource(t, Sources, "GofastrServiceRunner.swift"), "capabilities().merging(") {
+		t.Fatal("host omits location capabilities")
+	}
+}
+
+func TestSystemHandoffSwiftContracts(t *testing.T) {
+	t.Parallel()
+	requireSwift(t)
+	type sample struct {
+		Request json.RawMessage `json:"request"`
+		URL     string          `json:"url"`
+	}
+	var samples []sample
+	add := func(request handoff.Request, url string) {
+		if err := request.Validate(); (err == nil) != (url != "") {
+			t.Fatalf("Go validation of %+v = %v, want an address %q", request, err, url)
+		}
+		samples = append(samples, sample{mustVal(json.Marshal(nativeui.ServiceRequest{ID: "handoff", Handoff: &request}))(t), url})
+	}
+	add(handoff.Request{Operation: handoff.Dial, Number: "+12025550101"}, "tel:+12025550101")
+	add(handoff.Request{Operation: handoff.Dial, Number: "911"}, "tel:911")
+	add(handoff.Request{Operation: handoff.SMS}, "sms:")
+	add(handoff.Request{Operation: handoff.SMS, Number: "5550101", Body: "Here & now?"}, "sms:5550101&body=Here%20%26%20now%3F")
+	add(handoff.Request{Operation: handoff.Mail}, "mailto:")
+	add(handoff.Request{Operation: handoff.Mail, Recipient: "demo+tag@example.invalid", Subject: "A & B", Body: "é=1#2"}, "mailto:demo%2Btag@example.invalid?subject=A%20%26%20B&body=%C3%A9%3D1%232")
+	add(handoff.Request{Operation: handoff.SMS, Body: "👩\u200d💻"}, "sms:&body=%F0%9F%91%A9%E2%80%8D%F0%9F%92%BB")
+	for _, bad := range []handoff.Request{
+		{Operation: handoff.Dial}, {Operation: handoff.Dial, Number: "*21*5550101#"}, {Operation: handoff.Dial, Number: "5550101", Body: "Hi"},
+		{Operation: handoff.Dial, Number: "1234567890123456"}, {Operation: handoff.Dial, Number: "911\n"},
+		{Operation: handoff.SMS, Number: "5550101&body=x"}, {Operation: handoff.SMS, Subject: "Hi"},
+		{Operation: handoff.Mail, Recipient: "a@example.invalid?bcc=b@example.invalid"}, {Operation: handoff.Mail, Recipient: "a@example.invalid,b@example.invalid"},
+		{Operation: handoff.Mail, Number: "5550101"}, {Operation: handoff.Mail, Body: "two\nlines"}, {Operation: handoff.SMS, Body: "\u0085"},
+	} {
+		add(bad, "")
+	}
+	runFoundationChecks(t, "handoff-checks", "", handoffChecks, "handoff checks do not compile", "composer or dialer handoff regression", nil, writeJSON(t, t.TempDir(), "handoff.json", samples))
+}
+
+func TestSystemHandoffWiring(t *testing.T) {
+	requireTokenMap(t, map[string][]string{
+		"GofastrServiceRunner.swift": {
+			`"system-handoff/v1": handoffOperations.isEmpty ? "unavailable" : "available"`,
+			"MobileSystemHandoffRequest.operations(canOpen: UIApplication.shared.canOpenURL)",
+			"request.ar != nil || request.handoff != nil", "request.handoff?.perform(open: open, completion: settle)",
+		},
+		"GofastrNative.swift": {`operations["system-handoff/v1"] = GofastrServiceRunner.handoffOperations`},
+	}, "%s is missing composer and dialer wiring")
+}
+
+func TestBrowserUI(t *testing.T) {
+	device := os.Getenv("GOFASTR_BROWSER_UI_DEVICE")
+	if device == "" {
+		t.Skip("set GOFASTR_BROWSER_UI_DEVICE to a simulator with the native Starter app installed")
+	}
+	requireSwift(t)
+	dir := t.TempDir()
+	project := filepath.Join(dir, "Browser.xcodeproj")
+	must(t, os.Mkdir(project, 0o700))
+	writeFile(t, filepath.Join(project, "project.pbxproj"), []byte(browserUIProject))
+	writeFile(t, filepath.Join(dir, "BrowserUITests.swift"), []byte(browserUIChecks))
+	args := []string{"test", "-project", project, "-scheme", "BrowserUI", "-destination", "platform=iOS Simulator,id=" + device,
+		"-derivedDataPath", filepath.Join(dir, "build"), "-collect-test-diagnostics", "never", "CODE_SIGNING_ALLOWED=NO"}
+	if results := os.Getenv("GOFASTR_BROWSER_UI_RESULTS"); results != "" {
+		args = append(args, "-resultBundlePath", results)
+	}
+	output, err := exec.Command("xcodebuild", args...).CombinedOutput()
+	t.Log(string(output))
+	must(t, err)
+}
+
+func TestSecureStorageSwiftContract(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	fixturePath := writeJSON(t, dir, "wire.json", map[string]any{
+		"requests": []securestore.Request{
+			{Operation: securestore.Status},
+			{Operation: securestore.Put, Key: "token", Protection: securestore.Device, Value: []byte{0, 1, 255}},
+			{Operation: securestore.Get, Key: "token", Protection: securestore.Biometric, Reason: "Read private token"},
+			{Operation: securestore.Authenticate, Protection: securestore.Biometric, Reason: "Unlock notes"},
+			{Operation: securestore.Delete, Key: "token", Protection: securestore.Biometric},
+		},
+		"result": securestore.Result{Value: []byte{0, 1, 255}, Found: true},
+	})
+	compileRunChecks(t, dir, "checks", secureStorageChecks, "secure storage contract compile", "secure storage contract",
+		swiftSources(t, dir, Sources, "GofastrSecureStorage.swift"), []string{fixturePath})
+}
+
+func TestBackgroundRefreshSwiftContract(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	fixturePath := writeJSON(t, dir, "refresh-wire.json", []refresh.Request{
+		{Operation: refresh.Schedule, IntervalMinutes: refresh.MinIntervalMinutes},
+		{Operation: refresh.Schedule, IntervalMinutes: refresh.MaxIntervalMinutes},
+		{Operation: refresh.Cancel}, {Operation: refresh.Status},
+	})
+	compileRunChecks(t, dir, "refresh-checks", refreshSwiftChecks, "compile background refresh DTOs", "execute background refresh DTOs",
+		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrBackgroundRefresh.swift")...), []string{fixturePath})
+}
+
+func TestMapsUIKitOptimizedCompiles(t *testing.T) {
+	compileExtUIKitLib(t, "GofastrMapsChecks", "../../extension/maps/GofastrMaps.swift",
+		"import UIKit\nfunc installMapsCatalog() {\n precondition(GofastrMapComponent.name == \"gofastr.maps/v1\")\n MobileComponentExtensions.install([GofastrMapComponent.self])\n}\n",
+		"libMaps.dylib", "maps-enabled UIKit library must compile and link")
+}
+
+func TestMapsFoundationDecode(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	args := append(append([]string{"-O"}, swiftSources(t, dir, Sources, rendererSourceFiles...)...), copyExtSwift(t, dir, "../../extension/maps/GofastrMaps.swift"))
+	compileRunChecks(t, dir, "maps-checks", "import Foundation\n"+draftDTOs(t)+mapsFoundationChecks, "maps wire executable must compile", "maps payload regression", args, nil)
+}
+
+func TestWidgetSwiftContract(t *testing.T) {
+	requireSwift(t)
+	dir := t.TempDir()
+	fixturePath := writeJSON(t, dir, "widget-wire.json", []widgets.Request{
+		{Operation: widgets.Publish, Snapshot: &widgets.Snapshot{Title: "Recent notes", Text: "Published by Go", Route: "/notes?filter=recent%20notes", Items: []widgets.Item{{ID: "1", Title: "Shopping", Subtitle: "Milk\nBread"}}}},
+		{Operation: widgets.Clear}, {Operation: widgets.Status},
+	})
+	compileRunChecks(t, dir, "widget-checks", widgetSwiftChecks, "compile Widget DTOs", "execute Widget DTOs",
+		append([]string{"-O"}, swiftSources(t, dir, Sources, "GofastrWidgets.swift")...), []string{fixturePath})
+}
+
+func TestWKWebViewServicesMounted(t *testing.T) {
+	device := os.Getenv("GOFASTR_UIKIT_DEVICE")
+	if device == "" {
+		t.Skip("set GOFASTR_UIKIT_DEVICE to an iOS Simulator ID")
+	}
+	runMountedUIKitTests(t, device, "YES", writeWebViewHost, "testdata/WebViewTests.swift", "testdata/WebView.plist")
+}
+
+func writeWebViewHost(t *testing.T, directory string) {
+	t.Helper()
+	swiftDirectorySources(t, directory, webhost.Sources)
+	app := readSource(t, os.DirFS("../../cmd/gofastr-native/templates/ios"), "App.swift.tmpl")
+	start, end := strings.Index(app, "final class GoWebViewController:"), strings.Index(app, "final class GoSchemeHandler:")
+	if start < 0 || end <= start {
+		t.Fatal("missing iOS WebView controller or bridge")
+	}
+	controller := mustVal(template.New("controller").Parse(app[start:end]))(t)
+	var source strings.Builder
+	source.WriteString("import UIKit\nimport WebKit\n")
+	must(t, controller.Execute(&source, map[string]any{"Prefix": "Fixture", "Scheme": "gofastr"}))
+	source.WriteString("\nlet webViewScripts = ###\"\"\"\n")
+	for _, name := range []string{"components.js", "foreground.js", "services.js"} {
+		source.WriteString(readSource(t, os.DirFS("../webview"), name))
+		source.WriteString("\n")
+	}
+	source.WriteString("\"\"\"###\n")
+	writeFile(t, filepath.Join(directory, "WebViewHost.swift"), []byte(source.String()))
+}
+
+const passkeysSwiftChecks = `
+final class FakePasskeysPresenter: MobilePasskeysPresenter {
+    var canPresent = true
+    private(set) var startCalls = 0
+    private(set) var cancelCalls = 0
+    private(set) var lastRequest: MobilePasskeyParsedRequest?
+    private(set) var callbacks: [(MobilePasskeyPresenterOutcome) -> Void] = []
+    var onCancelCallback: ((MobilePasskeyPresenterOutcome) -> Void)?
+    func start(_ request: MobilePasskeyParsedRequest, completion: @escaping (MobilePasskeyPresenterOutcome) -> Void) -> Bool {
+        startCalls += 1
+        lastRequest = request
+        guard canPresent else { return false }
+        callbacks.append(completion)
+        return true
+    }
+    func cancel() {
+        cancelCalls += 1
+        if let onCancelCallback, let last = callbacks.last {
+            onCancelCallback(.error(.canceled))
+            _ = last
+        }
+    }
+}
+@main
+enum PasskeysChecks {
+    static func main() throws {
+        let decoder = JSONDecoder()
+        let createReq = try decoder.decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let signInReq = try decoder.decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[2])))
+        try createReq.validate()
+        try signInReq.validate()
+        let createPasskey = createReq.passkey!
+        let signInPasskey = signInReq.passkey!
+        precondition(!MobilePasskeysConfiguration.disabled.isAvailable)
+        precondition(!MobilePasskeysConfiguration(relyingPartyIDs: ["localhost", "https://example.com", "Example.com", "*.example.com"]).isAvailable)
+        let preIOS16 = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com"], platformSupported: false)
+        precondition(!preIOS16.isAvailable)
+        let config = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com", "auth.example.com", "example.com", "bad..host"], platformSupported: true)
+        precondition(config.isAvailable)
+        precondition(config.relyingPartyIDs == ["example.com", "auth.example.com"])
+        precondition(config.allows(relyingPartyID: "example.com"))
+        precondition(config.allows(relyingPartyID: "auth.example.com"))
+        precondition(!config.allows(relyingPartyID: "evil.com"))
+        let committingWire = Data(#"{"id":"pk","commit":true,"passkey":{"operation":"sign-in","requestJSON":"{\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"rpId\":\"example.com\"}"}}"#.utf8)
+        do {
+            try decoder.decode(MobileServiceRequest.self, from: committingWire).validate()
+            preconditionFailure("accepted committing passkey request")
+        } catch MobileServiceFailure.invalid {}
+        let combinedWire = Data(#"{"id":"pk","clipboard":{"text":"x"},"passkey":{"operation":"sign-in","requestJSON":"{\"challenge\":\"MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY\",\"rpId\":\"example.com\"}"}}"#.utf8)
+        do {
+            try decoder.decode(MobileServiceRequest.self, from: combinedWire).validate()
+            preconditionFailure("accepted combined passkey and clipboard request")
+        } catch MobileServiceFailure.invalid {}
+        for badOp in ["", "delete", "CREATE", "sign-in "] {
+            do {
+                try MobilePasskeyRequest(operation: badOp, requestJSON: signInPasskey.requestJSON).validate()
+                preconditionFailure("accepted invalid passkey operation \(badOp)")
+            } catch MobileServiceFailure.unsupported {}
+        }
+        let validChallenge = "MDEyMzQ1Njc4OWFiY2RlZg" // 16 bytes
+        let paddedChallenge = "MDEyMzQ1Njc4OWFiY2RlZg=="
+        let stdBase64Challenge = "++++////0123456789abcd"
+        let shortChallenge = "c2hvcnQ" // 5 bytes
+        let nonCanonicalB64 = "MDEyMzQ1Njc4OWFiY2RlZh" // trailing non-zero padding bits for 16 bytes
+        let longUserID = MobilePasskeysValidation.encodeBase64URL(Data(repeating: 0x41, count: 65))
+        let oversized = "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"pad\":\"\(String(repeating: "a", count: 16384))\"}"
+        let badCreatePayloads = ["", "{}", "[]", "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}\0",
+            "{\"challenge\":\"\(paddedChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(stdBase64Challenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(shortChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(nonCanonicalB64)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"localhost\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"Example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"\(longUserID)\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"   \"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\\n\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\",\"displayName\":123}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"attestation\":\"bogus\"}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"userVerification\":\"bogus\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"bogus\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":123}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"PLATFORM\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"other\",\"id\":\"AQID\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"bad+id=\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":null,\"id\":\"AQID\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":null}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":true}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":-7.5}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":\"-7\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"public-key\",\"alg\":null}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[{\"type\":\"other\",\"alg\":-7}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":[null]}",
+            "{\"challenge\":null,\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}", "{\"challenge\":\"\(validChallenge)\",\"rp\":null,\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":null},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}", "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":null}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":null,\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":null}}", "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\"}"]
+        for bad in badCreatePayloads {
+            do {
+                _ = try MobilePasskeysParser.parse(operation: "create", requestJSON: bad)
+                preconditionFailure("accepted invalid create payload: \(bad)")
+            } catch MobileServiceFailure.invalid {}
+        }
+        let badSignInPayloads = ["", "{}", oversized, "{\"challenge\":null,\"rpId\":\"example.com\"}", "{\"challenge\":\"\(validChallenge)\",\"rpId\":null}",
+            "{\"challenge\":\"\(paddedChallenge)\",\"rpId\":\"example.com\"}", "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"https://example.com\"}",
+            "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"127.0.0.1\"}", "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"userVerification\":\"bogus\"}",
+            "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":\"bad+id=\"}]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"example.com\",\"allowCredentials\":[{\"type\":\"public-key\",\"id\":null}]}", "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"}}"]
+        for bad in badSignInPayloads {
+            do {
+                _ = try MobilePasskeysParser.parse(operation: "sign-in", requestJSON: bad)
+                preconditionFailure("accepted invalid sign-in payload: \(bad)")
+            } catch MobileServiceFailure.invalid {}
+        }
+        let createAllOptionalNull = """
+        {"challenge":"\(validChallenge)","rp":{"id":"example.com","name":null},"user":{"id":"dTE","name":"alice","displayName":null},"attestation":null,"authenticatorSelection":null,"excludeCredentials":null,"pubKeyCredParams":null,"timeout":null}
+        """
+        if case .create(let parsedNulls) = try MobilePasskeysParser.parse(operation: "create", requestJSON: createAllOptionalNull) {
+            precondition(parsedNulls.relyingPartyID == "example.com")
+            precondition(parsedNulls.userDisplayName == nil)
+            precondition(parsedNulls.attestation == nil)
+            precondition(parsedNulls.userVerification == nil)
+            precondition(parsedNulls.authenticatorAttachment == nil)
+            precondition(parsedNulls.excludeCredentialIDs.isEmpty)
+            precondition(parsedNulls.pubKeyCredAlgs.isEmpty)
+        } else { preconditionFailure("expected parsed create options with optional nulls") }
+        let createNestedSelectionNull = """
+        {"challenge":"\(validChallenge)","rp":{"id":"example.com"},"user":{"id":"dTE","name":"alice"},"authenticatorSelection":{"userVerification":null,"authenticatorAttachment":null}}
+        """
+        if case .create(let parsedNestedNulls) = try MobilePasskeysParser.parse(operation: "create", requestJSON: createNestedSelectionNull) {
+            precondition(parsedNestedNulls.userVerification == nil)
+            precondition(parsedNestedNulls.authenticatorAttachment == nil)
+        } else { preconditionFailure("expected parsed create options with nested optional nulls") }
+        let signInAllOptionalNull = """
+        {"challenge":"\(validChallenge)","rpId":"example.com","userVerification":null,"allowCredentials":null,"timeout":null}
+        """
+        if case .signIn(let parsedSignInNulls) = try MobilePasskeysParser.parse(operation: "sign-in", requestJSON: signInAllOptionalNull) {
+            precondition(parsedSignInNulls.relyingPartyID == "example.com")
+            precondition(parsedSignInNulls.userVerification == nil)
+            precondition(parsedSignInNulls.allowCredentialIDs.isEmpty)
+        } else { preconditionFailure("expected parsed sign-in options with optional nulls") }
+        let mismatchPresenter = FakePasskeysPresenter()
+        let mismatchController = MobilePasskeysController(configuration: config, presenter: mismatchPresenter, isForegroundActive: { true })
+        for (op, payload) in [("create", "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"evil.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}"),
+            ("create", "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"sub.example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}"),
+            ("sign-in", "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"evil.com\"}"), ("sign-in", "{\"challenge\":\"\(validChallenge)\",\"rpId\":\"sub.example.com\"}")
+        ] {
+            var results: [MobileServiceResult] = []
+            mismatchController.perform(MobilePasskeyRequest(operation: op, requestJSON: payload), nativeServices: true, admittedAction: true) { results.append($0) }
+            precondition(results.count == 1 && results[0].status == "failed")
+            precondition(results[0].passkey == nil && results[0].wire["passkey"] == nil)
+            let msg = results[0].message ?? ""
+            precondition(!msg.contains("evil.com") && !msg.contains("sub.example.com") && !msg.contains(validChallenge))
+        }
+        precondition(mismatchPresenter.startCalls == 0, "RP mismatch must never invoke presenter")
+        let createPresenter = FakePasskeysPresenter()
+        let createController = MobilePasskeysController(configuration: config, presenter: createPresenter, isForegroundActive: { true })
+        var createResults: [MobileServiceResult] = []
+        createController.perform(createPasskey, nativeServices: true, admittedAction: true) { createResults.append($0) }
+        precondition(createPresenter.startCalls == 1 && createController.isActive)
+        if case .create(let parsedCreate)? = createPresenter.lastRequest {
+            precondition(parsedCreate.relyingPartyID == "example.com")
+            precondition(parsedCreate.challenge == Data("0123456789abcdef0123456789abcdef".utf8))
+            precondition(parsedCreate.userID == Data("user-canary-42".utf8))
+            precondition(parsedCreate.userName == "alice@example.com")
+            precondition(parsedCreate.userDisplayName == "Alice")
+            precondition(parsedCreate.attestation == .direct)
+            precondition(parsedCreate.userVerification == .required)
+            precondition(parsedCreate.excludeCredentialIDs == [Data([0x01, 0x02, 0xfb, 0xff])])
+            precondition(parsedCreate.pubKeyCredAlgs == [-7, -257])
+        } else { preconditionFailure("expected parsed create options") }
+        var concurrentResults: [MobileServiceResult] = []
+        createController.perform(signInPasskey, nativeServices: true, admittedAction: true) { concurrentResults.append($0) }
+        precondition(concurrentResults.count == 1 && concurrentResults[0].status == "failed")
+        precondition(createPresenter.startCalls == 1)
+        let credID = Data([0xfb, 0xff, 0xfe, 0x10, 0x20])
+        let regPayload = MobilePasskeyRegistrationPayload(credentialID: credID, clientDataJSON: Data(#"{"type":"webauthn.create","origin":"https://example.com"}"#.utf8), attestationObject: Data([0xa1, 0xfb, 0xff, 0x01]))
+        createPresenter.callbacks[0](.registration(regPayload))
+        createPresenter.callbacks[0](.registration(regPayload))
+        precondition(!createController.isActive && createResults.count == 1 && createResults[0].status == "completed")
+        try Data(createResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[3]))
+        let signInPresenter = FakePasskeysPresenter()
+        let signInController = MobilePasskeysController(configuration: config, presenter: signInPresenter, isForegroundActive: { true })
+        var signInResults: [MobileServiceResult] = []
+        signInController.perform(signInPasskey, nativeServices: true, admittedAction: true) { signInResults.append($0) }
+        precondition(signInPresenter.startCalls == 1)
+        if case .signIn(let parsedSignIn)? = signInPresenter.lastRequest {
+            precondition(parsedSignIn.relyingPartyID == "auth.example.com")
+            precondition(parsedSignIn.userVerification == .preferred)
+            precondition(parsedSignIn.allowCredentialIDs == [Data([0x03, 0x04, 0xfe, 0xff])])
+        } else { preconditionFailure("expected parsed sign-in options") }
+        signInPresenter.callbacks[0](.assertion(MobilePasskeyAssertionPayload(credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8), authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]),
+            signature: Data([0x30, 0x44, 0xff, 0x02]), userHandle: Data("user-canary-42".utf8)
+        )))
+        precondition(signInResults.count == 1 && signInResults[0].status == "completed")
+        try Data(signInResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[4]))
+        var noHandleResults: [MobileServiceResult] = []
+        signInController.perform(signInPasskey, nativeServices: true, admittedAction: true) { noHandleResults.append($0) }
+        signInPresenter.callbacks[1](.assertion(MobilePasskeyAssertionPayload(credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8), authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]), signature: Data([0x30, 0x44, 0xff, 0x02]), userHandle: Data()
+        )))
+        precondition(noHandleResults.count == 1 && noHandleResults[0].status == "completed")
+        try Data(noHandleResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[5]))
+        var wrongTypeResults: [MobileServiceResult] = []
+        createController.perform(createPasskey, nativeServices: true, admittedAction: true) { wrongTypeResults.append($0) }
+        createPresenter.callbacks[1](.assertion(MobilePasskeyAssertionPayload(credentialID: credID, clientDataJSON: Data("{}".utf8), authenticatorData: Data([0x01]), signature: Data([0x02]), userHandle: nil
+        )))
+        precondition(wrongTypeResults.count == 1 && wrongTypeResults[0].status == "failed" && wrongTypeResults[0].wire["passkey"] == nil)
+        let errorCases: [(MobilePasskeyErrorCode, String)] = [(.canceled, "cancelled"), (.unavailable, "unsupported"), (.failed, "failed"),
+            (.invalidResponse, "failed"), (.notHandled, "failed"), (.notInteractive, "failed"), (.unknown, "failed")]
+        for (code, expectedStatus) in errorCases {
+            let p = FakePasskeysPresenter()
+            let c = MobilePasskeysController(configuration: config, presenter: p, isForegroundActive: { true })
+            var out: [MobileServiceResult] = []
+            c.perform(signInPasskey, nativeServices: true, admittedAction: true) { out.append($0) }
+            p.callbacks[0](.error(code))
+            precondition(out.count == 1 && out[0].status == expectedStatus, "error \(code) mapped to \(out.first?.status ?? "nil"), want \(expectedStatus)")
+            precondition(out[0].wire["passkey"] == nil)
+            let message = out[0].message ?? ""
+            precondition(!message.contains("auth.example.com") && !message.contains("0123456789abcdef"))
+        }
+        for status in ["cancelled", "unsupported", "failed", "denied"] {
+            let result = MobileServiceResult(status: status, passkey: MobilePasskeyResult(responseJSON: #"{"id":"secret"}"#))
+            precondition(result.wire["passkey"] == nil)
+        }
+        let gatedPresenter = FakePasskeysPresenter()
+        let gatedController = MobilePasskeysController(configuration: config, presenter: gatedPresenter, isForegroundActive: { true })
+        var webViewOut: [MobileServiceResult] = []
+        gatedController.perform(signInPasskey, nativeServices: false, admittedAction: true) { webViewOut.append($0) }
+        precondition(webViewOut.count == 1 && webViewOut[0].status == "unsupported" && gatedPresenter.startCalls == 0)
+        let disabledController = MobilePasskeysController(configuration: .disabled, presenter: gatedPresenter, isForegroundActive: { true })
+        var disabledOut: [MobileServiceResult] = []
+        disabledController.perform(signInPasskey, nativeServices: true, admittedAction: true) { disabledOut.append($0) }
+        precondition(disabledOut.count == 1 && disabledOut[0].status == "unsupported" && gatedPresenter.startCalls == 0)
+        let pre16Controller = MobilePasskeysController(configuration: preIOS16, presenter: gatedPresenter, isForegroundActive: { true })
+        var pre16Out: [MobileServiceResult] = []
+        pre16Controller.perform(signInPasskey, nativeServices: true, admittedAction: true) { pre16Out.append($0) }
+        precondition(pre16Out.count == 1 && pre16Out[0].status == "unsupported" && gatedPresenter.startCalls == 0)
+        var unadmittedOut: [MobileServiceResult] = []
+        gatedController.perform(signInPasskey, nativeServices: true, admittedAction: false) { unadmittedOut.append($0) }
+        precondition(unadmittedOut.count == 1 && unadmittedOut[0].status == "cancelled" && gatedPresenter.startCalls == 0)
+        let bgController = MobilePasskeysController(configuration: config, presenter: gatedPresenter, isForegroundActive: { false })
+        var bgOut: [MobileServiceResult] = []
+        bgController.perform(signInPasskey, nativeServices: true, admittedAction: true) { bgOut.append($0) }
+        precondition(bgOut.count == 1 && bgOut[0].status == "cancelled" && gatedPresenter.startCalls == 0)
+        let noScenePresenter = FakePasskeysPresenter()
+        noScenePresenter.canPresent = false
+        let noSceneController = MobilePasskeysController(configuration: config, presenter: noScenePresenter, isForegroundActive: { true })
+        var noSceneOut: [MobileServiceResult] = []
+        noSceneController.perform(signInPasskey, nativeServices: true, admittedAction: true) { noSceneOut.append($0) }
+        precondition(noScenePresenter.startCalls == 1 && !noSceneController.isActive)
+        precondition(noSceneOut.count == 1 && noSceneOut[0].status == "cancelled")
+        let fencePresenter = FakePasskeysPresenter()
+        let fenceController = MobilePasskeysController(configuration: config, presenter: fencePresenter, isForegroundActive: { true })
+        var flight1Results: [MobileServiceResult] = []
+        fenceController.perform(createPasskey, nativeServices: true, admittedAction: true) { flight1Results.append($0) }
+        let staleFlight1Callback = fencePresenter.callbacks[0]
+        fencePresenter.onCancelCallback = { outcome in staleFlight1Callback(outcome) }
+        fenceController.cancel()
+        precondition(fencePresenter.cancelCalls == 1 && !fenceController.isActive)
+        precondition(flight1Results.count == 1 && flight1Results[0].status == "cancelled")
+        fencePresenter.onCancelCallback = nil
+        var flight2Results: [MobileServiceResult] = []
+        fenceController.perform(signInPasskey, nativeServices: true, admittedAction: true) { flight2Results.append($0) }
+        staleFlight1Callback(.registration(regPayload))
+        staleFlight1Callback(.error(.failed))
+        precondition(flight1Results.count == 1 && flight2Results.isEmpty && fenceController.isActive)
+        fencePresenter.callbacks[1](.assertion(MobilePasskeyAssertionPayload(credentialID: credID, clientDataJSON: Data(#"{"type":"webauthn.get"}"#.utf8), authenticatorData: Data([0x01, 0x02]),
+            signature: Data([0x03, 0x04]), userHandle: nil
+        )))
+        precondition(flight2Results.count == 1 && flight2Results[0].status == "completed" && !fenceController.isActive)
+        let initial = MobileHelloNegotiation(capabilities: ["navigation/v1": "available", "lifecycle/v1": "available", "store-review/v1": "available", "passkeys/v1": "available"
+            ], operations: ["store-review/v1": ["request"], "passkeys/v1": ["create", "sign-in"]])
+        let helloWire = initial.helloPayload()
+        precondition((helloWire["capabilities"] as? [String: String])?["passkeys/v1"] == "available")
+        precondition((helloWire["operations"] as? [String: [String]])?["passkeys/v1"] == ["create", "sign-in"])
+        let withoutPasskeysCap = initial.retry(transportError: nil, protocolError: #"nativeui: invalid capability "passkeys/v1""#
+        )!
+        precondition(withoutPasskeysCap.capabilities["passkeys/v1"] == nil)
+        precondition(withoutPasskeysCap.operations["passkeys/v1"] == nil)
+        precondition(withoutPasskeysCap.capabilities["store-review/v1"] == "available")
+        precondition(withoutPasskeysCap.operations["store-review/v1"] == ["request"])
+        precondition(withoutPasskeysCap.retry(transportError: nil, protocolError: #"nativeui: invalid capability "passkeys/v1""#) == nil)
+        for opErr in [#"nativeui: invalid operations for capability "passkeys/v1""#, #"nativeui: invalid operation for capability "passkeys/v1""#, #"nativeui: invalid operation "create" for capability "passkeys/v1""#
+        ] {
+            let withoutPasskeysOps = initial.retry(transportError: nil, protocolError: opErr)!
+            precondition(withoutPasskeysOps.capabilities["passkeys/v1"] == nil)
+            precondition(withoutPasskeysOps.operations["passkeys/v1"] == nil)
+            precondition(withoutPasskeysOps.operations["store-review/v1"] == ["request"])
+            precondition(withoutPasskeysOps.retry(transportError: nil, protocolError: opErr) == nil)
+        }
+        let legacyNoOps = initial.retry(transportError: "nativeui: invalid command", protocolError: nil)!
+        precondition(!legacyNoOps.includeOperations)
+        precondition(legacyNoOps.capabilities["passkeys/v1"] == nil)
+        precondition(legacyNoOps.capabilities["navigation/v1"] == "available")
+        precondition(legacyNoOps.helloPayload()["operations"] == nil)
+        let algPresenter = FakePasskeysPresenter()
+        let algController = MobilePasskeysController(configuration: config, presenter: algPresenter, isForegroundActive: { true })
+        for unsupportedParams in [#"[{"type":"public-key","alg":-257}]"#, #"[{"type":"public-key","alg":-8},{"type":"public-key","alg":-257}]"#
+        ] {
+            let payload = "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":\(unsupportedParams)}"
+            var out: [MobileServiceResult] = []
+            algController.perform(MobilePasskeyRequest(operation: "create", requestJSON: payload), nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(out.count == 1 && out[0].status == "unsupported" && out[0].wire["passkey"] == nil)
+            let msg = out[0].message ?? ""
+            precondition(!msg.contains("example.com") && !msg.contains(validChallenge))
+        }
+        precondition(algPresenter.startCalls == 0, "unsupported pubKeyCredParams must never invoke presenter")
+        for supportedParams in [#"[{"type":"public-key","alg":-7}]"#, #"[{"type":"public-key","alg":-257},{"type":"public-key","alg":-7}]"#, #"[]"#, #"null"#
+        ] {
+            let p = FakePasskeysPresenter()
+            let c = MobilePasskeysController(configuration: config, presenter: p, isForegroundActive: { true })
+            let payload = "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"pubKeyCredParams\":\(supportedParams)}"
+            var out: [MobileServiceResult] = []
+            c.perform(MobilePasskeyRequest(operation: "create", requestJSON: payload), nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(p.startCalls == 1 && out.isEmpty && c.isActive, "supported pubKeyCredParams \(supportedParams) must reach presenter")
+        }
+        let createWithExclusions = MobilePasskeyRequest(operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[{\"type\":\"public-key\",\"id\":\"AQID\"}]}")
+        let ios174Config = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com"], platformSupported: true, supportsExcludedCredentials: true)
+        let ios174Presenter = FakePasskeysPresenter()
+        let ios174Controller = MobilePasskeysController(configuration: ios174Config, presenter: ios174Presenter, isForegroundActive: { true })
+        var ios174Out: [MobileServiceResult] = []
+        ios174Controller.perform(createWithExclusions, nativeServices: true, admittedAction: true) { ios174Out.append($0) }
+        precondition(ios174Presenter.startCalls == 1 && ios174Controller.isActive && ios174Out.isEmpty)
+        let ios16Config = MobilePasskeysConfiguration(relyingPartyIDs: ["example.com"], platformSupported: true, supportsExcludedCredentials: false)
+        let ios16Presenter = FakePasskeysPresenter()
+        let ios16Controller = MobilePasskeysController(configuration: ios16Config, presenter: ios16Presenter, isForegroundActive: { true })
+        var ios16Out: [MobileServiceResult] = []
+        ios16Controller.perform(createWithExclusions, nativeServices: true, admittedAction: true) { ios16Out.append($0) }
+        precondition(ios16Presenter.startCalls == 0, "non-empty excludeCredentials on iOS 16.0-17.3 must never invoke presenter")
+        precondition(ios16Out.count == 1 && ios16Out[0].status == "unsupported" && ios16Out[0].wire["passkey"] == nil)
+        precondition(!(ios16Out[0].message ?? "").contains(validChallenge) && !(ios16Out[0].message ?? "").contains("example.com"))
+        for emptyExclusions in ["{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"}}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":[]}",
+            "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"excludeCredentials\":null}"
+        ] {
+            let p = FakePasskeysPresenter()
+            let c = MobilePasskeysController(configuration: ios16Config, presenter: p, isForegroundActive: { true })
+            var out: [MobileServiceResult] = []
+            c.perform(MobilePasskeyRequest(operation: "create", requestJSON: emptyExclusions), nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(p.startCalls == 1 && out.isEmpty && c.isActive)
+        }
+        let attachPresenter = FakePasskeysPresenter()
+        let attachController = MobilePasskeysController(configuration: config, presenter: attachPresenter, isForegroundActive: { true })
+        let crossPlatformCreate = MobilePasskeyRequest(operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"cross-platform\"}}")
+        var crossPlatformOut: [MobileServiceResult] = []
+        attachController.perform(crossPlatformCreate, nativeServices: true, admittedAction: true) { crossPlatformOut.append($0) }
+        precondition(attachPresenter.startCalls == 0, "cross-platform create must never invoke presenter")
+        precondition(crossPlatformOut.count == 1 && crossPlatformOut[0].status == "unsupported" && crossPlatformOut[0].wire["passkey"] == nil)
+        precondition(!(crossPlatformOut[0].message ?? "").contains(validChallenge) && !(crossPlatformOut[0].message ?? "").contains("example.com"))
+        for malformedAttach in [#"{"authenticatorAttachment":"bogus"}"#, #"{"authenticatorAttachment":123}"#] {
+            let req = MobilePasskeyRequest(operation: "create",
+                requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":\(malformedAttach)}")
+            var out: [MobileServiceResult] = []
+            attachController.perform(req, nativeServices: true, admittedAction: true) { out.append($0) }
+            precondition(out.count == 1 && out[0].status == "failed" && out[0].wire["passkey"] == nil)
+        }
+        precondition(attachPresenter.startCalls == 0)
+        let platformCreate = MobilePasskeyRequest(operation: "create",
+            requestJSON: "{\"challenge\":\"\(validChallenge)\",\"rp\":{\"id\":\"example.com\"},\"user\":{\"id\":\"dTE\",\"name\":\"alice\"},\"authenticatorSelection\":{\"authenticatorAttachment\":\"platform\",\"userVerification\":\"required\"}}"
+        )
+        var platformOut: [MobileServiceResult] = []
+        attachController.perform(platformCreate, nativeServices: true, admittedAction: true) { platformOut.append($0) }
+        precondition(attachPresenter.startCalls == 1 && attachController.isActive && platformOut.isEmpty)
+        if case .create(let parsedPlatform)? = attachPresenter.lastRequest {
+            precondition(parsedPlatform.authenticatorAttachment == .platform)
+            precondition(parsedPlatform.userVerification == .required)
+        } else { preconditionFailure("expected parsed platform create request") }
+        let crossRegPresenter = FakePasskeysPresenter()
+        let crossRegController = MobilePasskeysController(configuration: config, presenter: crossRegPresenter, isForegroundActive: { true })
+        var crossRegResults: [MobileServiceResult] = []
+        crossRegController.perform(createPasskey, nativeServices: true, admittedAction: true) { crossRegResults.append($0) }
+        crossRegPresenter.callbacks[0](.registration(MobilePasskeyRegistrationPayload(credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.create","origin":"https://example.com"}"#.utf8), attestationObject: Data([0xa1, 0xfb, 0xff, 0x01]), authenticatorAttachment: .crossPlatform
+        )))
+        precondition(crossRegResults.count == 1 && crossRegResults[0].status == "completed")
+        try Data(crossRegResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[6]))
+        let crossAssertPresenter = FakePasskeysPresenter()
+        let crossAssertController = MobilePasskeysController(configuration: config, presenter: crossAssertPresenter, isForegroundActive: { true })
+        var crossAssertResults: [MobileServiceResult] = []
+        crossAssertController.perform(signInPasskey, nativeServices: true, admittedAction: true) { crossAssertResults.append($0) }
+        crossAssertPresenter.callbacks[0](.assertion(MobilePasskeyAssertionPayload(credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8), authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]), signature: Data([0x30, 0x44, 0xff, 0x02]), userHandle: nil,
+            authenticatorAttachment: .crossPlatform
+        )))
+        precondition(crossAssertResults.count == 1 && crossAssertResults[0].status == "completed")
+        try Data(crossAssertResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[7]))
+        var omittedAttachResults: [MobileServiceResult] = []
+        crossAssertController.perform(signInPasskey, nativeServices: true, admittedAction: true) { omittedAttachResults.append($0) }
+        crossAssertPresenter.callbacks[1](.assertion(MobilePasskeyAssertionPayload(credentialID: credID,
+            clientDataJSON: Data(#"{"type":"webauthn.get","origin":"https://auth.example.com"}"#.utf8), authenticatorData: Data([0x11, 0x22, 0xfb, 0xfe]), signature: Data([0x30, 0x44, 0xff, 0x02]), userHandle: nil,
+            authenticatorAttachment: nil
+        )))
+        precondition(omittedAttachResults.count == 1 && omittedAttachResults[0].status == "completed")
+        try Data(omittedAttachResults[0].json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[8]))
+        let flightFence = MobilePasskeysFlightFence()
+        var bgDeliveredOnMain = false
+        var bgOutcomes: [MobilePasskeyPresenterOutcome] = []
+        var bgBeforeCalled = false
+        let bgFlight = flightFence.begin { outcome in
+            precondition(Thread.isMainThread, "flight completion must execute on main thread")
+            precondition(bgBeforeCalled, "beforeCallback must run before completion")
+            bgDeliveredOnMain = true
+            bgOutcomes.append(outcome)
+        }
+        let bgDispatched = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            bgFlight.deliver(.registration(regPayload)) {
+                precondition(Thread.isMainThread)
+                bgBeforeCalled = true
+            }
+            bgDispatched.signal()
+        }
+        precondition(bgDispatched.wait(timeout: .now() + 5) == .success)
+        let bgDeadline = Date().addingTimeInterval(5)
+        while !bgDeliveredOnMain && Date() < bgDeadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        precondition(bgDeliveredOnMain && bgOutcomes == [.registration(regPayload)] && !flightFence.isActive)
+        bgFlight.deliver(.error(.failed))
+        RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02))
+        precondition(bgOutcomes.count == 1)
+        var staleFlight1Outcomes: [MobilePasskeyPresenterOutcome] = []
+        let flight1 = flightFence.begin { staleFlight1Outcomes.append($0) }
+        flightFence.cancel()
+        var flight2Outcomes: [MobilePasskeyPresenterOutcome] = []
+        let flight2 = flightFence.begin { outcome in
+            precondition(Thread.isMainThread)
+            flight2Outcomes.append(outcome)
+        }
+        let staleDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            flight1.deliver(.registration(regPayload))
+            flight1.deliver(.error(.failed))
+            staleDone.signal()
+        }
+        precondition(staleDone.wait(timeout: .now() + 5) == .success)
+        flight1.deliver(.error(.canceled))
+        let staleDrain = DispatchSemaphore(value: 0)
+        DispatchQueue.main.async { staleDrain.signal() }
+        let staleDeadline = Date().addingTimeInterval(5)
+        while staleDrain.wait(timeout: .now()) != .success && Date() < staleDeadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        precondition(staleFlight1Outcomes.isEmpty && flight2Outcomes.isEmpty && flightFence.isActive)
+        let flight2Assertion = MobilePasskeyAssertionPayload(credentialID: credID, clientDataJSON: Data(#"{"type":"webauthn.get"}"#.utf8), authenticatorData: Data([0x01, 0x02]),
+            signature: Data([0x03, 0x04]), userHandle: nil, authenticatorAttachment: .crossPlatform)
+        let f2Dispatched = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            precondition(!Thread.isMainThread)
+            flight2.deliver(.assertion(flight2Assertion))
+            f2Dispatched.signal()
+        }
+        precondition(f2Dispatched.wait(timeout: .now() + 5) == .success)
+        let f2Deadline = Date().addingTimeInterval(5)
+        while flight2Outcomes.isEmpty && Date() < f2Deadline { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) }
+        precondition(flight2Outcomes == [.assertion(flight2Assertion)] && !flightFence.isActive)
+        weak var weakCancelledFlight: MobilePasskeysFlightFence.Flight?
+        do {
+            let scopedFence = MobilePasskeysFlightFence()
+            let f = scopedFence.begin { _ in }
+            weakCancelledFlight = f
+            scopedFence.cancel()
+        }
+        precondition(weakCancelledFlight == nil, "cancelled flight leaked")
+        weak var weakCompletedFlight: MobilePasskeysFlightFence.Flight?
+        do {
+            let scopedFence = MobilePasskeysFlightFence()
+            let f = scopedFence.begin { _ in }
+            weakCompletedFlight = f
+            f.deliver(.error(.canceled))
+        }
+        precondition(weakCompletedFlight == nil, "completed flight leaked")
+    }
+}
+`
+
+const serviceChecks = `
+import AVFoundation
+struct ServiceFixtures: Decodable {
+    let contacts: MobileContactSelection
+    let requests: [MobileServiceRequest]
+    let audio: MobileAudioDocument
+    let result: MobileServiceResult
+    let reply: MobileReply
+}
+@main
+enum ServiceChecks {
+    static func rejected(_ operation: () throws -> Void) {
+        do { try operation(); preconditionFailure("expected rejected service input") } catch {}
+    }
+    static func background<T>(_ operation: @escaping () throws -> T) throws -> T {
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<T, Error>?
+        DispatchQueue.global().async { result = Result(catching: operation); semaphore.signal() }
+        semaphore.wait()
+        return try result!.get()
+    }
+    static func notification(_ date: String, _ time: String) -> MobileNotificationRequest {
+        MobileNotificationRequest(operation: "schedule", identifier: "notes:1", title: "Reminder", body: nil, route: "/notes/1", date: date, time: time)
+    }
+    static func main() throws {
+        let decoder = JSONDecoder()
+        let fixture = try decoder.decode(ServiceFixtures.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        let contactsRequest = MobileContactsRequest(multiple: false, fields: ["phone"])
+        try contactsRequest.accept(fixture.contacts)
+        let contactResult = MobileServiceResult(status: "completed", contacts: fixture.contacts)
+        let contactRoundTrip = try decoder.decode(MobileServiceResult.self, from: Data(contactResult.json.utf8))
+        try contactsRequest.accept(contactRoundTrip.contacts!)
+        precondition(contactRoundTrip.contacts!.contacts[0].phones![0].value == "+123")
+        rejected { try MobileContactsRequest(multiple: false, fields: ["bad"]).validate() }
+        rejected { try MobileContactsRequest(multiple: false, fields: ["phone", "phone"]).validate() }
+        rejected { try contactsRequest.accept(MobileContactSelection(contacts: [])) }
+        rejected { try contactsRequest.accept(MobileContactSelection(contacts: fixture.contacts.contacts + fixture.contacts.contacts)) }
+        rejected { try MobileContactsRequest(multiple: false, fields: []).accept(fixture.contacts) }
+        for request in fixture.requests { try request.validate() }
+        precondition(fixture.requests[6].push?.operation == "register")
+        let push = MobilePushRequest(operation: "register")
+        try push.accept(MobilePushState(permission: "authorized", registered: true, token: "abcdef", environment: "development"))
+        try MobilePushRequest(operation: "status").accept(MobilePushState(permission: "notDetermined", registered: false))
+        rejected { try MobilePushRequest(operation: "").validate() }
+        rejected { try push.accept(MobilePushState(permission: "", registered: false)) }
+        rejected { try push.accept(MobilePushState(permission: "authorized", registered: false, token: "ab")) }
+        for token in ["AABB", "z0", "a", String(repeating: "ab", count: 257)] {
+            rejected { try push.accept(MobilePushState(permission: "authorized", registered: true, token: token)) }
+        }
+        rejected { try MobilePushRequest(operation: "unregister").accept(MobilePushState(permission: "authorized", registered: true)) }
+        let pushResult = MobileServiceResult(status: "completed", push: MobilePushState(permission: "authorized", registered: true, token: "aabb"))
+        let pushJSON = try JSONSerialization.data(withJSONObject: pushResult.wire)
+        let decodedPush = try decoder.decode(MobileServiceResult.self, from: pushJSON)
+        precondition(decodedPush.push?.token == "aabb")
+        precondition(decodedPush.push?.provider == "apns" && (pushResult.wire["push"] as? [String: Any])?["provider"] as? String == "apns")
+        try MobilePushRequest(operation: "next").validate()
+        try MobilePushRequest(operation: "acknowledge", identifier: String(repeating: "a", count: 32)).validate()
+        try MobilePushRequest(operation: "next").accept(MobilePushState(permission: "authorized", registered: false))
+        rejected { try push.accept(MobilePushState(permission: "authorized", registered: true, token: "aabb", provider: "fcm")) }
+        precondition(MobilePushState.environment(profile: Data()) == nil)
+        let profile = Data(#"<?xml version="1.0"?><plist version="1.0"><dict><key>Entitlements</key><dict><key>aps-environment</key><string>production</string></dict></dict></plist>"#.utf8)
+        precondition(MobilePushState.environment(profile: profile) == "production")
+        precondition(MobileServiceResult(status: "failed", push: pushResult.push).wire["push"] == nil)
+        precondition(MobilePushRoute.route(remote: true, identifier: "remote", userInfo: ["gofastr.route": "/settings/push"]) == "/settings/push")
+        precondition(MobilePushRoute.route(remote: false, identifier: "foreign", userInfo: ["gofastr.route": "/settings/push"]) == nil)
+        precondition(MobilePushRoute.route(remote: false, identifier: "gofastr.notification.test", userInfo: ["gofastr.route": "/notes/1"]) == "/notes/1")
+        precondition(MobilePushRoute.route(remote: true, identifier: "", userInfo: [:]) == nil)
+        for remote in [true, false] {
+            let queue = MobileNotificationRouteQueue()
+            var active = false
+            var opened: [String] = []
+            let open: (String) -> Bool = { route in
+                guard active else { return false }
+                opened.append(route)
+                return true
+            }
+            if let route = MobilePushRoute.route(remote: remote, identifier: "gofastr.notification.test", userInfo: ["gofastr.route": "/settings/push"]) { queue.enqueue(route) }
+            queue.flush(nil)
+            queue.flush(open)
+            queue.flush(open)
+            precondition(queue.pending == "/settings/push" && opened.isEmpty)
+            active = true
+            queue.flush(open)
+            queue.flush(open)
+            precondition(queue.pending == nil && opened == ["/settings/push"])
+        }
+        for route in ["", "//host/path", "https://host/path", "/a/../b", "/%2e%2e/b", "/%2fhost", "/bad\\route", "/a#b", "/a b", "/a%00b", "/bad%"] {
+            precondition(MobilePushRoute.route(remote: true, identifier: "", userInfo: ["gofastr.route": route]) == nil)
+        }
+        precondition(fixture.requests[0].commit == nil, "false commit is omitted by canonical Go JSON")
+        precondition(fixture.requests[3].commit == true)
+        precondition(fixture.requests[4].browser?.readerMode == true)
+        for url in ["", "/relative", "file:///etc/passwd", "https://user@example.com", "https:///path", "https://example.com/\n", String(repeating: "x", count: 2049)] {
+            do {
+                try MobileBrowserRequest(url: url, readerMode: nil, dismissLabel: nil).validate()
+                preconditionFailure("invalid browser URL accepted")
+            } catch {}
+        }
+        do {
+            try MobileBrowserRequest(url: "https://example.com", readerMode: nil, dismissLabel: "other").validate()
+            preconditionFailure("invalid browser label accepted")
+        } catch {}
+        let oauth = fixture.requests[5].authentication!
+        let accepted = oauth.acceptCallback(URL(string: "dev.example.app:/oauth?code=code&state=state")!)
+        precondition(accepted?.authorizationCode == "code" && accepted?.state == "state")
+        for callback in ["other.app:/oauth?code=code&state=state", "dev.example.app:/elsewhere?code=code&state=state",
+            "dev.example.app://other/oauth?code=code&state=state", "dev.example.app:/oauth?code=code&state=other", "dev.example.app:/oauth?code=code",
+            "dev.example.app:/oauth?code=code&state=state&state=state", "dev.example.app:/oauth?code=code&code=extra&state=state",
+            "dev.example.app:/oauth?error=access_denied&state=state", "dev.example.app:/oauth?code=code&state=state#fragment", ] { precondition(oauth.acceptCallback(URL(string: callback)!) == nil) }
+        precondition(MobileServiceResult(status: "cancelled", authentication: accepted).wire["authentication"] == nil)
+        let authWire = MobileServiceResult(status: "completed", authentication: accepted).wire["authentication"] as? [String: String]
+        precondition(authWire == ["authorizationCode": "code", "state": "state"])
+        precondition(fixture.reply.serviceId == "opaque-service" && fixture.reply.dataVersion == "epoch:2" && fixture.reply.changed == true)
+        let roundTrip = try decoder.decode(MobileServiceResult.self, from: Data(fixture.result.json.utf8))
+        precondition(roundTrip.file == fixture.audio.file && roundTrip.durationMillis == 1)
+        _ = try fixture.audio.validatedBytes()
+        try Data(fixture.result.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let oldReply = try decoder.decode(MobileReply.self, from: Data(#"{"version":1,"revision":0}"#.utf8))
+        precondition(oldReply.serviceId == nil && oldReply.changed == nil)
+        let attachment = try decoder.decode(MobileAttachment.self, from: Data(#"{"id":"file","name":"voice","mediaType":"audio/wav","size":48,"destination":"/files/1"}"#.utf8))
+        precondition(attachment.audio == nil)
+        for json in [#"{"id":"bad"}"#, #"{"id":"bad","clipboard":{"text":"x"},"audio":{"title":"Record"}}"#, #"{"id":"","clipboard":{"text":"x"}}"#] {
+            rejected { try decoder.decode(MobileServiceRequest.self, from: Data(json.utf8)).validate() }
+        }
+        for json in [#"{"id":"device","deviceInfo":{}}"#, #"{"id":"device","deviceInfo":{"operation":"subscribe"}}"#, #"{"id":"device","deviceInfo":{"operation":"info"},"clipboard":{"text":"x"}}"#] {
+            rejected { try decoder.decode(MobileServiceRequest.self, from: Data(json.utf8)).validate() }
+        }
+        let device = try decoder.decode(MobileServiceRequest.self, from: Data(#"{"id":"device","deviceInfo":{"operation":"battery"}}"#.utf8))
+        try device.validate()
+        let deviceRoundTrip = try decoder.decode(MobileServiceRequest.self, from: JSONEncoder().encode(device))
+        precondition(deviceRoundTrip.deviceInfo?.operation == "battery")
+        let emptyClipboard = try decoder.decode(MobileServiceRequest.self, from: Data(#"{"id":"clear","clipboard":{"text":""}}"#.utf8))
+        try emptyClipboard.validate()
+        let hugeClipboard = try decoder.decode(MobileServiceRequest.self, from: JSONSerialization.data(withJSONObject: ["id":"copy", "clipboard":["text":String(repeating:"é", count:32769)]]))
+        rejected { try hugeClipboard.validate() }
+        let zone = TimeZone(identifier: "America/New_York")!
+        let now = ISO8601DateFormatter().date(from: "2027-01-01T00:00:00Z")!
+        let scheduled = try notification("2027-03-14", "03:30").scheduledDate(now: now, timeZone: zone)
+        precondition(ISO8601DateFormatter().string(from: scheduled) == "2027-03-14T07:30:00Z")
+        for pair in [("2027-03-14", "02:30"), ("2027-02-29", "10:00"), ("2027-04-31", "10:00"), ("2027-01-01", "24:00"), ("2027-1-01", "00:00"), ("2027-01-01", "0:00"), ("2026-12-31", "01:00"), ("2027-01-01", "00:60")] {
+            rejected { _ = try notification(pair.0, pair.1).scheduledDate(now: now, timeZone: zone) }
+        }
+        rejected { _ = try notification("2027-03-14", "03:30").scheduledDate(now: scheduled, timeZone: zone) }
+        _ = try notification("2027-11-07", "01:30").scheduledDate(now: now, timeZone: zone)
+        for route in ["https://example.com", "//example.com/x", "/notes/../private", "/notes/%2e%2e/private", "/notes#code", "/notes\\private"] {
+            precondition(!MobileNotificationRequest.localRoute(route))
+        }
+        let file = fixture.audio.file
+        let oversized = MobileFileExport(name: "large.wav", mediaType: "audio/wav", data: Data(repeating: 0, count: 1_048_577).base64EncodedString())
+        rejected { _ = try MobileServiceBounds.bytes(oversized) }
+        rejected { _ = try MobileServiceBounds.bytes(MobileFileExport(name: "../../escape", mediaType: "text/plain", data: "")) }
+        let duplicate = MobileFileExport(name: "recording.wav", mediaType: file.mediaType, data: file.data)
+        let collision = MobileFileExport(name: "2-recording.wav", mediaType: file.mediaType, data: file.data)
+        let share = MobileShareRequest(title: "Share", text: "Details", files: [file, duplicate, collision])
+        let prepared = try background { try share.prepare() }
+        defer { try? FileManager.default.removeItem(at: prepared.0) }
+        precondition(prepared.1.count == 3 && Set(prepared.1).count == 3)
+        for url in prepared.1 {
+            precondition(url.deletingLastPathComponent() == prepared.0)
+            let sharedBytes = try Data(contentsOf: url)
+            precondition(sharedBytes == Data(base64Encoded: file.data))
+        }
+        rejected { try MobileShareRequest(title: nil, text: nil, files: Array(repeating: file, count: 5)).validate() }
+        let half = MobileFileExport(name: "half.txt", mediaType: "text/plain", data: Data(repeating: 1, count: 524289).base64EncodedString())
+        rejected { try MobileShareRequest(title: nil, text: nil, files: [half, half]).validate() }
+        rejected { try MobileShareRequest(title: nil, text: nil, files: []).validate() }
+        let maximumFile = MobileFileExport(name: "maximum.bin", mediaType: "application/octet-stream", data: Data(repeating: 255, count: 1_048_576).base64EncodedString())
+        let maximumShare = MobileServiceRequest(id: "maximum", notification: nil, share: MobileShareRequest(title: "Share", text: String(repeating: "\u{1}", count: 65_536), files: [maximumFile]), clipboard: nil, audio: nil, incomingShare: nil, secureStorage: nil, location: nil, widget: nil, contacts: nil, authentication: nil, refresh: nil, commit: nil)
+        try maximumShare.validate()
+        let maximumJSON = try JSONEncoder().encode(maximumShare)
+        precondition(maximumJSON.count <= MobileServiceBounds.maximumJSON, "the bounded JSON envelope must allow escaped slashes and legal 64 KiB text plus a full 1 MiB file")
+        let audio = MobileAudioRequest(title: "Voice", maxSeconds: 0, maxBytes: 0)
+        precondition(audio.seconds == 60 && audio.bytes == 1_048_576)
+        try audio.accept(file, durationMillis: 1)
+        for duration in [0, -1, 60001] { rejected { try audio.accept(file, durationMillis: duration) } }
+        for seconds in [-1, 61] { rejected { try MobileAudioRequest(title: "Voice", maxSeconds: seconds, maxBytes: nil).validate() } }
+        for maximum in [-1, 1048577] { rejected { try MobileAudioRequest(title: "Voice", maxSeconds: nil, maxBytes: maximum).validate() } }
+        rejected { try MobileAudioRequest(title: "Voice", maxSeconds: 1, maxBytes: 2).accept(file, durationMillis: 1) }
+        rejected { try audio.accept(MobileFileExport(name: "fake.m4a", mediaType: "audio/mp4", data: Data("0000ftypM4A ".utf8).base64EncodedString()), durationMillis: 1) }
+        var wav = Data(base64Encoded: file.data)!
+        wav[4] = 0
+        precondition(!MobileAudioRequest.hasAudioSignature(wav, mediaType: "audio/wav"))
+        precondition(!MobileAudioRequest.hasAudioSignature(Data(base64Encoded: file.data)!, mediaType: "audio/ogg"))
+        rejected { try audio.accept(MobileFileExport(name: "empty.wav", mediaType: "audio/wav", data: ""), durationMillis: 1) }
+        let local = prepared.0.appendingPathComponent("bounded")
+        try Data(repeating: 1, count: 33).write(to: local)
+        rejected { _ = try background { try MobileServiceBounds.read(local, maximum: 32) } }
+        let boundedBytes = try background { try MobileServiceBounds.read(local, maximum: 33) }
+        precondition(boundedBytes.count == 33)
+        let aacURL = prepared.0.appendingPathComponent("encoded.m4a")
+        let encodedAudio = try background { () throws -> MobileFileExport in
+            let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1)!
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600)!
+            buffer.frameLength = 1600
+            for frame in 0..<1600 { buffer.floatChannelData![0][frame] = 0 }
+            do {
+                let output = try AVAudioFile(forWriting: aacURL, settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16000, AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000], commonFormat: .pcmFormatFloat32, interleaved: false)
+                try output.write(from: buffer)
+            }
+            let bytes = try MobileServiceBounds.read(aacURL, maximum: 1_048_576)
+            let file = MobileFileExport(name: "encoded.m4a", mediaType: "audio/mp4", data: bytes.base64EncodedString())
+            try audio.accept(file, durationMillis: 100)
+            let player = try AVAudioPlayer(data: bytes)
+            precondition(player.duration.isFinite && player.duration > 0 && player.duration <= 1)
+            return file
+        }
+        let encodedResult = MobileServiceResult(status: "completed", permission: "granted", file: encodedAudio, durationMillis: 100)
+        try Data(encodedResult.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+        for status in ["cancelled", "denied", "unsupported", "failed"] {
+            let result = MobileServiceResult(status: status, message: "line\nbreak" + String(repeating:"x", count:1024), file: file, durationMillis: 1)
+            precondition(result.wire["file"] == nil && result.wire["durationMillis"] == nil)
+            let message = result.wire["message"] as! String
+            precondition(message.utf8.count <= 512 && !message.contains("\n"))
+        }
+        var settlement = MobileServiceSettlement()
+        let first = settlement.begin()!
+        precondition(settlement.begin() == nil)
+        precondition(settlement.finish(first))
+        precondition(!settlement.finish(first), "permission/share/record callbacks cannot settle twice")
+        let second = settlement.begin()!
+        precondition(!settlement.finish(first) && settlement.active == second)
+        precondition(settlement.finish(second))
+        var read = MobileReadGeneration()
+        let old = read.begin()
+        read.cancel()
+        precondition(!read.accepts(old))
+        let fresh = read.begin()
+        precondition(read.accepts(fresh) && !read.accepts(old))
+        var recovery = MobileReadRecovery()
+        for code in ["forbidden", "unknown", "internal", "invalid_request", "pending", "cancelled"] {
+            precondition(!recovery.recover(code), "Only obsolete read sessions can recover automatically")
+        }
+        precondition(recovery.recover("stale"))
+        for code in ["pending", "cancelled"] {
+            recovery.reset()
+            precondition(recovery.retry(code))
+            precondition(recovery.retry(code))
+            precondition(recovery.retry(code))
+            precondition(!recovery.retry(code), "Transient watch retries must be bounded")
+        }
+        precondition(!recovery.retry("forbidden"))
+        recovery.reset()
+        precondition(recovery.recover("stale"))
+        precondition(!recovery.recover("expired"), "Recovery must not loop without a successful watch or explicit retry")
+        recovery.reset()
+        precondition(recovery.recover("expired"))
+        precondition(!recovery.recover("stale"))
+        recovery.reset()
+        precondition(recovery.recover("stale"))
+        let list = try decoder.decode(MobileList.self, from: Data(#"{"rows":[{"id":"kept","title":"Kept","destination":"/notes/kept"}],"selection":{"key":"selected","selected":["kept","deleted"],"maximum":10}}"#.utf8))
+        var selection = MobileListSelectionState(list.selection)
+        selection.reconcile(list.orderedRows)
+        precondition(selection.selected == ["kept"])
+        let live = try decoder.decode(MobileScreen.self, from: Data(#"{"route":"/notes","title":"Notes","list":{"rows":[]},"live":{"version":"epoch:1"}}"#.utf8))
+        precondition(live.live?.version == "epoch:1" && live.form == nil)
+    }
+}
+`
+
+const storeReviewChecks = `
+final class FakeStoreReviewProvider: MobileStoreReview {
+    var hasActiveWindowScene: Bool
+    private(set) var calls = 0
+    init(hasActiveWindowScene: Bool) { self.hasActiveWindowScene = hasActiveWindowScene }
+    func requestReview() -> Bool {
+        calls += 1
+        return hasActiveWindowScene
+    }
+}
+@main
+enum StoreReviewChecks {
+    static func main() throws {
+        let decoder = JSONDecoder()
+        let request = try decoder.decode(MobileServiceRequest.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        try request.validate()
+        let storeReview = request.storeReview!
+        precondition(storeReview.operation == "request")
+        for badOp in ["", "open", "prompt", "REQUEST", "request "] {
+            do {
+                try MobileStoreReviewRequest(operation: badOp).validate()
+                preconditionFailure("accepted invalid store-review operation: \(badOp)")
+            } catch MobileServiceFailure.unsupported {}
+            let wire = Data("{\"id\":\"review\",\"storeReview\":{\"operation\":\"\(badOp)\"}}".utf8)
+            do {
+                try decoder.decode(MobileServiceRequest.self, from: wire).validate()
+                preconditionFailure("accepted invalid store-review wire operation: \(badOp)")
+            } catch MobileServiceFailure.unsupported {}
+        }
+        let combined = Data(#"{"id":"two","storeReview":{"operation":"request"},"clipboard":{"text":"x"}}"#.utf8)
+        do {
+            try decoder.decode(MobileServiceRequest.self, from: combined).validate()
+            preconditionFailure("accepted combined store-review and clipboard request")
+        } catch MobileServiceFailure.invalid {}
+        let activeProvider = FakeStoreReviewProvider(hasActiveWindowScene: true)
+        var completedResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(storeReview, nativeServices: true, admittedAction: true, isForegroundActive: true, provider: activeProvider
+        ) { completedResults.append($0) }
+        precondition(activeProvider.calls == 1, "expected StoreKit seam to be invoked exactly once")
+        precondition(completedResults.count == 1, "expected single settlement")
+        let completed = completedResults[0]
+        precondition(completed.status == "completed")
+        precondition(completed.storeReview == MobileStoreReviewResult(handedOff: true))
+        precondition(completed.permission == nil && completed.identifier == nil)
+        let wireStoreReview = completed.wire["storeReview"] as? [String: Bool]
+        precondition(wireStoreReview == ["handedOff": true])
+        try Data(completed.json.utf8).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+        let unadmittedProvider = FakeStoreReviewProvider(hasActiveWindowScene: true)
+        var unadmittedResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(storeReview, nativeServices: true, admittedAction: false, isForegroundActive: true, provider: unadmittedProvider
+        ) { unadmittedResults.append($0) }
+        precondition(unadmittedProvider.calls == 0, "unadmitted action must not invoke StoreKit")
+        precondition(unadmittedResults.count == 1 && unadmittedResults[0].status == "cancelled")
+        precondition(unadmittedResults[0].wire["storeReview"] == nil)
+        let backgroundProvider = FakeStoreReviewProvider(hasActiveWindowScene: true)
+        var backgroundResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(storeReview, nativeServices: true, admittedAction: true, isForegroundActive: false, provider: backgroundProvider
+        ) { backgroundResults.append($0) }
+        precondition(backgroundProvider.calls == 0, "background/inactive state must not invoke StoreKit")
+        precondition(backgroundResults.count == 1 && backgroundResults[0].status == "cancelled")
+        precondition(backgroundResults[0].wire["storeReview"] == nil)
+        let noSceneProvider = FakeStoreReviewProvider(hasActiveWindowScene: false)
+        var noSceneResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(storeReview, nativeServices: true, admittedAction: true, isForegroundActive: true, provider: noSceneProvider
+        ) { noSceneResults.append($0) }
+        precondition(noSceneProvider.calls == 1)
+        precondition(noSceneResults.count == 1 && noSceneResults[0].status == "cancelled")
+        precondition(noSceneResults[0].wire["storeReview"] == nil)
+        let unknownOpProvider = FakeStoreReviewProvider(hasActiveWindowScene: true)
+        var unknownOpResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(MobileStoreReviewRequest(operation: "prompt"), nativeServices: true, admittedAction: true, isForegroundActive: true, provider: unknownOpProvider
+        ) { unknownOpResults.append($0) }
+        precondition(unknownOpProvider.calls == 0, "unknown operation must not invoke StoreKit")
+        precondition(unknownOpResults.count == 1 && unknownOpResults[0].status == "unsupported")
+        precondition(unknownOpResults[0].wire["storeReview"] == nil)
+        let webViewProvider = FakeStoreReviewProvider(hasActiveWindowScene: true)
+        var webViewResults: [MobileServiceResult] = []
+        MobileStoreReviewCoordinator.perform(storeReview, nativeServices: false, admittedAction: true, isForegroundActive: true, provider: webViewProvider
+        ) { webViewResults.append($0) }
+        precondition(webViewProvider.calls == 0, "WebView must not invoke StoreKit")
+        precondition(webViewResults.count == 1 && webViewResults[0].status == "unsupported")
+        precondition(webViewResults[0].wire["storeReview"] == nil)
+        for status in ["cancelled", "unsupported", "failed", "denied"] {
+            let result = MobileServiceResult(status: status, storeReview: MobileStoreReviewResult(handedOff: true))
+            precondition(result.wire["storeReview"] == nil)
+        }
+        let initial = MobileHelloNegotiation(capabilities: ["navigation/v1": "available", "lifecycle/v1": "available", "network/v1": "available", "store-review/v1": "available"
+            ], operations: ["network/v1": ["status"], "store-review/v1": ["request"]])
+        let wire = initial.helloPayload()
+        precondition((wire["renderer"] as? String) == "uikit")
+        precondition((wire["capabilities"] as? [String: String])?["store-review/v1"] == "available")
+        precondition((wire["operations"] as? [String: [String]])?["store-review/v1"] == ["request"])
+        let withoutStoreReview = initial.retry(transportError: nil, protocolError: "nativeui: invalid capability \"store-review/v1\""
+        )!
+        precondition(withoutStoreReview.capabilities["store-review/v1"] == nil)
+        precondition(withoutStoreReview.operations["store-review/v1"] == nil)
+        precondition(withoutStoreReview.capabilities["lifecycle/v1"] == "available")
+        precondition(withoutStoreReview.operations["network/v1"] == ["status"])
+        precondition(withoutStoreReview.includeOperations)
+        precondition(withoutStoreReview.retry(transportError: nil, protocolError: "nativeui: invalid capability \"store-review/v1\""
+        ) == nil)
+        let withoutBoth = withoutStoreReview.retry(transportError: nil, protocolError: "nativeui: invalid capability \"lifecycle/v1\""
+        )!
+        precondition(withoutBoth.capabilities["lifecycle/v1"] == nil)
+        precondition(withoutBoth.capabilities["store-review/v1"] == nil)
+        precondition(withoutBoth.operations["network/v1"] == ["status"])
+        let withoutLifecycleFirst = initial.retry(transportError: nil, protocolError: "nativeui: invalid capability \"lifecycle/v1\""
+        )!
+        precondition(withoutLifecycleFirst.capabilities["lifecycle/v1"] == nil)
+        precondition(withoutLifecycleFirst.capabilities["store-review/v1"] == "available")
+        precondition(withoutLifecycleFirst.operations["store-review/v1"] == ["request"])
+        let withoutBothReversed = withoutLifecycleFirst.retry(transportError: nil, protocolError: "nativeui: invalid capability \"store-review/v1\""
+        )!
+        precondition(withoutBothReversed.capabilities == withoutBoth.capabilities)
+        precondition(withoutBothReversed.operations == withoutBoth.operations)
+        let legacyNoOps = initial.retry(transportError: "nativeui: invalid command", protocolError: nil
+        )!
+        precondition(!legacyNoOps.includeOperations)
+        precondition(legacyNoOps.capabilities["lifecycle/v1"] == nil)
+        precondition(legacyNoOps.capabilities["store-review/v1"] == nil)
+        precondition(legacyNoOps.capabilities["navigation/v1"] == "available")
+        precondition(legacyNoOps.helloPayload()["operations"] == nil)
+        precondition(legacyNoOps.retry(transportError: "nativeui: invalid command", protocolError: nil) == nil)
+        precondition(initial.retry(transportError: nil, protocolError: "nativeui: invalid capability \"navigation/v1\"") == nil)
+        precondition(initial.retry(transportError: "other error", protocolError: nil) == nil)
+    }
+}
+`
+
+const reliabilityChecks = `
+import Foundation
+final class CheckpointEvents: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+    func append(_ event: String) { lock.lock(); defer { lock.unlock() }; events.append(event) }
+    var snapshot: [String] { lock.lock(); defer { lock.unlock() }; return events }
+}
+@main struct ReliabilityChecks {
+    static func main() {
+        let sequencer = MobileCommandSequencer()
+        let events = CheckpointEvents()
+        let saveStarted = DispatchSemaphore(value: 0)
+        let releaseSave = DispatchSemaphore(value: 0)
+        let newerStored = DispatchSemaphore(value: 0)
+        let first = BlockOperation { events.append("old-checkpoint") }
+        sequencer.prepare(first, kind: "checkpoint", instance: "editor")
+        let save = BlockOperation {
+            events.append("save")
+            saveStarted.signal()
+            precondition(releaseSave.wait(timeout: .now() + 10) == .success)
+        }
+        sequencer.prepare(save, kind: "action", instance: "editor")
+        precondition(save.dependencies.contains { $0 === first }, "older buffer checkpoints must precede a mutation")
+        let newer = BlockOperation { events.append("new-checkpoint"); newerStored.signal() }
+        sequencer.prepare(newer, kind: "checkpoint", instance: "editor")
+        precondition(newer.dependencies.contains { $0 === first })
+        precondition(!newer.dependencies.contains { $0 === save }, "typing checkpoints must not wait for a pending save")
+        let completion = BlockOperation { events.append("complete") }
+        sequencer.prepare(completion, kind: "complete", instance: "editor")
+        precondition(completion.dependencies.contains { $0 === newer }, "complete must not overtake an older queued checkpoint")
+        let other = BlockOperation {}
+        sequencer.prepare(other, kind: "checkpoint", instance: "other-editor")
+        precondition(other.dependencies.isEmpty, "independent editors must remain independent")
+        let watch = BlockOperation {}
+        sequencer.prepare(watch, kind: "watch", instance: "editor")
+        precondition(watch.dependencies.isEmpty, "long reads must not hold the checkpoint lane")
+        let queue = OperationQueue()
+        queue.maxConcurrentOperationCount = 4
+        queue.addOperations([first, save, newer], waitUntilFinished: false)
+        precondition(saveStarted.wait(timeout: .now() + 10) == .success)
+        precondition(newerStored.wait(timeout: .now() + 10) == .success, "a live pending save must not starve durability")
+        releaseSave.signal()
+        save.waitUntilFinished()
+        queue.addOperations([completion, other, watch], waitUntilFinished: true)
+        let recorded = events.snapshot
+        precondition(recorded.filter { $0 == "save" }.count == 1, "no mutation may be replayed")
+        precondition(recorded.firstIndex(of: "old-checkpoint")! < recorded.firstIndex(of: "save")!)
+        precondition(recorded.firstIndex(of: "old-checkpoint")! < recorded.firstIndex(of: "new-checkpoint")!)
+        precondition(recorded.firstIndex(of: "new-checkpoint")! < recorded.firstIndex(of: "complete")!)
+        let after = BlockOperation {}
+        sequencer.prepare(after, kind: "checkpoint", instance: "editor")
+        precondition(after.dependencies.isEmpty, "finished operations must not accumulate a dependency history")
+        for kind in ["respond", "file-result", "service-result"] {
+            let checkpoint = BlockOperation {}
+            sequencer.prepare(checkpoint, kind: "checkpoint", instance: kind)
+            let mutation = BlockOperation {}
+            sequencer.prepare(mutation, kind: kind, instance: kind)
+            precondition(mutation.dependencies.contains { $0 === checkpoint })
+            let next = BlockOperation {}
+            sequencer.prepare(next, kind: "checkpoint", instance: kind)
+            precondition(!next.dependencies.contains { $0 === mutation }, "foreground mutation replies must not block newer buffers")
+            let close = BlockOperation {}
+            sequencer.prepare(close, kind: "close", instance: kind)
+            precondition(close.dependencies.contains { $0 === next }, "close must not release ownership ahead of a submitted checkpoint")
+        }
+        let inFlightExport = BlockOperation {}
+        sequencer.prepare(inFlightExport, kind: "file-result", instance: "exporter")
+        let lock = BlockOperation {}
+        sequencer.prepare(lock, kind: "lock", instance: nil)
+        let lateExport = BlockOperation {}
+        sequencer.prepare(lateExport, kind: "file-result", instance: "exporter", afterPrivacyLock: true)
+        precondition(lock.dependencies.isEmpty, "privacy lock must not wait for an outstanding export")
+        precondition(lateExport.dependencies == [lock], "status-only export settlement must wait for privacy lock")
+        var fence = MobileCheckpointFence()
+        let beforeSave = fence.begin(revision: 3)
+        precondition(fence.accepts(beforeSave, revision: 3, replyRevision: 3))
+        fence.invalidate()
+        precondition(!fence.accepts(beforeSave, revision: 3, replyRevision: 3), "a late clean checkpoint must not unlock a pending/unknown action at the same buffer revision")
+        let pendingSave = fence.begin(revision: 3)
+        fence.invalidate()
+        precondition(!fence.accepts(pendingSave, revision: 3, replyRevision: 3), "a pending snapshot must not relock an already completed save")
+        let older = fence.begin(revision: 4)
+        let latest = fence.begin(revision: 4)
+        precondition(!fence.accepts(older, revision: 4, replyRevision: 4))
+        precondition(!fence.accepts(latest, revision: 5, replyRevision: 4), "never adopt over a newer local edit")
+        precondition(!fence.accepts(latest, revision: 4, replyRevision: nil))
+        precondition(!fence.accepts(latest, revision: 4, replyRevision: 3))
+        precondition(fence.accepts(latest, revision: 4, replyRevision: 4))
+        var deferral = MobileCheckpointDeferral()
+        var deferredResults: [Bool] = []
+        precondition(!deferral.hold { deferredResults.append($0) }, "pending business saves still allow immediate checkpoints")
+        deferral.begin()
+        precondition(deferral.hold { deferredResults.append($0) })
+        precondition(deferral.hold { deferredResults.append($0) })
+        deferral.begin()
+        precondition(deferredResults.isEmpty, "hold raw buffers while a completion may canonicalize them or leave may discard them")
+        let callbacks = deferral.finish()
+        precondition(callbacks.count == 2)
+        callbacks.forEach { $0(true) }
+        precondition(deferredResults == [true, true], "coalesce deferred requests into one fresh post-completion snapshot")
+        precondition(deferral.finish().isEmpty, "never repeat deferred storage or callbacks")
+        precondition(!deferral.hold { _ in })
+        deferral.begin()
+        precondition(deferral.hold { deferredResults.append($0) })
+        deferral.finish().forEach { $0(false) }
+        precondition(deferredResults == [true, true, false], "successful explicit departure must not resurrect a discarded draft")
+        var results: [Bool] = []
+        let batch = MobileCheckpointBatch(count: 2) { results.append($0) }
+        batch.complete(true)
+        precondition(results.isEmpty, "hold background lifetime until every submitted checkpoint replies")
+        batch.complete(true)
+        batch.complete(false)
+        batch.expire()
+        precondition(results == [true], "end a completed batch only once")
+        let failed = MobileCheckpointBatch(count: 2) { results.append($0) }
+        failed.complete(false)
+        failed.complete(true)
+        precondition(results == [true, false], "one failed or uncertain editor prevents a durable-success claim")
+        let expired = MobileCheckpointBatch(count: 2) { results.append($0) }
+        expired.complete(true)
+        expired.expire()
+        expired.expire()
+        expired.complete(true)
+        precondition(results == [true, false, false], "expiration must finish once without replaying a checkpoint or mutation")
+        let normal = MobileRetainedRoute(route: "/items/a", draftKey: "draft-a", uncertain: false)
+        let unknown = MobileRetainedRoute(route: "/items/pending", draftKey: "draft-pending", uncertain: true)
+        precondition(!MobileRestorationSafety.canOpen(route: normal.route, draftKey: nil, editor: true, retained: [normal]))
+        precondition(!MobileRestorationSafety.canOpen(route: "/items/alias", draftKey: "draft-a", editor: true, retained: [normal]), "restore must not steal semantic draft ownership")
+        precondition(!MobileRestorationSafety.canOpen(route: "/items/new", draftKey: "new", editor: true, retained: [unknown]), "a retained pending/unknown editor blocks speculative editor restoration")
+        precondition(MobileRestorationSafety.canOpen(route: "/items", draftKey: nil, editor: false, retained: [unknown]), "safe read-only roots remain restorable")
+        precondition(MobileRestorationSafety.canOpen(route: "/items/new", draftKey: "new", editor: true, retained: [normal]))
+        precondition(MobileRestorationSafety.canOpen(route: "/other", draftKey: "", editor: true, retained: [MobileRetainedRoute(route: "/original", draftKey: "", uncertain: false)]))
+    }
+}
+`
+
+const webLinkChecks = `
+@main
+enum WebLinkChecks {
+    struct Fixture: Decodable {
+        let request: MobileServiceRequest
+        let screens: [String: String]
+    }
+    static func main() throws {
+        let decoder = JSONDecoder()
+        let fixture = try decoder.decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        try fixture.request.validate()
+        for accepted in [false, true] {
+            var finishOpen: ((Bool) -> Void)?
+            var results: [String] = []
+            fixture.request.openURL!.perform(open: { target, callback in
+                precondition(target.absoluteString == "https://example.org/help?topic=links" && finishOpen == nil)
+                finishOpen = callback
+            }, completion: { results.append($0.status) })
+            precondition(results.isEmpty, "handoff must wait for the system callback")
+            finishOpen!(accepted)
+            precondition(results == [accepted ? "completed" : "failed"])
+        }
+        for url in ["http://localhost:8080/help", "https://127.0.0.1/", "http://[::1]:8080/", "https://xn--bcher-kva.example"] {
+            try MobileOpenURLRequest(url: url).validate()
+        }
+        for url in ["/notes/1", "file:///notes/1", "https:///notes/1", "https://user:secret@example.org",
+            "https://example.org:", "https://example.org:0", "https://example.org:65536", "https://[a]", "https://bad_host.org/", "https://%65xample.org", "https://bücher.example",
+            "https://example.org/%xx", "https://example.org/a b", "https://example.org/a\\b", "https://example.org/" + String(repeating: "x", count: 2048)
+        ] {
+            MobileOpenURLRequest(url: url).perform(open: { _, _ in
+                preconditionFailure("invalid URL was handed off: \(url)")
+            }, completion: { precondition($0.status == "failed") })
+        }
+        let both = Data(#"{"id":"two","openURL":{"url":"https://example.org"},"browser":{"url":"https://example.org"}}"#.utf8)
+        do {
+            try decoder.decode(MobileServiceRequest.self, from: both).validate()
+            preconditionFailure("request included two effects")
+        } catch MobileServiceFailure.invalid {}
+        let hosts = ["links.example.org", "xn--bcher-kva.example"]
+        func activity(_ url: String?, type: String = NSUserActivityTypeBrowsingWeb) -> NSUserActivity {
+            let incoming = NSUserActivity(activityType: type)
+            incoming.webpageURL = url.flatMap { URL(string: $0) }
+            return incoming
+        }
+        var lookups: [String] = []
+        func lookup(_ route: String) -> Bool {
+            lookups.append(route)
+            return MobileResponse.routeScreen(from: fixture.screens[route] ?? "", capabilities: [:]) != nil
+        }
+        let cases = [(activity("https://LINKS.example.org:443/notes/1?tag=work%20now#section"), true), (activity("http://links.example.org"), true), (activity("https://xn--bcher-kva.example/notes/1"), true),
+            (activity("https://links.example.org/missing"), false), (activity("https://other.example.org/notes/1"), false),
+            (activity("https://links.example.org.other.example/notes/1"), false), (activity("https://links.example.org./notes/1"), false),
+            (activity("https://%6cinks.example.org/notes/1"), false), (activity("https://links.example.org:444/notes/1"), false),
+            (activity("https://user@links.example.org/notes/1"), false), (activity("https://links.example.org//notes/1"), false),
+            (activity("https://links.example.org/notes/%2e%2e/1"), false), (activity("https://links.example.org/notes%2F1"), false),
+            (activity("https://links.example.org/notes/1?tag=%0a"), false), (activity("https://links.example.org/notes/1", type: "local.handoff"), false), (activity(nil), false)]
+        let cold = cases.map { MobileUniversalLink.open($0.0, allowedHosts: hosts, route: lookup) }
+        precondition(cold == cases.map { $0.1 })
+        precondition(lookups == ["/notes/1?tag=work%20now", "/", "/notes/1", "/missing"])
+        lookups.removeAll()
+        for (incoming, expected) in cases {
+            precondition(MobileUniversalLink.open(incoming, allowedHosts: hosts, route: lookup) == expected)
+        }
+        precondition(lookups == ["/notes/1?tag=work%20now", "/", "/notes/1", "/missing"])
+        precondition(!MobileUniversalLink.open(cases[0].0, allowedHosts: []) { _ in preconditionFailure("an opt-out build attempted to route a link") })
+    }
+}
+`
+
+const calendarChecks = `
+import Foundation
+@main struct Checks {
+ static func main() throws {
+  let requests = try JSONDecoder().decode([MobileCalendarRequest].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+  for request in requests { try request.validate() }
+  precondition(requests[2].effectiveLimit == 20)
+  precondition(MobileCalendarResult(authorization: "full").wire["authorization"] as? String == "full")
+  precondition(MobileCalendarResult(events: []).wire["events"] != nil)
+  try requests[0].accept(MobileCalendarResult(authorization: "full"))
+  try requests[1].accept(MobileCalendarResult(identifier: "event-1"))
+  try requests[2].accept(MobileCalendarResult(events: []))
+  try requests[3].accept(MobileCalendarResult())
+  precondition(requests[3].event?.title == "Lunch" && requests[3].event?.location == "Office" && requests[3].event?.notes == "Bring lunch")
+  precondition(requests[1].access(editorCanSaveWithoutPermission: true) == .writeOnly)
+  precondition(requests[3].access(editorCanSaveWithoutPermission: true) == .none)
+  precondition(requests[3].access(editorCanSaveWithoutPermission: false) == .full)
+  precondition(requests[7].access(editorCanSaveWithoutPermission: true) == .full)
+  for request in requests[4...6] { precondition(request.access(editorCanSaveWithoutPermission: true) == .full) }
+  precondition(MobileCalendarRequest.operations(enabled: false).isEmpty)
+  precondition(Set(MobileCalendarRequest.operations(enabled: true)) == Set(requests.map(\.operation)))
+  let saved = MobileCalendarEditorAction.saved
+  precondition(saved.status == "completed" && saved.calendar?.wire["editorOutcome"] as? String == "saved")
+  precondition(saved.calendar?.wire["identifier"] == nil)
+  try requests[3].accept(saved.calendar!)
+  let cancelled = MobileCalendarEditorAction.cancelled
+  precondition(cancelled.status == "cancelled" && cancelled.calendar == nil)
+  let closed = MobileCalendarEditorAction.closed
+  precondition(closed.status == "completed" && closed.calendar?.wire["editorOutcome"] as? String == "closed")
+  let deleted = MobileCalendarEditorAction.deleted
+  precondition(deleted.status == "completed" && deleted.calendar?.wire["editorOutcome"] as? String == "deleted")
+  let work = MobileCalendarDestination(identifier: "work", title: "Work")
+  try requests[4].accept(MobileCalendarResult(calendars: [work]))
+  try requests[5].accept(MobileCalendarResult(identifier: "moved-event"))
+  try requests[6].accept(MobileCalendarResult())
+  do { try requests[4].accept(MobileCalendarResult(calendars: [work, work])); fatalError("Accepted duplicate destinations") } catch {}
+  do { try requests[5].accept(MobileCalendarResult(editorOutcome: .saved)); fatalError("Accepted editor outcome for a direct update") } catch {}
+  do { try requests[6].accept(MobileCalendarResult(identifier: "event-1")); fatalError("Accepted an identifier on delete") } catch {}
+  let (start, end) = try requests[7].event!.allDayDates(in: TimeZone(identifier: "America/New_York")!)
+  precondition(start == MobileCalendarEvent.date("2026-03-08T00:00:00-05:00"))
+  precondition(end == MobileCalendarEvent.date("2026-03-09T00:00:00-04:00"))
+  var nonMidnight = requests[7]
+  nonMidnight.event?.start = "2026-03-08T01:00:00+14:00"
+  do { try nonMidnight.validate(); fatalError("Accepted non-midnight all-day date") } catch {}
+  do { try requests[3].accept(MobileCalendarResult(identifier: "event-1")); fatalError("Accepted editor identifier") } catch {}
+  do { try requests[0].accept(MobileCalendarResult()); fatalError("Accepted missing authorization") } catch {}
+  do { try requests[1].accept(MobileCalendarResult(identifier: "event-1", events: [])); fatalError("Accepted unrelated events") } catch {}
+  for wire in [#"{"operation":"add"}"#, #"{"operation":"edit"}"#, #"{"operation":"read","from":"2026-01-01T00:00:00Z","to":"2026-01-01T00:00:00Z"}"#, #"{"operation":"status","limit":1}"#, #"{"operation":"unknown"}"#
+  ] {
+   let request = try JSONDecoder().decode(MobileCalendarRequest.self, from: Data(wire.utf8))
+   do { try request.validate(); fatalError("Accepted invalid request") } catch {}
+  }
+  var bad = requests[1]
+  bad.event?.title = String(repeating: "x", count: 201)
+  do { try bad.validate(); fatalError("Accepted oversized title") } catch {}
+ }
+}
+`
+
+const locationChecks = `
+import Foundation
+struct LocationFixture: Decodable { let requests: [MobileServiceRequest]; let result: MobileLocationResult }
+@main struct Checks {
+    static func main() throws {
+        let fixture = try JSONDecoder().decode(LocationFixture.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        for request in fixture.requests { try request.validate() }
+        precondition(fixture.result.fixes?.first?.latitude == 37.3349)
+        precondition(fixture.result.wire["servicesEnabled"] as? Bool == true)
+        precondition(fixture.result.wire["precise"] as? Bool == false)
+        let empty = MobileLocationResult(permission: "not_determined", servicesEnabled: false, precise: false)
+        precondition(empty.wire["servicesEnabled"] as? Bool == false && empty.wire["precise"] as? Bool == false)
+        precondition(empty.wire["fixes"] == nil)
+        for invalid in [#"{"operation":"unknown"}"#, #"{"operation":"status","reason":"prompt"}"#, #"{"operation":"authorize","accuracy":"best"}"#,
+            #"{"operation":"current","accuracy":"invalid"}"#, #"{"operation":"current","timeoutMillis":60001}"#, #"{"operation":"current","maxSamples":1}"#, #"{"operation":"current","distanceFilterMeters":1}"#,
+            #"{"operation":"track","maxSamples":101,"durationMillis":1000}"#, #"{"operation":"track","maxSamples":5,"durationMillis":999}"#,
+            #"{"operation":"track","maxSamples":5,"durationMillis":120001}"#, #"{"operation":"track","maxSamples":5,"durationMillis":1000,"timeoutMillis":1}"#
+        ] {
+            let request = try JSONDecoder().decode(MobileLocationRequest.self, from: Data(invalid.utf8))
+            do { try request.validate(); fatalError("accepted invalid location request") } catch {}
+        }
+        for wire in [#"{"permission":"denied","precise":false}"#, #"{"permission":"denied","servicesEnabled":false}"#] {
+            do { _ = try JSONDecoder().decode(MobileLocationResult.self, from: Data(wire.utf8)); fatalError("accepted missing required flag") } catch {}
+        }
+        for status in ["cancelled", "failed", "denied", "unsupported"] {
+            let result = MobileServiceResult(status: status, permission: "denied", location: fixture.result)
+            precondition(result.wire["location"] == nil && result.wire["permission"] as? String == "denied")
+        }
+        let result = MobileServiceResult(status: "completed", location: fixture.result)
+        try JSONSerialization.data(withJSONObject: result.wire).write(to: URL(fileURLWithPath: CommandLine.arguments[2]))
+    }
+}
+`
+
+const handoffChecks = `
+@main
+enum HandoffChecks {
+    static func main() throws {
+        struct Sample: Decodable { let request: MobileServiceRequest; let url: String }
+        let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        for sample in samples {
+            let handoff = sample.request.handoff!
+            if sample.url.isEmpty {
+                do {
+                    try sample.request.validate()
+                    preconditionFailure("accepted \(handoff)")
+                } catch MobileServiceFailure.invalid {}
+                handoff.perform(open: { url, _ in preconditionFailure("opened \(url)") }, completion: { precondition($0.status == "failed") })
+                continue
+            }
+            try sample.request.validate()
+            for accepted in [false, true] {
+                var finishOpen: ((Bool) -> Void)?
+                var results: [String] = []
+                handoff.perform(open: { url, callback in
+                    precondition(url.absoluteString == sample.url, "\(url.absoluteString) is not \(sample.url)")
+                    finishOpen = callback
+                }, completion: { results.append($0.status) })
+                precondition(results.isEmpty, "the handoff must wait for the system callback")
+                finishOpen!(accepted)
+                precondition(results == [accepted ? "completed" : "unsupported"])
+            }
+        }
+        let commit = Data(#"{"id":"one","commit":true,"handoff":{"operation":"dial","number":"911"}}"#.utf8)
+        do {
+            try JSONDecoder().decode(MobileServiceRequest.self, from: commit).validate()
+            preconditionFailure("a handoff saved an editor")
+        } catch MobileServiceFailure.invalid {}
+        precondition(MobileSystemHandoffRequest.operations { $0.scheme != "tel" } == ["mail", "sms"])
+        precondition(MobileSystemHandoffRequest.operations { _ in false }.isEmpty)
+    }
+}
+`
+
+const browserUIChecks = `
+import XCTest
+final class BrowserUITests: XCTestCase {
+    func testOpenAndDismissDocs() {
+        continueAfterFailure = false
+        let app = XCUIApplication(bundleIdentifier: "dev.gofastr.starter")
+        app.launch()
+        let about = app.buttons["About"]
+        let more = app.buttons["native.action.more"]
+        XCTAssertTrue(more.waitForExistence(timeout: 15))
+        more.tap()
+        XCTAssertTrue(about.waitForExistence(timeout: 10))
+        about.tap()
+        let docs = app.buttons["Open docs"]
+        XCTAssertTrue(docs.waitForExistence(timeout: 10))
+        docs.tap()
+        XCTAssertTrue(app.otherElements["gofastr.browser"].waitForExistence(timeout: 15))
+        let safari = XCTAttachment(screenshot: app.screenshot())
+        safari.name = "In-app Safari"
+        safari.lifetime = .keepAlways
+        add(safari)
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 10))
+        let hittable = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)
+        wait(for: [hittable], timeout: 10)
+        RunLoop.current.run(until: Date().addingTimeInterval(1))
+        done.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.navigationBars["Browser completed"].waitForExistence(timeout: 15))
+        XCTAssertFalse(app.otherElements["gofastr.browser"].exists)
+        let completed = XCTAttachment(screenshot: app.screenshot())
+        completed.name = "Browser completed"
+        completed.lifetime = .keepAlways
+        add(completed)
+    }
+}
+`
+
+const browserUIProject = `
+// !$*UTF8*$!
+{
+ archiveVersion = 1; objectVersion = 56; classes = {};
+ objects = {
+  A00000000000000000000001 = {isa = PBXProject; buildConfigurationList = A00000000000000000000002; compatibilityVersion = "Xcode 14.0"; mainGroup = A00000000000000000000003; targets = (A00000000000000000000004,); };
+  A00000000000000000000002 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000005,); defaultConfigurationName = Debug; defaultConfigurationIsVisible = 0; };
+  A00000000000000000000003 = {isa = PBXGroup; children = (A00000000000000000000006,A00000000000000000000007,); sourceTree = "<group>"; };
+  A00000000000000000000004 = {isa = PBXNativeTarget; name = BrowserUI; productName = BrowserUI; productReference = A00000000000000000000007; productType = "com.apple.product-type.bundle.ui-testing"; buildConfigurationList = A00000000000000000000008; buildPhases = (A00000000000000000000009,); dependencies = (); buildRules = (); };
+  A00000000000000000000005 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {SDKROOT = iphonesimulator; IPHONEOS_DEPLOYMENT_TARGET = 16.0; }; };
+  A00000000000000000000006 = {isa = PBXFileReference; path = BrowserUITests.swift; sourceTree = "<group>"; lastKnownFileType = sourcecode.swift; };
+  A00000000000000000000007 = {isa = PBXFileReference; path = BrowserUI.xctest; sourceTree = BUILT_PRODUCTS_DIR; explicitFileType = wrapper.cfbundle; };
+  A00000000000000000000008 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000010,); defaultConfigurationName = Debug; defaultConfigurationIsVisible = 0; };
+  A00000000000000000000009 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A00000000000000000000011,); runOnlyForDeploymentPostprocessing = 0; };
+  A00000000000000000000010 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {PRODUCT_BUNDLE_IDENTIFIER = dev.gofastr.browseruitests; PRODUCT_NAME = "$(TARGET_NAME)"; GENERATE_INFOPLIST_FILE = YES; SWIFT_VERSION = 5.0; TARGETED_DEVICE_FAMILY = "1,2"; }; };
+  A00000000000000000000011 = {isa = PBXBuildFile; fileRef = A00000000000000000000006; };
+ };
+ rootObject = A00000000000000000000001;
+}
+
+`
+
+const secureStorageChecks = `
+import Foundation
+struct Fixture: Decodable { let requests: [MobileSecureStorageRequest]; let result: MobileSecureStorageResult }
+@main struct Checks {
+  static func main() throws {
+    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+    for request in fixture.requests { try request.validate() }
+    precondition(fixture.result.found && fixture.result.value == Data([0, 1, 255]))
+    precondition(fixture.result.wire["value"] as? String == "AAH/")
+    precondition(MobileSecureStorageResult().wire["value"] == nil)
+    let invalid = [#"{"operation":"put","key":"token","protection":"device"}"#, #"{"operation":"get","key":"token","protection":"biometric"}"#, #"{"operation":"get","key":"../token","protection":"device"}"#,
+      #"{"operation":"get","key":"token","protection":"device","value":"AAH/"}"#, #"{"operation":"authenticate","protection":"device","reason":"Unlock"}"#, #"{"operation":"status","key":"token"}"#]
+    for wire in invalid {
+      let request = try JSONDecoder().decode(MobileSecureStorageRequest.self, from: Data(wire.utf8))
+      do { try request.validate(); fatalError("Accepted invalid secure storage request") } catch {}
+    }
+    var oversized = fixture.requests[1]
+    oversized.value = Data(repeating: 0, count: 16_385)
+    do { try oversized.validate(); fatalError("Accepted oversized secret") } catch {}
+    var control = fixture.requests[2]
+    control.reason = "Read\nsecret"
+    do { try control.validate(); fatalError("Accepted control in authentication reason") } catch {}
+  }
+}
+`
+
+const refreshSwiftChecks = `
+import Foundation
+@main enum RefreshChecks {
+    static func main() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let requests = try JSONDecoder().decode([MobileRefreshRequest].self, from: data)
+        precondition(requests.count == 4)
+        for request in requests { try request.validate() }
+        for invalid in [#"{"operation":"schedule"}"#, #"{"operation":"schedule","intervalMinutes":14}"#, #"{"operation":"schedule","intervalMinutes":10081}"#,
+                        #"{"operation":"cancel","intervalMinutes":15}"#, #"{"operation":"run"}"#] {
+            let request = try JSONDecoder().decode(MobileRefreshRequest.self, from: Data(invalid.utf8))
+            precondition((try? request.validate()) == nil, invalid)
+        }
+        let state = String(decoding: try JSONEncoder().encode(MobileRefreshState(scheduled: false)), as: UTF8.self)
+        precondition(state == #"{"scheduled":false}"#, state)
+        let defaults = UserDefaults(suiteName: "gofastr.refresh.checks")!
+        defaults.removePersistentDomain(forName: "gofastr.refresh.checks")
+        let preference = MobileRefreshPreference(defaults: defaults)
+        precondition(preference.intervalMinutes == nil)
+        preference.save(60)
+        precondition(preference.intervalMinutes == 60)
+        defaults.set(5, forKey: MobileRefreshPreference.key)
+        precondition(preference.intervalMinutes == nil)
+        preference.save(nil)
+        precondition(defaults.object(forKey: MobileRefreshPreference.key) == nil)
+        for valid in ["dev.gofastr.features.refresh", "a-b.c"] { precondition(MobileRefreshIdentifier.valid(valid), valid) }
+        for invalid in ["", ".refresh", "refresh.", "a..b", "a b", "a/b", String(repeating: "a", count: 201)] { precondition(!MobileRefreshIdentifier.valid(invalid), invalid) }
+    }
+}
+`
+
+const mapsFoundationChecks = `
+@main struct MapsChecks {
+ static func main() throws {
+ let value = try GofastrMapsPayload.decode(#"{"pins":[{"id":"a","title":"Place","subtitle":"Plain","latitude":90,"longitude":180}],"showsUserLocation":true}"#)
+ precondition(value.pins?.first?.title == "Place" && value.showsUserLocation)
+ for payload in ["", "{}", #"{"pins":[],"showsUserLocation":false}"#, #"{"region":{"latitude":91,"longitude":0,"latitudeDelta":1,"longitudeDelta":1},"showsUserLocation":false}"#] {
+ do { _ = try GofastrMapsPayload.decode(payload); preconditionFailure("invalid payload accepted") } catch {}
+ }
+ }
+}
+`
+
+const widgetSwiftChecks = `
+import Foundation
+@main enum WidgetChecks {
+    static func main() throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
+        let requests = try JSONDecoder().decode([MobileWidgetRequest].self, from: data)
+        precondition(requests.count == 3)
+        for request in requests { try request.validate() }
+        precondition(requests[0].snapshot?.items?.first?.subtitle == "Milk\nBread")
+        for route in ["https://evil.test", "//evil.test", "/notes/../private", "/%2e%2e/private", "/notes%2fprivate", "/notes%0aother", "/notes?q=%0d", "/notes%5cprivate", "/notes#secret", "/notes?bad=%", "/white space"] {
+            precondition(!MobileWidgetSnapshot.localRoute(route), route)
+        }
+        for route in ["/", "/notes/1", "/notes?query=hello%20world"] { precondition(MobileWidgetSnapshot.localRoute(route), route) }
+        let invalid = MobileWidgetSnapshot(title: "Notes", text: nil, route: "/notes", items: [MobileWidgetItem(id: "1", title: "One", subtitle: nil), MobileWidgetItem(id: "1", title: "Two", subtitle: nil)])
+        do { try invalid.validate(); fatalError("accepted duplicate widget items") } catch MobileWidgetFailure.invalid { }
+        let state = try JSONEncoder().encode(MobileWidgetState(published: false))
+        precondition(String(data: state, encoding: .utf8) == "{\"published\":false}")
+    }
+}
+`

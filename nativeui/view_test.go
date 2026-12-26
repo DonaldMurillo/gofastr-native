@@ -3,6 +3,7 @@ package nativeui
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -14,9 +15,7 @@ import (
 func testViewComponentDef() extension.Definition {
 	return extension.Definition{
 		Manifest: extension.Manifest{
-			Name:         "example.widget/v1",
-			API:          extension.APIVersion,
-			Kind:         extension.ComponentKind,
+			Name: "example.widget/v1", API: extension.APIVersion, Kind: extension.ComponentKind,
 			Capabilities: []string{"example.widget/v1"},
 			IOS:          extension.IOS{Factory: "ExampleWidget", Sources: []string{"ExampleWidget.swift"}},
 		},
@@ -28,15 +27,42 @@ func testViewComponentDef() extension.Definition {
 	}
 }
 
+type viewErrCase struct {
+	name string
+	view View
+	want string
+}
+
+func runViewErrCases(t *testing.T, actions map[string]Handle, cases []viewErrCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func assertViewPatchRoundTrip(t *testing.T, prev, next View) *View {
+	t.Helper()
+	patch, ok := DiffView(&prev, &next)
+	if !ok {
+		t.Fatalf("DiffView failed for %q", next.ID)
+	}
+	applied, err := ApplyViewPatch(&prev, patch)
+	if err != nil || applied == nil || applied.Gestures == nil {
+		t.Fatalf("ApplyViewPatch failed: err=%v applied=%+v", err, applied)
+	}
+	return applied
+}
+
 func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
 	deep := Box()
 	for range maxViewDepth {
 		deep = Box(deep)
 	}
-	children := make([]View, maxViewNodes)
-	for i := range children {
-		children[i] = Spacer(1)
-	}
+	children := slices.Repeat([]View{Spacer(1)}, maxViewNodes)
 	stops := make([]ColorStop, maxGradientStops+1)
 	for i := range stops {
 		stops[i] = ColorStop{ColorHex: "#112233", Location: float64(i) / maxGradientStops}
@@ -45,11 +71,7 @@ func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
 	for i := 0; i <= maxActionValueKeys; i++ {
 		values["arg"+strconv.Itoa(i)] = "valid"
 	}
-	tests := []struct {
-		name string
-		view View
-		want string
-	}{
+	for _, tc := range []viewErrCase{
 		{"node count", Box(children...), "nodes"},
 		{"tree depth", deep, "maximum depth"},
 		{"text size", TextNode(strings.Repeat("x", 8193), nil), "exceeds 8192 bytes"},
@@ -70,21 +92,16 @@ func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
 		{"empty drag payload", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: " "}}), "bounded non-empty payload"},
 		{"hold timing", Box().WithGestures(ViewGestures{OnHold: &HoldAction{Action: "act", DelayMs: 5001}}), "onHold timing"},
 		{"invalid accessibility hint", View{Kind: ViewButton, Label: "Go", AccessibilityHint: "Go\nthere"}, "invalid accessibilityHint"},
-	}
-	for _, tc := range tests {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, err := New("/test", Route{
-				Path: "/test",
-				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{Title: "Controls", View: &tc.view}, nil
-				},
+				Path: "/test", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Controls", View: &tc.view}, nil },
 				Actions: map[string]Handle{"act": func(context.Context, Request) (Result, error) { return Result{}, nil }},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = app.Render(context.Background(), "/test", nil)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err = app.Render(context.Background(), "/test", nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("Render error = %v, want %q", err, tc.want)
 			}
 		})
@@ -94,10 +111,8 @@ func TestViewAdmissionRejectsInvalidControlsAndBounds(t *testing.T) {
 func TestDisabledViewButtonCannotDispatch(t *testing.T) {
 	view := View{Kind: ViewButton, Icon: IconInfo, AccessibilityLabel: "Details", Action: "details", Disabled: true}
 	app, err := New("/test", Route{
-		Path: "/test",
-		Screen: func(context.Context, Request) (Screen, error) {
-			return Screen{Title: "Controls", View: &view}, nil
-		},
+		Path:   "/test",
+		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Controls", View: &view}, nil },
 		Actions: map[string]Handle{"details": func(context.Context, Request) (Result, error) {
 			t.Fatal("disabled button action was dispatched")
 			return Result{}, nil
@@ -115,252 +130,108 @@ func TestDisabledViewButtonCannotDispatch(t *testing.T) {
 }
 
 func TestViewScreenRenderDispatchAndSlots(t *testing.T) {
-	var gotActionValues map[string]string
-	var gotDropValues map[string]string
+	var gotActionValues, gotDropValues map[string]string
+	app, err := NewWithExtensions("/board", []extension.Definition{testViewComponentDef()}, Route{
+		Path: "/board",
+		Screen: func(context.Context, Request) (Screen, error) {
+			root := ZStack(VStack(8,
+				HStack(8,
+					Box(TextNode("40", &TextStyle{Size: 56, Weight: "bold", ColorHex: "#F8FAFC", Tabular: true, Align: "center"})).
+						WithID("seat-1").WithStyle(ViewStyle{
+						Background: LinearGradientFill(180, ColorStop{ColorHex: "#1E3A8A", Location: 0}, ColorStop{ColorHex: "#0B0D14", Location: 1}),
+						Border:     &BorderStyle{ColorHex: "#38BDF8", Width: 2, Radius: 20},
+						Shadow:     &ShadowStyle{ColorHex: "#2F81F7", Radius: 12, Opacity: 0.6},
+						Padding:    UniformPadding(12), Flex: 1, RotationDeg: 180, MultiTouch: true,
+					}).WithGestures(ViewGestures{
+						OnTap:      &ViewAction{Action: "tap", Values: map[string]string{"seat": "p1"}, Haptic: "light", GuardInset: 20},
+						OnHold:     &HoldAction{Action: "tap", Values: map[string]string{"seat": "p1", "delta": "5"}, DelayMs: 380, RepeatMs: 300, DragCancelPt: 20, Haptic: "medium"},
+						DropTarget: &DropZone{Action: "drop", Values: map[string]string{"seat": "p1"}, HighlightTintHex: "#7AE038", Banner: "+N COUNTER"},
+					}),
+					SlotNode("main-widget"),
+				),
+				HStack(8,
+					BadgeNode("TOKEN", &ViewStyle{Background: Solid("#090B11"), Border: &BorderStyle{ColorHex: "#7AE038", Width: 1.2, Radius: 12}}, &TextStyle{Size: 11, Weight: "heavy", ColorHex: "#F8FAFC"}).
+						WithID("drag-token").WithGestures(ViewGestures{Draggable: &DragSource{
+						Payload: "token-a", MultiTouchRemove: true, SwirlMultiply: true, SwirlMax: 20, PreviewLabel: "TOK", PreviewTintHex: "#7AE038",
+					}}),
+					ButtonNode("Details", "", nil),
+					SwitchNode("Keep Awake", true, "toggle", map[string]string{"key": "awake"}),
+					DividerNode("#FFFFFF24", 1), Spacer(1),
+				),
+			)).WithID("root").WithAnimation(ViewAnimation{Kind: "spring", DurationMs: 220, Damping: 0.72})
 
-	app, err := NewWithExtensions("/board", []extension.Definition{testViewComponentDef()},
-		Route{
-			Path: "/board",
-			Screen: func(context.Context, Request) (Screen, error) {
-				root := ZStack(
-					VStack(8,
-						HStack(8,
-							Box(
-								TextNode("40", &TextStyle{Size: 56, Weight: "bold", ColorHex: "#F8FAFC", Tabular: true, Align: "center"}),
-							).WithID("seat-1").WithStyle(ViewStyle{
-								Background: LinearGradientFill(180,
-									ColorStop{ColorHex: "#1E3A8A", Location: 0},
-									ColorStop{ColorHex: "#0B0D14", Location: 1},
-								),
-								Border:      &BorderStyle{ColorHex: "#38BDF8", Width: 2, Radius: 20},
-								Shadow:      &ShadowStyle{ColorHex: "#2F81F7", Radius: 12, Opacity: 0.6},
-								Padding:     UniformPadding(12),
-								Flex:        1,
-								RotationDeg: 180,
-								MultiTouch:  true,
-							}).WithGestures(ViewGestures{
-								OnTap:  &ViewAction{Action: "tap", Values: map[string]string{"seat": "p1"}, Haptic: "light", GuardInset: 20},
-								OnHold: &HoldAction{Action: "tap", Values: map[string]string{"seat": "p1", "delta": "5"}, DelayMs: 380, RepeatMs: 300, DragCancelPt: 20, Haptic: "medium"},
-								DropTarget: &DropZone{
-									Action:           "drop",
-									Values:           map[string]string{"seat": "p1"},
-									HighlightTintHex: "#7AE038",
-									Banner:           "+N COUNTER",
-								},
-							}),
-							SlotNode("main-widget"),
-						),
-						HStack(8,
-							BadgeNode("TOKEN", &ViewStyle{Background: Solid("#090B11"), Border: &BorderStyle{ColorHex: "#7AE038", Width: 1.2, Radius: 12}}, &TextStyle{Size: 11, Weight: "heavy", ColorHex: "#F8FAFC"}).
-								WithID("drag-token").
-								WithGestures(ViewGestures{
-									Draggable: &DragSource{
-										Payload:          "token-a",
-										MultiTouchRemove: true,
-										SwirlMultiply:    true,
-										SwirlMax:         20,
-										PreviewLabel:     "TOK",
-										PreviewTintHex:   "#7AE038",
-									},
-								}),
-							ButtonNode("Details", "", nil),
-							SwitchNode("Keep Awake", true, "toggle", map[string]string{"key": "awake"}),
-							DividerNode("#FFFFFF24", 1),
-							Spacer(1),
-						),
-					),
-				).WithID("root").WithAnimation(ViewAnimation{Kind: "spring", DurationMs: 220, Damping: 0.72})
-
-				return Screen{
-					Title: "Board",
-					Theme: &ScreenTheme{
-						Appearance: "dark",
-						Background: Solid("#06070B"),
-						AccentHex:  "#F59E0B",
-						FullBleed:  true,
-						SheetStyle: "frosted-dark",
-					},
-					Components: []extension.Component{
-						{ID: "main-widget", Name: "example.widget/v1", Payload: `{"ok":true}`},
-					},
-					View: &root,
-				}, nil
-			},
-			Actions: map[string]Handle{
-				"tap": func(_ context.Context, req Request) (Result, error) {
-					gotActionValues = req.Values
-					return Result{Haptic: "light"}, nil
-				},
-				"drop": func(_ context.Context, req Request) (Result, error) {
-					gotDropValues = req.Values
-					return Result{Haptic: "heavy"}, nil
-				},
-				"toggle": func(_ context.Context, req Request) (Result, error) {
-					return Result{}, nil
-				},
-			},
+			return Screen{
+				Title:      "Board",
+				Theme:      &ScreenTheme{Appearance: "dark", Background: Solid("#06070B"), AccentHex: "#F59E0B", FullBleed: true, SheetStyle: "frosted-dark"},
+				Components: []extension.Component{{ID: "main-widget", Name: "example.widget/v1", Payload: `{"ok":true}`}},
+				View:       &root,
+			}, nil
 		},
-	)
+		Actions: map[string]Handle{
+			"tap": func(_ context.Context, req Request) (Result, error) {
+				gotActionValues = req.Values
+				return Result{Haptic: "light"}, nil
+			},
+			"drop": func(_ context.Context, req Request) (Result, error) {
+				gotDropValues = req.Values
+				return Result{Haptic: "heavy"}, nil
+			},
+			"toggle": func(context.Context, Request) (Result, error) { return Result{}, nil },
+		},
+	})
 	if err != nil {
 		t.Fatalf("new app: %v", err)
 	}
-
 	screen, err := app.Render(context.Background(), "/board", nil)
 	if err != nil {
 		t.Fatalf("render: %v", err)
 	}
-	hasViewCap := false
-	for _, req := range screen.Requires {
-		if req.Capability == CapabilityView && !req.AllowFallback {
-			hasViewCap = true
-		}
-	}
-	if !hasViewCap {
+	if !slices.ContainsFunc(screen.Requires, func(r Requirement) bool { return r.Capability == CapabilityView && !r.AllowFallback }) {
 		t.Fatalf("expected screen.Requires to include strict %q, got %+v", CapabilityView, screen.Requires)
 	}
-
-	// JSON round-trip check
 	raw, err := json.Marshal(screen)
 	if err != nil {
 		t.Fatalf("marshal screen: %v", err)
 	}
 	var decoded Screen
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("unmarshal screen: %v", err)
+	if err := json.Unmarshal(raw, &decoded); err != nil || decoded.View == nil || decoded.Theme == nil || !decoded.Theme.FullBleed {
+		t.Fatalf("round-trip failed: err=%v decoded=%+v", err, decoded)
 	}
-	if decoded.View == nil || decoded.Theme == nil || !decoded.Theme.FullBleed {
-		t.Fatalf("round-trip lost view or theme: %+v", decoded)
+	if _, err := app.Dispatch(context.Background(), "/board", "tap", map[string]string{"seat": "p1", "delta": "5"}); err != nil || gotActionValues["seat"] != "p1" || gotActionValues["delta"] != "5" {
+		t.Fatalf("dispatch tap: err=%v vals=%+v", err, gotActionValues)
 	}
-
-	// Dispatch view-declared tap action
-	if _, err := app.Dispatch(context.Background(), "/board", "tap", map[string]string{"seat": "p1", "delta": "5"}); err != nil {
-		t.Fatalf("dispatch tap: %v", err)
+	if _, err := app.Dispatch(context.Background(), "/board", "drop", map[string]string{"seat": "p1", "dragPayload": "token-a", "count": "3", "remove": "false"}); err != nil || gotDropValues["dragPayload"] != "token-a" || gotDropValues["count"] != "3" {
+		t.Fatalf("dispatch drop: err=%v vals=%+v", err, gotDropValues)
 	}
-	if gotActionValues["seat"] != "p1" || gotActionValues["delta"] != "5" {
-		t.Fatalf("unexpected tap values: %+v", gotActionValues)
-	}
-
-	// Dispatch view-declared drop action with swirl count
-	if _, err := app.Dispatch(context.Background(), "/board", "drop", map[string]string{"seat": "p1", "dragPayload": "token-a", "count": "3", "remove": "false"}); err != nil {
-		t.Fatalf("dispatch drop: %v", err)
-	}
-	if gotDropValues["dragPayload"] != "token-a" || gotDropValues["count"] != "3" {
-		t.Fatalf("unexpected drop values: %+v", gotDropValues)
-	}
-
-	// Capability negotiation must include view/v1
 	contract, err := Negotiate(Hello{
-		Minimum:  1,
-		Maximum:  1,
-		Renderer: "uikit",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable,
-			CapabilityEditor:     SupportAvailable,
-			CapabilityView:       SupportAvailable,
-		},
+		Minimum: 1, Maximum: 1, Renderer: "uikit",
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityView: SupportAvailable},
 	})
-	if err != nil {
-		t.Fatalf("negotiate with view/v1: %v", err)
-	}
-	if err := contract.Check([]Requirement{{Capability: CapabilityView}}); err != nil {
-		t.Fatalf("expected view/v1 supported: %v", err)
+	if err != nil || contract.Check([]Requirement{{Capability: CapabilityView}}) != nil {
+		t.Fatalf("negotiate/check view/v1 failed: %v", err)
 	}
 }
 
 func TestViewValidationRejectsInvalidDefinitions(t *testing.T) {
-	tests := []struct {
+	for _, tc := range []struct {
 		name   string
 		screen Screen
 		want   string
 	}{
-		{
-			name: "unknown slot componentId",
-			screen: Screen{
-				Title: "Bad Slot",
-				View:  &View{Kind: ViewSlot, ComponentID: "missing"},
-			},
-			want: "unknown componentId",
-		},
-		{
-			name: "undeclared tap action",
-			screen: Screen{
-				Title: "Bad Tap",
-				View: &View{
-					Kind:     ViewBox,
-					Gestures: &ViewGestures{OnTap: &ViewAction{Action: "nope"}},
-				},
-			},
-			want: "undeclared onTap action",
-		},
-		{
-			name: "invalid hex color",
-			screen: Screen{
-				Title: "Bad Color",
-				View: &View{
-					Kind:  ViewBox,
-					Style: &ViewStyle{Background: Solid("not-a-hex")},
-				},
-			},
-			want: "invalid fill solidHex",
-		},
-		{
-			name: "rotation out of bounds",
-			screen: Screen{
-				Title: "Bad Rotation",
-				View: &View{
-					Kind:  ViewBox,
-					Style: &ViewStyle{RotationDeg: 999},
-				},
-			},
-			want: "rotationDeg",
-		},
-		{
-			name: "duplicate node IDs",
-			screen: Screen{
-				Title: "Dup ID",
-				View: &View{
-					Kind: ViewVStack,
-					Children: []View{
-						{ID: "same", Kind: ViewText, Text: "A"},
-						{ID: "same", Kind: ViewText, Text: "B"},
-					},
-				},
-			},
-			want: "duplicate view id",
-		},
-		{
-			name: "unsupported animation kind",
-			screen: Screen{
-				Title: "Bad Anim",
-				View: &View{
-					Kind:      ViewBox,
-					Animation: &ViewAnimation{Kind: "explode"},
-				},
-			},
-			want: "unsupported animation kind",
-		},
-		{
-			name: "invalid theme appearance",
-			screen: Screen{
-				Title: "Bad Theme",
-				Theme: &ScreenTheme{Appearance: "neon"},
-				View:  &View{Kind: ViewBox},
-			},
-			want: "unsupported theme appearance",
-		},
-	}
-
-	for _, tc := range tests {
+		{"unknown slot componentId", Screen{Title: "Bad Slot", View: &View{Kind: ViewSlot, ComponentID: "missing"}}, "unknown componentId"},
+		{"undeclared tap action", Screen{Title: "Bad Tap", View: &View{Kind: ViewBox, Gestures: &ViewGestures{OnTap: &ViewAction{Action: "nope"}}}}, "undeclared onTap action"},
+		{"invalid hex color", Screen{Title: "Bad Color", View: &View{Kind: ViewBox, Style: &ViewStyle{Background: Solid("not-a-hex")}}}, "invalid fill solidHex"},
+		{"rotation out of bounds", Screen{Title: "Bad Rotation", View: &View{Kind: ViewBox, Style: &ViewStyle{RotationDeg: 999}}}, "rotationDeg"},
+		{"duplicate node IDs", Screen{Title: "Dup ID", View: &View{Kind: ViewVStack, Children: []View{{ID: "same", Kind: ViewText, Text: "A"}, {ID: "same", Kind: ViewText, Text: "B"}}}}, "duplicate view id"},
+		{"unsupported animation kind", Screen{Title: "Bad Anim", View: &View{Kind: ViewBox, Animation: &ViewAnimation{Kind: "explode"}}}, "unsupported animation kind"},
+		{"invalid theme appearance", Screen{Title: "Bad Theme", Theme: &ScreenTheme{Appearance: "neon"}, View: &View{Kind: ViewBox}}, "unsupported theme appearance"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, err := New("/test", Route{
-				Path:   "/test",
-				Screen: func(context.Context, Request) (Screen, error) { return tc.screen, nil },
-			})
+			app, err := New("/test", Route{Path: "/test", Screen: func(context.Context, Request) (Screen, error) { return tc.screen, nil }})
 			if err != nil {
 				t.Fatalf("new: %v", err)
 			}
-			_, err = app.Render(context.Background(), "/test", nil)
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err = app.Render(context.Background(), "/test", nil); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got err=%v, want substring %q", err, tc.want)
 			}
 		})
@@ -369,40 +240,16 @@ func TestViewValidationRejectsInvalidDefinitions(t *testing.T) {
 
 func TestViewVectorAndExtendedPrimitives(t *testing.T) {
 	icon := VectorNode("M12 2 L22 20 L2 20 Z", "#F59E0B", 1.5, 20).WithID("tri")
-	corner := ZStack(icon).WithStyle(ViewStyle{
-		OffsetX:  4,
-		OffsetY:  -6,
-		SafeArea: true,
-	}).WithAnimation(ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
+	corner := ZStack(icon).WithStyle(ViewStyle{OffsetX: 4, OffsetY: -6, SafeArea: true}).WithAnimation(ViewAnimation{Kind: "fade-out", DurationMs: 350, DelayMs: 2600})
 	corner.Align = "top-trailing"
-
-	tapBox := Box(
-		TextNode("40", &TextStyle{
-			Size:   60,
-			Weight: "bold",
-			Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.8, DY: 1},
-		}),
-	).WithGestures(ViewGestures{
-		OnTap: &ViewAction{
-			Action:      "hit",
-			GuardInsets: &EdgeInsets{Top: 22, Bottom: 8},
-			FlashHex:    "#FFFFFF14",
-		},
-		Draggable: &DragSource{
-			Payload:         "token",
-			DropBanner:      "CLAIM",
-			RemoveBanner:    "REMOVE",
-			ExcludeTargetID: "self",
-		},
+	tapBox := Box(TextNode("40", &TextStyle{Size: 60, Weight: "bold", Shadow: &ShadowStyle{ColorHex: "#000000", Radius: 4, Opacity: 0.8, DY: 1}})).WithGestures(ViewGestures{
+		OnTap:     &ViewAction{Action: "hit", GuardInsets: &EdgeInsets{Top: 22, Bottom: 8}, FlashHex: "#FFFFFF14"},
+		Draggable: &DragSource{Payload: "token", DropBanner: "CLAIM", RemoveBanner: "REMOVE", ExcludeTargetID: "self"},
 	})
 	root := VStack(8, corner, tapBox).WithID("root")
-
 	app, err := New("/ext", Route{
-		Path:   "/ext",
-		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Ext", View: &root}, nil },
-		Actions: map[string]Handle{
-			"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
-		},
+		Path: "/ext", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Ext", View: &root}, nil },
+		Actions: map[string]Handle{"hit": func(context.Context, Request) (Result, error) { return Result{}, nil }},
 	})
 	if err != nil {
 		t.Fatalf("new: %v", err)
@@ -410,13 +257,8 @@ func TestViewVectorAndExtendedPrimitives(t *testing.T) {
 	if _, err := app.Render(context.Background(), "/ext", nil); err != nil {
 		t.Fatalf("render valid extended view: %v", err)
 	}
-
-	// Invalid SVG character in vector pathData must be rejected.
 	bad := VectorNode("M0 0 <script>", "#FFFFFF", 0, 16)
-	badApp, err := New("/bad", Route{
-		Path:   "/bad",
-		Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Bad", View: &bad}, nil },
-	})
+	badApp, err := New("/bad", Route{Path: "/bad", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Bad", View: &bad}, nil }})
 	if err != nil {
 		t.Fatalf("new bad: %v", err)
 	}
@@ -444,9 +286,7 @@ func TestViewVectorPathGrammar(t *testing.T) {
 }
 
 func TestInteractiveViewVectorName(t *testing.T) {
-	actions := map[string]Handle{
-		"open": func(context.Context, Request) (Result, error) { return Result{}, nil },
-	}
+	actions := map[string]Handle{"open": func(context.Context, Request) (Result, error) { return Result{}, nil }}
 	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
 	for name, gesture := range map[string]ViewGestures{
 		"tap":  {OnTap: &ViewAction{Action: "open"}},
@@ -465,8 +305,7 @@ func TestInteractiveViewVectorName(t *testing.T) {
 					t.Errorf("named %s: %v", node.Kind, err)
 				}
 			}
-			labeled := VStack(0, icon, TextNode("Open", nil)).WithGestures(gesture)
-			if err := validateViewTree(labeled, actions, nil); err != nil {
+			if err := validateViewTree(VStack(0, icon, TextNode("Open", nil)).WithGestures(gesture), actions, nil); err != nil {
 				t.Errorf("vector next to text: %v", err)
 			}
 		})
@@ -475,14 +314,8 @@ func TestInteractiveViewVectorName(t *testing.T) {
 
 func TestExtendedViewFieldBounds(t *testing.T) {
 	icon := VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)
-	actions := map[string]Handle{
-		"hit": func(context.Context, Request) (Result, error) { return Result{}, nil },
-	}
-	for _, tc := range []struct {
-		name string
-		view View
-		want string
-	}{
+	actions := map[string]Handle{"hit": func(context.Context, Request) (Result, error) { return Result{}, nil }}
+	runViewErrCases(t, actions, []viewErrCase{
 		{"vector children", View{Kind: ViewVector, PathData: icon.PathData, Children: []View{Box()}}, "cannot have children"},
 		{"vector thickness", VectorNode(icon.PathData, "#FFFFFF", 13, 24), "invalid vector thickness"},
 		{"alignment", View{Kind: ViewZStack, Align: "bottom-right"}, "unsupported view align"},
@@ -509,22 +342,12 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		{"extract target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExtractFromID: "bad id"}}), "invalid draggable extractFromId"},
 		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
 		{"oversized animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: 30001}), "animation delayMs"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got %v, want %q", err, tc.want)
-			}
-		})
-	}
+	})
 }
 
-// TestDragHoldDelayAndExtractBoundsAndWire accepts both ends of the
-// HoldDelayMs range and pins the wire keys UIKit and Android decode.
 func TestDragHoldDelayAndExtractBoundsAndWire(t *testing.T) {
-	actions := map[string]Handle{}
 	for _, ms := range []int{0, 50, 3000} {
-		v := Box().Draggable("item", DragHoldDelay(ms), DragExtractFrom("art"))
-		if err := validateViewTree(v, actions, nil); err != nil {
+		if err := validateViewTree(Box().Draggable("item", DragHoldDelay(ms), DragExtractFrom("art")), map[string]Handle{}, nil); err != nil {
 			t.Errorf("HoldDelayMs %d: %v", ms, err)
 		}
 	}
@@ -548,24 +371,11 @@ func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
 	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
 	actions := map[string]Handle{"life": noop, "open_gauge": noop}
 	minV, maxV := -999, 9999
-
-	srcVals := map[string]string{"seat": "p1"}
-	srcTapVals := map[string]string{"seat": "p1"}
+	srcVals, srcTapVals := map[string]string{"seat": "p1"}, map[string]string{"seat": "p1"}
 	valid := Box().WithID("life-box").OnScrub(ScrubAction{
-		Action:         "life",
-		Values:         srcVals,
-		TapHoldAction:  "open_gauge",
-		TapHoldValues:  srcTapVals,
-		InitialValue:   40,
-		MinValue:       &minV,
-		MaxValue:       &maxV,
-		DelayMs:        240,
-		Step:           1,
-		FastStep:       5,
-		CenterFraction: 0.44,
-		AccentHex:      "#F59E0B",
-		Label:          "life total",
-		Haptic:         "medium",
+		Action: "life", Values: srcVals, TapHoldAction: "open_gauge", TapHoldValues: srcTapVals,
+		InitialValue: 40, MinValue: &minV, MaxValue: &maxV, DelayMs: 240, Step: 1, FastStep: 5,
+		CenterFraction: 0.44, AccentHex: "#F59E0B", Label: "life total", Haptic: "medium",
 	})
 	if err := validateViewTree(valid, actions, nil); err != nil {
 		t.Fatalf("valid onScrub rejected: %v", err)
@@ -573,52 +383,25 @@ func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
 	if !viewHasAction(valid, "life") || !viewHasAction(valid, "open_gauge") {
 		t.Fatalf("expected viewHasAction true for both action and tapHoldAction")
 	}
-
-	// Builder deep-copy isolation: mutating caller maps/pointers must not mutate built view.
-	srcVals["seat"] = "mutated"
-	srcTapVals["seat"] = "mutated"
-	minV = -1
-	maxV = 1
-	if valid.Gestures.OnScrub.Values["seat"] != "p1" || valid.Gestures.OnScrub.TapHoldValues["seat"] != "p1" {
-		t.Fatalf("builder did not deep-copy scrub values maps")
+	srcVals["seat"], srcTapVals["seat"], minV, maxV = "mutated", "mutated", -1, 1
+	if valid.Gestures.OnScrub.Values["seat"] != "p1" || valid.Gestures.OnScrub.TapHoldValues["seat"] != "p1" ||
+		*valid.Gestures.OnScrub.MinValue != -999 || *valid.Gestures.OnScrub.MaxValue != 9999 {
+		t.Fatalf("builder did not deep-copy scrub values/bounds")
 	}
-	if *valid.Gestures.OnScrub.MinValue != -999 || *valid.Gestures.OnScrub.MaxValue != 9999 {
-		t.Fatalf("builder did not deep-copy scrub min/max pointers")
+	applied := assertViewPatchRoundTrip(t, Box().WithID("life-box"), valid)
+	if applied.Gestures.OnScrub == nil {
+		t.Fatalf("ApplyViewPatch lost OnScrub gesture")
 	}
-
-	// DiffView / ApplyViewPatch round-trip preserves OnScrub and deep-copies its fields.
-	prev := Box().WithID("life-box")
-	patch, ok := DiffView(&prev, &valid)
-	if !ok {
-		t.Fatalf("DiffView failed for OnScrub change")
-	}
-	applied, err := ApplyViewPatch(&prev, patch)
-	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnScrub == nil {
-		t.Fatalf("ApplyViewPatch lost OnScrub gesture: err=%v applied=%+v", err, applied)
-	}
-	applied.Gestures.OnScrub.Values["seat"] = "patched"
-	applied.Gestures.OnScrub.TapHoldValues["seat"] = "patched"
-	*applied.Gestures.OnScrub.MinValue = 0
-	*applied.Gestures.OnScrub.MaxValue = 100
+	applied.Gestures.OnScrub.Values["seat"], applied.Gestures.OnScrub.TapHoldValues["seat"] = "patched", "patched"
+	*applied.Gestures.OnScrub.MinValue, *applied.Gestures.OnScrub.MaxValue = 0, 100
 	if valid.Gestures.OnScrub.Values["seat"] != "p1" || valid.Gestures.OnScrub.TapHoldValues["seat"] != "p1" ||
 		*valid.Gestures.OnScrub.MinValue != -999 || *valid.Gestures.OnScrub.MaxValue != 9999 {
 		t.Fatalf("cloneViewGestures did not deep-copy OnScrub fields")
 	}
 
-	// Vector-only scrub node requires an explicit accessibilityLabel.
-	vecScrub := Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnScrub(ScrubAction{Action: "life"})
-	if err := validateViewTree(vecScrub, actions, nil); err == nil || !strings.Contains(err.Error(), "accessibilityLabel") {
-		t.Fatalf("expected vector-only scrub accessibilityLabel error, got %v", err)
-	}
-
-	badMin, badMax := 50, 10
-	lowMin, highMax := -1_000_000_001, 1_000_000_001
-	boundMin, boundMax := 10, 50
-	for _, tc := range []struct {
-		name string
-		view View
-		want string
-	}{
+	badMin, badMax, lowMin, highMax, boundMin, boundMax := 50, 10, -1_000_000_001, 1_000_000_001, 10, 50
+	runViewErrCases(t, actions, []viewErrCase{
+		{"vector-only needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnScrub(ScrubAction{Action: "life"}), "accessibilityLabel"},
 		{"undeclared action", Box().OnScrub(ScrubAction{Action: "missing"}), "undeclared onScrub action"},
 		{"undeclared tapHold", Box().OnScrub(ScrubAction{Action: "life", TapHoldAction: "missing"}), "undeclared onScrub tapHoldAction"},
 		{"bad values key", Box().OnScrub(ScrubAction{Action: "life", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
@@ -640,46 +423,25 @@ func TestViewScrubGestureValidationAndActionDispatch(t *testing.T) {
 		{"bad label control", Box().OnScrub(ScrubAction{Action: "life", Label: "life\n"}), "invalid onScrub label"},
 		{"bad label too long", Box().OnScrub(ScrubAction{Action: "life", Label: strings.Repeat("a", 65)}), "invalid onScrub label"},
 		{"bad haptic", Box().OnScrub(ScrubAction{Action: "life", Haptic: "buzz"}), "unsupported haptic"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got %v, want %q", err, tc.want)
-			}
-		})
-	}
+	})
 }
 
 func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
 	actions := map[string]Handle{"open_card": noop, "cmd_damage": noop, "drop_token": noop}
-
 	srcVals := map[string]string{"seat": "p1"}
-	swiped := Box().WithID("seat-p1").OnSwipe(SwipeAction{
-		Action:    "open_card",
-		Values:    srcVals,
-		Direction: "any",
-		Touches:   2,
-		Haptic:    "light",
-	})
-	if err := validateViewTree(swiped, actions, nil); err != nil {
-		t.Fatalf("valid onSwipe rejected: %v", err)
-	}
-	if !viewHasAction(swiped, "open_card") {
-		t.Fatalf("expected viewHasAction true for onSwipe action")
+	swiped := Box().WithID("seat-p1").OnSwipe(SwipeAction{Action: "open_card", Values: srcVals, Direction: "any", Touches: 2, Haptic: "light"})
+	if err := validateViewTree(swiped, actions, nil); err != nil || !viewHasAction(swiped, "open_card") {
+		t.Fatalf("valid onSwipe failed: %v", err)
 	}
 	srcVals["seat"] = "mutated"
 	if swiped.Gestures.OnSwipe.Values["seat"] != "p1" {
 		t.Fatalf("OnSwipe builder did not deep-copy Values")
 	}
-
-	localOnly := Box().WithLocalState("revealed", LocalBool(false)).OnSwipe(SwipeAction{
-		LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"},
-	})
-	if err := validateViewTree(localOnly, nil, nil); err != nil {
+	if err := validateViewTree(Box().WithLocalState("revealed", LocalBool(false)).OnSwipe(SwipeAction{LocalMutation: &LocalMutation{Key: "revealed", Op: "toggle"}}), nil, nil); err != nil {
 		t.Fatalf("local-only onSwipe rejected: %v", err)
 	}
 
-	// DiffView / ApplyViewPatch round-trip preserves OnSwipe, InstantDrag, and TapMultiply.
 	minV := 0
 	full := Box().WithID("combo").
 		OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"seat": "p1"}, Direction: "horizontal", Touches: 2}).
@@ -688,34 +450,18 @@ func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 	if err := validateViewTree(full, actions, nil); err != nil {
 		t.Fatalf("valid combo gestures rejected: %v", err)
 	}
-	prev := Box().WithID("combo")
-	patch, ok := DiffView(&prev, &full)
-	if !ok {
-		t.Fatalf("DiffView failed for swipe/instant-scrub/tap-multiply")
-	}
-	applied, err := ApplyViewPatch(&prev, patch)
-	if err != nil || applied == nil || applied.Gestures == nil {
-		t.Fatalf("ApplyViewPatch failed: %v", err)
-	}
-	if applied.Gestures.OnSwipe == nil || applied.Gestures.OnSwipe.Touches != 2 || applied.Gestures.OnSwipe.Direction != "horizontal" {
-		t.Fatalf("ApplyViewPatch lost OnSwipe: %+v", applied.Gestures.OnSwipe)
-	}
-	if applied.Gestures.OnScrub == nil || !applied.Gestures.OnScrub.InstantDrag {
-		t.Fatalf("ApplyViewPatch lost OnScrub.InstantDrag: %+v", applied.Gestures.OnScrub)
-	}
-	if applied.Gestures.Draggable == nil || !applied.Gestures.Draggable.TapMultiply || applied.Gestures.Draggable.SwirlMax != 20 {
-		t.Fatalf("ApplyViewPatch lost Draggable.TapMultiply: %+v", applied.Gestures.Draggable)
+	applied := assertViewPatchRoundTrip(t, Box().WithID("combo"), full)
+	if applied.Gestures.OnSwipe == nil || applied.Gestures.OnSwipe.Touches != 2 || applied.Gestures.OnSwipe.Direction != "horizontal" ||
+		applied.Gestures.OnScrub == nil || !applied.Gestures.OnScrub.InstantDrag ||
+		applied.Gestures.Draggable == nil || !applied.Gestures.Draggable.TapMultiply || applied.Gestures.Draggable.SwirlMax != 20 {
+		t.Fatalf("ApplyViewPatch lost combo gestures: %+v", applied.Gestures)
 	}
 
 	tooManyValues := make(map[string]string, maxActionValueKeys+1)
 	for i := 0; i <= maxActionValueKeys; i++ {
 		tooManyValues["value"+strconv.Itoa(i)] = "1"
 	}
-	for _, tc := range []struct {
-		name string
-		view View
-		want string
-	}{
+	runViewErrCases(t, actions, []viewErrCase{
 		{"undeclared swipe", Box().OnSwipe(SwipeAction{Action: "missing"}), "undeclared onSwipe action"},
 		{"swipe without action or mutation", Box().OnSwipe(SwipeAction{}), "undeclared onSwipe action"},
 		{"bad swipe values key", Box().OnSwipe(SwipeAction{Action: "open_card", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
@@ -727,35 +473,18 @@ func TestViewSwipeInstantScrubAndTapMultiplyValidation(t *testing.T) {
 		{"too many touches", Box().OnSwipe(SwipeAction{Action: "open_card", Touches: 5}), "invalid onSwipe touches"},
 		{"bad haptic", Box().OnSwipe(SwipeAction{Action: "open_card", Haptic: "buzz"}), "unsupported haptic"},
 		{"vector-only swipe needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnSwipe(SwipeAction{Action: "open_card"}), "accessibilityLabel"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got %v, want %q", err, tc.want)
-			}
-		})
-	}
+	})
 }
 
 func TestViewOnDrawValidation(t *testing.T) {
-	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
-	actions := map[string]Handle{"cast_rune": noop}
-
+	actions := map[string]Handle{"cast_rune": func(context.Context, Request) (Result, error) { return Result{}, nil }}
 	srcVals := map[string]string{"mode": "arcane"}
 	pad := Box().WithID("rune-pad").OnDraw(DrawAction{
-		Action:         "cast_rune",
-		Values:         srcVals,
-		StrokeColorHex: "#F59E0B",
-		GlowColorHex:   "#A855F7",
-		StrokeWidth:    6.0,
-		CommitDelayMs:  360,
-		MinTouches:     5,
-		Haptic:         "medium",
+		Action: "cast_rune", Values: srcVals, StrokeColorHex: "#F59E0B", GlowColorHex: "#A855F7",
+		StrokeWidth: 6.0, CommitDelayMs: 360, MinTouches: 5, Haptic: "medium",
 	})
-	if err := validateViewTree(pad, actions, nil); err != nil {
-		t.Fatalf("valid onDraw rejected: %v", err)
-	}
-	if !viewHasAction(pad, "cast_rune") {
-		t.Fatalf("expected viewHasAction true for onDraw action")
+	if err := validateViewTree(pad, actions, nil); err != nil || !viewHasAction(pad, "cast_rune") {
+		t.Fatalf("valid onDraw failed: %v", err)
 	}
 	disabledPad := pad
 	disabledPad.Disabled = true
@@ -766,30 +495,17 @@ func TestViewOnDrawValidation(t *testing.T) {
 	if pad.Gestures.OnDraw.Values["mode"] != "arcane" {
 		t.Fatalf("OnDraw builder did not deep-copy Values")
 	}
-
-	prev := Box().WithID("rune-pad")
-	patch, ok := DiffView(&prev, &pad)
-	if !ok {
-		t.Fatalf("DiffView failed for OnDraw change")
-	}
-	applied, err := ApplyViewPatch(&prev, patch)
-	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnDraw == nil {
-		t.Fatalf("ApplyViewPatch lost OnDraw: err=%v applied=%+v", err, applied)
-	}
+	applied := assertViewPatchRoundTrip(t, Box().WithID("rune-pad"), pad)
 	draw := applied.Gestures.OnDraw
-	if draw.Action != "cast_rune" || draw.CommitDelayMs != 360 || draw.GlowColorHex != "#A855F7" || draw.MinTouches != 5 {
-		t.Fatalf("ApplyViewPatch corrupted OnDraw: %+v", applied.Gestures.OnDraw)
+	if draw == nil || draw.Action != "cast_rune" || draw.CommitDelayMs != 360 || draw.GlowColorHex != "#A855F7" || draw.MinTouches != 5 {
+		t.Fatalf("ApplyViewPatch corrupted OnDraw: %+v", draw)
 	}
-	applied.Gestures.OnDraw.Values["mode"] = "patched"
+	draw.Values["mode"] = "patched"
 	if pad.Gestures.OnDraw.Values["mode"] != "arcane" {
 		t.Fatalf("cloneViewGestures did not deep-copy OnDraw.Values")
 	}
 
-	for _, tc := range []struct {
-		name string
-		view View
-		want string
-	}{
+	runViewErrCases(t, actions, []viewErrCase{
 		{"undeclared action", Box().OnDraw(DrawAction{Action: "missing"}), "undeclared onDraw action"},
 		{"empty action", Box().OnDraw(DrawAction{}), "undeclared onDraw action"},
 		{"bad values key", Box().OnDraw(DrawAction{Action: "cast_rune", Values: map[string]string{"bad key": "1"}}), "invalid view action value key"},
@@ -803,49 +519,24 @@ func TestViewOnDrawValidation(t *testing.T) {
 		{"oversized minTouches", Box().OnDraw(DrawAction{Action: "cast_rune", MinTouches: 6}), "invalid onDraw minTouches"},
 		{"bad haptic", Box().OnDraw(DrawAction{Action: "cast_rune", Haptic: "buzz"}), "unsupported haptic"},
 		{"vector-only draw needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnDraw(DrawAction{Action: "cast_rune"}), "accessibilityLabel"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got %v, want %q", err, tc.want)
-			}
-		})
-	}
+	})
 }
 
 func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
-	actions := map[string]Handle{
-		"increment": noop,
-		"decrement": noop,
-	}
+	actions := map[string]Handle{"increment": noop, "decrement": noop}
 	tile := Box(TextNode("Counter", nil)).WithID("counter-tile").WithGestures(ViewGestures{
 		OnTap: &ViewAction{Action: "increment", Values: map[string]string{"delta": "1"}},
 	}).OnMultiTap(MultiTapAction{
-		Action:             "decrement",
-		Values:             map[string]string{"delta": "-1"},
-		Touches:            2,
-		Haptic:             "light",
-		FlashHex:           "#FFFFFF30",
-		AccessibilityLabel: "Decrease counter by 1",
+		Action: "decrement", Values: map[string]string{"delta": "-1"}, Touches: 2, Haptic: "light",
+		FlashHex: "#FFFFFF30", AccessibilityLabel: "Decrease counter by 1",
 	})
-	if err := validateViewTree(tile, actions, nil); err != nil {
-		t.Fatalf("valid OnMultiTap rejected: %v", err)
+	if err := validateViewTree(tile, actions, nil); err != nil || !viewHasAction(tile, "decrement") {
+		t.Fatalf("valid OnMultiTap failed: %v", err)
 	}
-	if !viewHasAction(tile, "decrement") {
-		t.Fatalf("viewHasAction missed OnMultiTap action")
-	}
-
-	prev := Box(TextNode("Counter", nil)).WithID("counter-tile")
-	patch, ok := DiffView(&prev, &tile)
-	if !ok {
-		t.Fatalf("DiffView failed for OnMultiTap change")
-	}
-	applied, err := ApplyViewPatch(&prev, patch)
-	if err != nil || applied == nil || applied.Gestures == nil || applied.Gestures.OnMultiTap == nil {
-		t.Fatalf("ApplyViewPatch lost OnMultiTap: err=%v applied=%+v", err, applied)
-	}
+	applied := assertViewPatchRoundTrip(t, Box(TextNode("Counter", nil)).WithID("counter-tile"), tile)
 	mt := applied.Gestures.OnMultiTap
-	if mt.Action != "decrement" || mt.Touches != 2 || mt.FlashHex != "#FFFFFF30" || mt.AccessibilityLabel != "Decrease counter by 1" {
+	if mt == nil || mt.Action != "decrement" || mt.Touches != 2 || mt.FlashHex != "#FFFFFF30" || mt.AccessibilityLabel != "Decrease counter by 1" {
 		t.Fatalf("ApplyViewPatch corrupted OnMultiTap: %+v", mt)
 	}
 	mt.Values["delta"] = "patched"
@@ -853,13 +544,10 @@ func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.Values")
 	}
 
-	// cloneViewGestures deep-copies LocalMutation, and the builder copies
-	// Values and LocalMutation rather than aliasing the caller's map.
 	srcValues := map[string]string{"delta": "-1"}
 	src := MultiTapAction{Values: srcValues, LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1}}
 	built := Box(TextNode("Tile", nil)).OnMultiTap(src)
-	srcValues["delta"] = "aliased"
-	src.LocalMutation.Number = 9
+	srcValues["delta"], src.LocalMutation.Number = "aliased", 9
 	if got := built.Gestures.OnMultiTap; got.Values["delta"] != "-1" || got.LocalMutation.Number != 1 {
 		t.Fatalf("View.OnMultiTap aliased its argument: %+v", got)
 	}
@@ -869,46 +557,19 @@ func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 		t.Fatalf("cloneViewGestures did not deep-copy OnMultiTap.LocalMutation")
 	}
 
-	// Four fingers is the upper bound and is accepted.
-	four := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 4})
-	if err := validateViewTree(four, actions, nil); err != nil {
-		t.Fatalf("Touches == 4 rejected: %v", err)
-	}
-
-	// A LocalMutation-only multi-tap needs no Action, and its LocalMutation is
-	// validated against declared local state like OnTap's.
-	localOnly := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{
-		LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1},
-	})).WithLocalState("n", LocalNumber(0))
-	if err := validateViewTree(localOnly, actions, nil); err != nil {
-		t.Fatalf("LocalMutation-only OnMultiTap rejected: %v", err)
-	}
-	for _, tc := range []struct {
-		name string
-		mut  LocalMutation
-		want string
-	}{
-		{"undeclared key", LocalMutation{Key: "undeclared", Op: "increment"}, "undeclared local-state key"},
-		{"unknown op", LocalMutation{Key: "n", Op: "explode"}, "localMutation on \"n\""},
+	for _, valid := range []View{
+		Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 4}),
+		Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement"}),
+		VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &LocalMutation{Key: "n", Op: "decrement", Number: 1}})).WithLocalState("n", LocalNumber(0)),
 	} {
-		bad := VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &tc.mut})).
-			WithLocalState("n", LocalNumber(0))
-		if err := validateViewTree(bad, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-			t.Errorf("OnMultiTap LocalMutation %s: got %v, want %q", tc.name, err, tc.want)
+		if err := validateViewTree(valid, actions, nil); err != nil {
+			t.Fatalf("valid OnMultiTap rejected: %v", err)
 		}
 	}
 
-	// Default Touches == 0 is valid (2-finger tap).
-	defaultTouches := Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{Action: "decrement"})
-	if err := validateViewTree(defaultTouches, actions, nil); err != nil {
-		t.Fatalf("default Touches == 0 rejected: %v", err)
-	}
-
-	for _, tc := range []struct {
-		name string
-		view View
-		want string
-	}{
+	runViewErrCases(t, actions, []viewErrCase{
+		{"undeclared local key", VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &LocalMutation{Key: "undeclared", Op: "increment"}})).WithLocalState("n", LocalNumber(0)), "undeclared local-state key"},
+		{"unknown local op", VStack(0, Box(TextNode("Tile", nil)).OnMultiTap(MultiTapAction{LocalMutation: &LocalMutation{Key: "n", Op: "explode"}})).WithLocalState("n", LocalNumber(0)), "localMutation on \"n\""},
 		{"undeclared action", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "missing", Touches: 2}), "undeclared onMultiTap action"},
 		{"empty action", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Touches: 2}), "undeclared onMultiTap action"},
 		{"touches 1 rejected", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Touches: 1}), "invalid onMultiTap touches"},
@@ -918,11 +579,5 @@ func TestViewOnMultiTapValidationAndPatch(t *testing.T) {
 		{"bad haptic", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", Haptic: "buzz"}), "unsupported haptic"},
 		{"oversized a11y label", Box(TextNode("x", nil)).OnMultiTap(MultiTapAction{Action: "decrement", AccessibilityLabel: strings.Repeat("a", 121)}), "onMultiTap accessibilityLabel too long"},
 		{"vector-only needs a11y", Box(VectorNode("M0 0 L24 24", "#FFFFFF", 1, 24)).OnMultiTap(MultiTapAction{Action: "decrement"}), "accessibilityLabel"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := validateViewTree(tc.view, actions, nil); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Errorf("got %v, want %q", err, tc.want)
-			}
-		})
-	}
+	})
 }

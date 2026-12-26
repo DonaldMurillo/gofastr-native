@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -31,16 +30,11 @@ packaged.
 `
 
 func kotlinToolchainCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("kotlin-toolchain", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, kotlinToolchainUsage) }
+	fs := newCmdFlagSet("kotlin-toolchain", kotlinToolchainUsage, stderr)
 	dir := fs.String("dir", "", "cache directory")
 	check := fs.Bool("check", false, "report without downloading")
-	if err := fs.Parse(args); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+	if code, done := parseCmdFlags(fs, args, stderr, false); done {
+		return code
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprint(stderr, kotlinToolchainUsage)
@@ -118,28 +112,21 @@ func resolveKotlin(r *runner, dir string) (kotlintoolchain.Toolchain, error) {
 		r.header(fmt.Sprintf("fetch %d pinned Kotlin %s artifacts into %s", len(missing), kotlintoolchain.Version, cache))
 		return toolchain, nil
 	}
-	err = r.do(fmt.Sprintf("fetch the pinned Kotlin %s toolchain", kotlintoolchain.Version), func() error {
+	return toolchain, r.do(fmt.Sprintf("fetch the pinned Kotlin %s toolchain", kotlintoolchain.Version), func() error {
 		return kotlintoolchain.Fetch(r.ctx, cache, missing, r.out)
 	})
-	return toolchain, err
 }
+
+func isKotlinFile(source string) bool { return strings.EqualFold(filepath.Ext(source), ".kt") }
 
 // splitKotlinSources returns the .kt files among sources.
 func splitKotlinSources(sources []string) []string {
-	var kotlin []string
-	for _, source := range sources {
-		if strings.EqualFold(filepath.Ext(source), ".kt") {
-			kotlin = append(kotlin, source)
-		}
-	}
-	return kotlin
+	return slices.DeleteFunc(slices.Clone(sources), func(s string) bool { return !isKotlinFile(s) })
 }
 
 // javaSources returns sources without the .kt files.
 func javaSources(sources []string) []string {
-	return slices.DeleteFunc(slices.Clone(sources), func(source string) bool {
-		return strings.EqualFold(filepath.Ext(source), ".kt")
-	})
+	return slices.DeleteFunc(slices.Clone(sources), isKotlinFile)
 }
 
 var kotlinStdlibJar = regexp.MustCompile(`^org\.jetbrains\.kotlin_kotlin-stdlib-[0-9][^/\\]*\.jar$`)
@@ -164,12 +151,9 @@ func writeKotlinStdlibNotices(assets string) error {
 }
 
 // withKotlinStdlib replaces any kotlin-stdlib a library set already brings
-// with the pinned one, so d8 sees one copy of each kotlin.* class. Newer
-// stdlib releases run code compiled against older ones.
+// with the pinned one, so d8 sees one copy of each kotlin.* class.
 func withKotlinStdlib(jars []string, stdlib string) []string {
-	out := slices.DeleteFunc(slices.Clone(jars), func(jar string) bool {
-		return kotlinStdlibJar.MatchString(filepath.Base(jar))
-	})
+	out := slices.DeleteFunc(slices.Clone(jars), func(jar string) bool { return kotlinStdlibJar.MatchString(filepath.Base(jar)) })
 	return append(out, stdlib)
 }
 

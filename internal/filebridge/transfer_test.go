@@ -10,21 +10,50 @@ import (
 	"time"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestInterruptedImportDiscardsScratchFile(t *testing.T) {
 	for _, stop := range []string{"over limit", "cancelled", "released"} {
 		t.Run(stop, func(t *testing.T) {
 			id, dir := t.Name(), t.TempDir()
 			task := ClaimImport(id, 4, func(string, string) error { return nil })
 			t.Cleanup(func() { Release(id) })
-			if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
-				t.Fatal(err)
-			}
-			// The scratch name is already unlinked on Linux and Android, so
-			// the open descriptor is what holds the disk space.
+			mustErr(t, BeginImport(id, dir, "test.bin", "application/octet-stream"))
 			scratch := task.imported.blob.file
-			if err := WriteImport(id, []byte("123")); err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, WriteImport(id, []byte("123")))
 			switch stop {
 			case "over limit":
 				if err := WriteImport(id, []byte("45")); err == nil {
@@ -53,12 +82,8 @@ func TestMultiFileImportBridgeEnforcesSelectionLimit(t *testing.T) {
 	id, dir := t.Name(), t.TempDir()
 	task := ClaimMultiImport(id, 1, 1, 1, func(string, string) error { return nil })
 	defer Release(id)
-	if err := BeginImport(id, dir, "empty.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, BeginImport(id, dir, "empty.txt", "text/plain"))
+	mustErr(t, FinishImport(id))
 	if err := BeginImport(id, dir, "extra.txt", "text/plain"); err == nil {
 		t.Fatal("transfer accepted a file beyond the selection limit")
 	}
@@ -76,32 +101,19 @@ func TestMultiFileImportBridgeRejectsUnfinishedFile(t *testing.T) {
 	id, dir := t.Name(), t.TempDir()
 	task := ClaimMultiImport(id, 2, 8, 16, func(string, string) error { return nil })
 	defer Release(id)
-	if err := BeginImport(id, dir, "a.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("first")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, BeginImport(id, dir, "a.txt", "text/plain"))
+	mustErr(t, WriteImport(id, []byte("first")))
+	mustErr(t, FinishImport(id))
 	firstScratch := task.multi.finished[0].blob.file
-
-	if err := BeginImport(id, dir, "b.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("part")); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, BeginImport(id, dir, "b.txt", "text/plain"))
+	mustErr(t, WriteImport(id, []byte("part")))
 	openScratch := task.imported.blob.file
-
 	if err := FinishMultiImport(id); err == nil {
 		t.Fatal("FinishMultiImport succeeded while a file was still open")
 	}
 	if handles := task.BorrowMultiImport(); handles != nil {
 		t.Fatalf("unfinished multi-import published %d handles", len(handles))
 	}
-
 	Release(id)
 	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 		t.Fatalf("scratch files survived release: %v, %v", entries, err)
@@ -145,7 +157,6 @@ func TestStreamExportCancelUnblocksRead(t *testing.T) {
 	}
 }
 
-// script is an export source that returns its reads in order, then EOF.
 type script struct {
 	reads    []scriptRead
 	onRead   func()
@@ -184,8 +195,6 @@ func TestStreamExportEndings(t *testing.T) {
 	}{
 		{"data with EOF", &script{reads: []scriptRead{{"abc", io.EOF}}}, true},
 		{"data then EOF", &script{reads: []scriptRead{{"abc", nil}}}, true},
-		// A reader may return data with an error. The next call must report
-		// that error, not read on and settle a shorter file as complete.
 		{"data with error", &script{reads: []scriptRead{{"abc", disconnected}}}, false},
 		{"close fails", &script{reads: []scriptRead{{"abc", nil}}, closeErr: disconnected}, false},
 	} {
@@ -243,7 +252,8 @@ func TestStreamExportCancelledDuringRead(t *testing.T) {
 type stalled struct{}
 
 func (stalled) Read([]byte) (int, error) { return 0, nil }
-func (stalled) Close() error             { return nil }
+
+func (stalled) Close() error { return nil }
 
 func TestStreamExportStopsWithoutProgress(t *testing.T) {
 	id := t.Name()
@@ -294,13 +304,8 @@ func TestStreamImportStopsOnDiskWriteError(t *testing.T) {
 	id, dir := t.Name(), t.TempDir()
 	task := ClaimImport(id, 1<<20, func(string, string) error { return nil })
 	defer Release(id)
-	if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("123")); err != nil {
-		t.Fatal(err)
-	}
-	// A closed scratch descriptor stands in for a full disk.
+	mustErr(t, BeginImport(id, dir, "test.bin", "application/octet-stream"))
+	mustErr(t, WriteImport(id, []byte("123")))
 	task.imported.blob.file.Close()
 	if err := WriteImport(id, []byte("456")); err == nil {
 		t.Fatal("a failed disk write was accepted")
@@ -321,16 +326,10 @@ func TestStreamImportStopsAfterCancel(t *testing.T) {
 	for _, finished := range []bool{false, true} {
 		id, dir := t.Name(), t.TempDir()
 		task := ClaimImport(id, 8, func(string, string) error { return nil })
-		if err := BeginImport(id, dir, "test.bin", "application/octet-stream"); err != nil {
-			t.Fatal(err)
-		}
-		if err := WriteImport(id, []byte("123")); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, BeginImport(id, dir, "test.bin", "application/octet-stream"))
+		mustErr(t, WriteImport(id, []byte("123")))
 		if finished {
-			if err := FinishImport(id); err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, FinishImport(id))
 		}
 		Cancel(id)
 		if !finished {
@@ -354,16 +353,12 @@ func TestHandleReaderAfterClose(t *testing.T) {
 		func() error { return WriteImport(id, []byte("123")) },
 		func() error { return FinishImport(id) },
 	} {
-		if err := step(); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, step())
 	}
 	handle := task.TakeImport()
 	defer handle.Close()
 	reader, err := handle.Open()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	reader.Close()
 	if n, err := reader.Read(make([]byte, 3)); n != 0 || err == nil {
 		t.Fatalf("closed reader returned %d, %v", n, err)
@@ -376,7 +371,6 @@ func TestDoneClosesOnCancelAndRelease(t *testing.T) {
 	default:
 		t.Fatal("Done on unknown ticket was not already closed")
 	}
-
 	cancelID := t.Name() + "-cancel"
 	ClaimImport(cancelID, 8, func(string, string) error { return nil })
 	defer Release(cancelID)
@@ -392,7 +386,6 @@ func TestDoneClosesOnCancelAndRelease(t *testing.T) {
 	default:
 		t.Fatal("Done did not close after Cancel")
 	}
-
 	releaseID := t.Name() + "-release"
 	ClaimImport(releaseID, 8, func(string, string) error { return nil })
 	doneRelease := Done(releaseID)
@@ -408,19 +401,11 @@ func TestAbortImportReleasesEarlierSnapshotsWithoutCancelling(t *testing.T) {
 	id, dir := t.Name(), t.TempDir()
 	task := ClaimMultiImport(id, 3, 16, 32, func(string, string) error { return nil })
 	defer Release(id)
-	if err := BeginImport(id, dir, "first.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("abc")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, BeginImport(id, dir, "first.txt", "text/plain"))
+	mustErr(t, WriteImport(id, []byte("abc")))
+	mustErr(t, FinishImport(id))
 	firstScratch := task.multi.finished[0].blob.file
-	if err := BeginImport(id, dir, "second.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, BeginImport(id, dir, "second.txt", "text/plain"))
 	secondScratch := task.imported.blob.file
 	AbortImport(id)
 	if Check(id) != nil {
@@ -448,46 +433,29 @@ func TestHandleOnRevokeNotifiesAndCleansUpWatchers(t *testing.T) {
 		func() error { return WriteImport(id, []byte("payload")) },
 		func() error { return FinishImport(id) },
 	} {
-		if err := step(); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, step())
 	}
 	handle := task.TakeImport()
-	if handle == nil {
-		t.Fatal("missing imported handle")
-	}
+	mustErrIf(t, handle == nil, "missing imported handle")
 	handleCopy := *handle
-
 	var firedA, firedB, firedStopped atomic.Int32
 	stopA := HandleOnRevoke(handle, func() { firedA.Add(1) })
 	stopB := HandleOnRevoke(&handleCopy, func() { firedB.Add(1) })
 	stopRemoved := HandleOnRevoke(handle, func() { firedStopped.Add(1) })
 	stopRemoved()
-	stopRemoved() // idempotent
-
-	if firedA.Load() != 0 || firedB.Load() != 0 || firedStopped.Load() != 0 {
-		t.Fatal("revocation callback fired before Close")
-	}
-
-	if err := handle.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := handleCopy.Close(); err != nil {
-		t.Fatal(err)
-	}
+	stopRemoved()
+	mustErrIf(t, firedA.Load() != 0 || firedB.Load() != 0 || firedStopped.Load() != 0, "revocation callback fired before Close")
+	mustErr(t, handle.Close())
+	mustErr(t, handleCopy.Close())
 	stopA()
 	stopB()
-
 	if firedA.Load() != 1 || firedB.Load() != 1 || firedStopped.Load() != 0 {
 		t.Fatalf("unexpected revoke counts: A=%d B=%d stopped=%d", firedA.Load(), firedB.Load(), firedStopped.Load())
 	}
 	handle.blob.mu.Lock()
 	remaining := len(handle.blob.watchers)
 	handle.blob.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("leaked %d revocation watchers after Close", remaining)
-	}
-
+	mustErrIf(t, remaining != 0, "leaked %d revocation watchers after Close", remaining)
 	// Registering on an already-revoked or nil handle fires immediately without leaking.
 	var lateFired, nilFired atomic.Int32
 	HandleOnRevoke(handle, func() { lateFired.Add(1) })()

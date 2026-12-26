@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/format"
 	"go/token"
 	"os"
 	"path/filepath"
@@ -14,7 +12,6 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
-	"text/template"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -34,23 +31,14 @@ const (
 // been validated before it reaches a template; Go source receives values
 // only through strconv.Quote.
 type appScaffold struct {
-	Module     string // module path of the new app
-	ImportBase string // import path of the app root (Module, or a subdirectory for the in-repo copy)
-	Package    string // bind package name and directory
-	ID, Name   string // application identity, defaults as build derives them
-	CustomID   bool   // --id differs from build's default
-	CustomName bool   // --name differs from build's default
-	Native     nativeSource
-	GoVersion  string // go directive
+	Module, ImportBase, Package, ID, Name, GoVersion string
+	CustomID, CustomName                             bool
+	Native                                           nativeSource
 }
 
 // nativeSource says how the new module gets gofastr-native: a local
 // checkout through replace, or a published module version.
-type nativeSource struct {
-	dir     string // absolute checkout directory (replace mode)
-	version string // module version (version mode)
-	origin  string // where the answer came from, for the notice
-}
+type nativeSource struct{ dir, version, origin string }
 
 var (
 	initPackageRe = regexp.MustCompile(`^[a-z][a-z0-9]{0,30}$`)
@@ -74,15 +62,7 @@ func validateInitPackage(name, source string) error {
 }
 
 // defaultInitPackage derives a package name from the --out directory.
-func defaultInitPackage(out string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(filepath.Base(out)) {
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
+func defaultInitPackage(out string) string { return cleanPackageName(filepath.Base(out)) }
 
 func validateInitModule(path string) error {
 	if err := module.CheckPath(path); err != nil {
@@ -104,19 +84,16 @@ func readOnlyOutput(r *runner, desc, name string, args ...string) (string, error
 }
 
 type goListModule struct {
-	Path    string
-	Version string
-	Main    bool
-	Dir     string
-	GoMod   string
-	Replace *goListModule
+	Path, Version, Dir, GoMod string
+	Main                      bool
+	Replace                   *goListModule
 }
 
 // resolveNativeSource implements --native. Empty asks the go tool which
 // gofastr-native the current module uses.
 func resolveNativeSource(r *runner, flagValue string) (nativeSource, error) {
 	if flagValue != "" {
-		if info, err := os.Stat(flagValue); err == nil && info.IsDir() {
+		if isDir(flagValue) {
 			dir, err := filepath.Abs(flagValue)
 			if err != nil {
 				return nativeSource{}, err
@@ -131,8 +108,7 @@ func resolveNativeSource(r *runner, flagValue string) (nativeSource, error) {
 		}
 		return nativeSource{}, fmt.Errorf("--native %q: want a gofastr-native checkout directory or a module version such as v0.6.0", flagValue)
 	}
-	out, err := readOnlyOutput(r, "find the gofastr-native module this CLI belongs to", "go", "list", "-m", "-json", nativeModulePath)
-	if err == nil {
+	if out, err := readOnlyOutput(r, "find the gofastr-native module this CLI belongs to", "go", "list", "-m", "-json", nativeModulePath); err == nil {
 		var m goListModule
 		if json.Unmarshal([]byte(out), &m) == nil {
 			switch {
@@ -174,8 +150,7 @@ func initGoVersion(r *runner, native nativeSource) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		parsed, err := modfile.ParseLax("go.mod", content, nil)
-		if err == nil && parsed.Go != nil {
+		if parsed, err := modfile.ParseLax("go.mod", content, nil); err == nil && parsed.Go != nil {
 			return parsed.Go.Version, nil
 		}
 	}
@@ -191,26 +166,19 @@ func initGoVersion(r *runner, native nativeSource) (string, error) {
 
 func appGoMod(s appScaffold) ([]byte, error) {
 	f := new(modfile.File)
-	if err := f.AddModuleStmt(s.Module); err != nil {
-		return nil, err
-	}
-	if err := f.AddGoStmt(s.GoVersion); err != nil {
-		return nil, err
-	}
 	version := s.Native.version
 	if s.Native.dir != "" {
 		version = placeholderVersion
 	}
-	if err := f.AddRequire(nativeModulePath, version); err != nil {
-		return nil, err
-	}
+	steps := []error{f.AddModuleStmt(s.Module), f.AddGoStmt(s.GoVersion), f.AddRequire(nativeModulePath, version)}
 	if s.Native.dir != "" {
-		if err := f.AddReplace(nativeModulePath, "", filepath.ToSlash(s.Native.dir), ""); err != nil {
-			return nil, err
-		}
+		steps = append(steps, f.AddReplace(nativeModulePath, "", filepath.ToSlash(s.Native.dir), ""))
 	}
 	for _, tool := range []string{nativeModulePath + "/cmd/gofastr-native", "golang.org/x/mobile/cmd/gobind", "golang.org/x/mobile/cmd/gomobile"} {
-		if err := f.AddTool(tool); err != nil {
+		steps = append(steps, f.AddTool(tool))
+	}
+	for _, err := range steps {
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -222,30 +190,21 @@ func appGoMod(s appScaffold) ([]byte, error) {
 // same output with another import base, so the two cannot drift.
 func appScaffoldSources(s appScaffold) (map[string][]byte, error) {
 	data := map[string]string{
-		"Package":        s.Package,
-		"AppName":        strconv.Quote(s.Name),
-		"DraftPrefix":    strconv.Quote(s.Package + ".item.draft."),
-		"ScreensImport":  strconv.Quote(s.ImportBase + "/screens"),
+		"Package": s.Package, "AppName": strconv.Quote(s.Name),
+		"DraftPrefix": strconv.Quote(s.Package + ".item.draft."), "ScreensImport": strconv.Quote(s.ImportBase + "/screens"),
 		"AlreadyStarted": strconv.Quote(s.Package + ": already started"),
 		"NotAbsolute":    strconv.Quote(s.Package + ": data directory must be absolute"),
 		"NotStarted":     strconv.Quote(s.Package + ": not started"),
 	}
 	files := map[string][]byte{}
 	for source, target := range map[string]string{
-		"screens.go.tmpl":      "screens/screens.go",
-		"plugins.go.tmpl":      "screens/plugins.go",
-		"screens_test.go.tmpl": "screens/screens_test.go",
-		"bind.go.tmpl":         s.Package + "/" + s.Package + ".go",
-		"bind_test.go.tmpl":    s.Package + "/" + s.Package + "_test.go",
-		"inspect.go.tmpl":      s.Package + "/inspect.go",
-		"preview.go.tmpl":      "cmd/preview/main.go",
+		"screens.go.tmpl": "screens/screens.go", "plugins.go.tmpl": "screens/plugins.go", "screens_test.go.tmpl": "screens/screens_test.go",
+		"bind.go.tmpl": s.Package + "/" + s.Package + ".go", "bind_test.go.tmpl": s.Package + "/" + s.Package + "_test.go",
+		"inspect.go.tmpl": s.Package + "/inspect.go", "preview.go.tmpl": "cmd/preview/main.go",
 	} {
-		rendered, err := renderAppScaffold(source, data)
+		rendered, err := renderScaffoldTemplate(appScaffolds, "scaffolds/app/"+source, source, "<%", "%>", data, true)
 		if err != nil {
 			return nil, err
-		}
-		if rendered, err = format.Source(rendered); err != nil {
-			return nil, fmt.Errorf("%s: %w", source, err)
 		}
 		files[target] = rendered
 	}
@@ -266,9 +225,9 @@ func appScaffoldFiles(s appScaffold) (map[string][]byte, error) {
 	if s.Native.dir != "" {
 		note = "It uses the gofastr-native checkout at `" + filepath.ToSlash(s.Native.dir) + "` through a `replace` in go.mod. To use a published version instead: `go mod edit -dropreplace " + nativeModulePath + "` then `go get " + nativeModulePath + "@<version>`."
 	}
-	readme, err := renderAppScaffold("readme.md.tmpl", map[string]string{
+	readme, err := renderScaffoldTemplate(appScaffolds, "scaffolds/app/readme.md.tmpl", "readme.md.tmpl", "<%", "%>", map[string]string{
 		"Name": s.Name, "Module": s.Module, "Package": s.Package, "NativeNote": note, "IdentityFlags": s.identityFlags(),
-	})
+	}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -287,22 +246,6 @@ func (s appScaffold) identityFlags() string {
 		flags += ` --name "` + s.Name + `"`
 	}
 	return flags
-}
-
-func renderAppScaffold(name string, data map[string]string) ([]byte, error) {
-	content, err := appScaffolds.ReadFile("scaffolds/app/" + name)
-	if err != nil {
-		return nil, err
-	}
-	parsed, err := template.New(name).Delims("<%", "%>").Option("missingkey=error").Parse(string(content))
-	if err != nil {
-		return nil, err
-	}
-	var out bytes.Buffer
-	if err := parsed.Execute(&out, data); err != nil {
-		return nil, err
-	}
-	return out.Bytes(), nil
 }
 
 // starterScaffold is the checked-in copy under examples/starter.

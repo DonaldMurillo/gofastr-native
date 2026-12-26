@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"maps"
@@ -13,7 +12,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -63,13 +61,11 @@ or out of date.
 `
 
 func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if len(args) == 0 || isHelpArg(args) {
 		fmt.Fprint(stdout, extensionUsage)
 		return 0
 	}
-	flags := flag.NewFlagSet("extension "+args[0], flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprint(stderr, extensionUsage) }
+	flags := newCmdFlagSet("extension "+args[0], extensionUsage, stderr)
 	dry := flags.Bool("dry-run", false, "print steps without commands or writes")
 	var pkg, name, directory, kind, goPackage, androidLang string
 	var android, java, swift bool
@@ -99,11 +95,8 @@ func extensionCommand(ctx context.Context, args []string, stdout, stderr io.Writ
 		fmt.Fprintf(stderr, "unknown extension command %q\n%s", args[0], extensionUsage)
 		return 2
 	}
-	if err := flags.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+	if code, done := parseCmdFlags(flags, args[1:], stderr, false); done {
+		return code
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "unexpected extension arguments:", flags.Args())
@@ -349,58 +342,46 @@ func swiftSourceName(line string, definition compiledExtension) string {
 }
 
 func printExtensionReport(output io.Writer, definitions []compiledExtension) {
+	printList := func(label string, items []string) {
+		for _, item := range items {
+			fmt.Fprintf(output, "  %s %s\n", label, item)
+		}
+	}
 	for _, definition := range definitions {
-		manifest := definition.manifest
-		kind := manifest.Kind
+		m := definition.manifest
+		kind := m.Kind
 		if kind == "" {
 			kind = extension.FileKind
 		}
-		fmt.Fprintf(output, "extension %s kind=%s api=%d\n", manifest.Name, kind, manifest.APIVersion())
-		fmt.Fprintf(output, "  manifest %s/%s\n", definition.directory, extension.ManifestName)
-		if manifest.HasIOS() {
-			fmt.Fprintf(output, "  factory %s\n", manifest.IOS.Factory)
+		fmt.Fprintf(output, "extension %s kind=%s api=%d\n  manifest %s/%s\n", m.Name, kind, m.APIVersion(), definition.directory, extension.ManifestName)
+		if m.HasIOS() {
+			fmt.Fprintf(output, "  factory %s\n", m.IOS.Factory)
 		}
-		capabilities := append([]string(nil), manifest.Capabilities...)
-		sort.Strings(capabilities)
-		for _, capability := range capabilities {
-			fmt.Fprintf(output, "  capability %s\n", capability)
-		}
-		for _, source := range manifest.IOS.Sources {
-			fmt.Fprintf(output, "  swift %s\n", source)
-		}
-		for _, service := range manifest.IOS.BonjourServices {
-			fmt.Fprintf(output, "  ios bonjour %s\n", service)
-		}
-		for _, framework := range manifest.IOS.Frameworks {
-			fmt.Fprintf(output, "  ios framework %s\n", framework)
-		}
-		for _, framework := range manifest.IOS.WeakFrameworks {
-			fmt.Fprintf(output, "  ios weak framework %s\n", framework)
-		}
-		for _, key := range slices.Sorted(maps.Keys(manifest.IOS.UsageDescriptions)) {
-			fmt.Fprintf(output, "  ios usage %s\n", key)
-		}
-		for _, replaced := range manifest.Replaces {
-			fmt.Fprintf(output, "  replaces %s\n", replaced)
-		}
-		if manifest.Android != nil {
-			fmt.Fprintf(output, "  android factory %s\n", extension.JavaClass(manifest.Android.Factory))
-			for _, source := range manifest.Android.Sources {
+		caps := slices.Clone(m.Capabilities)
+		slices.Sort(caps)
+		printList("capability", caps)
+		printList("swift", m.IOS.Sources)
+		printList("ios bonjour", m.IOS.BonjourServices)
+		printList("ios framework", m.IOS.Frameworks)
+		printList("ios weak framework", m.IOS.WeakFrameworks)
+		printList("ios usage", slices.Sorted(maps.Keys(m.IOS.UsageDescriptions)))
+		printList("replaces", m.Replaces)
+		if m.Android != nil {
+			fmt.Fprintf(output, "  android factory %s\n", extension.JavaClass(m.Android.Factory))
+			for _, source := range m.Android.Sources {
+				lang := "java"
 				if strings.HasSuffix(source, ".kt") {
-					fmt.Fprintf(output, "  kotlin %s\n", source)
-				} else {
-					fmt.Fprintf(output, "  java %s\n", source)
+					lang = "kotlin"
 				}
+				fmt.Fprintf(output, "  %s %s\n", lang, source)
 			}
-			for _, query := range manifest.Android.Queries {
-				fmt.Fprintf(output, "  android query %s\n", query)
-			}
-			for _, feature := range manifest.Android.Features {
+			printList("android query", m.Android.Queries)
+			for _, feature := range m.Android.Features {
 				fmt.Fprintf(output, "  android feature %s required=%t\n", feature.Name, feature.Required)
 			}
 		}
-		if manifest.HasWebView() {
-			fmt.Fprintf(output, "  webview %s\n", manifest.WebView.Script)
+		if m.HasWebView() {
+			fmt.Fprintf(output, "  webview %s\n", m.WebView.Script)
 		}
 	}
 	fmt.Fprintf(output, "%d compiled extension(s); manifests and assets read, no identity/capability/factory collisions\n", len(definitions))

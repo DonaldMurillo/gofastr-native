@@ -24,19 +24,6 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-// The Android build never touches Gradle or Android Studio. It drives the
-// SDK's command-line tools directly:
-//
-//	gomobile bind -> <pkg>.aar (Java bindings + libgojni.so per ABI)
-//	javac         -> the generated MainActivity.java
-//	d8            -> classes.dex
-//	aapt2 link    -> a base APK from the generated AndroidManifest.xml
-//	(in Go)       -> add classes.dex and lib/<abi>/libgojni.so
-//	zipalign, apksigner (debug key) -> an installable APK
-//	adb / emulator -> boot, install, launch, screenshot
-
-// androidSDK is what the build needs from the Android SDK. In a dry run
-// a missing piece becomes a placeholder so the plan still prints.
 type androidSDK struct {
 	root, buildTools, androidJar, ndk, adb, emulator string
 	api                                              int
@@ -90,8 +77,7 @@ func findAndroidSDK(dry bool) (androidSDK, error) {
 	}
 	s.adb = filepath.Join(s.root, "platform-tools", executableName("adb"))
 	s.emulator = filepath.Join(s.root, "emulator", executableName("emulator"))
-	s.javac = jdkTool("javac")
-	s.keytool = jdkTool("keytool")
+	s.javac, s.keytool = jdkTool("javac"), jdkTool("keytool")
 	if s.javac == "" || s.keytool == "" {
 		missing = append(missing, "a JDK (javac and keytool on PATH or under $JAVA_HOME)")
 		s.javac, s.keytool = "javac", "keytool"
@@ -120,18 +106,12 @@ func executableName(name string) string {
 	return name
 }
 
-// buildAndroid is the debug build: debug key, both ABIs, an APK.
 func buildAndroid(r *runner, a app, out string) (string, error) {
 	return buildAndroidProfile(r, a, out, debugOptions())
 }
 
-// buildAndroidProfile builds with the given profile. The debug profile
-// runs exactly the steps buildAndroid always ran; release ones are in
-// android_release.go.
 func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ string, err error) {
 	if o.release() {
-		// Every line the tools print and every error returned from here on
-		// passes redaction; r.out is restored when the build returns.
 		defer redactOutput(r, secretValues(o.android.storePassEnv, o.android.keyPassEnv))(&err)
 	}
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "android"); err != nil {
@@ -169,36 +149,29 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		}
 	}
 	if a.Renderer == "native" {
-		a.Extensions, err = discoverPlatformExtensions(r, a.PkgPath, "android")
-		if err != nil {
+		if a.Extensions, err = discoverPlatformExtensions(r, a.PkgPath, "android"); err != nil {
 			return "", err
 		}
-		a.androidMapConfig, err = configureAndroidMaps(a)
-		if err != nil {
+		if a.androidMapConfig, err = configureAndroidMaps(a); err != nil {
 			return "", err
 		}
-		a.healthRationaleJava, err = configureAndroidHealthRationale(a)
-		if err != nil {
+		if a.healthRationaleJava, err = configureAndroidHealthRationale(a); err != nil {
 			return "", err
 		}
 		if len(a.healthRationaleJava) > 0 && !r.dryRun && sdk.api < 34 {
 			return "", errors.New("Health Connect requires an Android SDK platform API 34 or newer")
 		}
-	} else {
-		a.WebViewFeatures, err = discoverWebViewFeatures(r, a.PkgPath)
-		if err != nil {
-			return "", err
-		}
+	} else if a.WebViewFeatures, err = discoverWebViewFeatures(r, a.PkgPath); err != nil {
+		return "", err
 	}
 	work := filepath.Join(out, "work")
-	androidWork := filepath.Join(work, "android")
+	androidWork, bin := filepath.Join(work, "android"), filepath.Join(work, "bin")
 	var libraries androidLibraryBuild
 	if a.PushConfig != "" || a.PlayBillingConfig != "" {
 		if libraries, err = prepareAndroidLibraries(r, &a, androidWork); err != nil {
 			return "", err
 		}
 	}
-	bin := filepath.Join(work, "bin")
 	if err := bootstrapGomobile(r, bin); err != nil {
 		return "", err
 	}
@@ -207,7 +180,6 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
-
 	aar := filepath.Join(work, a.PkgName+".aar")
 	binder := *r
 	if compatibilityDir != "" {
@@ -219,14 +191,12 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", err
 	}
-	bindArgs := append([]string{"bind", gomobileAndroidTarget(a.ABIs)}, goLDFlags(o.release(), true, linkname...)...)
-	bindArgs = append(bindArgs, traceFlags...)
+	bindArgs := append(append([]string{"bind", gomobileAndroidTarget(a.ABIs)}, goLDFlags(o.release(), true, linkname...)...), traceFlags...)
 	if o.release() {
 		bindArgs = append(bindArgs, "-tags="+releaseTag)
 	}
-	if err := binder.run("bind the Go app as an Android library",
-		filepath.Join(bin, executableName("gomobile")), append(bindArgs,
-			append([]string{"-androidapi", strconv.Itoa(a.MinSDK), "-o", aar}, packages...)...)...); err != nil {
+	if err := binder.run("bind the Go app as an Android library", filepath.Join(bin, executableName("gomobile")),
+		append(bindArgs, append([]string{"-androidapi", strconv.Itoa(a.MinSDK), "-o", aar}, packages...)...)...); err != nil {
 		return "", err
 	}
 	r.step = binder.step
@@ -241,42 +211,20 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	var arcoreJars []string
 	if a.ARCoreAAR != "" {
-		arcoreJars, err = prepareARCore(r, &a, androidWork, filepath.Join(unpacked, "jni"))
-		if err != nil {
+		if arcoreJars, err = prepareARCore(r, &a, androidWork, filepath.Join(unpacked, "jni")); err != nil {
 			return "", err
 		}
 	}
 	if err := r.do("verify 16 KiB Android native-library alignment", func() error {
-		libraries, err := listFiles(filepath.Join(unpacked, "jni"), ".so")
-		if err != nil {
-			return err
-		}
-		for _, path := range libraries {
-			library, err := elf.Open(path)
-			if err != nil {
-				return err
-			}
-			for _, segment := range library.Progs {
-				if segment.Type == elf.PT_LOAD && segment.Align < 16384 {
-					library.Close()
-					return fmt.Errorf("%s is not aligned for Android 16 KiB pages; use an NDK supporting -z max-page-size=16384", path)
-				}
-			}
-			library.Close()
-		}
-		return nil
+		return verifyELFAlignment16K(filepath.Join(unpacked, "jni"))
 	}); err != nil {
 		return "", err
 	}
 	classesJar := filepath.Join(unpacked, "classes.jar")
-
 	sources, err := prepareAndroidHost(r, a, androidWork)
 	if err != nil {
 		return "", err
 	}
-	// Unchanged copies keep their timestamps. Files a removed extension, an
-	// earlier renderer or an earlier application ID left behind are
-	// deleted, so the copied directories hold exactly what javac compiles.
 	if err := pruneGeneratedSources(r, androidHostSourceRoots(androidWork), sources); err != nil {
 		return "", err
 	}
@@ -298,53 +246,50 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	}
 	if a.ARCoreAAR != "" || a.PushConfig != "" || a.PlayBillingConfig != "" || len(webViewJars) != 0 {
 		resourceArgs = append(resourceArgs, "--auto-add-overlay")
-		libraryResources, err := libraries.resourceArgs(r, sdk)
+		libRes, err := libraries.resourceArgs(r, sdk)
 		if err != nil {
 			return "", err
 		}
-		resourceArgs = append(resourceArgs, libraryResources...)
-		packages := libraries.packages
+		resourceArgs = append(resourceArgs, libRes...)
+		pkgs := libraries.packages
 		if a.ARCoreAAR != "" {
-			arResources, err := compileARCoreResources(r, sdk, androidWork)
+			arRes, err := compileARCoreResources(r, sdk, androidWork)
 			if err != nil {
 				return "", err
 			}
-			resourceArgs = append(resourceArgs, arResources...)
-			packages = append(packages, "com.google.ar.core")
+			resourceArgs, pkgs = append(resourceArgs, arRes...), append(pkgs, "com.google.ar.core")
 		}
 		if a.PushConfig != "" {
-			pushResources, err := compilePushResources(r, sdk, a, androidWork)
+			pushRes, err := compilePushResources(r, sdk, a, androidWork)
 			if err != nil {
 				return "", err
 			}
-			resourceArgs = append(resourceArgs, pushResources...)
+			resourceArgs = append(resourceArgs, pushRes...)
 		}
 		if len(webViewJars) != 0 {
-			webViewResources, err := compileAndroidWebViewResources(r, sdk, androidWork)
+			wvRes, err := compileAndroidWebViewResources(r, sdk, androidWork)
 			if err != nil {
 				return "", err
 			}
-			resourceArgs = append(resourceArgs, webViewResources...)
-			packages = append(packages, "androidx.core")
+			resourceArgs, pkgs = append(resourceArgs, wvRes...), append(pkgs, "androidx.core")
 		}
-		rSources, stableIDs, err := linkAndroidLibraryResources(r, sdk, a, androidWork, manifest, resourceArgs, packages)
+		rSources, stableIDs, err := linkAndroidLibraryResources(r, sdk, a, androidWork, manifest, resourceArgs, pkgs)
 		if err != nil {
 			return "", err
 		}
-		resourceArgs = append(resourceArgs, "--stable-ids", stableIDs)
-		sources = append(sources, rSources...)
+		resourceArgs, sources = append(resourceArgs, "--stable-ids", stableIDs), append(sources, rSources...)
 	}
-	libraryJars := append(append(libraries.jars, arcoreJars...), webViewJars...)
+	libraryJars := slices.Concat(libraries.jars, arcoreJars, webViewJars)
 	classpath := append([]string{sdk.androidJar, classesJar}, libraryJars...)
-	classes := filepath.Join(work, "android", "classes")
+	classes := filepath.Join(androidWork, "classes")
 	if err := r.do("clear old classes", func() error { return os.RemoveAll(classes) }); err != nil {
 		return "", err
 	}
 	compileErr := func(err error) error {
 		var origins []string
-		for index, definition := range a.Extensions {
-			if definition.manifest.Android != nil {
-				origins = append(origins, fmt.Sprintf("  extension-%d/ holds %s from %s", index, definition.manifest.Name, definition.directory))
+		for index, d := range a.Extensions {
+			if d.manifest.Android != nil {
+				origins = append(origins, fmt.Sprintf("  extension-%d/ holds %s from %s", index, d.manifest.Name, d.directory))
 			}
 		}
 		if len(origins) > 0 {
@@ -371,8 +316,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		if err := compileKotlin(r, toolchain, classes, sources, classpath[:len(classpath)-1], true); err != nil {
 			return "", compileErr(err)
 		}
-		classpath = append(classpath, classes)
-		sources = javaSources(sources)
+		classpath, sources = append(classpath, classes), javaSources(sources)
 	}
 	javaArgs := []string{"--release", "11", "-encoding", "UTF-8", "-nowarn", "-classpath", strings.Join(classpath, string(os.PathListSeparator)), "-d", classes}
 	if err := r.run("compile the Java host", sdk.javac, append(javaArgs, sources...)...); err != nil {
@@ -384,25 +328,17 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 			return "", err
 		}
 		if class := a.AndroidHealthRationaleClass(); class != "" {
-			path := filepath.Join(classes, filepath.FromSlash(strings.ReplaceAll(class, ".", "/")+".class"))
-			if !slices.Contains(classFiles, path) {
+			if !slices.Contains(classFiles, filepath.Join(classes, filepath.FromSlash(strings.ReplaceAll(class, ".", "/")+".class"))) {
 				return "", fmt.Errorf("--android-health-rationale must define %s", class)
 			}
 		}
 	}
-	dex := filepath.Join(work, "android", "dex")
-	if err := r.do("clear old dex output", func() error {
-		if err := os.RemoveAll(dex); err != nil {
-			return err
-		}
-		return os.MkdirAll(dex, 0o700)
-	}); err != nil {
+	dex := filepath.Join(androidWork, "dex")
+	if err := r.do("clear old dex output", func() error { return resetDir(dex) }); err != nil {
 		return "", err
 	}
-	d8Args := append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...)
-	d8Args = append(append(d8Args, classesJar), libraryJars...)
+	d8Args := append(append(append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...), classesJar), libraryJars...)
 	if runtime.GOOS == "windows" && !r.dryRun {
-		// D8 accepts one argument per line, including paths with spaces.
 		argsFile := filepath.Join(androidWork, "d8.args")
 		if err := writeOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
 			return "", err
@@ -412,21 +348,19 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err := r.runFiltered("convert the Java classes to dex", d8KotlinMetadataNote, "d8 lines about Kotlin metadata newer than it reads, left out; those classes dex unchanged", sdk.tool("d8"), d8Args...); err != nil {
 		return "", err
 	}
-	base := filepath.Join(work, "android", "base.apk")
 	if o.release() {
 		return releaseAndroid(r, sdk, a, o, out, androidReleaseInputs{work: work, manifest: manifest,
 			dexFile: filepath.Join(dex, "classes.dex"), jniDir: filepath.Join(unpacked, "jni"), resourceArgs: resourceArgs}, cert)
 	}
+	base, unsigned, aligned := filepath.Join(androidWork, "base.apk"), filepath.Join(androidWork, "unsigned.apk"), filepath.Join(androidWork, "aligned.apk")
 	if err := r.run("link the manifest into a base APK", sdk.tool("aapt2"), aapt2LinkArgs(sdk, a, manifest, base, resourceArgs, false)...); err != nil {
 		return "", err
 	}
-	unsigned := filepath.Join(work, "android", "unsigned.apk")
 	if err := r.do("add classes.dex and the native libraries", func() error {
 		return addToAPK(base, unsigned, filepath.Join(dex, "classes.dex"), filepath.Join(unpacked, "jni"))
 	}); err != nil {
 		return "", err
 	}
-	aligned := filepath.Join(work, "android", "aligned.apk")
 	if err := r.run("align the APK", sdk.tool("zipalign"), "-p", "-f", "4", unsigned, aligned); err != nil {
 		return "", err
 	}
@@ -441,6 +375,27 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		return "", err
 	}
 	return apk, nil
+}
+
+func verifyELFAlignment16K(jniDir string) error {
+	libs, err := listFiles(jniDir, ".so")
+	if err != nil {
+		return err
+	}
+	for _, p := range libs {
+		lib, err := elf.Open(p)
+		if err != nil {
+			return err
+		}
+		for _, seg := range lib.Progs {
+			if seg.Type == elf.PT_LOAD && seg.Align < 16384 {
+				lib.Close()
+				return fmt.Errorf("%s is not aligned for Android 16 KiB pages; use an NDK supporting -z max-page-size=16384", p)
+			}
+		}
+		lib.Close()
+	}
+	return nil
 }
 
 func runAndroid(r *runner, a app, apk string, opts runOpts) error {
@@ -467,8 +422,6 @@ func runAndroid(r *runner, a app, apk string, opts runOpts) error {
 	return nil
 }
 
-// Return the package manager's failure codes so dev can distinguish a
-// rejected update from a lost connection with an unknown install outcome.
 func installAndroidAPK(r *runner, sdk androidSDK, serial, id, apk string) (map[string]bool, error) {
 	out := r.out
 	marker := &markerWriter{w: out, needles: slices.Concat(androidInstallFailures, []string{"INSTALL_FAILED", "INSTALL_PARSE_FAILED"})}
@@ -487,13 +440,13 @@ func launchAndroid(r *runner, sdk androidSDK, serial, id string) error {
 	return r.run("launch the app", sdk.adb, "-s", serial, "shell", "am", "start", "-W", "-n", id+"/.MainActivity")
 }
 
-func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time.Duration) error {
+func screenshotAndroid(r *runner, sdk androidSDK, serial, dst string, wait time.Duration) error {
 	r.sleep(wait, "for the first page")
 	data, err := r.outputBytes("take a screenshot", nil, sdk.adb, "-s", serial, "exec-out", "screencap", "-p")
 	if err != nil {
 		return err
 	}
-	return r.do("write "+path, func() error {
+	return r.do("write "+dst, func() error {
 		src := bytes.NewReader(data)
 		if _, err := png.Decode(src); err != nil {
 			return fmt.Errorf("invalid PNG screenshot from %s: %w", serial, err)
@@ -501,7 +454,7 @@ func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time
 		if src.Len() != 0 {
 			return fmt.Errorf("invalid PNG screenshot from %s: trailing data", serial)
 		}
-		f, err := os.CreateTemp(filepath.Dir(path), ".screenshot-*.tmp")
+		f, err := os.CreateTemp(filepath.Dir(dst), ".screenshot-*.tmp")
 		if err != nil {
 			return err
 		}
@@ -513,13 +466,12 @@ func screenshotAndroid(r *runner, sdk androidSDK, serial, path string, wait time
 		if err := f.Close(); err != nil {
 			return err
 		}
-		return os.Rename(f.Name(), path)
+		return os.Rename(f.Name(), dst)
 	})
 }
 
 func androidLogArgs(serial string, options ...string) []string {
-	args := append([]string{"-s", serial, "logcat"}, options...)
-	return append(args, "-s", "gofastr-native", "GoLog", "chromium")
+	return append(append([]string{"-s", serial, "logcat"}, options...), "-s", "gofastr-native", "GoLog", "chromium")
 }
 
 func androidRunning(r *runner, sdk androidSDK, serial string, a app, phone bool) {
@@ -532,7 +484,6 @@ func androidRunning(r *runner, sdk androidSDK, serial string, a app, phone bool)
 	}
 }
 
-// Bound discovery separately from device probes and installation.
 func (r *runner) listAndroidDevices(adb, step, placeholder string, startServer bool) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, adbProbeTimeout)
 	defer cancel()
@@ -546,9 +497,6 @@ func (r *runner) listAndroidDevices(adb, step, placeholder string, startServer b
 	return out, err
 }
 
-// androidDevice returns the serial of a running device or emulator,
-// booting an AVD when none is attached. With phone set (--platform
-// android-device) it returns only a physical device and never boots one.
 func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, error) {
 	step := "list attached devices"
 	if phone {
@@ -568,18 +516,16 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 	}
 	if !r.dryRun && want != "" {
 		for _, d := range parseADBDeviceStates(listing) {
-			if d.serial != want {
-				continue
+			if d.serial == want {
+				if !d.ready() {
+					return "", fmt.Errorf("device %s is %s: %s", want, d.state, androidStateFix(d))
+				}
+				return want, nil
 			}
-			if !d.ready() {
-				return "", fmt.Errorf("device %s is %s: %s", want, d.state, androidStateFix(d))
-			}
-			return want, nil
 		}
 	}
 	serials := parseADBDevices(listing)
 	if want == "" && len(serials) == 0 && !r.dryRun {
-		// A phone adb cannot use is skipped for an emulator: say why.
 		for _, d := range parseADBDeviceStates(listing) {
 			if !d.emulator() {
 				fmt.Fprintf(r.out, "    note: phone %s is %s and cannot be used, so an emulator starts instead. Fix: %s\n", d.serial, d.state, androidStateFix(d))
@@ -624,7 +570,6 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 	if err := r.do("boot the emulator "+avd+" in the background", func() error {
 		cmd := exec.Command(sdk.emulator, "-avd", avd, "-port", strconv.Itoa(port), "-netdelay", "none", "-netspeed", "full")
 		cmd.Env = append(os.Environ(), r.env...)
-		// Detached: the emulator outlives this command, like Simulator.app.
 		return cmd.Start()
 	}); err != nil {
 		return "", err
@@ -640,10 +585,7 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 	if !r.dryRun {
 		deadline := time.Now().Add(4 * time.Minute)
 		for {
-			// adb answers an error while the device is still coming up;
-			// that is "not yet", not a verdict.
-			done, err := waiter.quietOutput(sdk.adb, "-s", serial, "shell", "getprop", "sys.boot_completed")
-			if err == nil && strings.TrimSpace(done) == "1" {
+			if done, err := waiter.quietOutput(sdk.adb, "-s", serial, "shell", "getprop", "sys.boot_completed"); err == nil && strings.TrimSpace(done) == "1" {
 				break
 			}
 			if time.Now().After(deadline) || waitContext.Err() != nil {
@@ -659,22 +601,16 @@ func androidDevice(r *runner, sdk androidSDK, want string, phone bool) (string, 
 	if r.dryRun {
 		return "emulator-5554", nil
 	}
-	for _, attached := range parseADBDevices(listing) {
-		if attached == serial {
-			return serial, nil
-		}
+	if slices.Contains(parseADBDevices(listing), serial) {
+		return serial, nil
 	}
 	return "", errors.New("the emulator booted but adb lists no device")
 }
 
-// Prefer a phone over a TV AVD. TV images are often 32-bit and cannot install
-// the ARM64/x86-64 APK; preserve explicit --device choices.
 func preferredAndroidAVD(names []string) string {
-	best := ""
-	score := -100
+	best, score := "", -100
 	for _, name := range names {
-		candidate := 0
-		lower := strings.ToLower(name)
+		candidate, lower := 0, strings.ToLower(name)
 		if strings.Contains(lower, "pixel") || strings.Contains(lower, "phone") {
 			candidate += 10
 		}
@@ -688,21 +624,16 @@ func preferredAndroidAVD(names []string) string {
 	return best
 }
 
-// quietOutput runs a polling command without a step header.
 func (r *runner) quietOutput(name string, args ...string) (string, error) {
-	cmd := r.command(name, args...)
-	b, err := cmd.Output()
+	b, err := r.command(name, args...).Output()
 	return string(b), err
 }
 
-// consoleAVDName reads the AVD name from `adb emu avd name`. The emulator
-// console ends lines with CRLF and follows the name with an OK line.
 func consoleAVDName(out string) string {
 	first, _, _ := strings.Cut(out, "\n")
 	return strings.TrimSpace(first)
 }
 
-// parseADBDevices reads `adb devices`: the serials in state "device".
 func parseADBDevices(out string) []string {
 	var serials []string
 	for _, d := range parseADBDeviceStates(out) {
@@ -713,12 +644,9 @@ func parseADBDevices(out string) []string {
 	return serials
 }
 
-// debugKeystore prefers the SDK's ~/.android/debug.keystore, then the
-// existing build key. New keys are created only in the current work dir.
 func debugKeystore(r *runner, sdk androidSDK, work string, phone bool) (string, error) {
 	if home, err := os.UserHomeDir(); err == nil {
-		p := filepath.Join(home, ".android", "debug.keystore")
-		if _, err := os.Stat(p); err == nil {
+		if p := filepath.Join(home, ".android", "debug.keystore"); fileExists(p) {
 			return p, nil
 		}
 	}
@@ -726,8 +654,6 @@ func debugKeystore(r *runner, sdk androidSDK, work string, phone bool) (string, 
 	if _, err := os.Stat(p); err == nil {
 		return p, nil
 	}
-	// Phone builds used to share the emulator output. Sign updates with
-	// that key in place when switching to the new default directory.
 	if phone {
 		mobile, err := filepath.Abs(filepath.Join("dist", "mobile"))
 		if err != nil {
@@ -744,12 +670,10 @@ func debugKeystore(r *runner, sdk androidSDK, work string, phone bool) (string, 
 	}
 	err := r.run("create a debug signing key", sdk.keytool, "-genkeypair", "-keystore", p,
 		"-storepass", "android", "-keypass", "android", "-alias", "androiddebugkey",
-		"-keyalg", "RSA", "-keysize", "2048", "-validity", "10000",
-		"-dname", "CN=Android Debug,O=Android,C=US")
+		"-keyalg", "RSA", "-keysize", "2048", "-validity", "10000", "-dname", "CN=Android Debug,O=Android,C=US")
 	return p, err
 }
 
-// unpackAAR extracts classes.jar and jni/<abi>/*.so from gomobile's aar.
 func unpackAAR(aar, dst string) error {
 	zr, err := zip.OpenReader(aar)
 	if err != nil {
@@ -776,8 +700,6 @@ func unpackAAR(aar, dst string) error {
 	return nil
 }
 
-// mkRoot creates dst and opens it as an os.Root: entry names from the
-// archive are written through it, so none can escape.
 func mkRoot(dst string) (*os.Root, error) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return nil, err
@@ -798,7 +720,6 @@ func copyZipEntry(root *os.Root, f *zip.File, name string) error {
 	if err != nil {
 		return err
 	}
-	// A native library is tens of MB; the cap only refuses a runaway entry.
 	if _, err := io.Copy(w, io.LimitReader(rc, 1<<30)); err != nil {
 		w.Close()
 		return err
@@ -806,9 +727,7 @@ func copyZipEntry(root *os.Root, f *zip.File, name string) error {
 	return w.Close()
 }
 
-// addToAPK copies base (aapt2's output) to dst and adds classes.dex and
-// every lib/<abi>/*.so from jniDir.
-func addToAPK(base, dst, dexFile, jniDir string) error {
+func addToAPK(base, dst, dexFile, jniDir string) (err error) {
 	zr, err := zip.OpenReader(base)
 	if err != nil {
 		return err
@@ -818,10 +737,14 @@ func addToAPK(base, dst, dexFile, jniDir string) error {
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			out.Close()
+		}
+	}()
 	zw := zip.NewWriter(out)
 	for _, f := range zr.File {
-		if err := zw.Copy(f); err != nil {
-			out.Close()
+		if err = zw.Copy(f); err != nil {
 			return err
 		}
 	}
@@ -839,44 +762,35 @@ func addToAPK(base, dst, dexFile, jniDir string) error {
 	}
 	dexFiles, err := dexOutputs(dexFile)
 	if err != nil {
-		out.Close()
 		return err
 	}
 	for _, file := range dexFiles {
-		if err := add(filepath.Base(file), file); err != nil {
-			out.Close()
+		if err = add(filepath.Base(file), file); err != nil {
 			return err
 		}
 	}
 	libs, err := listFiles(jniDir, ".so")
 	if err != nil {
-		out.Close()
 		return err
 	}
 	if len(libs) == 0 {
-		out.Close()
 		return fmt.Errorf("no native libraries under %s: gomobile bind wrote no jni/<abi>/*.so", jniDir)
 	}
 	for _, lib := range libs {
 		rel, err := filepath.Rel(jniDir, lib)
 		if err != nil {
-			out.Close()
 			return err
 		}
-		if err := add("lib/"+filepath.ToSlash(rel), lib); err != nil {
-			out.Close()
+		if err = add("lib/"+filepath.ToSlash(rel), lib); err != nil {
 			return err
 		}
 	}
-	if err := zw.Close(); err != nil {
-		out.Close()
+	if err = zw.Close(); err != nil {
 		return err
 	}
 	return out.Close()
 }
 
-// dexOutputs is classes.dex followed by the classes2.dex, classes3.dex ...
-// d8 writes beside it when the methods do not fit one dex file.
 func dexOutputs(dexFile string) ([]string, error) {
 	files := []string{dexFile}
 	for n := 2; ; n++ {
@@ -893,13 +807,10 @@ func dexOutputs(dexFile string) ([]string, error) {
 func listFiles(dir, suffix string) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if !d.IsDir() && strings.HasSuffix(p, suffix) {
+		if err == nil && !d.IsDir() && strings.HasSuffix(p, suffix) {
 			files = append(files, p)
 		}
-		return nil
+		return err
 	})
 	sort.Strings(files)
 	return files, err
@@ -939,26 +850,20 @@ func highestPlatform(dir string) int {
 	}
 	best := 0
 	for _, e := range entries {
-		n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "android-"))
-		if err == nil && n > best && fileExists(filepath.Join(dir, e.Name(), "android.jar")) {
+		if n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "android-")); err == nil && n > best && fileExists(filepath.Join(dir, e.Name(), "android.jar")) {
 			best = n
 		}
 	}
 	return best
 }
 
-// d8KotlinMetadataNote matches the two lines d8 prints for each class whose
-// Kotlin metadata is newer than its own reader, as with kotlin-stdlib 2.1
-// and build-tools 35. d8 keeps that metadata as it is and dexes the class.
 func d8KotlinMetadataNote(line string) bool {
 	return strings.HasPrefix(line, "Info: Unexpected error while reading ") && strings.Contains(line, "kotlin.Metadata") ||
 		strings.HasPrefix(line, "Warning: An error occurred when parsing kotlin metadata.")
 }
 
 func jdkTool(name string) string {
-	if runtime.GOOS == "windows" {
-		name += ".exe"
-	}
+	name = executableName(name)
 	if jh := os.Getenv("JAVA_HOME"); jh != "" {
 		if p := filepath.Join(jh, "bin", name); fileExists(p) {
 			return p
@@ -977,25 +882,11 @@ func firstEnv(keys ...string) string {
 	return ""
 }
 
-func isDir(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && st.IsDir()
-}
+func isDir(p string) bool      { st, err := os.Stat(p); return err == nil && st.IsDir() }
+func fileExists(p string) bool { st, err := os.Stat(p); return err == nil && !st.IsDir() }
 
-func fileExists(p string) bool {
-	st, err := os.Stat(p)
-	return err == nil && !st.IsDir()
-}
-
-// linknameExempt lists packages that must reach into the standard library
-// with //go:linkname on Android. github.com/wlynxg/anet, which pion's
-// WebRTC stack uses, replaces net.Interfaces: Android 11+ forbids the
-// netlink socket the standard library opens. Go 1.23+ refuses such links
-// unless the linker gets -checklinkname=0.
 var linknameExempt = []string{"github.com/wlynxg/anet"}
 
-// androidLinknameFlags returns -checklinkname=0 only when the bound
-// packages depend on an exempt package, so other apps keep the check.
 func androidLinknameFlags(r *runner, packages []string) ([]string, error) {
 	probe := *r
 	probe.env = append(append([]string(nil), r.env...), "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=1")

@@ -1,15 +1,88 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 )
+
+type checkRule struct {
+	bad bool
+	msg string
+}
+
+func firstCheckErr(rules ...checkRule) error {
+	for _, r := range rules {
+		if r.bad {
+			return errors.New(r.msg)
+		}
+	}
+	return nil
+}
+
+func isHelpArg(args []string) bool {
+	return len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help")
+}
+
+func newCmdFlagSet(name, usage string, stderr io.Writer) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.Usage = func() { fmt.Fprint(stderr, usage) }
+	return fs
+}
+
+func parseCmdFlags(fs *flag.FlagSet, args []string, stderr io.Writer, checkNArg bool) (int, bool) {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0, true
+		}
+		return 2, true
+	}
+	if checkNArg && fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
+		return 2, true
+	}
+	return 0, false
+}
+
+func resetDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.MkdirAll(dir, 0o700)
+}
+
+func copyFileOwnerOnly(src, dst string) error {
+	b, err := os.ReadFile(src)
+	if err != nil {
+		return err
+	}
+	return writeOwnerOnly(dst, b)
+}
+
+func bytesSHA256(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func readZipEntryLimited(f *zip.File, limit int64) ([]byte, error) {
+	rc, err := f.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(io.LimitReader(rc, limit))
+}
 
 // writeFileIfChanged writes b to path with mode perm unless path already
 // holds exactly b. An unchanged file keeps its modification time, so tools
@@ -22,9 +95,7 @@ func writeFileIfChanged(path string, b []byte, perm fs.FileMode) (bool, error) {
 			return false, err
 		}
 		if info.Mode().Perm() != perm {
-			if err := os.Chmod(path, perm); err != nil {
-				return false, err
-			}
+			return false, os.Chmod(path, perm)
 		}
 		return false, nil
 	}
@@ -60,8 +131,8 @@ func fileHolds(path string, b []byte) bool {
 // directories the build owns outright (copied renderer and host sources);
 // a missing root is skipped. Symbolic links are removed, never followed.
 // It returns the removed files, sorted.
-func pruneGenerated(roots []string, keep []string) ([]string, error) {
-	kept := map[string]bool{}
+func pruneGenerated(roots, keep []string) ([]string, error) {
+	kept := make(map[string]bool, len(keep))
 	for _, path := range keep {
 		kept[filepath.Clean(path)] = true
 	}
@@ -114,9 +185,9 @@ func pruneGeneratedSources(r *runner, roots, keep []string) error {
 	}
 	removed, err := pruneGenerated(roots, keep)
 	if len(removed) > 0 {
-		names := make([]string, 0, len(removed))
-		for _, path := range removed {
-			names = append(names, filepath.Base(path))
+		names := make([]string, len(removed))
+		for i, path := range removed {
+			names[i] = filepath.Base(path)
 		}
 		fmt.Fprintf(r.out, "    (removed %d stale generated source(s): %s)\n", len(removed), strings.Join(names, ", "))
 	}

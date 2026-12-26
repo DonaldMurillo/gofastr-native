@@ -21,8 +21,7 @@ func TestNumberRangeParse(t *testing.T) {
 		text string
 		want float64
 	}{{"", 0}, {"0", 0}, {"-0.0", 0}, {"-10.5", -10.5}, {"5.25", 5.25}, {"-01.50", -1.5}} {
-		got, present, err := r.Parse(tc.text)
-		if err != nil || present != (tc.text != "") || got != tc.want {
+		if got, present, err := r.Parse(tc.text); err != nil || present != (tc.text != "") || got != tc.want {
 			t.Errorf("Parse(%q) = %v, %t, %v", tc.text, got, present, err)
 		}
 	}
@@ -53,6 +52,27 @@ func numberForm() nativeui.Screen {
 		}, Draft: &nativeui.Draft{Key: "adjustments"}}}
 }
 
+func newDraftRuntime(t *testing.T, app *nativeui.App) (*nativeui.Runtime, func(nativeui.Command) nativeui.Reply) {
+	t.Helper()
+	store, err := behavior.NewFileDraftStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rt, func(cmd nativeui.Command) nativeui.Reply {
+		t.Helper()
+		cmd.Version = nativeui.ProtocolVersion
+		reply := rt.Handle(t.Context(), cmd)
+		if reply.Error != nil {
+			t.Fatalf("%s: %v", cmd.Kind, reply.Error)
+		}
+		return reply
+	}
+}
+
 func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
 	render := func(context.Context, nativeui.Request) (nativeui.Screen, error) { return numberForm(), nil }
 	var submitted map[string]string
@@ -73,8 +93,7 @@ func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
 		t.Fatalf("numeric wire definition: %s", encoded)
 	}
 	for _, input := range []struct{ key, text string }{{"offset", "5.26"}, {"offset", "-"}, {"scale", ""}, {"fixed", "0.0"}} {
-		values := map[string]string{"scale": "-10.5"}
-		values[input.key] = input.text
+		values := map[string]string{"scale": "-10.5", input.key: input.text}
 		_, err := app.Dispatch(t.Context(), "/items", "save", values)
 		assertComponentFailure(t, err, input.key)
 	}
@@ -85,10 +104,9 @@ func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
 		reply, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"offset": value, "scale": "5.25", "extra": "kept"})
 		want := map[string]string{"offset": value, "scale": "5.25", "fixed": "0", "notes": "Baseline"}
 		if err != nil || submitted["extra"] != "kept" || reply.Saved == nil || !maps.Equal(reply.Saved.Values, want) {
-			t.Fatalf("save changed the raw values: input %q, %v, %v, %v", value, submitted, reply.Saved, err)
+			t.Fatalf("save changed raw values: input %q, %v, %v, %v", value, submitted, reply.Saved, err)
 		}
 	}
-
 	for _, tc := range []struct {
 		name string
 		edit func(*nativeui.Field)
@@ -103,9 +121,9 @@ func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				screen := numberForm()
-				tc.edit(&screen.Form.Fields[0])
-				return screen, nil
+				s := numberForm()
+				tc.edit(&s.Form.Fields[0])
+				return s, nil
 			}, save, nil)
 			if _, err := app.Render(t.Context(), "/items", nil); err == nil {
 				t.Fatal("render accepted invalid field definition")
@@ -123,32 +141,21 @@ func TestNumberFieldDefinitionAndDispatch(t *testing.T) {
 func TestNumberFieldRuntimeDraftAndNegotiation(t *testing.T) {
 	var calls int
 	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-		screen := numberForm()
-		screen.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityNumberField, AllowFallback: true}}
-		return screen, nil
+		s := numberForm()
+		s.Requires = []nativeui.Requirement{{Capability: nativeui.CapabilityNumberField, AllowFallback: true}}
+		return s, nil
 	}, func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		calls++
 		return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items"}}, nil
 	}, nil)
-	store, err := behavior.NewFileDraftStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
-	if err != nil {
-		t.Fatal(err)
-	}
+	rt, _ := newDraftRuntime(t, app)
 	send := func(cmd nativeui.Command) nativeui.Reply {
 		cmd.Version = nativeui.ProtocolVersion
-		return runtime.Handle(t.Context(), cmd)
+		return rt.Handle(t.Context(), cmd)
 	}
 	open := func(renderer string, support nativeui.Support) nativeui.Reply {
 		t.Helper()
-		caps := map[nativeui.Capability]nativeui.Support{
-			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
-			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
-			nativeui.CapabilityDrafts:     nativeui.SupportAvailable,
-		}
+		caps := map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable, nativeui.CapabilityDrafts: nativeui.SupportAvailable}
 		if support != "" {
 			caps[nativeui.CapabilityNumberField] = support
 		}
@@ -156,112 +163,88 @@ func TestNumberFieldRuntimeDraftAndNegotiation(t *testing.T) {
 		if hello.Error != nil {
 			t.Fatal(hello.Error)
 		}
-		reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/items"})
-		reply.Connection = hello.Connection
-		return reply
+		r := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/items"})
+		r.Connection = hello.Connection
+		return r
 	}
 	for _, support := range []nativeui.Support{"", nativeui.SupportFallback} {
-		if reply := open("webview", support); reply.Error == nil || reply.Error.Code != "unsupported" || reply.Instance != "" {
-			t.Fatalf("unsupported renderer mounted numeric form: %+v", reply)
+		if r := open("webview", support); r.Error == nil || r.Error.Code != "unsupported" || r.Instance != "" {
+			t.Fatalf("unsupported renderer mounted numeric form: %+v", r)
 		}
 	}
 	first := open("win32", nativeui.SupportAvailable)
 	if first.Error != nil || first.Editor == nil {
 		t.Fatalf("open: %+v", first)
 	}
-	command := nativeui.Command{Kind: "action", Connection: first.Connection, Instance: first.Instance,
-		Action: "save", RequestID: "partial", Revision: 1, Values: map[string]string{"offset": "-1.", "scale": "0"}}
-	rejected := send(command)
-	if rejected.Error == nil || rejected.Error.Fields["offset"] == "" || calls != 0 ||
-		rejected.Editor.Values["offset"] != "-1." || !rejected.Editor.DraftStored {
-		t.Fatalf("invalid submit did not keep correction text: %+v", rejected)
+	cmd := nativeui.Command{Kind: "action", Connection: first.Connection, Instance: first.Instance, Action: "save", RequestID: "partial", Revision: 1, Values: map[string]string{"offset": "-1.", "scale": "0"}}
+	if r := send(cmd); r.Error == nil || r.Error.Fields["offset"] == "" || calls != 0 || r.Editor.Values["offset"] != "-1." || !r.Editor.DraftStored {
+		t.Fatalf("invalid submit did not keep correction text: %+v", r)
 	}
-	command.Kind, command.Revision, command.Values = "checkpoint", 2, map[string]string{"fixed": "1"}
-	if reply := send(command); reply.Error == nil || reply.Error.Fields["fixed"] == "" || reply.Editor.Values["fixed"] != "0" {
-		t.Fatalf("disabled field changed: %+v", reply)
+	cmd.Kind, cmd.Revision, cmd.Values = "checkpoint", 2, map[string]string{"fixed": "1"}
+	if r := send(cmd); r.Error == nil || r.Error.Fields["fixed"] == "" || r.Editor.Values["fixed"] != "0" {
+		t.Fatalf("disabled field changed: %+v", r)
 	}
-	command.Kind, command.Values = "close", nil
-	if reply := send(command); reply.Error != nil {
-		t.Fatalf("close: %+v", reply)
+	cmd.Kind, cmd.Values = "close", nil
+	if r := send(cmd); r.Error != nil {
+		t.Fatalf("close: %+v", r)
 	}
-	command.Kind, command.Values = "checkpoint", map[string]string{"offset": "0"}
-	if reply := send(command); reply.Error == nil || reply.Error.Code != "expired" {
-		t.Fatalf("closed editor accepted a change: %+v", reply)
+	cmd.Kind, cmd.Values = "checkpoint", map[string]string{"offset": "0"}
+	if r := send(cmd); r.Error == nil || r.Error.Code != "expired" {
+		t.Fatalf("closed editor accepted a change: %+v", r)
 	}
 	restored := open("gpu", nativeui.SupportAvailable)
-	if restored.Error != nil || restored.Editor == nil || !restored.Editor.Restored ||
-		!maps.Equal(restored.Editor.Values, map[string]string{"offset": "-1.", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
+	if restored.Error != nil || restored.Editor == nil || !restored.Editor.Restored || !maps.Equal(restored.Editor.Values, map[string]string{"offset": "-1.", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
 		t.Fatalf("restore changed the draft: %+v", restored)
 	}
-	command = nativeui.Command{Kind: "action", Connection: restored.Connection, Instance: restored.Instance,
-		Action: "save", RequestID: "complete", Revision: 1, Values: map[string]string{"offset": "-1.50"}}
-	if reply := send(command); reply.Error != nil || calls != 1 {
-		t.Fatalf("save after correction: %+v", reply)
+	cmd = nativeui.Command{Kind: "action", Connection: restored.Connection, Instance: restored.Instance, Action: "save", RequestID: "complete", Revision: 1, Values: map[string]string{"offset": "-1.50"}}
+	if r := send(cmd); r.Error != nil || calls != 1 {
+		t.Fatalf("save after correction: %+v", r)
 	}
-	command.Kind, command.Values = "complete", nil
-	if reply := send(command); reply.Error != nil || reply.Editor == nil || reply.Editor.Dirty ||
-		!maps.Equal(reply.Editor.Values, map[string]string{"offset": "-1.50", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
-		t.Fatalf("settled values: %+v", reply)
+	cmd.Kind, cmd.Values = "complete", nil
+	if r := send(cmd); r.Error != nil || r.Editor == nil || r.Editor.Dirty || !maps.Equal(r.Editor.Values, map[string]string{"offset": "-1.50", "scale": "0", "fixed": "0", "notes": "Baseline"}) {
+		t.Fatalf("settled values: %+v", r)
 	}
 }
 
 func TestUIKitNumberPreviewSettlesWithRawDraft(t *testing.T) {
 	var received string
-	app, err := nativeui.New("/amount", nativeui.Route{Path: "/amount",
+	app, err := nativeui.New("/amount", nativeui.Route{
+		Path: "/amount",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			screen := numberForm()
-			screen.Actions = []nativeui.Action{{ID: "preview", Label: "Preview"}}
-			return screen, nil
+			s := numberForm()
+			s.Actions = []nativeui.Action{{ID: "preview", Label: "Preview"}}
+			return s, nil
 		},
-		Actions: map[string]nativeui.Handle{"preview": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-			received = request.Values["offset"]
+		Actions: map[string]nativeui.Handle{"preview": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+			received = req.Values["offset"]
 			return nativeui.Result{Announcement: "Preview ready"}, nil
 		}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := behavior.NewFileDraftStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
-	if err != nil {
-		t.Fatal(err)
-	}
-	send := func(cmd nativeui.Command) nativeui.Reply {
-		t.Helper()
-		cmd.Version = nativeui.ProtocolVersion
-		reply := runtime.Handle(t.Context(), cmd)
-		if reply.Error != nil {
-			t.Fatalf("%s: %v", cmd.Kind, reply.Error)
-		}
-		return reply
-	}
-	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
-		Capabilities: map[nativeui.Capability]nativeui.Support{
-			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-			nativeui.CapabilityDrafts: nativeui.SupportAvailable, nativeui.CapabilityNumberField: nativeui.SupportAvailable,
-		}}})
+	_, send := newDraftRuntime(t, app)
+	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable, nativeui.CapabilityDrafts: nativeui.SupportAvailable, nativeui.CapabilityNumberField: nativeui.SupportAvailable,
+	}}})
 	open := nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/amount"}
 	editor := send(open)
 	raw := map[string]string{"offset": "1,5", "scale": "0"}
-	command := nativeui.Command{Kind: "checkpoint", Connection: hello.Connection, Instance: editor.Instance, Revision: 1, Values: raw}
-	if snap := send(command).Editor; snap == nil || !snap.DraftStored || snap.Values["offset"] != "1,5" {
+	cmd := nativeui.Command{Kind: "checkpoint", Connection: hello.Connection, Instance: editor.Instance, Revision: 1, Values: raw}
+	if snap := send(cmd).Editor; snap == nil || !snap.DraftStored || snap.Values["offset"] != "1,5" {
 		t.Fatalf("checkpoint did not preserve raw text: %+v", snap)
 	}
-	command.Kind, command.Action, command.RequestID = "action", "preview", "preview"
-	command.Values = map[string]string{"offset": "1.5", "scale": "0"}
-	send(command)
+	cmd.Kind, cmd.Action, cmd.RequestID, cmd.Values = "action", "preview", "preview", map[string]string{"offset": "1.5", "scale": "0"}
+	send(cmd)
 	if received != "1.5" {
 		t.Fatalf("handler received %q", received)
 	}
-	command.Kind, command.Values = "complete", raw
-	if settled := send(command).Editor; settled == nil || !settled.Dirty || settled.Values["offset"] != "1,5" {
+	cmd.Kind, cmd.Values = "complete", raw
+	if settled := send(cmd).Editor; settled == nil || !settled.Dirty || settled.Values["offset"] != "1,5" {
 		t.Fatalf("non-committing preview rewrote the draft: %+v", settled)
 	}
-	command.Kind, command.Values = "close", nil
-	send(command)
+	cmd.Kind, cmd.Values = "close", nil
+	send(cmd)
 	if reopened := send(open).Editor; reopened == nil || !reopened.Restored || reopened.Values["offset"] != "1,5" {
 		t.Fatalf("reopening did not restore entered text: %+v", reopened)
 	}
@@ -269,129 +252,90 @@ func TestUIKitNumberPreviewSettlesWithRawDraft(t *testing.T) {
 
 func TestUIKitForegroundReplayPreservesRawNumericDraft(t *testing.T) {
 	const task = "task"
-	for _, scenario := range []struct {
+	for _, sc := range []struct {
 		kind    string
 		effect  nativeui.Result
 		outcome func(nativeui.Reply, *nativeui.Command)
 	}{
-		{
-			kind: "respond",
-			effect: nativeui.Result{Presentation: &nativeui.Presentation{ID: task, Kind: nativeui.PresentationAlert,
-				Title: "Continue", Choices: []nativeui.PresentationChoice{{ID: "ok", Label: "OK"}}}},
-			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
-				command.PresentationID, command.Choice = reply.PresentationID, "ok"
-			},
-		},
-		{
-			kind:   "file-result",
-			effect: nativeui.Result{Files: &nativeui.FileRequest{ID: task, Pick: &files.Pick{Title: "Pick", MaxBytes: 64}}},
-			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
-				command.FileID = reply.FileID
-				command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCompleted,
-					File: &files.Document{Name: "notes.txt", MediaType: "text/plain", Data: []byte("notes")}}
-			},
-		},
-		{
-			kind:   "service-result",
-			effect: nativeui.Result{Service: &nativeui.ServiceRequest{ID: task, Clipboard: &sharing.Clipboard{Text: "Copy"}}},
-			outcome: func(reply nativeui.Reply, command *nativeui.Command) {
-				command.ServiceID = reply.ServiceID
-				command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
-			},
-		},
+		{"respond", nativeui.Result{Presentation: &nativeui.Presentation{ID: task, Kind: nativeui.PresentationAlert, Title: "Continue", Choices: []nativeui.PresentationChoice{{ID: "ok", Label: "OK"}}}},
+			func(r nativeui.Reply, c *nativeui.Command) { c.PresentationID, c.Choice = r.PresentationID, "ok" }},
+		{"file-result", nativeui.Result{Files: &nativeui.FileRequest{ID: task, Pick: &files.Pick{Title: "Pick", MaxBytes: 64}}},
+			func(r nativeui.Reply, c *nativeui.Command) {
+				c.FileID, c.FileResult = r.FileID, &nativeui.FileResult{Status: nativeui.EffectCompleted, File: &files.Document{Name: "notes.txt", MediaType: "text/plain", Data: []byte("notes")}}
+			}},
+		{"service-result", nativeui.Result{Service: &nativeui.ServiceRequest{ID: task, Clipboard: &sharing.Clipboard{Text: "Copy"}}},
+			func(r nativeui.Reply, c *nativeui.Command) {
+				c.ServiceID, c.ServiceResult = r.ServiceID, &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+			}},
 	} {
-		t.Run(scenario.kind, func(t *testing.T) {
+		t.Run(sc.kind, func(t *testing.T) {
 			var calls int
-			continued := func(request nativeui.Request) (nativeui.Result, error) {
+			continued := func(req nativeui.Request) (nativeui.Result, error) {
 				calls++
-				if got := request.Values["offset"]; got != "1.5" {
+				if got := req.Values["offset"]; got != "1.5" {
 					t.Errorf("continuation received %q, want normalized input", got)
 				}
 				return nativeui.Result{Announcement: "Finished"}, nil
 			}
-			app, err := nativeui.New("/amount", nativeui.Route{Path: "/amount",
+			app, err := nativeui.New("/amount", nativeui.Route{
+				Path: "/amount",
 				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-					screen := numberForm()
-					screen.Actions = []nativeui.Action{{ID: task, Label: "Start"}}
-					return screen, nil
+					s := numberForm()
+					s.Actions = []nativeui.Action{{ID: task, Label: "Start"}}
+					return s, nil
 				},
-				Actions: map[string]nativeui.Handle{task: func(context.Context, nativeui.Request) (nativeui.Result, error) {
-					return scenario.effect, nil
+				Actions: map[string]nativeui.Handle{task: func(context.Context, nativeui.Request) (nativeui.Result, error) { return sc.effect, nil }},
+				Presentations: map[string]nativeui.Respond{task: func(_ context.Context, r nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
+					return continued(r)
 				}},
-				Presentations: map[string]nativeui.Respond{task: func(_ context.Context, request nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
-					return continued(request)
+				Files: map[string]nativeui.FileRespond{task: func(_ context.Context, r nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
+					return continued(r)
 				}},
-				Files: map[string]nativeui.FileRespond{task: func(_ context.Context, request nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
-					return continued(request)
-				}},
-				Services: map[string]nativeui.ServiceRespond{task: func(_ context.Context, request nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
-					return continued(request)
+				Services: map[string]nativeui.ServiceRespond{task: func(_ context.Context, r nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
+					return continued(r)
 				}},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			store, err := behavior.NewFileDraftStore(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store})
-			if err != nil {
-				t.Fatal(err)
-			}
-			send := func(command nativeui.Command) nativeui.Reply {
-				t.Helper()
-				command.Version = nativeui.ProtocolVersion
-				reply := runtime.Handle(t.Context(), command)
-				if reply.Error != nil {
-					t.Fatalf("%s: %v", command.Kind, reply.Error)
-				}
-				return reply
-			}
-			hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit",
-				Capabilities: map[nativeui.Capability]nativeui.Support{
-					nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
-					nativeui.CapabilityDrafts: nativeui.SupportAvailable, nativeui.CapabilityNumberField: nativeui.SupportAvailable,
-					nativeui.CapabilityPresentation: nativeui.SupportAvailable, nativeui.CapabilityFiles: nativeui.SupportAvailable,
-					nativeui.CapabilityClipboard: nativeui.SupportAvailable,
-				}}})
+			rt, send := newDraftRuntime(t, app)
+			hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[nativeui.Capability]nativeui.Support{
+				nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable, nativeui.CapabilityDrafts: nativeui.SupportAvailable,
+				nativeui.CapabilityNumberField: nativeui.SupportAvailable, nativeui.CapabilityPresentation: nativeui.SupportAvailable, nativeui.CapabilityFiles: nativeui.SupportAvailable, nativeui.CapabilityClipboard: nativeui.SupportAvailable,
+			}}})
 			open := nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/amount"}
 			opened := send(open)
-			command := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance,
-				RequestID: "start", Action: task, Revision: 1, Values: map[string]string{"offset": "1.5", "scale": "0"},
-				DraftNumbers: map[string]string{"offset": "1,5"}}
-			send(command)
-			command.Kind = "complete"
-			shown := send(command)
-			command.Kind, command.RequestID = scenario.kind, "outcome"
-			scenario.outcome(shown, &command)
-			send(command)
-			if replay := send(command); replay.Response == nil || replay.Response.Announcement != "Finished" || calls != 1 {
-				t.Fatalf("exact replay did not return the cached result: %+v, calls = %d", replay, calls)
+			cmd := nativeui.Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "start", Action: task, Revision: 1, Values: map[string]string{"offset": "1.5", "scale": "0"}, DraftNumbers: map[string]string{"offset": "1,5"}}
+			send(cmd)
+			cmd.Kind = "complete"
+			shown := send(cmd)
+			cmd.Kind, cmd.RequestID = sc.kind, "outcome"
+			sc.outcome(shown, &cmd)
+			send(cmd)
+			if replay := send(cmd); replay.Response == nil || replay.Response.Announcement != "Finished" || calls != 1 {
+				t.Fatalf("exact replay did not return cached result: %+v, calls = %d", replay, calls)
 			}
 			for _, draft := range []map[string]string{{"offset": "01,5"}, nil} {
-				changed := command
+				changed := cmd
 				changed.Version, changed.DraftNumbers = nativeui.ProtocolVersion, draft
-				if reply := runtime.Handle(t.Context(), changed); reply.Error == nil || reply.Error.Code != "conflict" {
-					t.Errorf("replay with draft %v did not conflict: %+v", draft, reply)
+				if r := rt.Handle(t.Context(), changed); r.Error == nil || r.Error.Code != "conflict" {
+					t.Errorf("replay with draft %v did not conflict: %+v", draft, r)
 				}
 			}
-			completion := command
-			completion.Kind, completion.Values, completion.DraftNumbers = "complete", nil, nil
-			if reply := send(completion); reply.Editor == nil || reply.Editor.Values["offset"] != "1,5" || calls != 1 {
-				t.Fatalf("a replay changed the active draft: %+v, calls = %d", reply, calls)
+			comp := cmd
+			comp.Kind, comp.Values, comp.DraftNumbers = "complete", nil, nil
+			if r := send(comp); r.Editor == nil || r.Editor.Values["offset"] != "1,5" || calls != 1 {
+				t.Fatalf("a replay changed the active draft: %+v, calls = %d", r, calls)
 			}
-
-			// An exact replay must preserve a later checkpoint at the same revision.
-			checkpoint := completion
-			checkpoint.Kind, checkpoint.Values = "checkpoint", map[string]string{"offset": "1,50"}
-			send(checkpoint)
-			send(command)
-			if reply := send(completion); reply.Editor == nil || reply.Editor.Values["offset"] != "1,50" || calls != 1 {
-				t.Fatalf("an exact replay replaced the checkpoint: %+v, calls = %d", reply, calls)
+			cp := comp
+			cp.Kind, cp.Values = "checkpoint", map[string]string{"offset": "1,50"}
+			send(cp)
+			send(cmd)
+			if r := send(comp); r.Editor == nil || r.Editor.Values["offset"] != "1,50" || calls != 1 {
+				t.Fatalf("an exact replay replaced the checkpoint: %+v, calls = %d", r, calls)
 			}
-			completion.Kind = "close"
-			send(completion)
+			comp.Kind = "close"
+			send(comp)
 			if restored := send(open).Editor; restored == nil || !restored.Restored || restored.Values["offset"] != "1,50" {
 				t.Fatalf("a replay changed the stored draft: %+v", restored)
 			}

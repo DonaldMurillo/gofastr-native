@@ -8,14 +8,14 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
@@ -29,12 +29,7 @@ type playBillingConfig struct {
 	Subscriptions []string `json:"subscriptions,omitempty"`
 }
 
-func (c playBillingConfig) CatalogIDs() []string {
-	ids := make([]string, 0, len(c.Products)+len(c.Subscriptions))
-	ids = append(ids, c.Products...)
-	ids = append(ids, c.Subscriptions...)
-	return ids
-}
+func (c playBillingConfig) CatalogIDs() []string { return slices.Concat(c.Products, c.Subscriptions) }
 
 var playProductID = regexp.MustCompile(`^[a-z0-9][a-z0-9._]{0,99}$`)
 
@@ -77,34 +72,17 @@ func readPlayBillingConfig(file string) (playBillingConfig, error) {
 }
 
 func playBillingLibrariesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("play-billing-libraries", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	out := fs.String("out", "", "directory for the pinned Play Billing libraries")
-	accept := fs.Bool("accept-licenses", false, "accept the applicable licenses for the downloaded libraries")
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if *out == "" || fs.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: gofastr-native play-billing-libraries --out DIR --accept-licenses")
-		return 2
-	}
-	if !*accept {
-		fmt.Fprintln(stderr, "Google Play Billing is subject to the Android SDK License (https://developer.android.com/studio/terms).")
-		fmt.Fprintln(stderr, "See docs/iap.md for companion libraries and terms. Use --accept-licenses to download.")
-		return 2
-	}
-	libraries := append(append([]pushLibrary(nil), playBillingLibraries...), playBillingPushCoroutines)
-	if err := fetchAndroidLibraries(ctx, *out, libraries, stdout); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	fmt.Fprintf(stdout, "Verified %d libraries in %s. Use --play-billing-libraries with --play-billing-config.\n", len(libraries), *out)
-	return 0
+	return runAndroidLibraryCommand(ctx, "play-billing-libraries",
+		"directory for the pinned Play Billing libraries",
+		"accept the applicable licenses for the downloaded libraries",
+		"Google Play Billing is subject to the Android SDK License (https://developer.android.com/studio/terms).\nSee docs/iap.md for companion libraries and terms. Use --accept-licenses to download.\n",
+		append(slices.Clone(playBillingLibraries), playBillingPushCoroutines),
+		func(n int, out string) string {
+			return fmt.Sprintf("Verified %d libraries in %s. Use --play-billing-libraries with --play-billing-config.", n, out)
+		}, args, stdout, stderr)
 }
 
 // Google Play Billing 9.2.1 and its resolved Android runtime dependencies.
-// Align the Kotlin JDK compatibility jars with kotlin-stdlib, which now
-// provides their implementations. The app owner downloads all artifacts.
 var playBillingLibraries = []pushLibrary{
 	{"androidx.activity", "activity", "1.2.3", "aar", googleMaven, "1dce0705c334a6b2ef03382418dc7586f4e57ee23817267b403ea8cfc36c824e"},
 	{"androidx.annotation", "annotation-experimental", "1.4.1", "aar", googleMaven, "6bd4c7c7476f8260cd3bdbb81183583e93fc9f790c27dea7dc314181cbf87aa0"},
@@ -164,8 +142,6 @@ type androidLibraryInput struct {
 	filePath string
 }
 
-// When FCM and billing are enabled together, keep the resolved shared
-// versions. Keep the Android variants already pinned by FCM.
 func androidLibraryInputs(a app) []androidLibraryInput {
 	selected := map[string]androidLibraryInput{}
 	put := func(l pushLibrary, dir string) {
@@ -178,12 +154,9 @@ func androidLibraryInputs(a app) []androidLibraryInput {
 	}
 	if a.PushConfig != "" {
 		for _, library := range pushLibraries {
-			coord := library.group + ":" + library.name
 			if a.PlayBillingConfig != "" {
-				switch coord {
-				case "androidx.collection:collection":
-					continue // Collection 1.4 uses collection-jvm.
-				case "androidx.activity:activity", "androidx.annotation:annotation-experimental",
+				switch library.group + ":" + library.name {
+				case "androidx.collection:collection", "androidx.activity:activity", "androidx.annotation:annotation-experimental",
 					"androidx.arch.core:core-common", "androidx.arch.core:core-runtime", "androidx.core:core",
 					"androidx.lifecycle:lifecycle-common", "androidx.lifecycle:lifecycle-livedata",
 					"androidx.lifecycle:lifecycle-livedata-core", "androidx.lifecycle:lifecycle-runtime",
@@ -197,13 +170,8 @@ func androidLibraryInputs(a app) []androidLibraryInput {
 			put(playBillingPushCoroutines, a.PlayBillingLibs)
 		}
 	}
-	keys := make([]string, 0, len(selected))
-	for coord := range selected {
-		keys = append(keys, coord)
-	}
-	sort.Strings(keys)
-	inputs := make([]androidLibraryInput, 0, len(keys))
-	for _, coord := range keys {
+	inputs := make([]androidLibraryInput, 0, len(selected))
+	for _, coord := range slices.Sorted(maps.Keys(selected)) {
 		inputs = append(inputs, selected[coord])
 	}
 	return inputs

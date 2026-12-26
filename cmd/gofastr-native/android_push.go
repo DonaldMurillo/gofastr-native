@@ -4,8 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -27,8 +25,6 @@ func (l pushLibrary) url() string {
 	return string(l.repo) + strings.ReplaceAll(l.group, ".", "/") + "/" + l.name + "/" + l.version + "/" + l.name + "-" + l.version + "." + l.ext
 }
 
-// proprietary reports whether the artifact is under the Android Software
-// Development Kit License rather than an open-source license.
 func (l pushLibrary) proprietary() bool {
 	return strings.HasPrefix(l.group, "com.google.firebase") || strings.HasPrefix(l.group, "com.google.android.gms") || strings.HasPrefix(l.group, "com.google.android.datatransport")
 }
@@ -42,29 +38,39 @@ okio and other supporting libraries are Apache-2.0. gofastr-native does not
 redistribute any of them: this command downloads them for your own build.
 `
 
-func pushLibrariesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("push-libraries", flag.ContinueOnError)
+func runAndroidLibraryCommand(ctx context.Context, cmd, outDesc, acceptDesc, notice string, libraries []pushLibrary, doneMsg func(int, string) string, args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	out := fs.String("out", "", "directory for the pinned Firebase Messaging libraries")
-	accept := fs.Bool("accept-licenses", false, "accept the Android SDK License and Firebase terms for the downloaded libraries")
+	out := fs.String("out", "", outDesc)
+	accept := fs.Bool("accept-licenses", false, acceptDesc)
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *out == "" || fs.NArg() > 0 {
-		fmt.Fprintln(stderr, "usage: gofastr-native push-libraries --out DIR --accept-licenses")
+	if *out == "" || fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "usage: gofastr-native %s --out DIR --accept-licenses\n", cmd)
 		return 2
 	}
 	if !*accept {
-		fmt.Fprint(stderr, pushLicenseNotice)
-		fmt.Fprintln(stderr, "\nRe-run with --accept-licenses to download them.")
+		fmt.Fprint(stderr, notice)
 		return 2
 	}
-	if err := fetchPushLibraries(ctx, *out, stdout); err != nil {
+	if err := fetchAndroidLibraries(ctx, *out, libraries, stdout); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "Verified %d libraries in %s. Build with --push-libraries %s --push-config google-services.json.\n", len(pushLibraries), *out, *out)
+	fmt.Fprintln(stdout, doneMsg(len(libraries), *out))
 	return 0
+}
+
+func pushLibrariesCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runAndroidLibraryCommand(ctx, "push-libraries",
+		"directory for the pinned Firebase Messaging libraries",
+		"accept the Android SDK License and Firebase terms for the downloaded libraries",
+		pushLicenseNotice+"\nRe-run with --accept-licenses to download them.\n",
+		pushLibraries,
+		func(n int, out string) string {
+			return fmt.Sprintf("Verified %d libraries in %s. Build with --push-libraries %s --push-config google-services.json.", n, out, out)
+		}, args, stdout, stderr)
 }
 
 func fetchPushLibraries(ctx context.Context, dir string, stdout io.Writer) error {
@@ -98,7 +104,7 @@ func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibr
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("download %s: %s", library.url(), response.Status)
 		}
-		if sum := sha256.Sum256(body); hex.EncodeToString(sum[:]) != library.sha256 {
+		if bytesSHA256(body) != library.sha256 {
 			return fmt.Errorf("download %s: SHA-256 does not match the pinned value", library.url())
 		}
 		if err := os.WriteFile(dst, body, 0o644); err != nil {
@@ -113,14 +119,12 @@ func verifyPushLibrary(file string, library pushLibrary) error {
 	if err != nil {
 		return err
 	}
-	if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != library.sha256 {
+	if bytesSHA256(b) != library.sha256 {
 		return fmt.Errorf("%s does not match the pinned SHA-256", file)
 	}
 	return nil
 }
 
-// firebaseValues are the resource strings the Firebase Gradle plugin would
-// derive from google-services.json for one Android application id.
 type firebaseValues struct {
 	AppID, SenderID, APIKey, ProjectID, StorageBucket string
 }
@@ -155,14 +159,14 @@ func readGoogleServices(file, appID string) (firebaseValues, error) {
 		if client.ClientInfo.AndroidClientInfo.PackageName != appID {
 			continue
 		}
-		values := firebaseValues{AppID: client.ClientInfo.MobileSDKAppID, SenderID: config.ProjectInfo.ProjectNumber, ProjectID: config.ProjectInfo.ProjectID, StorageBucket: config.ProjectInfo.StorageBucket}
+		v := firebaseValues{AppID: client.ClientInfo.MobileSDKAppID, SenderID: config.ProjectInfo.ProjectNumber, ProjectID: config.ProjectInfo.ProjectID, StorageBucket: config.ProjectInfo.StorageBucket}
 		if len(client.APIKey) > 0 {
-			values.APIKey = client.APIKey[0].CurrentKey
+			v.APIKey = client.APIKey[0].CurrentKey
 		}
-		if values.AppID == "" || values.SenderID == "" || values.APIKey == "" || values.ProjectID == "" {
+		if v.AppID == "" || v.SenderID == "" || v.APIKey == "" || v.ProjectID == "" {
 			return firebaseValues{}, fmt.Errorf("%s: the %s client lacks an app id, project number, API key or project id", file, appID)
 		}
-		return values, nil
+		return v, nil
 	}
 	return firebaseValues{}, fmt.Errorf("%s has no Android client for application id %s; register the app in the Firebase console", file, appID)
 }
@@ -171,18 +175,16 @@ func (v firebaseValues) resource() []byte {
 	var b bytes.Buffer
 	b.WriteString("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n")
 	for _, entry := range [][2]string{{"google_app_id", v.AppID}, {"gcm_defaultSenderId", v.SenderID}, {"google_api_key", v.APIKey}, {"project_id", v.ProjectID}, {"google_storage_bucket", v.StorageBucket}} {
-		if entry[1] == "" {
-			continue
+		if entry[1] != "" {
+			b.WriteString("    <string name=\"" + entry[0] + "\" translatable=\"false\">")
+			xml.EscapeText(&b, []byte(entry[1]))
+			b.WriteString("</string>\n")
 		}
-		b.WriteString("    <string name=\"" + entry[0] + "\" translatable=\"false\">")
-		xml.EscapeText(&b, []byte(entry[1]))
-		b.WriteString("</string>\n")
 	}
 	b.WriteString("</resources>\n")
 	return b.Bytes()
 }
 
-// unpackLibraryAAR extracts classes.jar, libs/*.jar, res/ and the manifest.
 func unpackLibraryAAR(aar, dst string) ([]byte, []string, error) {
 	zr, err := zip.OpenReader(aar)
 	if err != nil {
@@ -203,13 +205,7 @@ func unpackLibraryAAR(aar, dst string) ([]byte, []string, error) {
 		}
 		switch {
 		case name == "AndroidManifest.xml":
-			rc, err := f.Open()
-			if err != nil {
-				return nil, nil, err
-			}
-			manifest, err = io.ReadAll(io.LimitReader(rc, 1<<20))
-			rc.Close()
-			if err != nil {
+			if manifest, err = readZipEntryLimited(f, 1<<20); err != nil {
 				return nil, nil, err
 			}
 		case name == "classes.jar" || strings.HasPrefix(name, "libs/") && strings.HasSuffix(name, ".jar"):
@@ -238,21 +234,20 @@ func manifestPackage(manifest []byte) (string, error) {
 	return m.Package, nil
 }
 
-// androidHostPermissions are the permissions the generated manifest always
-// declares, so merged library permissions do not repeat them.
 func androidHostPermissions(a app) map[string]bool {
-	seen := map[string]bool{"android.permission.INTERNET": true, "android.permission.POST_NOTIFICATIONS": true, "android.permission.RECEIVE_BOOT_COMPLETED": true}
-	if a.NetworkStatus {
-		seen["android.permission.ACCESS_NETWORK_STATE"] = true
+	seen := map[string]bool{
+		"android.permission.INTERNET": true, "android.permission.POST_NOTIFICATIONS": true, "android.permission.RECEIVE_BOOT_COMPLETED": true,
+		"android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus,
+		"android.permission.RECORD_AUDIO":         a.MicrophoneUsage != "",
+		"android.permission.USE_BIOMETRIC":        a.SecureStorage && a.BiometricUsage != "",
 	}
-	for _, permission := range a.AndroidExtensionPermissions() {
-		seen[permission] = true
+	for k, on := range seen {
+		if !on {
+			delete(seen, k)
+		}
 	}
-	if a.MicrophoneUsage != "" {
-		seen["android.permission.RECORD_AUDIO"] = true
-	}
-	if a.SecureStorage && a.BiometricUsage != "" {
-		seen["android.permission.USE_BIOMETRIC"] = true
+	for _, p := range a.AndroidExtensionPermissions() {
+		seen[p] = true
 	}
 	return seen
 }
@@ -295,8 +290,7 @@ func parseXMLNode(b []byte) (*xmlNode, error) {
 				}
 			}
 			if len(stack) > 0 {
-				parent := stack[len(stack)-1]
-				parent.children = append(parent.children, node)
+				stack[len(stack)-1].children = append(stack[len(stack)-1].children, node)
 			} else {
 				root = node
 			}
@@ -333,10 +327,6 @@ type stringWriter struct{ b *strings.Builder }
 
 func (w stringWriter) Write(p []byte) (int, error) { return w.b.Write(p) }
 
-// mergeLibraryManifests is the subset of the Gradle manifest merger the
-// Firebase libraries need: permissions and components are unioned by name,
-// and the children of a component declared by several libraries (Firebase's
-// ComponentDiscoveryService registrars) are combined.
 func mergeLibraryManifests(manifests [][]byte, appID string, skip map[string]bool) (string, string, error) {
 	var permissions, components []*xmlNode
 	seen := map[string]*xmlNode{}
@@ -355,26 +345,26 @@ func mergeLibraryManifests(manifests [][]byte, appID string, skip map[string]boo
 				skip[child.name+":"+name] = true
 				permissions = append(permissions, child)
 			case "application":
-				for _, component := range child.children {
-					name := component.attr("name")
+				for _, comp := range child.children {
+					name := comp.attr("name")
 					if name == "" {
 						continue
 					}
-					key := component.name + ":" + name
+					key := comp.name + ":" + name
 					if existing := seen[key]; existing != nil {
 						have := map[string]bool{}
 						for _, c := range existing.children {
 							have[c.name+":"+c.attr("name")] = true
 						}
-						for _, c := range component.children {
+						for _, c := range comp.children {
 							if !have[c.name+":"+c.attr("name")] {
 								existing.children = append(existing.children, c)
 							}
 						}
 						continue
 					}
-					seen[key] = component
-					components = append(components, component)
+					seen[key] = comp
+					components = append(components, comp)
 				}
 			}
 		}

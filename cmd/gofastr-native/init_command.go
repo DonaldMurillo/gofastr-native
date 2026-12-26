@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -36,32 +35,24 @@ go tool. It never writes into an existing directory.
 // initCommand is the hook for "gofastr-native init". It parses its own
 // flags, like extensionCommand, so it never sees build flags.
 func initCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+	if isHelpArg(args) {
 		fmt.Fprint(stdout, initUsage)
 		return 0
 	}
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, initUsage) }
-	out := fs.String("out", "", "new directory")
-	modulePath := fs.String("module", "", "module path")
-	pkg := fs.String("package", "", "bind package name")
-	id := fs.String("id", "", "application id")
-	name := fs.String("name", "", "home-screen name")
-	native := fs.String("native", "", "gofastr-native checkout or version")
+	fs := newCmdFlagSet("init", initUsage, stderr)
+	var req initRequest
+	fs.StringVar(&req.out, "out", "", "new directory")
+	fs.StringVar(&req.module, "module", "", "module path")
+	fs.StringVar(&req.pkg, "package", "", "bind package name")
+	fs.StringVar(&req.id, "id", "", "application id")
+	fs.StringVar(&req.name, "name", "", "home-screen name")
+	fs.StringVar(&req.native, "native", "", "gofastr-native checkout or version")
 	dry := fs.Bool("dry-run", false, "print the plan only")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
-		return 2
+	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+		return code
 	}
 	r := &runner{ctx: ctx, out: stdout, dryRun: *dry}
-	plan, code, err := planInit(r, initRequest{out: *out, module: *modulePath, pkg: *pkg, id: *id, name: *name, native: *native})
+	plan, code, err := planInit(r, req)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return code
@@ -141,7 +132,7 @@ func newOutputDir(out string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--out parent must already exist: %w", err)
 	}
-	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
+	if !isDir(parent) {
 		return "", fmt.Errorf("--out parent %s is not a directory", parent)
 	}
 	dir := filepath.Join(parent, filepath.Base(abs))

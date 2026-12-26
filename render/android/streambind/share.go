@@ -64,9 +64,36 @@ func (s *shareSession) closeReaderLocked() error {
 	return r.Close()
 }
 
-func (s *shareSession) failLocked() {
+func (s *shareSession) isRevokedLocked() bool {
+	return s.closed || s.revoked.Load() || s.ctx.Err() != nil
+}
+
+func (s *shareSession) shutdown() {
+	s.triggerRevoke()
+	s.cleanup()
+	s.mu.Lock()
+	s.closed = true
+	_ = s.closeReaderLocked()
+	s.mu.Unlock()
+}
+
+func (s *shareSession) failLocked() (int, error) {
 	s.failed = true
 	_ = s.closeReaderLocked()
+	return 0, errShareTransfer
+}
+
+func (s *shareSession) finishFileLocked(index int, declared int64) (int, error) {
+	closeErr := s.closeReaderLocked()
+	if s.revoked.Load() || s.ctx.Err() != nil || !filebridge.HandleActive(s.files[index].Handle) {
+		s.triggerRevoke()
+		return 0, filebridge.ErrRevoked
+	}
+	if closeErr != nil || s.fileBytes != declared {
+		return s.failLocked()
+	}
+	s.done[index] = true
+	return 0, nil
 }
 
 func lookupShareSession(id string) (*shareSession, error) {
@@ -80,6 +107,22 @@ func lookupShareSession(id string) (*shareSession, error) {
 		return nil, sharebridge.ErrUnavailable
 	}
 	return s, nil
+}
+
+func shareFileAt(id string, index int) (sharing.StreamFile, error) {
+	s, err := lookupShareSession(id)
+	if err != nil {
+		return sharing.StreamFile{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.isRevokedLocked() {
+		return sharing.StreamFile{}, filebridge.ErrRevoked
+	}
+	if index < 0 || index >= len(s.files) {
+		return sharing.StreamFile{}, errShareTransfer
+	}
+	return s.files[index], nil
 }
 
 // OpenShare claims one admitted streamed share once, attaches source-handle
@@ -150,65 +193,27 @@ func OpenShare(id string) (int, error) {
 	shareSessions[id] = s
 	shareMu.Unlock()
 	if previous != nil {
-		previous.triggerRevoke()
-		previous.cleanup()
-		previous.mu.Lock()
-		previous.closed = true
-		_ = previous.closeReaderLocked()
-		previous.mu.Unlock()
+		previous.shutdown()
 	}
 	return len(s.files), nil
 }
 
 // ShareFileName returns the validated leaf filename for file index in share id.
 func ShareFileName(id string, index int) (string, error) {
-	s, err := lookupShareSession(id)
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
-		return "", filebridge.ErrRevoked
-	}
-	if index < 0 || index >= len(s.files) {
-		return "", errShareTransfer
-	}
-	return s.files[index].Name, nil
+	sf, err := shareFileAt(id, index)
+	return sf.Name, err
 }
 
 // ShareFileMediaType returns the validated media type for file index in share id.
 func ShareFileMediaType(id string, index int) (string, error) {
-	s, err := lookupShareSession(id)
-	if err != nil {
-		return "", err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
-		return "", filebridge.ErrRevoked
-	}
-	if index < 0 || index >= len(s.files) {
-		return "", errShareTransfer
-	}
-	return s.files[index].MediaType, nil
+	sf, err := shareFileAt(id, index)
+	return sf.MediaType, err
 }
 
 // ShareFileSize returns the declared byte length for file index in share id.
 func ShareFileSize(id string, index int) (int64, error) {
-	s, err := lookupShareSession(id)
-	if err != nil {
-		return 0, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
-		return 0, filebridge.ErrRevoked
-	}
-	if index < 0 || index >= len(s.files) {
-		return 0, errShareTransfer
-	}
-	return s.files[index].Size, nil
+	sf, err := shareFileAt(id, index)
+	return sf.Size, err
 }
 
 // ReadShareChunk reads up to len(data) bytes (at most ChunkSize) from file
@@ -225,7 +230,7 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
+	if s.isRevokedLocked() {
 		_ = s.closeReaderLocked()
 		return 0, filebridge.ErrRevoked
 	}
@@ -233,13 +238,11 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 		return 0, errShareTransfer
 	}
 	if index < 0 || index >= len(s.files) || s.done[index] {
-		s.failLocked()
-		return 0, errShareTransfer
+		return s.failLocked()
 	}
 	if s.activeIndex != index {
 		if s.reader != nil {
-			s.failLocked()
-			return 0, errShareTransfer
+			return s.failLocked()
 		}
 		if !filebridge.HandleActive(s.files[index].Handle) {
 			s.triggerRevoke()
@@ -251,28 +254,14 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 				s.triggerRevoke()
 				return 0, filebridge.ErrRevoked
 			}
-			s.failLocked()
-			return 0, errShareTransfer
+			return s.failLocked()
 		}
-		s.reader = r
-		s.activeIndex = index
-		s.fileBytes = 0
-		s.pendingEOF = false
+		s.reader, s.activeIndex, s.fileBytes, s.pendingEOF = r, index, 0, false
 	}
 
 	declared := s.files[index].Size
 	if s.pendingEOF {
-		closeErr := s.closeReaderLocked()
-		if s.revoked.Load() || s.ctx.Err() != nil || !filebridge.HandleActive(s.files[index].Handle) {
-			s.triggerRevoke()
-			return 0, filebridge.ErrRevoked
-		}
-		if closeErr != nil || s.fileBytes != declared {
-			s.failLocked()
-			return 0, errShareTransfer
-		}
-		s.done[index] = true
-		return 0, nil
+		return s.finishFileLocked(index, declared)
 	}
 
 	for range 100 {
@@ -282,8 +271,7 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 		}
 		n, readErr := s.reader.Read(data)
 		if n < 0 || n > len(data) {
-			s.failLocked()
-			return 0, errShareTransfer
+			return s.failLocked()
 		}
 		if s.revoked.Load() || s.ctx.Err() != nil || errors.Is(readErr, filebridge.ErrRevoked) {
 			_ = s.closeReaderLocked()
@@ -292,14 +280,12 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 		}
 		if n > 0 {
 			if int64(n) > declared-s.fileBytes || int64(n) > sharing.MaxStreamBytes-s.totalBytes {
-				s.failLocked()
-				return 0, errShareTransfer
+				return s.failLocked()
 			}
 			s.fileBytes += int64(n)
 			s.totalBytes += int64(n)
 			if readErr != nil && !errors.Is(readErr, io.EOF) {
-				s.failLocked()
-				return 0, errShareTransfer
+				return s.failLocked()
 			}
 			if errors.Is(readErr, io.EOF) {
 				s.pendingEOF = true
@@ -308,24 +294,12 @@ func ReadShareChunk(id string, index int, data []byte) (int, error) {
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) {
-				closeErr := s.closeReaderLocked()
-				if s.revoked.Load() || s.ctx.Err() != nil || !filebridge.HandleActive(s.files[index].Handle) {
-					s.triggerRevoke()
-					return 0, filebridge.ErrRevoked
-				}
-				if closeErr != nil || s.fileBytes != declared {
-					s.failLocked()
-					return 0, errShareTransfer
-				}
-				s.done[index] = true
-				return 0, nil
+				return s.finishFileLocked(index, declared)
 			}
-			s.failLocked()
-			return 0, errShareTransfer
+			return s.failLocked()
 		}
 	}
-	s.failLocked()
-	return 0, errShareTransfer
+	return s.failLocked()
 }
 
 // CheckShareActive verifies that share id and every source snapshot handle are
@@ -337,7 +311,7 @@ func CheckShareActive(id string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed || s.revoked.Load() || s.ctx.Err() != nil {
+	if s.isRevokedLocked() {
 		return filebridge.ErrRevoked
 	}
 	if s.failed {
@@ -368,11 +342,6 @@ func CloseShare(id string) {
 	delete(shareSessions, id)
 	shareMu.Unlock()
 	if s != nil {
-		s.triggerRevoke()
-		s.cleanup()
-		s.mu.Lock()
-		s.closed = true
-		_ = s.closeReaderLocked()
-		s.mu.Unlock()
+		s.shutdown()
 	}
 }

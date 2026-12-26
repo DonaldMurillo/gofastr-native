@@ -47,6 +47,7 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 	if definition == nil || reply.Error != nil {
 		return
 	}
+	fail := func(code, msg string) { reply.Response.Files, reply.Error = nil, commandFailure(code, msg) }
 	if failure := fileImportFailure(definition, reply.Editor); failure != nil {
 		if pending := session.files; pending != nil && pending.id == record.fileID && !pending.resolved {
 			runtime.releaseFiles(session)
@@ -66,85 +67,54 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 		session.reclaimSettledActions(maxActionReceipts/2, "")
 	}
 	if len(session.actions) >= maxForegroundReceipts {
-		reply.Response.Files = nil
-		reply.Error = commandFailure("pending", "Reopen this screen before starting another file task.")
+		fail("pending", "Reopen this screen before starting another file task.")
 		return
 	}
 	capability := definition.capability()
 	if definition.Extension != nil {
 		declared, err := runtime.app.extensions.Validate(*definition.Extension)
 		if err != nil {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("validation", err.Error())
+			fail("validation", err.Error())
 			return
 		}
 		capability = Capability(declared)
 	}
-	support := session.contract.Capabilities[capability]
-	if definition.StreamPick != nil || definition.StreamExport != nil {
-		if session.contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("unsupported", "Streamed files are unavailable in this renderer.")
-			return
-		}
-	}
-	if definition.MultiPick != nil && session.contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportAvailable {
-		reply.Response.Files = nil
-		reply.Error = commandFailure("unsupported", "This renderer can’t import multiple files at once.")
+	c := session.contract
+	unavail := func(cap Capability, op string) bool { return c.OperationSupport(cap, op) != SupportAvailable }
+	implicit := record.resolves != "" || record.dropRevision != nil
+	switch {
+	case (definition.StreamPick != nil || definition.StreamExport != nil) && unavail(CapabilityFiles, FileStreamOperation):
+		fail("unsupported", "Streamed files are unavailable in this renderer.")
+		return
+	case definition.MultiPick != nil && unavail(CapabilityFiles, FileMultiImportOperation):
+		fail("unsupported", "This renderer can’t import multiple files at once.")
+		return
+	case definition.isBookmark() && (!rendererIn(c.Renderer, "android", "win32", "gpu", "appkit", "uikit") || unavail(CapabilityFiles, FileBookmarkOperation)):
+		fail("unsupported", "Persistent document bookmarks are unavailable in this renderer.")
+		return
+	case definition.isBookmark() && implicit:
+		fail("invalid_request", "Choose a screen action to manage document bookmarks.")
+		return
+	case definition.DocumentScan != nil && unavail(CapabilityFiles, FileDocumentScanOperation):
+		fail("unsupported", "Document scanning is unavailable in this renderer or device.")
+		return
+	case definition.MediaPick != nil && (!rendererIn(c.Renderer, "android", "uikit") || unavail(CapabilityPhotos, photos.PickMedia) || unavail(CapabilityFiles, FileStreamOperation)):
+		fail("unsupported", "Media selection is unavailable in this renderer.")
+		return
+	case definition.MediaPick != nil && implicit:
+		fail("invalid_request", "Choose a screen action to pick media.")
+		return
+	case capability == CapabilityPhotos && definition.MediaPick == nil && len(c.Operations[CapabilityPhotos]) > 0 && c.OperationSupport(CapabilityPhotos, photos.PickLibrary) == SupportUnavailable:
+		fail("unsupported", "Photo selection is unavailable in this renderer.")
+		return
+	case definition.FolderPick != nil && unavail(CapabilityFiles, FileFolderImportOperation):
+		fail("unsupported", "Folder import is unavailable in this renderer.")
+		return
+	case definition.FolderPick != nil && implicit:
+		fail("invalid_request", "Choose a screen action to import a folder.")
 		return
 	}
-	if definition.isBookmark() {
-		if !rendererSupportsBookmarks(session.contract.Renderer) ||
-			session.contract.OperationSupport(CapabilityFiles, FileBookmarkOperation) != SupportAvailable {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("unsupported", "Persistent document bookmarks are unavailable in this renderer.")
-			return
-		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to manage document bookmarks.")
-			return
-		}
-	}
-	if definition.DocumentScan != nil && session.contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
-		reply.Response.Files = nil
-		reply.Error = commandFailure("unsupported", "Document scanning is unavailable in this renderer or device.")
-		return
-	}
-	if definition.MediaPick != nil {
-		if !rendererSupportsMediaPick(session.contract.Renderer) ||
-			session.contract.OperationSupport(CapabilityPhotos, photos.PickMedia) != SupportAvailable ||
-			session.contract.OperationSupport(CapabilityFiles, FileStreamOperation) != SupportAvailable {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("unsupported", "Media selection is unavailable in this renderer.")
-			return
-		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to pick media.")
-			return
-		}
-	}
-	if capability == CapabilityPhotos && definition.MediaPick == nil && len(session.contract.Operations[CapabilityPhotos]) > 0 &&
-		session.contract.OperationSupport(CapabilityPhotos, photos.PickLibrary) == SupportUnavailable {
-		reply.Response.Files = nil
-		reply.Error = commandFailure("unsupported", "Photo selection is unavailable in this renderer.")
-		return
-	}
-	if definition.FolderPick != nil {
-		if session.contract.OperationSupport(CapabilityFiles, FileFolderImportOperation) != SupportAvailable {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("unsupported", "Folder import is unavailable in this renderer.")
-			return
-		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Response.Files = nil
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to import a folder.")
-			return
-		}
-	}
-	if support != SupportAvailable && support != SupportFallback {
-		reply.Response.Files = nil
+	if support := c.Capabilities[capability]; support != SupportAvailable && support != SupportFallback {
 		message := "File access is unavailable in this renderer."
 		if definition.Photo != nil {
 			message = "Photo selection is unavailable in this renderer."
@@ -152,32 +122,35 @@ func (runtime *Runtime) presentFiles(session *runtimeSession, record *runtimeAct
 				message = "Camera capture is unavailable in this renderer or device. Choose a photo instead."
 			}
 		}
-		reply.Error = commandFailure("unsupported", message)
+		fail("unsupported", message)
 		return
 	}
 	runtime.presentationMu.Lock()
 	defer runtime.presentationMu.Unlock()
 	if runtime.presentationOwners[session.connection] != "" {
-		reply.Response.Files = nil
-		reply.Error = commandFailure("pending", "Another task is already presented in this app window.")
+		fail("pending", "Another task is already presented in this app window.")
 		return
 	}
 	identifier := runtimeID()
 	session.files = &runtimeFiles{id: identifier, definition: *definition, action: record.sourceAction, values: maps.Clone(record.inputValues), dropRevision: record.dropRevision}
-	if pick := definition.StreamPick; pick != nil {
-		session.files.transfer = filebridge.ClaimImport(identifier, pick.MaxBytes, pick.Accept)
-	} else if scan := definition.DocumentScan; scan != nil {
-		session.files.transfer = filebridge.ClaimImport(identifier, scan.MaxBytes, scan.Accept)
-	} else if pick := definition.MultiPick; pick != nil {
-		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
-	} else if pick := definition.FolderPick; pick != nil {
-		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxFiles, pick.MaxBytes, pick.MaxTotalBytes, pick.Accept)
-	} else if pick := definition.MediaPick; pick != nil {
-		session.files.transfer = filebridge.ClaimMultiImport(identifier, pick.MaxItems, pick.MaxItemBytes, pick.MaxTotalBytes, pick.AcceptFile)
-	} else if export := definition.StreamExport; export != nil {
-		session.files.transfer = filebridge.ClaimExport(identifier, export.Open)
-	} else if reopen := definition.ReopenBookmark; reopen != nil {
-		session.files.transfer = filebridge.ClaimImport(identifier, reopen.MaxBytes, reopen.Accept)
+	switch {
+	case definition.StreamPick != nil:
+		session.files.transfer = filebridge.ClaimImport(identifier, definition.StreamPick.MaxBytes, definition.StreamPick.Accept)
+	case definition.DocumentScan != nil:
+		session.files.transfer = filebridge.ClaimImport(identifier, definition.DocumentScan.MaxBytes, definition.DocumentScan.Accept)
+	case definition.MultiPick != nil:
+		p := definition.MultiPick
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, p.MaxFiles, p.MaxBytes, p.MaxTotalBytes, p.Accept)
+	case definition.FolderPick != nil:
+		p := definition.FolderPick
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, p.MaxFiles, p.MaxBytes, p.MaxTotalBytes, p.Accept)
+	case definition.MediaPick != nil:
+		p := definition.MediaPick
+		session.files.transfer = filebridge.ClaimMultiImport(identifier, p.MaxItems, p.MaxItemBytes, p.MaxTotalBytes, p.AcceptFile)
+	case definition.StreamExport != nil:
+		session.files.transfer = filebridge.ClaimExport(identifier, definition.StreamExport.Open)
+	case definition.ReopenBookmark != nil:
+		session.files.transfer = filebridge.ClaimImport(identifier, definition.ReopenBookmark.MaxBytes, definition.ReopenBookmark.Accept)
 	}
 	runtime.presentationOwners[session.connection] = identifier
 	record.fileID, reply.FileID = identifier, identifier
@@ -558,22 +531,6 @@ func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
 		return "File access failed"
 	}
 	return ""
-}
-
-func rendererSupportsBookmarks(renderer string) bool {
-	switch renderer {
-	case "android", "win32", "gpu", "appkit", "uikit":
-		return true
-	}
-	return false
-}
-
-func rendererSupportsMediaPick(renderer string) bool {
-	switch renderer {
-	case "android", "uikit":
-		return true
-	}
-	return false
 }
 
 func validateCompletedBookmarkResult(definition FileRequest, outcome FileResult) *ActionError {

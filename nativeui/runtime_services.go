@@ -69,6 +69,265 @@ func withholdStreamShare(request *ServiceRequest) bool {
 	return request != nil && request.Share != nil && len(request.Share.StreamFiles) != 0
 }
 
+func rendererIn(r string, allowed ...string) bool { return slices.Contains(allowed, r) }
+
+func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *runtimeAction, def *ServiceRequest) *ActionError {
+	c := session.contract
+	r := c.Renderer
+	implicit := record.resolves != "" || record.dropRevision != nil
+	unavail := func(cap Capability, op string) bool { return c.OperationSupport(cap, op) != SupportAvailable }
+	fail := commandFailure
+
+	if def.Print != nil {
+		if implicit {
+			return fail("invalid_request", "Printing requires an explicit screen action.")
+		}
+		if unavail(CapabilityPrint, PrintPDFOperation) {
+			return fail("unsupported", "PDF printing is unavailable in this window.")
+		}
+	}
+	if def.SavePhoto != nil {
+		// Never retain raw image bytes on the action record after admission or refusal.
+		defer func() { record.response.Service = nil }()
+		if implicit {
+			return fail("invalid_request", "Saving a photo requires an explicit screen action.")
+		}
+		if unavail(CapabilityPhotos, photos.Save) {
+			return fail("unsupported", "Saving photos to the photo library is unavailable in this renderer.")
+		}
+	}
+	if a := def.StatusBar; a != nil && (r != "android" || unavail(CapabilityStatusBar, string(a.Operation))) {
+		return fail("unsupported", "Status-bar appearance is unavailable in this window.")
+	}
+	if p := def.Passkey; p != nil {
+		if implicit {
+			record.response.Service = nil
+			return fail("invalid_request", "Passkey requests require an explicit screen action.")
+		}
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityPasskeys, string(p.Operation)) {
+			record.response.Service = nil
+			return fail("unsupported", "Passkeys are unavailable in this window.")
+		}
+	}
+	if mc := def.MediaControls; mc != nil {
+		if !rendererIn(r, "android", "win32", "gpu") || unavail(CapabilityMediaControls, string(mc.Operation)) {
+			return fail("unsupported", "Media controls are unavailable in this window.")
+		}
+		if implicit {
+			return fail("invalid_request", "Choose a screen action to update media controls.")
+		}
+	}
+	if def.Contacts != nil && implicit {
+		return fail("invalid_request", "Contact selection requires an explicit screen action.")
+	}
+	if rv := def.StoreReview; rv != nil {
+		if implicit {
+			return fail("invalid_request", "Store review requests require an explicit screen action.")
+		}
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityStoreReview, rv.Operation) {
+			return fail("unsupported", "Store review is unavailable in this window.")
+		}
+	}
+	if o := def.Orientation; o != nil && (r != "android" || unavail(CapabilityScreenOrientation, string(o.Operation))) {
+		return fail("unsupported", "This screen cannot request an app orientation.")
+	}
+	// Hello strips locale reads from renderers that cannot provide a snapshot.
+	if di := def.DeviceInfo; di != nil && di.Operation == deviceinfo.ReadLocale && unavail(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) {
+		return fail("unsupported", "Locale and time zone snapshots are unavailable in this window.")
+	}
+	if s := def.Share; s != nil && len(s.StreamFiles) != 0 {
+		if implicit {
+			return fail("invalid_request", "Streamed file sharing requires an explicit screen action.")
+		}
+		if !rendererIn(r, "android", "win32", "gpu") || unavail(CapabilitySharing, sharing.ShareStreamFiles) {
+			return fail("unsupported", "Streamed file sharing is unavailable in this window.")
+		}
+		if err := s.Validate(); err != nil {
+			return fail("validation", err.Error())
+		}
+		if err := session.ownsStreamFiles(s.StreamFiles); err != nil {
+			return fail("validation", err.Error())
+		}
+	}
+	if s := def.Share; s != nil && r == "appkit" {
+		if implicit {
+			return fail("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
+		}
+		if len(s.Files) != 0 {
+			if unavail(CapabilitySharing, sharing.ShareFiles) {
+				return fail("unsupported", "AppKit file sharing is unavailable for this request.")
+			}
+		} else if unavail(CapabilitySharing, sharing.ShareText) {
+			return fail("unsupported", "AppKit text sharing is unavailable for this request.")
+		}
+	}
+	if b := def.Brightness; b != nil && (r != "android" || unavail(CapabilityWindowBrightness, string(b.Operation))) {
+		return fail("unsupported", "This window cannot change app brightness.")
+	}
+	if req := def.Speech; req != nil {
+		mobile := rendererIn(r, "android", "uikit")
+		// UIKit previously refused speech. Rebuilding the host must not opt
+		// existing callers into a potentially networked provider.
+		if r == "uikit" && !req.IsStatus() && req.Policy == "" {
+			return fail("unsupported", "UIKit speech requires an explicit processing policy.")
+		}
+		if (r == "uikit" || req.IsStatus() || req.Policy == speech.RequireOnDevice) &&
+			(!mobile || c.Capabilities[CapabilitySpeechPolicy] != SupportAvailable) {
+			return fail("unsupported", "This window cannot enforce speech policy.")
+		}
+		windowsTTS := rendererIn(r, "win32", "gpu") && req.Operation == speech.Speak
+		available := req.IsStatus() || !unavail(def.capability(), string(req.Operation))
+		if r == "android" {
+			// Android advertises capabilities without operation lists. Keep
+			// the legacy provider check for requests that allow fallback.
+			available = req.Policy != speech.RequireOnDevice || c.Capabilities[def.capability()] == SupportAvailable
+		}
+		if (!mobile && !windowsTTS) || !available {
+			return fail("unsupported", "This speech operation is unavailable in this window.")
+		}
+		if r != "android" && implicit {
+			return fail("invalid_request", "Speech requests require an explicit screen action.")
+		}
+	}
+	if def.BackgroundJob != nil && r != "android" {
+		return fail("unsupported", "Named background jobs require the native Android renderer.")
+	}
+	if ble := def.BluetoothLE; ble != nil {
+		if r != "android" || unavail(CapabilityBluetoothLE, ble.Operation) {
+			return fail("unsupported", "This Bluetooth LE operation is unavailable in this window.")
+		}
+		if record.resolves != "" {
+			return fail("invalid_request", "Choose a screen action for Bluetooth LE operations.")
+		}
+	}
+	if def.NFC != nil {
+		if implicit {
+			return fail("invalid_request", "NFC requests require an explicit screen action.")
+		}
+		if r != "android" || unavail(CapabilityNFC, def.NFC.Operation) {
+			return fail("unsupported", "This NFC operation is unavailable in this window.")
+		}
+	}
+	if def.AR != nil && !rendererIn(r, "android", "uikit") {
+		return fail("unsupported", "AR services require a native iOS or Android renderer.")
+	}
+	if def.Handoff != nil {
+		if !rendererIn(r, "android", "uikit") {
+			return fail("unsupported", "System handoffs require a native iOS or Android renderer.")
+		}
+		if record.resolves != "" {
+			return fail("invalid_request", "Choose a screen action to open a system composer or dialer.")
+		}
+	}
+	if def.IAP != nil && def.IAP.Operation == iap.Purchase && implicit {
+		return fail("invalid_request", "Choose a screen action to start a purchase.")
+	}
+	if def.AppSettings != nil {
+		if !rendererIn(r, "android", "webview") || unavail(CapabilityAppSettings, settings.OpenApp) {
+			return fail("unsupported", "App settings are unavailable in this window.")
+		}
+		if record.resolves != "" {
+			return fail("invalid_request", "Choose a screen action to open app settings.")
+		}
+	}
+	if req := def.Location; req != nil && req.IsGeofence() {
+		if r != "android" || unavail(CapabilityLocation, string(req.Operation)) {
+			return fail("unsupported", "Geofence monitoring is unavailable in this window.")
+		}
+		if record.resolves != "" {
+			return fail("invalid_request", "Choose a screen action to manage geofences.")
+		}
+	}
+	if req := def.Location; req != nil && req.IsBackground() {
+		if implicit {
+			return fail("invalid_request", "Background location operations require an explicit screen action.")
+		}
+		if r != "android" || unavail(CapabilityLocation, string(req.Operation)) {
+			return fail("unsupported", "Background location is unavailable in this window.")
+		}
+	}
+	if def.OCR != nil && !rendererIn(r, "gpu", "win32") {
+		def.OCR = &ocr.Request{Operation: def.OCR.Operation}
+		return fail("unsupported", "Local text recognition is unavailable in this renderer.")
+	}
+	if def.DeviceInfo != nil && def.DeviceInfo.Operation == deviceinfo.ReadThermal && unavail(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) {
+		return fail("unsupported", "Thermal status is unavailable here.")
+	}
+	if n := def.Notification; n != nil {
+		if n.Attachment != nil && unavail(CapabilityNotifications, notifications.RichAttachment) {
+			return fail("unsupported", "This window cannot attach images to reminders.")
+		}
+		if n.BadgeCount != nil && unavail(CapabilityNotifications, notifications.BadgeCount) {
+			return fail("unsupported", "This window cannot set reminder badge counts.")
+		}
+		for _, a := range n.Actions {
+			if a.Reply != nil && unavail(CapabilityNotifications, notifications.InlineReply) {
+				return fail("unsupported", "This window cannot receive inline replies.")
+			}
+		}
+		if n.Repeat != "" && c.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
+			return fail("unsupported", "This window cannot schedule repeating reminders.")
+		}
+		if len(n.Actions) > 0 && c.Capabilities[CapabilityNotificationActions] != SupportAvailable {
+			return fail("unsupported", "This window cannot schedule reminders with action buttons.")
+		}
+	}
+	if hasWidgetActions(def) {
+		if c.Capabilities[CapabilityWidgets] != SupportAvailable || c.Capabilities[CapabilityWidgetActions] != SupportAvailable {
+			return fail("unsupported", "This window cannot publish interactive widget actions.")
+		}
+		if implicit {
+			return fail("invalid_request", "Choose a screen action to publish interactive widget actions.")
+		}
+	}
+	if def.OpenURL != nil && implicit {
+		return fail("invalid_request", "Choose a screen action to open an external URL.")
+	}
+	if clip := def.Clipboard; clip != nil {
+		if record.dropRevision != nil || record.resolves != "" && !record.clipboardImageContinuation {
+			record.response.Service = nil
+			return fail("invalid_request", "Choose a screen action to use the clipboard.")
+		}
+		support := c.OperationSupport(CapabilityClipboard, clip.Operation)
+		if clip.Operation == sharing.ClipboardReadFiles || clip.Operation == sharing.ClipboardWriteFiles {
+			if support != SupportAvailable {
+				return fail("unsupported", "This window cannot transfer clipboard files.")
+			}
+		} else if (clip.IsRead() || clip.Operation == sharing.ClipboardWriteImage) && support == SupportUnavailable {
+			msgs := map[string]string{
+				sharing.ClipboardReadImage:  "This window cannot read clipboard images.",
+				sharing.ClipboardWriteImage: "This window cannot copy images to the clipboard.",
+			}
+			msg := msgs[clip.Operation]
+			if msg == "" {
+				msg = "This window cannot read the clipboard."
+			}
+			clip.Image = nil
+			return fail("unsupported", msg)
+		}
+	}
+	if def.Audio != nil && rendererIn(r, "android", "uikit") &&
+		(c.Capabilities[CapabilityAudio] != SupportAvailable ||
+			len(c.Operations[CapabilityAudio]) > 0 && unavail(CapabilityAudio, audio.Record)) {
+		return fail("unsupported", "Audio recording is unavailable in this build.")
+	}
+	if def.AudioRoute != nil {
+		if implicit {
+			return fail("invalid_request", "Audio route selection requires an explicit screen action.")
+		}
+		if !rendererIn(r, "android", "uikit") || unavail(CapabilityAudio, audio.SelectRoute) {
+			return fail("unsupported", "Audio route selection is unavailable in this window.")
+		}
+	}
+	if def.KeepAwake != nil && (!rendererIn(r, "android", "win32", "gpu") || unavail(CapabilityKeepAwake, keepawake.Set)) {
+		return fail("unsupported", "This screen cannot request keep-awake.")
+	}
+	if def.Extension != nil && runtime.app.extensions != nil && runtime.app.extensions.RequiresExplicitAction(*def.Extension) && implicit {
+		return fail("invalid_request", "This service operation requires an explicit screen action.")
+	}
+	return nil
+}
+
 func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
 	definition := record.response.Service
 	if definition == nil && record.serviceID == "" {
@@ -84,356 +343,31 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		return
 	}
-	if definition.Print != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Printing requires an explicit screen action.")
-			return
-		}
-		if session.contract.OperationSupport(CapabilityPrint, PrintPDFOperation) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "PDF printing is unavailable in this window.")
-			return
-		}
+	if failure := runtime.checkServiceAdmission(session, record, definition); failure != nil {
+		reply.Error = failure
+		return
 	}
-	if definition.SavePhoto != nil {
-		// Never retain raw image bytes on the action record after admission or refusal.
-		defer func() {
+	clearPasskey := func() {
+		if definition.Passkey != nil {
 			record.response.Service = nil
-		}()
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Saving a photo requires an explicit screen action.")
-			return
-		}
-		if session.contract.OperationSupport(CapabilityPhotos, photos.Save) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Saving photos to the photo library is unavailable in this renderer.")
-			return
-		}
-	}
-	if appearance := definition.StatusBar; appearance != nil && (session.contract.Renderer != "android" || session.contract.OperationSupport(CapabilityStatusBar, string(appearance.Operation)) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "Status-bar appearance is unavailable in this window.")
-		return
-	}
-	if passkey := definition.Passkey; passkey != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			record.response.Service = nil
-			reply.Error = commandFailure("invalid_request", "Passkey requests require an explicit screen action.")
-			return
-		}
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
-			session.contract.OperationSupport(CapabilityPasskeys, string(passkey.Operation)) != SupportAvailable {
-			record.response.Service = nil
-			reply.Error = commandFailure("unsupported", "Passkeys are unavailable in this window.")
-			return
-		}
-	}
-	if controls := definition.MediaControls; controls != nil {
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
-			session.contract.OperationSupport(CapabilityMediaControls, string(controls.Operation)) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Media controls are unavailable in this window.")
-			return
-		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to update media controls.")
-			return
-		}
-	}
-	if definition.Contacts != nil && (record.resolves != "" || record.dropRevision != nil) {
-		reply.Error = commandFailure("invalid_request", "Contact selection requires an explicit screen action.")
-		return
-	}
-	if review := definition.StoreReview; review != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Store review requests require an explicit screen action.")
-			return
-		}
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
-			session.contract.OperationSupport(CapabilityStoreReview, review.Operation) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Store review is unavailable in this window.")
-			return
-		}
-	}
-	if orientation := definition.Orientation; orientation != nil && (session.contract.Renderer != "android" ||
-		session.contract.OperationSupport(CapabilityScreenOrientation, string(orientation.Operation)) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "This screen cannot request an app orientation.")
-		return
-	}
-	// Hello strips locale reads from renderers that cannot provide a snapshot.
-	if request := definition.DeviceInfo; request != nil && request.Operation == deviceinfo.ReadLocale &&
-		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadLocale)) != SupportAvailable {
-		reply.Error = commandFailure("unsupported", "Locale and time zone snapshots are unavailable in this window.")
-		return
-	}
-	if share := definition.Share; share != nil && len(share.StreamFiles) != 0 {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Streamed file sharing requires an explicit screen action.")
-			return
-		}
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu") ||
-			session.contract.OperationSupport(CapabilitySharing, sharing.ShareStreamFiles) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Streamed file sharing is unavailable in this window.")
-			return
-		}
-		if err := share.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return
-		}
-		if err := session.ownsStreamFiles(share.StreamFiles); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return
-		}
-	}
-	if share := definition.Share; share != nil && session.contract.Renderer == "appkit" {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("unsupported", "Choose a Share action to open the AppKit sharing chooser.")
-			return
-		}
-		if len(share.Files) != 0 {
-			if session.contract.OperationSupport(CapabilitySharing, sharing.ShareFiles) != SupportAvailable {
-				reply.Error = commandFailure("unsupported", "AppKit file sharing is unavailable for this request.")
-				return
-			}
-		} else if session.contract.OperationSupport(CapabilitySharing, sharing.ShareText) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "AppKit text sharing is unavailable for this request.")
-			return
-		}
-	}
-	if brightness := definition.Brightness; brightness != nil && (session.contract.Renderer != "android" ||
-		session.contract.OperationSupport(CapabilityWindowBrightness, string(brightness.Operation)) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "This window cannot change app brightness.")
-		return
-	}
-	if request := definition.Speech; request != nil {
-		contract := session.contract
-		mobile := contract.Renderer == "android" || contract.Renderer == "uikit"
-		// UIKit previously refused speech. Rebuilding the host must not opt
-		// existing callers into a potentially networked provider.
-		if contract.Renderer == "uikit" && !request.IsStatus() && request.Policy == "" {
-			reply.Error = commandFailure("unsupported", "UIKit speech requires an explicit processing policy.")
-			return
-		}
-		if (contract.Renderer == "uikit" || request.IsStatus() || request.Policy == speech.RequireOnDevice) &&
-			(!mobile || contract.Capabilities[CapabilitySpeechPolicy] != SupportAvailable) {
-			reply.Error = commandFailure("unsupported", "This window cannot enforce speech policy.")
-			return
-		}
-		windowsTTS := (contract.Renderer == "win32" || contract.Renderer == "gpu") && request.Operation == speech.Speak
-		available := request.IsStatus() || contract.OperationSupport(definition.capability(), string(request.Operation)) == SupportAvailable
-		if contract.Renderer == "android" {
-			// Android advertises capabilities without operation lists. Keep
-			// the legacy provider check for requests that allow fallback.
-			available = request.Policy != speech.RequireOnDevice || contract.Capabilities[definition.capability()] == SupportAvailable
-		}
-		if (!mobile && !windowsTTS) || !available {
-			reply.Error = commandFailure("unsupported", "This speech operation is unavailable in this window.")
-			return
-		}
-		if contract.Renderer != "android" && (record.resolves != "" || record.dropRevision != nil) {
-			reply.Error = commandFailure("invalid_request", "Speech requests require an explicit screen action.")
-			return
-		}
-	}
-	if definition.BackgroundJob != nil && session.contract.Renderer != "android" {
-		reply.Error = commandFailure("unsupported", "Named background jobs require the native Android renderer.")
-		return
-	}
-	if ble := definition.BluetoothLE; ble != nil {
-		if session.contract.Renderer != "android" ||
-			session.contract.OperationSupport(CapabilityBluetoothLE, ble.Operation) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This Bluetooth LE operation is unavailable in this window.")
-			return
-		}
-		if record.resolves != "" {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action for Bluetooth LE operations.")
-			return
-		}
-	}
-	if definition.NFC != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "NFC requests require an explicit screen action.")
-			return
-		}
-		if session.contract.Renderer != "android" ||
-			session.contract.OperationSupport(CapabilityNFC, definition.NFC.Operation) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This NFC operation is unavailable in this window.")
-			return
-		}
-	}
-	if definition.AR != nil && session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
-		reply.Error = commandFailure("unsupported", "AR services require a native iOS or Android renderer.")
-		return
-	}
-	if definition.Handoff != nil {
-		if session.contract.Renderer != "android" && session.contract.Renderer != "uikit" {
-			reply.Error = commandFailure("unsupported", "System handoffs require a native iOS or Android renderer.")
-			return
-		}
-		if record.resolves != "" {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to open a system composer or dialer.")
-			return
-		}
-	}
-	if definition.IAP != nil && definition.IAP.Operation == iap.Purchase && (record.resolves != "" || record.dropRevision != nil) {
-		reply.Error = commandFailure("invalid_request", "Choose a screen action to start a purchase.")
-		return
-	}
-	if definition.AppSettings != nil {
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "webview") ||
-			session.contract.OperationSupport(CapabilityAppSettings, settings.OpenApp) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "App settings are unavailable in this window.")
-			return
-		}
-		if record.resolves != "" {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to open app settings.")
-			return
-		}
-	}
-	if req := definition.Location; req != nil && req.IsGeofence() {
-		if session.contract.Renderer != "android" ||
-			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Geofence monitoring is unavailable in this window.")
-			return
-		}
-		if record.resolves != "" {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to manage geofences.")
-			return
-		}
-	}
-	if req := definition.Location; req != nil && req.IsBackground() {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Background location operations require an explicit screen action.")
-			return
-		}
-		if session.contract.Renderer != "android" ||
-			session.contract.OperationSupport(CapabilityLocation, string(req.Operation)) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Background location is unavailable in this window.")
-			return
-		}
-	}
-	if definition.OCR != nil && session.contract.Renderer != "gpu" && session.contract.Renderer != "win32" {
-		definition.OCR = &ocr.Request{Operation: definition.OCR.Operation}
-		reply.Error = commandFailure("unsupported", "Local text recognition is unavailable in this renderer.")
-		return
-	}
-	if definition.DeviceInfo != nil && definition.DeviceInfo.Operation == deviceinfo.ReadThermal &&
-		session.contract.OperationSupport(CapabilityDeviceInfo, string(deviceinfo.ReadThermal)) != SupportAvailable {
-		reply.Error = commandFailure("unsupported", "Thermal status is unavailable here.")
-		return
-	}
-	if notification := definition.Notification; notification != nil {
-		if notification.Attachment != nil &&
-			session.contract.OperationSupport(CapabilityNotifications, notifications.RichAttachment) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This window cannot attach images to reminders.")
-			return
-		}
-		if notification.BadgeCount != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.BadgeCount) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This window cannot set reminder badge counts.")
-			return
-		}
-		for _, action := range notification.Actions {
-			if action.Reply != nil && session.contract.OperationSupport(CapabilityNotifications, notifications.InlineReply) != SupportAvailable {
-				reply.Error = commandFailure("unsupported", "This window cannot receive inline replies.")
-				return
-			}
-		}
-		if notification.Repeat != "" && session.contract.Capabilities[CapabilityRepeatingNotifications] != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This window cannot schedule repeating reminders.")
-			return
-		}
-		if len(notification.Actions) > 0 && session.contract.Capabilities[CapabilityNotificationActions] != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This window cannot schedule reminders with action buttons.")
-			return
-		}
-	}
-	if hasWidgetActions(definition) {
-		if session.contract.Capabilities[CapabilityWidgets] != SupportAvailable ||
-			session.contract.Capabilities[CapabilityWidgetActions] != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "This window cannot publish interactive widget actions.")
-			return
-		}
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to publish interactive widget actions.")
-			return
-		}
-	}
-	if definition.OpenURL != nil && (record.resolves != "" || record.dropRevision != nil) {
-		reply.Error = commandFailure("invalid_request", "Choose a screen action to open an external URL.")
-		return
-	}
-	if clipboard := definition.Clipboard; clipboard != nil {
-		if record.dropRevision != nil || record.resolves != "" && !record.clipboardImageContinuation {
-			record.response.Service = nil
-			reply.Error = commandFailure("invalid_request", "Choose a screen action to use the clipboard.")
-			return
-		}
-		support := session.contract.OperationSupport(CapabilityClipboard, clipboard.Operation)
-		if clipboard.Operation == sharing.ClipboardReadFiles || clipboard.Operation == sharing.ClipboardWriteFiles {
-			if support != SupportAvailable {
-				reply.Error = commandFailure("unsupported", "This window cannot transfer clipboard files.")
-				return
-			}
-		} else if (clipboard.IsRead() || clipboard.Operation == sharing.ClipboardWriteImage) && support == SupportUnavailable {
-			message := "This window cannot read the clipboard."
-			switch clipboard.Operation {
-			case sharing.ClipboardReadImage:
-				message = "This window cannot read clipboard images."
-			case sharing.ClipboardWriteImage:
-				message = "This window cannot copy images to the clipboard."
-			}
-			clipboard.Image = nil
-			reply.Error = commandFailure("unsupported", message)
-			return
-		}
-	}
-	if definition.Audio != nil && (session.contract.Renderer == "android" || session.contract.Renderer == "uikit") &&
-		(session.contract.Capabilities[CapabilityAudio] != SupportAvailable ||
-			len(session.contract.Operations[CapabilityAudio]) > 0 &&
-				session.contract.OperationSupport(CapabilityAudio, audio.Record) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "Audio recording is unavailable in this build.")
-		return
-	}
-	if definition.AudioRoute != nil {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "Audio route selection requires an explicit screen action.")
-			return
-		}
-		if (session.contract.Renderer != "android" && session.contract.Renderer != "uikit") ||
-			session.contract.OperationSupport(CapabilityAudio, audio.SelectRoute) != SupportAvailable {
-			reply.Error = commandFailure("unsupported", "Audio route selection is unavailable in this window.")
-			return
-		}
-	}
-	if definition.KeepAwake != nil && (session.contract.Renderer != "android" && session.contract.Renderer != "win32" && session.contract.Renderer != "gpu" ||
-		session.contract.OperationSupport(CapabilityKeepAwake, keepawake.Set) != SupportAvailable) {
-		reply.Error = commandFailure("unsupported", "This screen cannot request keep-awake.")
-		return
-	}
-	if ext := definition.Extension; ext != nil && runtime.app.extensions != nil && runtime.app.extensions.RequiresExplicitAction(*ext) {
-		if record.resolves != "" || record.dropRevision != nil {
-			reply.Error = commandFailure("invalid_request", "This service operation requires an explicit screen action.")
-			return
 		}
 	}
 	if !session.active && !session.uncertain && len(session.actions) >= maxActionReceipts {
 		session.reclaimSettledActions(maxActionReceipts/2, command.RequestID)
 	}
 	if session.active || session.uncertain || len(session.actions) >= maxActionReceipts || !runtime.ownsDraft(session) {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = commandFailure("pending", "This service source is no longer available.")
 		return
 	}
 	values, err := continuationValues(session, record.sourceAction, record.inputValues, command.Values)
 	if err != nil {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if !maps.Equal(values, record.inputValues) {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = commandFailure("conflict", "Service inputs changed before admission. Choose the action again.")
 		return
 	}
@@ -447,16 +381,12 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		return
 	}
 	if err != nil {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = runtime.fail(ctx, err)
 		return
 	}
 	if command.Revision != session.revision || session.closed || !runtime.ownsDraft(session) {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = commandFailure("stale", "The service source changed before admission.")
 		return
 	}
@@ -473,9 +403,7 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 	runtime.presentationMu.Lock()
 	defer runtime.presentationMu.Unlock()
 	if runtime.presentationOwners[session.connection] != "" {
-		if definition.Passkey != nil {
-			record.response.Service = nil
-		}
+		clearPasskey()
 		reply.Error = commandFailure("pending", "Another task is already presented in this app window.")
 		return
 	}
@@ -526,6 +454,34 @@ func (runtime *Runtime) releaseService(session *runtimeSession) {
 	session.service = nil
 }
 
+func validateServiceResultPayload(sr *ServiceResult) error {
+	for _, item := range []struct {
+		present bool
+		fn      func() error
+	}{
+		{sr.Clipboard != nil, func() error { return sr.Clipboard.Validate() }},
+		{sr.OCR != nil, func() error { return sr.OCR.Validate() }},
+		{sr.NFC != nil, func() error { return sr.NFC.Validate() }},
+		{sr.Passkey != nil, func() error { return sr.Passkey.Validate() }},
+		{sr.BackgroundJob != nil, func() error { return sr.BackgroundJob.Validate() }},
+		{sr.AudioRoute != nil, func() error { return sr.AudioRoute.Validate() }},
+	} {
+		if item.present {
+			if err := item.fn(); err != nil {
+				return err
+			}
+		}
+	}
+	if sr.Location != nil {
+		for _, fix := range sr.Location.Fixes {
+			if err := fix.Validate(); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSession, command Command, reply Reply) Reply {
 	if command.RequestID == "" || len(command.RequestID) > 128 || command.ServiceID == "" || command.ServiceResult == nil {
 		reply.Error = commandFailure("invalid_request", "A service result identity is required.")
@@ -533,49 +489,9 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 	}
 	// Validate the outcome before encoding it for the result fingerprint.
 	// The JSON encoder replaces invalid UTF-8 in a direct Handle call.
-	if content := command.ServiceResult.Clipboard; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.OCR; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.NFC; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.Passkey; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.BackgroundJob; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.AudioRoute; content != nil {
-		if err := content.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if content := command.ServiceResult.Location; content != nil {
-		for _, fix := range content.Fixes {
-			if err := fix.Validate(); err != nil {
-				reply.Error = commandFailure("validation", err.Error())
-				return reply
-			}
-		}
+	if err := validateServiceResultPayload(command.ServiceResult); err != nil {
+		reply.Error = commandFailure("validation", err.Error())
+		return reply
 	}
 	encoded, _ := json.Marshal(struct {
 		ServiceID string
@@ -690,23 +606,22 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 			var result Result
 			request.Service, request.ServiceValues = cloneService(&definition), maps.Clone(pending.values)
 			result, err = continuation(ctx, request, outcome)
-			if err == nil && definition.Print != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
-				err = errors.New("nativeui: print results cannot change the draft or open another task")
-			}
-			if err == nil && definition.SavePhoto != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
-				err = errors.New("nativeui: photo save results cannot change the draft or open another task")
-			}
-			if err == nil && definition.Orientation != nil && (result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != "") {
-				err = errors.New("nativeui: orientation results cannot change the draft or open another task")
-			}
-			if err == nil && definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft) {
-				err = errors.New("nativeui: background location results cannot commit or clear editor drafts")
-			}
-			if err == nil && outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft) {
-				err = errors.New("nativeui: an unsuccessful service cannot commit editor state")
-			}
-			if err == nil && result.Saved != nil && !definition.Commit {
-				err = errors.New("nativeui: a read-only service cannot commit an editor")
+			if err == nil {
+				hasTaskOrDraft := result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != ""
+				switch {
+				case definition.Print != nil && hasTaskOrDraft:
+					err = errors.New("nativeui: print results cannot change the draft or open another task")
+				case definition.SavePhoto != nil && hasTaskOrDraft:
+					err = errors.New("nativeui: photo save results cannot change the draft or open another task")
+				case definition.Orientation != nil && hasTaskOrDraft:
+					err = errors.New("nativeui: orientation results cannot change the draft or open another task")
+				case definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft):
+					err = errors.New("nativeui: background location results cannot commit or clear editor drafts")
+				case outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft):
+					err = errors.New("nativeui: an unsuccessful service cannot commit editor state")
+				case result.Saved != nil && !definition.Commit:
+					err = errors.New("nativeui: a read-only service cannot commit an editor")
+				}
 			}
 			if err == nil && result.DraftAppend != nil {
 				edit := *result.DraftAppend

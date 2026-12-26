@@ -22,22 +22,20 @@ import (
 //go:embed preview
 var previewAssets embed.FS
 
-var previewShellTemplate = template.Must(template.ParseFS(previewAssets, "preview/shell.html"))
-
-// previewUnavailable answers app requests while no build is running.
-var previewUnavailable = template.Must(template.New("unavailable").Parse(`<!doctype html>
+var (
+	previewShellTemplate = template.Must(template.ParseFS(previewAssets, "preview/shell.html"))
+	previewUnavailable   = template.Must(template.New("unavailable").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>{{.Title}}</title>
 <style>body{font:14px/1.45 system-ui,sans-serif;margin:24px}pre{white-space:pre-wrap;font:12px/1.45 ui-monospace,Menlo,monospace}</style>
 </head><body><h1>{{.Title}}</h1><p>{{.Message}}</p>{{if .Error}}<pre>{{.Error}}</pre>{{end}}</body></html>
 `))
+)
 
-// previewMaxError bounds the build output kept for the page.
-const previewMaxError = 64 << 10
+const (
+	previewMaxError  = 64 << 10
+	previewShellPath = "/__gofastr/preview"
+)
 
-const previewShellPath = "/__gofastr/preview"
-
-// previewFrame is one device choice in the shell. Width and Height are CSS
-// pixels of the viewport including the safe areas; zero means the window.
 type previewFrame struct {
 	ID         string `json:"id"`
 	Label      string `json:"label"`
@@ -54,36 +52,31 @@ var previewFrames = []previewFrame{
 }
 
 func previewFrameByID(id string) (previewFrame, bool) {
-	for _, frame := range previewFrames {
-		if frame.ID == id {
-			return frame, true
+	for _, f := range previewFrames {
+		if f.ID == id {
+			return f, true
 		}
 	}
 	return previewFrame{}, false
 }
 
-// previewStatus is what the shell shows. Build counts successful builds;
-// the shell reloads the app whenever it changes.
 type previewStatus struct {
-	State string `json:"state"` // starting, building, ready or failed
+	State string `json:"state"`
 	Build int    `json:"build"`
 	Error string `json:"error,omitempty"`
 }
 
-// previewShellOptions are the shell's starting choices.
 type previewShellOptions struct {
 	Name            string
 	Frame           string
-	FrameFixed      bool // --frame was given: ignore the tab's last choice
+	FrameFixed      bool
 	Appearance      string
 	AppearanceFixed bool
 	SafeTop         int
 	SafeBottom      int
-	Start           string // first app path
+	Start           string
 }
 
-// previewShownDoc is one document returned by a navigating native POST
-// form through the bridge, held until the framed iframe fetches its URL.
 type previewShownDoc struct {
 	status  int
 	headers [][2]string
@@ -91,29 +84,22 @@ type previewShownDoc struct {
 	at      time.Time
 }
 
-// previewServer serves the shell and its control endpoints itself and
-// proxies everything else to the running app process. It answers only
-// requests addressed to its own loopback origin.
 type previewServer struct {
-	origin string // http://127.0.0.1:port
-	host   string // 127.0.0.1:port
-	port   string
-	shell  previewShellOptions
-	client *http.Client
-	proxy  *httputil.ReverseProxy
+	origin, host, port string
+	shell              previewShellOptions
+	client             *http.Client
+	proxy              *httputil.ReverseProxy
 
 	mu          sync.Mutex
 	status      previewStatus
-	target      *url.URL // the app process; nil when none runs
-	targetToken string   // per-process secret sent in previewTokenHeader
+	target      *url.URL
+	targetToken string
 	shown       map[string]previewShownDoc
 	clients     map[chan previewStatus]struct{}
 	done        chan struct{}
 	closed      bool
 }
 
-// listenPreview binds the preview to 127.0.0.1 only. Port 0 picks a free
-// port.
 func listenPreview(port int) (net.Listener, error) {
 	if port < 0 || port > 65535 {
 		return nil, fmt.Errorf("--port must be between 0 and 65535")
@@ -127,30 +113,28 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 		return nil, fmt.Errorf("preview must listen on 127.0.0.1, not %s", addr)
 	}
 	port := strconv.Itoa(tcp.Port)
+	host := net.JoinHostPort("127.0.0.1", port)
 	s := &previewServer{
-		host:    net.JoinHostPort("127.0.0.1", port),
-		port:    port,
-		shell:   shell,
+		origin: "http://" + host, host: host, port: port, shell: shell,
 		status:  previewStatus{State: "starting"},
 		shown:   map[string]previewShownDoc{},
 		clients: map[chan previewStatus]struct{}{},
 		done:    make(chan struct{}),
 		client:  &http.Client{Timeout: 2 * time.Minute},
 	}
-	s.origin = "http://" + s.host
 	s.proxy = &httputil.ReverseProxy{
-		Rewrite: func(request *httputil.ProxyRequest) {
+		Rewrite: func(req *httputil.ProxyRequest) {
 			if target, token := s.currentTarget(); target != nil {
-				request.SetURL(target)
+				req.SetURL(target)
 				if token != "" {
-					request.Out.Header.Set(previewTokenHeader, token)
+					req.Out.Header.Set(previewTokenHeader, token)
 				} else {
-					request.Out.Header.Del(previewTokenHeader)
+					req.Out.Header.Del(previewTokenHeader)
 				}
 			}
-			request.Out.Host = request.In.Host
+			req.Out.Host = req.In.Host
 		},
-		FlushInterval:  -1, // stream server-sent events as they arrive
+		FlushInterval:  -1,
 		ModifyResponse: allowSameOriginFraming,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			s.unavailable(w, http.StatusBadGateway, "The app did not answer", "The app process is restarting or stopped. The page reloads when the next build is ready.", "")
@@ -159,8 +143,9 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 	return s, nil
 }
 
-// URL is the address to open in a browser.
-func (s *previewServer) URL() string { return s.origin + previewShellPath }
+func (s *previewServer) URL() string              { return s.origin + previewShellPath }
+func (s *previewServer) ownHost(host string) bool { return host == s.host }
+func (s *previewServer) ownOrigin(o string) bool  { return o == s.origin }
 
 func (s *previewServer) currentTarget() (*url.URL, string) {
 	s.mu.Lock()
@@ -168,19 +153,15 @@ func (s *previewServer) currentTarget() (*url.URL, string) {
 	return s.target, s.targetToken
 }
 
-// setTarget points the proxy at the app process listening on addr with
-// per-process authentication token, or at nothing when addr is "".
 func (s *previewServer) setTarget(addr, token string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	clear(s.shown)
 	if addr == "" {
-		s.target = nil
-		s.targetToken = ""
+		s.target, s.targetToken = nil, ""
 		return
 	}
-	s.target = &url.URL{Scheme: "http", Host: addr}
-	s.targetToken = token
+	s.target, s.targetToken = &url.URL{Scheme: "http", Host: addr}, token
 }
 
 func (s *previewServer) putShown(uri string, doc previewShownDoc) {
@@ -209,7 +190,6 @@ func (s *previewServer) takeShown(uri string) (previewShownDoc, bool) {
 	return doc, ok
 }
 
-// setStatus records the build state and sends it to every open shell.
 func (s *previewServer) setStatus(status previewStatus) {
 	if len(status.Error) > previewMaxError {
 		status.Error = status.Error[:previewMaxError] + "\n[output truncated]"
@@ -218,7 +198,6 @@ func (s *previewServer) setStatus(status previewStatus) {
 	defer s.mu.Unlock()
 	s.status = status
 	for client := range s.clients {
-		// Only the latest status matters: replace one a slow tab has not read.
 		select {
 		case <-client:
 		default:
@@ -233,8 +212,6 @@ func (s *previewServer) currentStatus() previewStatus {
 	return s.status
 }
 
-// close ends every event stream, so http.Server.Shutdown does not wait for
-// them.
 func (s *previewServer) close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -243,14 +220,6 @@ func (s *previewServer) close() {
 		close(s.done)
 	}
 }
-
-// ownHost reports whether a request is addressed to this server. Checking
-// Host blocks DNS rebinding: a page on another name that resolves to
-// 127.0.0.1 still sends its own name.
-func (s *previewServer) ownHost(host string) bool { return host == s.host }
-
-// ownOrigin reports whether an Origin header names this server.
-func (s *previewServer) ownOrigin(origin string) bool { return origin == s.origin }
 
 func (s *previewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !s.ownHost(r.Host) {
@@ -261,13 +230,10 @@ func (s *previewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this preview answers only "+s.origin, http.StatusForbidden)
 		return
 	}
-	path := r.URL.Path
-	if path == "/__gofastr" || strings.HasPrefix(path, "/__gofastr/") {
+	if r.URL.Path == "/__gofastr" || strings.HasPrefix(r.URL.Path, "/__gofastr/") {
 		s.control(w, r)
 		return
 	}
-	// The app's own pages. A state-changing request from another origin is
-	// refused before it reaches the app.
 	if origin := r.Header.Get("Origin"); origin != "" && !s.ownOrigin(origin) && !safeMethod(r.Method) {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return
@@ -279,9 +245,8 @@ func (s *previewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if target, _ := s.currentTarget(); target == nil {
-		status := s.currentStatus()
-		if status.State == "failed" {
-			s.unavailable(w, http.StatusServiceUnavailable, "Build failed", "Save a fix to rebuild. This page reloads when the build succeeds.", status.Error)
+		if st := s.currentStatus(); st.State == "failed" {
+			s.unavailable(w, http.StatusServiceUnavailable, "Build failed", "Save a fix to rebuild. This page reloads when the build succeeds.", st.Error)
 		} else {
 			s.unavailable(w, http.StatusServiceUnavailable, "Building", "The first build is running. This page reloads when it is ready.", "")
 		}
@@ -294,8 +259,6 @@ func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
-// control serves /__gofastr/. Endpoints that report or relay app state
-// refuse an Origin other than the preview's own.
 func (s *previewServer) control(w http.ResponseWriter, r *http.Request) {
 	setPreviewHeaders(w.Header())
 	switch r.URL.Path {
@@ -308,36 +271,30 @@ func (s *previewServer) control(w http.ResponseWriter, r *http.Request) {
 	case "/__gofastr/preview.css":
 		s.serveAsset(w, r, "preview/shell.css", "text/css; charset=utf-8")
 	case "/__gofastr/events":
-		if !s.controlAllowed(w, r, false) {
-			return
+		if s.controlAllowed(w, r, false) {
+			s.serveEvents(w, r)
 		}
-		s.serveEvents(w, r)
 	case "/__gofastr/status":
-		if !s.controlAllowed(w, r, false) {
-			return
+		if s.controlAllowed(w, r, false) {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(s.currentStatus())
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(s.currentStatus())
 	case previewBridgePath:
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		if !s.controlAllowed(w, r, true) {
-			return
+		if s.controlAllowed(w, r, true) {
+			s.relayBridge(w, r)
 		}
-		s.relayBridge(w, r)
 	default:
 		http.NotFound(w, r)
 	}
 }
 
-// controlAllowed checks Origin and Sec-Fetch-Site. requireOrigin is set for
-// requests that act on the app: browsers always send Origin on a POST.
 func (s *previewServer) controlAllowed(w http.ResponseWriter, r *http.Request, requireOrigin bool) bool {
-	origin := r.Header.Get("Origin")
-	if origin != "" && !s.ownOrigin(origin) || origin == "" && requireOrigin {
+	if origin := r.Header.Get("Origin"); origin != "" && !s.ownOrigin(origin) || origin == "" && requireOrigin {
 		http.Error(w, "cross-origin request refused", http.StatusForbidden)
 		return false
 	}
@@ -356,8 +313,6 @@ func setPreviewHeaders(header http.Header) {
 	header.Set("X-Frame-Options", "DENY")
 }
 
-// previewShellData is what shell.html renders. html/template writes Config
-// as JSON escaped for the script element that holds it.
 type previewShellData struct {
 	Name, Frame, Appearance, Start, Error, StatusText string
 	SafeTop, SafeBottom                               int
@@ -368,15 +323,9 @@ type previewShellData struct {
 func (s *previewServer) shellData() (previewShellData, error) {
 	status := s.currentStatus()
 	config := map[string]any{
-		"frames":          previewFrames,
-		"frame":           s.shell.Frame,
-		"frameFixed":      s.shell.FrameFixed,
-		"appearanceFixed": s.shell.AppearanceFixed,
-		"start":           s.shell.Start,
-		"events":          "/__gofastr/events",
-		"bridge":          previewBridgePath,
-		"build":           status.Build,
-		"status":          status,
+		"frames": previewFrames, "frame": s.shell.Frame, "frameFixed": s.shell.FrameFixed,
+		"appearanceFixed": s.shell.AppearanceFixed, "start": s.shell.Start,
+		"events": "/__gofastr/events", "bridge": previewBridgePath, "build": status.Build, "status": status,
 	}
 	text := map[string]string{"starting": "Starting…", "building": "Building…", "failed": "Build failed"}[status.State]
 	if status.State == "ready" {
@@ -418,8 +367,6 @@ func (s *previewServer) serveAsset(w http.ResponseWriter, r *http.Request, name,
 	_, _ = w.Write(content)
 }
 
-// serveEvents streams status changes as server-sent events, starting with
-// the current status.
 func (s *previewServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -466,9 +413,6 @@ func (s *previewServer) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// relayBridge hands one bridge message to the app process and returns its
-// reply. Navigating replies from native POST forms are staged for the
-// iframe to load at the reply URL, matching browsersim.Session.relay.
 func (s *previewServer) relayBridge(w http.ResponseWriter, r *http.Request) {
 	target, token := s.currentTarget()
 	if target == nil {
@@ -500,15 +444,14 @@ func (s *previewServer) relayBridge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not read bridge reply", http.StatusBadGateway)
 		return
 	}
+	w.Header().Set("Content-Type", "application/json")
 	if resp.StatusCode == http.StatusOK {
 		if navReply, handled := s.stageNavigationReply(raw); handled {
-			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
 			_, _ = w.Write(navReply)
 			return
 		}
 	}
-	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(resp.StatusCode)
 	_, _ = w.Write(raw)
 }
@@ -526,26 +469,24 @@ func (s *previewServer) stageNavigationReply(raw []byte) ([]byte, bool) {
 	if json.Unmarshal(raw, &reply) != nil || !reply.Navigate || reply.Error != "" {
 		return nil, false
 	}
-	target, err := url.Parse(reply.URL)
-	if err != nil || target.Path == "" {
-		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation reply URL"})
+	navErr := func(msg string) ([]byte, bool) {
+		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": msg})
 		return out, true
 	}
-	if target.Scheme != "" || target.Host != "" {
-		if target.Scheme+"://"+target.Host != s.origin {
-			out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "off-origin navigation reply refused"})
-			return out, true
-		}
+	target, err := url.Parse(reply.URL)
+	if err != nil || target.Path == "" {
+		return navErr("invalid navigation reply URL")
+	}
+	if (target.Scheme != "" || target.Host != "") && target.Scheme+"://"+target.Host != s.origin {
+		return navErr("off-origin navigation reply refused")
 	}
 	uri := target.RequestURI()
 	if !strings.HasPrefix(uri, "/") || uri == "/__gofastr" || strings.HasPrefix(uri, "/__gofastr/") {
-		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation path"})
-		return out, true
+		return navErr("invalid navigation path")
 	}
 	body, err := base64.StdEncoding.DecodeString(reply.Body)
 	if err != nil {
-		out, _ := json.Marshal(map[string]any{"id": reply.ID, "error": "invalid navigation body encoding"})
-		return out, true
+		return navErr("invalid navigation body encoding")
 	}
 	status := reply.Status
 	if status == 0 {
@@ -569,8 +510,8 @@ func (s *previewServer) serveShown(w http.ResponseWriter, doc previewShownDoc) {
 	}
 	_ = allowSameOriginFraming(&http.Response{Header: header})
 	for name, values := range header {
-		for _, value := range values {
-			w.Header().Add(name, value)
+		for _, v := range values {
+			w.Header().Add(name, v)
 		}
 	}
 	w.WriteHeader(doc.status)
@@ -579,7 +520,6 @@ func (s *previewServer) serveShown(w http.ResponseWriter, doc previewShownDoc) {
 
 func (s *previewServer) unavailable(w http.ResponseWriter, code int, title, message, detail string) {
 	setPreviewHeaders(w.Header())
-	// The shell frames this page, so it may be framed by its own origin.
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'")
 	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -587,39 +527,26 @@ func (s *previewServer) unavailable(w http.ResponseWriter, code int, title, mess
 	_ = previewUnavailable.Execute(w, map[string]string{"Title": title, "Message": message, "Error": detail})
 }
 
-// allowSameOriginFraming lets the shell frame the app's pages. Apps
-// usually forbid all framing (frame-ancestors 'none', X-Frame-Options
-// DENY); the preview allows its own origin instead and changes nothing
-// else in the policy. It also drops Strict-Transport-Security.
 func allowSameOriginFraming(resp *http.Response) error {
 	for _, name := range []string{"Content-Security-Policy", "Content-Security-Policy-Report-Only"} {
-		values := resp.Header.Values(name)
-		if len(values) == 0 {
-			continue
-		}
-		rewritten := make([]string, 0, len(values))
-		for _, value := range values {
-			rewritten = append(rewritten, sameOriginFrameAncestors(value))
-		}
-		resp.Header.Del(name)
-		for _, value := range rewritten {
-			resp.Header.Add(name, value)
+		if values := resp.Header.Values(name); len(values) > 0 {
+			resp.Header.Del(name)
+			for _, v := range values {
+				resp.Header.Add(name, sameOriginFrameAncestors(v))
+			}
 		}
 	}
 	if resp.Header.Get("X-Frame-Options") != "" {
 		resp.Header.Set("X-Frame-Options", "SAMEORIGIN")
 	}
-	// The preview is plain HTTP on a loopback address; a browser must not
-	// remember an HTTPS-only rule for it.
 	resp.Header.Del("Strict-Transport-Security")
 	return nil
 }
 
 func sameOriginFrameAncestors(policy string) string {
 	directives := strings.Split(policy, ";")
-	for i, directive := range directives {
-		fields := strings.Fields(directive)
-		if len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
+	for i, d := range directives {
+		if fields := strings.Fields(d); len(fields) > 0 && strings.EqualFold(fields[0], "frame-ancestors") {
 			directives[i] = " frame-ancestors 'self'"
 			if i == 0 {
 				directives[i] = "frame-ancestors 'self'"
@@ -629,7 +556,6 @@ func sameOriginFrameAncestors(policy string) string {
 	return strings.Join(directives, ";")
 }
 
-// shutdownPreview stops the HTTP server, ending open event streams first.
 func shutdownPreview(server *http.Server, s *previewServer) error {
 	s.close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

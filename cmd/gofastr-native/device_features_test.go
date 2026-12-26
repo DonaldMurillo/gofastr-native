@@ -3,73 +3,60 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/xml"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/DonaldMurillo/gofastr-native/extension"
 )
+
+func assertInvalidUsageFlag(t *testing.T, flagName string) {
+	t.Helper()
+	for _, purpose := range []string{strings.Repeat("x", 513), "bad\x00purpose", "bad\npurpose", string([]byte{0xff})} {
+		if stdout, _ := assertCLI(t, 2, flagName, "build", "--platform", "ios-sim", "--pkg", "./examples/notes/notesnative", flagName, purpose, "--dry-run"); stdout != "" {
+			t.Fatalf("invalid %s produced stdout: %s", flagName, stdout)
+		}
+	}
+}
 
 func TestSignInWithAppleRequiresNativeIOSAndProvisionedEntitlement(t *testing.T) {
 	a := nativeApp(t)
 	a.SignInWithApple = true
-	if err := validateDeviceFeatures(a, "ios-sim"); err != nil {
-		t.Fatal(err)
+	if err := validateDeviceFeatures(a, "ios-sim"); err != nil || validateDeviceFeatures(a, "android-emu") == nil {
+		t.Fatalf("validate failed: %v", err)
 	}
-	if validateDeviceFeatures(a, "android-emu") == nil {
-		t.Fatal("Android accepted --sign-in-with-apple")
-	}
-	plist, err := render("templates/ios/Info.plist.tmpl", a)
-	if err != nil || !bytes.Contains(plist, []byte("<key>GofastrSignInWithApple</key><true/>")) {
-		t.Fatalf("missing app plist configuration: %v", err)
-	}
-	signed := entitlementSet{entSignInWithApple: []string{"Default"}}
-	f := newFakeProfile(a.ID)
+	assertContainsAll(t, "Info.plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "<key>GofastrSignInWithApple</key><true/>")
+	signed, f := entitlementSet{entSignInWithApple: []string{"Default"}}, newFakeProfile(a.ID)
 	if signed.allowedBy(parsedFake(t, f)) == nil {
-		t.Fatal("profile without Sign in with Apple grants the entitlement")
+		t.Fatal("profile without Sign in with Apple granted entitlement")
 	}
 	f.appleSignIn = []string{"Default"}
-	if err := signed.allowedBy(parsedFake(t, f)); err != nil {
-		t.Fatal(err)
-	}
+	must(t, signed.allowedBy(parsedFake(t, f)))
 }
 
 func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 	a := nativeApp(t)
 	a.NetworkStatus = true
-	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
-		t.Fatal(err)
+	if err := validateDeviceFeatures(a, "android-emu"); err != nil || validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatalf("network validation: %v", err)
 	}
-	if validateDeviceFeatures(a, "ios-sim") == nil {
-		t.Fatal("network accepted on iOS")
-	}
-	networkManifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
-	if err != nil || !bytes.Contains(networkManifest, []byte("ACCESS_NETWORK_STATE")) {
-		t.Fatalf("network permission missing: %v", err)
-	}
-	bootstrap, err := render("templates/android/NativeActivity.java.tmpl", a)
-	if err != nil || !bytes.Contains(bootstrap, []byte("networkStatusEnabled() { return true; }")) {
-		t.Fatalf("network bootstrap missing: %v", err)
-	}
+	assertContainsAll(t, "network manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)), "ACCESS_NETWORK_STATE")
+	assertContainsAll(t, "network bootstrap", string(renderAndroidTemplate(t, "templates/android/NativeActivity.java.tmpl", a)), "networkStatusEnabled() { return true; }")
 	a.Renderer = "webview"
-	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
-		t.Fatal(err)
-	}
-	webManifest, err := render("templates/android/AndroidManifest.xml.tmpl", a)
-	if err != nil || bytes.Count(webManifest, []byte("ACCESS_NETWORK_STATE")) != 1 {
-		t.Fatalf("WebView network permission missing or duplicated: %v", err)
+	must(t, validateDeviceFeatures(a, "android-emu"))
+	if bytes.Count(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a), []byte("ACCESS_NETWORK_STATE")) != 1 {
+		t.Fatal("WebView network permission missing or duplicated")
 	}
 	a.NetworkStatus = false
-	webManifest, _ = render("templates/android/AndroidManifest.xml.tmpl", a)
-	if bytes.Contains(webManifest, []byte("ACCESS_NETWORK_STATE")) {
-		t.Fatal("WebView network permission requires an opt-in")
-	}
+	assertNotContainsAny(t, "webview opt-out", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)), "ACCESS_NETWORK_STATE")
 	a.Renderer = "native"
-	if err := validateDeviceFeatures(a, "android-emu"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, validateDeviceFeatures(a, "android-emu"))
 	a.Widgets = true
 	if validateDeviceFeatures(a, "android-emu") == nil {
 		t.Fatal("widget without scheme accepted")
@@ -78,62 +65,30 @@ func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 	if validateDeviceFeatures(a, "ios-sim") == nil {
 		t.Fatal("iOS widget without group accepted")
 	}
-	a.AppGroup = "group.dev.gofastr.test"
-	a.ReceiveShares, a.SecureStorage = true, true
+	a.AppGroup, a.ReceiveShares, a.SecureStorage = "group.dev.gofastr.test", true, true
 	if validateDeviceFeatures(a, "ios-sim") == nil {
 		t.Fatal("iOS biometrics without purpose accepted")
 	}
 	a.BiometricUsage = "Authenticate to read the demo secret."
-	if err := validateDeviceFeatures(a, "ios-sim"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, validateDeviceFeatures(a, "ios-sim"))
 	for _, name := range []string{"templates/android/AndroidManifest.xml.tmpl", "templates/android/widget.xml.tmpl", "templates/ios/Info.plist.tmpl", "templates/ios/ShareExtension.plist.tmpl", "templates/ios/WidgetExtension.plist.tmpl", "templates/ios/DeviceFeatures.entitlements.tmpl"} {
-		content, err := render(name, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wellFormed(t, name, content)
+		wellFormed(t, name, renderAndroidTemplate(t, name, a))
 	}
-	manifest, _ := render("templates/android/AndroidManifest.xml.tmpl", a)
 	const receiveShareAction = `android:name="android.intent.action.SEND"`
-	for _, expected := range []string{receiveShareAction, "USE_BIOMETRIC", "HomeWidget", "@xml/gofastr_widget"} {
-		if !bytes.Contains(manifest, []byte(expected)) {
-			t.Error("missing", expected)
-		}
-	}
+	assertContainsAll(t, "manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)), receiveShareAction, "USE_BIOMETRIC", "HomeWidget", "@xml/gofastr_widget")
 	plain := nativeApp(t)
-	manifest, _ = render("templates/android/AndroidManifest.xml.tmpl", plain)
-	for _, absent := range []string{"ACCESS_NETWORK_STATE", receiveShareAction, "USE_BIOMETRIC", "HomeWidget"} {
-		if bytes.Contains(manifest, []byte(absent)) {
-			t.Error("unsolicited feature", absent)
-		}
-	}
+	assertNotContainsAny(t, "plain manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", plain)), "ACCESS_NETWORK_STATE", receiveShareAction, "USE_BIOMETRIC", "HomeWidget")
 	a.BackgroundRefresh = true
-	if validateDeviceFeatures(a, "go") == nil {
-		t.Fatal("background refresh accepted without a mobile platform")
+	if validateDeviceFeatures(a, "go") == nil || validateDeviceFeatures(a, "ios-device") != nil {
+		t.Fatal("background refresh validation mismatch")
 	}
-	if err := validateDeviceFeatures(a, "ios-device"); err != nil {
-		t.Fatal(err)
-	}
-	plist, _ := render("templates/ios/Info.plist.tmpl", a)
+	plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
 	wellFormed(t, "Info.plist", plist)
-	host, _ := render("templates/ios/NativeApp.swift.tmpl", a)
-	for _, expected := range [][]byte{[]byte("<key>GofastrBackgroundRefresh</key><string>" + a.ID + ".refresh</string>"), []byte("BGTaskSchedulerPermittedIdentifiers"), []byte("<string>fetch</string>")} {
-		if !bytes.Contains(plist, expected) {
-			t.Errorf("Info.plist omits %s", expected)
-		}
-	}
-	if !bytes.Contains(host, []byte("GofastrBackgroundRefresh.register(ready: renderer.afterStart")) || !bytes.Contains(host, []byte(a.Prefix+"CancelBackgroundRefresh()")) {
-		t.Error("app delegate does not register background refresh")
-	}
-	plain = nativeApp(t)
-	plist, _ = render("templates/ios/Info.plist.tmpl", plain)
-	host, _ = render("templates/ios/NativeApp.swift.tmpl", plain)
-	if bytes.Contains(plist, []byte("UIBackgroundModes")) || bytes.Contains(host, []byte("BackgroundRefresh")) {
-		t.Error("unsolicited background refresh")
-	}
-	a.BackgroundRefresh = false
-	a.Renderer = "webview"
+	assertContainsAll(t, "bg plist", string(plist), "<key>GofastrBackgroundRefresh</key><string>"+a.ID+".refresh</string>", "BGTaskSchedulerPermittedIdentifiers", "<string>fetch</string>")
+	assertContainsAll(t, "bg host", string(renderAndroidTemplate(t, "templates/ios/NativeApp.swift.tmpl", a)), "GofastrBackgroundRefresh.register(ready: renderer.afterStart", a.Prefix+"CancelBackgroundRefresh()")
+	assertNotContainsAny(t, "plain plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", plain)), "UIBackgroundModes")
+	assertNotContainsAny(t, "plain host", string(renderAndroidTemplate(t, "templates/ios/NativeApp.swift.tmpl", plain)), "BackgroundRefresh")
+	a.BackgroundRefresh, a.Renderer = false, "webview"
 	if validateDeviceFeatures(a, "android-emu") == nil {
 		t.Fatal("native flags accepted by WebView")
 	}
@@ -142,63 +97,39 @@ func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
 func TestPushOptIn(t *testing.T) {
 	a := nativeApp(t)
 	for _, name := range []string{"templates/ios/Info.plist.tmpl", "templates/ios/DeviceFeatures.entitlements.tmpl"} {
-		plain, err := render(name, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if bytes.Contains(plain, []byte("GofastrPush")) || bytes.Contains(plain, []byte("aps-environment")) {
-			t.Fatal("push enabled without opt-in")
-		}
+		assertNotContainsAny(t, name, string(renderAndroidTemplate(t, name, a)), "GofastrPush", "aps-environment")
 		a.Push = true
-		content, err := render(name, a)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wellFormed(t, name, content)
-		if !bytes.Contains(content, []byte("GofastrPush")) && !bytes.Contains(content, []byte("<key>aps-environment</key><string>development</string>")) {
-			t.Fatal("missing push opt-in")
+		c := renderAndroidTemplate(t, name, a)
+		wellFormed(t, name, c)
+		if !bytes.Contains(c, []byte("GofastrPush")) && !bytes.Contains(c, []byte("<key>aps-environment</key><string>development</string>")) {
+			t.Fatalf("missing push opt-in in %s", name)
 		}
 		a.Push = false
 	}
 	for _, enabled := range []bool{false, true} {
 		a.Push = enabled
-		swift, err := render("templates/ios/NativeApp.swift.tmpl", a)
-		if err != nil {
-			t.Fatal(err)
-		}
+		swift := renderAndroidTemplate(t, "templates/ios/NativeApp.swift.tmpl", a)
 		for _, hook := range []string{"didRegisterForRemoteNotificationsWithDeviceToken", "didFailToRegisterForRemoteNotificationsWithError", "GofastrPush.handleSceneNotificationResponse(response)"} {
 			if bytes.Contains(swift, []byte(hook)) != enabled {
-				t.Fatalf("push enabled=%t: unexpected Swift hook state for %s", enabled, hook)
+				t.Fatalf("push=%t hook %s mismatch", enabled, hook)
 			}
 		}
-		for _, hook := range []string{"GofastrPush.prepare()", "options.notificationResponse", "GofastrNotifications.handleSceneNotificationResponse(response)"} {
-			if !bytes.Contains(swift, []byte(hook)) {
-				t.Fatalf("local notification hook %s must be installed unconditionally", hook)
-			}
-		}
+		assertContainsAll(t, "local notification hooks", string(swift), "GofastrPush.prepare()", "options.notificationResponse", "GofastrNotifications.handleSceneNotificationResponse(response)")
 	}
 	a.Push = true
 	var plan bytes.Buffer
-	if _, err := buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, filepath.Join(t.TempDir(), "push")); err != nil {
-		t.Fatal(err)
+	if _, err := buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, filepath.Join(t.TempDir(), "push")); err != nil || !strings.Contains(plan.String(), "__TEXT -Xlinker __entitlements") {
+		t.Fatalf("sim APNs entitlements: %v", err)
 	}
-	if !strings.Contains(plan.String(), "__TEXT -Xlinker __entitlements") {
-		t.Fatal("simulator APNs entitlements are not embedded")
-	}
-	if err := validateDeviceFeatures(a, "ios-sim"); err != nil {
-		t.Fatal(err)
-	}
-	if validateDeviceFeatures(a, "android-emu") == nil {
-		t.Fatal("iOS-only push accepted on Android")
+	if validateDeviceFeatures(a, "ios-sim") != nil || validateDeviceFeatures(a, "android-emu") == nil {
+		t.Fatal("push platform validation mismatch")
 	}
 	a.Renderer = "webview"
 	if validateDeviceFeatures(a, "ios-sim") == nil {
 		t.Fatal("native push accepted on WebView")
 	}
-	for _, environment := range []string{"development", "production"} {
-		if err := (entitlementSet{"aps-environment": environment}).allowedBy(provisioningProfile{APSEnvironment: environment}); err != nil {
-			t.Fatal(err)
-		}
+	for _, env := range []string{"development", "production"} {
+		must(t, (entitlementSet{"aps-environment": env}).allowedBy(provisioningProfile{APSEnvironment: env}))
 	}
 	if (entitlementSet{"aps-environment": "development"}).allowedBy(provisioningProfile{}) == nil {
 		t.Fatal("ungranted APNs entitlement accepted")
@@ -207,41 +138,21 @@ func TestPushOptIn(t *testing.T) {
 
 func TestIOSFeatureExtensionPlanKeepsExecutablesAndKeychainSeparate(t *testing.T) {
 	a := nativeApp(t)
-	a.ReceiveShares, a.Widgets, a.SecureStorage = true, true, true
-	a.AppGroup, a.URLScheme = "group.dev.gofastr.features", "feature-test"
+	a.ReceiveShares, a.Widgets, a.SecureStorage, a.AppGroup, a.URLScheme = true, true, true, "group.dev.gofastr.features", "feature-test"
 	var plan bytes.Buffer
-	directory := filepath.Join(t.TempDir(), "unwritten")
-	if err := buildIOSFeatureExtensions(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, directory, filepath.Join(directory, "Features.app"), "<sdk>", "arm64-apple-ios16.0-simulator"); err != nil {
-		t.Fatal(err)
-	}
-	for _, expected := range []string{"-application-extension", "-Xlinker -e -Xlinker _NSExtensionMain", "GofastrShareViewController.swift", "GofastrWidgetExtension.swift", "PlugIns", "--entitlements"} {
-		if !strings.Contains(plan.String(), expected) {
-			t.Error("extension plan omits", expected)
-		}
-	}
-	if strings.Contains(plan.String(), "-framework Notesnative") {
-		t.Fatal("extension links the Go runtime")
-	}
-	if _, err := os.Stat(directory); !os.IsNotExist(err) {
-		t.Fatal("dry run wrote extension output")
-	}
-	content, _ := render("templates/ios/DeviceFeatures.entitlements.tmpl", a)
-	if !bytes.Contains(content, []byte("keychain-access-groups")) {
-		t.Fatal("host has no private Keychain group")
-	}
+	dir := filepath.Join(t.TempDir(), "unwritten")
+	must(t, buildIOSFeatureExtensions(&runner{ctx: context.Background(), dryRun: true, out: &plan}, a, dir, filepath.Join(dir, "Features.app"), "<sdk>", "arm64-apple-ios16.0-simulator"))
+	assertContainsAll(t, "extension plan", plan.String(), "-application-extension", "-Xlinker -e -Xlinker _NSExtensionMain", "GofastrShareViewController.swift", "GofastrWidgetExtension.swift", "PlugIns", "--entitlements")
+	assertNotContainsAny(t, "extension plan", plan.String(), "-framework Notesnative")
+	assertNotExists(t, dir)
+	assertContainsAll(t, "host entitlements", string(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)), "keychain-access-groups")
 	a.SecureStorage = false
-	content, _ = render("templates/ios/DeviceFeatures.entitlements.tmpl", a)
-	if bytes.Contains(content, []byte("keychain-access-groups")) || bytes.Contains(content, []byte("application-identifier")) {
-		t.Fatal("extension inherits host secret access")
-	}
+	assertNotContainsAny(t, "extension entitlements", string(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)), "keychain-access-groups", "application-identifier")
 }
 
-// macOS refuses to start a simulator app whose ad hoc signature claims
-// keychain-access-groups, so the host's entitlements belong in the section the
-// simulator reads and never in the signature.
 func TestIOSSimulatorHostEntitlementsAreLinkedNotSigned(t *testing.T) {
 	const linked = "__TEXT -Xlinker __entitlements"
-	for _, test := range []struct {
+	for _, tc := range []struct {
 		name string
 		set  func(*app)
 		want bool
@@ -251,28 +162,25 @@ func TestIOSSimulatorHostEntitlementsAreLinkedNotSigned(t *testing.T) {
 		{"app group", func(a *app) { a.AppGroup = "group.dev.gofastr.features" }, true},
 		{"push", func(a *app) { a.Push = true }, true},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			a := nativeApp(t)
-			test.set(&a)
+			tc.set(&a)
 			var out bytes.Buffer
-			if _, err := buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &out}, a, filepath.Join(t.TempDir(), "sim")); err != nil {
-				t.Fatal(err)
-			}
-			if got := strings.Contains(out.String(), linked); got != test.want {
-				t.Errorf("linked entitlements = %t, want %t", got, test.want)
+			mustVal(buildIOS(&runner{ctx: context.Background(), dryRun: true, out: &out}, a, filepath.Join(t.TempDir(), "sim")))(t)
+			if strings.Contains(out.String(), linked) != tc.want {
+				t.Errorf("linked entitlements mismatch")
 			}
 			signed := false
-			for _, line := range strings.Split(out.String(), "\n") {
-				if !strings.Contains(line, "$ codesign ") {
-					continue
-				}
-				signed = true
-				if strings.Contains(line, "--entitlements") {
-					t.Errorf("the ad hoc signature claims entitlements: %s", line)
+			for line := range strings.SplitSeq(out.String(), "\n") {
+				if strings.Contains(line, "$ codesign ") {
+					signed = true
+					if strings.Contains(line, "--entitlements") {
+						t.Errorf("ad hoc signature claims entitlements: %s", line)
+					}
 				}
 			}
 			if !signed {
-				t.Error("the plan never signs the bundle")
+				t.Error("plan never signs bundle")
 			}
 		})
 	}
@@ -284,21 +192,11 @@ func TestAndroidWidgetResourcesCompileAndLink(t *testing.T) {
 		t.Skip(err)
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
-	a.Widgets, a.ReceiveShares, a.SecureStorage = true, true, true
-	a.URLScheme, a.BiometricUsage = "feature-test", "Read a demo secret."
-	dir := t.TempDir()
-	r := &runner{ctx: context.Background(), out: io.Discard}
-	resources, err := prepareAndroidFeatureResources(r, sdk, a, dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	manifest := filepath.Join(dir, "AndroidManifest.xml")
-	if err := writeRendered("templates/android/AndroidManifest.xml.tmpl", manifest, a); err != nil {
-		t.Fatal(err)
-	}
-	if err := r.run("link feature resources", sdk.tool("aapt2"), append([]string{"link", "-o", filepath.Join(dir, "features.apk"), "--manifest", manifest, "-I", sdk.androidJar}, resources...)...); err != nil {
-		t.Fatal(err)
-	}
+	a.Widgets, a.ReceiveShares, a.SecureStorage, a.URLScheme, a.BiometricUsage = true, true, true, "feature-test", "Read a demo secret."
+	dir, r := t.TempDir(), &runner{ctx: context.Background(), out: io.Discard}
+	resources, manifest := mustVal(prepareAndroidFeatureResources(r, sdk, a, dir))(t), filepath.Join(dir, "AndroidManifest.xml")
+	must(t, writeRendered("templates/android/AndroidManifest.xml.tmpl", manifest, a))
+	must(t, r.run("link feature resources", sdk.tool("aapt2"), append([]string{"link", "-o", filepath.Join(dir, "features.apk"), "--manifest", manifest, "-I", sdk.androidJar}, resources...)...))
 }
 
 func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
@@ -309,26 +207,397 @@ func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
 		t.Skip("Xcode toolchain unavailable")
 	}
 	a := nativeApp(t)
-	a.ReceiveShares, a.Widgets = true, true
-	a.AppGroup, a.URLScheme = "group.dev.gofastr.featuretest", "feature-test"
-	var output bytes.Buffer
-	t.Cleanup(func() { t.Log(output.String()) })
-	r := &runner{ctx: context.Background(), out: &output}
+	a.ReceiveShares, a.Widgets, a.AppGroup, a.URLScheme = true, true, "group.dev.gofastr.featuretest", "feature-test"
+	var out bytes.Buffer
+	t.Cleanup(func() { t.Log(out.String()) })
+	r := &runner{ctx: context.Background(), out: &out}
 	sdk, err := r.output("find simulator SDK", "", "xcrun", "--sdk", "iphonesimulator", "--show-sdk-path")
 	if err != nil {
 		t.Skip(err)
 	}
 	dir := t.TempDir()
-	if err := buildIOSFeatureExtensions(r, a, dir, filepath.Join(dir, "FeatureTest.app"), sdk, simArch()+"-apple-ios16.0-simulator"); err != nil {
-		t.Fatal(err)
-	}
+	must(t, buildIOSFeatureExtensions(r, a, dir, filepath.Join(dir, "FeatureTest.app"), sdk, simArch()+"-apple-ios16.0-simulator"))
 	for _, name := range []string{"Share", "Widget"} {
 		bundle := filepath.Join(dir, "FeatureTest.app", "PlugIns", name+".appex")
-		if info, err := os.Stat(filepath.Join(bundle, name)); err != nil || info.Size() == 0 {
-			t.Fatalf("missing compiled %s extension: %v", name, err)
+		if info := mustVal(os.Stat(filepath.Join(bundle, name)))(t); info.Size() == 0 {
+			t.Fatalf("empty %s extension", name)
 		}
-		if err := r.run("verify extension signature", "codesign", "--verify", "--strict", bundle); err != nil {
-			t.Fatal(err)
+		must(t, r.run("verify extension signature", "codesign", "--verify", "--strict", bundle))
+	}
+}
+
+func TestURLSchemePackagingIsOptIn(t *testing.T) {
+	a := nativeApp(t)
+	for _, scheme := range []string{"", "notes-demo", "dev.gofastr.notes"} {
+		a.URLScheme = scheme
+		plist, swift := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a), renderAndroidTemplate(t, "templates/ios/App.swift.tmpl", a)
+		wellFormed(t, "deep-link Info.plist", plist)
+		assertContainsAll(t, "lifecycle", string(swift), "sceneDidEnterBackground", "renderer.checkpoint()")
+		if bytes.Contains(plist, []byte("CFBundleURLTypes")) != (scheme != "") || bytes.Contains(swift, []byte("renderer.openURL(url)")) != (scheme != "") {
+			t.Fatalf("deep-link registration not opt-in for %q", scheme)
+		}
+		if scheme != "" {
+			assertContainsAll(t, "deep-link swift", string(swift), "options.urlContexts", "openURLContexts", `guard url.scheme == "`+scheme+`"`, "renderer.openURL(url)")
+			if !bytes.Contains(plist, []byte("<string>"+scheme+"</string>")) || bytes.Count(swift, []byte("\n")) > 85 {
+				t.Fatal("deep-link scheme missing or bootstrap too large")
+			}
 		}
 	}
+}
+
+func TestAndroidAppLinkPackaging(t *testing.T) {
+	a := nativeApp(t).forAndroid(36)
+	a.URLScheme = "notes-demo"
+	hosts := []string{"links.example.org", "xn--bcher-kva.example"}
+	for _, enabled := range []bool{false, true} {
+		if enabled {
+			a.AppLinkHosts = hosts
+		}
+		manifest := renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)
+		var parsed struct {
+			Filters []struct {
+				Verify bool `xml:"autoVerify,attr"`
+				Action struct {
+					Name string `xml:"name,attr"`
+				} `xml:"action"`
+				Categories []struct {
+					Name string `xml:"name,attr"`
+				} `xml:"category"`
+				Data []struct {
+					Host   string `xml:"host,attr"`
+					Scheme string `xml:"scheme,attr"`
+				} `xml:"data"`
+			} `xml:"application>activity>intent-filter"`
+		}
+		must(t, xml.Unmarshal(manifest, &parsed))
+		var registered []string
+		for _, f := range parsed.Filters {
+			if !f.Verify {
+				continue
+			}
+			if f.Action.Name != "android.intent.action.VIEW" || len(f.Categories) != 2 ||
+				f.Categories[0].Name != "android.intent.category.DEFAULT" || f.Categories[1].Name != "android.intent.category.BROWSABLE" ||
+				len(f.Data) != 3 || f.Data[0].Scheme != "https" || f.Data[1].Scheme != "http" || f.Data[2].Host == "" {
+				t.Fatalf("wrong App Link filter: %+v", f)
+			}
+			registered = append(registered, f.Data[2].Host)
+		}
+		if !slices.Equal(registered, a.AppLinkHosts) || !bytes.Contains(manifest, []byte(`android:scheme="notes-demo"`)) {
+			t.Fatalf("hosts=%v want=%v", registered, a.AppLinkHosts)
+		}
+		if bytes.Contains(renderAndroidTemplate(t, "templates/android/MainActivity.java.tmpl", a), []byte(`Arrays.asList("links.example.org", "xn--bcher-kva.example")`)) != enabled {
+			t.Fatalf("host allowlist mismatch")
+		}
+	}
+}
+
+func TestAppLinkHostValidation(t *testing.T) {
+	if hosts, err := parseAppLinkHosts("links.example.org, xn--bcher-kva.example,links.example.org"); err != nil || !slices.Equal(hosts, []string{"links.example.org", "xn--bcher-kva.example"}) {
+		t.Fatalf("hosts = %v, %v", hosts, err)
+	}
+	for _, invalid := range []string{"HTTPS://example.org", "EXAMPLE.org", "*.example.org", "example.org.", "example.org:443",
+		"example.org/path", "example..org", "bad-.org", "user@example.org", `"injected.org`, "localhost", "127.0.0.1", "example.1org",
+		"example.org,", strings.Repeat("a", 64) + ".org"} {
+		if _, err := parseAppLinkHosts(invalid); err == nil {
+			t.Errorf("accepted invalid host %q", invalid)
+		}
+	}
+	for _, flags := range [][]string{
+		{"--platform", "ios-sim", "--renderer", "webview", "--app-link-hosts", "example.org"},
+		{"--platform", "ios-sim", "--renderer", "native", "--app-link-hosts", "*.example.org"},
+		{"--platform", "android", "--renderer", "webview", "--app-link-hosts", "example.org"},
+		{"--platform", "android", "--renderer", "native", "--app-link-hosts", "*.example.org"},
+	} {
+		if stdout, _ := assertCLI(t, 2, "--app-link-hosts", append([]string{"build", "--pkg", "./unused", "--dry-run"}, flags...)...); stdout != "" {
+			t.Fatalf("invalid hosts produced stdout: %s", stdout)
+		}
+	}
+}
+
+func TestIOSUniversalLinkPackaging(t *testing.T) {
+	a := nativeApp(t)
+	a.URLScheme = "notes-demo"
+	for _, hosts := range [][]string{nil, {"links.example.org", "xn--bcher-kva.example"}} {
+		a.AppLinkHosts = hosts
+		ent := mustVal(parseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)))(t)
+		var want []string
+		for _, h := range hosts {
+			want = append(want, "applinks:"+h)
+		}
+		got, present := ent[entAssociatedDomains]
+		if domains, _ := got.([]string); !slices.Equal(domains, want) || present != (len(hosts) != 0) {
+			t.Fatalf("associated domains = %v, want %v", got, want)
+		}
+		swift := renderAndroidTemplate(t, "templates/ios/App.swift.tmpl", a)
+		for _, tok := range []string{`appLinkHosts = ["links.example.org", "xn--bcher-kva.example"]`, "options.userActivities.forEach { renderer.openUniversalLink($0, allowedHosts: appLinkHosts) }", "continue userActivity: NSUserActivity", "renderer.openUniversalLink(userActivity, allowedHosts: appLinkHosts)"} {
+			if bytes.Contains(swift, []byte(tok)) != (len(hosts) != 0) {
+				t.Errorf("Universal Link token %q mismatch for %v", tok, hosts)
+			}
+		}
+		assertContainsAll(t, "custom scheme", string(swift), "renderer.openURL(url)")
+	}
+}
+
+func TestURLSchemeCLIValidation(t *testing.T) {
+	for _, scheme := range []string{"https", "file", "javascript", "gofastr", "BadScheme", "notes://", "notes_demo", "a\x00b", strings.Repeat("n", 65)} {
+		if stdout, _ := assertCLI(t, 2, "--url-scheme", "build", "--platform", "ios-sim", "--renderer", "native", "--pkg", "./examples/notes/notesnative", "--url-scheme", scheme, "--dry-run"); stdout != "" {
+			t.Fatalf("unsafe scheme %q stdout: %s", scheme, stdout)
+		}
+	}
+	assertCLI(t, 2, "--renderer native", "build", "--platform", "ios-sim", "--pkg", "./examples/notes/notesmobile", "--url-scheme", "notes-demo", "--dry-run")
+}
+
+func TestInspectRecognizesOpenURLCapability(t *testing.T) {
+	if !slices.Contains(inspectCapabilities, "open-url/v1") {
+		t.Fatal("inspect drops open-url capability")
+	}
+	for _, p := range inspectProfiles() {
+		want := ""
+		if slices.Contains([]string{"android", "android-webview", "uikit", "appkit", "win32", "gtk", "windows-gpu"}, p.Name) {
+			want = "available"
+		}
+		if p.Caps["open-url/v1"] != want {
+			t.Fatalf("%s open-url/v1 = %q, want %q", p.Name, p.Caps["open-url/v1"], want)
+		}
+	}
+}
+
+func TestIOSSceneLifecycle(t *testing.T) {
+	for _, renderer := range []string{"native", ""} {
+		a := nativeApp(t)
+		a.Renderer = renderer
+		var swift []byte
+		if renderer == "" {
+			swift = mustVal(templates.ReadFile("templates/ios/App.swift.tmpl"))(t)
+		} else {
+			swift = renderAndroidTemplate(t, "templates/ios/App.swift.tmpl", a)
+		}
+		winExpr := "UIWindow(windowScene: scene)"
+		if renderer == "native" {
+			winExpr = "renderer.makeWindow(scene: scene)"
+			launch, start, scene := bytes.Index(swift, []byte("didFinishLaunchingWithOptions")), bytes.Index(swift, []byte("renderer.start()")), bytes.Index(swift, []byte("final class SceneDelegate"))
+			if launch < 0 || start < launch || start > scene {
+				t.Error("native host must start backend in didFinishLaunching before SceneDelegate")
+			}
+		}
+		assertContainsAll(t, renderer+" swift", string(swift), "final class SceneDelegate: UIResponder, UIWindowSceneDelegate", "willConnectTo session: UISceneSession", winExpr)
+		assertNotContainsAny(t, renderer+" swift", string(swift), "UIScreen.main")
+		plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+		wellFormed(t, "scene Info.plist", plist)
+		assertContainsAll(t, "scene Info.plist", string(plist), "<key>UIApplicationSceneManifest</key>", "<key>UIApplicationSupportsMultipleScenes</key>\n\t\t<false/>", "<string>GofastrHost.SceneDelegate</string>", "<key>UIWindowSceneSessionRoleApplication</key>")
+	}
+	custom := nativeApp(t)
+	custom.HostTemplate = "custom/App.swift.tmpl"
+	assertContainsAll(t, "custom Info.plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", custom)), "<string>GofastrHost.SceneDelegate</string>")
+}
+
+func TestLocationFlagsAndValidation(t *testing.T) {
+	for _, tc := range []struct {
+		name, platform, renderer string
+		flags                    []string
+		want                     string
+	}{
+		{"simulator", "ios-sim", "native", []string{"--location", "--location-usage", "Show nearby places."}, ""},
+		{"missing purpose", "ios-sim", "native", []string{"--location"}, "requires --location-usage"},
+		{"device missing purpose", "ios-device", "native", []string{"--location"}, "requires --location-usage"},
+		{"purpose only", "ios-sim", "native", []string{"--location-usage", "Nearby"}, "requires --location"},
+		{"blank purpose", "ios-sim", "native", []string{"--location", "--location-usage", "  "}, "requires --location-usage"},
+		{"control", "ios-sim", "native", []string{"--location", "--location-usage", "Show\nnearby"}, "without control characters"},
+		{"oversized", "ios-sim", "native", []string{"--location", "--location-usage", strings.Repeat("a", 513)}, "at most 512"},
+		{"ios webview", "ios-sim", "webview", []string{"--location", "--location-usage", "Nearby"}, ""},
+		{"ios webview missing purpose", "ios-sim", "webview", []string{"--location"}, "requires --location-usage"},
+		{"android", "android-emu", "native", []string{"--location", "--location-usage", "Nearby"}, ""},
+		{"android without purpose", "android-emu", "native", []string{"--location"}, ""},
+		{"android purpose only", "android-emu", "native", []string{"--location-usage", "Nearby"}, "requires --location"},
+		{"android webview", "android-emu", "webview", []string{"--location"}, "require --renderer native"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkg := nativePkg
+			if tc.renderer == "webview" {
+				pkg = notesPkg
+			}
+			wantCode := 0
+			if tc.want != "" {
+				wantCode = 2
+			}
+			assertCLI(t, wantCode, tc.want, append([]string{"build", "--platform", tc.platform, "--pkg", pkg, "--renderer", tc.renderer, "--dry-run"}, tc.flags...)...)
+		})
+	}
+}
+
+func TestLocationPlistAndReleaseReport(t *testing.T) {
+	a := nativeApp(t)
+	assertNotContainsAny(t, "plain plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "Location")
+	a.Location, a.LocationUsage = true, "Show places <nearby> & directions."
+	must(t, validateDeviceFeatures(a, "ios-device"))
+	web := a
+	web.Renderer = "webview"
+	for _, p := range []string{"ios-sim", "ios-device"} {
+		must(t, validateDeviceFeatures(web, p))
+	}
+	webPlist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", web)
+	wellFormed(t, "webview location plist", webPlist)
+	assertContainsAll(t, "webview plist", string(webPlist), "<key>GofastrLocation</key><true/>", "NSLocationWhenInUseUsageDescription")
+	plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+	wellFormed(t, "location plist", plist)
+	assertContainsAll(t, "location plist", string(plist), "<key>GofastrLocation</key><true/>", "NSLocationWhenInUseUsageDescription", "Show places &lt;nearby&gt; &amp; directions.")
+	assertNotContainsAny(t, "location plist", string(plist), "NSLocationAlways", "UIBackgroundModes")
+	for _, p := range []string{"ios-sim", "ios-device"} {
+		if !slices.Contains(newReleaseReport(a, p).Features, "location") {
+			t.Fatalf("release report for %s omitted location", p)
+		}
+	}
+}
+
+func TestInspectRecognizesLocationCapability(t *testing.T) {
+	if !slices.Contains(inspectCapabilities, "location/v1") {
+		t.Fatal("inspect drops location capability")
+	}
+	for _, p := range inspectProfiles() {
+		if p.Caps["location/v1"] == "available" {
+			t.Fatal("default profile advertises opt-in location")
+		}
+	}
+}
+
+func TestLocationAndroidManifestAndActivityAreOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		assertNotContainsAny(t, "plain manifest", string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", nativeApp(t))), "ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION")
+		a := nativeApp(t)
+		a.Extensions = []compiledExtension{{manifest: extension.Manifest{Android: &extension.Android{Permissions: []string{"android.permission.ACCESS_COARSE_LOCATION", "android.permission.ACCESS_FINE_LOCATION"}}}}}
+		a.Location = enabled
+		manifest := renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)
+		wellFormed(t, "location manifest", manifest)
+		for _, perm := range []string{"ACCESS_COARSE_LOCATION", "ACCESS_FINE_LOCATION"} {
+			if got := bytes.Count(manifest, []byte(perm)); got != 1 {
+				t.Fatalf("%s count = %d", perm, got)
+			}
+		}
+		assertNotContainsAny(t, "location manifest", string(manifest), "ACCESS_BACKGROUND_LOCATION")
+		want := "locationEnabled() { return false; }"
+		if enabled {
+			want = "locationEnabled() { return true; }"
+		}
+		assertContainsAll(t, "activity", string(renderAndroidTemplate(t, "templates/android/NativeActivity.java.tmpl", a)), want)
+		if enabled {
+			for _, p := range a.AndroidExtensionPermissions() {
+				if strings.HasSuffix(p, "ACCESS_FINE_LOCATION") || strings.HasSuffix(p, "ACCESS_COARSE_LOCATION") {
+					t.Fatal("duplicate location permission")
+				}
+			}
+			if !slices.Contains(newReleaseReport(a, "android-emu").Features, "location") {
+				t.Fatal("release report omitted Android location")
+			}
+		}
+	}
+}
+
+func TestSpeechPurposePackaging(t *testing.T) {
+	a := nativeApp(t)
+	const key = "NSSpeechRecognitionUsageDescription"
+	assertNotContainsAny(t, "default plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), key)
+	a.MicrophoneUsage, a.SpeechUsage = "Capture the utterance.", "Transcribe speech & return text."
+	info := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+	wellFormed(t, "speech purposes", info)
+	assertContainsAll(t, "speech plist", string(info), key, "Transcribe speech &amp; return text.", "NSMicrophoneUsageDescription", a.MicrophoneUsage)
+}
+
+func TestSpeechPurposeFlags(t *testing.T) {
+	for _, tc := range []struct{ name, platform, renderer, mic, speech, wantErr string }{
+		{"UIKit", "ios-sim", "native", "Record one utterance.", "Transcribe speech.", ""},
+		{"unconfigured", "ios-sim", "native", "", "", ""},
+		{"no microphone", "ios-sim", "native", " ", "Transcribe speech.", "--microphone-usage"},
+		{"invalid", "ios-sim", "native", "Record.", "bad\npurpose", "--speech-usage must be"},
+		{"WebView", "ios-sim", "webview", "Record.", "Transcribe speech.", "--renderer native"},
+		{"Android", "android-emu", "native", "Record.", "Transcribe speech.", "requires iOS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wantCode := 0
+			if tc.wantErr != "" {
+				wantCode = 2
+			}
+			if stdout, _ := assertCLI(t, wantCode, tc.wantErr, "build", "--platform", tc.platform, "--renderer", tc.renderer, "--pkg", "../../examples/speech/speechnative", "--dry-run", "--microphone-usage", tc.mic, "--speech-usage", tc.speech); tc.wantErr != "" && stdout != "" {
+				t.Fatalf("unexpected stdout: %s", stdout)
+			}
+		})
+	}
+}
+
+func TestSpeechUsageFlagReachesInfoPlist(t *testing.T) {
+	a := resolveBuildApp(t, "--platform", "ios-sim", "--renderer", "native", "--pkg", "../../examples/speech/speechnative", "--microphone-usage", "Record one utterance.", "--speech-usage", " Transcribe speech. ")
+	if a.SpeechUsage != "Transcribe speech." {
+		t.Fatalf("SpeechUsage = %q", a.SpeechUsage)
+	}
+	assertContainsAll(t, "Info.plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "<key>NSSpeechRecognitionUsageDescription</key>", "Transcribe speech.")
+}
+
+func TestCalendarBuildGating(t *testing.T) {
+	a := app{Renderer: "native", Calendar: true, CalendarUsage: "Read & add selected events"}
+	must(t, validateDeviceFeatures(a, "ios-sim"))
+	assertContainsAll(t, "calendar plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "GofastrCalendar", "NSCalendarsFullAccessUsageDescription", "NSCalendarsWriteOnlyAccessUsageDescription", "NSCalendarsUsageDescription", "Read &amp; add selected events")
+	a.Calendar = false
+	assertNotContainsAny(t, "default plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "NSCalendars")
+	a.Calendar, a.CalendarUsage = true, ""
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("accepted empty purpose")
+	}
+	a.CalendarUsage, a.Renderer = "Read", "webview"
+	if validateDeviceFeatures(a, "ios-sim") != nil || validateDeviceFeatures(a, "ios-device") != nil {
+		t.Fatal("iOS WebView calendar opt-in refused")
+	}
+	assertContainsAll(t, "web plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "GofastrCalendar", "NSCalendarsFullAccessUsageDescription", "NSCalendarsWriteOnlyAccessUsageDescription", "NSCalendarsUsageDescription")
+	assertContainsAll(t, "web App.swift", string(renderAndroidTemplate(t, "templates/ios/App.swift.tmpl", a.forIOS())), "bridge.services = services", "generation == services.currentGeneration", "observeGoReply(raw, generation: generation)", "services.navigationStarted()")
+	a.CalendarUsage = ""
+	if validateDeviceFeatures(a, "ios-sim") == nil {
+		t.Fatal("accepted iOS WebView calendar without usage")
+	}
+	a.CalendarUsage = "Read"
+	if validateDeviceFeatures(a, "android-emu") == nil {
+		t.Fatal("accepted Android WebView calendar")
+	}
+}
+
+func TestCameraPurposeIsPackagedAndEscaped(t *testing.T) {
+	a := notesApp(t).forIOS()
+	for _, purpose := range []string{defaultCameraUsage, `Attach a photo to "my notes" & keep it private.`, ""} {
+		a.CameraUsage = purpose
+		plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+		dec, found := xml.NewDecoder(bytes.NewReader(plist)), false
+		for {
+			tok, err := dec.Token()
+			if err == io.EOF {
+				break
+			}
+			must(t, err)
+			if text, ok := tok.(xml.CharData); ok && string(text) == "NSCameraUsageDescription" {
+				found = true
+			}
+		}
+		var escaped bytes.Buffer
+		_ = xml.EscapeText(&escaped, []byte(purpose))
+		if found != (purpose != "") || bytes.Contains(plist, []byte("NSPhotoLibraryUsageDescription")) || (purpose != "" && !bytes.Contains(plist, escaped.Bytes())) {
+			t.Fatalf("camera permission packaging failed for %q", purpose)
+		}
+	}
+}
+
+func TestCameraPurposeCLIValidation(t *testing.T) { assertInvalidUsageFlag(t, "--camera-usage") }
+
+func TestMicrophonePurposeIsExplicitAndEscaped(t *testing.T) {
+	a := notesApp(t).forIOS()
+	for _, purpose := range []string{"", `Record a voice note for "my notes" & keep it private.`} {
+		a.MicrophoneUsage = purpose
+		plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)
+		wellFormed(t, "microphone purpose", plist)
+		var escaped bytes.Buffer
+		_ = xml.EscapeText(&escaped, []byte(purpose))
+		if bytes.Contains(plist, []byte("NSMicrophoneUsageDescription")) != (purpose != "") || (purpose != "" && !bytes.Contains(plist, escaped.Bytes())) {
+			t.Fatalf("microphone permission packaging failed for %q", purpose)
+		}
+	}
+}
+
+func TestMicrophonePurposeRejectsUnsafeBuilds(t *testing.T) {
+	assertInvalidUsageFlag(t, "--microphone-usage")
+	assertCLI(t, 0, "", "build", "--platform", "android-emu", "--pkg", notesPkg, "--microphone-usage", "Record voice notes.", "--dry-run")
 }

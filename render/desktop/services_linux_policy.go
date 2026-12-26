@@ -100,30 +100,10 @@ func discoverLinuxServiceTools(getenv func(string) string, lookPath func(string)
 	}
 	if x11 {
 		if tools.clipboardRead.path == "" {
-			if path, err := lookPath("xclip"); err == nil && path != "" {
-				tools.clipboardRead = linuxCommand{
-					path: path,
-					args: []string{"-selection", "clipboard", "-out"},
-				}
-			} else if path, err := lookPath("xsel"); err == nil && path != "" {
-				tools.clipboardRead = linuxCommand{
-					path: path,
-					args: []string{"--clipboard", "--output"},
-				}
-			}
+			tools.clipboardRead = pickX11Clipboard(lookPath, []string{"-selection", "clipboard", "-out"}, []string{"--clipboard", "--output"})
 		}
 		if tools.clipboardWrite.path == "" {
-			if path, err := lookPath("xclip"); err == nil && path != "" {
-				tools.clipboardWrite = linuxCommand{
-					path: path,
-					args: []string{"-selection", "clipboard", "-in"},
-				}
-			} else if path, err := lookPath("xsel"); err == nil && path != "" {
-				tools.clipboardWrite = linuxCommand{
-					path: path,
-					args: []string{"--clipboard", "--input"},
-				}
-			}
+			tools.clipboardWrite = pickX11Clipboard(lookPath, []string{"-selection", "clipboard", "-in"}, []string{"--clipboard", "--input"})
 		}
 	}
 	if wayland || x11 {
@@ -132,6 +112,16 @@ func discoverLinuxServiceTools(getenv func(string) string, lookPath func(string)
 		}
 	}
 	return tools
+}
+
+func pickX11Clipboard(lookPath func(string) (string, error), xclipArgs, xselArgs []string) linuxCommand {
+	if path, err := lookPath("xclip"); err == nil && path != "" {
+		return linuxCommand{path: path, args: xclipArgs}
+	}
+	if path, err := lookPath("xsel"); err == nil && path != "" {
+		return linuxCommand{path: path, args: xselArgs}
+	}
+	return linuxCommand{}
 }
 
 // linuxServiceEnv builds a minimal allowlisted environment for Linux clipboard

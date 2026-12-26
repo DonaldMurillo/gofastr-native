@@ -33,329 +33,119 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc/rtcbind"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestContract(t *testing.T) {
 	definition := rtc.Definition()
 	extensiontest.Check(t, definition)
 	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) != 0 {
 		t.Fatalf("extensionlint: %v", problems)
 	}
-	manifest := definition.Manifest
-	if manifest.Name != rtc.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion {
-		t.Fatalf("manifest = %+v", manifest)
-	}
-	if !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView() {
-		t.Fatal("expected iOS, Android and WebView adapters")
-	}
-	if !slices.Equal(manifest.IOS.Bind, []string{"rtcbind"}) {
-		t.Fatalf("ios bind = %v", manifest.IOS.Bind)
-	}
-	if !slices.Equal(manifest.Android.Bind, []string{"rtcbind"}) {
-		t.Fatalf("android bind = %v", manifest.Android.Bind)
-	}
+	m := definition.Manifest
+	mustErrIf(t, m.Name != rtc.Name || m.Kind != extension.ComponentKind || m.API != extension.APIVersion || !m.HasIOS() || m.Android == nil || !m.HasWebView() ||
+		!slices.Equal(m.IOS.Bind, []string{"rtcbind"}) || !slices.Equal(m.Android.Bind, []string{"rtcbind"}),
+		"manifest = %+v", m)
 	for _, key := range []string{"NSMicrophoneUsageDescription", "NSCameraUsageDescription"} {
-		if manifest.IOS.UsageDescriptions[key] == "" {
-			t.Fatalf("ios usageDescriptions missing %s", key)
-		}
+		mustErrIf(t, m.IOS.UsageDescriptions[key] == "", "ios usageDescriptions missing %s", key)
 	}
-	for _, perm := range []string{
-		"android.permission.RECORD_AUDIO",
-		"android.permission.CAMERA",
-		"android.permission.MODIFY_AUDIO_SETTINGS",
-		"android.permission.INTERNET",
-	} {
-		if !slices.Contains(manifest.Android.Permissions, perm) {
-			t.Fatalf("android permissions %v missing %s", manifest.Android.Permissions, perm)
+	for _, perm := range []string{"android.permission.RECORD_AUDIO", "android.permission.CAMERA", "android.permission.MODIFY_AUDIO_SETTINGS", "android.permission.INTERNET"} {
+		if !slices.Contains(m.Android.Permissions, perm) {
+			t.Fatalf("android permissions %v missing %s", m.Android.Permissions, perm)
 		}
 	}
 	for _, src := range []string{"RTCCore.java", "GofastrRTC.java"} {
-		if !slices.Contains(manifest.Android.Sources, src) {
-			t.Fatalf("android sources %v missing %s", manifest.Android.Sources, src)
+		if !slices.Contains(m.Android.Sources, src) {
+			t.Fatalf("android sources %v missing %s", m.Android.Sources, src)
 		}
 	}
 }
 
 func TestBuildSignalWSURL(t *testing.T) {
-	cases := []struct {
-		name       string
-		serverURL  string
-		signalPath string
-		want       string
-	}{
-		{
-			name:       "https to wss with default path",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "",
-			want:       "wss://rtc.example.com/rtc/signal",
-		},
-		{
-			name:       "https with room query",
-			serverURL:  "https://rtc.example.com/app/",
-			signalPath: "/rtc/signal?room=call-42",
-			want:       "wss://rtc.example.com/rtc/signal?room=call-42",
-		},
-		{
-			name:       "strips fragment from signalPath",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?room=call-42#frag",
-			want:       "wss://rtc.example.com/rtc/signal?room=call-42",
-		},
-		{
-			name:       "strips fragment from serverURL",
-			serverURL:  "https://rtc.example.com#ignore",
-			signalPath: "/rtc/signal",
-			want:       "wss://rtc.example.com/rtc/signal",
-		},
-		{
-			name:       "http loopback to ws",
-			serverURL:  "http://127.0.0.1:8080",
-			signalPath: "/rtc/signal?room=huddle-1",
-			want:       "ws://127.0.0.1:8080/rtc/signal?room=huddle-1",
-		},
-		{
-			name:       "ipv6 loopback",
-			serverURL:  "http://[::1]:9000",
-			signalPath: "/rtc/signal",
-			want:       "ws://[::1]:9000/rtc/signal",
-		},
-		{
-			name:       "wss preserved",
-			serverURL:  "wss://rtc.example.com:8443",
-			signalPath: "/rtc/signal?room=r1",
-			want:       "wss://rtc.example.com:8443/rtc/signal?room=r1",
-		},
-		{
-			name:       "ws loopback preserved",
-			serverURL:  "ws://localhost:8080",
-			signalPath: "/rtc/signal?room=r1",
-			want:       "ws://localhost:8080/rtc/signal?room=r1",
-		},
-		{
-			name:       "non-loopback http rejected",
-			serverURL:  "http://rtc.example.com",
-			signalPath: "/rtc/signal?room=r1",
-			want:       "",
-		},
-		{
-			name:       "non-loopback ws rejected",
-			serverURL:  "ws://rtc.example.com:8080",
-			signalPath: "/rtc/signal?room=r1",
-			want:       "",
-		},
-		{
-			name:       "spoofed loopback http rejected",
-			serverURL:  "http://localhost.evil.com",
-			signalPath: "/rtc/signal?room=r1",
-			want:       "",
-		},
-		{
-			name:      "empty serverURL rejected",
-			serverURL: "",
-			want:      "",
-		},
-		{
-			name:      "userinfo rejected",
-			serverURL: "https://user:pass@rtc.example.com",
-			want:      "",
-		},
-		{
-			name:      "ftp scheme rejected",
-			serverURL: "ftp://rtc.example.com",
-			want:      "",
-		},
-		{
-			name:      "file scheme rejected",
-			serverURL: "file:///etc/passwd",
-			want:      "",
-		},
-		{
-			name:      "javascript scheme rejected",
-			serverURL: "javascript:alert(1)",
-			want:      "",
-		},
-		{
-			name:      "empty hostname rejected",
-			serverURL: "https:///rtc/signal",
-			want:      "",
-		},
-		{
-			name:      "port-only empty hostname rejected",
-			serverURL: "https://:443",
-			want:      "",
-		},
-		{
-			name:      "zero port rejected",
-			serverURL: "https://rtc.example.com:0",
-			want:      "",
-		},
-		{
-			name:      "port > 65535 rejected",
-			serverURL: "https://rtc.example.com:99999",
-			want:      "",
-		},
-		{
-			name:      "whitespace in serverURL rejected",
-			serverURL: "https://rtc.example.com /path",
-			want:      "",
-		},
-		{
-			name:      "control char in serverURL rejected",
-			serverURL: "https://rtc.example.com/\x00",
-			want:      "",
-		},
-		{
-			name:      "invalid utf8 in serverURL rejected",
-			serverURL: "https://rtc.example.com/" + string([]byte{0xff, 0xfe}),
-			want:      "",
-		},
-		{
-			name:      "backslash in serverURL rejected",
-			serverURL: `https://evil.com\@localhost`,
-			want:      "",
-		},
-		{
-			name:       "whitespace in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/sig nal",
-			want:       "",
-		},
-		{
-			name:       "control char in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal\r\n",
-			want:       "",
-		},
-		{
-			name:       "backslash in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: `/rtc\signal`,
-			want:       "",
-		},
-		{
-			name:       "invalid utf8 in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/" + string([]byte{0xff}),
-			want:       "",
-		},
-		{
-			name:       "oversized serverURL rejected",
-			serverURL:  "https://rtc.example.com/" + strings.Repeat("a", rtc.MaxURLBytes),
-			signalPath: "/rtc/signal",
-			want:       "",
-		},
-		{
-			name:       "oversized signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/" + strings.Repeat("a", rtc.MaxURLBytes),
-			want:       "",
-		},
-		{
-			name:       "absolute signalPath host hijack rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "https://evil.example.com/steal",
-			want:       "",
-		},
-		{
-			name:       "scheme-relative signalPath hijack rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "//evil.example.com/steal",
-			want:       "",
-		},
-		{
-			name:       "credential query token in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?room=r1&token=secret",
-			want:       "",
-		},
-		{
-			name:       "credential query access_token in signalPath rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?access_token=secret",
-			want:       "",
-		},
-		{
-			name:       "credential query auth in serverURL rejected",
-			serverURL:  "https://rtc.example.com?auth=secret",
-			signalPath: "/rtc/signal",
-			want:       "",
-		},
-		{
-			name:       "credential query key rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?KEY=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query secret rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?secret=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query password rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?password=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query jwt rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?jwt=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query session rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?session=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query bearer rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?bearer=abc",
-			want:       "",
-		},
-		{
-			name:       "semicolon query separator rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?room=r1;token=abc",
-			want:       "",
-		},
-		{
-			name:       "semicolon credential query foo=1;token=secret rejected",
-			serverURL:  "https://example.com",
-			signalPath: "/rtc/signal?foo=1;token=secret",
-			want:       "",
-		},
-		{
-			name:       "credential query auth_token rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?auth_token=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query apikey rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?apikey=abc",
-			want:       "",
-		},
-		{
-			name:       "credential query api_key rejected",
-			serverURL:  "https://rtc.example.com",
-			signalPath: "/rtc/signal?api_key=abc",
-			want:       "",
-		},
-		{
-			name:       "clean multi-param non-credential query accepted",
-			serverURL:  "https://example.com",
-			signalPath: "/rtc/signal?room=call-1&region=us",
-			want:       "wss://example.com/rtc/signal?room=call-1&region=us",
-		},
-	}
-
-	for _, tc := range cases {
+	const srv = "https://rtc.example.com"
+	for _, tc := range []struct{ name, serverURL, signalPath, want string }{
+		{"https to wss with default path", srv, "", "wss://rtc.example.com/rtc/signal"},
+		{"https with room query", srv + "/app/", "/rtc/signal?room=call-42", "wss://rtc.example.com/rtc/signal?room=call-42"},
+		{"strips fragment from signalPath", srv, "/rtc/signal?room=call-42#frag", "wss://rtc.example.com/rtc/signal?room=call-42"},
+		{"strips fragment from serverURL", srv + "#ignore", "/rtc/signal", "wss://rtc.example.com/rtc/signal"},
+		{"http loopback to ws", "http://127.0.0.1:8080", "/rtc/signal?room=huddle-1", "ws://127.0.0.1:8080/rtc/signal?room=huddle-1"},
+		{"ipv6 loopback", "http://[::1]:9000", "/rtc/signal", "ws://[::1]:9000/rtc/signal"},
+		{"wss preserved", "wss://rtc.example.com:8443", "/rtc/signal?room=r1", "wss://rtc.example.com:8443/rtc/signal?room=r1"},
+		{"ws loopback preserved", "ws://localhost:8080", "/rtc/signal?room=r1", "ws://localhost:8080/rtc/signal?room=r1"},
+		{"non-loopback http rejected", "http://rtc.example.com", "/rtc/signal?room=r1", ""},
+		{"non-loopback ws rejected", "ws://rtc.example.com:8080", "/rtc/signal?room=r1", ""},
+		{"spoofed loopback http rejected", "http://localhost.evil.com", "/rtc/signal?room=r1", ""},
+		{"empty serverURL rejected", "", "", ""},
+		{"userinfo rejected", "https://user:pass@rtc.example.com", "", ""},
+		{"ftp scheme rejected", "ftp://rtc.example.com", "", ""},
+		{"file scheme rejected", "file:///etc/passwd", "", ""},
+		{"javascript scheme rejected", "javascript:alert(1)", "", ""},
+		{"empty hostname rejected", "https:///rtc/signal", "", ""},
+		{"port-only empty hostname rejected", "https://:443", "", ""},
+		{"zero port rejected", "https://rtc.example.com:0", "", ""},
+		{"port > 65535 rejected", "https://rtc.example.com:99999", "", ""},
+		{"whitespace in serverURL rejected", "https://rtc.example.com /path", "", ""},
+		{"control char in serverURL rejected", "https://rtc.example.com/\x00", "", ""},
+		{"invalid utf8 in serverURL rejected", "https://rtc.example.com/" + string([]byte{0xff, 0xfe}), "", ""},
+		{"backslash in serverURL rejected", `https://evil.com\@localhost`, "", ""},
+		{"whitespace in signalPath rejected", srv, "/rtc/sig nal", ""},
+		{"control char in signalPath rejected", srv, "/rtc/signal\r\n", ""},
+		{"backslash in signalPath rejected", srv, `/rtc\signal`, ""},
+		{"invalid utf8 in signalPath rejected", srv, "/rtc/" + string([]byte{0xff}), ""},
+		{"oversized serverURL rejected", srv + "/" + strings.Repeat("a", rtc.MaxURLBytes), "/rtc/signal", ""},
+		{"oversized signalPath rejected", srv, "/" + strings.Repeat("a", rtc.MaxURLBytes), ""},
+		{"absolute signalPath host hijack rejected", srv, "https://evil.example.com/steal", ""},
+		{"scheme-relative signalPath hijack rejected", srv, "//evil.example.com/steal", ""},
+		{"credential query token in signalPath rejected", srv, "/rtc/signal?room=r1&token=secret", ""},
+		{"credential query access_token in signalPath rejected", srv, "/rtc/signal?access_token=secret", ""},
+		{"credential query auth in serverURL rejected", srv + "?auth=secret", "/rtc/signal", ""},
+		{"credential query key rejected", srv, "/rtc/signal?KEY=abc", ""},
+		{"credential query secret rejected", srv, "/rtc/signal?secret=abc", ""},
+		{"credential query password rejected", srv, "/rtc/signal?password=abc", ""},
+		{"credential query jwt rejected", srv, "/rtc/signal?jwt=abc", ""},
+		{"credential query session rejected", srv, "/rtc/signal?session=abc", ""},
+		{"credential query bearer rejected", srv, "/rtc/signal?bearer=abc", ""},
+		{"semicolon query separator rejected", srv, "/rtc/signal?room=r1;token=abc", ""},
+		{"semicolon credential query foo=1;token=secret rejected", "https://example.com", "/rtc/signal?foo=1;token=secret", ""},
+		{"credential query auth_token rejected", srv, "/rtc/signal?auth_token=abc", ""},
+		{"credential query apikey rejected", srv, "/rtc/signal?apikey=abc", ""},
+		{"credential query api_key rejected", srv, "/rtc/signal?api_key=abc", ""},
+		{"clean multi-param non-credential query accepted", "https://example.com", "/rtc/signal?room=call-1&region=us", "wss://example.com/rtc/signal?room=call-1&region=us"},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := rtc.BuildSignalWSURL(tc.serverURL, tc.signalPath)
-			if got != tc.want {
+			if got := rtc.BuildSignalWSURL(tc.serverURL, tc.signalPath); got != tc.want {
 				t.Fatalf("BuildSignalWSURL(%q, %q) = %q, want %q", tc.serverURL, tc.signalPath, got, tc.want)
 			}
 		})
@@ -364,101 +154,46 @@ func TestBuildSignalWSURL(t *testing.T) {
 
 func TestBlockRoundTripAndDestinations(t *testing.T) {
 	wsURL := rtc.BuildSignalWSURL("https://rtc.example.com", "/rtc/signal?room=huddle-7")
-	sigSession, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{
-		WSURL:     wsURL,
-		AuthToken: "secret-bearer-token",
-	})
-	if err != nil {
-		t.Fatalf("RegisterSignaling: %v", err)
-	}
+	sigSession, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL, AuthToken: "secret-bearer-token"})
+	mustErrf(t, err, "RegisterSignaling")
 	defer closeSig()
-
 	session := rtc.Session{
-		ID:               "call-7",
-		Room:             "huddle-7",
-		Title:            "Design Review",
-		Mode:             rtc.ModeHuddle,
-		Kind:             rtc.KindVideo,
-		State:            rtc.StateActive,
-		StartedAt:        1730000000,
-		AnsweredAt:       1730000005,
-		ViewerID:         "u-1",
-		ViewerName:       "Alex Rivera",
-		CanEndAll:        true,
-		ConnectionLabel:  "Live",
-		ServerURL:        "https://rtc.example.com",
-		WSURL:            wsURL,
-		SignalingSession: sigSession,
-		StartVideo:       true,
-		LeaveEvent:       "leave_call",
-		EndAllEvent:      "end_all_call",
-		Participants: []rtc.Participant{
-			{ID: "u-1", Name: "Alex Rivera", JoinedAt: 1730000000},
-			{ID: "u-2", Name: "Sam Chen", JoinedAt: 1730000004},
-		},
+		ID: "call-7", Room: "huddle-7", Title: "Design Review", Mode: rtc.ModeHuddle, Kind: rtc.KindVideo, State: rtc.StateActive,
+		StartedAt: 1730000000, AnsweredAt: 1730000005, ViewerID: "u-1", ViewerName: "Alex Rivera", CanEndAll: true,
+		ConnectionLabel: "Live", ServerURL: "https://rtc.example.com", WSURL: wsURL, SignalingSession: sigSession,
+		StartVideo: true, LeaveEvent: "leave_call", EndAllEvent: "end_all_call",
+		Participants: []rtc.Participant{{ID: "u-1", Name: "Alex Rivera", JoinedAt: 1730000000}, {ID: "u-2", Name: "Sam Chen", JoinedAt: 1730000004}},
 	}
-	destinations := map[string]string{
-		"leave_call":   "/calls/7/leave",
-		"end_all_call": "/calls/7/end",
-	}
-
+	destinations := map[string]string{"leave_call": "/calls/7/leave", "end_all_call": "/calls/7/end"}
 	component, err := rtc.Block("call_stage", session, destinations)
-	if err != nil {
-		t.Fatalf("Block: %v", err)
-	}
+	mustErrf(t, err, "Block")
 	for _, forbidden := range []string{"secret-bearer-token", "authToken", "signalUrl", "leaveActionId", "endAllActionId"} {
-		if strings.Contains(component.Payload, forbidden) {
-			t.Fatalf("payload leaked forbidden token/key %q: %s", forbidden, component.Payload)
-		}
+		mustErrIf(t, strings.Contains(component.Payload, forbidden), "payload leaked forbidden token/key %q: %s", forbidden, component.Payload)
 	}
-
 	registry, err := extension.New(rtc.Definition())
-	if err != nil {
-		t.Fatalf("extension.New: %v", err)
-	}
-	if err := registry.ValidateComponent(component); err != nil {
-		t.Fatalf("ValidateComponent: %v", err)
-	}
-
+	mustErrf(t, err, "extension.New")
+	mustErrf(t, registry.ValidateComponent(component), "ValidateComponent")
 	var decoded rtc.Session
-	if err := extension.DecodeComponent(component.Payload, &decoded); err != nil {
-		t.Fatalf("DecodeComponent: %v", err)
+	if err := extension.DecodeComponent(component.Payload, &decoded); err != nil || !reflect.DeepEqual(decoded, session) || !reflect.DeepEqual(component.Destinations, destinations) {
+		t.Fatalf("round trip mismatch: err=%v decoded=%#v dests=%v", err, decoded, component.Destinations)
 	}
-	if !reflect.DeepEqual(decoded, session) {
-		t.Fatalf("round trip changed session\nwant %#v\ngot  %#v", session, decoded)
-	}
-	if !reflect.DeepEqual(component.Destinations, destinations) {
-		t.Fatalf("destinations = %v", component.Destinations)
-	}
-
-	// Unknown JSON fields (including removed legacy fields) must be rejected.
-	for _, extra := range []string{
-		`,"injected":true`,
-		`,"signalUrl":"/rtc/signal"`,
-		`,"leaveActionId":"a"`,
-		`,"endAllActionId":"b"`,
-		`,"authToken":"tok"`,
-	} {
+	for _, extra := range []string{`,"injected":true`, `,"signalUrl":"/rtc/signal"`, `,"leaveActionId":"a"`, `,"endAllActionId":"b"`, `,"authToken":"tok"`} {
 		unknown := component
 		unknown.Payload = strings.Replace(component.Payload, `"id":"call-7"`, `"id":"call-7"`+extra, 1)
 		if err := registry.ValidateComponent(unknown); err == nil {
 			t.Fatalf("unknown payload field %s accepted", extra)
 		}
 	}
-
-	// Invalid component IDs must be rejected by BOTH Block and ValidateComponent.
 	for _, badID := range []string{"", ".", "..", "../bad", "bad id", strings.Repeat("a", 129)} {
 		if _, err := rtc.Block(badID, session, destinations); err == nil {
-			t.Fatalf("Block accepted invalid component id %q", badID)
+			t.Fatalf("Block accepted invalid id %q", badID)
 		}
 		badComp := component
 		badComp.ID = badID
 		if err := rtc.Definition().ValidateComponent(badComp); err == nil {
-			t.Fatalf("ValidateComponent accepted invalid component id %q", badID)
+			t.Fatalf("ValidateComponent accepted invalid id %q", badID)
 		}
 	}
-
-	// Invalid Session inside Block and ValidateComponent must fail.
 	badSession := session
 	badSession.ID = "../bad"
 	if _, err := rtc.Block("call_stage", badSession, destinations); err == nil {
@@ -469,190 +204,75 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	if err := rtc.Definition().ValidateComponent(badPayloadComp); err == nil {
 		t.Fatal("ValidateComponent accepted invalid session payload")
 	}
-
-	// Missing destination for LeaveEvent / EndAllEvent, extra keys, bad key, empty route, route length cap.
 	if _, err := rtc.Block("call_stage", session, map[string]string{"end_all_call": "/calls/7/end"}); err == nil {
 		t.Fatal("Block accepted missing leaveEvent destination")
 	}
-	missingLeave := component
-	missingLeave.Destinations = map[string]string{"end_all_call": "/calls/7/end"}
-	if err := registry.ValidateComponent(missingLeave); err == nil {
-		t.Fatal("missing leaveEvent destination accepted")
+	for _, badDest := range []map[string]string{
+		{"end_all_call": "/calls/7/end"},
+		{"leave_call": "/calls/7/leave"},
+		{"leave_call": "/calls/7/leave", "end_all_call": "/calls/7/end", "extra": "/other"},
+		{"leave_call": "/calls/7/leave", "end_all_call": "/calls/7/end", "../bad": "/x"},
+		{"leave_call": "", "end_all_call": "/calls/7/end"},
+	} {
+		c := component
+		c.Destinations = badDest
+		if err := registry.ValidateComponent(c); err == nil {
+			t.Fatalf("accepted bad destinations %v", badDest)
+		}
 	}
-
-	missingEndAll := component
-	missingEndAll.Destinations = map[string]string{"leave_call": "/calls/7/leave"}
-	if err := registry.ValidateComponent(missingEndAll); err == nil {
-		t.Fatal("missing endAllEvent destination accepted")
-	}
-
-	extraDest := component
-	extraDest.Destinations = map[string]string{
-		"leave_call":   "/calls/7/leave",
-		"end_all_call": "/calls/7/end",
-		"extra":        "/other",
-	}
-	if err := registry.ValidateComponent(extraDest); err == nil {
-		t.Fatal("extra destination accepted")
-	}
-
-	badKeyDest := component
-	badKeyDest.Destinations = map[string]string{
-		"leave_call":   "/calls/7/leave",
-		"end_all_call": "/calls/7/end",
-		"../bad":       "/x",
-	}
-	if err := registry.ValidateComponent(badKeyDest); err == nil {
-		t.Fatal("unsafe destination key accepted")
-	}
-
-	emptyRoute := component
-	emptyRoute.Destinations = map[string]string{
-		"leave_call":   "",
-		"end_all_call": "/calls/7/end",
-	}
-	if err := registry.ValidateComponent(emptyRoute); err == nil {
-		t.Fatal("empty destination route accepted")
-	}
-
 	exactRoute := "/" + strings.Repeat("a", rtc.MaxDestinationRoute-1)
-	if _, err := rtc.Block("call_stage", session, map[string]string{
-		"leave_call":   exactRoute,
-		"end_all_call": "/calls/7/end",
-	}); err != nil {
+	if _, err := rtc.Block("call_stage", session, map[string]string{"leave_call": exactRoute, "end_all_call": "/calls/7/end"}); err != nil {
 		t.Fatalf("exact max destination route rejected: %v", err)
 	}
-	if _, err := rtc.Block("call_stage", session, map[string]string{
-		"leave_call":   exactRoute + "x",
-		"end_all_call": "/calls/7/end",
-	}); err == nil {
+	if _, err := rtc.Block("call_stage", session, map[string]string{"leave_call": exactRoute + "x", "end_all_call": "/calls/7/end"}); err == nil {
 		t.Fatal("oversized destination route accepted")
 	}
-
-	// Foreign component name must be rejected.
 	renamed := component
 	renamed.Name = "gofastr.other/v1"
 	if err := rtc.Definition().ValidateComponent(renamed); err == nil {
 		t.Fatal("foreign component name accepted")
 	}
-
-	// Minimal offline session with nil destinations succeeds.
-	minimal := rtc.Session{ID: "offline-1", OfflineMode: true}
-	if _, err := rtc.Block("stage", minimal, nil); err != nil {
+	if _, err := rtc.Block("stage", rtc.Session{ID: "offline-1", OfflineMode: true}, nil); err != nil {
 		t.Fatalf("minimal Block: %v", err)
 	}
 }
 
 func TestBlockWithActionsValidationAndBackwardsCompatibility(t *testing.T) {
-	session := rtc.Session{
-		ID:          "call-act",
-		Room:        "room-act",
-		Title:       "Action Call",
-		Mode:        rtc.ModeHuddle,
-		Kind:        rtc.KindAudio,
-		State:       rtc.StateActive,
-		LeaveEvent:  "leave_call",
-		EndAllEvent: "end_all_call",
-	}
+	session := rtc.Session{ID: "call-act", Room: "room-act", Title: "Action Call", Mode: rtc.ModeHuddle, Kind: rtc.KindAudio, State: rtc.StateActive, LeaveEvent: "leave_call", EndAllEvent: "end_all_call"}
 	registry, err := extension.New(rtc.Definition())
-	if err != nil {
-		t.Fatalf("extension.New: %v", err)
-	}
-
-	// Both events bound in actions (no destinations).
-	actions := map[string]string{
-		"leave_call":   "leave_action",
-		"end_all_call": "end_all_action",
-	}
+	mustErrf(t, err, "extension.New")
+	actions := map[string]string{"leave_call": "leave_action", "end_all_call": "end_all_action"}
 	comp, err := rtc.BlockWithActions("call_stage", session, nil, actions)
-	if err != nil {
-		t.Fatalf("BlockWithActions(actions only): %v", err)
-	}
-	if err := registry.ValidateComponent(comp); err != nil {
-		t.Fatalf("ValidateComponent(actions only): %v", err)
-	}
-	if comp.Destinations != nil || !reflect.DeepEqual(comp.Actions, actions) {
-		t.Fatalf("unexpected bindings: dests=%v actions=%v", comp.Destinations, comp.Actions)
-	}
-	// Mutating caller map must not mutate component.
+	mustErrIf(t, err != nil || registry.ValidateComponent(comp) != nil || comp.Destinations != nil || !reflect.DeepEqual(comp.Actions, actions),
+		"BlockWithActions(actions only) failed: err=%v comp=%+v", err, comp)
 	actions["leave_call"] = "mutated"
-	if comp.Actions["leave_call"] != "leave_action" {
-		t.Fatal("BlockWithActions did not clone actions map")
+	mustErrIf(t, comp.Actions["leave_call"] != "leave_action", "BlockWithActions did not clone actions map")
+	if mixed, err := rtc.BlockWithActions("call_stage", session, map[string]string{"end_all_call": "/calls/end"}, map[string]string{"leave_call": "leave_action"}); err != nil || registry.ValidateComponent(mixed) != nil {
+		t.Fatalf("BlockWithActions(mixed) failed: %v", err)
 	}
-
-	// Mixed binding: LeaveEvent in actions, EndAllEvent in destinations.
-	mixed, err := rtc.BlockWithActions("call_stage", session,
-		map[string]string{"end_all_call": "/calls/end"},
-		map[string]string{"leave_call": "leave_action"},
-	)
-	if err != nil {
-		t.Fatalf("BlockWithActions(mixed): %v", err)
+	if legacy, err := rtc.Block("call_stage", session, map[string]string{"leave_call": "/calls/leave", "end_all_call": "/calls/end"}); err != nil || legacy.Actions != nil {
+		t.Fatalf("Block legacy failed: err=%v actions=%v", err, legacy.Actions)
 	}
-	if err := registry.ValidateComponent(mixed); err != nil {
-		t.Fatalf("ValidateComponent(mixed): %v", err)
-	}
-
-	// Existing Block signature keeps Actions nil.
-	legacy, err := rtc.Block("call_stage", session, map[string]string{
-		"leave_call":   "/calls/leave",
-		"end_all_call": "/calls/end",
-	})
-	if err != nil {
-		t.Fatalf("Block: %v", err)
-	}
-	if legacy.Actions != nil {
-		t.Fatalf("Block unexpectedly populated Actions: %v", legacy.Actions)
-	}
-
-	// Reject overlap, missing event, extra action key, unsafe key/value.
-	badCases := []struct {
+	for _, tc := range []struct {
 		name         string
 		destinations map[string]string
 		actions      map[string]string
 	}{
-		{
-			name:         "leave bound in both",
-			destinations: map[string]string{"leave_call": "/calls/leave", "end_all_call": "/calls/end"},
-			actions:      map[string]string{"leave_call": "leave_action"},
-		},
-		{
-			name:         "endAll bound in both",
-			destinations: map[string]string{"end_all_call": "/calls/end"},
-			actions:      map[string]string{"leave_call": "leave_action", "end_all_call": "end_action"},
-		},
-		{
-			name:    "missing endAll",
-			actions: map[string]string{"leave_call": "leave_action"},
-		},
-		{
-			name:    "missing leave",
-			actions: map[string]string{"end_all_call": "end_action"},
-		},
-		{
-			name:    "extra unreferenced action key",
-			actions: map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "extra": "extra_action"},
-		},
-		{
-			name:    "empty action id",
-			actions: map[string]string{"leave_call": "", "end_all_call": "end_action"},
-		},
-		{
-			name:    "unsafe action id",
-			actions: map[string]string{"leave_call": "../bad", "end_all_call": "end_action"},
-		},
-		{
-			name:    "unsafe action key",
-			actions: map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "../bad": "x"},
-		},
-	}
-	for _, tc := range badCases {
+		{"leave bound in both", map[string]string{"leave_call": "/calls/leave", "end_all_call": "/calls/end"}, map[string]string{"leave_call": "leave_action"}},
+		{"endAll bound in both", map[string]string{"end_all_call": "/calls/end"}, map[string]string{"leave_call": "leave_action", "end_all_call": "end_action"}},
+		{"missing endAll", nil, map[string]string{"leave_call": "leave_action"}},
+		{"missing leave", nil, map[string]string{"end_all_call": "end_action"}},
+		{"extra unreferenced action key", nil, map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "extra": "extra_action"}},
+		{"empty action id", nil, map[string]string{"leave_call": "", "end_all_call": "end_action"}},
+		{"unsafe action id", nil, map[string]string{"leave_call": "../bad", "end_all_call": "end_action"}},
+		{"unsafe action key", nil, map[string]string{"leave_call": "leave_action", "end_all_call": "end_action", "../bad": "x"}},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := rtc.BlockWithActions("call_stage", session, tc.destinations, tc.actions); err == nil {
 				t.Fatalf("BlockWithActions accepted %s", tc.name)
 			}
 			tampered := comp
-			tampered.Destinations = tc.destinations
-			tampered.Actions = tc.actions
+			tampered.Destinations, tampered.Actions = tc.destinations, tc.actions
 			if err := registry.ValidateComponent(tampered); err == nil {
 				t.Fatalf("ValidateComponent accepted %s", tc.name)
 			}
@@ -662,58 +282,24 @@ func TestBlockWithActionsValidationAndBackwardsCompatibility(t *testing.T) {
 
 func TestValidateComponentSessionPayloads(t *testing.T) {
 	validate := rtc.Definition().ValidateComponent
-	marshalPayload := func(s rtc.Session) string {
+	mk := func(s rtc.Session) extension.Component {
 		data, err := json.Marshal(s)
-		if err != nil {
-			t.Fatalf("json.Marshal: %v", err)
-		}
-		return string(data)
+		mustErrf(t, err, "json.Marshal")
+		return extension.Component{ID: "call_stage", Name: rtc.Name, Payload: string(data)}
 	}
-
 	tooMany := make([]rtc.Participant, rtc.MaxParticipants+1)
 	for i := range tooMany {
 		tooMany[i] = rtc.Participant{ID: fmt.Sprintf("u-%d", i), Name: "Member"}
 	}
-
-	cases := map[string]extension.Component{
-		"empty session id": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: ""}),
-		},
-		"traversal session id": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "../bad"}),
-		},
-		"remote plaintext wsUrl": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "call-1", WSURL: "ws://remote.example.com/rtc/signal"}),
-		},
-		"credential query wsUrl": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "call-1", WSURL: "wss://example.com/rtc/signal?foo=1;token=secret"}),
-		},
-		"oversized participants": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "call-1", Participants: tooMany}),
-		},
-		"remote plaintext serverUrl": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "call-1", ServerURL: "http://remote.example.com"}),
-		},
-		"bad signalingSession": {
-			ID:      "call_stage",
-			Name:    rtc.Name,
-			Payload: marshalPayload(rtc.Session{ID: "call-1", SignalingSession: "bad-session"}),
-		},
-	}
-
-	for name, comp := range cases {
+	for name, comp := range map[string]extension.Component{
+		"empty session id":           mk(rtc.Session{ID: ""}),
+		"traversal session id":       mk(rtc.Session{ID: "../bad"}),
+		"remote plaintext wsUrl":     mk(rtc.Session{ID: "call-1", WSURL: "ws://remote.example.com/rtc/signal"}),
+		"credential query wsUrl":     mk(rtc.Session{ID: "call-1", WSURL: "wss://example.com/rtc/signal?foo=1;token=secret"}),
+		"oversized participants":     mk(rtc.Session{ID: "call-1", Participants: tooMany}),
+		"remote plaintext serverUrl": mk(rtc.Session{ID: "call-1", ServerURL: "http://remote.example.com"}),
+		"bad signalingSession":       mk(rtc.Session{ID: "call-1", SignalingSession: "bad-session"}),
+	} {
 		t.Run(name, func(t *testing.T) {
 			if err := validate(comp); err == nil {
 				t.Fatalf("ValidateComponent accepted %s", name)
@@ -725,20 +311,11 @@ func TestValidateComponentSessionPayloads(t *testing.T) {
 func TestValidationSecurityAndBounds(t *testing.T) {
 	base := func() rtc.Session {
 		return rtc.Session{
-			ID:              "call-1",
-			Room:            "room-1",
-			Title:           "Standup",
-			Mode:            rtc.ModeDirect,
-			Kind:            rtc.KindAudio,
-			State:           rtc.StateActive,
-			ViewerID:        "viewer-1",
-			ViewerName:      "Alex",
-			ConnectionLabel: "Live",
-			ServerURL:       "https://rtc.example.com",
-			WSURL:           "wss://rtc.example.com/rtc/signal?room=room-1",
+			ID: "call-1", Room: "room-1", Title: "Standup", Mode: rtc.ModeDirect, Kind: rtc.KindAudio, State: rtc.StateActive,
+			ViewerID: "viewer-1", ViewerName: "Alex", ConnectionLabel: "Live",
+			ServerURL: "https://rtc.example.com", WSURL: "wss://rtc.example.com/rtc/signal?room=room-1",
 		}
 	}
-
 	for name, mutate := range map[string]func(*rtc.Session){
 		"empty id":                    func(s *rtc.Session) { s.ID = "" },
 		"dot id":                      func(s *rtc.Session) { s.ID = "." },
@@ -830,20 +407,11 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 			}
 		},
 		"duplicate participant": func(s *rtc.Session) {
-			s.Participants = []rtc.Participant{
-				{ID: "u-1", Name: "One"},
-				{ID: "u-1", Name: "Two"},
-			}
+			s.Participants = []rtc.Participant{{ID: "u-1", Name: "One"}, {ID: "u-1", Name: "Two"}}
 		},
-		"unsafe participant id": func(s *rtc.Session) {
-			s.Participants = []rtc.Participant{{ID: "../bad", Name: "Bad"}}
-		},
-		"participant control name": func(s *rtc.Session) {
-			s.Participants = []rtc.Participant{{ID: "u-1", Name: "Bad\nName"}}
-		},
-		"participant negative joinedAt": func(s *rtc.Session) {
-			s.Participants = []rtc.Participant{{ID: "u-1", Name: "One", JoinedAt: -5}}
-		},
+		"unsafe participant id":         func(s *rtc.Session) { s.Participants = []rtc.Participant{{ID: "../bad", Name: "Bad"}} },
+		"participant control name":      func(s *rtc.Session) { s.Participants = []rtc.Participant{{ID: "u-1", Name: "Bad\nName"}} },
+		"participant negative joinedAt": func(s *rtc.Session) { s.Participants = []rtc.Participant{{ID: "u-1", Name: "One", JoinedAt: -5}} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := base()
@@ -853,8 +421,6 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 			}
 		})
 	}
-
-	// Loopback URLs, exact bounds, and MaxParticipants must pass.
 	for _, pair := range [][2]string{
 		{"http://127.0.0.1:8080", "ws://127.0.0.1:8080/rtc/signal?room=r1"},
 		{"http://localhost:3000", "ws://localhost:3000/rtc/signal"},
@@ -863,20 +429,14 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 		{"https://example.com", "wss://example.com/rtc/signal?room=call-1&region=us"},
 	} {
 		s := base()
-		s.ServerURL = pair[0]
-		s.WSURL = pair[1]
+		s.ServerURL, s.WSURL = pair[0], pair[1]
 		if err := rtc.Validate(s); err != nil {
 			t.Fatalf("expected valid URLs %v, got %v", pair, err)
 		}
 	}
-
 	exact := base()
-	exact.ID = strings.Repeat("a", rtc.MaxIDBytes)
-	exact.Room = strings.Repeat("r", rtc.MaxRoomBytes)
-	exact.Title = strings.Repeat("t", rtc.MaxTitleBytes)
-	exact.ViewerID = strings.Repeat("v", rtc.MaxIDBytes)
-	exact.ViewerName = strings.Repeat("n", rtc.MaxNameBytes)
-	exact.ConnectionLabel = strings.Repeat("c", rtc.MaxLabelBytes)
+	exact.ID, exact.Room, exact.Title = strings.Repeat("a", rtc.MaxIDBytes), strings.Repeat("r", rtc.MaxRoomBytes), strings.Repeat("t", rtc.MaxTitleBytes)
+	exact.ViewerID, exact.ViewerName, exact.ConnectionLabel = strings.Repeat("v", rtc.MaxIDBytes), strings.Repeat("n", rtc.MaxNameBytes), strings.Repeat("c", rtc.MaxLabelBytes)
 	exact.SignalingSession = "rtc-0123456789abcdef"
 	exact.Participants = make([]rtc.Participant, rtc.MaxParticipants)
 	for i := range exact.Participants {
@@ -887,11 +447,14 @@ func TestValidationSecurityAndBounds(t *testing.T) {
 	}
 }
 
-// ---- Local Stdlib RFC 6455 Test WebSocket Server ----
-
 type testWSConn struct {
 	rw *bufio.ReadWriter
 	c  io.Closer
+}
+
+func computeTestAccept(key string) string {
+	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	return base64.StdEncoding.EncodeToString(sum[:])
 }
 
 func upgradeTestWS(w http.ResponseWriter, r *http.Request) (*testWSConn, error) {
@@ -908,9 +471,7 @@ func upgradeTestWS(w http.ResponseWriter, r *http.Request) (*testWSConn, error) 
 	if err != nil {
 		return nil, err
 	}
-	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-	accept := base64.StdEncoding.EncodeToString(sum[:])
-	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", computeTestAccept(key))
 	if err := rw.Flush(); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -919,13 +480,12 @@ func upgradeTestWS(w http.ResponseWriter, r *http.Request) (*testWSConn, error) 
 }
 
 func (w *testWSConn) writeFrame(fin bool, opcode byte, payload []byte) error {
-	var b0 byte = opcode & 0x0F
+	b0 := opcode & 0x0F
 	if fin {
 		b0 |= 0x80
 	}
 	hdr := []byte{b0}
-	n := len(payload)
-	switch {
+	switch n := len(payload); {
 	case n < 126:
 		hdr = append(hdr, byte(n))
 	case n <= 65535:
@@ -933,8 +493,7 @@ func (w *testWSConn) writeFrame(fin bool, opcode byte, payload []byte) error {
 	default:
 		var ext [8]byte
 		binary.BigEndian.PutUint64(ext[:], uint64(n))
-		hdr = append(hdr, 127)
-		hdr = append(hdr, ext[:]...)
+		hdr = append(append(hdr, 127), ext[:]...)
 	}
 	if _, err := w.rw.Write(hdr); err != nil {
 		return err
@@ -956,7 +515,6 @@ func (w *testWSConn) readMaskedFrame() (byte, []byte, error) {
 	if _, err := io.ReadFull(w.rw, hdr[:]); err != nil {
 		return 0, nil, err
 	}
-	op := hdr[0] & 0x0F
 	if (hdr[1] & 0x80) == 0 {
 		return 0, nil, fmt.Errorf("client frame not masked")
 	}
@@ -988,33 +546,40 @@ func (w *testWSConn) readMaskedFrame() (byte, []byte, error) {
 			payload[i] ^= mask[i%4]
 		}
 	}
-	return op, payload, nil
+	return hdr[0] & 0x0F, payload, nil
+}
+
+type pollSnap struct {
+	OK        bool     `json:"ok"`
+	State     string   `json:"state"`
+	CloseCode int      `json:"closeCode"`
+	Messages  []string `json:"messages"`
+}
+
+func pollUntil(d time.Duration, poll func() string, stop func(pollSnap) bool) pollSnap {
+	var last pollSnap
+	for deadline := time.Now().Add(d); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
+		var p pollSnap
+		_ = json.Unmarshal([]byte(poll()), &p)
+		last = p
+		if stop(p) {
+			return p
+		}
+	}
+	return last
 }
 
 func TestSignalingAndWSClient(t *testing.T) {
-	restoreDelay := rtc.SetTestReconnectDelay(10 * time.Millisecond)
-	defer restoreDelay()
-
-	// 1. RegisterSignaling refuses cleartext ws:// when AuthToken is non-empty!
-	if _, _, err := rtc.RegisterSignaling(rtc.SignalingConfig{
-		WSURL:     "ws://127.0.0.1:8080/rtc/signal",
-		AuthToken: "secret-tok",
-	}); err == nil {
-		t.Fatal("RegisterSignaling accepted cleartext ws:// with AuthToken")
+	defer rtc.SetTestReconnectDelay(10 * time.Millisecond)()
+	for _, cfg := range []rtc.SignalingConfig{
+		{WSURL: "ws://127.0.0.1:8080/rtc/signal", AuthToken: "secret-tok"},
+		{WSURL: "wss://rtc.example.com/rtc/signal", AuthToken: "bad\r\nheader"},
+		{WSURL: "wss://rtc.example.com/rtc/signal?token=leaked"},
+	} {
+		if _, _, err := rtc.RegisterSignaling(cfg); err == nil {
+			t.Fatalf("RegisterSignaling accepted invalid config %+v", cfg)
+		}
 	}
-	if _, _, err := rtc.RegisterSignaling(rtc.SignalingConfig{
-		WSURL:     "wss://rtc.example.com/rtc/signal",
-		AuthToken: "bad\r\nheader",
-	}); err == nil {
-		t.Fatal("RegisterSignaling accepted control char in AuthToken")
-	}
-	if _, _, err := rtc.RegisterSignaling(rtc.SignalingConfig{
-		WSURL: "wss://rtc.example.com/rtc/signal?token=leaked",
-	}); err == nil {
-		t.Fatal("RegisterSignaling accepted credential query param in WSURL")
-	}
-
-	// 2. Bounded active signaling sessions cap (MaxActiveSignalingSessions).
 	var closers []func()
 	defer func() {
 		for _, fn := range closers {
@@ -1023,9 +588,7 @@ func TestSignalingAndWSClient(t *testing.T) {
 	}()
 	for i := 0; i < rtc.MaxActiveSignalingSessions; i++ {
 		_, c, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "wss://rtc.example.com/rtc/signal"})
-		if err != nil {
-			t.Fatalf("register %d: %v", i, err)
-		}
+		mustErrf(t, err, "register %d", i)
 		closers = append(closers, c)
 	}
 	if _, _, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "wss://rtc.example.com/rtc/signal"}); err == nil {
@@ -1033,13 +596,10 @@ func TestSignalingAndWSClient(t *testing.T) {
 	}
 	for _, fn := range closers {
 		fn()
-		fn() // idempotent
+		fn()
 	}
 	closers = nil
-
-	// 3. Authenticated wss:// end-to-end test: Authorization header, NO URL token, Ping/Pong, fragmented text, echo.
-	var gotAuth atomic.Value
-	var gotRawQuery atomic.Value
+	var gotAuth, gotRawQuery atomic.Value
 	var gotPong atomic.Bool
 	tlsServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth.Store(r.Header.Get("Authorization"))
@@ -1049,205 +609,100 @@ func TestSignalingAndWSClient(t *testing.T) {
 			return
 		}
 		defer ws.c.Close()
-
-		// Send Ping first, verify client responds with Pong carrying same payload.
 		_ = ws.writeFrame(true, 0x9, []byte("ping-1"))
-		// Send fragmented text message.
 		_ = ws.writeFrame(false, 0x1, []byte(`{"type":"snapshot",`))
 		_ = ws.writeFrame(true, 0x0, []byte(`"payload":{"self":{"id":"p1","order":1},"peers":[]}}`))
-
 		for {
 			op, payload, err := ws.readMaskedFrame()
-			if err != nil {
+			if err != nil || op == 0x8 {
 				return
 			}
 			if op == 0xA && string(payload) == "ping-1" {
 				gotPong.Store(true)
-				continue
-			}
-			if op == 0x1 {
+			} else if op == 0x1 {
 				_ = ws.writeFrame(true, 0x1, payload)
-				continue
-			}
-			if op == 0x8 {
-				return
 			}
 		}
 	}))
 	defer tlsServer.Close()
-
-	restoreTLS := rtc.SetTestTLSConfig(func() *tls.Config {
-		return tlsServer.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
-	})
-	defer restoreTLS()
-
+	defer rtc.SetTestTLSConfig(func() *tls.Config { return tlsServer.Client().Transport.(*http.Transport).TLSClientConfig.Clone() })()
 	wssURL := "wss://" + strings.TrimPrefix(tlsServer.URL, "https://") + "/rtc/signal?room=r1"
-	sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{
-		WSURL:     wssURL,
-		AuthToken: "super-secret-bearer",
-	})
-	if err != nil {
-		t.Fatalf("RegisterSignaling wss: %v", err)
-	}
+	sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wssURL, AuthToken: "super-secret-bearer"})
+	mustErrf(t, err, "RegisterSignaling wss")
 	defer closeSig()
-
 	if res := rtcbind.Connect(sigID); !strings.Contains(res, `"ok":true`) {
 		t.Fatalf("Connect = %s", res)
 	}
-
-	// Poll until snapshot arrives.
 	var gotMsgs []string
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var p struct {
-			OK       bool     `json:"ok"`
-			State    string   `json:"state"`
-			Messages []string `json:"messages"`
-		}
-		_ = json.Unmarshal([]byte(rtcbind.Poll(sigID)), &p)
+	pollUntil(3*time.Second, func() string { return rtcbind.Poll(sigID) }, func(p pollSnap) bool {
 		gotMsgs = append(gotMsgs, p.Messages...)
-		if len(gotMsgs) >= 1 && p.State == "open" {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
+		return len(gotMsgs) >= 1 && p.State == "open"
+	})
+	if len(gotMsgs) == 0 || !strings.Contains(gotMsgs[0], `"snapshot"`) || gotAuth.Load() != "Bearer super-secret-bearer" || gotRawQuery.Load() != "room=r1" {
+		t.Fatalf("handshake/snapshot mismatch: msgs=%v auth=%v query=%v", gotMsgs, gotAuth.Load(), gotRawQuery.Load())
 	}
-	if len(gotMsgs) == 0 || !strings.Contains(gotMsgs[0], `"snapshot"`) {
-		t.Fatalf("expected snapshot message, got %v", gotMsgs)
-	}
-	if gotAuth.Load() != "Bearer super-secret-bearer" {
-		t.Fatalf("Authorization header = %v", gotAuth.Load())
-	}
-	if gotRawQuery.Load() != "room=r1" {
-		t.Fatalf("RawQuery = %v (must not contain token)", gotRawQuery.Load())
-	}
-
-	// Send an outbound frame and verify echo + Pong.
 	if res := rtcbind.Send(sigID, `{"kind":"status","data":{"muted":true}}`); !strings.Contains(res, `"ok":true`) {
 		t.Fatalf("Send = %s", res)
 	}
-	// Oversized & invalid UTF-8 Send rejected.
-	if res := rtcbind.Send(sigID, strings.Repeat("x", rtc.MaxSignalingMessageBytes+1)); !strings.Contains(res, `"ok":false`) {
-		t.Fatalf("oversized Send = %s", res)
-	}
-	if res := rtcbind.Send(sigID, string([]byte{0xff, 0xfe})); !strings.Contains(res, `"ok":false`) {
-		t.Fatalf("invalid utf8 Send = %s", res)
-	}
-
-	var echoed bool
-	deadline = time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var p struct {
-			Messages []string `json:"messages"`
+	for _, bad := range []string{strings.Repeat("x", rtc.MaxSignalingMessageBytes+1), string([]byte{0xff, 0xfe})} {
+		if res := rtcbind.Send(sigID, bad); !strings.Contains(res, `"ok":false`) {
+			t.Fatalf("invalid Send accepted: %s", res)
 		}
-		_ = json.Unmarshal([]byte(rtcbind.Poll(sigID)), &p)
+	}
+	var echoed bool
+	pollUntil(3*time.Second, func() string { return rtcbind.Poll(sigID) }, func(p pollSnap) bool {
 		for _, m := range p.Messages {
 			if strings.Contains(m, `"muted":true`) {
 				echoed = true
 			}
 		}
-		if echoed && gotPong.Load() {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
-	if !echoed {
-		t.Fatal("did not receive echoed signaling frame")
-	}
-	if !gotPong.Load() {
-		t.Fatal("client did not reply to server Ping with Pong")
+		return echoed && gotPong.Load()
+	})
+	if !echoed || !gotPong.Load() {
+		t.Fatalf("echoed=%v pong=%v", echoed, gotPong.Load())
 	}
 	rtcbind.Close(sigID)
-
-	// 4. Terminal close code (4401) stops immediately with zero retries!
 	var termHits atomic.Int32
 	termSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		termHits.Add(1)
-		ws, err := upgradeTestWS(w, r)
-		if err != nil {
-			return
+		if ws, err := upgradeTestWS(w, r); err == nil {
+			defer ws.c.Close()
+			_ = ws.writeClose(4401)
 		}
-		defer ws.c.Close()
-		_ = ws.writeClose(4401)
 	}))
 	defer termSrv.Close()
-
-	termURL := "ws://" + strings.TrimPrefix(termSrv.URL, "http://") + "/rtc/signal"
-	termID, closeTerm, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: termURL})
-	if err != nil {
-		t.Fatal(err)
-	}
+	termID, closeTerm, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "ws://" + strings.TrimPrefix(termSrv.URL, "http://") + "/rtc/signal"})
+	mustErr(t, err)
 	defer closeTerm()
 	rtc.Connect(termID)
-
-	deadline = time.Now().Add(2 * time.Second)
-	var termState string
-	var termCode int
-	for time.Now().Before(deadline) {
-		var p struct {
-			State     string `json:"state"`
-			CloseCode int    `json:"closeCode"`
-		}
-		_ = json.Unmarshal([]byte(rtc.Poll(termID)), &p)
-		if p.State == "closed" {
-			termState = p.State
-			termCode = p.CloseCode
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
-	}
+	termSnap := pollUntil(2*time.Second, func() string { return rtc.Poll(termID) }, func(p pollSnap) bool { return p.State == "closed" })
 	time.Sleep(60 * time.Millisecond)
-	if termState != "closed" || termCode != 4401 || termHits.Load() != 1 {
-		t.Fatalf("terminal close = (state=%q code=%d hits=%d), want (closed, 4401, 1)", termState, termCode, termHits.Load())
+	if termSnap.State != "closed" || termSnap.CloseCode != 4401 || termHits.Load() != 1 {
+		t.Fatalf("terminal close = (%q, %d, hits=%d)", termSnap.State, termSnap.CloseCode, termHits.Load())
 	}
-
-	// 5. Immediate drop without valid message hits MaxSignalingRetries (5 retries = 6 dials) and stops!
 	var dropHits atomic.Int32
 	dropSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		dropHits.Add(1)
-		ws, err := upgradeTestWS(w, r)
-		if err != nil {
-			return
+		if ws, err := upgradeTestWS(w, r); err == nil {
+			_ = ws.writeClose(1011)
+			_ = ws.c.Close()
 		}
-		_ = ws.writeClose(1011)
-		_ = ws.c.Close()
 	}))
 	defer dropSrv.Close()
-
-	dropURL := "ws://" + strings.TrimPrefix(dropSrv.URL, "http://") + "/rtc/signal"
-	dropID, closeDrop, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: dropURL})
-	if err != nil {
-		t.Fatal(err)
-	}
+	dropID, closeDrop, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "ws://" + strings.TrimPrefix(dropSrv.URL, "http://") + "/rtc/signal"})
+	mustErr(t, err)
 	defer closeDrop()
 	rtc.Connect(dropID)
-
-	deadline = time.Now().Add(4 * time.Second)
-	var dropState string
-	for time.Now().Before(deadline) {
-		var p struct {
-			State string `json:"state"`
-		}
-		_ = json.Unmarshal([]byte(rtc.Poll(dropID)), &p)
-		if p.State == "closed" {
-			dropState = p.State
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if dropState != "closed" {
-		t.Fatalf("dropState = %q, want closed", dropState)
-	}
-	if hits := dropHits.Load(); hits != int32(rtc.MaxSignalingRetries+1) {
-		t.Fatalf("dropHits = %d, want %d (retries must NOT reset on open)", hits, rtc.MaxSignalingRetries+1)
+	dropSnap := pollUntil(4*time.Second, func() string { return rtc.Poll(dropID) }, func(p pollSnap) bool { return p.State == "closed" })
+	if dropSnap.State != "closed" || dropHits.Load() != int32(rtc.MaxSignalingRetries+1) {
+		t.Fatalf("drop state=%q hits=%d, want closed / %d", dropSnap.State, dropHits.Load(), rtc.MaxSignalingRetries+1)
 	}
 }
 
 func startRawTCPServer(t *testing.T, handler func(conn net.Conn)) (string, func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("net.Listen: %v", err)
-	}
+	mustErrf(t, err, "net.Listen")
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -1258,22 +713,10 @@ func startRawTCPServer(t *testing.T, handler func(conn net.Conn)) (string, func(
 				return
 			}
 			wg.Add(1)
-			go func(conn net.Conn) {
-				defer wg.Done()
-				defer conn.Close()
-				handler(conn)
-			}(c)
+			go func(conn net.Conn) { defer wg.Done(); defer conn.Close(); handler(conn) }(c)
 		}
 	}()
-	return "ws://" + ln.Addr().String() + "/rtc/signal", func() {
-		_ = ln.Close()
-		wg.Wait()
-	}
-}
-
-func computeTestAccept(key string) string {
-	sum := sha1.Sum([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
-	return base64.StdEncoding.EncodeToString(sum[:])
+	return "ws://" + ln.Addr().String() + "/rtc/signal", func() { _ = ln.Close(); wg.Wait() }
 }
 
 func upgradeRawTCP(conn net.Conn) (*testWSConn, error) {
@@ -1283,9 +726,8 @@ func upgradeRawTCP(conn net.Conn) (*testWSConn, error) {
 		return nil, err
 	}
 	_ = req.Body.Close()
-	accept := computeTestAccept(req.Header.Get("Sec-WebSocket-Key"))
 	rw := bufio.NewReadWriter(br, bufio.NewWriter(conn))
-	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", accept)
+	fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", computeTestAccept(req.Header.Get("Sec-WebSocket-Key")))
 	if err := rw.Flush(); err != nil {
 		return nil, err
 	}
@@ -1293,215 +735,111 @@ func upgradeRawTCP(conn net.Conn) (*testWSConn, error) {
 }
 
 func TestWSClientFramingAndHandshakeBounds(t *testing.T) {
-	// 1. ws-accept: wrong Sec-WebSocket-Accept fails handshake.
-	t.Run("ws-accept", func(t *testing.T) {
-		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-			br := bufio.NewReader(conn)
-			req, err := http.ReadRequest(br)
-			if err != nil {
-				return
-			}
-			_ = req.Body.Close()
-			_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong-accept==\r\n\r\n")
-		})
-		defer cleanup()
-
+	dialRaw := func(t *testing.T, handler func(net.Conn)) (*rtc.TestWSClient, func()) {
+		t.Helper()
+		wsURL, cleanup := startRawTCPServer(t, handler)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-		if err == nil {
+		if err != nil {
+			cleanup()
+			t.Fatalf("DialTestWS: %v", err)
+		}
+		return c, func() { c.CloseImmediate(); cleanup() }
+	}
+	expectReadCode := func(t *testing.T, wantCode int, write func(*testWSConn)) {
+		t.Helper()
+		c, done := dialRaw(t, func(conn net.Conn) {
+			if ws, err := upgradeRawTCP(conn); err == nil {
+				write(ws)
+				_, _, _ = ws.readMaskedFrame()
+			}
+		})
+		defer done()
+		if _, code, err := c.ReadTextMessage(); err == nil || code != wantCode {
+			t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code %d + error", code, err, wantCode)
+		}
+	}
+	t.Run("ws-accept", func(t *testing.T) {
+		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
+			if req, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+				_ = req.Body.Close()
+				_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: wrong-accept==\r\n\r\n")
+			}
+		})
+		defer cleanup()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes); err == nil {
 			c.CloseImmediate()
 			t.Fatal("expected handshake failure for wrong Sec-WebSocket-Accept")
 		}
 	})
-
-	// 2. ws-upgrade: missing Upgrade: websocket or Connection: Upgrade fails handshake.
-	for _, tc := range []struct {
-		name    string
-		headers string
-	}{
+	for _, tc := range []struct{ name, headers string }{
 		{"missing Upgrade", "Connection: Upgrade\r\n"},
 		{"missing Connection", "Upgrade: websocket\r\n"},
 	} {
 		t.Run("ws-upgrade/"+tc.name, func(t *testing.T) {
 			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-				br := bufio.NewReader(conn)
-				req, err := http.ReadRequest(br)
-				if err != nil {
-					return
+				if req, err := http.ReadRequest(bufio.NewReader(conn)); err == nil {
+					_ = req.Body.Close()
+					fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\n%sSec-WebSocket-Accept: %s\r\n\r\n", tc.headers, computeTestAccept(req.Header.Get("Sec-WebSocket-Key")))
 				}
-				_ = req.Body.Close()
-				accept := computeTestAccept(req.Header.Get("Sec-WebSocket-Key"))
-				fmt.Fprintf(conn, "HTTP/1.1 101 Switching Protocols\r\n%sSec-WebSocket-Accept: %s\r\n\r\n", tc.headers, accept)
 			})
 			defer cleanup()
-
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			defer cancel()
-			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-			if err == nil {
+			if c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes); err == nil {
 				c.CloseImmediate()
 				t.Fatalf("expected handshake failure for %s", tc.name)
 			}
 		})
 	}
-
-	// 3. ws-maxframe: frame header claiming payload > 64 KiB (and huge 64-bit length)
-	//    is rejected immediately with 1009 without panic/allocation.
 	for _, tc := range []struct {
 		name   string
 		length uint64
-	}{
-		{"64KiB+1", uint64(rtc.MaxSignalingMessageBytes + 1)},
-		{"huge-64bit", uint64(1) << 40},
-	} {
+	}{{"64KiB+1", uint64(rtc.MaxSignalingMessageBytes + 1)}, {"huge-64bit", uint64(1) << 40}} {
 		t.Run("ws-maxframe/"+tc.name, func(t *testing.T) {
-			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-				ws, err := upgradeRawTCP(conn)
-				if err != nil {
-					return
-				}
+			expectReadCode(t, 1009, func(ws *testWSConn) {
 				var hdr [10]byte
-				hdr[0] = 0x81 // FIN + Text
-				hdr[1] = 127  // 64-bit extended payload length
+				hdr[0], hdr[1] = 0x81, 127
 				binary.BigEndian.PutUint64(hdr[2:], tc.length)
 				_, _ = ws.rw.Write(hdr[:])
 				_ = ws.rw.Flush()
-				_, _, _ = ws.readMaskedFrame()
 			})
-			defer cleanup()
-
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-			if err != nil {
-				t.Fatalf("DialTestWS: %v", err)
-			}
-			defer c.CloseImmediate()
-
-			_, code, err := c.ReadTextMessage()
-			if err == nil || code != 1009 {
-				t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1009 + error", code, err)
-			}
 		})
 	}
-
-	// 4. ws-frag-total: fragmented text frames whose combined length exceeds 64 KiB are rejected with 1009.
 	t.Run("ws-frag-total", func(t *testing.T) {
-		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-			ws, err := upgradeRawTCP(conn)
-			if err != nil {
-				return
-			}
+		expectReadCode(t, 1009, func(ws *testWSConn) {
 			_ = ws.writeFrame(false, 0x1, bytes.Repeat([]byte("a"), 40*1024))
 			_ = ws.writeFrame(true, 0x0, bytes.Repeat([]byte("b"), 30*1024))
-			_, _, _ = ws.readMaskedFrame()
 		})
-		defer cleanup()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-		if err != nil {
-			t.Fatalf("DialTestWS: %v", err)
-		}
-		defer c.CloseImmediate()
-
-		_, code, err := c.ReadTextMessage()
-		if err == nil || code != 1009 {
-			t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1009 + error", code, err)
-		}
 	})
-
-	// 5. ws-ctrl-len: ping and close control frames with payload > 125 bytes are rejected with 1002.
 	for _, tc := range []struct {
 		name   string
 		opcode byte
-	}{
-		{"ping-126", 0x9},
-		{"close-126", 0x8},
-	} {
+	}{{"ping-126", 0x9}, {"close-126", 0x8}} {
 		t.Run("ws-ctrl-len/"+tc.name, func(t *testing.T) {
-			wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-				ws, err := upgradeRawTCP(conn)
-				if err != nil {
-					return
-				}
-				_ = ws.writeFrame(true, tc.opcode, bytes.Repeat([]byte("c"), 126))
-				_, _, _ = ws.readMaskedFrame()
-			})
-			defer cleanup()
-
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-			defer cancel()
-			c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-			if err != nil {
-				t.Fatalf("DialTestWS: %v", err)
-			}
-			defer c.CloseImmediate()
-
-			_, code, err := c.ReadTextMessage()
-			if err == nil || code != 1002 {
-				t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1002 + error", code, err)
-			}
+			expectReadCode(t, 1002, func(ws *testWSConn) { _ = ws.writeFrame(true, tc.opcode, bytes.Repeat([]byte("c"), 126)) })
 		})
 	}
-
-	// 6. ws-binary: binary frame (opcode 2) is rejected with 1003.
 	t.Run("ws-binary", func(t *testing.T) {
-		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-			ws, err := upgradeRawTCP(conn)
-			if err != nil {
-				return
-			}
-			_ = ws.writeFrame(true, 0x2, []byte{0x01, 0x02, 0x03})
-			_, _, _ = ws.readMaskedFrame()
-		})
-		defer cleanup()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-		if err != nil {
-			t.Fatalf("DialTestWS: %v", err)
-		}
-		defer c.CloseImmediate()
-
-		_, code, err := c.ReadTextMessage()
-		if err == nil || code != 1003 {
-			t.Fatalf("ReadTextMessage = (code=%d, err=%v), want code 1003 + error", code, err)
-		}
+		expectReadCode(t, 1003, func(ws *testWSConn) { _ = ws.writeFrame(true, 0x2, []byte{0x01, 0x02, 0x03}) })
 	})
-
-	// 7. ws-outlimit: WriteText rejects > 64 KiB and accepts exact 64 KiB boundary.
 	t.Run("ws-outlimit", func(t *testing.T) {
 		gotExact := make(chan int, 1)
-		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-			ws, err := upgradeRawTCP(conn)
-			if err != nil {
-				return
-			}
-			op, payload, err := ws.readMaskedFrame()
-			if err == nil && op == 0x1 {
-				gotExact <- len(payload)
+		c, done := dialRaw(t, func(conn net.Conn) {
+			if ws, err := upgradeRawTCP(conn); err == nil {
+				if op, payload, err := ws.readMaskedFrame(); err == nil && op == 0x1 {
+					gotExact <- len(payload)
+				}
 			}
 		})
-		defer cleanup()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-		if err != nil {
-			t.Fatalf("DialTestWS: %v", err)
-		}
-		defer c.CloseImmediate()
-
+		defer done()
 		if err := c.WriteText(strings.Repeat("x", rtc.MaxSignalingMessageBytes+1)); err == nil {
 			t.Fatal("WriteText accepted message > 64 KiB")
 		}
-		if err := c.WriteText(strings.Repeat("x", rtc.MaxSignalingMessageBytes)); err != nil {
-			t.Fatalf("WriteText rejected exact 64 KiB message: %v", err)
-		}
+		mustErrf(t, c.WriteText(strings.Repeat("x", rtc.MaxSignalingMessageBytes)), "WriteText rejected exact 64 KiB message")
 		select {
 		case n := <-gotExact:
 			if n != rtc.MaxSignalingMessageBytes {
@@ -1511,28 +849,16 @@ func TestWSClientFramingAndHandshakeBounds(t *testing.T) {
 			t.Fatal("server did not receive exact 64 KiB frame")
 		}
 	})
-
-	// 8. RFC 6455 close code 1006 must NEVER be sent in an outgoing close frame.
 	t.Run("ws-no-wire-1006", func(t *testing.T) {
 		wireBytes := make(chan []byte, 1)
-		wsURL, cleanup := startRawTCPServer(t, func(conn net.Conn) {
-			ws, err := upgradeRawTCP(conn)
-			if err != nil {
-				return
+		c, done := dialRaw(t, func(conn net.Conn) {
+			if ws, err := upgradeRawTCP(conn); err == nil {
+				raw, _ := io.ReadAll(ws.rw)
+				wireBytes <- raw
 			}
-			raw, _ := io.ReadAll(ws.rw)
-			wireBytes <- raw
 		})
-		defer cleanup()
-
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		c, err := rtc.DialTestWS(ctx, wsURL, "", rtc.MaxSignalingMessageBytes)
-		if err != nil {
-			t.Fatalf("DialTestWS: %v", err)
-		}
+		defer done()
 		c.CloseWithCode(1006, "write error")
-
 		select {
 		case raw := <-wireBytes:
 			if len(raw) != 0 {
@@ -1545,7 +871,6 @@ func TestWSClientFramingAndHandshakeBounds(t *testing.T) {
 }
 
 func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
-	// 1. backoff: verify exponential growth and 8s cap at default 600ms base delay.
 	t.Run("backoff", func(t *testing.T) {
 		want := []struct {
 			attempt int
@@ -1566,11 +891,8 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			}
 		}
 	})
-
 	restoreDelay := rtc.SetTestReconnectDelay(5 * time.Millisecond)
 	defer restoreDelay()
-
-	// 2. send-queuefull: fill outbound queue (64) without draining -> 65th Send errors immediately without hanging.
 	t.Run("send-queuefull", func(t *testing.T) {
 		accepted := make(chan struct{}, 1)
 		release := make(chan struct{})
@@ -1579,32 +901,23 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			case accepted <- struct{}{}:
 			default:
 			}
-			// Hold handshake open so writer goroutine never starts draining outbound.
 			<-release
 		})
 		defer func() {
 			close(release)
 			cleanup()
 		}()
-
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
 		if res := rtc.Connect(sigID); !strings.Contains(res, `"ok":true`) {
 			t.Fatalf("Connect = %s", res)
 		}
 		<-accepted
-
 		for i := 0; i < rtc.MaxSignalingQueue; i++ {
 			res := rtc.Send(sigID, fmt.Sprintf(`{"seq":%d}`, i))
-			if !strings.Contains(res, `"ok":true`) {
-				t.Fatalf("Send %d = %s, want ok:true", i, res)
-			}
+			mustErrIf(t, !strings.Contains(res, `"ok":true`), "Send %d = %s, want ok:true", i, res)
 		}
-
 		done65 := make(chan string, 1)
 		go func() {
 			done65 <- rtc.Send(sigID, `{"seq":64}`)
@@ -1618,8 +931,6 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			t.Fatal("65th Send blocked instead of failing immediately")
 		}
 	})
-
-	// 3. inbound-cap: deliver > 64 inbound messages before Poll -> capped at 64, oldest dropped.
 	t.Run("inbound-cap", func(t *testing.T) {
 		pongReceived := make(chan struct{}, 1)
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1628,14 +939,12 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 				return
 			}
 			defer ws.c.Close()
-
 			const total = rtc.MaxSignalingQueue + 6
 			for i := 0; i < total; i++ {
 				if err := ws.writeFrame(true, 0x1, []byte(fmt.Sprintf(`{"seq":%d}`, i))); err != nil {
 					return
 				}
 			}
-			// Send Ping after all 70 frames; client's Pong proves all 70 were enqueued.
 			if err := ws.writeFrame(true, 0x9, []byte("cap-sync")); err != nil {
 				return
 			}
@@ -1657,21 +966,16 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
-
 		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
 		rtc.Connect(sigID)
 		select {
 		case <-pongReceived:
 		case <-time.After(3 * time.Second):
 			t.Fatal("client did not reply to cap-sync Ping")
 		}
-
 		var p struct {
 			OK       bool     `json:"ok"`
 			Messages []string `json:"messages"`
@@ -1679,9 +983,7 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 		if err := json.Unmarshal([]byte(rtc.Poll(sigID)), &p); err != nil || !p.OK {
 			t.Fatalf("Poll failed: %v %+v", err, p)
 		}
-		if len(p.Messages) != rtc.MaxSignalingQueue {
-			t.Fatalf("len(Messages) = %d, want %d", len(p.Messages), rtc.MaxSignalingQueue)
-		}
+		mustErrIf(t, len(p.Messages) != rtc.MaxSignalingQueue, "len(Messages) = %d, want %d", len(p.Messages), rtc.MaxSignalingQueue)
 		if p.Messages[0] != `{"seq":6}` {
 			t.Fatalf("Messages[0] = %q, want oldest 6 dropped ({\"seq\":6})", p.Messages[0])
 		}
@@ -1689,8 +991,6 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			t.Fatalf("Messages[last] = %q, want {\"seq\":69}", p.Messages[len(p.Messages)-1])
 		}
 	})
-
-	// 4. retry-cap1: repeated HTTP 500 handshake rejections stop after MaxSignalingRetries (5 retries = 6 attempts).
 	t.Run("retry-cap1", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -1698,14 +998,10 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			http.Error(w, "unavailable", http.StatusInternalServerError)
 		}))
 		defer srv.Close()
-
 		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
 		rtc.Connect(sigID)
 		deadline := time.Now().Add(4 * time.Second)
 		var state string
@@ -1721,15 +1017,11 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			time.Sleep(15 * time.Millisecond)
 		}
 		time.Sleep(50 * time.Millisecond)
-		if state != "closed" {
-			t.Fatalf("state = %q, want closed", state)
-		}
+		mustErrIf(t, state != "closed", "state = %q, want closed", state)
 		if got := hits.Load(); got != int32(rtc.MaxSignalingRetries+1) {
 			t.Fatalf("HTTP 500 handshake attempts = %d, want %d", got, rtc.MaxSignalingRetries+1)
 		}
 	})
-
-	// 5. terminal-hs: HTTP 401 and 403 on handshake are terminal (exactly 1 attempt, 0 retries).
 	for _, tc := range []struct {
 		httpCode int
 		wsCode   int
@@ -1744,14 +1036,10 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 				http.Error(w, "refused", tc.httpCode)
 			}))
 			defer srv.Close()
-
 			wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
 			sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			defer closeSig()
-
 			rtc.Connect(sigID)
 			deadline := time.Now().Add(2 * time.Second)
 			var state string
@@ -1775,8 +1063,6 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			}
 		})
 	}
-
-	// 6. retry-reset-json: non-JSON does NOT reset retry counter; valid JSON DOES reset retry counter.
 	t.Run("retry-reset-json/non-json", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1790,14 +1076,10 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			_ = ws.c.Close()
 		}))
 		defer srv.Close()
-
 		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
 		rtc.Connect(sigID)
 		deadline := time.Now().Add(4 * time.Second)
 		var state string
@@ -1816,7 +1098,6 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			t.Fatalf("non-JSON retry = (state=%q hits=%d), want (closed, %d)", state, hits.Load(), rtc.MaxSignalingRetries+1)
 		}
 	})
-
 	t.Run("retry-reset-json/valid-json", func(t *testing.T) {
 		var hits atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1826,21 +1107,16 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 				return
 			}
 			if n == 5 {
-				// Valid JSON on attempt 5 resets retries back to 0 before the 1011 close.
 				_ = ws.writeFrame(true, 0x1, []byte(`{"type":"snapshot","payload":{}}`))
 			}
 			_ = ws.writeClose(1011)
 			_ = ws.c.Close()
 		}))
 		defer srv.Close()
-
 		wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
 		rtc.Connect(sigID)
 		deadline := time.Now().Add(4 * time.Second)
 		var state string
@@ -1862,24 +1138,13 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 			t.Fatalf("valid-JSON reset = (state=%q hits=%d), want (closed, %d)", state, hits.Load(), wantHits)
 		}
 	})
-
-	// 7. stale-gen-enqueue: stale reader goroutine from an earlier generation does NOT enqueue into a newer generation.
 	t.Run("stale-gen-enqueue", func(t *testing.T) {
 		sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "wss://rtc.example.com/rtc/signal"})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer closeSig()
-
-		// Bump generation once via Close (gen becomes 1) so gen-1=0 is a distinct prior generation.
 		rtc.Close(sigID)
-		if !rtc.EnqueueInboundAtGenDeltaForTest(sigID, -1, `{"stale":true}`) {
-			t.Fatal("session lookup failed")
-		}
-		if !rtc.EnqueueInboundAtGenDeltaForTest(sigID, 0, `{"fresh":true}`) {
-			t.Fatal("session lookup failed")
-		}
-
+		mustErrIf(t, !rtc.EnqueueInboundAtGenDeltaForTest(sigID, -1, `{"stale":true}`), "session lookup failed")
+		mustErrIf(t, !rtc.EnqueueInboundAtGenDeltaForTest(sigID, 0, `{"fresh":true}`), "session lookup failed")
 		var p struct {
 			OK       bool     `json:"ok"`
 			Messages []string `json:"messages"`
@@ -1887,53 +1152,41 @@ func TestSignalingBoundsAndRetryPolicy(t *testing.T) {
 		if err := json.Unmarshal([]byte(rtc.Poll(sigID)), &p); err != nil || !p.OK {
 			t.Fatalf("Poll failed: %v %+v", err, p)
 		}
-		if !slices.Equal(p.Messages, []string{`{"fresh":true}`}) {
-			t.Fatalf("Messages = %v, want only [{\"fresh\":true}]", p.Messages)
-		}
+		mustErrIf(t, !slices.Equal(p.Messages, []string{`{"fresh":true}`}), "Messages = %v, want only [{\"fresh\":true}]", p.Messages)
 	})
 }
 
 func TestWebViewHandler(t *testing.T) {
 	handler := rtc.WebViewHandler()
-
-	// GET -> 405 with Allow: POST and Cache-Control: no-store.
-	getRec := httptest.NewRecorder()
-	handler.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, rtc.WebViewPath, nil))
-	if getRec.Code != http.StatusMethodNotAllowed || getRec.Header().Get("Allow") != http.MethodPost || getRec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("GET = %d %v", getRec.Code, getRec.Header())
-	}
-
-	// Bad JSON / unknown field / trailing tokens / bad session / invalid op -> 400.
-	for name, body := range map[string]string{
-		"bad json":    `{bad`,
-		"unknown fld": `{"op":"poll","session":"rtc-1234","extra":true}`,
-		"trailing":    `{"op":"poll","session":"rtc-1234"}{}`,
-		"bad session": `{"op":"poll","session":"bad"}`,
-		"bad op":      `{"op":"drop","session":"rtc-1234"}`,
-	} {
+	do := func(method string, body []byte) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, rtc.WebViewPath, strings.NewReader(body)))
-		if rec.Code != http.StatusBadRequest {
+		var req *http.Request
+		if body == nil {
+			req = httptest.NewRequest(method, rtc.WebViewPath, nil)
+		} else {
+			req = httptest.NewRequest(method, rtc.WebViewPath, bytes.NewReader(body))
+		}
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	post := func(body string) *httptest.ResponseRecorder { return do(http.MethodPost, []byte(body)) }
+	if rec := do(http.MethodGet, nil); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET = %d %v", rec.Code, rec.Header())
+	}
+	for name, body := range map[string]string{
+		"bad json": `{bad`, "unknown fld": `{"op":"poll","session":"rtc-1234","extra":true}`,
+		"trailing": `{"op":"poll","session":"rtc-1234"}{}`, "bad session": `{"op":"poll","session":"bad"}`, "bad op": `{"op":"drop","session":"rtc-1234"}`,
+	} {
+		if rec := post(body); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d, want 400", name, rec.Code)
 		}
 	}
-
-	// Oversized body -> 413.
-	bigBody := bytes.Repeat([]byte("a"), rtc.MaxSignalingMessageBytes+8192)
-	bigRec := httptest.NewRecorder()
-	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, rtc.WebViewPath, bytes.NewReader(bigBody)))
-	if bigRec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized status = %d, want 413", bigRec.Code)
+	if rec := do(http.MethodPost, bytes.Repeat([]byte("a"), rtc.MaxSignalingMessageBytes+8192)); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", rec.Code)
 	}
-
-	// Unknown session close -> 404.
-	unkRec := httptest.NewRecorder()
-	handler.ServeHTTP(unkRec, httptest.NewRequest(http.MethodPost, rtc.WebViewPath, strings.NewReader(`{"op":"close","session":"rtc-unknown1234"}`)))
-	if unkRec.Code != http.StatusNotFound {
-		t.Fatalf("unknown close status = %d, want 404", unkRec.Code)
+	if rec := post(`{"op":"close","session":"rtc-unknown1234"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown close status = %d, want 404", rec.Code)
 	}
-
-	// Valid connect/send/poll/close relay flow.
 	var mu sync.Mutex
 	var received []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1956,68 +1209,38 @@ func TestWebViewHandler(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-
-	wsURL := "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"
-	sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: wsURL})
-	if err != nil {
-		t.Fatal(err)
-	}
+	sigID, closeSig, err := rtc.RegisterSignaling(rtc.SignalingConfig{WSURL: "ws://" + strings.TrimPrefix(srv.URL, "http://") + "/rtc/signal"})
+	mustErr(t, err)
 	defer closeSig()
-
-	post := func(body string) *httptest.ResponseRecorder {
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, rtc.WebViewPath, strings.NewReader(body)))
-		return rec
-	}
-
 	if rec := post(fmt.Sprintf(`{"op":"connect","session":%q}`, sigID)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("connect = %d %s", rec.Code, rec.Body.String())
 	}
-
 	var gotSnap bool
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		rec := post(fmt.Sprintf(`{"op":"poll","session":%q}`, sigID))
+	for deadline := time.Now().Add(2 * time.Second); !gotSnap && time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
 		var p struct {
 			OK       bool     `json:"ok"`
 			Messages []string `json:"messages"`
 		}
-		if json.Unmarshal(rec.Body.Bytes(), &p) == nil && p.OK {
-			for _, m := range p.Messages {
-				if strings.Contains(m, `"snapshot"`) {
-					gotSnap = true
-					break
-				}
-			}
+		if json.Unmarshal(post(fmt.Sprintf(`{"op":"poll","session":%q}`, sigID)).Body.Bytes(), &p) == nil && p.OK {
+			gotSnap = slices.ContainsFunc(p.Messages, func(m string) bool { return strings.Contains(m, `"snapshot"`) })
 		}
-		if gotSnap {
-			break
-		}
-		time.Sleep(15 * time.Millisecond)
 	}
-	if !gotSnap {
-		t.Fatal("WebViewHandler poll did not return snapshot")
-	}
-
+	mustErrIf(t, !gotSnap, "WebViewHandler poll did not return snapshot")
 	if rec := post(fmt.Sprintf(`{"op":"send","session":%q,"message":"{\"kind\":\"status\"}"}`, sigID)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":true`) {
 		t.Fatalf("send = %d %s", rec.Code, rec.Body.String())
 	}
-	deadline = time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(15 * time.Millisecond) {
 		mu.Lock()
 		n := len(received)
 		mu.Unlock()
 		if n > 0 {
 			break
 		}
-		time.Sleep(15 * time.Millisecond)
 	}
 	mu.Lock()
 	gotRecv := slices.Clone(received)
 	mu.Unlock()
-	if len(gotRecv) != 1 || gotRecv[0] != `{"kind":"status"}` {
-		t.Fatalf("server received = %v", gotRecv)
-	}
+	mustErrIf(t, !slices.Equal(gotRecv, []string{`{"kind":"status"}`}), "server received = %v", gotRecv)
 	if rec := post(fmt.Sprintf(`{"op":"close","session":%q}`, sigID)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"closed"`) {
 		t.Fatalf("close = %d %s", rec.Code, rec.Body.String())
 	}
@@ -2029,9 +1252,7 @@ func TestWebViewAdapterRuns(t *testing.T) {
 		t.Skip("node unavailable")
 	}
 	script, err := os.ReadFile("rtc.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	harness := `'use strict';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -3040,12 +2261,9 @@ assert.equal(container.children.length, 0);
 assert.equal(createdTracks.every(t => t.stopped), true, 'all media tracks must be stopped on dispose');
 })().catch(err => { console.error(err); process.exit(1); });
 `
-	// Windows can't pass this much text as an argument or a variable.
 	dir := t.TempDir()
 	file, adapter := filepath.Join(dir, "harness.cjs"), filepath.Join(dir, "rtc.js")
-	if err := errors.Join(os.WriteFile(file, []byte(harness), 0o600), os.WriteFile(adapter, script, 0o600)); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, errors.Join(os.WriteFile(file, []byte(harness), 0o600), os.WriteFile(adapter, script, 0o600)))
 	cmd := exec.Command(node, file)
 	cmd.Env = append(os.Environ(), "RTC_JS_FILE="+adapter)
 	if output, err := cmd.CombinedOutput(); err != nil {
@@ -3058,33 +2276,21 @@ func TestEmbeddedEngineJSSyntax(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-
 	swiftRaw, err := os.ReadFile("GofastrRTC.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	_, afterScript, ok := strings.Cut(string(swiftRaw), "<script>\n")
-	if !ok {
-		t.Fatal("missing <script> block in GofastrRTC.swift")
-	}
+	mustErrIf(t, !ok, "missing <script> block in GofastrRTC.swift")
 	swiftJS, _, ok := strings.Cut(afterScript, "\n        </script>")
-	if !ok {
-		t.Fatal("missing </script> block in GofastrRTC.swift")
-	}
+	mustErrIf(t, !ok, "missing </script> block in GofastrRTC.swift")
 	swiftJS = strings.ReplaceAll(swiftJS, `\(cfgJSON)`, `testConfig`)
-
 	javaRaw, err := os.ReadFile("GofastrRTC.java")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	_, afterJavaScript, ok := strings.Cut(string(javaRaw), `+ "<script>"`)
-	if !ok {
-		t.Fatal("missing <script> block in GofastrRTC.java")
-	}
+	mustErrIf(t, !ok, "missing <script> block in GofastrRTC.java")
 	javaBlock, _, ok := strings.Cut(afterJavaScript, `</script></body></html>";`)
-	if !ok {
-		t.Fatal("missing </script> block in GofastrRTC.java")
-	}
+	mustErrIf(t, !ok,
+		"missing </script> block in GofastrRTC.java")
+
 	var javaJS strings.Builder
 	for _, line := range strings.Split(javaBlock, "\n") {
 		trimmed := strings.TrimSpace(line)
@@ -3103,7 +2309,6 @@ func TestEmbeddedEngineJSSyntax(t *testing.T) {
 const vm = require('node:vm');
 new vm.Script(process.env.SWIFT_JS, { filename: 'GofastrRTC.swift.js' });
 new vm.Script(process.env.JAVA_JS, { filename: 'GofastrRTC.java.js' });
-
 // Signaling may start only after the page has loaded and the microphone has
 // settled. Each engine says so once.
 const element = () => ({ style: {}, append() {}, remove() {}, replaceChildren() {}, play: () => Promise.resolve() });
@@ -3168,14 +2373,12 @@ async function readyMessages(code, testConfig, close, notice) {
 `
 	cmd := exec.Command(node, "-e", checkScript)
 	cmd.Env = append(os.Environ(), "SWIFT_JS="+swiftJS, "JAVA_JS="+javaJS.String())
-	// Node exits with 0 when it runs out of work before the last check.
+
 	if output, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(output), "checked") {
 		t.Fatalf("embedded JS check failed: %v\n%s", err, output)
 	}
 }
 
-// The native stages don't run here, so these lines are checked in the source.
-// Each one keeps the microphone closed until the person asks for it.
 func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 	java, swift := "GofastrRTC.java", "GofastrRTC.swift"
 	activity := filepath.Join("..", "..", "render", "android", "GofastrActivity.java")
@@ -3198,9 +2401,7 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 		{app, "guard !navigationBlocked, !listLoading, !modalBlocking else", "MobileComponentExtensions.leftSinceAction = false", "the next tap starts over"},
 	} {
 		raw, err := os.ReadFile(c.file)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		var lines []string
 		for line := range strings.Lines(string(raw)) {
 			lines = append(lines, strings.TrimSpace(line))
@@ -3210,8 +2411,6 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 			t.Errorf("%s: %q is gone", c.file, c.after)
 			continue
 		}
-		if !strings.Contains(body[:min(len(body), 700)], c.want) {
-			t.Errorf("%s: %q must follow %q: %s", c.file, c.want, c.after, c.why)
-		}
+		mustErrLogIf(t, !strings.Contains(body[:min(len(body), 700)], c.want), "%s: %q must follow %q: %s", c.file, c.want, c.after, c.why)
 	}
 }

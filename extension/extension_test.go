@@ -2,6 +2,7 @@ package extension_test
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,12 +14,45 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/photos"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestRegistryCopiesAssetsAndMetadata(t *testing.T) {
 	definition := photos.Definition()
 	registry, err := extension.New(definition)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	definition.Manifest.Capabilities[0] = "changed/v1"
 	returned := registry.Definitions()
 	returned[0].Manifest.IOS.Sources[0] = "changed.swift"
@@ -26,17 +60,14 @@ func TestRegistryCopiesAssetsAndMetadata(t *testing.T) {
 	content[0] = 0
 	current, _ := registry.Definitions()[0].Assets.ReadFile("photos.js")
 	opened, err := returned[0].Assets.Open("photos.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer opened.Close()
 	read, err := io.ReadAll(opened)
 	if err != nil || string(read) != string(current) {
 		t.Fatal("copied assets do not implement the read-only FS contract", err)
 	}
-	if !registry.Allows("photos/v1") || registry.Allows("changed/v1") || current[0] == 0 || registry.Definitions()[0].Manifest.IOS.Sources[0] == "changed.swift" {
-		t.Fatal("registry exposes mutable compiled registration")
-	}
+	mustErrIf(t, !registry.Allows("photos/v1") || registry.Allows("changed/v1") || current[0] == 0 || registry.Definitions()[0].Manifest.IOS.Sources[0] == "changed.swift",
+		"registry exposes mutable compiled registration")
 }
 
 func TestRegistryRejectsInvalidRegistrationsAndOperations(t *testing.T) {
@@ -120,9 +151,7 @@ func TestAndroidOnlyManifestFields(t *testing.T) {
 			t.Errorf("%s: err = %v, want ok %v", c.name, err, c.ok)
 			continue
 		}
-		if c.ok && (manifest.HasIOS() || manifest.HasWebView()) {
-			t.Errorf("%s: an Android-only manifest reports other adapters", c.name)
-		}
+		mustErrLogIf(t, c.ok && (manifest.HasIOS() || manifest.HasWebView()), "%s: an Android-only manifest reports other adapters", c.name)
 	}
 	if _, err := extension.ParseManifest([]byte(`{"name":"example.none/v1","capabilities":["example.none/v1"]}`)); err == nil {
 		t.Error("a manifest without any adapter was accepted")
@@ -142,9 +171,7 @@ func TestIOSManifestBindPackages(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			_, err := extension.ParseManifest([]byte(fmt.Sprintf(manifest, test.bind)))
 			if test.wantError == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
+				mustErr(t, err)
 			} else if err == nil || err.Error() != test.wantError {
 				t.Fatalf("parse error = %v, want %q", err, test.wantError)
 			}
@@ -154,17 +181,11 @@ func TestIOSManifestBindPackages(t *testing.T) {
 
 func TestReviewRegressions(t *testing.T) {
 	for _, name := range []string{"javax.crypto.Bad", "androidx.core.Bad", "kotlin.io.Bad", "dev.gofastr.nativeui.Bad"} {
-		if extension.ValidJavaClass(name) {
-			t.Errorf("%s accepted", name)
-		}
+		mustErrLogIf(t, extension.ValidJavaClass(name), "%s accepted", name)
 	}
-	if !extension.ValidJavaClass("com.example.Good") || !extension.ValidJavaClass("Good") {
-		t.Error("valid Java class rejected")
-	}
+	mustErrLogIf(t, !extension.ValidJavaClass("com.example.Good") || !extension.ValidJavaClass("Good"), "valid Java class rejected")
 	registry, err := extension.New(photos.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	first := registry.Definitions()
 	first[0].Manifest.Android.Sources[0] = "evil.java"
 	first[0].Manifest.WebView.Permissions = append(first[0].Manifest.WebView.Permissions, "camera")
@@ -210,47 +231,328 @@ func TestIOSManifestPlistRequirements(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			parsed, err := extension.ParseManifest([]byte(fmt.Sprintf(manifest, test.ios)))
 			if test.wantError == "" {
-				if err != nil {
-					t.Fatal(err)
-				}
-				if !parsed.HasIOS() {
-					t.Fatal("HasIOS = false for an adapter with Info.plist requirements")
-				}
+				mustErr(t, err)
+				mustErrIf(t, !parsed.HasIOS(), "HasIOS = false for an adapter with Info.plist requirements")
 			} else if err == nil || err.Error() != test.wantError {
 				t.Fatalf("parse error = %v, want %q", err, test.wantError)
 			}
 		})
 	}
-	if !(extension.Manifest{IOS: extension.IOS{BonjourServices: []string{"_a._tcp"}}}).HasIOS() ||
+	mustErrIf(t, !(extension.Manifest{IOS: extension.IOS{BonjourServices: []string{"_a._tcp"}}}).HasIOS() ||
 		!(extension.Manifest{IOS: extension.IOS{UsageDescriptions: map[string]string{"NSCameraUsageDescription": "x"}}}).HasIOS() ||
-		!(extension.Manifest{IOS: extension.IOS{Frameworks: []string{"CoreNFC"}}}).HasIOS() ||
-		!(extension.Manifest{IOS: extension.IOS{WeakFrameworks: []string{"CoreNFC"}}}).HasIOS() {
-		t.Fatal("HasIOS ignores Info.plist requirements")
-	}
+		!(extension.Manifest{IOS: extension.IOS{Frameworks: []string{"CoreNFC"}}}).HasIOS() || !(extension.Manifest{IOS: extension.IOS{WeakFrameworks: []string{"CoreNFC"}}}).HasIOS(),
+		"HasIOS ignores Info.plist requirements")
 }
 
 func TestRegistryCopiesIOSPlistRequirements(t *testing.T) {
 	const content = `{"name":"example.nearby/v1","api":2,"kind":"component","capabilities":["example.nearby/v1"],"ios":{"factory":"Nearby","sources":["Nearby.swift"],"bonjourServices":["_nearby._tcp"],"usageDescriptions":{"NSLocalNetworkUsageDescription":"Find players."}}}`
 	manifest, err := extension.ParseManifest([]byte(content))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	definition := extension.Definition{
 		Manifest:          manifest,
 		Assets:            fstest.MapFS{extension.ManifestName: {Data: []byte(content)}, "Nearby.swift": {Data: []byte("enum Nearby {}\n")}},
 		ValidateComponent: func(extension.Component) error { return nil },
 	}
 	registry, err := extension.New(definition)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	manifest.IOS.BonjourServices[0] = "_changed._tcp"
 	manifest.IOS.UsageDescriptions["NSLocalNetworkUsageDescription"] = "changed"
 	returned := registry.Definitions()
 	returned[0].Manifest.IOS.BonjourServices[0] = "_changed._tcp"
 	returned[0].Manifest.IOS.UsageDescriptions["NSLocalNetworkUsageDescription"] = "changed"
 	current := registry.Definitions()[0].Manifest.IOS
-	if current.BonjourServices[0] != "_nearby._tcp" || current.UsageDescriptions["NSLocalNetworkUsageDescription"] != "Find players." {
-		t.Fatalf("registry exposes mutable Info.plist requirements: %+v", current)
+	mustErrIf(t, current.BonjourServices[0] != "_nearby._tcp" || current.UsageDescriptions["NSLocalNetworkUsageDescription"] != "Find players.",
+		"registry exposes mutable Info.plist requirements: %+v", current)
+}
+
+func TestAndroidKotlinSourcesQueriesAndFeatures(t *testing.T) {
+	const base = `{"name":"example.wallet/v1","api":2,"kind":"service","capabilities":["example.wallet/v1"],"android":{"factory":"com.example.wallet.WalletFactory","sources":%s%s}}`
+	for _, test := range []struct {
+		name, sources, extra string
+		ok, kotlin           bool
+	}{
+		{"java only", `["WalletFactory.java"]`, ``, true, false},
+		{"kotlin only", `["WalletFactory.kt"]`, ``, true, true},
+		{"mixed java and kotlin", `["WalletFactory.kt","android/Helper.java"]`, ``, true, true},
+		{"other language", `["WalletFactory.scala"]`, ``, false, false},
+		{"kotlin script", `["WalletFactory.kts"]`, ``, false, false},
+		{"duplicate kotlin source", `["WalletFactory.kt","WalletFactory.kt"]`, ``, false, false},
+		{"kotlin outside the package", `["../WalletFactory.kt"]`, ``, false, false},
+		{"queries", `["WalletFactory.kt"]`, `,"queries":["com.example.wallet","android.intent.action.SEND","android.media.action.IMAGE_CAPTURE"]`, true, true},
+		{"query with markup", `["WalletFactory.kt"]`, `,"queries":["com.example\"/><evil"]`, false, false},
+		{"query single segment", `["WalletFactory.kt"]`, `,"queries":["wallet"]`, false, false},
+		{"duplicate query", `["WalletFactory.kt"]`, `,"queries":["com.example.wallet","com.example.wallet"]`, false, false},
+		{"too many queries", `["WalletFactory.kt"]`, `,"queries":[` + strings.TrimSuffix(strings.Repeat(`"com.example.a",`, 17), ",") + `]`, false, false},
+		{"features", `["WalletFactory.kt"]`, `,"features":[{"name":"android.hardware.nfc","required":true},{"name":"android.software.leanback"}]`, true, true},
+		{"feature outside android", `["WalletFactory.kt"]`, `,"features":[{"name":"com.example.feature"}]`, false, false},
+		{"feature upper case", `["WalletFactory.kt"]`, `,"features":[{"name":"android.hardware.NFC"}]`, false, false},
+		{"duplicate feature", `["WalletFactory.kt"]`, `,"features":[{"name":"android.hardware.nfc"},{"name":"android.hardware.nfc","required":true}]`, false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifest, err := extension.ParseManifest([]byte(strings.Replace(strings.Replace(base, "%s", test.sources, 1), "%s", test.extra, 1)))
+			mustErrIf(t, (err == nil) != test.ok, "err = %v, want ok %v", err, test.ok)
+			if test.ok && manifest.Android.HasKotlin() != test.kotlin {
+				t.Fatalf("HasKotlin = %v, want %v", manifest.Android.HasKotlin(), test.kotlin)
+			}
+		})
+	}
+	for query, action := range map[string]bool{"android.intent.action.VIEW": true, "com.example.app": false, "com.example.ACTION_SCAN": true} {
+		if !extension.ValidAndroidQuery(query) || extension.AndroidQueryIsAction(query) != action {
+			t.Errorf("%s: valid %v action %v, want action %v", query, extension.ValidAndroidQuery(query), extension.AndroidQueryIsAction(query), action)
+		}
+	}
+}
+
+func TestRegistryCopiesNewManifestLists(t *testing.T) {
+	const content = `{"name":"example.tags/v1","api":2,"kind":"component","capabilities":["example.tags/v1"],"ios":{"factory":"Tags","sources":["Tags.swift"],"frameworks":["CoreNFC"],"weakFrameworks":["ActivityKit"]},"android":{"factory":"Tags","sources":["Tags.kt"],"queries":["com.example.reader"],"features":[{"name":"android.hardware.nfc"}]}}`
+	manifest, err := extension.ParseManifest([]byte(content))
+	mustErr(t, err)
+	registry, err := extension.New(extension.Definition{
+		Manifest:          manifest,
+		Assets:            fstest.MapFS{extension.ManifestName: {Data: []byte(content)}, "Tags.swift": {Data: []byte("enum Tags {}\n")}, "Tags.kt": {Data: []byte("class Tags\n")}},
+		ValidateComponent: func(extension.Component) error { return nil },
+	})
+	mustErr(t, err)
+	manifest.IOS.Frameworks[0] = "Changed"
+	manifest.Android.Queries[0] = "com.example.changed"
+	first := registry.Definitions()
+	first[0].Manifest.IOS.WeakFrameworks[0] = "Changed"
+	first[0].Manifest.Android.Features[0].Name = "android.hardware.changed"
+	again := registry.Definitions()[0].Manifest
+	if again.IOS.Frameworks[0] != "CoreNFC" || again.IOS.WeakFrameworks[0] != "ActivityKit" ||
+		again.Android.Queries[0] != "com.example.reader" || again.Android.Features[0].Name != "android.hardware.nfc" {
+		t.Fatalf("Definitions exposes mutable manifest lists: %+v %+v", again.IOS, again.Android)
+	}
+	mustErrIf(t, !registry.Registered("example.tags/v1") || registry.Registered("example.other/v1") || (*extension.Registry)(nil).Registered("example.tags/v1"),
+		"Registered does not match the registered definitions")
+}
+
+func componentDefinition() extension.Definition {
+	manifest := extension.Manifest{Name: "example.text/v1", API: extension.APIVersion, Kind: extension.ComponentKind, Capabilities: []string{"example.text/v1"}, IOS: extension.IOS{Factory: "ExampleTextComponent", Sources: []string{"Text.swift"}}, WebView: extension.WebView{Script: "text.js"}}
+	encoded, _ := json.Marshal(manifest)
+	return extension.Definition{Manifest: manifest, Assets: fstest.MapFS{
+		extension.ManifestName: {Data: encoded}, "Text.swift": {Data: []byte("import UIKit")}, "text.js": {Data: []byte("/* compiled test fixture */")},
+	}, ValidateComponent: func(component extension.Component) error {
+		var payload struct {
+			Text string `json:"text"`
+		}
+		return extension.DecodeComponent(component.Payload, &payload)
+	}}
+}
+
+func TestRenderingRegistrationAndBounds(t *testing.T) {
+	definition := componentDefinition()
+	registry, err := extension.New(definition)
+	mustErr(t, err)
+	valid := extension.Component{
+		ID:           "message",
+		Name:         definition.Manifest.Name,
+		Payload:      `{"text":"Hello"}`,
+		Destinations: map[string]string{"detail": "/detail"},
+		Actions:      map[string]string{"leave": "leave_call"},
+	}
+	mustErr(t, registry.ValidateComponent(valid))
+	exactActions := make(map[string]string, 200)
+	for i := range 200 {
+		exactActions["act."+strings.Repeat("a", i%5+1)+"_"+string(rune('a'+(i/26)%26))+string(rune('a'+i%26))] = "run"
+	}
+	exactActions = make(map[string]string, 200)
+	for i := range 200 {
+		exactActions[strings.Join([]string{"act", string(rune('0' + i/100)), string(rune('0' + (i/10)%10)), string(rune('0' + i%10))}, ".")] = "run"
+	}
+	atLimit := valid
+	atLimit.Destinations = nil
+	atLimit.Actions = exactActions
+	mustErrf(t, registry.ValidateComponent(atLimit), "200 actions rejected")
+	tooManyActions := make(map[string]string, 201)
+	for k, v := range exactActions {
+		tooManyActions[k] = v
+	}
+	tooManyActions["act.extra"] = "run"
+	for _, change := range []func(*extension.Component){
+		func(component *extension.Component) { component.ID = "../bad" },
+		func(component *extension.Component) { component.Name = "missing/v1" },
+		func(component *extension.Component) { component.Payload = `{"text":"ok","html":"<script>"}` },
+		func(component *extension.Component) { component.Payload += ` {}` },
+		func(component *extension.Component) {
+			component.Payload = strings.Repeat("x", extension.MaxComponentPayload+1)
+		},
+		func(component *extension.Component) { component.Destinations = map[string]string{"../bad": "/detail"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"../bad": "leave_call"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": ""} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": "../bad"} },
+		func(component *extension.Component) { component.Actions = map[string]string{"leave": "bad action"} },
+		func(component *extension.Component) {
+			component.Actions = map[string]string{"leave": strings.Repeat("a", 129)}
+		},
+		func(component *extension.Component) { component.Actions = map[string]string{"detail": "leave_call"} },
+		func(component *extension.Component) { component.Actions = tooManyActions },
+	} {
+		candidate := valid
+		change(&candidate)
+		if err := registry.ValidateComponent(candidate); err == nil {
+			t.Fatal("invalid rendering component accepted")
+		}
+	}
+	if _, err := registry.Validate(extension.FileOperation{Name: valid.Name, Payload: valid.Payload}); err == nil {
+		t.Fatal("component dispatched as file acquisition")
+	}
+	definition.ValidateComponent = nil
+	if _, err := extension.New(definition); err == nil {
+		t.Fatal("component without validator accepted")
+	}
+}
+
+func TestRenderingManifestRequiresDistinctCapabilityAndKind(t *testing.T) {
+	for _, change := range []func(*extension.Manifest){
+		func(manifest *extension.Manifest) { manifest.Kind = "unknown" },
+		func(manifest *extension.Manifest) { manifest.Capabilities = []string{"files/v1"} },
+		func(manifest *extension.Manifest) { manifest.Capabilities = append(manifest.Capabilities, "other/v1") },
+	} {
+		manifest := componentDefinition().Manifest
+		change(&manifest)
+		if err := manifest.Validate(); err == nil {
+			t.Fatal("invalid rendering manifest accepted")
+		}
+	}
+}
+
+type scanRequest struct {
+	Prompt string `json:"prompt"`
+	Retry  bool   `json:"retry,omitempty"`
+}
+
+func (request scanRequest) Validate() error {
+	if request.Prompt == "" {
+		return errors.New("scan: prompt is required")
+	}
+	return nil
+}
+
+type scanResult struct {
+	Code string `json:"code"`
+}
+
+func (result *scanResult) Validate() error {
+	if result.Code == "" {
+		return errors.New("scan: code is required")
+	}
+	return nil
+}
+
+const scanManifest = `{"name":"example.scan/v1","api":2,"kind":"service","capabilities":["example.scan/v1"],"android":{"factory":"com.example.scan.ScanFactory","sources":["ScanFactory.kt"]}}`
+
+func scanAssets(manifest string) fstest.MapFS {
+	return fstest.MapFS{extension.ManifestName: {Data: []byte(manifest)}, "ScanFactory.kt": {Data: []byte("class ScanFactory\n")}}
+}
+
+func TestTypedServiceRoundTripAndRegistration(t *testing.T) {
+	service := extension.MustTypedService[scanRequest, scanResult](scanAssets(scanManifest))
+	service.ExplicitAction = func(request scanRequest) bool { return !request.Retry }
+	service.Accept = func(request scanRequest, result scanResult) error {
+		if request.Retry && result.Code == "stale" {
+			return errors.New("scan: stale retry")
+		}
+		return nil
+	}
+	if service.Name() != "example.scan/v1" {
+		t.Fatalf("Name = %q", service.Name())
+	}
+	operation, err := service.Operation(scanRequest{Prompt: "Scan the label"})
+	mustErr(t, err)
+	mustErrIf(t, operation.Name != "example.scan/v1" || operation.Payload != `{"prompt":"Scan the label"}`, "operation = %+v", operation)
+	if _, err := service.Operation(scanRequest{}); err == nil || !strings.Contains(err.Error(), "prompt is required") {
+		t.Fatalf("Operation accepted an invalid request: %v", err)
+	}
+	registry, err := extension.New(service.Definition())
+	mustErr(t, err)
+	mustErr(t, registry.ValidateService(*operation))
+	if err := registry.ValidateService(extension.ServiceOperation{Name: "example.scan/v1", Payload: `{"prompt":"x","extra":1}`}); err == nil {
+		t.Fatal("ValidateService accepted an unknown field")
+	}
+	if err := registry.ValidateService(extension.ServiceOperation{Name: "example.scan/v1", Payload: `{"prompt":""}`}); err == nil {
+		t.Fatal("ValidateService skipped Validate")
+	}
+	mustErr(t, registry.AcceptService(*operation, `{"code":"A1"}`))
+	if err := registry.AcceptService(*operation, `{"code":""}`); err == nil {
+		t.Fatal("AcceptService skipped the pointer-receiver Validate")
+	}
+	retry, _ := service.Operation(scanRequest{Prompt: "again", Retry: true})
+	if err := registry.AcceptService(*retry, `{"code":"stale"}`); err == nil {
+		t.Fatal("AcceptService skipped the Accept hook")
+	}
+	mustErrIf(t, !registry.RequiresExplicitAction(*operation) || registry.RequiresExplicitAction(*retry), "RequiresExplicitAction does not follow the typed hook")
+	result, err := service.DecodeResult(`{"code":"B2"}`)
+	mustErrIf(t, err != nil || result.Code != "B2", "DecodeResult = %+v, %v", result, err)
+	if _, err := service.DecodeResult(`{"code":"B2"} {}`); err == nil {
+		t.Fatal("DecodeResult accepted trailing JSON")
+	}
+	if _, err := service.DecodeRequest(extension.ServiceOperation{Name: "example.other/v1", Payload: operation.Payload}); err == nil {
+		t.Fatal("DecodeRequest accepted another extension's operation")
+	}
+	big := scanRequest{Prompt: strings.Repeat("x", extension.MaxPayload)}
+	if _, err := service.Operation(big); err == nil {
+		t.Fatal("Operation accepted an oversized payload")
+	}
+}
+
+func TestTypedServiceRejectsWrongManifests(t *testing.T) {
+	for name, assets := range map[string]fstest.MapFS{
+		"missing manifest":   {},
+		"component manifest": scanAssets(strings.Replace(scanManifest, `"service"`, `"component"`, 1)),
+		"replacement only":   scanAssets(strings.Replace(scanManifest, `"capabilities":["example.scan/v1"]`, `"capabilities":["scanner/v1"],"replaces":["scanner/v1"]`, 1)),
+		"invalid manifest":   scanAssets(`{"name":"bad"}`),
+	} {
+		if _, err := extension.NewTypedService[scanRequest, scanResult](assets); err == nil {
+			t.Errorf("%s: NewTypedService succeeded", name)
+		}
+	}
+	if _, err := extension.NewTypedService[scanRequest, scanResult](nil); err == nil {
+		t.Error("NewTypedService accepted nil assets")
+	}
+	defer func() {
+		mustErrLogIf(t, recover() == nil, "MustTypedService did not panic")
+	}()
+	extension.MustTypedService[scanRequest, scanResult](fstest.MapFS{})
+}
+
+type badgeProps struct {
+	Count int    `json:"count"`
+	Label string `json:"label,omitempty"`
+}
+
+func (props badgeProps) Validate() error {
+	if props.Count < 0 {
+		return errors.New("badge: count must not be negative")
+	}
+	return nil
+}
+
+func TestTypedComponentBuildsAndValidatesSnapshots(t *testing.T) {
+	const manifest = `{"name":"example.badge/v1","api":2,"kind":"component","capabilities":["example.badge/v1"],"ios":{"factory":"Badge","sources":["Badge.swift"]}}`
+	badge := extension.MustTypedComponent[badgeProps](fstest.MapFS{extension.ManifestName: {Data: []byte(manifest)}, "Badge.swift": {Data: []byte("enum Badge {}\n")}})
+	destinations := map[string]string{"open": "/inbox"}
+	component, err := badge.Component("badge", badgeProps{Count: 3}, destinations)
+	mustErr(t, err)
+	destinations["open"] = "/changed"
+	mustErrIf(t, component.Name != "example.badge/v1" || component.Payload != `{"count":3}` || component.Destinations["open"] != "/inbox", "component = %+v", component)
+	if _, err := badge.Component("badge", badgeProps{Count: -1}, nil); err == nil {
+		t.Fatal("Component accepted invalid props")
+	}
+	registry, err := extension.New(badge.Definition())
+	mustErr(t, err)
+	mustErr(t, registry.ValidateComponent(component))
+	component.Payload = `{"count":-2}`
+	if err := registry.ValidateComponent(component); err == nil {
+		t.Fatal("ValidateComponent skipped Validate")
+	}
+	component.Payload = `{"count":1,"unknown":true}`
+	if err := registry.ValidateComponent(component); err == nil {
+		t.Fatal("ValidateComponent accepted an unknown field")
+	}
+	props, err := badge.DecodeProps(extension.Component{ID: "b", Name: "example.badge/v1", Payload: `{"count":2,"label":"New"}`})
+	mustErrIf(t, err != nil || props.Count != 2 || props.Label != "New", "DecodeProps = %+v, %v", props, err)
+	if _, err := extension.NewTypedComponent[badgeProps](scanAssets(scanManifest)); err == nil {
+		t.Fatal("NewTypedComponent accepted a service manifest")
 	}
 }

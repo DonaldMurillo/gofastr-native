@@ -7,7 +7,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
+	"flag"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,51 +18,124 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	hostios "github.com/DonaldMurillo/gofastr-native/mobilehost/ios"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
-const notesPkg = "github.com/DonaldMurillo/gofastr-native/examples/notes/notesmobile"
-const nativePkg = "github.com/DonaldMurillo/gofastr-native/examples/notes/notesnative"
+const (
+	notesPkg  = "github.com/DonaldMurillo/gofastr-native/examples/notes/notesmobile"
+	nativePkg = "github.com/DonaldMurillo/gofastr-native/examples/notes/notesnative"
+)
 
-// runCommand buffers a command's output and returns its exit code, stdout and stderr.
 func runCommand(t *testing.T, cmd func(context.Context, []string, io.Writer, io.Writer) int, args ...string) (int, string, string) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := cmd(context.Background(), args, &stdout, &stderr)
-	return code, stdout.String(), stderr.String()
+	return cmd(context.Background(), args, &stdout, &stderr), stdout.String(), stderr.String()
 }
 
-// runCLI runs the command and returns exit code, stdout and stderr.
-func runCLI(t *testing.T, args ...string) (int, string, string) {
-	return runCommand(t, run, args...)
-}
+func runCLI(t *testing.T, args ...string) (int, string, string) { return runCommand(t, run, args...) }
 
-// planText strips the shell quoting and Windows suffixes from a plan.
 func planText(s string) string {
-	s = strings.ReplaceAll(s, "'", "")
-	return strings.ReplaceAll(strings.ReplaceAll(s, ".exe", ""), ".bat", "")
+	return strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(s, "'", ""), ".exe", ""), ".bat", "")
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustVal[T any](v T, err error) func(*testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	return mustVal(os.ReadFile(path))(t)
+}
+
+func mustReadStr(t *testing.T, path string) string {
+	t.Helper()
+	return string(mustRead(t, path))
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	testWriteFile(t, path, []byte(content), 0o600)
+}
+
+func mustMkdir(t *testing.T, path string) {
+	t.Helper()
+	must(t, os.MkdirAll(path, 0o700))
+}
+
+func assertNotExists(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("unexpected path exists: %s (%v)", path, err)
+	}
+}
+
+func resolveBuildApp(t *testing.T, args ...string) app {
+	t.Helper()
+	f := registerBuildFlags(flag.NewFlagSet("build", flag.ContinueOnError))
+	must(t, f.fs.Parse(args))
+	var stderr bytes.Buffer
+	if f.validate("build", &stderr) != 0 {
+		t.Fatal(stderr.String())
+	}
+	a, code := f.resolveApp(&runner{ctx: context.Background(), out: io.Discard, dryRun: true}, &stderr)
+	if code != 0 {
+		t.Fatal(stderr.String())
+	}
+	return a
+}
+
+func assertCLI(t *testing.T, wantCode int, wantStderr string, args ...string) (string, string) {
+	t.Helper()
+	code, stdout, stderr := runCLI(t, args...)
+	if code != wantCode || (wantStderr != "" && !strings.Contains(stderr, wantStderr)) {
+		t.Fatalf("%v: exit %d, want %d (stderr want %q)\nstdout:\n%s\nstderr:\n%s", args, code, wantCode, wantStderr, stdout, stderr)
+	}
+	return stdout, stderr
 }
 
 func notesApp(t *testing.T) app {
 	t.Helper()
-	a, err := newApp(notesPkg, "notesmobile", "dev.gofastr.notes", "Notes", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return a
+	return mustVal(newApp(notesPkg, "notesmobile", "dev.gofastr.notes", "Notes", ""))(t)
+}
+
+func nativeApp(t *testing.T) app {
+	t.Helper()
+	a := mustVal(newApp(nativePkg, "notesnative", "dev.gofastr.notesnative", "Native Notes", ""))(t)
+	a.Renderer = "native"
+	return a.forIOS()
+}
+
+func testWriteFile(t *testing.T, path string, data []byte, perm fs.FileMode) {
+	t.Helper()
+	must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+	must(t, os.WriteFile(path, data, perm))
 }
 
 var (
 	testCacheRootOnce sync.Once
 	testCacheRootDir  string
 	testCacheRootErr  error
-
-	gobindBinOnce sync.Once
-	gobindBinPath string
-	gobindBinOut  []byte
-	gobindBinErr  error
-
-	gobindCacheMu sync.Mutex
-	gobindCache   = map[string]*gobindCacheEntry{}
+	gobindBinOnce     sync.Once
+	gobindBinPath     string
+	gobindBinOut      []byte
+	gobindBinErr      error
+	gobindCacheMu     sync.Mutex
+	gobindCache       = map[string]*gobindCacheEntry{}
 )
 
 type gobindCacheEntry struct {
@@ -70,9 +146,7 @@ type gobindCacheEntry struct {
 }
 
 func sharedTestCacheRoot() (string, error) {
-	testCacheRootOnce.Do(func() {
-		testCacheRootDir, testCacheRootErr = os.MkdirTemp("", "gofastr-native-cli-test-cache-*")
-	})
+	testCacheRootOnce.Do(func() { testCacheRootDir, testCacheRootErr = os.MkdirTemp("", "gofastr-native-cli-test-cache-*") })
 	return testCacheRootDir, testCacheRootErr
 }
 
@@ -82,9 +156,6 @@ func cleanupSharedTestCaches() {
 	}
 }
 
-// gobindOut runs the module's pinned gobind over the notes bind package
-// and returns its output directory: the exact Objective-C and Java API
-// gomobile will hand the generated hosts.
 func gobindOut(t *testing.T) string {
 	t.Helper()
 	return gobindPackageOut(t, notesPkg)
@@ -92,10 +163,7 @@ func gobindOut(t *testing.T) string {
 
 func gobindPackageOut(t *testing.T, packages ...string) string {
 	t.Helper()
-	root, err := sharedTestCacheRoot()
-	if err != nil {
-		t.Fatalf("create shared test cache dir: %v", err)
-	}
+	root := mustVal(sharedTestCacheRoot())(t)
 	gobindBinOnce.Do(func() {
 		bin := filepath.Join(root, executableName("gobind"))
 		out, err := exec.Command("go", "build", "-o", bin, "golang.org/x/mobile/cmd/gobind").CombinedOutput()
@@ -115,7 +183,6 @@ func gobindPackageOut(t *testing.T, packages ...string) string {
 		gobindCache[key] = entry
 	}
 	gobindCacheMu.Unlock()
-
 	entry.once.Do(func() {
 		dir, err := os.MkdirTemp(root, "gobind-out-*")
 		if err != nil {
@@ -123,103 +190,13 @@ func gobindPackageOut(t *testing.T, packages ...string) string {
 			return
 		}
 		out := filepath.Join(dir, "out")
-		cmd := exec.Command(gobindBinPath, append([]string{"-lang=java,objc", "-outdir", out}, packages...)...)
-		b, err := cmd.CombinedOutput()
+		b, err := exec.Command(gobindBinPath, append([]string{"-lang=java,objc", "-outdir", out}, packages...)...).CombinedOutput()
 		entry.dir, entry.out, entry.err = out, b, err
 	})
 	if entry.err != nil {
 		t.Fatalf("gobind: %v\n%s", entry.err, entry.out)
 	}
 	return entry.dir
-}
-
-// The Swift host calls the functions and methods gomobile really
-// generates, with the shapes Swift imports them as: C functions keep their
-// NSError** out-parameter, methods with one become `throws`.
-func TestSwiftTemplateMatchesGeneratedObjC(t *testing.T) {
-	t.Parallel()
-	out := gobindOut(t)
-	header, err := os.ReadFile(filepath.Join(out, "src", "gobind", "Notesmobile.objc.h"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	swift, err := render("templates/ios/App.swift.tmpl", notesApp(t).forIOS())
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, s := string(header), string(swift)
-	for _, fn := range []string{"Start", "Stop", "Handle", "Open"} {
-		if !strings.Contains(h, " Notesmobile"+fn+"(") {
-			t.Errorf("gomobile no longer exports Notesmobile%s; the bind contract changed", fn)
-		}
-		if !strings.Contains(s, "Notesmobile"+fn+"(") {
-			t.Errorf("the Swift host never calls Notesmobile%s", fn)
-		}
-	}
-	for _, want := range []struct{ objc, swift string }{
-		{"- (NSData* _Nullable)read:(long)max error:(NSError* _Nullable* _Nullable)error;", "try s.read("},
-		{"- (BOOL)close:(NSError* _Nullable* _Nullable)error;", "try? s.close()"},
-		{"@property (nonatomic) long status;", "statusCode: status"},
-		{"@property (nonatomic) NSData* _Nullable body;", "resp.body ?? Data()"},
-	} {
-		if !strings.Contains(h, want.objc) {
-			t.Errorf("generated header lacks %q", want.objc)
-		}
-		if !strings.Contains(s, want.swift) {
-			t.Errorf("the Swift host lacks %q (the call shape for %q)", want.swift, want.objc)
-		}
-	}
-	if strings.Contains(s, "{{") {
-		t.Error("an unfilled template action survived")
-	}
-}
-
-// The Java host compiles against gomobile's real Java bindings and
-// signature-exact stand-ins for the Android SDK classes it touches.
-func TestJavaTemplateCompilesAgainstGeneratedBindings(t *testing.T) {
-	t.Parallel()
-	javac, err := exec.LookPath("javac")
-	if err != nil {
-		t.Skip("no javac")
-	}
-	// macOS ships a /usr/bin/javac that only says no JDK is installed.
-	if err := exec.Command(javac, "-version").Run(); err != nil {
-		t.Skipf("javac does not run: %v", err)
-	}
-	out := gobindOut(t)
-	src := t.TempDir()
-	stubs, err := os.ReadFile(filepath.Join("testdata", "androidstubs.txt"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var files []string
-	for _, chunk := range strings.Split(string(stubs), "\n--- ")[1:] {
-		name, body, _ := strings.Cut(chunk, "\n")
-		name = strings.TrimSpace(name)
-		p := filepath.Join(src, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		files = append(files, p)
-	}
-	bindings, err := listFiles(filepath.Join(out, "java"), ".java")
-	if err != nil || len(bindings) == 0 {
-		t.Fatalf("no generated Java bindings: %v", err)
-	}
-	files = append(files, bindings...)
-	a := notesApp(t).forAndroid(35)
-	activity := filepath.Join(src, "dev", "gofastr", "notes", "MainActivity.java")
-	if err := writeRendered("templates/android/MainActivity.java.tmpl", activity, a); err != nil {
-		t.Fatal(err)
-	}
-	files = append(files, activity)
-	args := append([]string{"--release", "11", "-Xlint:none", "-d", t.TempDir()}, files...)
-	if b, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
-		t.Fatalf("javac: %v\n%s", err, b)
-	}
 }
 
 func wellFormed(t *testing.T, name string, b []byte) {
@@ -235,54 +212,86 @@ func wellFormed(t *testing.T, name string, b []byte) {
 	}
 }
 
-func TestPlistAndManifestRender(t *testing.T) {
-	a := notesApp(t)
-	plist, err := render("templates/ios/Info.plist.tmpl", a.forIOS())
-	if err != nil {
-		t.Fatal(err)
+func writeZip(t *testing.T, path string, entries map[string]string) {
+	t.Helper()
+	f := mustVal(os.Create(path))(t)
+	zw := zip.NewWriter(f)
+	for name, body := range entries {
+		w := mustVal(zw.Create(name))(t)
+		_, _ = io.WriteString(w, body)
 	}
-	wellFormed(t, "Info.plist", plist)
-	for _, want := range []string{"<string>dev.gofastr.notes</string>", "<string>Notesmobile</string>", "<string>16.0</string>", "UILaunchScreen"} {
-		if !bytes.Contains(plist, []byte(want)) {
-			t.Errorf("Info.plist lacks %s", want)
-		}
+	must(t, zw.Close())
+	f.Close()
+}
+
+func TestSwiftTemplateMatchesGeneratedObjC(t *testing.T) {
+	t.Parallel()
+	h := mustReadStr(t, filepath.Join(gobindOut(t), "src", "gobind", "Notesmobile.objc.h"))
+	s := string(mustVal(render("templates/ios/App.swift.tmpl", notesApp(t).forIOS()))(t))
+	for _, fn := range []string{"Start", "Stop", "Handle", "Open"} {
+		assertContainsAll(t, "objc header", h, " Notesmobile"+fn+"(")
+		assertContainsAll(t, "Swift host", s, "Notesmobile"+fn+"(")
 	}
-	manifest, err := render("templates/android/AndroidManifest.xml.tmpl", a.forAndroid(35))
-	if err != nil {
-		t.Fatal(err)
+	for _, want := range [][2]string{
+		{"- (NSData* _Nullable)read:(long)max error:(NSError* _Nullable* _Nullable)error;", "try s.read("},
+		{"- (BOOL)close:(NSError* _Nullable* _Nullable)error;", "try? s.close()"},
+		{"@property (nonatomic) long status;", "statusCode: status"},
+		{"@property (nonatomic) NSData* _Nullable body;", "resp.body ?? Data()"},
+	} {
+		assertContainsAll(t, "generated header", h, want[0])
+		assertContainsAll(t, "Swift host", s, want[1])
 	}
-	wellFormed(t, "AndroidManifest.xml", manifest)
-	for _, want := range []string{`package="dev.gofastr.notes"`, `android:name=".MainActivity"`, `android:targetSdkVersion="35"`, `android:minSdkVersion="24"`, `android:label="Notes"`} {
-		if !bytes.Contains(manifest, []byte(want)) {
-			t.Errorf("AndroidManifest.xml lacks %s", want)
-		}
+	assertNotContainsAny(t, "Swift host", s, "{{")
+}
+
+func TestJavaTemplateCompilesAgainstGeneratedBindings(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil || exec.Command(javac, "-version").Run() != nil {
+		t.Skip("javac unavailable")
+	}
+	out, src := gobindOut(t), t.TempDir()
+	var files []string
+	for _, chunk := range strings.Split(mustReadStr(t, filepath.Join("testdata", "androidstubs.txt")), "\n--- ")[1:] {
+		name, body, _ := strings.Cut(chunk, "\n")
+		p := filepath.Join(src, filepath.FromSlash(strings.TrimSpace(name)))
+		mustWrite(t, p, body)
+		files = append(files, p)
+	}
+	bindings, err := listFiles(filepath.Join(out, "java"), ".java")
+	if err != nil || len(bindings) == 0 {
+		t.Fatalf("no generated Java bindings: %v", err)
+	}
+	activity := filepath.Join(src, "dev", "gofastr", "notes", "MainActivity.java")
+	must(t, writeRendered("templates/android/MainActivity.java.tmpl", activity, notesApp(t).forAndroid(35)))
+	files = append(append(files, bindings...), activity)
+	if b, err := exec.Command(javac, append([]string{"--release", "11", "-Xlint:none", "-d", t.TempDir()}, files...)...).CombinedOutput(); err != nil {
+		t.Fatalf("javac: %v\n%s", err, b)
 	}
 }
 
-// Every value that lands in generated source passes a grammar first: the
-// templates never quote, so a name with a quote or an id with a Java
-// keyword must be refused here.
+func TestPlistAndManifestRender(t *testing.T) {
+	a := notesApp(t)
+	plist := mustVal(render("templates/ios/Info.plist.tmpl", a.forIOS()))(t)
+	wellFormed(t, "Info.plist", plist)
+	assertContainsAll(t, "Info.plist", string(plist), "<string>dev.gofastr.notes</string>", "<string>Notesmobile</string>", "<string>16.0</string>", "UILaunchScreen")
+	manifest := mustVal(render("templates/android/AndroidManifest.xml.tmpl", a.forAndroid(35)))(t)
+	wellFormed(t, "AndroidManifest.xml", manifest)
+	assertContainsAll(t, "AndroidManifest.xml", string(manifest), `package="dev.gofastr.notes"`, `android:name=".MainActivity"`, `android:targetSdkVersion="35"`, `android:minSdkVersion="24"`, `android:label="Notes"`)
+}
+
 func TestNewAppRefusesUnsafeValues(t *testing.T) {
 	for _, tc := range []struct{ pkg, id, name, version string }{
-		{"Notes", "", "", ""},                      // gomobile needs lowercase
-		{"notes", "notes", "", ""},                 // one segment
-		{"notes", "dev.class.notes", "", ""},       // Java keyword
-		{"notes", "dev.gofastr.no-tes", "", ""},    // hyphen
-		{"notes", "", `My "Notes"`, ""},            // quote into Swift/Java
-		{"notes", "", "Notes</string>", ""},        // markup into the plist
-		{"notes", "", strings.Repeat("n", 31), ""}, // too long for a home screen
-		{"notes", "", "", "1.0-beta"},              // not N.N.N
+		{"Notes", "", "", ""}, {"notes", "notes", "", ""}, {"notes", "dev.class.notes", "", ""},
+		{"notes", "dev.gofastr.no-tes", "", ""}, {"notes", "", `My "Notes"`, ""}, {"notes", "", "Notes</string>", ""},
+		{"notes", "", strings.Repeat("n", 31), ""}, {"notes", "", "", "1.0-beta"},
 	} {
 		if _, err := newApp("x/"+tc.pkg, tc.pkg, tc.id, tc.name, tc.version); err == nil {
-			t.Errorf("newApp(%q, id %q, name %q, version %q) accepted an unsafe value", tc.pkg, tc.id, tc.name, tc.version)
+			t.Errorf("newApp(%+v) accepted unsafe value", tc)
 		}
 	}
-	a, err := newApp("x/notes", "notes", "", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if a.ID != "dev.gofastr.notes" || a.Name != "Notes" || a.Prefix != "Notes" || a.Version != "0.1.0" {
-		t.Fatalf("defaults = %+v", a)
+	if a, err := newApp("x/notes", "notes", "", "", ""); err != nil || a.ID != "dev.gofastr.notes" || a.Name != "Notes" || a.Prefix != "Notes" || a.Version != "0.1.0" {
+		t.Fatalf("defaults = %+v, err=%v", a, err)
 	}
 }
 
@@ -294,33 +303,31 @@ func TestPickSimulator(t *testing.T) {
 	    {"udid":"NEW","name":"iPhone 16","state":"Shutdown","isAvailable":true}],
 	  "com.apple.CoreSimulator.SimRuntime.watchOS-11-0":[{"udid":"WATCH","name":"Apple Watch","state":"Booted","isAvailable":true}]
 	}}`)
-	if got, _ := pickSimulator(listing, ""); got != "NEW" {
-		t.Errorf("default pick = %q, want the iPhone on the newest runtime", got)
-	}
 	booted := bytes.Replace(listing, []byte(`"OLD","name":"iPhone 15","state":"Shutdown"`), []byte(`"OLD","name":"iPhone 15","state":"Booted"`), 1)
+	if got, _ := pickSimulator(listing, ""); got != "NEW" {
+		t.Errorf("default pick = %q", got)
+	}
 	if got, _ := pickSimulator(booted, ""); got != "OLD" {
-		t.Errorf("pick = %q, want the booted iPhone", got)
+		t.Errorf("booted pick = %q", got)
 	}
 	if got, _ := pickSimulator(listing, "iPad Air"); got != "PAD" {
-		t.Errorf("--device by name = %q", got)
+		t.Errorf("--device pick = %q", got)
 	}
 	if _, err := pickSimulator(listing, "iPhone 99"); err == nil {
-		t.Error("an unknown --device was accepted")
+		t.Error("unknown --device accepted")
 	}
 	if _, err := pickSimulator([]byte(`{"devices":{}}`), ""); err == nil {
-		t.Error("no simulators answered a UDID")
+		t.Error("empty simulators accepted")
 	}
 }
 
 func TestParseADBDevices(t *testing.T) {
-	got := parseADBDevices("List of devices attached\nemulator-5554\tdevice\nR58M\tunauthorized\nZX1\tdevice\n\n")
-	if strings.Join(got, ",") != "emulator-5554,ZX1" {
+	if got := parseADBDevices("List of devices attached\nemulator-5554\tdevice\nR58M\tunauthorized\nZX1\tdevice\n\n"); strings.Join(got, ",") != "emulator-5554,ZX1" {
 		t.Fatalf("serials = %v", got)
 	}
 }
 
 func TestConsoleAVDName(t *testing.T) {
-	// The emulator console answers with CRLF line endings.
 	for _, out := range []string{"Pixel_9\r\nOK\r\n", "Pixel_9\nOK\n", "Pixel_9"} {
 		if got := consoleAVDName(out); got != "Pixel_9" {
 			t.Errorf("consoleAVDName(%q) = %q", out, got)
@@ -328,50 +335,16 @@ func TestConsoleAVDName(t *testing.T) {
 	}
 }
 
-func writeZip(t *testing.T, path string, entries map[string]string) {
-	t.Helper()
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	zw := zip.NewWriter(f)
-	for name, body := range entries {
-		w, err := zw.Create(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = io.WriteString(w, body)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-}
-
-// The aar is unpacked to exactly classes.jar and jni/<abi>/*.so (a name
-// that climbs out of the directory is never written), and the APK gains
-// classes.dex and lib/<abi>/*.so beside aapt2's entries.
 func TestUnpackAARAndAddToAPK(t *testing.T) {
 	dir := t.TempDir()
-	aar := filepath.Join(dir, "x.aar")
+	aar, unpacked := filepath.Join(dir, "x.aar"), filepath.Join(dir, "sub", "aar")
 	writeZip(t, aar, map[string]string{
-		"classes.jar":                 "jar",
-		"jni/arm64-v8a/libgojni.so":   "arm",
-		"jni/x86_64/libgojni.so":      "x86",
-		"AndroidManifest.xml":         "skip",
-		"jni/../../escape.so":         "no",
-		"jni/arm64-v8a/../../../e.so": "no",
+		"classes.jar": "jar", "jni/arm64-v8a/libgojni.so": "arm", "jni/x86_64/libgojni.so": "x86",
+		"AndroidManifest.xml": "skip", "jni/../../escape.so": "no", "jni/arm64-v8a/../../../e.so": "no",
 	})
-	unpacked := filepath.Join(dir, "sub", "aar")
-	if err := unpackAAR(aar, unpacked); err != nil {
-		t.Fatal(err)
-	}
-	got, err := listFiles(unpacked, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, unpackAAR(aar, unpacked))
 	var rel []string
-	for _, g := range got {
+	for _, g := range mustVal(listFiles(unpacked, ""))(t) {
 		r, _ := filepath.Rel(unpacked, g)
 		rel = append(rel, filepath.ToSlash(r))
 	}
@@ -380,24 +353,14 @@ func TestUnpackAARAndAddToAPK(t *testing.T) {
 	}
 	for _, p := range []string{filepath.Join(dir, "escape.so"), filepath.Join(dir, "sub", "escape.so"), filepath.Join(dir, "e.so")} {
 		if fileExists(p) {
-			t.Fatalf("an entry escaped the unpack directory: %s", p)
+			t.Fatalf("escaped entry: %s", p)
 		}
 	}
-
-	base := filepath.Join(dir, "base.apk")
+	base, dex, apk := filepath.Join(dir, "base.apk"), filepath.Join(dir, "classes.dex"), filepath.Join(dir, "out.apk")
 	writeZip(t, base, map[string]string{"AndroidManifest.xml": "binary manifest", "resources.arsc": "res"})
-	dex := filepath.Join(dir, "classes.dex")
-	if err := os.WriteFile(dex, []byte("dex"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	apk := filepath.Join(dir, "out.apk")
-	if err := addToAPK(base, apk, dex, filepath.Join(unpacked, "jni")); err != nil {
-		t.Fatal(err)
-	}
-	zr, err := zip.OpenReader(apk)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, dex, "dex")
+	must(t, addToAPK(base, apk, dex, filepath.Join(unpacked, "jni")))
+	zr := mustVal(zip.OpenReader(apk))(t)
 	defer zr.Close()
 	names := map[string]bool{}
 	for _, f := range zr.File {
@@ -413,17 +376,13 @@ func TestUnpackAARAndAddToAPK(t *testing.T) {
 func TestHighestVersionDir(t *testing.T) {
 	dir := t.TempDir()
 	for _, v := range []string{"34.0.0", "35.0.1", "9.9.9", "35.0.0-rc1", "notaversion"} {
-		if err := os.MkdirAll(filepath.Join(dir, v), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		mustMkdir(t, filepath.Join(dir, v))
 	}
 	if got := highestVersionDir(dir); got != "35.0.1" {
 		t.Fatalf("highest = %q", got)
 	}
 }
 
-// A dry run prints the whole plan for each platform on any OS and runs
-// nothing: the plan is what a reviewer (or a person without a Mac) reads.
 func TestDryRunPlans(t *testing.T) {
 	for _, tc := range []struct {
 		platform string
@@ -433,23 +392,12 @@ func TestDryRunPlans(t *testing.T) {
 		{"android-emu", []string{"bind -target=android/arm64,android/amd64", "javac --release 11", "d8 --release --min-api 24", "aapt2 link", "zipalign -p -f 4", "apksigner sign", "install -r", "dev.gofastr.notes/.MainActivity", "screencap -p"}},
 	} {
 		t.Run(tc.platform, func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
 			out := t.TempDir()
-			code := run(context.Background(), []string{"run", "--platform", tc.platform, "--pkg", notesPkg,
-				"--id", "dev.gofastr.notes", "--name", "Notes", "--out", out, "--screenshot", filepath.Join(out, "s.png"), "--dry-run"}, &stdout, &stderr)
-			if code != 0 {
-				t.Fatalf("exit %d\n%s\n%s", code, stdout.String(), stderr.String())
-			}
-			// Placeholder SDK paths ('$ANDROID_HOME/...') print shell-quoted.
-			plan := strings.ReplaceAll(stdout.String(), "'", "")
-			plan = strings.ReplaceAll(strings.ReplaceAll(plan, ".exe", ""), ".bat", "")
-			for _, w := range tc.want {
-				if !strings.Contains(plan, w) {
-					t.Errorf("plan lacks %q:\n%s", w, plan)
-				}
-			}
+			stdout, _ := assertCLI(t, 0, "", "run", "--platform", tc.platform, "--pkg", notesPkg,
+				"--id", "dev.gofastr.notes", "--name", "Notes", "--out", out, "--screenshot", filepath.Join(out, "s.png"), "--dry-run")
+			assertContainsAll(t, tc.platform+" plan", planText(stdout), tc.want...)
 			if entries, _ := os.ReadDir(out); len(entries) != 0 {
-				t.Errorf("a dry run wrote %d entries into --out", len(entries))
+				t.Errorf("dry run wrote %d entries into --out", len(entries))
 			}
 		})
 	}
@@ -458,41 +406,268 @@ func TestDryRunPlans(t *testing.T) {
 func TestCommandHelpUsesNativeIdentity(t *testing.T) {
 	for _, args := range [][]string{nil, {"help"}, {"-h"}, {"--help"}} {
 		t.Run(strings.Join(args, " "), func(t *testing.T) {
-			var stdout, stderr bytes.Buffer
-			if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
-				t.Fatalf("help exit %d: %s", code, stderr.String())
+			stdout, stderr := assertCLI(t, 0, "", args...)
+			if stderr != "" {
+				t.Fatalf("help stderr: %s", stderr)
 			}
-			output := stdout.String()
-			for _, command := range []string{"doctor", "build", "run"} {
-				if !strings.Contains(output, "gofastr-native "+command) {
-					t.Errorf("help omits renamed %s command: %s", command, output)
-				}
-			}
-			if strings.Contains(output, "gofastr-mobile") || stderr.Len() != 0 {
-				t.Fatalf("help contains obsolete branding or diagnostics: %s\n%s", output, stderr.String())
-			}
+			assertContainsAll(t, "help", stdout, "gofastr-native doctor", "gofastr-native build", "gofastr-native run")
+			assertNotContainsAny(t, "help", stdout, "gofastr-mobile")
 		})
 	}
 }
 
 func TestUsageErrors(t *testing.T) {
 	for _, args := range [][]string{
-		{"run"},
-		{"run", "--platform", "windows-phone", "--pkg", notesPkg},
-		{"build", "--platform", "ios-sim"},
-		{"run", "--platform", "ios-sim", "--pkg", notesPkg, "--wait", "-1s"},
-		{"frobnicate"},
+		{"run"}, {"run", "--platform", "windows-phone", "--pkg", notesPkg},
+		{"build", "--platform", "ios-sim"}, {"run", "--platform", "ios-sim", "--pkg", notesPkg, "--wait", "-1s"}, {"frobnicate"},
 	} {
-		var stdout, stderr bytes.Buffer
-		if code := run(context.Background(), args, &stdout, &stderr); code != 2 {
-			t.Errorf("%v: exit %d, want 2 (usage)", args, code)
-		}
+		assertCLI(t, 2, "", args...)
 	}
 }
 
 func TestSimArch(t *testing.T) {
-	want := map[string]string{"amd64": "x86_64", "arm64": "arm64"}[runtime.GOARCH]
-	if want != "" && simArch() != want {
+	if want := map[string]string{"amd64": "x86_64", "arm64": "arm64"}[runtime.GOARCH]; want != "" && simArch() != want {
 		t.Fatalf("simArch = %s on %s", simArch(), runtime.GOARCH)
+	}
+}
+
+func TestBundledGoNativeRenderer(t *testing.T) {
+	if _, err := templates.ReadFile("templates/ios/Native.swift.tmpl"); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("full renderer must not be a template: %v", err)
+	}
+	entries := mustVal(renderios.Sources.ReadDir("."))(t)
+	if len(entries) == 0 {
+		t.Fatal("no bundled Swift sources")
+	}
+	var swift []byte
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".swift" {
+			t.Fatalf("non-Swift renderer source: %s", entry.Name())
+		}
+		content := mustVal(renderios.Sources.ReadFile(entry.Name()))(t)
+		if !bytes.Equal(content, mustRead(t, filepath.Join("..", "..", "render", "ios", entry.Name()))) {
+			t.Fatalf("embedded source differs from library %s", entry.Name())
+		}
+		swift = append(swift, content...)
+	}
+	text := string(swift)
+	assertContainsAll(t, "native renderer", text,
+		"import UIKit", "public struct GofastrNativeBackend", "public final class GofastrNativeRenderer",
+		"UINavigationController", "UITextView", "UIActivityViewController", "keyboardLayoutGuide", "adjustsFontForContentSizeCategory",
+		"try self.backend.render(route, payload)", "try self.backend.dispatch(route, action, payload)",
+		"backend.start(directory)", "host.backend.root()", "host.backend.stop()",
+		"UserDefaults.standard.dictionary(forKey: draft.key)", "UserDefaults.standard.set(fieldValues, forKey: draft.key)",
+		"UserDefaults.standard.removeObject(forKey: draft.key)", "current == self.revision", "pendingSearch?.cancel()",
+		"interactivePopGestureRecognizer?.isEnabled = !preventPop", "baseline = fieldValues", "setBusy(true)",
+		"private var bufferRevision = 0", `send("checkpoint")`, `send("complete"`, `self.screen.route = saved.route`,
+		"button.accessibilityLabel = action.label", `"native.action.\(action.id)"`, `"native.row.\(row.id)"`,
+		`"native.field.\(field.key)"`, `"native.search"`, `"native.status"`, "UIAccessibility.post(notification: .announcement", ".medium(), .large()")
+	assertNotContainsAny(t, "native renderer", text,
+		"WebKit", "WKWebView", "{{", "@main", "UIApplicationDelegate", "http://", "https://",
+		"Notesnative", "NotesListController", "NoteEditorController", "New note", "/notes")
+	plist := mustVal(render("templates/ios/Info.plist.tmpl", nativeApp(t).forIOS()))(t)
+	wellFormed(t, "custom host Info.plist", plist)
+	assertNotContainsAny(t, "Info.plist", string(plist), "import UIKit")
+}
+
+func TestNativeBindingBootstrap(t *testing.T) {
+	for _, name := range []string{"notesnative", "inventory"} {
+		t.Run(name, func(t *testing.T) {
+			a := mustVal(newApp("example/"+name, name, "", "", ""))(t)
+			a.Renderer = "native"
+			swift := mustVal(render("templates/ios/App.swift.tmpl", a.forIOS()))(t)
+			if bytes.Count(swift, []byte("\n")) > 75 || len(swift) > 4096 {
+				t.Fatal("native bootstrap exceeds wiring size budget")
+			}
+			text := string(swift)
+			assertContainsAll(t, "bootstrap", text,
+				"import "+a.Prefix, "@main", "GofastrNativeRenderer(backend: GofastrNativeBackend(",
+				"UIWindowSceneDelegate", "renderer.makeWindow(scene: scene)", "renderer.stop()", "throw error",
+				a.Prefix+"Start(", a.Prefix+"Stop(", a.Prefix+"Root(", a.Prefix+"Render(", a.Prefix+"Dispatch(", a.Prefix+"Command(",
+				"IosfilebindChunkSize", "IosfilebindBeginImport(", "IosfilebindWriteImport(", "IosfilebindFinishImport(",
+				"IosfilebindFinishMultiImport(", "IosfilebindReadExport(", "IosfilebindCheck(", "IosfilebindCancel(", "IosfilebindRelease(")
+			assertNotContainsAny(t, "bootstrap", text, "{{", "WebKit", "WKWebView", "UINavigationController", "UITextView", "Decodable", "JSONDecoder", "UserDefaults", "/notes")
+		})
+	}
+}
+
+func TestNativeBootstrapMatchesGeneratedObjC(t *testing.T) {
+	t.Parallel()
+	a := nativeApp(t)
+	swift := string(mustVal(render("templates/ios/App.swift.tmpl", a))(t))
+	check := func(pkg, headerName, prefix string, funcs []string) {
+		header := mustReadStr(t, filepath.Join(gobindPackageOut(t, pkg), "src", "gobind", headerName))
+		for _, fn := range funcs {
+			assertContainsAll(t, headerName, header, " "+prefix+fn+"(")
+			assertContainsAll(t, "bootstrap", swift, prefix+fn+"(")
+		}
+	}
+	check(a.PkgPath, a.Prefix+".objc.h", a.Prefix, []string{"Start", "Stop", "Root", "Render", "Dispatch", "Command"})
+	check(iosFileBinding, "Iosfilebind.objc.h", "Iosfilebind", []string{"BeginImport", "WriteImport", "FinishImport", "FinishMultiImport", "ReadExport", "Check", "Cancel", "Release"})
+}
+
+func TestPrepareIOSHostCopiesLibrarySourcesUnchanged(t *testing.T) {
+	a, dir, r := nativeApp(t), filepath.Join(t.TempDir(), "ios"), &runner{ctx: context.Background(), out: io.Discard}
+	sources := mustVal(prepareIOSHost(r, a, dir))(t)
+	entries := mustVal(renderios.Sources.ReadDir("."))(t)
+	if len(sources) != len(entries)+2 || sources[0] != filepath.Join(dir, "App.swift") {
+		t.Fatalf("unexpected Swift inputs: %v", sources)
+	}
+	for i, entry := range entries {
+		dst := filepath.Join(dir, "renderer", entry.Name())
+		want, _ := renderios.Sources.ReadFile(entry.Name())
+		if sources[i+1] != dst || !bytes.Equal(mustRead(t, dst), want) {
+			t.Fatalf("renderer copy mismatch %s", dst)
+		}
+		must(t, os.Chmod(dst, 0o644))
+	}
+	mustVal(prepareIOSHost(r, a, dir))(t)
+	for _, src := range sources {
+		if info, err := os.Stat(src); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
+			t.Errorf("source permissions %s: %v %v", src, info, err)
+		}
+	}
+	for _, mode := range []string{"webview", "custom"} {
+		t.Run(mode, func(t *testing.T) {
+			a.Renderer, a.HostTemplate = "webview", ""
+			if mode == "custom" {
+				a.HostTemplate = filepath.Join(t.TempDir(), "custom.swift.tmpl")
+				mustWrite(t, a.HostTemplate, "import {{.Prefix}}\n")
+			}
+			srcs := mustVal(prepareIOSHost(r, a, dir))(t)
+			if len(srcs) == 0 || srcs[0] != filepath.Join(dir, "App.swift") {
+				t.Fatalf("host inputs: %v", srcs)
+			}
+			if mode == "custom" {
+				if len(srcs) != 1 {
+					t.Fatalf("custom host compiled bundled sources: %v", srcs)
+				}
+				return
+			}
+			hostEntries := mustVal(hostios.Sources.ReadDir("."))(t)
+			if len(srcs) != len(entries)+len(hostEntries)+2 {
+				t.Fatalf("WebView host sources: %v", srcs)
+			}
+			for _, entry := range hostEntries {
+				want, _ := hostios.Sources.ReadFile(entry.Name())
+				if !bytes.Equal(mustRead(t, filepath.Join(dir, "host", entry.Name())), want) {
+					t.Fatalf("WebView host source %s changed", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+func TestNativeSwiftLibraryTypechecksWithoutBindings(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("the UIKit SDK requires Xcode on macOS")
+	}
+	sdk, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output()
+	if err != nil {
+		t.Skipf("no iOS simulator SDK: %v", err)
+	}
+	dir := t.TempDir()
+	sources := mustVal(prepareIOSHost(&runner{ctx: context.Background(), out: io.Discard}, nativeApp(t), dir))(t)
+	args := append([]string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-typecheck", "-module-name", "GofastrNative",
+		"-target", simArch() + "-apple-ios" + minIOS + "-simulator", "-sdk", strings.TrimSpace(string(sdk)),
+		"-module-cache-path", filepath.Join(dir, "module-cache")}, sources[1:]...)
+	if out, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("UIKit library does not typecheck independently: %v\n%s", err, out)
+	}
+}
+
+func TestCallerOwnedNativeHostTemplate(t *testing.T) {
+	a := mustVal(newApp("example/custom", "custom", "dev.gofastr.custom", "Custom", ""))(t)
+	a.HostTemplate = filepath.Join(t.TempDir(), "App.swift.tmpl")
+	mustWrite(t, a.HostTemplate, "import UIKit\nimport {{.Prefix}}\n")
+	if got := string(mustVal(render("templates/ios/App.swift.tmpl", a.forIOS()))(t)); got != "import UIKit\nimport Custom\n" {
+		t.Fatalf("custom host: %s", got)
+	}
+}
+
+func TestNativeHostTemplateValidationAndDryRun(t *testing.T) {
+	oversized := filepath.Join(t.TempDir(), "large.swift.tmpl")
+	testWriteFile(t, oversized, bytes.Repeat([]byte("x"), 1<<20+1), 0o600)
+	for _, src := range []string{filepath.Join(t.TempDir(), "missing.swift"), t.TempDir(), oversized} {
+		assertCLI(t, 2, "--host-template", "build", "--platform", "ios-sim", "--pkg", notesPkg, "--host-template", src, "--dry-run")
+	}
+	custom := filepath.Join(t.TempDir(), "App.swift.tmpl")
+	mustWrite(t, custom, "import UIKit\nimport {{.Prefix}}\n")
+	entries := mustVal(renderios.Sources.ReadDir("."))(t)
+	for _, tc := range []struct {
+		name, pkg, prefix string
+		flags             []string
+		native            bool
+	}{
+		{"native", "../../examples/notes/notesnative", "Notesnative", []string{"--renderer", "native"}, true},
+		{"default", notesPkg, "Notesmobile", nil, false},
+		{"webview", notesPkg, "Notesmobile", []string{"--renderer", "webview"}, false},
+		{"custom", notesPkg, "Notesmobile", []string{"--host-template", custom}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out := filepath.Join(t.TempDir(), "unwritten")
+			stdout, _ := assertCLI(t, 0, "", append([]string{"build", "--platform", "ios-sim", "--pkg", tc.pkg, "--out", out, "--dry-run"}, tc.flags...)...)
+			assertContainsAll(t, "build plan", stdout, "-framework "+tc.prefix)
+			var comp string
+			for _, line := range strings.Split(stdout, "\n") {
+				if strings.Contains(line, " swiftc ") {
+					comp = line
+				}
+			}
+			if !strings.Contains(comp, filepath.Join(out, "work", "ios", "App.swift")) {
+				t.Fatalf("Swift compilation omits bootstrap: %s", comp)
+			}
+			for _, e := range entries {
+				if strings.Contains(comp, filepath.Join(out, "work", "ios", "renderer", e.Name())) != (tc.name != "custom") {
+					t.Errorf("mode=%s: wrong Swift inputs: %s", tc.name, comp)
+				}
+			}
+			if strings.Contains(stdout, "copy bundled UIKit renderer") != (tc.name != "custom") ||
+				strings.Contains(stdout, "copy bundled WebView service adapter") != (!tc.native && tc.name != "custom") {
+				t.Fatalf("mode=%s: wrong copy plan:\n%s", tc.name, stdout)
+			}
+			if _, err := os.Stat(out); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("dry run touched output: %v", err)
+			}
+		})
+	}
+}
+
+func TestNativeRendererRejectsUnsupportedConfigurations(t *testing.T) {
+	for _, tc := range []struct {
+		flags   []string
+		message string
+	}{
+		{[]string{"--platform", "ios-sim", "--renderer", "canvas"}, "--renderer must be webview, native or gpu"},
+		{[]string{"--platform", "ios-sim", "--renderer", "native", "--host-template", "custom.tmpl"}, "cannot use --host-template"},
+	} {
+		assertCLI(t, 2, tc.message, append([]string{"build", "--pkg", notesPkg, "--dry-run"}, tc.flags...)...)
+	}
+}
+
+func TestNativeHostRunHints(t *testing.T) {
+	a := mustVal(newApp("example/notesnative", "notesnative", "dev.gofastr.notesnative", "Native Notes", ""))(t)
+	for _, p := range []struct {
+		name   string
+		launch func(*runner, app, string, runOpts) error
+	}{{"ios", runIOS}, {"android", runAndroid}} {
+		t.Run(p.name, func(t *testing.T) {
+			for _, custom := range []bool{false, true} {
+				a.HostTemplate = ""
+				if custom {
+					a.HostTemplate = "caller-owned.tmpl"
+				}
+				var out bytes.Buffer
+				must(t, p.launch(&runner{ctx: context.Background(), out: &out, dryRun: true}, a, "artifact", runOpts{}))
+				if (strings.Contains(out.String(), "Inspector:") || strings.Contains(out.String(), "DevTools:")) == custom {
+					t.Fatalf("custom=%t: unexpected inspector hint: %s", custom, out.String())
+				}
+			}
+		})
+	}
+	a.Renderer, a.HostTemplate = "native", ""
+	var out bytes.Buffer
+	if err := runIOS(&runner{ctx: context.Background(), out: &out, dryRun: true}, a, "artifact", runOpts{}); err != nil || strings.Contains(out.String(), "Inspector:") {
+		t.Fatalf("native renderer advertised WebView inspector or erred: %v\n%s", err, out.String())
 	}
 }

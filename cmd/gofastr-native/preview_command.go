@@ -6,13 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"net/http"
 	"os"
@@ -64,7 +59,6 @@ device hardware are unavailable. Data persists in <out>/data across
 rebuilds. Ctrl+C stops the app process and the server.
 `
 
-// previewOptions are the parsed flags.
 type previewOptions struct {
 	pkg, frame, appearance, style, route, out string
 	port, safeTop, safeBottom                 int
@@ -73,10 +67,8 @@ type previewOptions struct {
 	frameGiven, appearanceGiven               bool
 }
 
-// previewCommand is the hook for "gofastr-native preview" and
-// "gofastr-native dev --platform preview".
 func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+	if isHelpArg(args) {
 		fmt.Fprint(stdout, previewUsage)
 		return 0
 	}
@@ -89,9 +81,7 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 }
 
 func parsePreviewFlags(args []string, stderr io.Writer) (previewOptions, int) {
-	fs := flag.NewFlagSet("preview", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, previewUsage) }
+	fs := newCmdFlagSet("preview", previewUsage, stderr)
 	var o previewOptions
 	fs.StringVar(&o.pkg, "pkg", "", "bind package")
 	fs.IntVar(&o.port, "port", 0, "port on 127.0.0.1")
@@ -105,48 +95,30 @@ func parsePreviewFlags(args []string, stderr io.Writer) (previewOptions, int) {
 	fs.DurationVar(&o.poll, "poll", 500*time.Millisecond, "file check interval")
 	fs.DurationVar(&o.settle, "settle", 400*time.Millisecond, "quiet time before a build")
 	fs.BoolVar(&o.dry, "dry-run", false, "print the plan")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return o, 0
-		}
-		return o, 2
+	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+		return o, code
 	}
 	fs.Visit(func(f *flag.Flag) {
 		o.frameGiven = o.frameGiven || f.Name == "frame"
 		o.appearanceGiven = o.appearanceGiven || f.Name == "appearance"
 	})
-	fail := func(message string) (previewOptions, int) {
-		fmt.Fprintln(stderr, message)
-		return o, 2
-	}
-	if fs.NArg() > 0 {
-		return fail(fmt.Sprintf("unexpected arguments: %v", fs.Args()))
-	}
-	if o.pkg == "" {
-		return fail("--pkg is required (the bind package, such as ./examples/starter/starter)")
-	}
 	frame, ok := previewFrameByID(o.frame)
-	if !ok {
-		return fail("--frame must be iphone, pixel or responsive")
-	}
-	switch o.appearance {
-	case "system", "light", "dark":
-	default:
-		return fail("--appearance must be system, light or dark")
-	}
 	if o.style == "" {
 		o.style = map[bool]string{true: "android", false: "ios"}[o.frame == "pixel"]
 	}
-	if o.style != "ios" && o.style != "android" {
-		return fail("--style must be ios or android")
-	}
-	if o.port < 0 || o.port > 65535 {
-		return fail("--port must be between 0 and 65535")
-	}
-	for _, inset := range []*int{&o.safeTop, &o.safeBottom} {
-		if *inset > 200 {
-			return fail("--safe-top and --safe-bottom must be between 0 and 200")
-		}
+	if err := firstCheckErr(
+		checkRule{o.pkg == "", "--pkg is required (the bind package, such as ./examples/starter/starter)"},
+		checkRule{!ok, "--frame must be iphone, pixel or responsive"},
+		checkRule{o.appearance != "system" && o.appearance != "light" && o.appearance != "dark", "--appearance must be system, light or dark"},
+		checkRule{o.style != "ios" && o.style != "android", "--style must be ios or android"},
+		checkRule{o.port < 0 || o.port > 65535, "--port must be between 0 and 65535"},
+		checkRule{o.safeTop > 200 || o.safeBottom > 200, "--safe-top and --safe-bottom must be between 0 and 200"},
+		checkRule{!strings.HasPrefix(o.route, "/") || strings.HasPrefix(o.route, "//") || strings.HasPrefix(o.route, "/__gofastr"), "--route must be an app path starting with a single /"},
+		checkRule{o.poll < 50*time.Millisecond || o.poll > 10*time.Second, "--poll must be between 50ms and 10s"},
+		checkRule{o.settle < 0 || o.settle > 10*time.Second, "--settle must be between 0 and 10s"},
+	); err != nil {
+		fmt.Fprintln(stderr, err)
+		return o, 2
 	}
 	if o.safeTop < 0 {
 		o.safeTop = frame.SafeTop
@@ -154,20 +126,9 @@ func parsePreviewFlags(args []string, stderr io.Writer) (previewOptions, int) {
 	if o.safeBottom < 0 {
 		o.safeBottom = frame.SafeBottom
 	}
-	if !strings.HasPrefix(o.route, "/") || strings.HasPrefix(o.route, "//") || strings.HasPrefix(o.route, "/__gofastr") {
-		return fail("--route must be an app path starting with a single /")
-	}
-	if o.poll < 50*time.Millisecond || o.poll > 10*time.Second {
-		return fail("--poll must be between 50ms and 10s")
-	}
-	if o.settle < 0 || o.settle > 10*time.Second {
-		return fail("--settle must be between 0 and 10s")
-	}
 	return o, 0
 }
 
-// devPreviewArgs reports whether dev was asked for --platform preview and
-// returns the remaining arguments for previewCommand.
 func devPreviewArgs(args []string) ([]string, bool) {
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
@@ -179,11 +140,7 @@ func devPreviewArgs(args []string) ([]string, bool) {
 			continue
 		}
 		if !hasValue {
-			if i+1 >= len(args) {
-				return nil, false
-			}
-			value = args[i+1]
-			if value != "preview" {
+			if i+1 >= len(args) || args[i+1] != "preview" {
 				return nil, false
 			}
 			return append(append([]string(nil), args[:i]...), args[i+2:]...), true
@@ -196,27 +153,18 @@ func devPreviewArgs(args []string) ([]string, bool) {
 	return nil, false
 }
 
-// previewTarget is the resolved --pkg.
 type previewTarget struct {
 	importPath, name, dir, moduleDir string
-	native                           bool // InspectApp through the WebView renderer
+	native                           bool
 }
 
-// resolvePreviewTarget lists the package (with the gofastr_inspect tag, so
-// an InspectApp behind it counts) and reads its exports from source.
 func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, error) {
-	mod := readOnlyModuleFlag(ctx, dir)
-	list := exec.CommandContext(ctx, "go", "list", mod, "-tags", inspectTag, "-json", pkg)
-	list.Dir = dir
-	var out bytes.Buffer
-	errs := &boundedBuffer{limit: 16 << 10}
-	list.Stdout, list.Stderr = &out, errs
-	if err := list.Run(); err != nil {
-		return previewTarget{}, fmt.Errorf("go list %s: %v\n%s", pkg, err, errs.String())
-	}
-	var info inspectPackage
-	if err := json.Unmarshal(out.Bytes(), &info); err != nil {
-		return previewTarget{}, fmt.Errorf("decode go list output: %w", err)
+	info, _, diag, err := listInspectPackage(ctx, dir, pkg, 16<<10)
+	if err != nil {
+		if diag != "" || !strings.HasPrefix(err.Error(), "decode go list output:") {
+			return previewTarget{}, fmt.Errorf("go list %s: %v\n%s", pkg, err, diag)
+		}
+		return previewTarget{}, err
 	}
 	if info.Error != nil {
 		return previewTarget{}, fmt.Errorf("go list %s: %s", pkg, strings.TrimSpace(info.Error.Err))
@@ -227,32 +175,14 @@ func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, 
 	if info.Module == nil || !info.Module.Main || info.Module.Dir == "" {
 		return previewTarget{}, fmt.Errorf("%s is not in the current module; run preview from the module that contains it", info.ImportPath)
 	}
-	exports := map[string]bool{}
-	inspectApp := ""
-	files := token.NewFileSet()
-	for _, name := range info.GoFiles {
-		parsed, err := parser.ParseFile(files, filepath.Join(info.Dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			return previewTarget{}, err
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Recv != nil || !function.Name.IsExported() {
-				continue
-			}
-			exports[function.Name.Name] = true
-			if function.Name.Name == "InspectApp" {
-				inspectApp = "invalid"
-				if returnsNativeApp(parsed, function) {
-					inspectApp = "ok"
-				}
-			}
-		}
+	exports, inspectApp, err := scanPackageExports(info.Dir, info.GoFiles, true)
+	if err != nil {
+		return previewTarget{}, err
 	}
 	target := previewTarget{importPath: info.ImportPath, name: info.Name, dir: info.Dir, moduleDir: info.Module.Dir}
 	has := func(names ...string) bool {
-		for _, name := range names {
-			if !exports[name] {
+		for _, n := range names {
+			if !exports[n] {
 				return false
 			}
 		}
@@ -272,26 +202,25 @@ func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, 
 	return previewTarget{}, fmt.Errorf("%s exports neither the WebView contract (Start, Stop, Open, Bridge) nor Start, Stop and InspectApp", info.ImportPath)
 }
 
-// previewSession is one preview invocation.
 type previewSession struct {
-	ctx    context.Context
-	out    io.Writer
-	o      previewOptions
-	dir    string // working directory for go commands; "" is the current one
-	target previewTarget
+	ctx        context.Context
+	out        io.Writer
+	o          previewOptions
+	dir        string
+	target     previewTarget
+	outDir     string
+	dataDir    string
+	work       string
+	exe        string
+	server     *previewServer
+	httpServer *http.Server
 
-	outDir, dataDir, work, exe string
-	server                     *previewServer
-	httpServer                 *http.Server
-
-	mu       sync.Mutex
-	child    *previewChild
-	build    int // successful builds
-	attempts int
-	// startTimeout bounds the wait for a new app process to listen.
+	mu           sync.Mutex
+	child        *previewChild
+	build        int
+	attempts     int
 	startTimeout time.Duration
-	// listening, if set, receives the shell URL once the server listens.
-	listening func(url string)
+	listening    func(url string)
 }
 
 func (s *previewSession) run() error {
@@ -302,9 +231,7 @@ func (s *previewSession) run() error {
 	if s.outDir, err = filepath.Abs(s.resolve(s.o.out)); err != nil {
 		return err
 	}
-	s.dataDir = filepath.Join(s.outDir, "data")
-	s.work = filepath.Join(s.outDir, "work")
-	s.exe = filepath.Join(s.outDir, executableName("preview-app"))
+	s.dataDir, s.work, s.exe = filepath.Join(s.outDir, "data"), filepath.Join(s.outDir, "work"), filepath.Join(s.outDir, executableName("preview-app"))
 	if s.startTimeout == 0 {
 		s.startTimeout = 60 * time.Second
 	}
@@ -316,8 +243,7 @@ func (s *previewSession) run() error {
 	if s.o.dry {
 		fmt.Fprintf(s.out, "\nwould listen on 127.0.0.1:%d and serve /__gofastr/preview\n", s.o.port)
 		fmt.Fprintf(s.out, "would generate %s and build it with:\n    $ %s\n", filepath.Join(s.work, "main.go"), shellJoin("go", s.buildArgs()))
-		fmt.Fprintf(s.out, "would run it with data in %s, then rebuild and restart it after each change\n", s.dataDir)
-		fmt.Fprintln(s.out, "\n(dry run: nothing was executed)")
+		fmt.Fprintf(s.out, "would run it with data in %s, then rebuild and restart it after each change\n\n(dry run: nothing was executed)\n", s.dataDir)
 		return nil
 	}
 	if err := os.MkdirAll(s.dataDir, 0o700); err != nil {
@@ -346,37 +272,9 @@ func (s *previewSession) run() error {
 	}
 
 	r := &runner{ctx: s.ctx, out: s.out, dir: s.dir}
-	queries := []watchQuery{{dir: s.dir, pattern: s.o.pkg}}
-	exclude := []string{s.outDir}
-	set, err := computeWatchSet(r, queries, exclude, "")
+	loop, err := newWatchLoop(r, []watchQuery{{dir: s.dir, pattern: s.o.pkg}}, []string{s.outDir}, "", s.out, s.o.poll, s.o.settle, s.iterate)
 	if err != nil {
 		return err
-	}
-	fmt.Fprintf(s.out, "watching %d directories and %d files\n", len(set.dirs), len(set.files))
-	lastWatchError := ""
-	loop := &devLoop{
-		poll: s.o.poll, settle: s.o.settle, maxSettle: devMaxSettle,
-		now: time.Now, sleep: sleepContext, out: s.out,
-		scan:  func() map[string]stamp { return set.fingerprint() },
-		build: s.iterate,
-		refresh: func(base map[string]stamp) map[string]stamp {
-			next, err := computeWatchSet(r, queries, exclude, "")
-			if err != nil {
-				if message := err.Error(); message != lastWatchError {
-					fmt.Fprintf(s.out, "\nkeeping the previous watch set: %v\n", err)
-					lastWatchError = message
-				}
-				return base
-			}
-			lastWatchError = ""
-			if next.equal(set) {
-				return base
-			}
-			base = rebase(base, set, next)
-			set = next
-			fmt.Fprintf(s.out, "now watching %d directories and %d files\n", len(set.dirs), len(set.files))
-			return base
-		},
 	}
 	loopDone := make(chan error, 1)
 	go func() { loopDone <- loop.Run(s.ctx) }()
@@ -403,8 +301,6 @@ func (s *previewSession) buildArgs() []string {
 	return append(args, "-o", s.exe+".next", s.target.importPath+"/"+previewMainDir)
 }
 
-// iterate is one rebuild and restart. A failed build leaves the running
-// app alone and shows the compiler output in the page.
 func (s *previewSession) iterate(ctx context.Context) error {
 	started := time.Now()
 	current := s.server.currentStatus()
@@ -427,11 +323,7 @@ func (s *previewSession) iterate(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		message := strings.TrimSpace(output.String())
-		if message == "" {
-			message = err.Error()
-		}
-		s.server.setStatus(previewStatus{State: "failed", Build: current.Build, Error: message})
+		s.server.setStatus(previewStatus{State: "failed", Build: current.Build, Error: firstNonEmpty(strings.TrimSpace(output.String()), err.Error())})
 		return fmt.Errorf("build failed; the running app was left as it is")
 	}
 	s.stopChild()
@@ -459,7 +351,6 @@ func (s *previewSession) iterate(ctx context.Context) error {
 	return nil
 }
 
-// watchChild reports an app process that exits on its own.
 func (s *previewSession) watchChild(child *previewChild) {
 	<-child.exited
 	s.mu.Lock()
@@ -499,19 +390,9 @@ func (s *previewSession) shutdown() {
 }
 
 func (s *previewSession) exit(stderr io.Writer, err error) int {
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, context.Canceled):
-		fmt.Fprintln(stderr, "\ngofastr-native preview: stopped")
-		return 130
-	default:
-		fmt.Fprintf(stderr, "\ngofastr-native preview: %v\n", err)
-		return 1
-	}
+	return exitLoopCommand("preview", stderr, err)
 }
 
-// previewChild is one running app process.
 type previewChild struct {
 	cmd    *exec.Cmd
 	stdin  io.WriteCloser
@@ -533,11 +414,6 @@ func newPreviewToken() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-// startPreviewChild starts exe, passes a per-process secret token over
-// stdin, and waits until it prints the address it listens on. Its other
-// output goes to out, prefixed with "app | ". stdin stays open: the child
-// exits when it closes, so it never outlives the preview even if the
-// preview is killed.
 func startPreviewChild(ctx context.Context, exe string, args []string, dir string, out io.Writer, timeout time.Duration) (*previewChild, error) {
 	token, err := newPreviewToken()
 	if err != nil {
@@ -559,8 +435,7 @@ func startPreviewChild(ctx context.Context, exe string, args []string, dir strin
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	listening := make(chan string, 1)
-	copied := make(chan struct{})
+	listening, copied := make(chan string, 1), make(chan struct{})
 	go func() {
 		defer close(copied)
 		scanner := bufio.NewScanner(stdout)
@@ -620,9 +495,6 @@ func (c *previewChild) stopping() bool {
 	return c.stopped
 }
 
-// stop asks the app to stop (closing stdin, and an interrupt where the
-// platform has one), waits up to five seconds, then kills it. It returns
-// once the process has exited.
 func (c *previewChild) stop() {
 	c.mu.Lock()
 	c.stopped = true
@@ -640,7 +512,6 @@ func (c *previewChild) stop() {
 	<-c.exited
 }
 
-// lockedWriter serializes writes from the build loop and app output.
 type lockedWriter struct {
 	mu sync.Mutex
 	w  io.Writer
@@ -652,7 +523,6 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 	return l.w.Write(p)
 }
 
-// prefixWriter writes each line of output with a prefix.
 type prefixWriter struct {
 	mu      sync.Mutex
 	out     io.Writer
@@ -680,7 +550,6 @@ func (w *prefixWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// tailBuffer keeps the last limit bytes written to it.
 type tailBuffer struct {
 	mu    sync.Mutex
 	limit int

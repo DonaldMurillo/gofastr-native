@@ -8,33 +8,52 @@ import (
 	"testing"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestRequestValidationAndDefaults(t *testing.T) {
 	defaults := Request{Operation: ReadNDEF}
-	if err := defaults.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if defaults.EffectiveTimeoutMillis() != DefaultTimeoutMillis ||
-		defaults.EffectiveMaxRecords() != DefaultMaxRecords ||
+	mustErr(t, defaults.Validate())
+	if defaults.EffectiveTimeoutMillis() != DefaultTimeoutMillis || defaults.EffectiveMaxRecords() != DefaultMaxRecords ||
 		defaults.EffectiveMaxRecordBytes() != DefaultMaxRecordBytes {
-		t.Fatalf("unexpected defaults: timeout=%d records=%d bytes=%d",
-			defaults.EffectiveTimeoutMillis(), defaults.EffectiveMaxRecords(), defaults.EffectiveMaxRecordBytes())
+		t.Fatalf("unexpected defaults: timeout=%d records=%d bytes=%d", defaults.EffectiveTimeoutMillis(), defaults.EffectiveMaxRecords(), defaults.EffectiveMaxRecordBytes())
 	}
-
-	atMax := Request{
-		Operation:      ReadNDEF,
-		TimeoutMillis:  MaxTimeoutMillis,
-		MaxRecords:     MaxRecordsLimit,
-		MaxRecordBytes: MaxRecordBytesLimit,
-	}
-	if err := atMax.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if atMax.EffectiveTimeoutMillis() != MaxTimeoutMillis ||
-		atMax.EffectiveMaxRecords() != MaxRecordsLimit ||
-		atMax.EffectiveMaxRecordBytes() != MaxRecordBytesLimit {
-		t.Fatalf("explicit bounds were not preserved")
-	}
-
+	atMax := Request{Operation: ReadNDEF, TimeoutMillis: MaxTimeoutMillis, MaxRecords: MaxRecordsLimit, MaxRecordBytes: MaxRecordBytesLimit}
+	mustErr(t, atMax.Validate())
+	mustErrIf(t, atMax.EffectiveTimeoutMillis() != MaxTimeoutMillis || atMax.EffectiveMaxRecords() != MaxRecordsLimit || atMax.EffectiveMaxRecordBytes() != MaxRecordBytesLimit,
+		"explicit bounds were not preserved")
 	for _, tc := range []struct {
 		name   string
 		change func(*Request)
@@ -63,15 +82,11 @@ func TestRequestValidationAndDefaults(t *testing.T) {
 func TestAcceptValidRecords(t *testing.T) {
 	req := Request{Operation: ReadNDEF, TimeoutMillis: 5000, MaxRecords: 5, MaxRecordBytes: 512}
 	validTag := "nfc-0123456789abcdef0123456789abcdef"
-
 	for _, tc := range []struct {
 		name   string
 		result Result
 	}{
-		{
-			name:   "empty NDEF records without tag ID",
-			result: Result{Records: []Record{}},
-		},
+		{name: "empty NDEF records without tag ID", result: Result{Records: []Record{}}},
 		{
 			name: "all five record kinds with opaque tag ID",
 			result: Result{
@@ -98,12 +113,8 @@ func TestAcceptValidRecords(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.result.Validate(); err != nil {
-				t.Fatalf("Result.Validate failed: %v", err)
-			}
-			if err := req.Accept(tc.result); err != nil {
-				t.Fatalf("Request.Accept failed: %v", err)
-			}
+			mustErrf(t, tc.result.Validate(), "Result.Validate failed")
+			mustErrf(t, req.Accept(tc.result), "Request.Accept failed")
 		})
 	}
 }
@@ -112,7 +123,6 @@ func TestAcceptRejectsInvalidOrOversizedResults(t *testing.T) {
 	req := Request{Operation: ReadNDEF, TimeoutMillis: 5000, MaxRecords: 2, MaxRecordBytes: 32}
 	validTag := "nfc-0123456789abcdef0123456789abcdef"
 	validText := Record{Kind: RecordText, Language: "en", Text: "ok"}
-
 	for _, tc := range []struct {
 		name   string
 		result Result
@@ -155,14 +165,8 @@ func TestAcceptRejectsInvalidOrOversizedResults(t *testing.T) {
 			}
 		})
 	}
-
-	// Confirm the oversized MIME type is still valid syntax for mime.ParseMediaType
-	// so the MaxTypeBytes check is what rejects it, and verify Result.Validate also
-	// rejects it and every forbidden external cross-field.
 	longMIME := "application/x-" + strings.Repeat("a", 250)
-	if len(longMIME) <= MaxTypeBytes {
-		t.Fatalf("test fixture MIME type length = %d, want > %d", len(longMIME), MaxTypeBytes)
-	}
+	mustErrIf(t, len(longMIME) <= MaxTypeBytes, "test fixture MIME type length = %d, want > %d", len(longMIME), MaxTypeBytes)
 	if _, _, err := mime.ParseMediaType(longMIME); err != nil {
 		t.Fatalf("test fixture MIME type must parse with mime.ParseMediaType: %v", err)
 	}
@@ -185,21 +189,15 @@ func TestAcceptRejectsInvalidOrOversizedResults(t *testing.T) {
 }
 
 func TestCombinedPayloadCap(t *testing.T) {
-	req := Request{Operation: ReadNDEF} // defaults: 16 records, 4096 bytes each, 16 KiB combined
+	req := Request{Operation: ReadNDEF}
 	fourKiB := bytes.Repeat([]byte("a"), MaxRecordBytesLimit)
-
-	// 4 * 4096 == 16384 == MaxTotalPayloadBytes -> accepted.
 	atLimit := Result{Records: []Record{
 		{Kind: RecordUnknown, Payload: fourKiB},
 		{Kind: RecordUnknown, Payload: fourKiB},
 		{Kind: RecordUnknown, Payload: fourKiB},
 		{Kind: RecordUnknown, Payload: fourKiB},
 	}}
-	if err := req.Accept(atLimit); err != nil {
-		t.Fatalf("rejected result exactly at 16 KiB combined cap: %v", err)
-	}
-
-	// Adding 1 more byte exceeds 16 KiB combined cap -> rejected.
+	mustErrf(t, req.Accept(atLimit), "rejected result exactly at 16 KiB combined cap")
 	overLimit := Result{Records: append(atLimit.Records, Record{Kind: RecordText, Text: "x"})}
 	if err := req.Accept(overLimit); err == nil {
 		t.Fatal("accepted result exceeding 16 KiB combined cap")
@@ -219,36 +217,24 @@ func TestWriteRequestValidationAndDefaults(t *testing.T) {
 			{Kind: RecordExternal, External: "example.com:badge", Payload: []byte{1, 2, 3}},
 		},
 	}
-	if err := defaults.Validate(); err != nil {
-		t.Fatalf("valid write request rejected: %v", err)
-	}
+	mustErrf(t, defaults.Validate(), "valid write request rejected")
 	if defaults.EffectiveTimeoutMillis() != DefaultTimeoutMillis {
 		t.Fatalf("default write timeout = %d, want %d", defaults.EffectiveTimeoutMillis(), DefaultTimeoutMillis)
 	}
-
-	// Empty text without language and empty binary payloads on MIME/External are valid.
 	minimal := Request{
 		Operation:     WriteNDEF,
 		TimeoutMillis: MaxTimeoutMillis,
-		Records: []Record{
-			{Kind: RecordText, Text: ""},
-			{Kind: RecordMIME, MIMEType: "application/octet-stream"},
-			{Kind: RecordExternal, External: "example.com:empty"},
-		},
+		Records:       []Record{{Kind: RecordText, Text: ""}, {Kind: RecordMIME, MIMEType: "application/octet-stream"}, {Kind: RecordExternal, External: "example.com:empty"}},
 	}
-	if err := minimal.Validate(); err != nil {
-		t.Fatalf("minimal valid write request rejected: %v", err)
-	}
+	mustErrf(t, minimal.Validate(), "minimal valid write request rejected")
 	if minimal.EffectiveTimeoutMillis() != MaxTimeoutMillis {
 		t.Fatalf("explicit write timeout = %d, want %d", minimal.EffectiveTimeoutMillis(), MaxTimeoutMillis)
 	}
-
 	validText := Record{Kind: RecordText, Language: "en", Text: "ok"}
 	tooMany := make([]Record, MaxRecordsLimit+1)
 	for i := range tooMany {
 		tooMany[i] = validText
 	}
-
 	for _, tc := range []struct {
 		name string
 		req  Request
@@ -314,13 +300,8 @@ func TestWriteCombinedPayloadCap(t *testing.T) {
 			{Kind: RecordMIME, MIMEType: "application/octet-stream", Payload: fourKiB},
 		},
 	}
-	if err := atLimit.Validate(); err != nil {
-		t.Fatalf("rejected write request exactly at 16 KiB combined cap: %v", err)
-	}
-	overLimit := Request{
-		Operation: WriteNDEF,
-		Records:   append(append([]Record(nil), atLimit.Records...), Record{Kind: RecordText, Text: "x"}),
-	}
+	mustErrf(t, atLimit.Validate(), "rejected write request exactly at 16 KiB combined cap")
+	overLimit := Request{Operation: WriteNDEF, Records: append(append([]Record(nil), atLimit.Records...), Record{Kind: RecordText, Text: "x"})}
 	if err := overLimit.Validate(); err == nil {
 		t.Fatal("accepted write request exceeding 16 KiB combined cap")
 	}
@@ -328,15 +309,8 @@ func TestWriteCombinedPayloadCap(t *testing.T) {
 
 func TestWriteAcceptValidAndInvalidResults(t *testing.T) {
 	validTag := "nfc-0123456789abcdef0123456789abcdef"
-	writeReq := Request{
-		Operation: WriteNDEF,
-		Records: []Record{
-			{Kind: RecordText, Language: "en", Text: "Hello"},
-			{Kind: RecordURI, URI: "https://example.com"},
-		},
-	}
+	writeReq := Request{Operation: WriteNDEF, Records: []Record{{Kind: RecordText, Language: "en", Text: "Hello"}, {Kind: RecordURI, URI: "https://example.com"}}}
 	readReq := Request{Operation: ReadNDEF}
-
 	for _, tc := range []struct {
 		name   string
 		result Result
@@ -346,18 +320,13 @@ func TestWriteAcceptValidAndInvalidResults(t *testing.T) {
 		{"at max encoded bytes", Result{TagID: validTag, RecordCount: 2, BytesWritten: MaxEncodedMessageBytes}},
 	} {
 		t.Run("valid/"+tc.name, func(t *testing.T) {
-			if err := tc.result.Validate(); err != nil {
-				t.Fatalf("Result.Validate failed: %v", err)
-			}
-			if err := writeReq.Accept(tc.result); err != nil {
-				t.Fatalf("Request.Accept failed: %v", err)
-			}
+			mustErrf(t, tc.result.Validate(), "Result.Validate failed")
+			mustErrf(t, writeReq.Accept(tc.result), "Request.Accept failed")
 			if err := readReq.Accept(tc.result); err == nil {
 				t.Fatalf("read request accepted write result %+v", tc.result)
 			}
 		})
 	}
-
 	for _, tc := range []struct {
 		name   string
 		result Result
@@ -386,43 +355,21 @@ func TestWriteAcceptValidAndInvalidResults(t *testing.T) {
 
 func TestResultJSONRoundTripAndStrictDecode(t *testing.T) {
 	validTag := "nfc-0123456789abcdef0123456789abcdef"
-
-	// Read result with empty non-nil slice preserves "records": [] across JSON round-trip.
 	emptyRead := Result{TagID: validTag, Records: []Record{}}
 	raw, err := json.Marshal(emptyRead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(raw), `"records":[]`) {
-		t.Fatalf("empty read result omitted records array: %s", raw)
-	}
+	mustErr(t, err)
+	mustErrIf(t, !strings.Contains(string(raw), `"records":[]`), "empty read result omitted records array: %s", raw)
 	var decodedRead Result
-	if err := json.Unmarshal(raw, &decodedRead); err != nil {
-		t.Fatalf("unmarshal empty read result: %v", err)
-	}
-	if decodedRead.Records == nil || len(decodedRead.Records) != 0 || decodedRead.TagID != validTag {
-		t.Fatalf("round-tripped empty read result = %+v", decodedRead)
-	}
-
-	// Write result omits "records" and preserves fields.
+	mustErrf(t, json.Unmarshal(raw, &decodedRead), "unmarshal empty read result")
+	mustErrIf(t, decodedRead.Records == nil || len(decodedRead.Records) != 0 || decodedRead.TagID != validTag, "round-tripped empty read result = %+v", decodedRead)
 	writeRes := Result{TagID: validTag, RecordCount: 2, BytesWritten: 64, Formatted: true}
 	raw, err = json.Marshal(writeRes)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(raw), `"records"`) {
-		t.Fatalf("write result unexpectedly included records key: %s", raw)
-	}
+	mustErr(t, err)
+	mustErrIf(t, strings.Contains(string(raw), `"records"`), "write result unexpectedly included records key: %s", raw)
 	var decodedWrite Result
-	if err := json.Unmarshal(raw, &decodedWrite); err != nil {
-		t.Fatalf("unmarshal write result: %v", err)
-	}
-	if decodedWrite.Records != nil || decodedWrite.TagID != validTag ||
-		decodedWrite.RecordCount != 2 || decodedWrite.BytesWritten != 64 || !decodedWrite.Formatted {
-		t.Fatalf("round-tripped write result = %+v", decodedWrite)
-	}
-
-	// Strict UnmarshalJSON rejects unknown fields, null records, and invalid UTF-8.
+	mustErrf(t, json.Unmarshal(raw, &decodedWrite), "unmarshal write result")
+	mustErrIf(t, decodedWrite.Records != nil || decodedWrite.TagID != validTag || decodedWrite.RecordCount != 2 || decodedWrite.BytesWritten != 64 || !decodedWrite.Formatted,
+		"round-tripped write result = %+v", decodedWrite)
 	for _, tc := range []struct {
 		name string
 		json string

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -18,27 +17,9 @@ import (
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
-// The iOS simulator build never touches an Xcode project. Like
-// `gofastr desktop build`, it assembles the .app folder itself:
-//
-//	gomobile bind   -> <Prefix>.xcframework (the Go app as a static framework)
-//	swiftc          -> the host executable (App.swift, linked to the framework)
-//	Info.plist      -> written from a template
-//	codesign -s -   -> ad-hoc signature (all the simulator asks for)
-//	simctl          -> boot, install, launch, screenshot
-//
-// Xcode must be installed (the iOS SDK and swiftc ship only inside it), but
-// nothing here opens it. --platform ios-device builds the same bundle
-// against the iphoneos SDK and signs it with the owner's identity and
-// provisioning profiles (ios_release.go).
-
-// iosTarget is the SDK a build compiles against: the simulator, or a
-// physical iPhone.
 type iosTarget struct {
-	sdk      string // xcrun --sdk name: iphonesimulator or iphoneos
-	gomobile string // gomobile -target: iossimulator or ios
-	triple   string // swiftc -target
-	device   bool
+	sdk, gomobile, triple string
+	device                bool
 }
 
 func simulatorTarget(minOS string) iosTarget {
@@ -49,8 +30,6 @@ func deviceTarget(minOS string) iosTarget {
 	return iosTarget{sdk: "iphoneos", gomobile: "ios", triple: "arm64-apple-ios" + minOS, device: true}
 }
 
-// iosSigner signs one bundle of a physical-device build. The simulator
-// build has none and signs ad hoc.
 type iosSigner interface {
 	sign(r *runner, label, bundleID, bundle string) error
 }
@@ -59,7 +38,6 @@ func buildIOS(r *runner, a app, out string) (string, error) {
 	return buildIOSFor(r, a, out, simulatorTarget(a.MinOS), nil, false)
 }
 
-// buildIOSFor resolves the bind packages and builds the .app for the target.
 func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, release bool) (string, error) {
 	if err := checkBindExports(r, a.PkgPath, a.Renderer, a.HostTemplate, "ios"); err != nil {
 		return "", err
@@ -70,17 +48,13 @@ func buildIOSFor(r *runner, a app, out string, t iosTarget, signer iosSigner, re
 	}
 	a = a.forIOS()
 	if a.HostTemplate == "" {
-		definitions, err := discoverExtensions(r, a.PkgPath)
-		if err != nil {
+		if a.Extensions, err = discoverExtensions(r, a.PkgPath); err != nil {
 			return "", err
 		}
-		a.Extensions = definitions
 	}
 	return assembleIOSBundle(r, a, out, t, signer, release, traceFlags)
 }
 
-// assembleIOSBundle builds and signs the app with the resolved bind packages.
-// Extensions are signed before the app.
 func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSigner, release bool, traceFlags []string) (string, error) {
 	work := filepath.Join(out, "work")
 	bin := filepath.Join(work, "bin")
@@ -96,8 +70,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", fmt.Errorf("%w\n    (is Xcode installed and selected? run: gofastr-native doctor --platform %s)", err, doctorPlatform)
 	}
 	xcf := filepath.Join(work, a.Prefix+".xcframework")
-	bindArgs := append([]string{"bind", "-target=" + t.gomobile, "-iosversion=" + a.MinOS}, goLDFlags(release, false)...)
-	bindArgs = append(bindArgs, traceFlags...)
+	bindArgs := append(append([]string{"bind", "-target=" + t.gomobile, "-iosversion=" + a.MinOS}, goLDFlags(release, false)...), traceFlags...)
 	if release {
 		bindArgs = append(bindArgs, "-tags="+releaseTag)
 	}
@@ -105,10 +78,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 	if err := r.run(bindDesc, filepath.Join(bin, "gomobile"), bindArgs...); err != nil {
 		return "", err
 	}
-	slice := filepath.Join(xcf, "<simulator-slice>")
-	if t.device {
-		slice = filepath.Join(xcf, "<ios-arm64-slice>")
-	}
+	slice := filepath.Join(xcf, map[bool]string{true: "<ios-arm64-slice>", false: "<simulator-slice>"}[t.device])
 	if !r.dryRun {
 		if t.device {
 			slice, err = deviceSlice(xcf, a.Prefix)
@@ -119,46 +89,26 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 			return "", err
 		}
 	}
-	plist := filepath.Join(work, "ios", "Info.plist")
-	sources, err := prepareIOSHost(r, a, filepath.Join(work, "ios"))
+	iosWork := filepath.Join(work, "ios")
+	plist := filepath.Join(iosWork, "Info.plist")
+	sources, err := prepareIOSHost(r, a, iosWork)
 	if err != nil {
 		return "", err
 	}
-	// Unchanged copies keep their timestamps. Files a removed extension or
-	// an earlier renderer left behind are deleted, so the copied directories
-	// hold exactly what swiftc compiles.
-	if err := pruneGeneratedSources(r, []string{filepath.Join(work, "ios", "renderer"), filepath.Join(work, "ios", "host")}, sources); err != nil {
+	if err := pruneGeneratedSources(r, []string{filepath.Join(iosWork, "renderer"), filepath.Join(iosWork, "host")}, sources); err != nil {
 		return "", err
 	}
 	appDir := filepath.Join(out, a.Exe+".app")
-	if err := r.do("create "+appDir, func() error {
-		if err := os.RemoveAll(appDir); err != nil {
-			return err
-		}
-		return os.MkdirAll(appDir, 0o700)
-	}); err != nil {
+	if err := r.do("create "+appDir, func() error { return resetDir(appDir) }); err != nil {
 		return "", err
 	}
-	args := []string{"--sdk", t.sdk, "swiftc",
-		"-parse-as-library", "-O",
-		// swiftc names the module after -o, and the executable shares the
-		// Go framework's name (Notesmobile): App.swift would then be part of
-		// module Notesmobile and its `import Notesmobile` is ignored.
-		"-module-name", "GofastrHost",
-		"-target", t.triple, "-sdk", sdk,
-		"-F", slice, "-framework", a.Prefix,
-		// The Go runtime inside the framework resolves DNS and verifies
-		// certificates through these; a static framework does not carry
-		// its link flags, so the final link names them.
+	args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-O", "-module-name", "GofastrHost",
+		"-target", t.triple, "-sdk", sdk, "-F", slice, "-framework", a.Prefix,
 		"-framework", "Contacts", "-framework", "ContactsUI", "-framework", "Foundation", "-framework", "Security", "-framework", "CoreFoundation", "-lresolv",
 		"-o", filepath.Join(appDir, a.Exe)}
-	args = append(args, iosFrameworkArgs(a.Extensions)...)
-	args = append(args, sources...)
-	// The simulator reads entitlements from this section. They stay out of the
-	// ad hoc signature, because macOS refuses to start a process whose ad hoc
-	// signature claims restricted ones such as keychain-access-groups.
+	args = append(append(args, iosFrameworkArgs(a.Extensions)...), sources...)
 	if !t.device && (a.Push || a.AppGroup != "" || a.SecureStorage || len(a.IOSAssociatedDomains()) != 0) {
-		entitlements := filepath.Join(work, "ios", "SimulatorLinked.entitlements")
+		entitlements := filepath.Join(iosWork, "SimulatorLinked.entitlements")
 		if err := r.do("embed simulator entitlements", func() error {
 			return writeRendered("templates/ios/DeviceFeatures.entitlements.tmpl", entitlements, a)
 		}); err != nil {
@@ -170,11 +120,7 @@ func assembleIOSBundle(r *runner, a app, out string, t iosTarget, signer iosSign
 		return "", err
 	}
 	if err := r.do("copy Info.plist into the bundle", func() error {
-		b, err := os.ReadFile(plist)
-		if err != nil {
-			return err
-		}
-		return writeOwnerOnly(filepath.Join(appDir, "Info.plist"), b)
+		return copyFileOwnerOnly(plist, filepath.Join(appDir, "Info.plist"))
 	}); err != nil {
 		return "", err
 	}
@@ -200,9 +146,9 @@ func (a app) iosBindPackages() []string {
 	packages := []string{a.PkgPath}
 	if a.Renderer == "native" && a.HostTemplate == "" {
 		packages = append(packages, "github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind")
-		for _, definition := range a.Extensions {
-			for _, bind := range definition.manifest.IOS.Bind {
-				packages = append(packages, definition.importPath+"/"+bind)
+		for _, d := range a.Extensions {
+			for _, bind := range d.manifest.IOS.Bind {
+				packages = append(packages, d.importPath+"/"+bind)
 			}
 		}
 	}
@@ -212,11 +158,9 @@ func (a app) iosBindPackages() []string {
 func (a app) IOSCaptureBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/capture/capturebind")
 }
-
 func (a app) IOSBlockEditorBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/blockeditor/blockeditorbind")
 }
-
 func (a app) IOSRTCBinding() bool {
 	return slices.Contains(a.iosBindPackages(), "github.com/DonaldMurillo/gofastr-native/extension/rtc/rtcbind")
 }
@@ -252,12 +196,11 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	sources = append(sources, rendererSources...)
 	extensionSources, err := copyIOSExtensions(r, a.Extensions, filepath.Join(directory, "renderer"))
 	if err != nil {
 		return nil, err
 	}
-	sources = append(sources, extensionSources...)
+	sources = slices.Concat(sources, rendererSources, extensionSources)
 	if a.Renderer != "native" {
 		hostSources, err := copyIOSLibrary(r, hostios.Sources, filepath.Join(directory, "host"), "WebView service adapter")
 		if err != nil {
@@ -269,28 +212,7 @@ func prepareIOSHost(r *runner, a app, directory string) ([]string, error) {
 }
 
 func copyIOSLibrary(r *runner, library fs.ReadFileFS, directory, label string) ([]string, error) {
-	entries, err := fs.ReadDir(library, ".")
-	if err != nil {
-		return nil, err
-	}
-	var sources []string
-	for _, entry := range entries {
-		destination := filepath.Join(directory, entry.Name())
-		if err := r.do("copy bundled "+label+" "+entry.Name(), func() error {
-			content, err := library.ReadFile(entry.Name())
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(filepath.Dir(destination), 0o700); err != nil {
-				return err
-			}
-			return writeOwnerOnly(destination, content)
-		}); err != nil {
-			return nil, err
-		}
-		sources = append(sources, destination)
-	}
-	return sources, nil
+	return copyEmbeddedSources(r, library, directory, "copy bundled "+label+" ")
 }
 
 func runIOS(r *runner, a app, appDir string, opts runOpts) error {
@@ -306,14 +228,17 @@ func runIOS(r *runner, a app, appDir string, opts runOpts) error {
 	}
 	r.tolerate("boot the simulator (an already-booted one is fine)", "xcrun", "simctl", "boot", udid)
 	r.tolerate("show the Simulator window", "open", "-a", "Simulator")
-	if err := r.run("wait until the simulator has booted", "xcrun", "simctl", "bootstatus", udid, "-b"); err != nil {
-		return err
-	}
-	if err := r.run("install the app", "xcrun", "simctl", "install", udid, appDir); err != nil {
-		return err
-	}
-	if err := r.run("launch the app", "xcrun", "simctl", "launch", "--terminate-running-process", udid, a.ID); err != nil {
-		return err
+	for _, step := range []struct {
+		desc string
+		args []string
+	}{
+		{"wait until the simulator has booted", []string{"simctl", "bootstatus", udid, "-b"}},
+		{"install the app", []string{"simctl", "install", udid, appDir}},
+		{"launch the app", []string{"simctl", "launch", "--terminate-running-process", udid, a.ID}},
+	} {
+		if err := r.run(step.desc, "xcrun", step.args...); err != nil {
+			return err
+		}
 	}
 	if opts.screenshot != "" {
 		r.sleep(opts.wait, "for the first page")
@@ -328,27 +253,23 @@ func runIOS(r *runner, a app, appDir string, opts runOpts) error {
 	return nil
 }
 
-// simArch is the simulator architecture of this Mac.
-// iosFrameworkArgs links the system frameworks compiled extensions list.
-// A framework one extension links weakly and another requires is linked
-// normally: the second extension needs it whatever the first allows.
 func iosFrameworkArgs(definitions []compiledExtension) []string {
 	strong, weak := map[string]bool{}, map[string]bool{}
-	for _, definition := range definitions {
-		for _, framework := range definition.manifest.IOS.Frameworks {
-			strong[framework] = true
+	for _, d := range definitions {
+		for _, f := range d.manifest.IOS.Frameworks {
+			strong[f] = true
 		}
-		for _, framework := range definition.manifest.IOS.WeakFrameworks {
-			weak[framework] = true
+		for _, f := range d.manifest.IOS.WeakFrameworks {
+			weak[f] = true
 		}
 	}
 	var args []string
-	for _, framework := range slices.Sorted(maps.Keys(strong)) {
-		args = append(args, "-framework", framework)
+	for _, f := range slices.Sorted(maps.Keys(strong)) {
+		args = append(args, "-framework", f)
 	}
-	for _, framework := range slices.Sorted(maps.Keys(weak)) {
-		if !strong[framework] {
-			args = append(args, "-weak_framework", framework)
+	for _, f := range slices.Sorted(maps.Keys(weak)) {
+		if !strong[f] {
+			args = append(args, "-weak_framework", f)
 		}
 	}
 	return args
@@ -361,8 +282,6 @@ func simArch() string {
 	return "arm64"
 }
 
-// simulatorSlice finds the framework directory gomobile wrote for the
-// simulator inside the xcframework (its name varies with the arches).
 func simulatorSlice(xcf, prefix string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(xcf, "*simulator*", prefix+".framework"))
 	if err != nil {
@@ -374,7 +293,6 @@ func simulatorSlice(xcf, prefix string) (string, error) {
 	return filepath.Dir(matches[0]), nil
 }
 
-// deviceSlice finds the arm64 iphoneos framework inside the xcframework.
 func deviceSlice(xcf, prefix string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(xcf, "ios-*", prefix+".framework"))
 	if err != nil {
@@ -401,9 +319,6 @@ type simDevice struct {
 	runtime     []int
 }
 
-// pickSimulator chooses the simulator: the one --device names (UDID or
-// exact name), else a booted iPhone, else the iPhone on the newest iOS
-// runtime.
 func pickSimulator(listing []byte, want string) (string, error) {
 	var parsed struct {
 		Devices map[string][]simDevice `json:"devices"`
@@ -415,7 +330,7 @@ func pickSimulator(listing []byte, want string) (string, error) {
 	for rt, devs := range parsed.Devices {
 		ver, ok := iosRuntimeVersion(rt)
 		if !ok {
-			continue // watchOS, tvOS, visionOS
+			continue
 		}
 		for _, d := range devs {
 			if d.IsAvailable || d.State != "" {
@@ -438,20 +353,16 @@ func pickSimulator(listing []byte, want string) (string, error) {
 		}
 		return "", fmt.Errorf("no available iOS simulator named %q (list them: xcrun simctl list devices available)", want)
 	}
-	for _, d := range all {
-		if d.State == "Booted" && strings.HasPrefix(d.Name, "iPhone") {
-			return d.UDID, nil
-		}
-	}
-	for _, d := range all {
-		if strings.HasPrefix(d.Name, "iPhone") {
-			return d.UDID, nil
+	for _, bootedOnly := range []bool{true, false} {
+		for _, d := range all {
+			if strings.HasPrefix(d.Name, "iPhone") && (!bootedOnly || d.State == "Booted") {
+				return d.UDID, nil
+			}
 		}
 	}
 	return "", fmt.Errorf("no iPhone simulator is installed: Xcode > Settings > Components adds an iOS runtime")
 }
 
-// iosRuntimeVersion reads "com.apple.CoreSimulator.SimRuntime.iOS-18-2".
 func iosRuntimeVersion(key string) ([]int, bool) {
 	_, rest, ok := strings.Cut(key, ".SimRuntime.iOS-")
 	if !ok {
@@ -488,8 +399,7 @@ func compareVersions(a, b []int) int {
 }
 
 type runOpts struct {
-	device     string
-	screenshot string
-	wait       time.Duration
-	phone      bool // --platform android-device: a physical phone only, never an emulator
+	device, screenshot string
+	wait               time.Duration
+	phone              bool
 }

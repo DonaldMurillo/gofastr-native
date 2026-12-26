@@ -11,10 +11,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/internal/kotlintoolchain"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
@@ -24,69 +27,56 @@ func toolingManifest(name string, kind extension.Kind, factory string) extension
 
 func toolingPackage(t *testing.T, manifest extension.Manifest) string {
 	t.Helper()
-	directory := t.TempDir()
-	content, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
 	protocol, collection, method := "MobileFileExtensionFactory", "__gofastr_file_extension_definitions", "prepare"
 	if manifest.Kind == extension.ComponentKind {
 		protocol, collection, method = "MobileComponentExtensionFactory", "__gofastr_component_extension_definitions", "mount"
 	}
 	swift := fmt.Sprintf("import UIKit\nenum %s: %s { static let name = %q }\n", manifest.IOS.Factory, protocol, manifest.Name)
 	script := fmt.Sprintf("(window.%s ||= []).push({ name: %q, capabilities: () => ({ %q: 'available' }), %s() {} });", collection, manifest.Name, manifest.Name, method)
-	for name, value := range map[string][]byte{extension.ManifestName: content, "Adapter.swift": []byte(swift), "adapter.js": []byte(script)} {
-		if err := os.WriteFile(filepath.Join(directory, name), value, 0600); err != nil {
-			t.Fatal(err)
-		}
+	for name, val := range map[string][]byte{extension.ManifestName: mustMarshalJSON(t, manifest), "Adapter.swift": []byte(swift), "adapter.js": []byte(script)} {
+		testWriteFile(t, filepath.Join(dir, name), val, 0o600)
 	}
-	return directory
+	return dir
 }
 
-func toolingGraph(directories ...string) []byte {
-	var content bytes.Buffer
-	for _, directory := range directories {
-		json.NewEncoder(&content).Encode(struct{ Dir string }{directory})
+func toolingGraph(dirs ...string) []byte {
+	var b bytes.Buffer
+	for _, d := range dirs {
+		_ = json.NewEncoder(&b).Encode(struct{ Dir string }{d})
 	}
-	return content.Bytes()
+	return b.Bytes()
 }
 
 func TestExtensionCheckCatalogAndCollisions(t *testing.T) {
 	for _, conflict := range []string{"identity", "factory", "capability", "none"} {
 		t.Run(conflict, func(t *testing.T) {
-			first := toolingManifest("example.file/v1", "", "First")
-			second := toolingManifest("example.component/v1", extension.ComponentKind, "Second")
+			first, second := toolingManifest("example.file/v1", "", "First"), toolingManifest("example.component/v1", extension.ComponentKind, "Second")
 			switch conflict {
 			case "identity":
-				second.Name = first.Name
-				second.Capabilities = []string{first.Name}
+				second.Name, second.Capabilities = first.Name, []string{first.Name}
 			case "factory":
 				second.IOS.Factory = first.IOS.Factory
 			case "capability":
-				second.Kind = extension.FileKind
-				second.Capabilities = first.Capabilities
+				second.Kind, second.Capabilities = extension.FileKind, first.Capabilities
 			}
-			firstDir, secondDir := toolingPackage(t, first), toolingPackage(t, second)
-			definitions, err := discoverExtensionManifests(toolingGraph(firstDir, secondDir))
+			d1, d2 := toolingPackage(t, first), toolingPackage(t, second)
+			defs, err := discoverExtensionManifests(toolingGraph(d1, d2))
 			if conflict != "none" {
 				if err == nil || !strings.Contains(err.Error(), conflict) || !strings.Contains(err.Error(), "example.file/v1") {
 					t.Fatalf("%s: %v", conflict, err)
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
+			must(t, err)
+			other := mustVal(discoverExtensionManifests(toolingGraph(d2, d1)))(t)
+			var r1, r2 bytes.Buffer
+			printExtensionReport(&r1, defs)
+			printExtensionReport(&r2, other)
+			if r1.String() != r2.String() {
+				t.Fatalf("order changed:\n%s\n%s", &r1, &r2)
 			}
-			other, err := discoverExtensionManifests(toolingGraph(secondDir, firstDir))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var report, reordered bytes.Buffer
-			printExtensionReport(&report, definitions)
-			printExtensionReport(&reordered, other)
-			if report.String() != reordered.String() || !strings.Contains(report.String(), "kind=file") || !strings.Contains(report.String(), "kind=component") || !strings.Contains(report.String(), "no identity/capability/factory collisions") {
-				t.Fatal(report.String(), reordered.String())
-			}
+			assertContainsAll(t, "report", r1.String(), "kind=file", "kind=component", "no identity/capability/factory collisions")
 		})
 	}
 }
@@ -94,212 +84,147 @@ func TestExtensionCheckCatalogAndCollisions(t *testing.T) {
 func TestExtensionCheckBoundsAndInvalidAssets(t *testing.T) {
 	for _, issue := range []string{"missing", "empty", "oversized", "symlink", "directory", "unknown-kind", "component-capability", "trailing-json"} {
 		t.Run(issue, func(t *testing.T) {
-			manifest := toolingManifest("example.test/v1", extension.FileKind, "TestAdapter")
+			m := toolingManifest("example.test/v1", extension.FileKind, "TestAdapter")
 			if issue == "unknown-kind" {
-				manifest.Kind = "dynamic"
+				m.Kind = "dynamic"
+			} else if issue == "component-capability" {
+				m.Kind, m.Capabilities = extension.ComponentKind, []string{"other/v1"}
 			}
-			if issue == "component-capability" {
-				manifest.Kind = extension.ComponentKind
-				manifest.Capabilities = []string{"other/v1"}
-			}
-			directory := toolingPackage(t, manifest)
-			asset := filepath.Join(directory, "Adapter.swift")
+			dir := toolingPackage(t, m)
+			asset := filepath.Join(dir, "Adapter.swift")
 			switch issue {
 			case "missing":
-				os.Remove(asset)
+				_ = os.Remove(asset)
 			case "empty":
-				os.WriteFile(asset, nil, 0600)
+				mustWrite(t, asset, "")
 			case "oversized":
-				os.WriteFile(asset, bytes.Repeat([]byte("x"), 512*1024+1), 0600)
+				testWriteFile(t, asset, bytes.Repeat([]byte("x"), 512*1024+1), 0o600)
 			case "symlink":
-				os.Remove(asset)
-				os.Symlink(filepath.Join(directory, "adapter.js"), asset)
+				_ = os.Remove(asset)
+				_ = os.Symlink(filepath.Join(dir, "adapter.js"), asset)
 			case "directory":
-				os.Remove(asset)
-				os.Mkdir(asset, 0700)
+				_ = os.Remove(asset)
+				mustMkdir(t, asset)
 			case "trailing-json":
-				content, _ := os.ReadFile(filepath.Join(directory, extension.ManifestName))
-				os.WriteFile(filepath.Join(directory, extension.ManifestName), append(content, []byte(" {}")...), 0600)
+				p := filepath.Join(dir, extension.ManifestName)
+				mustWrite(t, p, mustReadStr(t, p)+" {}")
 			}
-			if _, err := discoverExtensionManifests(toolingGraph(directory)); err == nil {
-				t.Fatal("accepted invalid manifest/asset")
+			if _, err := discoverExtensionManifests(toolingGraph(dir)); err == nil {
+				t.Fatal("accepted invalid")
 			}
 		})
 	}
-	var directories []string
-	for index := range 17 {
-		directories = append(directories, toolingPackage(t, toolingManifest(fmt.Sprintf("example.item%d/v1", index), extension.FileKind, fmt.Sprintf("Factory%d", index))))
+	var dirs []string
+	for i := range 17 {
+		dirs = append(dirs, toolingPackage(t, toolingManifest(fmt.Sprintf("example.item%d/v1", i), extension.FileKind, fmt.Sprintf("Factory%d", i))))
 	}
-	if _, err := discoverExtensionManifests(toolingGraph(directories...)); err == nil || !strings.Contains(err.Error(), "limit is 16") {
+	if _, err := discoverExtensionManifests(toolingGraph(dirs...)); err == nil || !strings.Contains(err.Error(), "limit is 16") {
 		t.Fatal(err)
 	}
 	if _, err := discoverExtensionManifests([]byte("not JSON")); err == nil {
-		t.Fatal("accepted malformed dependency graph")
+		t.Fatal("accepted malformed graph")
 	}
 }
 
 func TestCompiledExtensionCoreOnlyCatalog(t *testing.T) {
-	directory := t.TempDir()
-	runner := &runner{ctx: context.Background(), out: io.Discard}
-	sources, err := copyIOSExtensions(runner, nil, directory)
-	if err != nil || len(sources) != 1 {
-		t.Fatal(sources, err)
+	sources := mustVal(copyIOSExtensions(&runner{ctx: context.Background(), out: io.Discard}, nil, t.TempDir()))(t)
+	if len(sources) != 1 {
+		t.Fatal(sources)
 	}
-	content, err := os.ReadFile(sources[0])
-	if err != nil || !bytes.Contains(content, []byte("MobileFileExtensions.install([])")) || !bytes.Contains(content, []byte("MobileComponentExtensions.install([])")) {
-		t.Fatal(string(content), err)
-	}
-	if bytes.Contains(content, []byte("GofastrMedia")) || bytes.Contains(content, []byte("GofastrPhoto")) {
-		t.Fatal("core-only catalog contains pilot adapters")
-	}
+	content := mustReadStr(t, sources[0])
+	assertContainsAll(t, "catalog", content, "MobileFileExtensions.install([])", "MobileComponentExtensions.install([])")
+	assertNotContainsAny(t, "catalog", content, "GofastrMedia", "GofastrPhoto")
 }
 
 func TestExtensionCheckCommandBoundary(t *testing.T) {
-	directory := toolingPackage(t, toolingManifest("example.test/v1", extension.FileKind, "TestAdapter"))
-	bin := t.TempDir()
+	dir, bin := toolingPackage(t, toolingManifest("example.test/v1", extension.FileKind, "TestAdapter")), t.TempDir()
 	graphPath := filepath.Join(bin, "graph.json")
-	if err := os.WriteFile(graphPath, toolingGraph(directory), 0600); err != nil {
-		t.Fatal(err)
-	}
-	script := "#!/bin/sh\n[ \"$*\" = 'list -deps -json ./consumer' ] || exit 27\ncat \"$EXTENSION_GRAPH\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	testWriteFile(t, graphPath, toolingGraph(dir), 0o600)
+	testWriteFile(t, filepath.Join(bin, "go"), []byte("#!/bin/sh\n[ \"$*\" = 'list -deps -json ./consumer' ] || exit 27\ncat \"$EXTENSION_GRAPH\"\n"), 0o700)
 	if runtime.GOOS == "windows" {
-		source := filepath.Join(t.TempDir(), "fakego.go")
-		program := "package main\nimport(\"os\";\"strings\")\nfunc main(){if strings.Join(os.Args[1:],\" \")!=\"list -deps -json ./consumer\"{os.Exit(27)};b,e:=os.ReadFile(os.Getenv(\"EXTENSION_GRAPH\"));if e!=nil{os.Exit(28)};os.Stdout.Write(b)}"
-		if err := os.WriteFile(source, []byte(program), 0600); err != nil {
-			t.Fatal(err)
-		}
-		if output, err := exec.Command("go", "build", "-o", filepath.Join(bin, "go.exe"), source).CombinedOutput(); err != nil {
-			t.Fatalf("fake go: %v %s", err, output)
+		src := filepath.Join(t.TempDir(), "fakego.go")
+		mustWrite(t, src, "package main\nimport(\"os\";\"strings\")\nfunc main(){if strings.Join(os.Args[1:],\" \")!=\"list -deps -json ./consumer\"{os.Exit(27)};b,e:=os.ReadFile(os.Getenv(\"EXTENSION_GRAPH\"));if e!=nil{os.Exit(28)};os.Stdout.Write(b)}")
+		if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, "go.exe"), src).CombinedOutput(); err != nil {
+			t.Fatalf("fake go: %v %s", err, out)
 		}
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("EXTENSION_GRAPH", graphPath)
-	var stdout, stderr bytes.Buffer
-	if code := run(context.Background(), []string{"extension", "check", "--pkg", "./consumer"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "example.test/v1 kind=file") {
-		t.Fatalf("%d %s %s", code, &stdout, &stderr)
-	}
+	out, _ := assertCLI(t, 0, "", "extension", "check", "--pkg", "./consumer")
+	assertContainsAll(t, "check", out, "example.test/v1 kind=file")
 	empty := filepath.Join(bin, "empty.json")
-	if err := os.WriteFile(empty, toolingGraph(t.TempDir()), 0600); err != nil {
-		t.Fatal(err)
-	}
+	testWriteFile(t, empty, toolingGraph(t.TempDir()), 0o600)
 	t.Setenv("EXTENSION_GRAPH", empty)
-	stdout.Reset()
-	if code := run(context.Background(), []string{"extension", "check", "--pkg", "./consumer"}, &stdout, &stderr); code != 1 || !strings.Contains(stdout.String(), "no compiled extensions") {
-		t.Fatalf("empty graph: %d %s", code, &stdout)
-	}
+	out, _ = assertCLI(t, 1, "", "extension", "check", "--pkg", "./consumer")
+	assertContainsAll(t, "empty", out, "no compiled extensions")
 	for _, args := range [][]string{{"extension", "check"}, {"extension", "check", "--pkg=-exec=oops"}, {"extension", "wrong"}, {"extension", "check", "--pkg", "./consumer", "extra"}} {
-		if code := run(context.Background(), args, io.Discard, io.Discard); code != 2 {
-			t.Fatalf("%v: %d", args, code)
-		}
+		assertCLI(t, 2, "", args...)
 	}
 }
 
 func TestTransfersExtensionCheckJava(t *testing.T) {
 	const name = "gofastr.transfers/v1"
-	var stdout, stderr bytes.Buffer
-	args := []string{"extension", "check", "--pkg", "../../extension/transfers", "--java"}
-	if code := run(t.Context(), args, &stdout, &stderr); code != 0 {
-		t.Fatalf("extension check exited %d\n%s\n%s", code, &stdout, &stderr)
-	}
-	if !strings.Contains(stdout.String(), name+" kind=service") {
-		t.Fatalf("transfer service absent from extension check\n%s", &stdout)
-	}
+	stdout, _ := assertCLI(t, 0, "", "extension", "check", "--pkg", "../../extension/transfers", "--java")
+	assertContainsAll(t, "transfers", stdout, name+" kind=service")
 	t.Run("SDKCompilation", func(t *testing.T) {
 		if _, err := findAndroidSDK(false); err != nil {
 			t.Skipf("Android SDK unavailable: %v", err)
 		}
-		if !strings.Contains(stdout.String(), name+": Java compiles against the Android SDK") {
-			t.Fatalf("transfer Java compilation was not verified\n%s", &stdout)
-		}
+		assertContainsAll(t, "check", stdout, name+": Java compiles against the Android SDK")
 	})
 }
 
 func TestExtensionScaffoldCLIAndRollback(t *testing.T) {
-	module := t.TempDir()
-	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n"), 0600); err != nil {
-		t.Fatal(err)
+	module, r := t.TempDir(), &runner{ctx: context.Background(), out: io.Discard}
+	mustWrite(t, filepath.Join(module, "go.mod"), "module example.test/author\n\ngo 1.27.3\n")
+	if err := scaffoldExtension(r, "example.file/v1", "file", filepath.Join(module, "unrequired"), "", "java"); err == nil || !strings.Contains(err.Error(), "go get "+nativeModulePath) {
+		t.Fatalf("no dep: %v", err)
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example.file/v1", "file", filepath.Join(module, "unrequired"), "", "java"); err == nil || !strings.Contains(err.Error(), "go get "+nativeModulePath) {
-		t.Fatalf("module without gofastr-native accepted: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	mustWrite(t, filepath.Join(module, "go.mod"), "module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n")
 	for _, kind := range []string{"file", "component", "service"} {
-		directory := filepath.Join(module, kind)
-		var stdout, stderr bytes.Buffer
-		args := []string{"extension", "init", "--name", "example." + kind + "/v1", "--kind", kind, "--out", directory}
-		if code := run(context.Background(), append(args, "--dry-run"), &stdout, &stderr); code != 0 {
-			t.Fatal(code, &stderr)
+		dir := filepath.Join(module, kind)
+		args := []string{"extension", "init", "--name", "example." + kind + "/v1", "--kind", kind, "--out", dir}
+		assertCLI(t, 0, "", append(args, "--dry-run")...)
+		if fileExists(dir) {
+			t.Fatal("dry-run wrote dir")
 		}
-		if _, err := os.Stat(directory); !os.IsNotExist(err) {
-			t.Fatal("dry run wrote files")
+		assertCLI(t, 0, "", args...)
+		before := mustRead(t, filepath.Join(dir, "adapter.go"))
+		if code, _, _ := runCLI(t, args...); code == 0 || !bytes.Equal(before, mustRead(t, filepath.Join(dir, "adapter.go"))) {
+			t.Fatal("overwrote existing")
 		}
-		if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
-			t.Fatal(code, &stderr)
+		if defs, err := discoverExtensionManifests(toolingGraph(dir)); err != nil || len(defs) != 1 || !bytes.Contains(before, []byte("package "+kind+"\n")) {
+			t.Fatalf("discover: %v %v", defs, err)
 		}
-		before, err := os.ReadFile(filepath.Join(directory, "adapter.go"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if code := run(context.Background(), args, &stdout, &stderr); code == 0 {
-			t.Fatal("overwrote existing directory")
-		}
-		after, _ := os.ReadFile(filepath.Join(directory, "adapter.go"))
-		if !bytes.Equal(before, after) {
-			t.Fatal("existing source changed")
-		}
-		definitions, err := discoverExtensionManifests(toolingGraph(directory))
-		if err != nil || len(definitions) != 1 {
-			t.Fatal(definitions, err)
-		}
-		if content, _ := os.ReadFile(filepath.Join(directory, "adapter.go")); !bytes.Contains(content, []byte("package "+kind+"\n")) {
-			t.Fatalf("package not derived from --out: %.80s", content)
-		}
-		command := exec.Command("go", "test", filepath.Join(directory, "adapter.go"), filepath.Join(directory, "adapter_test.go"))
-		if content, err := command.CombinedOutput(); err != nil {
-			t.Fatalf("generated Go library: %v\n%s", err, content)
+		if out, err := exec.Command("go", "test", filepath.Join(dir, "adapter.go"), filepath.Join(dir, "adapter_test.go")).CombinedOutput(); err != nil {
+			t.Fatalf("go test: %v\n%s", err, out)
 		}
 	}
-	files, err := scaffoldFiles("example.rollback/v1", "file", "rollback")
-	if err != nil {
-		t.Fatal(err)
-	}
-	failedDirectory := filepath.Join(module, "rollback")
-	writes := 0
-	err = writeScaffold(failedDirectory, files, func(path string, content []byte) error {
-		writes++
-		if writes == 3 {
+	files := mustVal(scaffoldFiles("example.rollback/v1", "file", "rollback"))(t)
+	failDir, writes := filepath.Join(module, "rollback"), 0
+	if err := writeScaffold(failDir, files, func(p string, c []byte) error {
+		if writes++; writes == 3 {
 			return errors.New("disk failure")
 		}
-		return writeNewScaffoldFile(path, content)
-	})
-	if err == nil {
-		t.Fatal("injected write did not fail")
-	}
-	if _, err := os.Stat(failedDirectory); !os.IsNotExist(err) {
-		t.Fatal("partial scaffold was not rolled back", err)
+		return writeNewScaffoldFile(p, c)
+	}); err == nil || fileExists(failDir) {
+		t.Fatalf("rollback: %v", err)
 	}
 	for _, name := range []string{"../escape/v1", "safe/v1\nattack", `bad"/v1`, "safe;exec/v1", "Bad/v1", "no-version", strings.Repeat("a", 81) + "/v1"} {
 		if _, err := scaffoldFiles(name, "file", "adapter"); err == nil {
-			t.Fatalf("unsafe name accepted %q", name)
+			t.Fatalf("accepted %q", name)
 		}
 	}
 	if _, err := scaffoldFiles("example/v1", "remote", "adapter"); err == nil {
-		t.Fatal("invalid kind accepted")
+		t.Fatal("invalid kind")
 	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", filepath.Join(t.TempDir(), "no-module"), "", "java"); err == nil {
-		t.Fatal("scaffold outside module accepted")
+	if err := scaffoldExtension(r, "example/v1", "file", filepath.Join(t.TempDir(), "no-module"), "", "java"); err == nil {
+		t.Fatal("outside module")
 	}
-	symlink := filepath.Join(module, "link")
-	if err := os.Symlink(t.TempDir(), symlink); err != nil {
-		t.Fatal(err)
-	}
-	if err := scaffoldExtension(&runner{ctx: context.Background(), out: io.Discard}, "example/v1", "file", symlink, "", "java"); err == nil {
-		t.Fatal("existing symlink accepted")
+	link := filepath.Join(module, "link")
+	must(t, os.Symlink(t.TempDir(), link))
+	if err := scaffoldExtension(r, "example/v1", "file", link, "", "java"); err == nil {
+		t.Fatal("symlink accepted")
 	}
 }
 
@@ -311,193 +236,577 @@ func TestExtensionScaffoldUIKitAdaptersTypecheck(t *testing.T) {
 	if err != nil {
 		t.Skipf("no physical iOS SDK: %v", err)
 	}
-	directory := t.TempDir()
-	runner := &runner{ctx: context.Background(), out: io.Discard}
-	sources, err := copyIOSLibrary(runner, renderios.Sources, filepath.Join(directory, "renderer"), "renderer")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var definitions []compiledExtension
+	dir, r := t.TempDir(), &runner{ctx: context.Background(), out: io.Discard}
+	sources := mustVal(copyIOSLibrary(r, renderios.Sources, filepath.Join(dir, "renderer"), "renderer"))(t)
+	var defs []compiledExtension
 	for _, kind := range []string{"file", "component", "service"} {
-		files, err := scaffoldFiles("example."+kind+"/v1", kind, "adapter")
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(directory, kind)
-		if err := writeScaffold(path, files, writeNewScaffoldFile); err != nil {
-			t.Fatal(err)
-		}
-		manifest, err := extension.ParseManifest(files[extension.ManifestName])
-		if err != nil {
-			t.Fatal(err)
-		}
-		definitions = append(definitions, compiledExtension{manifest: manifest, directory: path})
+		files, p := mustVal(scaffoldFiles("example."+kind+"/v1", kind, "adapter"))(t), filepath.Join(dir, kind)
+		must(t, writeScaffold(p, files, writeNewScaffoldFile))
+		defs = append(defs, compiledExtension{manifest: mustVal(extension.ParseManifest(files[extension.ManifestName]))(t), directory: p})
 	}
-	extensions, err := copyIOSExtensions(runner, definitions, filepath.Join(directory, "renderer"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	arguments := []string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-typecheck", "-module-name", "ScaffoldChecks", "-target", "arm64-apple-ios16.0", "-sdk", strings.TrimSpace(string(sdk)), "-module-cache-path", filepath.Join(directory, "module-cache")}
-	arguments = append(arguments, sources...)
-	arguments = append(arguments, extensions...)
-	if content, err := exec.Command("xcrun", arguments...).CombinedOutput(); err != nil {
-		t.Fatalf("physical arm64 Swift adapter typecheck: %v\n%s", err, content)
+	exts := mustVal(copyIOSExtensions(r, defs, filepath.Join(dir, "renderer")))(t)
+	args := append(append([]string{"--sdk", "iphoneos", "swiftc", "-parse-as-library", "-typecheck", "-module-name", "ScaffoldChecks", "-target", "arm64-apple-ios16.0", "-sdk", strings.TrimSpace(string(sdk)), "-module-cache-path", filepath.Join(dir, "module-cache")}, sources...), exts...)
+	if out, err := exec.Command("xcrun", args...).CombinedOutput(); err != nil {
+		t.Fatalf("swiftc: %v\n%s", err, out)
 	}
 }
 
 func TestExtensionScaffoldJavaScriptAdapters(t *testing.T) {
 	if _, err := exec.LookPath("node"); err != nil {
-		t.Skip("Node is needed to exercise ordinary JavaScript adapters")
+		t.Skip("Node needed")
 	}
-	directory := t.TempDir()
+	dir := t.TempDir()
 	for _, kind := range []string{"file", "component", "service"} {
-		files, err := scaffoldFiles("example."+kind+"/v1", kind, "adapter")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(directory, kind+".js"), files["adapter.js"], 0600); err != nil {
-			t.Fatal(err)
-		}
+		testWriteFile(t, filepath.Join(dir, kind+".js"), mustVal(scaffoldFiles("example."+kind+"/v1", kind, "adapter"))(t)["adapter.js"], 0o600)
 	}
-	path := filepath.Join(directory, "checks.cjs")
-	if err := os.WriteFile(path, []byte(scaffoldJSChecks), 0600); err != nil {
-		t.Fatal(err)
-	}
-	command := exec.Command("node", path, directory)
-	if content, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("JavaScript adapter contract: %v\n%s", err, content)
+	p := filepath.Join(dir, "checks.cjs")
+	mustWrite(t, p, `const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const dir=process.argv[2],window={},el=()=>({style:{},textContent:'',children:[],replaceChildren(...c){this.children=c;}});
+const ctx=vm.createContext({window,File,Blob,btoa,TextEncoder,Uint8Array,Intl,document:{createElement:el}});
+for(const k of['file','component','service'])vm.runInContext(fs.readFileSync(path.join(dir,k+'.js'),'utf8'),ctx);
+(async()=>{
+ const f=window.__gofastr_file_extension_definitions[0];assert.equal(f.capabilities()['example.file/v1'],'fallback');assert.equal(f.prepare({title:'Pick',maxBytes:0}),null);
+ const pr=f.prepare({title:'Pick',maxBytes:8,extensions:['.txt']});assert.equal((await pr.normalize(new File(['hi'],'note.txt'),pr.job())).data,'aGk=');
+ await assert.rejects(pr.normalize(new File(['hi'],'note.exe'),pr.job()));await assert.rejects(pr.normalize(new File(['123456789'],'note.txt'),pr.job()));
+ const c=pr.job();c.cancel();await assert.rejects(pr.normalize(new File(['hi'],'note.txt'),c),e=>e.name==='AbortError');
+ const comp=window.__gofastr_component_extension_definitions[0],box=el(),snap={id:'text',name:'example.component/v1',payload:JSON.stringify({text:'<b>plain text</b>'})};
+ const inst=comp.mount(box,snap,{});assert.equal(box.children[0].textContent,'<b>plain text</b>');
+ inst.update({...snap,payload:JSON.stringify({text:'updated'})});assert.equal(box.children[0].textContent,'updated');
+ assert.throws(()=>inst.update({...snap,destinations:{bad:'/arbitrary'}}));
+ inst.dispose();inst.dispose();assert.equal(box.children.length,0);inst.update(snap);assert.equal(box.children.length,0);
+ const svc=window.__gofastr_service_extension_definitions[0];assert.equal(svc.capabilities()['example.service/v1'],'available');
+ const r=await svc.perform({fields:['timeZone','locale']});assert.equal(r.status,'completed');assert.equal(typeof r.result.timeZone,'string');
+ assert.equal((await svc.perform({})).status,'failed');
+})().catch(e=>{console.error(e);process.exitCode=1;});`)
+	if out, err := exec.Command("node", p, dir).CombinedOutput(); err != nil {
+		t.Fatalf("JS contract: %v\n%s", err, out)
 	}
 }
 
-const scaffoldJSChecks = `const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const vm = require('node:vm');
-const path = require('node:path');
-const directory = process.argv[2];
-const window = {};
-const element = () => ({ style: {}, textContent: '', children: [], replaceChildren(...children) { this.children = children; } });
-const context = vm.createContext({ window, File, Blob, btoa, TextEncoder, Uint8Array, Intl, document: { createElement: element } });
-for (const kind of ['file', 'component', 'service']) vm.runInContext(fs.readFileSync(path.join(directory, kind + '.js'), 'utf8'), context);
-(async () => {
-  const file = window.__gofastr_file_extension_definitions[0];
-  assert.equal(file.capabilities()['example.file/v1'], 'fallback');
-  assert.equal(file.prepare({ title: 'Pick', maxBytes: 0 }), null);
-  const prepared = file.prepare({ title: 'Pick', maxBytes: 8, extensions: ['.txt'] });
-  const result = await prepared.normalize(new File(['hi'], 'note.txt'), prepared.job());
-  assert.equal(result.data, 'aGk=');
-  await assert.rejects(prepared.normalize(new File(['hi'], 'note.exe'), prepared.job()));
-  await assert.rejects(prepared.normalize(new File(['123456789'], 'note.txt'), prepared.job()));
-  const cancelled = prepared.job(); cancelled.cancel();
-  await assert.rejects(prepared.normalize(new File(['hi'], 'note.txt'), cancelled), error => error.name === 'AbortError');
-  const component = window.__gofastr_component_extension_definitions[0];
-  const container = element();
-  const snapshot = { id: 'text', name: 'example.component/v1', payload: JSON.stringify({ text: '<b>plain text</b>' }) };
-  const instance = component.mount(container, snapshot, {});
-  assert.equal(container.children[0].textContent, '<b>plain text</b>');
-  instance.update({ ...snapshot, payload: JSON.stringify({ text: 'updated' }) });
-  assert.equal(container.children[0].textContent, 'updated');
-  assert.throws(() => instance.update({ ...snapshot, destinations: { bad: '/arbitrary' } }));
-  instance.dispose(); instance.dispose();
-  assert.equal(container.children.length, 0);
-  instance.update(snapshot); assert.equal(container.children.length, 0);
-  const service = window.__gofastr_service_extension_definitions[0];
-  assert.equal(service.capabilities()['example.service/v1'], 'available');
-  const reading = await service.perform({ fields: ['timeZone', 'locale'] });
-  assert.equal(reading.status, 'completed');
-  assert.equal(typeof reading.result.timeZone, 'string');
-  assert.equal((await service.perform({})).status, 'failed');
-})().catch(error => { console.error(error); process.exitCode = 1; });
-`
-
 func TestBuildNamesTheRendererABindPackageServes(t *testing.T) {
-	var stdout, stderr bytes.Buffer
-	code := run(context.Background(), []string{"build", "--platform", "android-emu", "--pkg", "../../examples/starter/starter", "--dry-run"}, &stdout, &stderr)
-	if code == 0 || !strings.Contains(stdout.String()+stderr.String(), "pass --renderer native") {
-		t.Fatalf("exit %d\n%s\n%s", code, &stdout, &stderr)
+	if code, out, errOut := runCLI(t, "build", "--platform", "android-emu", "--pkg", "../../examples/starter/starter", "--dry-run"); code == 0 || !strings.Contains(out+errOut, "pass --renderer native") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
 }
 
 func TestCheckBindExportsReadsPlatformAndCgoFiles(t *testing.T) {
 	module := t.TempDir()
-	files := map[string]string{
+	for name, content := range map[string]string{
 		"go.mod":             "module example.test/bind\n\ngo 1.27.3\n",
-		"b/stop.go":          "package b\n\nfunc Stop() error { return nil }\nfunc Root() string { return \"/\" }\n",
-		"b/start_android.go": "package b\n\nfunc Start(string) error { return nil }\n",
-		"b/start_ios.go":     "package b\n\nfunc Start(string) error { return nil }\n",
-		"b/start_windows.go": "package b\n\nfunc Start(string) error { return nil }\n",
-		"b/render.go":        "package b\n\n// #include <stdlib.h>\nimport \"C\"\n\nfunc Render(string, string) (string, error) { return \"\", nil }\nfunc Dispatch(string, string, string) (string, error) { return \"\", nil }\n",
-	}
-	for name, content := range files {
-		path := filepath.Join(module, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		"b/stop.go":          "package b\nfunc Stop() error { return nil }\nfunc Root() string { return \"/\" }\n",
+		"b/start_android.go": "package b\nfunc Start(string) error { return nil }\n",
+		"b/start_ios.go":     "package b\nfunc Start(string) error { return nil }\n",
+		"b/start_windows.go": "package b\nfunc Start(string) error { return nil }\n",
+		"b/render.go":        "package b\n// #include <stdlib.h>\nimport \"C\"\nfunc Render(string, string) (string, error) { return \"\", nil }\nfunc Dispatch(string, string, string) (string, error) { return \"\", nil }\n",
+	} {
+		mustWrite(t, filepath.Join(module, filepath.FromSlash(name)), content)
 	}
 	t.Chdir(module)
-	runner := &runner{ctx: context.Background(), out: io.Discard}
+	r := &runner{ctx: context.Background(), out: io.Discard}
 	for _, goos := range []string{"android", "ios"} {
-		if err := checkBindExports(runner, "./b", "native", "", goos); err != nil {
-			t.Errorf("%s: %v", goos, err)
-		}
+		must(t, checkBindExports(r, "./b", "native", "", goos))
 	}
-	if err := checkBindExports(runner, "./b", "webview", "", "android"); err == nil || !strings.Contains(err.Error(), "pass --renderer native") {
+	if err := checkBindExports(r, "./b", "webview", "", "android"); err == nil || !strings.Contains(err.Error(), "pass --renderer native") {
 		t.Errorf("webview: %v", err)
 	}
-	// The Windows host calls Command, which this package lacks.
-	if err := checkBindExports(runner, "./b", "win32", "", "windows"); err == nil || !strings.Contains(err.Error(), "does not export Command") || strings.Contains(err.Error(), "pass --renderer") {
+	if err := checkBindExports(r, "./b", "win32", "", "windows"); err == nil || !strings.Contains(err.Error(), "does not export Command") || strings.Contains(err.Error(), "pass --renderer") {
 		t.Errorf("win32: %v", err)
 	}
 }
 
 func TestScaffoldAcceptsReplaceOnlyModulesAndRejectsSkippedDirectories(t *testing.T) {
 	module := t.TempDir()
-	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nreplace "+nativeModulePath+" => ../gofastr-native\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runner := &runner{ctx: context.Background(), out: io.Discard, dryRun: true}
-	if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, "ok"), "", "java"); err != nil {
-		t.Errorf("replace-only module: %v", err)
-	}
+	mustWrite(t, filepath.Join(module, "go.mod"), "module example.test/author\n\ngo 1.27.3\n\nreplace "+nativeModulePath+" => ../gofastr-native\n")
+	r := &runner{ctx: context.Background(), out: io.Discard, dryRun: true}
+	must(t, scaffoldExtension(r, "example.ok/v1", "file", filepath.Join(module, "ok"), "", "java"))
 	for _, out := range []string{"_hidden", ".dot", "testdata"} {
-		if err := scaffoldExtension(runner, "example.ok/v1", "file", filepath.Join(module, out), "", "java"); err == nil {
-			t.Errorf("--out %s accepted", out)
+		if scaffoldExtension(r, "example.ok/v1", "file", filepath.Join(module, out), "", "java") == nil {
+			t.Errorf("accepted %s", out)
 		}
 	}
 }
 
 func TestPluginScaffoldBuildsAndTests(t *testing.T) {
 	module := t.TempDir()
-	if err := os.WriteFile(filepath.Join(module, "go.mod"), []byte("module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n"), 0600); err != nil {
-		t.Fatal(err)
+	mustWrite(t, filepath.Join(module, "go.mod"), "module example.test/author\n\ngo 1.27.3\n\nrequire "+nativeModulePath+" v0.0.1\n")
+	dir := filepath.Join(module, "feedback")
+	args := []string{"plugin", "init", "--name", "example.feedback", "--out", dir}
+	assertCLI(t, 0, "", append(args, "--dry-run")...)
+	if fileExists(dir) {
+		t.Fatal("dry-run wrote dir")
 	}
-	directory := filepath.Join(module, "feedback")
-	var stdout, stderr bytes.Buffer
-	args := []string{"plugin", "init", "--name", "example.feedback", "--out", directory}
-	if code := run(context.Background(), append(args, "--dry-run"), &stdout, &stderr); code != 0 {
-		t.Fatal(code, &stderr)
+	assertCLI(t, 0, "", args...)
+	if code, _, _ := runCLI(t, args...); code == 0 {
+		t.Fatal("overwrote plugin")
 	}
-	if _, err := os.Stat(directory); !os.IsNotExist(err) {
-		t.Fatal("dry run wrote files")
-	}
-	if code := run(context.Background(), args, &stdout, &stderr); code != 0 {
-		t.Fatal(code, &stderr)
-	}
-	if code := run(context.Background(), args, io.Discard, io.Discard); code == 0 {
-		t.Fatal("overwrote an existing plugin")
-	}
-	command := exec.Command("go", "test", filepath.Join(directory, "plugin.go"), filepath.Join(directory, "plugin_test.go"))
-	if content, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("generated plugin: %v\n%s", err, content)
+	if out, err := exec.Command("go", "test", filepath.Join(dir, "plugin.go"), filepath.Join(dir, "plugin_test.go")).CombinedOutput(); err != nil {
+		t.Fatalf("plugin test: %v\n%s", err, out)
 	}
 	for _, name := range []string{"Bad", "a..b", "a/b", "", strings.Repeat("a", 41)} {
 		if _, err := pluginFiles(name, "x"); err == nil {
-			t.Errorf("name %q accepted", name)
+			t.Errorf("accepted %q", name)
 		}
-		if code := run(context.Background(), []string{"plugin", "init", "--name", name, "--out", filepath.Join(module, "bad")}, io.Discard, io.Discard); code == 0 {
-			t.Errorf("plugin init accepted name %q", name)
+		if code, _, _ := runCLI(t, "plugin", "init", "--name", name, "--out", filepath.Join(module, "bad")); code == 0 {
+			t.Errorf("cli accepted %q", name)
 		}
+	}
+}
+
+func TestKotlinSourceHelpers(t *testing.T) {
+	srcs := []string{"a/One.java", "b/Two.kt", "c/Three.KT", "d/Four.java"}
+	if !slices.Equal(splitKotlinSources(srcs), []string{"b/Two.kt", "c/Three.KT"}) || !slices.Equal(javaSources(srcs), []string{"a/One.java", "d/Four.java"}) || len(srcs) != 4 {
+		t.Fatal("source split")
+	}
+	jars := []string{
+		filepath.Join("billing", "org.jetbrains.kotlin_kotlin-stdlib-1.8.22.jar"),
+		filepath.Join("billing", "org.jetbrains.kotlin_kotlin-stdlib-jdk8-1.8.22.jar"),
+		filepath.Join("billing", "org.jetbrains.kotlin_kotlin-stdlib-common-1.8.22.jar"),
+		filepath.Join("billing", "com.android.billingclient_billing-9.2.1.jar"),
+	}
+	if !slices.Equal(withKotlinStdlib(jars, "pinned.jar"), append(slices.Clone(jars[1:]), "pinned.jar")) {
+		t.Fatal("withKotlinStdlib")
+	}
+	if kotlinArgQuote(`C:\My Files\a "b".kt`) != `"C:\\My Files\\a \"b\".kt"` || kotlinArgQuote("/tmp/A.kt") != "/tmp/A.kt" {
+		t.Fatal("kotlinArgQuote")
+	}
+}
+
+func TestKotlinStdlibNoticesAreStagedForPackaging(t *testing.T) {
+	assets := t.TempDir()
+	must(t, writeKotlinStdlibNotices(assets))
+	for name, want := range map[string]string{"LICENSE.txt": "TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION", "COPYRIGHT.txt": "JetBrains s.r.o. and Kotlin Programming Language contributors"} {
+		assertContainsAll(t, name, mustReadStr(t, filepath.Join(assets, "kotlin", name)), want)
+	}
+}
+
+func TestKotlinToolchainArgs(t *testing.T) {
+	tc := kotlintoolchain.Toolchain{Command: []string{"kotlinc"}, Stdlib: "stdlib.jar"}
+	joined := strings.Join(tc.Args("out", []string{"A.kt", "B.java"}, kotlintoolchain.Options{Classpath: []string{"android.jar", "classes.jar"}, Android: true}), " ")
+	assertContainsAll(t, "args", joined, "-no-stdlib", "-no-reflect", "-jvm-target 11", "-d out", "-no-jdk", "-nowarn", "-classpath "+strings.Join([]string{"android.jar", "classes.jar", "stdlib.jar"}, string(os.PathListSeparator)))
+	if !strings.HasSuffix(joined, "A.kt B.java") {
+		t.Errorf("sources not last: %q", joined)
+	}
+	if jvm := tc.Args("out", nil, kotlintoolchain.Options{Warnings: true}); slices.Contains(jvm, "-no-jdk") || slices.Contains(jvm, "-nowarn") {
+		t.Errorf("jvm=%q", jvm)
+	}
+}
+
+func TestKotlinToolchainCommandCheck(t *testing.T) {
+	cache := t.TempDir()
+	t.Setenv(kotlintoolchain.EnvCompiler, "")
+	t.Setenv("PATH", t.TempDir())
+	code, out, errOut := runCLI(t, "kotlin-toolchain", "--check", "--dir", cache)
+	if jdkTool("java") == "" {
+		if code != 1 || !strings.Contains(errOut, "needs a JDK") {
+			t.Fatalf("no JDK: %d %s %s", code, out, errOut)
+		}
+		return
+	}
+	if code != 1 || !strings.Contains(out, "pinned Kotlin "+kotlintoolchain.Version) || strings.Count(out, "missing ") != len(kotlintoolchain.Compiler) {
+		t.Fatalf("empty: %d\n%s%s", code, out, errOut)
+	}
+	kotlinc := filepath.Join(t.TempDir(), "kotlinc")
+	testWriteFile(t, kotlinc, []byte("#!/bin/sh\n"), 0o700)
+	t.Setenv(kotlintoolchain.EnvCompiler, kotlinc)
+	if out, _ = assertCLI(t, 1, "", "kotlin-toolchain", "--check", "--dir", cache); !strings.Contains(out, "Kotlin compiler: "+kotlintoolchain.EnvCompiler) || strings.Count(out, "missing ") != 1 {
+		t.Fatalf("env kotlinc:\n%s", out)
+	}
+	mustWrite(t, filepath.Join(cache, kotlintoolchain.Stdlib.File()), "not the jar")
+	if out, _ = assertCLI(t, 1, "", "kotlin-toolchain", "--check", "--dir", cache); !strings.Contains(out, "missing ") {
+		t.Fatalf("damaged stdlib:\n%s", out)
+	}
+	t.Setenv(kotlintoolchain.EnvCompiler, filepath.Join(t.TempDir(), "absent"))
+	assertCLI(t, 1, "is not a kotlinc executable", "kotlin-toolchain", "--check", "--dir", cache)
+	assertCLI(t, 2, "", "kotlin-toolchain", "extra")
+}
+
+func TestExtGenLanguages(t *testing.T) {
+	for val, want := range map[string]string{"": "", "all": "swift kotlin java", "kotlin": "kotlin", "swift, kotlin,swift": "swift kotlin"} {
+		langs, err := parseExtGenLanguages(val)
+		var names []string
+		for _, l := range langs {
+			names = append(names, string(l))
+		}
+		if err != nil || strings.Join(names, " ") != want {
+			t.Errorf("%q -> %q %v", val, names, err)
+		}
+	}
+	for _, bad := range []string{"rust", "swift,", "Swift"} {
+		if _, err := parseExtGenLanguages(bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}
+
+func TestIOSFrameworkArgs(t *testing.T) {
+	defs := []compiledExtension{
+		{manifest: extension.Manifest{IOS: extension.IOS{Frameworks: []string{"CoreNFC", "HealthKit"}, WeakFrameworks: []string{"ARKit"}}}},
+		{manifest: extension.Manifest{IOS: extension.IOS{WeakFrameworks: []string{"HealthKit", "WeatherKit"}}}},
+	}
+	if got := strings.Join(iosFrameworkArgs(defs), " "); got != "-framework CoreNFC -framework HealthKit -weak_framework ARKit -weak_framework WeatherKit" || len(iosFrameworkArgs(nil)) != 0 {
+		t.Fatalf("args = %q", got)
+	}
+}
+
+func TestAndroidExtensionQueriesAndFeaturesManifest(t *testing.T) {
+	a := nativeApp(t).forAndroid(35)
+	a.AndroidNFC, a.BluetoothLE = true, true
+	a.Extensions = []compiledExtension{
+		{manifest: extension.Manifest{Name: "example.one/v1", Android: &extension.Android{Queries: []string{"com.example.scanner", "android.media.action.IMAGE_CAPTURE"}, Features: []extension.AndroidFeature{{Name: "android.hardware.nfc", Required: true}, {Name: "android.hardware.usb.host"}}}}},
+		{manifest: extension.Manifest{Name: "example.two/v1", Android: &extension.Android{Queries: []string{"com.example.scanner"}, Features: []extension.AndroidFeature{{Name: "android.hardware.nfc"}, {Name: "android.hardware.usb.host", Required: true}, {Name: "android.software.leanback"}}}}},
+	}
+	if q := a.AndroidExtensionQueries(); len(q) != 2 || q[0].Action != "android.media.action.IMAGE_CAPTURE" || q[1].Package != "com.example.scanner" {
+		t.Fatalf("queries=%+v", q)
+	}
+	if !slices.Equal(a.AndroidManifestFeatures(), []extension.AndroidFeature{{Name: "android.hardware.bluetooth_le"}, {Name: "android.hardware.nfc", Required: true}, {Name: "android.hardware.usb.host", Required: true}, {Name: "android.software.leanback"}}) {
+		t.Fatalf("features=%+v", a.AndroidManifestFeatures())
+	}
+	manifest := renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)
+	wellFormed(t, "manifest", manifest)
+	assertContainsAll(t, "manifest", string(manifest), `<package android:name="com.example.scanner" />`, `<intent><action android:name="android.media.action.IMAGE_CAPTURE" /></intent>`, `<uses-feature android:name="android.hardware.nfc" android:required="true" />`, `<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />`, `<uses-feature android:name="android.hardware.usb.host" android:required="true" />`, `<uses-feature android:name="android.software.leanback" android:required="false" />`)
+	if bytes.Count(manifest, []byte(`android:name="android.hardware.nfc"`)) != 1 || bytes.Count(manifest, []byte(`<package android:name="com.example.scanner" />`)) != 1 {
+		t.Error("duplicate entry")
+	}
+}
+
+func TestIOSExtensionUsageKeepsAppOwnedKeys(t *testing.T) {
+	a := nativeApp(t)
+	a.Calendar, a.SecureStorage, a.Location, a.PhotoLibraryUsage = true, true, true, "Choose photos."
+	a.Extensions = []compiledExtension{{manifest: extension.Manifest{Name: "example.keys/v1", IOS: extension.IOS{UsageDescriptions: map[string]string{
+		"NSFaceIDUsageDescription": "Extension text", "NSCalendarsFullAccessUsageDescription": "Extension text",
+		"NSLocationWhenInUseUsageDescription": "Extension text", "NSPhotoLibraryUsageDescription": "Extension text",
+		"NSContactsUsageDescription": "Find friends.",
+	}}}}}
+	merged, _ := mergeIOSExtensionPlist(a)
+	if len(merged.IOSExtensionUsage) != 1 || merged.IOSExtensionUsage[0].Key != "NSContactsUsageDescription" {
+		t.Fatalf("usage=%+v", merged.IOSExtensionUsage)
+	}
+	plist := renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", merged)
+	wellFormed(t, "Info.plist", plist)
+	for _, k := range []string{"NSFaceIDUsageDescription", "NSCalendarsFullAccessUsageDescription", "NSLocationWhenInUseUsageDescription", "NSPhotoLibraryUsageDescription", "NSContactsUsageDescription"} {
+		if bytes.Count(plist, []byte("<key>"+k+"</key>")) != 1 {
+			t.Errorf("%s count != 1", k)
+		}
+	}
+}
+
+func kotlinTestToolchain(t *testing.T) kotlintoolchain.Toolchain {
+	t.Helper()
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	cache, err := kotlinCacheDir(r, "")
+	if err != nil {
+		t.Skipf("NOT RUN: %v", err)
+	}
+	tc, missing, err := kotlintoolchain.Find(cache, kotlinLookup(r))
+	if err != nil || len(missing) > 0 {
+		t.Skipf("NOT RUN: kotlin toolchain missing (%v)", err)
+	}
+	return tc
+}
+
+func TestKotlinExtensionScaffoldsCompileAndDex(t *testing.T) {
+	sdk, err := findAndroidSDK(false)
+	if err != nil {
+		t.Skipf("NOT RUN: %v", err)
+	}
+	if _, err := os.Stat(sdk.androidJar); err != nil {
+		t.Skipf("NOT RUN: %v", err)
+	}
+	tc, dir, r := kotlinTestToolchain(t), t.TempDir(), &runner{ctx: context.Background(), out: io.Discard}
+	sources := mustVal(prepareAndroidRenderer(r, filepath.Join(dir, "renderer")))(t)
+	var defs []compiledExtension
+	for _, kind := range []string{"file", "component", "service"} {
+		files := mustVal(scaffoldFilesFor("example.kotlin-"+kind+"/v1", kind, "adapter", "kotlin"))(t)
+		capKind := strings.ToUpper(kind[:1]) + kind[1:]
+		if _, hasJava := files["ExampleKotlin"+capKind+"V1"+capKind+".java"]; hasJava {
+			t.Fatal("wrote Java")
+		}
+		p := filepath.Join(dir, kind)
+		must(t, writeScaffold(p, files, writeNewScaffoldFile))
+		m, err := extension.ParseManifest(files[extension.ManifestName])
+		if err != nil || !m.Android.HasKotlin() || !strings.HasSuffix(m.Android.Sources[0], ".kt") || !bytes.Contains(files["README.md"], []byte("native Android (Kotlin)")) {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		defs = append(defs, compiledExtension{manifest: m, directory: p})
+		for _, s := range m.Android.Sources {
+			sources = append(sources, filepath.Join(p, s))
+		}
+	}
+	var rep bytes.Buffer
+	if failures := compileExtensionAndroid(context.Background(), &rep, defs); failures != 0 || strings.Count(rep.String(), "Java and Kotlin compiles against the Android SDK") != 3 {
+		t.Fatalf("check: %d\n%s", failures, &rep)
+	}
+	classes := filepath.Join(dir, "classes")
+	must(t, compileKotlin(r, tc, classes, sources, []string{sdk.androidJar}, true))
+	compileAndroidSDKJava(t, sdk, classes, []string{tc.Stdlib, classes}, javaSources(sources), "javac")
+	for _, cls := range []string{"example/kotlin_file/v1/ExampleKotlinFileV1File.class", "example/kotlin_service/v1/ExampleKotlinServiceV1Service.class", "dev/gofastr/nativeui/Extensions.class"} {
+		mustVal(os.Stat(filepath.Join(classes, filepath.FromSlash(cls))))(t)
+	}
+	classFiles, dex := mustVal(listFiles(classes, ".class"))(t), filepath.Join(dir, "dex")
+	mustMkdir(t, dex)
+	if out, err := exec.Command(sdk.tool("d8"), append(append([]string{"--release", "--min-api", "26", "--lib", sdk.androidJar, "--output", dex}, classFiles...), tc.Stdlib)...).CombinedOutput(); err != nil {
+		t.Fatalf("d8: %v\n%s", err, out)
+	}
+	assertContainsAll(t, "classes.dex", mustReadStr(t, filepath.Join(dex, "classes.dex")), "Lexample/kotlin_component/v1/ExampleKotlinComponentV1Component;", "Lkotlin/collections/MapsKt;")
+}
+
+func TestExtensionCheckSwift(t *testing.T) {
+	if testing.Short() {
+		t.Skip("NOT RUN: -short")
+	}
+	if _, err := exec.Command("xcrun", "--sdk", "iphonesimulator", "--show-sdk-path").Output(); err != nil {
+		t.Skipf("NOT RUN: %v", err)
+	}
+	dir := t.TempDir()
+	var defs []compiledExtension
+	for _, name := range []string{"good", "broken"} {
+		files, p := mustVal(scaffoldFiles("example."+name+"/v1", "service", "adapter"))(t), filepath.Join(dir, name)
+		if name == "broken" {
+			files["Adapter.swift"] = append(files["Adapter.swift"], []byte("\nlet broken: Int = \"text\"\n")...)
+		}
+		must(t, writeScaffold(p, files, writeNewScaffoldFile))
+		defs = append(defs, compiledExtension{manifest: mustVal(extension.ParseManifest(files[extension.ManifestName]))(t), directory: p})
+	}
+	var rep bytes.Buffer
+	if failures := checkExtensionSwift(context.Background(), &rep, defs); failures != 1 {
+		t.Fatalf("failures=%d\n%s", failures, &rep)
+	}
+	assertContainsAll(t, "swift check", rep.String(), "example.good/v1: Swift compiles against the UIKit renderer", "example.broken/v1: error: Swift does not compile", filepath.Join(dir, "broken", "Adapter.swift"))
+}
+
+func TestRunFilteredDropsD8KotlinMetadataNotes(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("NOT RUN: no sh")
+	}
+	var out bytes.Buffer
+	r, lines := &runner{ctx: context.Background(), out: &out}, filepath.Join(t.TempDir(), "d8.txt")
+	mustWrite(t, lines, "Warning: An error occurred when parsing kotlin metadata. This normally happens when using a newer version of kotlin.\nInfo: Unexpected error while reading kotlin.collections.ArraysKt's kotlin.Metadata: newer\nWarning: kept\nInfo: Unexpected error while reading kotlin.text.StringsKt's kotlin.Metadata: newer")
+	must(t, r.runFiltered("dex", d8KotlinMetadataNote, "skipped notes", "sh", "-c", `cat "$1" >&2`, "sh", lines))
+	assertContainsAll(t, "out", out.String(), "Warning: kept\n", "(skipped notes: 3)")
+	assertNotContainsAny(t, "out", out.String(), "Unexpected error", "parsing kotlin metadata")
+	if err := r.runFiltered("fail", d8KotlinMetadataNote, "skipped", "sh", "-c", "exit 3"); err == nil || !strings.Contains(err.Error(), "(fail)") {
+		t.Fatalf("fail=%v", err)
+	}
+	if d8KotlinMetadataNote("Info: something else") || d8KotlinMetadataNote("Error: Unexpected error while reading kotlin.Metadata") {
+		t.Fatal("matched unrelated")
+	}
+}
+
+const extGenSource = `package badge
+
+// Props is the component payload.
+//
+//gofastr:extgen
+type Props struct {
+	Title  string   ` + "`json:\"title\"`" + `
+	Count  *int     ` + "`json:\"count,omitempty\"`" + `
+	Labels []string ` + "`json:\"labels\"`" + `
+}
+`
+
+const extGenManifest = `{"name":"example.badge/v1","api":2,"kind":"component","capabilities":["example.badge/v1"],"ios":{"factory":"BadgeFactory","sources":["BadgeFactory.swift","BadgeWire.swift"]},"android":{"factory":"com.example.badge.BadgeFactory","sources":["BadgeFactory.java","BadgeWire.java"]}}`
+
+func extGenPackage(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "badge.go"), extGenSource)
+	mustWrite(t, filepath.Join(dir, "gofastr-native.extension.json"), extGenManifest)
+	return dir
+}
+
+func runExtGen(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+	return runCLI(t, append([]string{"extension", "gen"}, args...)...)
+}
+
+func TestExtGenWritesAndChecks(t *testing.T) {
+	dir := extGenPackage(t)
+	if code, stdout, _ := runExtGen(t, "--pkg", dir, "--check"); code != 1 || !strings.Contains(stdout, "BadgeWire.swift is missing") || !strings.Contains(stdout, "BadgeWire.java is missing") || fileExists(filepath.Join(dir, "BadgeWire.swift")) {
+		t.Fatalf("check before: %d\n%s", code, stdout)
+	}
+	if code, stdout, stderr := runExtGen(t, "--pkg", dir, "--dry-run", "--skeleton"); code != 0 || !strings.Contains(stdout, "would write "+filepath.Join(dir, "BadgeFactory.swift")) {
+		t.Fatalf("dry-run: %d\n%s%s", code, stdout, stderr)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 2 {
+		t.Fatal("dry-run wrote")
+	}
+	stdout, _ := assertCLI(t, 0, "", "extension", "gen", "--pkg", dir, "--skeleton")
+	for _, n := range []string{"BadgeWire.swift", "BadgeWire.java", "BadgeFactory.swift", "BadgeFactory.java"} {
+		assertContainsAll(t, "gen", stdout, "wrote "+filepath.Join(dir, n))
+	}
+	assertContainsAll(t, "swift", mustReadStr(t, filepath.Join(dir, "BadgeWire.swift")), "enum BadgeWire {", "struct Props: Codable, Equatable {", "var count: Int?", "var labels: [String]")
+	assertContainsAll(t, "java", mustReadStr(t, filepath.Join(dir, "BadgeWire.java")), "package com.example.badge;", "public final class BadgeWire {", "public Long count;", "public List<String> labels;")
+	if stdout, _ = assertCLI(t, 0, "", "extension", "gen", "--pkg", dir, "--check", "--skeleton"); !strings.Contains(stdout, "PASS: generated files are up to date") || strings.Contains(stdout, "BadgeFactory") {
+		t.Fatalf("check after:\n%s", stdout)
+	}
+	skel := filepath.Join(dir, "BadgeFactory.swift")
+	mustWrite(t, skel, "// mine\n")
+	if stdout, _ = assertCLI(t, 0, "", "extension", "gen", "--pkg", dir, "--skeleton"); mustReadStr(t, skel) != "// mine\n" || !strings.Contains(stdout, "kept "+skel) || !strings.Contains(stdout, "unchanged "+filepath.Join(dir, "BadgeWire.swift")) {
+		t.Fatalf("rerun:\n%s", stdout)
+	}
+	mustWrite(t, filepath.Join(dir, "badge.go"), strings.Replace(extGenSource, "Labels []string", "Labels []int32", 1))
+	if stdout, _ = assertCLI(t, 1, "", "extension", "gen", "--pkg", dir, "--check"); !strings.Contains(stdout, "BadgeWire.swift is out of date") || !strings.Contains(stdout, "BadgeWire.java is out of date") {
+		t.Fatalf("stale:\n%s", stdout)
+	}
+	out := filepath.Join(t.TempDir(), "generated")
+	assertCLI(t, 0, "", "extension", "gen", "--pkg", dir, "--lang", "swift", "--types", "Props", "--namespace", "BadgeTypes", "--out", out)
+	if entries, _ := os.ReadDir(out); len(entries) != 1 || entries[0].Name() != "BadgeTypes.swift" {
+		t.Fatalf("entries=%v", entries)
+	}
+	if swiftc, err := exec.LookPath("swiftc"); err == nil {
+		if output, err := exec.Command(swiftc, "-parse", filepath.Join(dir, "BadgeWire.swift"), filepath.Join(out, "BadgeTypes.swift")).CombinedOutput(); err != nil {
+			t.Fatalf("swiftc: %v\n%s", err, output)
+		}
+	}
+}
+
+func TestExtGenRejectsBadArguments(t *testing.T) {
+	dir := extGenPackage(t)
+	for _, tc := range []struct {
+		args []string
+		code int
+		want string
+	}{
+		{nil, 2, "extension gen requires --pkg <directory>"},
+		{[]string{"--pkg", filepath.Join(dir, "missing")}, 2, "is not a directory"},
+		{[]string{"--pkg", dir, "--lang", "rust"}, 2, `--lang must be swift, kotlin, java, all or a comma list of them, not "rust"`},
+		{[]string{"--pkg", dir, "--lang", "swift,go"}, 2, `not "swift,go"`},
+		{[]string{"--pkg", dir, "--types", "Missing"}, 1, "extgen: package badge has no type Missing"},
+		{[]string{"--pkg", dir, "--java-package", "Bad.Package"}, 1, `extgen: invalid Java package "Bad.Package"`},
+		{[]string{"--pkg", dir, "extra"}, 2, "unexpected extension arguments"},
+	} {
+		assertCLI(t, tc.code, tc.want, append([]string{"extension", "gen"}, tc.args...)...)
+	}
+	stdout, _ := assertCLI(t, 0, "", "extension", "help")
+	assertContainsAll(t, "help", stdout, "gofastr-native extension gen --pkg <directory>")
+}
+
+func TestIndependentComponent(t *testing.T) {
+	const module = "github.com/DonaldMurillo/gofastr-native/examples/customcomponent"
+	t.Chdir(filepath.Join("..", "..", "examples", "customcomponent"))
+	t.Setenv("GOWORK", "off")
+	t.Run("imports", func(t *testing.T) {
+		imports := mustVal(exec.CommandContext(t.Context(), "go", "list", "-f", "{{range .Imports}}{{println .}}{{end}}", "./chart", "./demo").CombinedOutput())(t)
+		for _, p := range strings.Fields(string(imports)) {
+			if strings.Contains(p, "/internal/") || strings.Contains(p, "/render/") || strings.Contains(p, "/cmd/") {
+				t.Errorf("forbidden import %s", p)
+			}
+		}
+	})
+	t.Run("check", func(t *testing.T) {
+		var out bytes.Buffer
+		if code := extensionCommand(t.Context(), []string{"check", "--pkg", "./demo", "--java"}, &out, &out); code != 0 || !strings.Contains(out.String(), "PASS: 1 compiled extension(s)") {
+			t.Fatalf("%d\n%s", code, &out)
+		}
+	})
+	for _, target := range []string{"ios", "android"} {
+		t.Run(target, func(t *testing.T) {
+			r := &runner{ctx: t.Context(), out: io.Discard}
+			defs := mustVal(discoverPlatformExtensions(r, "./demo", target))(t)
+			if len(defs) != 1 || defs[0].importPath != module+"/chart" || defs[0].manifest.Kind != extension.ComponentKind {
+				t.Fatalf("%+v", defs)
+			}
+			a := mustVal(newApp(module+"/demo", "demo", "com.example.trailrides", "Trail rides", ""))(t)
+			a.Renderer, a.Extensions = "native", defs
+			dir := t.TempDir()
+			var sources []string
+			var asset, install string
+			if target == "ios" {
+				sources = mustVal(prepareIOSHost(r, a.forIOS(), dir))(t)
+				asset, install = "TrailChart.swift", "MobileComponentExtensions.install([TrailChartFactory.self])"
+			} else {
+				sources = mustVal(prepareAndroidHost(r, a.forAndroid(36), dir))(t)
+				asset, install = "TrailChartFactory.java", `Extensions.install("com.example.trailchart/v1", new com.example.trailchart.TrailChartFactory());`
+			}
+			orig := mustRead(t, filepath.Join("chart", asset))
+			var copied, registered int
+			for _, p := range sources {
+				c := mustRead(t, p)
+				if bytes.Equal(c, orig) {
+					copied++
+				}
+				registered += bytes.Count(c, []byte(install))
+			}
+			if copied != 1 || registered != 1 {
+				t.Fatalf("%s: copied=%d reg=%d", asset, copied, registered)
+			}
+			if target == "ios" {
+				t.Run("compile", func(t *testing.T) {
+					if runtime.GOOS != "darwin" {
+						t.Skip("UIKit requires macOS")
+					}
+					sdk := mustVal(swiftcheck.SDKPath("iphonesimulator"))(t)
+					baseSources := swiftcheck.SourcesFromFS(t, renderios.Sources)
+					baseMap := make(map[string][]byte, len(baseSources))
+					for _, s := range baseSources {
+						baseMap[s.Name] = s.Data
+					}
+					var extras []string
+					matched := 0
+					for _, p := range sources[1:] {
+						if want, ok := baseMap[filepath.Base(p)]; ok && bytes.Equal(mustRead(t, p), want) {
+							matched++
+							continue
+						}
+						extras = append(extras, p)
+					}
+					if matched == len(baseSources) && len(extras) > 0 {
+						pre := mustVal(swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpecWithMinIOS(minIOS, baseSources)))(t)
+						must(t, pre.LinkLibrary(t.Context(), dir, filepath.Join(dir, "libTrailChecks.dylib"), nil, nil, extras...))
+						return
+					}
+					args := []string{"--sdk", "iphonesimulator", "swiftc", "-parse-as-library", "-emit-library", "-module-name", "TrailChecks", "-target", simArch() + "-apple-ios" + minIOS + "-simulator", "-sdk", sdk, "-module-cache-path", swiftcheck.ModuleCache(t, "iphonesimulator"), "-o", filepath.Join(dir, "libTrailChecks.dylib")}
+					if out, err := exec.CommandContext(t.Context(), "xcrun", append(args, sources[1:]...)...).CombinedOutput(); err != nil {
+						t.Fatalf("%v\n%s", err, out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestCompiledExtensionDiscoveryAndPackaging(t *testing.T) {
+	r := &runner{ctx: context.Background(), out: io.Discard}
+	defs := mustVal(discoverExtensions(r, "github.com/DonaldMurillo/gofastr-native/examples/notes/notesnative"))(t)
+	if len(defs) != 2 || defs[0].manifest.Name != "gofastr.media/v1" || defs[0].manifest.Kind != extension.ComponentKind || defs[1].manifest.Name != "gofastr.photos/v1" {
+		t.Fatalf("%+v", defs)
+	}
+	a := nativeApp(t)
+	a.Extensions = defs
+	dir := filepath.Join(t.TempDir(), "ios")
+	sources := mustVal(prepareIOSHost(r, a, dir))(t)
+	for _, d := range defs {
+		for _, n := range d.manifest.IOS.Sources {
+			orig := mustVal(extensionAsset(d.directory, n, 512*1024))(t)
+			if !slices.ContainsFunc(sources, func(p string) bool { c, _ := os.ReadFile(p); return bytes.Equal(c, orig) }) {
+				t.Fatalf("%s not copied", n)
+			}
+		}
+	}
+	assertContainsAll(t, "catalog", mustReadStr(t, filepath.Join(dir, "renderer", "GofastrCompiledExtensions.swift")), "MobileFileExtensions.install([GofastrPhotoExtension.self])", "MobileComponentExtensions.install([GofastrMediaComponent.self])", `GofastrPhotoExtension.name == "gofastr.photos/v1"`)
+	boot := mustReadStr(t, sources[0])
+	assertContainsAll(t, "bootstrap", boot, "GofastrCompiledExtensions.install()")
+	assertNotContainsAny(t, "bootstrap", boot, "Photo")
+}
+
+func TestExtensionAssetsRejectSymlinksAndEscape(t *testing.T) {
+	dir, outside := t.TempDir(), filepath.Join(t.TempDir(), "outside.swift")
+	mustWrite(t, outside, "import UIKit")
+	_ = os.Symlink(outside, filepath.Join(dir, "link.swift"))
+	mustWrite(t, filepath.Join(dir, "large.swift"), strings.Repeat("x", 513))
+	for _, name := range []string{"link.swift", outside, "large.swift"} {
+		if _, err := extensionAsset(dir, name, 512); err == nil {
+			t.Fatalf("accepted %s", name)
+		}
+	}
+}
+
+func TestExtensionDiscoveryDryRunDoesNotReadOrWrite(t *testing.T) {
+	dir, r := filepath.Join(t.TempDir(), "not-created"), &runner{ctx: context.Background(), out: &bytes.Buffer{}, dryRun: true}
+	if defs, err := discoverExtensions(r, "example.invalid/not-installed"); err != nil || len(defs) != 0 {
+		t.Fatal(defs, err)
+	}
+	if _, err := copyIOSExtensions(r, []compiledExtension{{manifest: extension.Manifest{Name: "example/v1", IOS: extension.IOS{Factory: "Example", Sources: []string{"missing.swift"}}}, directory: "/not-installed"}}, dir); err != nil || fileExists(dir) {
+		t.Fatalf("dry-run: %v", err)
 	}
 }

@@ -11,13 +11,45 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/DonaldMurillo/gofastr-native/tui/internal/ptytest"
+	"golang.org/x/sys/unix"
 )
 
-// ptyTerminal opens a Terminal on the slave side of a fresh pty. The master
-// side plays the terminal emulator: what the program writes arrives there.
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 type ptyTerminal struct {
 	*Terminal
 	master, slave *os.File
@@ -45,9 +77,7 @@ func newPTY(t *testing.T) *ptyTerminal {
 		}
 	}()
 	p.Terminal, err = OpenFiles(slave, slave)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	t.Cleanup(func() {
 		p.Terminal.Close()
 		slave.Close()
@@ -56,7 +86,6 @@ func newPTY(t *testing.T) *ptyTerminal {
 	return p
 }
 
-// waitOutput waits until everything the program wrote contains want.
 func (p *ptyTerminal) waitOutput(t *testing.T, want string) string {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
@@ -83,47 +112,29 @@ func TestRawModeAndRestore(t *testing.T) {
 	defer master.Close()
 	defer slave.Close()
 	before, err := unix.IoctlGetTermios(int(slave.Fd()), ioctlGetTermios)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before.Lflag&(unix.ICANON|unix.ECHO) == 0 {
-		t.Fatal("a fresh pty should start in cooked mode")
-	}
+	mustErr(t, err)
+	mustErrIf(t, before.Lflag&(unix.ICANON|unix.ECHO) == 0, "a fresh pty should start in cooked mode")
 	terminal, err := OpenFiles(slave, slave)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	raw, _ := unix.IoctlGetTermios(int(slave.Fd()), ioctlGetTermios)
-	if raw.Lflag&(unix.ICANON|unix.ECHO|unix.ISIG) != 0 || raw.Oflag&unix.OPOST != 0 || raw.Iflag&unix.ICRNL != 0 {
-		t.Fatalf("not raw: lflag=%#x oflag=%#x iflag=%#x", raw.Lflag, raw.Oflag, raw.Iflag)
-	}
-	if err := terminal.Close(); err != nil {
-		t.Fatal(err)
-	}
+	mustErrIf(t, raw.Lflag&(unix.ICANON|unix.ECHO|unix.ISIG) != 0 || raw.Oflag&unix.OPOST != 0 || raw.Iflag&unix.ICRNL != 0,
+		"not raw: lflag=%#x oflag=%#x iflag=%#x", raw.Lflag, raw.Oflag, raw.Iflag)
+	mustErr(t, terminal.Close())
 	after, _ := unix.IoctlGetTermios(int(slave.Fd()), ioctlGetTermios)
-	if after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag || after.Cflag != before.Cflag {
-		t.Fatalf("termios not restored:\nbefore %+v\nafter  %+v", before, after)
-	}
+	mustErrIf(t, after.Lflag != before.Lflag || after.Iflag != before.Iflag || after.Oflag != before.Oflag || after.Cflag != before.Cflag,
+		"termios not restored:\nbefore %+v\nafter  %+v", before, after)
 }
 
 func TestSize(t *testing.T) {
 	p := newPTY(t)
-	if err := unix.IoctlSetWinsize(int(p.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 37, Col: 121}); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, unix.IoctlSetWinsize(int(p.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Row: 37, Col: 121}))
 	size, err := p.Size()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if size != (Size{Cols: 121, Rows: 37}) {
-		t.Fatalf("size = %+v", size)
-	}
+	mustErr(t, err)
+	mustErrIf(t, size != (Size{Cols: 121, Rows: 37}), "size = %+v", size)
 }
 
 func TestReadIsUnbufferedAndBinaryClean(t *testing.T) {
 	p := newPTY(t)
-	// No newline: raw mode must deliver bytes immediately, CR untranslated,
-	// and ctrl+c as a byte rather than a signal.
 	if _, err := p.master.Write([]byte("a\r\x03\x1b[A")); err != nil {
 		t.Fatal(err)
 	}
@@ -132,14 +143,10 @@ func TestReadIsUnbufferedAndBinaryClean(t *testing.T) {
 	deadline := time.Now().Add(2 * time.Second)
 	for len(got) < 6 && time.Now().Before(deadline) {
 		n, err := p.Read(buf, 500*time.Millisecond)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		got = append(got, buf[:n]...)
 	}
-	if string(got) != "a\r\x03\x1b[A" {
-		t.Fatalf("read %q", got)
-	}
+	mustErrIf(t, string(got) != "a\r\x03\x1b[A", "read %q", got)
 }
 
 func TestReadTimeout(t *testing.T) {
@@ -147,12 +154,8 @@ func TestReadTimeout(t *testing.T) {
 	start := time.Now()
 	n, err := p.Read(make([]byte, 8), 50*time.Millisecond)
 	elapsed := time.Since(start)
-	if n != 0 || err != nil {
-		t.Fatalf("Read = %d, %v", n, err)
-	}
-	if elapsed < 40*time.Millisecond || elapsed > time.Second {
-		t.Fatalf("timeout took %v", elapsed)
-	}
+	mustErrIf(t, n != 0 || err != nil, "Read = %d, %v", n, err)
+	mustErrIf(t, elapsed < 40*time.Millisecond || elapsed > time.Second, "timeout took %v", elapsed)
 }
 
 func TestCloseInterruptsBlockedRead(t *testing.T) {
@@ -163,9 +166,7 @@ func TestCloseInterruptsBlockedRead(t *testing.T) {
 		done <- err
 	}()
 	time.Sleep(50 * time.Millisecond)
-	if err := p.Close(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, p.Close())
 	select {
 	case err := <-done:
 		if !errors.Is(err, ErrClosed) {
@@ -188,26 +189,16 @@ func TestCloseInterruptsBlockedRead(t *testing.T) {
 func TestCloseDisablesModesInReverseOrder(t *testing.T) {
 	p := newPTY(t)
 	for _, m := range []Mode{AltScreen, HideCursor, NoAutowrap, BracketedPaste} {
-		if err := p.Set(m, true); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, p.Set(m, true))
 	}
-	if err := p.SetMouse(MouseDrag); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.SetMouse(MouseMotion); err != nil { // replaces drag tracking
-		t.Fatal(err)
-	}
-	if err := p.Set(BracketedPaste, false); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, p.SetMouse(MouseDrag))
+	mustErr(t, p.SetMouse(MouseMotion))
+	mustErr(t, p.Set(BracketedPaste, false))
 	p.waitOutput(t, "\x1b[?2004l")
 	p.mu.Lock()
 	p.output.Reset()
 	p.mu.Unlock()
-	if err := p.Close(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, p.Close())
 	want := "\x1b[?1003l\x1b[?1006l" + NoAutowrap.Disable + HideCursor.Disable + AltScreen.Disable + "\x1b[0m"
 	if got := p.waitOutput(t, want); got != want {
 		t.Fatalf("restore output %q, want %q", got, want)
@@ -233,10 +224,15 @@ func TestNotifyResizeCoalesces(t *testing.T) {
 func TestZeroSizeFallsBack(t *testing.T) {
 	env := map[string]string{"COLUMNS": "132", "LINES": "x"}
 	got := withFallback(Size{}, func(k string) string { return env[k] })
-	if got != (Size{Cols: 132, Rows: 24}) {
-		t.Fatalf("fallback = %+v", got)
-	}
+	mustErrIf(t, got != (Size{Cols: 132, Rows: 24}), "fallback = %+v", got)
 	if got := withFallback(Size{Cols: 10, Rows: 5}, func(string) string { return "99" }); got != (Size{Cols: 10, Rows: 5}) {
 		t.Fatalf("a reported size was replaced: %+v", got)
 	}
+}
+
+func TestImageKernelCellPixels(t *testing.T) {
+	terminal := newPTY(t)
+	mustErr(t, unix.IoctlSetWinsize(int(terminal.master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: 24, Xpixel: 960, Ypixel: 576}))
+	width, height := terminal.CellPixels()
+	mustErrIf(t, width != 12 || height != 24, "pixels %d x %d", width, height)
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,12 +20,6 @@ import (
 	"time"
 	"unicode"
 )
-
-// Build profiles. debug is what build and run always produced: the debug
-// signing key, WebView inspection on, build number 1. release signs with
-// an owner-supplied identity, compiles the debug hooks out, verifies the
-// artifact and writes release-report.json. Nothing here creates a signing
-// key or certificate, downloads a tool, uploads, or changes the machine.
 
 const (
 	profileDebug   = "debug"
@@ -34,9 +29,6 @@ const (
 	bundletoolEnv  = "GOFASTR_BUNDLETOOL"
 )
 
-// supportedABIs are the Android ABIs gomobile builds and the SQLite
-// syscall overlay (android_libc.go) has been checked against. The order is
-// today's -target order.
 var supportedABIs = []struct{ abi, gomobile string }{
 	{"arm64-v8a", "android/arm64"},
 	{"x86_64", "android/amd64"},
@@ -48,8 +40,6 @@ var (
 	sha1HexRe = regexp.MustCompile(`^[0-9A-Fa-f]{40}$`)
 )
 
-// releaseFlags are the profile, packaging and signing flags of build and
-// run. main registers them with one addReleaseFlags call.
 type releaseFlags struct {
 	profile, buildNumber, abi, packages, bundletool string
 	keystore, keyAlias, storePassEnv, keyPassEnv    string
@@ -61,25 +51,31 @@ type releaseFlags struct {
 
 func addReleaseFlags(fs *flag.FlagSet) *releaseFlags {
 	f := &releaseFlags{fs: fs}
-	fs.StringVar(&f.profile, "profile", profileDebug, "debug or release")
-	fs.StringVar(&f.buildNumber, "build-number", "", "Android versionCode / iOS CFBundleVersion (required for release)")
-	fs.StringVar(&f.abi, "abi", "", "Android ABIs: arm64-v8a,x86_64")
-	fs.StringVar(&f.packages, "package", "", "Android artifacts: apk, aab, or apk,aab")
-	fs.StringVar(&f.bundletool, "bundletool", "", "owner-supplied bundletool.jar (or "+bundletoolEnv+")")
-	fs.StringVar(&f.keystore, "keystore", "", "Android release keystore")
-	fs.StringVar(&f.keyAlias, "key-alias", "", "Android release key alias")
-	fs.StringVar(&f.storePassEnv, "keystore-pass-env", "", "environment variable holding the keystore password")
-	fs.StringVar(&f.keyPassEnv, "key-pass-env", "", "environment variable holding the key password")
-	fs.StringVar(&f.teamID, "team-id", "", "Apple team identifier (ios-device)")
-	fs.StringVar(&f.signIdentity, "sign-identity", "", "codesigning identity SHA-1 or exact name (ios-device)")
-	fs.StringVar(&f.keychain, "keychain", "", "keychain holding the identity (ios-device)")
-	fs.StringVar(&f.appProfile, "provisioning-profile", "", "app provisioning profile (ios-device)")
-	fs.StringVar(&f.shareProfile, "share-provisioning-profile", "", "share extension provisioning profile (ios-device)")
-	fs.StringVar(&f.widgetProfile, "widget-provisioning-profile", "", "widget extension provisioning profile (ios-device)")
+	for _, spec := range []struct {
+		dst              *string
+		name, def, usage string
+	}{
+		{&f.profile, "profile", profileDebug, "debug or release"},
+		{&f.buildNumber, "build-number", "", "Android versionCode / iOS CFBundleVersion (required for release)"},
+		{&f.abi, "abi", "", "Android ABIs: arm64-v8a,x86_64"},
+		{&f.packages, "package", "", "Android artifacts: apk, aab, or apk,aab"},
+		{&f.bundletool, "bundletool", "", "owner-supplied bundletool.jar (or " + bundletoolEnv + ")"},
+		{&f.keystore, "keystore", "", "Android release keystore"},
+		{&f.keyAlias, "key-alias", "", "Android release key alias"},
+		{&f.storePassEnv, "keystore-pass-env", "", "environment variable holding the keystore password"},
+		{&f.keyPassEnv, "key-pass-env", "", "environment variable holding the key password"},
+		{&f.teamID, "team-id", "", "Apple team identifier (ios-device)"},
+		{&f.signIdentity, "sign-identity", "", "codesigning identity SHA-1 or exact name (ios-device)"},
+		{&f.keychain, "keychain", "", "keychain holding the identity (ios-device)"},
+		{&f.appProfile, "provisioning-profile", "", "app provisioning profile (ios-device)"},
+		{&f.shareProfile, "share-provisioning-profile", "", "share extension provisioning profile (ios-device)"},
+		{&f.widgetProfile, "widget-provisioning-profile", "", "widget extension provisioning profile (ios-device)"},
+	} {
+		fs.StringVar(spec.dst, spec.name, spec.def, spec.usage)
+	}
 	return f
 }
 
-// given reports which release flags appeared on the command line.
 func (f *releaseFlags) given() map[string]bool {
 	if f.set == nil {
 		f.set = map[string]bool{}
@@ -88,21 +84,18 @@ func (f *releaseFlags) given() map[string]bool {
 	return f.set
 }
 
-var androidSigningFlags = []string{"keystore", "key-alias", "keystore-pass-env", "key-pass-env", "bundletool"}
-var iosSigningFlags = []string{"team-id", "sign-identity", "keychain", "provisioning-profile", "share-provisioning-profile", "widget-provisioning-profile"}
+var (
+	androidSigningFlags = []string{"keystore", "key-alias", "keystore-pass-env", "key-pass-env", "bundletool"}
+	iosSigningFlags     = []string{"team-id", "sign-identity", "keychain", "provisioning-profile", "share-provisioning-profile", "widget-provisioning-profile"}
+)
 
-// anyGiven names the first release flag set, for commands that take none.
 func (f *releaseFlags) anyGiven() string {
-	names := make([]string, 0)
+	var names []string
 	for name := range f.given() {
-		switch name {
-		case "profile", "build-number", "abi", "package":
-		default:
-			if !contains(androidSigningFlags, name) && !contains(iosSigningFlags, name) {
-				continue
-			}
+		if name == "profile" || name == "build-number" || name == "abi" || name == "package" ||
+			slices.Contains(androidSigningFlags, name) || slices.Contains(iosSigningFlags, name) {
+			names = append(names, name)
 		}
-		names = append(names, name)
 	}
 	sort.Strings(names)
 	if len(names) == 0 {
@@ -111,15 +104,12 @@ func (f *releaseFlags) anyGiven() string {
 	return names[0]
 }
 
-// releaseContext is what resolve needs from the shared flags.
 type releaseContext struct {
 	sub, platform, out, device, screenshot string
 	dryRun                                 bool
 }
 
-type androidSigning struct {
-	keystore, alias, storePassEnv, keyPassEnv string
-}
+type androidSigning struct{ keystore, alias, storePassEnv, keyPassEnv string }
 
 type iosSigning struct {
 	teamID, identity, keychain              string
@@ -127,7 +117,6 @@ type iosSigning struct {
 	forRun                                  bool
 }
 
-// releaseOptions is the validated profile and signing configuration.
 type releaseOptions struct {
 	profile     string
 	buildNumber int
@@ -136,13 +125,11 @@ type releaseOptions struct {
 	bundletool  string
 	android     androidSigning
 	ios         iosSigning
-	// phone preserves --platform android-device for diagnostics and reports.
-	phone bool
+	phone       bool
 }
 
 func (o releaseOptions) release() bool { return o.profile == profileRelease }
 
-// debugOptions is today's behaviour: debug key, both ABIs, APK only.
 func debugOptions() releaseOptions {
 	o := releaseOptions{profile: profileDebug, buildNumber: 1, apk: true}
 	for _, s := range supportedABIs {
@@ -151,8 +138,6 @@ func debugOptions() releaseOptions {
 	return o
 }
 
-// normalizePlatform maps the android and android-device names onto the
-// canonical android-emu. All three build the same APK.
 func normalizePlatform(p string) string {
 	if p == "android" || p == "android-device" {
 		return "android-emu"
@@ -160,19 +145,13 @@ func normalizePlatform(p string) string {
 	return p
 }
 
-// resolve validates every profile, packaging and signing rule before any
-// command runs, applies the profile to a, and returns the absolute output
-// directory. Every error is a usage error (exit 2).
 func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string, error) {
 	given := f.given()
 	o := debugOptions()
-	switch f.profile {
-	case profileDebug, profileRelease:
-		o.profile = f.profile
-	default:
+	if f.profile != profileDebug && f.profile != profileRelease {
 		return o, "", errors.New("--profile must be debug or release")
 	}
-	o.phone = c.platform == "android-device"
+	o.profile, o.phone = f.profile, c.platform == "android-device"
 	android := normalizePlatform(c.platform) == "android-emu"
 	if c.platform == "ios-sim" && o.release() {
 		return o, "", errors.New("--profile release needs a signed device build: use --platform ios-device; a simulator build is never a release artifact")
@@ -212,10 +191,7 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	}
 	dir := c.out
 	if dir == "" {
-		dir = filepath.Join("dist", "mobile", c.platform)
-		if desktopPlatform(c.platform) {
-			dir = filepath.Join("dist", "desktop", c.platform)
-		}
+		dir = filepath.Join("dist", map[bool]string{true: "desktop", false: "mobile"}[desktopPlatform(c.platform)], c.platform)
 		if o.release() {
 			dir += "-release"
 		}
@@ -224,10 +200,8 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	if err != nil {
 		return o, "", err
 	}
-	if android && o.release() {
-		if inside(dir, o.android.keystore) {
-			return o, "", errors.New("--keystore must not live inside --out: output directories get cleaned and shared")
-		}
+	if android && o.release() && inside(dir, o.android.keystore) {
+		return o, "", errors.New("--keystore must not live inside --out: output directories get cleaned and shared")
 	}
 	if c.platform == "ios-sim" || c.platform == "ios-device" {
 		if a.Icon != "" && inside(dir, a.Icon) {
@@ -253,8 +227,7 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 		seen := map[string]bool{}
 		for _, name := range strings.Split(f.abi, ",") {
 			name = strings.TrimSpace(name)
-			switch name {
-			case "armeabi-v7a", "x86":
+			if name == "armeabi-v7a" || name == "x86" {
 				return fmt.Errorf("--abi %s is not supported: 32-bit Go and the SQLite syscall overlay have not been validated; use arm64-v8a and/or x86_64", name)
 			}
 			if gomobileABI(name) == "" {
@@ -265,7 +238,6 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 			}
 			seen[name] = true
 		}
-		// Keep the canonical order so the plan and the report are stable.
 		o.abis = nil
 		for _, s := range supportedABIs {
 			if seen[s.abi] {
@@ -298,10 +270,7 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 		return nil
 	}
 	if o.aab {
-		o.bundletool = f.bundletool
-		if o.bundletool == "" {
-			o.bundletool = os.Getenv(bundletoolEnv)
-		}
+		o.bundletool = firstNonEmpty(f.bundletool, os.Getenv(bundletoolEnv))
 		if o.bundletool == "" {
 			return fmt.Errorf("--package aab needs bundletool: pass --bundletool <bundletool.jar> or set %s (gofastr-native never downloads it)", bundletoolEnv)
 		}
@@ -316,7 +285,7 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 	} else if given["bundletool"] {
 		return errors.New("--bundletool applies only with --package aab")
 	}
-	s := androidSigning{keystore: f.keystore, alias: f.keyAlias, storePassEnv: f.storePassEnv, keyPassEnv: f.keyPassEnv}
+	s := androidSigning{keystore: f.keystore, alias: f.keyAlias, storePassEnv: f.storePassEnv, keyPassEnv: firstNonEmpty(f.keyPassEnv, f.storePassEnv)}
 	switch {
 	case s.keystore == "":
 		return errors.New("--profile release on Android requires --keystore <owner-created keystore>")
@@ -324,9 +293,6 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 		return errors.New("--profile release on Android requires --key-alias")
 	case s.storePassEnv == "":
 		return errors.New("--profile release on Android requires --keystore-pass-env NAME (the password stays in that environment variable)")
-	}
-	if s.keyPassEnv == "" {
-		s.keyPassEnv = s.storePassEnv
 	}
 	for _, name := range []string{s.storePassEnv, s.keyPassEnv} {
 		if !envNameRe.MatchString(name) {
@@ -360,52 +326,31 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 
 func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) error {
 	s := iosSigning{teamID: f.teamID, identity: f.signIdentity, keychain: f.keychain,
-		appProfile: f.appProfile, shareProfile: f.shareProfile, widgetProfile: f.widgetProfile,
-		forRun: c.sub == "run"}
-	switch {
-	case !teamIDRe.MatchString(s.teamID):
-		return errors.New("--platform ios-device requires --team-id (10 uppercase letters and digits)")
-	case s.identity == "":
-		return errors.New("--platform ios-device requires --sign-identity (the certificate SHA-1 from security find-identity, or its exact name)")
-	case s.appProfile == "":
-		return errors.New("--platform ios-device requires --provisioning-profile <app .mobileprovision>")
-	}
-	if !sha1HexRe.MatchString(s.identity) && (strings.ContainsFunc(s.identity, unicode.IsControl) || len(s.identity) > 200 || strings.HasPrefix(s.identity, "-")) {
-		return errors.New("--sign-identity must be a 40-hex SHA-1 or an exact identity name")
-	}
-	if (a.ReceiveShares || a.Widgets) && a.AppGroup == "" {
-		return errors.New("iOS share and widget extensions require --app-group")
-	}
-	if a.SecureStorage && a.BiometricUsage == "" {
-		return errors.New("iOS secure storage requires --biometric-usage for Face ID authentication")
-	}
-	if a.ReceiveShares && s.shareProfile == "" {
-		return errors.New("--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share")
-	}
-	if !a.ReceiveShares && s.shareProfile != "" {
-		return errors.New("--share-provisioning-profile requires --receive-shares")
-	}
-	if a.Widgets && s.widgetProfile == "" {
-		return errors.New("--widgets on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget")
-	}
-	if !a.Widgets && s.widgetProfile != "" {
-		return errors.New("--widget-provisioning-profile requires --widgets")
-	}
-	if c.sub == "run" && c.device == "" {
-		return errors.New("run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick")
-	}
-	if c.screenshot != "" {
-		return errors.New("--screenshot is not supported on ios-device")
+		appProfile: f.appProfile, shareProfile: f.shareProfile, widgetProfile: f.widgetProfile, forRun: c.sub == "run"}
+	if err := firstCheckErr(
+		checkRule{!teamIDRe.MatchString(s.teamID), "--platform ios-device requires --team-id (10 uppercase letters and digits)"},
+		checkRule{s.identity == "", "--platform ios-device requires --sign-identity (the certificate SHA-1 from security find-identity, or its exact name)"},
+		checkRule{s.appProfile == "", "--platform ios-device requires --provisioning-profile <app .mobileprovision>"},
+		checkRule{!sha1HexRe.MatchString(s.identity) && (strings.ContainsFunc(s.identity, unicode.IsControl) || len(s.identity) > 200 || strings.HasPrefix(s.identity, "-")), "--sign-identity must be a 40-hex SHA-1 or an exact identity name"},
+		checkRule{(a.ReceiveShares || a.Widgets) && a.AppGroup == "", "iOS share and widget extensions require --app-group"},
+		checkRule{a.SecureStorage && a.BiometricUsage == "", "iOS secure storage requires --biometric-usage for Face ID authentication"},
+		checkRule{a.ReceiveShares && s.shareProfile == "", "--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share"},
+		checkRule{!a.ReceiveShares && s.shareProfile != "", "--share-provisioning-profile requires --receive-shares"},
+		checkRule{a.Widgets && s.widgetProfile == "", "--widgets on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
+		checkRule{!a.Widgets && s.widgetProfile != "", "--widget-provisioning-profile requires --widgets"},
+		checkRule{c.sub == "run" && c.device == "", "run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick"},
+		checkRule{c.screenshot != "", "--screenshot is not supported on ios-device"},
+	); err != nil {
+		return err
 	}
 	for _, p := range []*string{&s.appProfile, &s.shareProfile, &s.widgetProfile, &s.keychain} {
-		if *p == "" {
-			continue
+		if *p != "" {
+			abs, err := filepath.Abs(*p)
+			if err != nil {
+				return err
+			}
+			*p = abs
 		}
-		abs, err := filepath.Abs(*p)
-		if err != nil {
-			return err
-		}
-		*p = abs
 	}
 	if !c.dryRun {
 		for _, p := range []string{s.appProfile, s.shareProfile, s.widgetProfile} {
@@ -421,13 +366,9 @@ func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) er
 	return nil
 }
 
-// applyProfile writes the profile-dependent template values.
 func (a *app) applyProfile(o releaseOptions, platform string) {
-	a.Profile = o.profile
-	a.Debuggable = !o.release()
-	a.ABIs = append([]string(nil), o.abis...)
-	a.VersionCode = o.buildNumber
-	a.Build = strconv.Itoa(o.buildNumber)
+	a.Profile, a.Debuggable, a.ABIs = o.profile, !o.release(), slices.Clone(o.abis)
+	a.VersionCode, a.Build = o.buildNumber, strconv.Itoa(o.buildNumber)
 	if platform == "ios-device" {
 		a.IOSPlatform, a.IOSSupportedPlatform, a.IOSDevice = "iphoneos", "iPhoneOS", true
 	}
@@ -442,30 +383,30 @@ func gomobileABI(abi string) string {
 	return ""
 }
 
-// gomobileAndroidTarget is the -target value for the selected ABIs.
 func gomobileAndroidTarget(abis []string) string {
-	var targets []string
-	for _, abi := range abis {
-		targets = append(targets, gomobileABI(abi))
+	targets := make([]string, len(abis))
+	for i, abi := range abis {
+		targets[i] = gomobileABI(abi)
 	}
 	return "-target=" + strings.Join(targets, ",")
 }
 
-// goLDFlags keeps today's Android page-size flag and, for release, strips symbol and DWARF tables from release binaries.
-func goLDFlags(release bool, android bool, extra ...string) []string {
-	var flags []string
-	ld := ""
+func goLDFlags(release, android bool, extra ...string) []string {
+	var parts []string
 	if release {
-		ld = "-s -w"
+		parts = append(parts, "-s -w")
 	}
 	if android {
-		ld = strings.TrimSpace(ld + " -extldflags=-Wl,-z,max-page-size=16384")
+		parts = append(parts, "-extldflags=-Wl,-z,max-page-size=16384")
 	}
-	for _, flag := range extra {
-		ld = strings.TrimSpace(ld + " " + flag)
+	for _, f := range extra {
+		if f = strings.TrimSpace(f); f != "" {
+			parts = append(parts, f)
+		}
 	}
-	if ld != "" {
-		flags = append(flags, "-ldflags="+ld)
+	var flags []string
+	if len(parts) > 0 {
+		flags = append(flags, "-ldflags="+strings.Join(parts, " "))
 	}
 	if release {
 		flags = append(flags, "-trimpath")
@@ -487,10 +428,6 @@ func isDebugKeystore(path string) bool {
 	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
-// inside reports whether path is dir or below it, lexically or after
-// resolving symlinks. Missing suffixes must use the same resolved ancestors
-// as existing paths (notably /var -> /private/var on macOS). Resolution errors
-// fail closed because this guards signing inputs from output cleanup.
 func inside(dir, path string) bool {
 	within := func(dir, path string) bool {
 		rel, err := filepath.Rel(dir, path)
@@ -507,72 +444,41 @@ func inside(dir, path string) bool {
 	if within(dir, path) {
 		return true
 	}
-	dir, err = resolveExistingPath(dir)
-	if err != nil {
+	if dir, err = resolveExistingPath(dir); err != nil {
 		return true
 	}
 	path, err = resolveExistingPath(path)
 	return err != nil || within(dir, path)
 }
 
-// resolveExistingPath resolves the deepest existing ancestor and preserves any
-// missing suffix. A dangling link or inaccessible ancestor is an error, rather
-// than evidence that an input is safely outside the output directory.
 func resolveExistingPath(path string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err == nil {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved, nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
-	}
-	if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
+	} else if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
 		return "", err
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
+	} else if parent := filepath.Dir(path); parent == path {
 		return "", err
-	}
-	resolved, err = resolveExistingPath(parent)
-	if err != nil {
+	} else if resolved, err := resolveExistingPath(parent); err != nil {
 		return "", err
+	} else {
+		return filepath.Join(resolved, filepath.Base(path)), nil
 	}
-	return filepath.Join(resolved, filepath.Base(path)), nil
 }
 
-func contains(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
-	}
-	return false
-}
-
-// redactWriter replaces secret values in everything a release build
-// prints. The tools never echo passwords; this is the backstop.
-//
-// Child processes write in arbitrary chunks, so a secret can arrive split
-// across Write calls. The writer holds back only the bytes that could still
-// be the start of a secret, plus up to longest-1 bytes of already decided
-// context so an occurrence that began in an earlier chunk is still found.
-// Every byte covered by any occurrence of any secret, overlapping ones
-// included, is replaced; each covered run prints as one "[redacted]".
-// Call Flush when the output ends to release the held-back tail.
-// It is safe for concurrent use by a command's stdout and stderr.
 type redactWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
-	secrets []string // nonempty, distinct, longest first
+	secrets []string
 	maxLen  int
-	buf     []byte // context (already decided) followed by undecided bytes
-	decided int    // buf[:decided] is context that was already written
-	inRun   bool   // the last decided byte was redacted
+	buf     []byte
+	decided int
+	inRun   bool
 }
 
 const redactedMark = "[redacted]"
 
-// newRedactWriter wraps w. Empty secrets are ignored.
 func newRedactWriter(w io.Writer, secrets []string) *redactWriter {
 	rw := &redactWriter{w: w, secrets: normalizeSecrets(secrets)}
 	for _, s := range rw.secrets {
@@ -584,7 +490,7 @@ func newRedactWriter(w io.Writer, secrets []string) *redactWriter {
 func normalizeSecrets(secrets []string) []string {
 	var out []string
 	for _, s := range secrets {
-		if s != "" && !contains(out, s) {
+		if s != "" && !slices.Contains(out, s) {
 			out = append(out, s)
 		}
 	}
@@ -605,7 +511,6 @@ func (w *redactWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Flush writes every held-back byte, redacting complete secrets.
 func (w *redactWriter) Flush() error {
 	if len(w.secrets) == 0 {
 		return nil
@@ -615,7 +520,6 @@ func (w *redactWriter) Flush() error {
 	return w.emit(true)
 }
 
-// emit decides as many undecided bytes as it can and writes them.
 func (w *redactWriter) emit(final bool) error {
 	hold := len(w.buf)
 	if !final {
@@ -623,7 +527,6 @@ func (w *redactWriter) emit(final bool) error {
 	}
 	var out []byte
 	out, w.inRun = redactRange(nil, w.buf, w.decided, hold, w.secrets, w.inRun)
-	// Keep longest-1 bytes of decided context before the undecided tail.
 	start := max(0, hold-(w.maxLen-1))
 	w.buf = append(w.buf[:0], w.buf[start:]...)
 	w.decided = hold - start
@@ -634,8 +537,6 @@ func (w *redactWriter) emit(final bool) error {
 	return err
 }
 
-// holdFrom returns the first index at or after from where buf's remainder
-// is a proper prefix of some secret: those bytes could still become one.
 func holdFrom(buf []byte, from int, secrets []string) int {
 	for j := max(from, len(buf)-len(secrets[0])+1); j < len(buf); j++ {
 		rest := buf[j:]
@@ -648,9 +549,6 @@ func holdFrom(buf []byte, from int, secrets []string) int {
 	return len(buf)
 }
 
-// redactRange appends buf[from:to] to dst with every byte that any secret
-// occurrence in buf covers replaced. inRun says whether the byte before
-// from was redacted, so a run split across calls prints one marker.
 func redactRange(dst, buf []byte, from, to int, secrets []string, inRun bool) ([]byte, bool) {
 	if from >= to {
 		return dst, inRun
@@ -683,49 +581,33 @@ func redactRange(dst, buf []byte, from, to int, secrets []string, inRun bool) ([
 	return dst, inRun
 }
 
-// redactString redacts every occurrence of every nonempty secret in s.
 func redactString(s string, secrets []string) (string, bool) {
 	secrets = normalizeSecrets(secrets)
-	changed := false
-	for _, secret := range secrets {
-		if strings.Contains(s, secret) {
-			changed = true
-			break
-		}
-	}
-	if !changed {
+	if !slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(s, secret) }) {
 		return s, false
 	}
 	out, _ := redactRange(nil, []byte(s), 0, len(s), secrets, false)
 	return string(out), true
 }
 
-// secretValues reads the named variables so output can be redacted.
-// Every nonempty value counts, however short: an imported keystore can
-// have any password, and a short one is still a secret.
 func secretValues(names ...string) []string {
 	var values []string
 	for _, name := range names {
-		if v := os.Getenv(name); v != "" && !contains(values, v) {
+		if v := os.Getenv(name); v != "" && !slices.Contains(values, v) {
 			values = append(values, v)
 		}
 	}
 	return values
 }
 
-// redactedError is an error whose text had a secret removed. It answers
-// errors.Is for the original chain (so context.Canceled still maps to
-// exit 130) but has no Unwrap, so errors.As cannot reach the original text.
 type redactedError struct {
 	msg  string
 	orig error
 }
 
-func (e *redactedError) Error() string { return e.msg }
-
+func (e *redactedError) Error() string        { return e.msg }
 func (e *redactedError) Is(target error) bool { return errors.Is(e.orig, target) }
 
-// redactError returns err itself when its text holds no secret.
 func redactError(err error, secrets []string) error {
 	if err == nil {
 		return nil
@@ -737,10 +619,6 @@ func redactError(err error, secrets []string) error {
 	return &redactedError{msg: msg, orig: err}
 }
 
-// redactOutput routes r.out through a redactWriter until the returned
-// function runs. Call it deferred with the address of the named error
-// result: it flushes the held-back tail, restores the original writer on
-// success and failure, and redacts the error the caller returns.
 func redactOutput(r *runner, secrets []string) func(*error) {
 	orig := r.out
 	rw := newRedactWriter(orig, secrets)
@@ -748,21 +626,15 @@ func redactOutput(r *runner, secrets []string) func(*error) {
 	return func(errp *error) {
 		r.out = orig
 		if ferr := rw.Flush(); ferr != nil {
-			if *errp == nil {
-				*errp = ferr
-			} else {
-				*errp = errors.Join(*errp, ferr)
-			}
+			*errp = errors.Join(*errp, ferr)
 		}
 		*errp = redactError(*errp, rw.secrets)
 	}
 }
 
-// Release report.
-
 type reportCheck struct {
 	Name   string `json:"name"`
-	Status string `json:"status"` // PASS, FAIL, NOT RUN
+	Status string `json:"status"`
 	Detail string `json:"detail,omitempty"`
 }
 
@@ -815,21 +687,24 @@ type releaseReport struct {
 
 func newReleaseReport(a app, platform string) *releaseReport {
 	rep := &releaseReport{Schema: 1, Platform: platform, Profile: a.Profile, ID: a.ID, Name: a.Name,
-		Version: a.Version, BuildNumber: a.VersionCode, Renderer: a.Renderer, HostTemplate: a.HostTemplate != "",
-		Features: []string{}}
+		Version: a.Version, BuildNumber: a.VersionCode, Renderer: a.Renderer, HostTemplate: a.HostTemplate != "", Features: []string{}}
 	if normalizePlatform(platform) == "android-emu" {
 		rep.ABIs = a.ABIs
 	}
 	for _, f := range []struct {
 		on   bool
 		name string
-	}{{a.CameraUsage != "", "camera"}, {a.MicrophoneUsage != "", "microphone"}, {a.URLScheme != "", "url-scheme"},
+	}{
+		{a.CameraUsage != "", "camera"}, {a.MicrophoneUsage != "", "microphone"}, {a.URLScheme != "", "url-scheme"},
 		{a.PhotoLibraryUsage != "", "photo-library"}, {a.SpeechUsage != "", "speech-recognition"},
-		{len(a.AppLinkHosts) != 0, "app-links"},
-		{a.OAuthRedirect.URI != "", "oauth-web-login"},
+		{len(a.AppLinkHosts) != 0, "app-links"}, {a.OAuthRedirect.URI != "", "oauth-web-login"},
 		{len(a.AndroidPasskeysRPIDs) != 0 || len(a.IOSPasskeysRPIDs) != 0, "passkeys"},
-		{a.NetworkStatus, "network-status"}, {a.Push, "push"}, {a.ReceiveShares, "receive-shares"}, {a.SecureStorage, "secure-storage"}, {a.Calendar, "calendar"}, {a.Location, "location"}, {a.AndroidGeofences, "android-geofences"}, {a.AndroidBackgroundLocation, "android-background-location"}, {a.Widgets, "widgets"}, {a.AppGroup != "", "app-group"},
-		{a.SignInWithApple, "sign-in-with-apple"}, {a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.AndroidSteps, "android-steps"}} {
+		{a.NetworkStatus, "network-status"}, {a.Push, "push"}, {a.ReceiveShares, "receive-shares"},
+		{a.SecureStorage, "secure-storage"}, {a.Calendar, "calendar"}, {a.Location, "location"},
+		{a.AndroidGeofences, "android-geofences"}, {a.AndroidBackgroundLocation, "android-background-location"},
+		{a.Widgets, "widgets"}, {a.AppGroup != "", "app-group"}, {a.SignInWithApple, "sign-in-with-apple"},
+		{a.BluetoothLE, "bluetooth-le"}, {a.AndroidNFC, "android-nfc"}, {a.AndroidSteps, "android-steps"},
+	} {
 		if f.on {
 			rep.Features = append(rep.Features, f.name)
 		}
@@ -867,9 +742,6 @@ func (rep *releaseReport) addArtifact(path string) error {
 	return nil
 }
 
-// write stores the report as 0600 JSON. It is written last, after every
-// verification passed, so its presence means the artifacts beside it
-// were checked.
 func (rep *releaseReport) write(dir string, now time.Time) error {
 	rep.GeneratedAt = now.UTC().Format(time.RFC3339)
 	for _, c := range rep.Checks {
@@ -884,7 +756,6 @@ func (rep *releaseReport) write(dir string, now time.Time) error {
 	return writeOwnerOnly(filepath.Join(dir, reportName), append(b, '\n'))
 }
 
-// printChecks lists every check the way doctor does.
 func (rep *releaseReport) printChecks(w io.Writer) {
 	fmt.Fprintln(w, "\nRelease checks:")
 	for _, c := range rep.Checks {
@@ -896,13 +767,10 @@ func (rep *releaseReport) printChecks(w io.Writer) {
 	}
 }
 
-// removeStale deletes a previous artifact and report before a release
-// build, so a failed or interrupted build leaves nothing that looks
-// finished at the artifact path.
 func removeStale(r *runner, dir string, names ...string) error {
 	return r.do("remove previous release artifacts and report", func() error {
 		for _, name := range append(names, reportName) {
-			if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if err := removeIfExists(filepath.Join(dir, name)); err != nil {
 				return err
 			}
 		}
