@@ -11,6 +11,41 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestAndroidMediaLibraryPolicyJVM(t *testing.T) {
 	t.Parallel()
 	javac, err := exec.LookPath("javac")
@@ -22,15 +57,11 @@ func TestAndroidMediaLibraryPolicyJVM(t *testing.T) {
 		t.Skip("JDK unavailable")
 	}
 	classes := t.TempDir()
-	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes,
-		"MediaLibraryPolicy.java", filepath.Join("testdata", "MediaLibraryPolicyTest.java"),
-	).CombinedOutput(); err != nil {
+	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "MediaLibraryPolicy.java", filepath.Join("testdata", "MediaLibraryPolicyTest.java")).CombinedOutput(); err != nil {
 		t.Fatalf("compile media library policy and tests: %v\n%s", err, output)
 	}
 	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.MediaLibraryPolicyTest").CombinedOutput()
-	if err != nil {
-		t.Fatalf("run MediaLibraryPolicyTest: %v\n%s", err, output)
-	}
+	mustErrIf(t, err != nil, "run MediaLibraryPolicyTest: %v\n%s", err, output)
 	t.Logf("%s", strings.TrimSpace(string(output)))
 }
 
@@ -50,12 +81,8 @@ func TestAndroidGofastrMediaLibraryAdapterJVM(t *testing.T) {
 	writeStub := func(rel, content string) string {
 		t.Helper()
 		full := filepath.Join(stubs, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, os.MkdirAll(filepath.Dir(full), 0o700))
+		mustErr(t, os.WriteFile(full, []byte(content), 0o600))
 		return full
 	}
 	stubFiles := []string{
@@ -539,9 +566,7 @@ public final class Extensions {
 }
 `),
 	}
-	if err := os.MkdirAll(classes, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.MkdirAll(classes, 0o700))
 	compileArgs := append([]string{"--release", "11", "-encoding", "UTF-8", "-d", classes}, stubFiles...)
 	compileArgs = append(compileArgs, "MediaLibraryPolicy.java", "GofastrMediaLibrary.java", filepath.Join("testdata", "GofastrMediaLibraryAdapterTest.java"))
 	if output, err := exec.Command(javac, compileArgs...).CombinedOutput(); err != nil {
@@ -550,13 +575,8 @@ public final class Extensions {
 	t.Run("MinimumAPILinkage", func(t *testing.T) {
 		for _, class := range []string{"MediaLibraryPolicy", "GofastrMediaLibrary"} {
 			compiled, err := os.ReadFile(filepath.Join(classes, "dev", "gofastr", "nativeui", class+".class"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			// A desktop JDK provides this class even when the minSdk does not.
-			if bytes.Contains(compiled, []byte("java/util/Base64")) {
-				t.Errorf("%s references java.util.Base64, which requires API 26", class)
-			}
+			mustErr(t, err)
+			mustErrLogIf(t, bytes.Contains(compiled, []byte("java/util/Base64")), "%s references java.util.Base64, which requires API 26", class)
 		}
 	})
 	for _, name := range []string{

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -60,30 +59,33 @@ const (
 	signingMismatch   = "INSTALL_FAILED_UPDATE_INCOMPATIBLE"
 )
 
-// devCommand is the hook for "gofastr-native dev".
+func exitLoopCommand(cmd string, stderr io.Writer, err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, context.Canceled):
+		fmt.Fprintf(stderr, "\ngofastr-native %s: stopped\n", cmd)
+		return 130
+	default:
+		fmt.Fprintf(stderr, "\ngofastr-native %s: %v\n", cmd, err)
+		return 1
+	}
+}
+
 func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
+	if isHelpArg(args) {
 		fmt.Fprint(stdout, devUsage)
 		return 0
 	}
-	fs := flag.NewFlagSet("dev", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, devUsage) }
+	fs := newCmdFlagSet("dev", devUsage, stderr)
 	f := registerBuildFlags(fs)
 	poll := fs.Duration("poll", 500*time.Millisecond, "file check interval")
 	settle := fs.Duration("settle", 400*time.Millisecond, "quiet time before a build")
 	test := fs.Bool("test", false, "run go test ./... before each build")
 	noCheckpoint := fs.Bool("no-checkpoint", false, "do not background the app before reinstalling")
 	logs := fs.Bool("logs", false, "stream Android phone logs")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	if fs.NArg() > 0 {
-		fmt.Fprintf(stderr, "unexpected arguments: %v\n", fs.Args())
-		return 2
+	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+		return code
 	}
 	if code := f.validate("dev", stderr); code != 0 {
 		return code
@@ -97,7 +99,7 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		return 2
 	}
 	if *logs {
-		stdout = &devLogWriter{out: stdout}
+		stdout = &lockedWriter{w: stdout}
 	}
 	r := &runner{ctx: ctx, out: stdout, dryRun: *f.dry}
 	a, code := f.resolveApp(r, stderr)
@@ -120,13 +122,12 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 		}
 	}
 	s.banner()
-
 	if err := s.pinTarget(r); err != nil {
 		return s.exit(stderr, err)
 	}
 	if s.dry {
 		if s.platform != "go" {
-			s.launched = true // show the checkpoint a rebuild would run
+			s.launched = true
 		}
 		if err := s.iterate(ctx); err != nil {
 			return s.exit(stderr, err)
@@ -144,58 +145,27 @@ func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) in
 	if s.test {
 		queries = append(queries, watchQuery{dir: s.moduleRoot, pattern: "./...", test: true})
 	}
-	exclude := []string{s.outDir}
 	var screenshot string
 	if s.screenshot != "" {
-		var err error
-		screenshot, err = filepath.Abs(s.screenshot)
-		if err != nil {
+		if screenshot, err = filepath.Abs(s.screenshot); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
 	}
-	set, err := computeWatchSet(r, queries, exclude, screenshot)
+	loop, err := newWatchLoop(r, queries, []string{s.outDir}, screenshot, stdout, *poll, *settle, s.iterate)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	fmt.Fprintf(stdout, "watching %d directories and %d files\n", len(set.dirs), len(set.files))
-	lastWatchError := ""
-	loop := &devLoop{
-		poll: *poll, settle: *settle, maxSettle: devMaxSettle,
-		now: time.Now, sleep: sleepContext, out: stdout,
-		scan:  func() map[string]stamp { return set.fingerprint() },
-		build: s.iterate,
-		refresh: func(base map[string]stamp) map[string]stamp {
-			next, err := computeWatchSet(r, queries, exclude, screenshot)
-			if err != nil {
-				if message := err.Error(); message != lastWatchError {
-					fmt.Fprintf(stdout, "\nkeeping the previous watch set: %v\n", err)
-					lastWatchError = message
-				}
-				return base
-			}
-			lastWatchError = ""
-			if next.equal(set) {
-				return base
-			}
-			base = rebase(base, set, next)
-			set = next
-			fmt.Fprintf(stdout, "now watching %d directories and %d files\n", len(set.dirs), len(set.files))
-			return base
-		},
-	}
 	return s.exit(stderr, loop.Run(ctx))
 }
 
-// devSession is the state one dev invocation pins: the app identity, the
-// device, and whether anything has been launched yet.
 type devSession struct {
 	ctx        context.Context
 	out        io.Writer
 	a          app
 	platform   string
-	phone      bool // android-device: pin and reinstall on a physical phone only
+	phone      bool
 	pkg        string
 	device     string
 	dry        bool
@@ -209,13 +179,12 @@ type devSession struct {
 	outDir     string
 
 	sdk       androidSDK
-	serial    string // pinned adb serial
-	udid      string // pinned simulator
+	serial    string
+	udid      string
 	launched  bool
 	iteration int
 }
 
-// platformName is the --platform the developer chose.
 func (s *devSession) platformName() string {
 	if s.phone {
 		return "android-device"
@@ -238,8 +207,6 @@ func (s *devSession) banner() {
 	fmt.Fprintln(s.out, "A failed build leaves the installed app alone. Changes to the gofastr-native CLI, renderers, or host templates need a dev restart.")
 }
 
-// pinTarget resolves the device once. Every iteration then names it
-// exactly, even if the set of attached devices changes.
 func (s *devSession) pinTarget(r *runner) error {
 	switch s.platform {
 	case "android-emu":
@@ -275,12 +242,9 @@ func (s *devSession) pinTarget(r *runner) error {
 	return nil
 }
 
-// iterate is one build-and-restart, or one round of Go checks.
 func (s *devSession) iterate(ctx context.Context) error {
 	s.iteration++
 	fmt.Fprintf(s.out, "\n== iteration %d ==\n", s.iteration)
-	// A fresh runner per iteration: steps renumber, and environment the
-	// build appends (PATH, SDK variables) does not accumulate.
 	r := &runner{ctx: ctx, out: s.out, dryRun: s.dry}
 	if s.platform == "go" {
 		return s.goChecks(r)
@@ -319,11 +283,13 @@ func (s *devSession) goChecks(r *runner) error {
 	if err != nil {
 		return err
 	}
-	if err := r.run("vet the bind package", "go", append(append([]string{"vet"}, flags...), s.pkg)...); err != nil {
-		return fmt.Errorf("go vet failed: %w", err)
-	}
-	if err := r.run("build the bind package for this computer", "go", append(append([]string{"build"}, flags...), s.pkg)...); err != nil {
-		return fmt.Errorf("go build failed: %w", err)
+	for _, step := range []struct{ desc, cmd string }{
+		{"vet the bind package", "vet"},
+		{"build the bind package for this computer", "build"},
+	} {
+		if err := r.run(step.desc, "go", append(append([]string{step.cmd}, flags...), s.pkg)...); err != nil {
+			return fmt.Errorf("go %s failed: %w", step.cmd, err)
+		}
 	}
 	if s.test {
 		if err := s.goTest(r); err != nil {
@@ -346,9 +312,6 @@ func (s *devSession) goTest(r *runner) error {
 	return err
 }
 
-// checkpointApp backgrounds the app so the renderer checkpoints open
-// editors. Nothing confirms that the checkpoint finished, so the wait is
-// a heuristic and a failure here never blocks the install.
 func (s *devSession) checkpointApp(r *runner) {
 	if s.dry {
 		fmt.Fprintln(s.out, "\n(on rebuilds only; the first launch has nothing to checkpoint)")
@@ -367,13 +330,11 @@ func (s *devSession) checkpointApp(r *runner) {
 	r.sleep(devCheckpointWait, "for the checkpoint (not confirmed; newer edits can be lost)")
 }
 
-// androidPackageState is what dumpsys reports about the app's package.
 type androidPackageState struct {
 	present    bool
 	lastUpdate string
 }
 
-// androidPackage reads the installed package's update time. Read-only.
 func (s *devSession) androidPackage(ctx context.Context) (androidPackageState, error) {
 	if s.dry {
 		return androidPackageState{}, nil
@@ -387,7 +348,7 @@ func (s *devSession) androidPackage(ctx context.Context) (androidPackageState, e
 }
 
 func parseAndroidPackage(dumpsys, id string) androidPackageState {
-	state := androidPackageState{}
+	var state androidPackageState
 	scanner := bufio.NewScanner(strings.NewReader(dumpsys))
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
@@ -401,10 +362,6 @@ func parseAndroidPackage(dumpsys, id string) androidPackageState {
 	return state
 }
 
-// reportInterruptedAndroid runs after Ctrl+C during install or launch. The
-// outcome is unknown until this read-only check, and the check is only a
-// snapshot: adb was stopped, but the device may still finish an install it
-// had already received.
 func (s *devSession) reportInterruptedAndroid(before androidPackageState) {
 	fmt.Fprintf(s.out, "\nInterrupted during install or launch on %s. Outcome UNKNOWN until checked; the device may still finish an install it already received.\n", s.serial)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -447,20 +404,9 @@ func (s *devSession) installIOS(ctx context.Context, r *runner, appDir string) e
 }
 
 func (s *devSession) exit(stderr io.Writer, err error) int {
-	switch {
-	case err == nil:
-		return 0
-	case errors.Is(err, context.Canceled):
-		fmt.Fprintln(stderr, "\ngofastr-native dev: stopped")
-		return 130
-	default:
-		fmt.Fprintf(stderr, "\ngofastr-native dev: %v\n", err)
-		return 1
-	}
+	return exitLoopCommand("dev", stderr, err)
 }
 
-// markerWriter passes output through and records which needles appeared,
-// including ones split across writes.
 type markerWriter struct {
 	w       io.Writer
 	needles []string

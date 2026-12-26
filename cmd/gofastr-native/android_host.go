@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	stdmaps "maps"
 	"os"
 	"path/filepath"
@@ -20,6 +21,28 @@ import (
 	renderfcm "github.com/DonaldMurillo/gofastr-native/render/android/fcm"
 )
 
+func copyEmbeddedSources(r *runner, library fs.ReadFileFS, directory, stepPrefix string) ([]string, error) {
+	entries, err := fs.ReadDir(library, ".")
+	if err != nil {
+		return nil, err
+	}
+	var sources []string
+	for _, entry := range entries {
+		dst := filepath.Join(directory, entry.Name())
+		if err := r.do(stepPrefix+entry.Name(), func() error {
+			content, err := library.ReadFile(entry.Name())
+			if err != nil {
+				return err
+			}
+			return writeSource(dst, content)
+		}); err != nil {
+			return nil, err
+		}
+		sources = append(sources, dst)
+	}
+	return sources, nil
+}
+
 func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	activity := filepath.Join(dir, "src", filepath.FromSlash(strings.ReplaceAll(a.ID, ".", "/")), "MainActivity.java")
 	if err := r.do("generate Android binding bootstrap", func() error { return writeRendered("templates/android/MainActivity.java.tmpl", activity, a) }); err != nil {
@@ -35,25 +58,23 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	}
 	if a.AndroidHealthRationaleClass() != "" {
 		path := filepath.Join(dir, "health", "HealthPermissionsRationaleActivity.java")
-		if err := r.do("copy Health Connect privacy policy activity", func() error {
-			return writeSource(path, a.healthRationaleJava)
-		}); err != nil {
+		if err := r.do("copy Health Connect privacy policy activity", func() error { return writeSource(path, a.healthRationaleJava) }); err != nil {
 			return nil, err
 		}
 		sources = append(sources, path)
 	}
-	if a.BackgroundRefresh {
-		service := filepath.Join(filepath.Dir(activity), "BackgroundService.java")
-		if err := r.do("generate background refresh job binding", func() error { return writeRendered("templates/android/BackgroundService.java.tmpl", service, a) }); err != nil {
-			return nil, err
+	for _, svc := range []struct {
+		on               bool
+		file, desc, tmpl string
+	}{
+		{a.BackgroundRefresh, "BackgroundService.java", "generate background refresh job binding", "templates/android/BackgroundService.java.tmpl"},
+		{len(a.AndroidBackgroundJobs) > 0, "NamedBackgroundService.java", "generate named background job binding", "templates/android/NamedBackgroundService.java.tmpl"},
+	} {
+		if !svc.on {
+			continue
 		}
-		sources = append(sources, service)
-	}
-	if len(a.AndroidBackgroundJobs) > 0 {
-		service := filepath.Join(filepath.Dir(activity), "NamedBackgroundService.java")
-		if err := r.do("generate named background job binding", func() error {
-			return writeRendered("templates/android/NamedBackgroundService.java.tmpl", service, a)
-		}); err != nil {
+		service := filepath.Join(filepath.Dir(activity), svc.file)
+		if err := r.do(svc.desc, func() error { return writeRendered(svc.tmpl, service, a) }); err != nil {
 			return nil, err
 		}
 		sources = append(sources, service)
@@ -64,64 +85,26 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	}
 	sources = append(sources, renderer...)
 	var factories []string
-	if a.PlayBillingConfig != "" {
-		entries, err := renderbilling.Sources.ReadDir(".")
+	for _, prov := range []struct {
+		on                         bool
+		src                        fs.ReadFileFS
+		sub, stepPrefix, installer string
+	}{
+		{a.PlayBillingConfig != "", renderbilling.Sources, "billing", "copy Android Play Billing provider ", ""},
+		{a.ARCoreAAR != "", renderarcore.Sources, "arcore", "copy Android ARCore provider ", "        dev.gofastr.nativeui.ARCore.install();\n"},
+		{a.PushConfig != "", renderfcm.Sources, "fcm", "copy Android push provider ", "        dev.gofastr.nativeui.fcm.FcmPush.install();\n"},
+	} {
+		if !prov.on {
+			continue
+		}
+		copied, err := copyEmbeddedSources(r, prov.src, filepath.Join(dir, "renderer", prov.sub), prov.stepPrefix)
 		if err != nil {
 			return nil, err
 		}
-		for _, entry := range entries {
-			dst := filepath.Join(dir, "renderer", "billing", entry.Name())
-			if err := r.do("copy Android Play Billing provider "+entry.Name(), func() error {
-				content, err := renderbilling.Sources.ReadFile(entry.Name())
-				if err != nil {
-					return err
-				}
-				return writeSource(dst, content)
-			}); err != nil {
-				return nil, err
-			}
-			sources = append(sources, dst)
+		sources = append(sources, copied...)
+		if prov.installer != "" {
+			factories = append(factories, prov.installer)
 		}
-	}
-	if a.ARCoreAAR != "" {
-		entries, err := renderarcore.Sources.ReadDir(".")
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			dst := filepath.Join(dir, "renderer", "arcore", entry.Name())
-			if err := r.do("copy Android ARCore provider "+entry.Name(), func() error {
-				content, err := renderarcore.Sources.ReadFile(entry.Name())
-				if err != nil {
-					return err
-				}
-				return writeSource(dst, content)
-			}); err != nil {
-				return nil, err
-			}
-			sources = append(sources, dst)
-		}
-		factories = append(factories, "        dev.gofastr.nativeui.ARCore.install();\n")
-	}
-	if a.PushConfig != "" {
-		entries, err := renderfcm.Sources.ReadDir(".")
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			dst := filepath.Join(dir, "renderer", "fcm", entry.Name())
-			if err := r.do("copy Android push provider "+entry.Name(), func() error {
-				content, err := renderfcm.Sources.ReadFile(entry.Name())
-				if err != nil {
-					return err
-				}
-				return writeSource(dst, content)
-			}); err != nil {
-				return nil, err
-			}
-			sources = append(sources, dst)
-		}
-		factories = append(factories, "        dev.gofastr.nativeui.fcm.FcmPush.install();\n")
 	}
 	seen := map[string]bool{}
 	for index, definition := range a.Extensions {
@@ -165,9 +148,7 @@ func prepareAndroidHost(r *runner, a app, dir string) ([]string, error) {
 	return append(sources, catalog), nil
 }
 
-// androidHostSourceRoots are the directories under dir that only
-// prepareAndroidHost writes: the generated activity and catalog, the copied
-// renderers and the compiled extensions' Java adapters.
+// androidHostSourceRoots are the directories under dir that only prepareAndroidHost writes.
 func androidHostSourceRoots(dir string) []string {
 	roots := []string{filepath.Join(dir, "src"), filepath.Join(dir, "renderer"), filepath.Join(dir, "health"), filepath.Join(dir, "webview")}
 	if extensions, err := filepath.Glob(filepath.Join(dir, "extension-*")); err == nil {
@@ -177,37 +158,16 @@ func androidHostSourceRoots(dir string) []string {
 }
 
 func prepareAndroidRenderer(r *runner, dir string) ([]string, error) {
-	entries, err := renderandroid.Sources.ReadDir(".")
-	if err != nil {
-		return nil, err
-	}
-	var sources []string
-	for _, entry := range entries {
-		dst := filepath.Join(dir, "renderer", entry.Name())
-		if err := r.do("copy native Android renderer "+entry.Name(), func() error {
-			content, err := renderandroid.Sources.ReadFile(entry.Name())
-			if err != nil {
-				return err
-			}
-			return writeSource(dst, content)
-		}); err != nil {
-			return nil, err
-		}
-		sources = append(sources, dst)
-	}
-	return sources, nil
+	return copyEmbeddedSources(r, renderandroid.Sources, filepath.Join(dir, "renderer"), "copy native Android renderer ")
 }
 
-// androidBindPackages is the app package followed by every Go package a
-// compiled extension asks gomobile to bind beside it.
 func (a app) androidBindPackages() []string {
 	packages := []string{a.PkgPath}
 	for _, definition := range a.Extensions {
-		if definition.manifest.Android == nil {
-			continue
-		}
-		for _, bind := range definition.manifest.Android.Bind {
-			packages = append(packages, definition.importPath+"/"+bind)
+		if definition.manifest.Android != nil {
+			for _, bind := range definition.manifest.Android.Bind {
+				packages = append(packages, definition.importPath+"/"+bind)
+			}
 		}
 	}
 	return packages
@@ -224,28 +184,35 @@ func (a app) androidRuntimeBindPackages() []string {
 	return packages
 }
 
-// AndroidExtensionPermissions lists extension permissions the manifest
-// template does not already declare, in a stable order.
+// AndroidExtensionPermissions lists extension permissions the manifest template does not already declare, in a stable order.
 func (a app) AndroidExtensionPermissions() []string {
-	seen := map[string]bool{"android.permission.ACCESS_COARSE_LOCATION": a.Location || a.AndroidBackgroundLocation,
-		"android.permission.ACCESS_FINE_LOCATION":       a.Location || a.AndroidBackgroundLocation,
-		"android.permission.ACCESS_BACKGROUND_LOCATION": a.AndroidBackgroundLocation,
-		"android.permission.INTERNET":                   true, "android.permission.POST_NOTIFICATIONS": true,
-		"android.permission.RECEIVE_BOOT_COMPLETED": true, "android.permission.RECORD_AUDIO": a.MicrophoneUsage != "",
-		"android.permission.USE_BIOMETRIC": a.SecureStorage && a.BiometricUsage != "", "android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
-		"android.permission.CAMERA": a.ARCoreAAR != "", "android.permission.BLUETOOTH_SCAN": a.BluetoothLE, "android.permission.NFC": a.AndroidNFC, "android.permission.ACTIVITY_RECOGNITION": a.AndroidSteps, "android.permission.BLUETOOTH_CONNECT": a.BluetoothLE,
+	seen := map[string]bool{
+		"android.permission.ACCESS_COARSE_LOCATION":            a.Location || a.AndroidBackgroundLocation,
+		"android.permission.ACCESS_FINE_LOCATION":              a.Location || a.AndroidBackgroundLocation,
+		"android.permission.ACCESS_BACKGROUND_LOCATION":        a.AndroidBackgroundLocation,
+		"android.permission.INTERNET":                          true,
+		"android.permission.POST_NOTIFICATIONS":                true,
+		"android.permission.RECEIVE_BOOT_COMPLETED":            true,
+		"android.permission.RECORD_AUDIO":                      a.MicrophoneUsage != "",
+		"android.permission.USE_BIOMETRIC":                     a.SecureStorage && a.BiometricUsage != "",
+		"android.permission.ACCESS_NETWORK_STATE":              a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
+		"android.permission.CAMERA":                            a.ARCoreAAR != "",
+		"android.permission.BLUETOOTH_SCAN":                    a.BluetoothLE,
+		"android.permission.BLUETOOTH_CONNECT":                 a.BluetoothLE,
+		"android.permission.NFC":                               a.AndroidNFC,
+		"android.permission.ACTIVITY_RECOGNITION":              a.AndroidSteps,
 		"android.permission.FOREGROUND_SERVICE":                a.AndroidBackgroundAudio || a.AndroidBackgroundLocation,
 		"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": a.AndroidBackgroundAudio,
-		"android.permission.FOREGROUND_SERVICE_LOCATION":       a.AndroidBackgroundLocation}
+		"android.permission.FOREGROUND_SERVICE_LOCATION":       a.AndroidBackgroundLocation,
+	}
 	var permissions []string
-	for _, definition := range a.Extensions {
-		if definition.manifest.Android == nil {
-			continue
-		}
-		for _, permission := range definition.manifest.Android.Permissions {
-			if !seen[permission] {
-				seen[permission] = true
-				permissions = append(permissions, permission)
+	for _, d := range a.Extensions {
+		if d.manifest.Android != nil {
+			for _, p := range d.manifest.Android.Permissions {
+				if !seen[p] {
+					seen[p] = true
+					permissions = append(permissions, p)
+				}
 			}
 		}
 	}
@@ -253,25 +220,18 @@ func (a app) AndroidExtensionPermissions() []string {
 	return permissions
 }
 
-// androidQuery is one <queries> child an extension asks for: a package
-// name, or an intent action.
-type androidQuery struct {
-	Package, Action string
-}
+type androidQuery struct{ Package, Action string }
 
-// AndroidExtensionQueries lists the package and intent-action queries
-// compiled extensions declare, without repeats, in a stable order.
 func (a app) AndroidExtensionQueries() []androidQuery {
 	seen := map[string]bool{}
 	var names []string
-	for _, definition := range a.Extensions {
-		if definition.manifest.Android == nil {
-			continue
-		}
-		for _, query := range definition.manifest.Android.Queries {
-			if !seen[query] {
-				seen[query] = true
-				names = append(names, query)
+	for _, d := range a.Extensions {
+		if d.manifest.Android != nil {
+			for _, q := range d.manifest.Android.Queries {
+				if !seen[q] {
+					seen[q] = true
+					names = append(names, q)
+				}
 			}
 		}
 	}
@@ -287,30 +247,26 @@ func (a app) AndroidExtensionQueries() []androidQuery {
 	return queries
 }
 
-// AndroidManifestFeatures lists each host or extension feature once.
-// Host features are optional unless an extension requires them.
 func (a app) AndroidManifestFeatures() []extension.AndroidFeature {
 	camera := a.AndroidDeclaresCamera()
-	host := map[string]bool{
+	required := map[string]bool{}
+	for name, enabled := range map[string]bool{
 		"android.hardware.bluetooth_le":       a.BluetoothLE,
 		"android.hardware.nfc":                a.AndroidNFC,
 		"android.hardware.sensor.stepcounter": a.AndroidSteps,
 		"android.hardware.camera.ar":          a.ARCoreAAR != "",
 		"android.hardware.camera":             camera,
 		"android.hardware.camera.autofocus":   camera,
-	}
-	required := map[string]bool{}
-	for name, enabled := range host {
+	} {
 		if enabled {
 			required[name] = false
 		}
 	}
-	for _, definition := range a.Extensions {
-		if definition.manifest.Android == nil {
-			continue
-		}
-		for _, feature := range definition.manifest.Android.Features {
-			required[feature.Name] = required[feature.Name] || feature.Required
+	for _, d := range a.Extensions {
+		if d.manifest.Android != nil {
+			for _, f := range d.manifest.Android.Features {
+				required[f.Name] = required[f.Name] || f.Required
+			}
 		}
 	}
 	features := make([]extension.AndroidFeature, 0, len(required))
@@ -320,10 +276,9 @@ func (a app) AndroidManifestFeatures() []extension.AndroidFeature {
 	return features
 }
 
-// AndroidUSBReceiverPermission protects the USB permission callback on API 24–32.
 func (a app) AndroidUSBReceiverPermission() string {
-	for _, definition := range a.Extensions {
-		if definition.manifest.Name == "gofastr.usb/v1" && definition.manifest.Android != nil {
+	for _, d := range a.Extensions {
+		if d.manifest.Name == "gofastr.usb/v1" && d.manifest.Android != nil {
 			return a.ID + ".GOFASTR_USB_PERMISSION"
 		}
 	}
@@ -335,16 +290,14 @@ func (a app) AndroidDeclaresCamera() bool {
 }
 
 func configureAndroidHealthRationale(a app) ([]byte, error) {
-	hasHealthPermissions := slices.ContainsFunc(a.AndroidExtensionPermissions(), func(permission string) bool {
-		return strings.HasPrefix(permission, "android.permission.health.")
-	})
+	hasHealth := slices.ContainsFunc(a.AndroidExtensionPermissions(), func(p string) bool { return strings.HasPrefix(p, "android.permission.health.") })
 	if a.HealthRationale == "" {
-		if hasHealthPermissions {
+		if hasHealth {
 			return nil, errors.New("Health Connect permissions require --android-health-rationale with the app's privacy policy activity")
 		}
 		return nil, nil
 	}
-	if !hasHealthPermissions {
+	if !hasHealth {
 		return nil, errors.New("--android-health-rationale requires a compiled extension that declares Health Connect permissions")
 	}
 	file, err := os.Open(a.HealthRationale)
@@ -353,8 +306,7 @@ func configureAndroidHealthRationale(a app) ([]byte, error) {
 	}
 	defer file.Close()
 	const maxSource = 512 * 1024
-	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("--android-health-rationale must point to a regular Java source file")
 	}
 	source, err := io.ReadAll(io.LimitReader(file, maxSource+1))
@@ -371,21 +323,18 @@ func (a app) AndroidHealthRationaleClass() string {
 	return "dev.gofastr.nativeui.HealthPermissionsRationaleActivity"
 }
 
-// discoverWebViewFeatures collects the browser features the WebView
-// adapters in the app's dependency graph declare.
 func discoverWebViewFeatures(r *runner, packagePath string) ([]string, error) {
 	definitions, err := discoverPlatformExtensions(r, packagePath, "android")
 	if err != nil {
 		return nil, err
 	}
 	var features []string
-	for _, definition := range definitions {
-		if !definition.manifest.HasWebView() {
-			continue
-		}
-		for _, feature := range definition.manifest.WebView.Permissions {
-			if !slices.Contains(features, feature) {
-				features = append(features, feature)
+	for _, d := range definitions {
+		if d.manifest.HasWebView() {
+			for _, f := range d.manifest.WebView.Permissions {
+				if !slices.Contains(features, f) {
+					features = append(features, f)
+				}
 			}
 		}
 	}
@@ -393,14 +342,10 @@ func discoverWebViewFeatures(r *runner, packagePath string) ([]string, error) {
 	return features, nil
 }
 
-// WebViewCamera, WebViewGeolocation and WebViewMicrophone report what the
-// WebView shell may grant to the app's pages.
 func (a app) WebViewCamera() bool      { return slices.Contains(a.WebViewFeatures, "camera") }
 func (a app) WebViewGeolocation() bool { return slices.Contains(a.WebViewFeatures, "geolocation") }
 func (a app) WebViewMicrophone() bool  { return a.MicrophoneUsage != "" }
 
-// AndroidWebViewPermissions lists the Android permissions behind the
-// WebView features, in a stable order.
 func (a app) AndroidWebViewPermissions() []string {
 	var permissions []string
 	if a.WebViewGeolocation() {
@@ -415,19 +360,17 @@ func (a app) AndroidWebViewPermissions() []string {
 	return permissions
 }
 
-// AndroidExtensionServices lists library-owned services for the manifest.
 func (a app) AndroidExtensionServices() []extension.AndroidService {
 	var services []extension.AndroidService
-	for _, definition := range a.Extensions {
-		if definition.manifest.Android != nil {
-			services = append(services, definition.manifest.Android.Services...)
+	for _, d := range a.Extensions {
+		if d.manifest.Android != nil {
+			services = append(services, d.manifest.Android.Services...)
 		}
 	}
 	return services
 }
 
 func writeSource(path string, content []byte) error {
-	// Reuse the template writer's directory and permission policy.
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -438,8 +381,7 @@ func prepareAndroidFeatureResources(r *runner, sdk androidSDK, a app, dir string
 	if !a.Widgets {
 		return nil, nil
 	}
-	resource := filepath.Join(dir, "res", "xml", "gofastr_widget.xml")
-	layout := filepath.Join(dir, "res", "layout", "gofastr_widget.xml")
+	resource, layout := filepath.Join(dir, "res", "xml", "gofastr_widget.xml"), filepath.Join(dir, "res", "layout", "gofastr_widget.xml")
 	if err := r.do("generate widget provider resources", func() error {
 		content, err := renderandroid.Resources.ReadFile("resources/layout/gofastr_widget.xml")
 		if err != nil {

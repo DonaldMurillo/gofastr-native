@@ -3,6 +3,7 @@
 package canvas_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/canvas"
@@ -23,6 +25,41 @@ import (
 	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestContract(t *testing.T) {
 	definition := canvas.Definition()
 	extensiontest.Check(t, definition)
@@ -30,16 +67,10 @@ func TestContract(t *testing.T) {
 		t.Fatalf("extensionlint: %v", problems)
 	}
 	manifest := definition.Manifest
-	if manifest.Name != canvas.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion {
-		t.Fatalf("manifest = %+v", manifest)
-	}
-	if !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView() {
-		t.Fatal("expected iOS, Android and WebView adapters")
-	}
+	mustErrIf(t, manifest.Name != canvas.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion, "manifest = %+v", manifest)
+	mustErrIf(t, !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView(), "expected iOS, Android and WebView adapters")
 }
 
-// rich is a meter with every shape kind, both gradient kinds, shadows, every
-// animation kind and two hit regions.
 func rich() canvas.Scene {
 	return canvas.NewScene(200, 200).
 		WithFit("contain").
@@ -47,32 +78,24 @@ func rich() canvas.Scene {
 		WithLabel("Speed 72 percent").
 		WithBackground(canvas.LinearGradient(0, 0, 0, 200, canvas.At(0, "#0F172A"), canvas.At(1, "#1E293BCC"))).
 		AddLayer(
-			canvas.NewLayer("track",
-				canvas.Circle(100, 100, 80).Stroked("#334155", 14),
+			canvas.NewLayer("track", canvas.Circle(100, 100, 80).Stroked("#334155", 14),
 				canvas.Ellipse(100, 186, 60, 6).FilledWith(canvas.RadialGradient(100, 186, 60, canvas.At(0, "#00000066"), canvas.At(1, "#00000000"))),
 			),
-			canvas.NewLayer("ring",
-				canvas.Arc(100, 100, 80, -90, 270, true).Stroked("#38BDF8", 14).Cap("round").Trim(0, 0.72).
-					WithShadow(canvas.Shadow{Color: "#38BDF8", Blur: 8, Opacity: canvas.Float(0.6)}),
+			canvas.NewLayer("ring", canvas.Arc(100, 100, 80, -90, 270, true).Stroked("#38BDF8", 14).Cap("round").Trim(0, 0.72).
+				WithShadow(canvas.Shadow{Color: "#38BDF8", Blur: 8, Opacity: canvas.Float(0.6)}),
 			).Animated(canvas.Stroke(0, 0.72, 900)),
-			canvas.NewLayer("needle",
-				canvas.Polygon(canvas.Point{X: 98, Y: 100}, canvas.Point{X: 100, Y: 34}, canvas.Point{X: 102, Y: 100}).Filled("#F43F5E"),
+			canvas.NewLayer("needle", canvas.Polygon(canvas.Point{X: 98, Y: 100}, canvas.Point{X: 100, Y: 34}, canvas.Point{X: 102, Y: 100}).Filled("#F43F5E"),
 				canvas.Circle(100, 100, 6).Filled("#F8FAFC"),
 			).Rotated(40).Pivot(100, 100).Animated(canvas.Spring(0.5)),
 			canvas.NewLayer("spinner",
 				canvas.Path(canvas.MoveTo(170, 20), canvas.QuadTo(180, 10, 190, 20), canvas.CubicTo(195, 25, 185, 35, 180, 30), canvas.LineTo(170, 20), canvas.Close()).
 					Filled("#FACC15").Stroked("#A16207", 1).Join("round"),
 			).Pivot(180, 22).Animated(canvas.Spin(1200)),
-			canvas.NewLayer("badge",
-				canvas.RoundRect(10, 10, 48, 24, 8).Filled("#22C55E").WithOpacity(0.9),
+			canvas.NewLayer("badge", canvas.RoundRect(10, 10, 48, 24, 8).Filled("#22C55E").WithOpacity(0.9),
 				canvas.Text("LIVE", 34, 22, 11).Weighted("bold").Aligned("center").Filled("#FFFFFF"),
 			).Animated(canvas.Pulse(1, 1.08, 900)),
-			canvas.NewLayer("card",
-				canvas.Rect(150, 150, 40, 40).Filled("#6366F1").Join("bevel"),
-			).Clipped(150, 150, 40, 30).Animated(canvas.FlipY(0, 180, 600)),
-			canvas.NewLayer("label",
-				canvas.Text("72", 100, 110, 36).Weighted("heavy").Aligned("center").TabularDigits(),
-				canvas.Line(60, 140, 140, 140).Stroked("#64748B", 1).Cap("square"),
+			canvas.NewLayer("card", canvas.Rect(150, 150, 40, 40).Filled("#6366F1").Join("bevel")).Clipped(150, 150, 40, 30).Animated(canvas.FlipY(0, 180, 600)),
+			canvas.NewLayer("label", canvas.Text("72", 100, 110, 36).Weighted("heavy").Aligned("center").TabularDigits(), canvas.Line(60, 140, 140, 140).Stroked("#64748B", 1).Cap("square"),
 				canvas.Polyline(canvas.Point{X: 60, Y: 150}, canvas.Point{X: 100, Y: 145}, canvas.Point{X: 140, Y: 150}).Stroked("#64748B", 1),
 			).Faded(0.95).Scaled(1, 1).Offset(0, 2),
 		).
@@ -87,27 +110,14 @@ func destinations() map[string]string {
 func TestRichSceneRoundTrip(t *testing.T) {
 	scene := rich()
 	block, err := canvas.Block("meter", scene, destinations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	registry, err := extension.New(canvas.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
+	mustErr(t, registry.ValidateComponent(block))
 	var decoded canvas.Scene
-	if err := extension.DecodeComponent(block.Payload, &decoded); err != nil {
-		t.Fatal(err)
-	}
-	if !reflect.DeepEqual(decoded, scene) {
-		t.Fatalf("round trip changed the scene\nwant %+v\ngot  %+v", scene, decoded)
-	}
-	if !reflect.DeepEqual(block.Destinations, destinations()) {
-		t.Fatalf("destinations = %v", block.Destinations)
-	}
-
+	mustErr(t, extension.DecodeComponent(block.Payload, &decoded))
+	mustErrIf(t, !reflect.DeepEqual(decoded, scene), "round trip changed the scene\nwant %+v\ngot  %+v", scene, decoded)
+	mustErrIf(t, !reflect.DeepEqual(block.Destinations, destinations()), "destinations = %v", block.Destinations)
 	unknown := block
 	unknown.Payload = strings.Replace(block.Payload, `"width":200`, `"width":200,"script":"x"`, 1)
 	if err := registry.ValidateComponent(unknown); err == nil {
@@ -131,16 +141,10 @@ func TestRichSceneRoundTrip(t *testing.T) {
 }
 
 func TestStaticSceneWithoutRegions(t *testing.T) {
-	scene := canvas.NewScene(24, 24).WithLabel("Settings").AddLayer(canvas.NewLayer("icon",
-		canvas.Circle(12, 12, 9).Stroked("#111827", 2),
-	))
+	scene := canvas.NewScene(24, 24).WithLabel("Settings").AddLayer(canvas.NewLayer("icon", canvas.Circle(12, 12, 9).Stroked("#111827", 2)))
 	block, err := canvas.Block("icon", scene, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(block.Destinations) != 0 {
-		t.Fatalf("destinations = %v", block.Destinations)
-	}
+	mustErr(t, err)
+	mustErrIf(t, len(block.Destinations) != 0, "destinations = %v", block.Destinations)
 	scene.AccessibilityLabel = ""
 	if _, err := canvas.Block("icon", scene, nil); err == nil {
 		t.Fatal("unlabelled scene without hit regions accepted")
@@ -255,20 +259,18 @@ func TestValidation(t *testing.T) {
 		"spin property":      func(s *canvas.Scene) { s.Layers[3].Animation.Property = "scale" },
 		"spin damping":       func(s *canvas.Scene) { s.Layers[3].Animation.Damping = 0.5 },
 		"pulse property":     func(s *canvas.Scene) { s.Layers[4].Animation.Property = "color" },
-		"pulse opacity": func(s *canvas.Scene) {
-			s.Layers[4].Animation.Property = "opacity"
-		},
-		"spring to":        func(s *canvas.Scene) { s.Layers[2].Animation.To = 1 },
-		"spring repeat":    func(s *canvas.Scene) { s.Layers[2].Animation.RepeatCount = -1 },
-		"spring damping":   func(s *canvas.Scene) { s.Layers[2].Animation.Damping = 1.5 },
-		"spring property":  func(s *canvas.Scene) { s.Layers[2].Animation.Property = "opacity" },
-		"spring bare from": func(s *canvas.Scene) { s.Layers[2].Animation.From = 0.5 },
-		"stroke fraction":  func(s *canvas.Scene) { s.Layers[1].Animation.To = 2 },
-		"region key":       func(s *canvas.Scene) { s.HitRegions[0].Key = "bad key" },
-		"region size":      func(s *canvas.Scene) { s.HitRegions[0].W = 0 },
-		"region label":     func(s *canvas.Scene) { s.HitRegions[0].Label = "" },
-		"region nan":       func(s *canvas.Scene) { s.HitRegions[0].X = math.NaN() },
-		"missing region":   func(s *canvas.Scene) { s.HitRegions = s.HitRegions[:1] },
+		"pulse opacity":      func(s *canvas.Scene) { s.Layers[4].Animation.Property = "opacity" },
+		"spring to":          func(s *canvas.Scene) { s.Layers[2].Animation.To = 1 },
+		"spring repeat":      func(s *canvas.Scene) { s.Layers[2].Animation.RepeatCount = -1 },
+		"spring damping":     func(s *canvas.Scene) { s.Layers[2].Animation.Damping = 1.5 },
+		"spring property":    func(s *canvas.Scene) { s.Layers[2].Animation.Property = "opacity" },
+		"spring bare from":   func(s *canvas.Scene) { s.Layers[2].Animation.From = 0.5 },
+		"stroke fraction":    func(s *canvas.Scene) { s.Layers[1].Animation.To = 2 },
+		"region key":         func(s *canvas.Scene) { s.HitRegions[0].Key = "bad key" },
+		"region size":        func(s *canvas.Scene) { s.HitRegions[0].W = 0 },
+		"region label":       func(s *canvas.Scene) { s.HitRegions[0].Label = "" },
+		"region nan":         func(s *canvas.Scene) { s.HitRegions[0].X = math.NaN() },
+		"missing region":     func(s *canvas.Scene) { s.HitRegions = s.HitRegions[:1] },
 		"undeclared region": func(s *canvas.Scene) {
 			s.HitRegions = append(s.HitRegions, canvas.HitRegion{Key: "more", W: 1, H: 1, Label: "More"})
 		},
@@ -277,9 +279,7 @@ func TestValidation(t *testing.T) {
 			scene := rich()
 			change(&scene)
 			_, err := canvas.Block("meter", scene, destinations())
-			if err == nil {
-				t.Fatal("invalid scene accepted")
-			}
+			mustErrIf(t, err == nil, "invalid scene accepted")
 			t.Log(err)
 		})
 	}
@@ -323,16 +323,10 @@ func TestLimitsAreInclusive(t *testing.T) {
 		routes[fmt.Sprintf("r%d", i)] = "/cell"
 	}
 	block, err := canvas.Block("grid", scene, routes)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	registry, err := extension.New(canvas.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
+	mustErr(t, registry.ValidateComponent(block))
 }
 
 func TestBuildersDoNotShareSlices(t *testing.T) {
@@ -350,31 +344,23 @@ func TestWebViewAdapterRuns(t *testing.T) {
 		t.Skip("node unavailable")
 	}
 	first, err := canvas.Block("meter", rich(), destinations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	next := rich()
-	next.Layers[2].RotationDeg = 120 // springs the needle
+	next.Layers[2].RotationDeg = 120
 	next.Layers[1].Animation = canvas.Stroke(0.72, 0.9, 600)
 	second, err := canvas.Block("meter", next, destinations())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	snapshot := func(component extension.Component) map[string]any {
 		return map[string]any{"payload": component.Payload, "destinations": component.Destinations}
 	}
 	cycle := canvas.Cycle([]string{"First frame", "", "Final frame"}, 72, true, true)
 	reduced, err := canvas.Block("still", canvas.NewScene(100, 100).WithLabel("Result").
 		AddLayer(canvas.NewLayer("text", canvas.Text("Original text", 10, 20, 12).Filled("#FFFFFF")).Animated(cycle)), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	thinned := canvas.NewScene(200, 200).AddLayer(canvas.NewLayer("dot", canvas.Circle(100, 100, 10).Filled("#22C55E"))).
 		AddHitRegion("badge", 10, 10, 48, 24, "Live status, updated")
 	third, err := canvas.Block("meter", thinned, map[string]string{"badge": "/status"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	duplicateBase := canvas.NewScene(200, 200).
 		AddLayer(canvas.NewLayer("dot", canvas.Circle(100, 100, 10).Filled("#22C55E")))
 	duplicateScenes := []canvas.Scene{
@@ -390,26 +376,18 @@ func TestWebViewAdapterRuns(t *testing.T) {
 	var duplicateSnapshots []map[string]any
 	for _, scene := range duplicateScenes {
 		component, err := canvas.Block("meter", scene, destinations())
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		duplicateSnapshots = append(duplicateSnapshots, snapshot(component))
 	}
 	fixture, err := json.Marshal(map[string]any{
 		"first": snapshot(first), "second": snapshot(second), "third": snapshot(third),
 		"reduced": snapshot(reduced), "duplicates": duplicateSnapshots,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	path := filepath.Join(t.TempDir(), "fixture.json")
-	if err := os.WriteFile(path, fixture, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(path, fixture, 0o600))
 	output, err := exec.Command(node, filepath.Join("testdata", "mount.cjs"), "canvas.js", path).CombinedOutput()
-	if err != nil {
-		t.Fatalf("run WebView adapter: %v\n%s", err, output)
-	}
+	mustErrIf(t, err != nil, "run WebView adapter: %v\n%s", err, output)
 	var result struct {
 		Capability     string         `json:"capability"`
 		Calls          map[string]int `json:"calls"`
@@ -449,58 +427,36 @@ func TestWebViewAdapterRuns(t *testing.T) {
 			Opened  []string
 		} `json:"duplicates"`
 	}
-	if err := json.Unmarshal(output, &result); err != nil {
-		t.Fatalf("decode %s: %v", output, err)
-	}
-	if result.Capability != "available" {
-		t.Errorf("capability = %q", result.Capability)
-	}
+	mustErrf(t, json.Unmarshal(output, &result), "decode %s", output)
+	mustErrLogIf(t, result.Capability != "available", "capability = %q", result.Capability)
 	for _, call := range []string{"fill", "stroke", "fillText", "clip", "createLinearGradient", "createRadialGradient", "rotate", "scale"} {
 		if result.Calls[call] == 0 {
 			t.Errorf("never called %s: %v", call, result.Calls)
 		}
 	}
-	if !reflect.DeepEqual(result.Opened, []string{"details"}) {
-		t.Errorf("opened = %v", result.Opened)
-	}
-	if !reflect.DeepEqual(result.Buttons, []string{"Open speed details", "Live status"}) {
-		t.Errorf("hit region labels = %v", result.Buttons)
-	}
-	// The spinner and pulse repeat forever, so frames keep coming.
-	if result.RanFirst != 240 || result.RanSecond != 240 || !result.StillAnimating {
-		t.Errorf("frames = %d, %d, animating = %v", result.RanFirst, result.RanSecond, result.StillAnimating)
-	}
-	if result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}) {
-		t.Errorf("layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
-	}
-	// Hit regions are native buttons whose focus ring stays inside the clipped stage.
-	if !result.Native || result.Outline != "-3px" {
-		t.Errorf("hit regions native = %v, outline offset = %q", result.Native, result.Outline)
-	}
-	// An update keeps each region's button, so keyboard focus survives a tap's re-render.
-	if !result.KeptOnUpdate {
-		t.Error("update replaced the focused hit region button")
-	}
+	mustErrLogIf(t, !reflect.DeepEqual(result.Opened, []string{"details"}), "opened = %v", result.Opened)
+	mustErrLogIf(t, !reflect.DeepEqual(result.Buttons, []string{"Open speed details", "Live status"}), "hit region labels = %v", result.Buttons)
+	mustErrLogIf(t, result.RanFirst != 240 || result.RanSecond != 240 || !result.StillAnimating,
+		"frames = %d, %d, animating = %v", result.RanFirst, result.RanSecond, result.StillAnimating)
+	mustErrLogIf(t, result.Aspect != "200 / 200" || !result.Detached || !reflect.DeepEqual(result.Backing, []int{960, 720}),
+		"layout = %q, detached = %v, backing = %v", result.Aspect, result.Detached, result.Backing)
+	mustErrLogIf(t, !result.Native || result.Outline != "-3px", "hit regions native = %v, outline offset = %q", result.Native, result.Outline)
+	mustErrLogIf(t, !result.KeptOnUpdate, "update replaced the focused hit region button")
 	if !reflect.DeepEqual(result.Third.Labels, []string{"Live status, updated"}) || !result.Third.SameNode || !result.Third.Removed || !result.Third.Focused {
 		t.Errorf("relabel and removal = %+v", result.Third)
 	}
 	duplicates := result.Duplicates
-	if !slices.Equal(duplicates.Counts, []int{3, 3, 3, 1}) ||
-		!slices.Equal(duplicates.Labels, []string{"Details", "First shortcut", "Updated second shortcut"}) ||
-		!duplicates.Reused || !duplicates.Focused || !duplicates.Moved || !duplicates.Removed ||
-		!slices.Equal(duplicates.Opened, []string{"badge", "badge"}) {
-		t.Errorf("duplicate hit region updates = %+v", duplicates)
-	}
-	// A labeled scene is an image; an unlabeled one with regions hides the drawing.
+	mustErrLogIf(t, !slices.Equal(duplicates.Counts, []int{3, 3, 3, 1}) || !slices.Equal(duplicates.Labels, []string{"Details", "First shortcut", "Updated second shortcut"}) ||
+		!duplicates.Reused || !duplicates.Focused || !duplicates.Moved || !duplicates.Removed || !slices.Equal(duplicates.Opened, []string{"badge", "badge"}),
+		"duplicate hit region updates = %+v", duplicates)
 	if result.SurfaceLabeled.Role != "img" || result.SurfaceLabeled.Label != "Speed 72 percent" || result.SurfaceLabeled.Hidden != "" {
 		t.Errorf("labeled surface = %+v", result.SurfaceLabeled)
 	}
 	if result.SurfaceUnlabeled.Role != nil || result.SurfaceUnlabeled.Hidden != "true" {
 		t.Errorf("unlabeled surface role = %v, aria-hidden = %q", result.SurfaceUnlabeled.Role, result.SurfaceUnlabeled.Hidden)
 	}
-	if len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1 {
-		t.Errorf("reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)
-	}
+	mustErrLogIf(t, len(result.ReducedText) == 0 || slices.ContainsFunc(result.ReducedText, func(s string) bool { return s != "Final frame" }) || result.ReducedFrames > 1,
+		"reduced motion drew %q with %d frames, want only the final frame", result.ReducedText, result.ReducedFrames)
 }
 
 func TestDashedAndCycleAnimationsValidate(t *testing.T) {
@@ -518,16 +474,13 @@ func TestDashedAndCycleAnimationsValidate(t *testing.T) {
 	cyc.Trigger = "roll-1"
 	cyc.TickHaptic = "light"
 	cyc.EndHaptic = "success"
-
 	scene := canvas.NewScene(200, 200).
 		WithLabel("Animated die").
 		AddLayer(canvas.NewLayer("ring", canvas.Circle(100, 100, 70).Stroked("#F59E0B", 4).Dashed(5, 5)).Animated(spin)).
 		AddLayer(canvas.NewLayer("val", canvas.Text("20", 100, 100, 48).Weighted("heavy").Aligned("center").Filled("#FFFFFF")).Animated(cyc))
-
 	if _, err := canvas.Block("die", scene, nil); err != nil {
 		t.Fatalf("Block dashed+cycle: %v", err)
 	}
-
 	badDash := canvas.NewScene(100, 100).WithLabel("Bad").AddLayer(canvas.NewLayer("l", canvas.Circle(50, 50, 20).Stroked("#FFFFFF", 2).Dashed(-1, 5)))
 	if _, err := canvas.Block("bad", badDash, nil); err == nil {
 		t.Fatalf("expected error for negative dash segment")
@@ -582,15 +535,11 @@ func TestAndroidCanvasAnimationOnJVM(t *testing.T) {
 		t.Skip("JDK unavailable")
 	}
 	body, err := os.ReadFile("GofastrCanvas.java")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	methods := func(start, end string) string {
 		_, tail, ok := strings.Cut(string(body), start)
 		section, _, complete := strings.Cut(tail, end)
-		if !ok || !complete {
-			t.Fatalf("missing Java source between %q and %q", start, end)
-		}
+		mustErrIf(t, !ok || !complete, "missing Java source between %q and %q", start, end)
 		return start + section
 	}
 	source := `import java.util.Map;
@@ -643,9 +592,7 @@ class CanvasAnimationFixture {
 ` + methods("    static double finite(", "    static final class Fill") +
 		methods("    static final class Animation", "    static final class Rest") + "}\n"
 	path := filepath.Join(t.TempDir(), "CanvasAnimationFixture.java")
-	if err := os.WriteFile(path, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(path, []byte(source), 0o600))
 	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
 		t.Fatalf("canvas animation JVM fixture: %v\n%s", err, output)
 	}
@@ -660,7 +607,6 @@ func TestAndroidAdapterCompilesAgainstSDK(t *testing.T) {
 	if jar == "" {
 		t.Skip("Android SDK platform android.jar unavailable")
 	}
-	// The adapter may use only the API 2 seams, so compile it against just those.
 	renderer := filepath.Join("..", "..", "render", "android")
 	args := []string{"--release", "11", "-encoding", "UTF-8", "-Xlint:all", "-Xlint:-options", "-Werror",
 		"-classpath", jar, "-d", t.TempDir(),
@@ -702,14 +648,190 @@ func TestIOSAdapterCompilesAgainstSDK(t *testing.T) {
 	}
 	dir := t.TempDir()
 	catalog := filepath.Join(dir, "CanvasCatalog.swift")
-	if err := os.WriteFile(catalog, []byte("func installCanvas() { MobileComponentExtensions.install([GofastrCanvasComponent.self]) }\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(catalog, []byte("func installCanvas() { MobileComponentExtensions.install([GofastrCanvasComponent.self]) }\n"), 0o600))
 	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSSimulatorSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
-	if err != nil {
-		t.Fatalf("prepare UIKit simulator renderer: %v", err)
-	}
+	mustErrf(t, err, "prepare UIKit simulator renderer")
 	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, catalog, "GofastrCanvas.swift"); err != nil {
 		t.Fatalf("compile UIKit adapter with renderer: %v", err)
 	}
+}
+
+func TestCanvasUIKitAccessibility(t *testing.T) {
+	t.Parallel()
+	if testing.Short() {
+		t.Skip("slow: compiles the UIKit renderer")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("UIKit checks require macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("Xcode unavailable")
+	}
+	interactive, err := canvas.Block("meter", rich(), destinations())
+	mustErr(t, err)
+	static, err := canvas.Block("icon", canvas.NewScene(24, 24).WithLabel("Settings").
+		AddLayer(canvas.NewLayer("icon", canvas.Circle(12, 12, 9).Stroked("#111827", 2))), nil)
+	mustErr(t, err)
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "fixture.json")
+	data, err := json.Marshal(map[string]string{"interactive": interactive.Payload, "static": static.Payload})
+	mustErr(t, err)
+	mustErr(t, os.WriteFile(fixture, data, 0o600))
+	const program = `import UIKit
+
+@main
+enum CanvasAccessibilityChecks {
+    static func animated(_ layer: CALayer) -> Bool {
+        if !(layer.animationKeys() ?? []).isEmpty { return true }
+        return (layer.sublayers ?? []).contains(where: animated)
+    }
+
+    static func main() throws {
+        let fixture = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
+        var reduced = true
+        var emitted: [String] = []
+        let canvas = try GofastrCanvasView(payload: fixture["interactive"]!, emit: { emitted.append($0) })
+        canvas.reducesMotion = { reduced }
+        let host = canvas.view
+        host.frame = CGRect(x: 0, y: 0, width: 200, height: 200)
+        host.layoutIfNeeded()
+
+        // A summary image, then one button per hit region in visual reading order
+        // (matching Full Keyboard Access Tab order: badge at (10,10) precedes details at (20,20)).
+        precondition(!host.isAccessibilityElement, "a scene with hit regions must be a container")
+        guard let elements = host.accessibilityElements, elements.count == 3,
+              let summary = elements[0] as? UIAccessibilityElement,
+              let badge = elements[1] as? UIButton, let details = elements[2] as? UIButton else {
+            fatalError("elements = \(String(describing: host.accessibilityElements))")
+        }
+        precondition(summary.accessibilityLabel == "Speed 72 percent" && summary.accessibilityTraits == .image, "summary image")
+        precondition(summary.accessibilityFrameInContainerSpace == host.bounds, "summary frame")
+        precondition(details.isAccessibilityElement && details.accessibilityTraits.contains(.button), "region traits")
+        precondition(details.accessibilityLabel == "Open speed details" && badge.accessibilityLabel == "Live status", "region labels")
+        precondition(details.accessibilityIdentifier == "native.canvas.region.details", "region id")
+        precondition(badge.accessibilityIdentifier == "native.canvas.region.badge", "badge id")
+        precondition(details.frame == CGRect(x: 20, y: 20, width: 160, height: 160), "details frame = \(details.frame)")
+        precondition(badge.frame == CGRect(x: 10, y: 10, width: 48, height: 24), "badge frame = \(badge.frame)")
+        // Subviews stay in declaration z-order so the later badge sits above details for touches.
+        precondition(host.subviews.last === badge, "later overlapping region must stay on top in z-order")
+        // Full Keyboard Access (Space/Return) sends .primaryActionTriggered; VoiceOver calls accessibilityActivate().
+        details.sendActions(for: .primaryActionTriggered)
+        precondition(emitted == ["details"], "primaryActionTriggered must emit the region key, got \(emitted)")
+        precondition(badge.accessibilityActivate() && emitted == ["details", "badge"], "accessibilityActivate must emit the region key, got \(emitted)")
+
+        // Updating with the same region keys reuses the UIButton instances so keyboard focus survives.
+        try canvas.update(payload: fixture["interactive"]!, emit: { emitted.append($0) })
+        guard let updatedElements = host.accessibilityElements, updatedElements.count == 3,
+              let updatedBadge = updatedElements[1] as? UIButton, let updatedDetails = updatedElements[2] as? UIButton else {
+            fatalError("updated elements = \(String(describing: host.accessibilityElements))")
+        }
+        precondition(updatedBadge === badge && updatedDetails === details, "region buttons must be reused across updates")
+
+        // Region frames follow the fitted scene when the view resizes.
+        host.frame = CGRect(x: 0, y: 0, width: 400, height: 400)
+        host.layoutIfNeeded()
+        precondition(details.frame == CGRect(x: 40, y: 40, width: 320, height: 320), "resized frame = \(details.frame)")
+        precondition(summary.accessibilityFrameInContainerSpace == host.bounds, "resized summary frame")
+
+        // Animations follow the Reduce Motion setting as it changes.
+        precondition(!animated(host.layer), "no animation may run under Reduce Motion")
+        reduced = false
+        NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        precondition(animated(host.layer), "animations must resume when Reduce Motion turns off")
+        reduced = true
+        NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+        precondition(!animated(host.layer), "animations must stop when Reduce Motion turns on")
+
+        canvas.dispose()
+        details.sendActions(for: .primaryActionTriggered)
+        _ = details.accessibilityActivate()
+        precondition(emitted == ["details", "badge"] && host.accessibilityElements == nil, "a disposed canvas must not emit")
+        NotificationCenter.default.post(name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
+
+        // A static scene is one labeled image.
+        let still = try GofastrCanvasView(payload: fixture["static"]!, emit: { _ in })
+        precondition(still.view.isAccessibilityElement && still.view.accessibilityLabel == "Settings", "static label")
+        precondition(still.view.accessibilityTraits == .image && still.view.accessibilityElements == nil, "static traits")
+        print("PASS: canvas accessibility")
+    }
+}
+`
+	runCanvasCatalyst(t, dir, program, fixture)
+}
+
+func runCanvasCatalyst(t *testing.T, dir, program string, arguments ...string) {
+	t.Helper()
+	spec, err := swiftcheck.MacCatalystSpec(t, swiftcheck.SourcesFromFS(t, renderios.Sources))
+	if err != nil {
+		t.Skipf("macOS SDK unavailable: %v", err)
+	}
+	contents := filepath.Join(dir, "CanvasChecks.app", "Contents")
+	mustErr(t, os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700))
+	const info = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>dev.gofastr.canvas-checks</string>
+<key>CFBundleExecutable</key><string>CanvasChecks</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSUIElement</key><true/>
+</dict></plist>`
+	mustErr(t, os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600))
+	checks := filepath.Join(dir, "CanvasChecks.swift")
+	mustErr(t, os.WriteFile(checks, []byte(program), 0o600))
+	executable := filepath.Join(contents, "MacOS", "CanvasChecks")
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
+	defer cancel()
+	pre, err := swiftcheck.Prepare(ctx, t, spec)
+	mustErrf(t, err, "compile canvas UIKit check")
+	mustErrf(t, pre.LinkExecutable(ctx, dir, executable, true, nil, "GofastrCanvas.swift", checks), "compile canvas UIKit check")
+	run, stop := context.WithTimeout(t.Context(), time.Minute)
+	defer stop()
+	output, err := exec.CommandContext(run, executable, arguments...).CombinedOutput()
+	mustErrIf(t, err != nil, "run canvas UIKit check: %v\n%s", err, output)
+	mustErrIf(t, !strings.Contains(string(output), "PASS: canvas accessibility"), "unexpected output: %s", output)
+}
+
+func TestCanvasAccessibilitySourceContracts(t *testing.T) {
+	t.Parallel()
+	read := func(name string) string {
+		data, err := os.ReadFile(name)
+		mustErr(t, err)
+		return string(data)
+	}
+	require := func(name, source string, tokens ...string) {
+		for _, token := range tokens {
+			mustErrLogIf(t, !strings.Contains(source, token), "%s no longer contains %q", name, token)
+		}
+	}
+	java := read("GofastrCanvas.java")
+	require("GofastrCanvas.java", java, `info.setClassName("android.widget.Button")`, `info.setClassName("android.widget.ImageView")`,
+		"view.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES)",
+		"view.setFocusable(true)",
+		"view.setClickable(true)",
+		`host.identifyView(view, "native.canvas.region." + key)`,
+		"!ValueAnimator.areAnimatorsEnabled()",
+		"ValueAnimator.registerDurationScaleChangeListener",
+		"ValueAnimator.unregisterDurationScaleChangeListener",
+	)
+	require("GofastrCanvas.java animator scale lifecycle", strings.Join(strings.Fields(java), " "), "void dispose() { disposed = true; unwatchAnimatorScale();",
+		"void onAttachedToWindow() { super.onAttachedToWindow(); watchAnimatorScale();",
+		"void onDetachedFromWindow() { unwatchAnimatorScale();",
+		"listener = scale -> post(() -> { if (disposed) return; if (!suspended) play(); invalidate();",
+	)
+	swift := read("GofastrCanvas.swift")
+	if got := strings.Count(swift, "UIAccessibility.isReduceMotionEnabled"); got != 1 {
+		t.Errorf("GofastrCanvas.swift must read Reduce Motion only through reducesMotion, found %d direct reads", got)
+	}
+	require("GofastrCanvas.swift", swift, "NotificationCenter.default.removeObserver(self, name: UIAccessibility.reduceMotionStatusDidChangeNotification",
+		"button.accessibilityTraits = .button",
+		".primaryActionTriggered",
+		"override func accessibilityActivate() -> Bool",
+	)
+	require("GofastrCanvas.swift Reduce Motion observer", strings.Join(strings.Fields(swift), " "),
+		"NotificationCenter.default.addObserver(self, selector: #selector(reduceMotionStatusDidChange), name: UIAccessibility.reduceMotionStatusDidChangeNotification",
+	)
+	js := read("canvas.js")
+	require("canvas.js", js, "(prefers-reduced-motion: reduce)", "document.createElement('button')", "button.setAttribute('aria-label', region.label)",
+		"surface.setAttribute('role', 'img')",
+		"surface.setAttribute('aria-hidden', 'true')",
+	)
 }

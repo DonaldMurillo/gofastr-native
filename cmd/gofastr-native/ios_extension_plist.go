@@ -1,20 +1,18 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"io"
 	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
 // iosPlistString is one Info.plist purpose key and its text.
-type iosPlistString struct {
-	Key, Value string
-}
+type iosPlistString struct{ Key, Value string }
 
 // parseIOSBonjourServices splits --ios-bonjour-services and checks each entry
 // is a DNS-SD service type such as _example._tcp.
@@ -34,15 +32,8 @@ func parseIOSBonjourServices(raw string) ([]string, error) {
 }
 
 // mergeIOSExtensionPlist adds the Info.plist requirements that compiled
-// extensions declare. Bonjour services are the union of the app's and every
-// extension's, sorted, with case-insensitive duplicates removed in favor of
-// the app's spelling. A purpose key the app already supplies (camera,
-// microphone, local network) keeps the app's text. Only the app can enable
-// camera and microphone access. For other keys, the first extension by name
-// supplies the text. The build reports additions and conflicting declarations.
+// extensions declare.
 func mergeIOSExtensionPlist(a app) (app, []string) {
-	// Keys Info.plist.tmpl already writes for the app's own features. A
-	// feature that is on owns its key even when its text is empty.
 	appUsage := map[string]string{
 		"NSCameraUsageDescription":            a.CameraUsage,
 		"NSMicrophoneUsageDescription":        a.MicrophoneUsage,
@@ -61,9 +52,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 	owned(a.SecureStorage, "NSFaceIDUsageDescription")
 	owned(a.Location, "NSLocationWhenInUseUsageDescription")
 	definitions := slices.Clone(a.Extensions)
-	sort.SliceStable(definitions, func(first, second int) bool {
-		return definitions[first].manifest.Name < definitions[second].manifest.Name
-	})
+	slices.SortStableFunc(definitions, func(x, y compiledExtension) int { return cmp.Compare(x.manifest.Name, y.manifest.Name) })
 	services := slices.Clone(a.IOSBonjourServices)
 	chosen, owners := map[string]string{}, map[string]string{}
 	var notes []string
@@ -94,8 +83,7 @@ func mergeIOSExtensionPlist(a app) (app, []string) {
 			notes = append(notes, fmt.Sprintf("%s adds %s to Info.plist", definition.manifest.Name, key))
 		}
 	}
-	a.IOSBonjourServices = uniqueBonjourServices(services)
-	a.IOSExtensionUsage = nil
+	a.IOSBonjourServices, a.IOSExtensionUsage = uniqueBonjourServices(services), nil
 	for _, key := range slices.Sorted(maps.Keys(chosen)) {
 		a.IOSExtensionUsage = append(a.IOSExtensionUsage, iosPlistString{Key: key, Value: chosen[key]})
 	}

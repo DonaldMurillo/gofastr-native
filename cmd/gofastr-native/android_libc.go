@@ -17,10 +17,35 @@ import (
 	"golang.org/x/mod/modfile"
 )
 
+func copyDirNoSymlinks(src, dst string, skipBuildDirs bool, symlinkErr string) error {
+	return filepath.WalkDir(src, func(source string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		relative, err := filepath.Rel(src, source)
+		if err != nil {
+			return err
+		}
+		destination := filepath.Join(dst, relative)
+		if entry.IsDir() {
+			if skipBuildDirs && relative != "." && (entry.Name() == ".git" || entry.Name() == "node_modules" || entry.Name() == "dist") {
+				return filepath.SkipDir
+			}
+			return os.MkdirAll(destination, 0700)
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s: %s", symlinkErr, relative)
+		}
+		if fileExists(destination) {
+			return nil
+		}
+		return copyFileOwnerOnly(source, destination)
+	})
+}
+
 // modernc's musl translation uses legacy Linux path syscalls on amd64.
 // Android's app seccomp policy kills those calls, instead of returning ENOSYS.
-// The build copy routes them to equivalent *at calls, without touching the module
-// cache or changing Linux/iOS/Windows builds. Remove when libc supports Android.
+// The build copy routes them to equivalent *at calls without touching the module cache.
 func androidLibcOverlay(r *runner, work string) (string, error) {
 	path := filepath.Join(work, "android-libc", "build")
 	if r.dryRun {
@@ -38,15 +63,12 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(graph))
 	var modules []module
-	dir := ""
-	frameworkDir := ""
+	dir, frameworkDir := "", ""
 	for {
 		var m module
-		err := decoder.Decode(&m)
-		if err == io.EOF {
+		if err := decoder.Decode(&m); err == io.EOF {
 			break
-		}
-		if err != nil {
+		} else if err != nil {
 			return "", err
 		}
 		modules = append(modules, m)
@@ -60,8 +82,7 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	if dir == "" {
 		return "", nil
 	}
-	original := filepath.Join(dir, "syscall_musl.go")
-	content, err := os.ReadFile(original)
+	content, err := os.ReadFile(filepath.Join(dir, "syscall_musl.go"))
 	if err != nil {
 		return "", fmt.Errorf("Android SQLite compatibility: %w", err)
 	}
@@ -74,30 +95,7 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 		return "", err
 	}
 	if err := r.do("copy SQLite libc into the Android build directory", func() error {
-		return filepath.WalkDir(dir, func(source string, entry fs.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
-			relative, err := filepath.Rel(dir, source)
-			if err != nil {
-				return err
-			}
-			destination := filepath.Join(local, relative)
-			if entry.IsDir() {
-				return os.MkdirAll(destination, 0700)
-			}
-			if entry.Type()&os.ModeSymlink != 0 {
-				return fmt.Errorf("unexpected symlink in SQLite libc: %s", relative)
-			}
-			if fileExists(destination) {
-				return nil
-			}
-			content, err := os.ReadFile(source)
-			if err != nil {
-				return err
-			}
-			return writeOwnerOnly(destination, content)
-		})
+		return copyDirNoSymlinks(dir, local, false, "unexpected symlink in SQLite libc")
 	}); err != nil {
 		return "", err
 	}
@@ -106,43 +104,15 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	}
 	frameworkLocal := ""
 	if frameworkDir != "" {
-		frameworkLocal, err = androidModuleSnapshot(work, frameworkDir, "gofastr")
-		if err != nil {
+		if frameworkLocal, err = androidModuleSnapshot(work, frameworkDir, "gofastr"); err != nil {
 			return "", err
 		}
 		if err := r.do("copy GoFastr for Android atomic identity publication", func() error {
-			return filepath.WalkDir(frameworkDir, func(source string, entry fs.DirEntry, walkErr error) error {
-				if walkErr != nil {
-					return walkErr
-				}
-				relative, err := filepath.Rel(frameworkDir, source)
-				if err != nil {
-					return err
-				}
-				destination := filepath.Join(frameworkLocal, relative)
-				if entry.IsDir() {
-					if relative != "." && (entry.Name() == ".git" || entry.Name() == "node_modules" || entry.Name() == "dist") {
-						return filepath.SkipDir
-					}
-					return os.MkdirAll(destination, 0700)
-				}
-				if entry.Type()&os.ModeSymlink != 0 {
-					return fmt.Errorf("unexpected framework symlink: %s", relative)
-				}
-				if fileExists(destination) {
-					return nil
-				}
-				content, err := os.ReadFile(source)
-				if err != nil {
-					return err
-				}
-				return writeOwnerOnly(destination, content)
-			})
+			return copyDirNoSymlinks(frameworkDir, frameworkLocal, true, "unexpected framework symlink")
 		}); err != nil {
 			return "", err
 		}
-		ownerPath := filepath.Join(frameworkDir, "internal", "fileperm", "ownerwrite.go")
-		ownerSource, err := os.ReadFile(ownerPath)
+		ownerSource, err := os.ReadFile(filepath.Join(frameworkDir, "internal", "fileperm", "ownerwrite.go"))
 		if err != nil {
 			return "", err
 		}
@@ -158,8 +128,6 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 			return "", err
 		}
 	}
-	// A separate module preserves the application's dependency pins and local
-	// replacements. gomobile copies this graph to its generated bind modules.
 	m := new(modfile.File)
 	if err := m.AddModuleStmt("gofastr.android.build"); err != nil {
 		return "", err
@@ -167,35 +135,34 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	if err := m.AddGoStmt("1.27.3"); err != nil {
 		return "", err
 	}
-	for _, dependency := range modules {
-		version := dependency.Version
+	for _, dep := range modules {
+		version := dep.Version
 		if version == "" {
 			version = "v0.0.0"
 		}
-		if err := m.AddRequire(dependency.Path, version); err != nil {
+		if err := m.AddRequire(dep.Path, version); err != nil {
 			return "", err
 		}
-		if dependency.Path == "modernc.org/libc" {
-			if err := m.AddReplace(dependency.Path, "", filepath.ToSlash(local), ""); err != nil {
+		switch {
+		case dep.Path == "modernc.org/libc":
+			if err := m.AddReplace(dep.Path, "", filepath.ToSlash(local), ""); err != nil {
+				return "", err
+			}
+		case dep.Path == "github.com/DonaldMurillo/gofastr" && frameworkLocal != "":
+			if err := m.AddReplace(dep.Path, "", filepath.ToSlash(frameworkLocal), ""); err != nil {
+				return "", err
+			}
+		case dep.Main:
+			if err := m.AddReplace(dep.Path, "", filepath.ToSlash(dep.Dir), ""); err != nil {
 				return "", err
 			}
 		}
-		if dependency.Path == "github.com/DonaldMurillo/gofastr" && frameworkLocal != "" {
-			if err := m.AddReplace(dependency.Path, "", filepath.ToSlash(frameworkLocal), ""); err != nil {
-				return "", err
+		if dep.Replace != nil && dep.Path != "modernc.org/libc" && dep.Path != "github.com/DonaldMurillo/gofastr" {
+			loc := dep.Replace.Path
+			if dep.Replace.Version == "" {
+				loc = filepath.ToSlash(dep.Replace.Dir)
 			}
-		} else if dependency.Main {
-			if err := m.AddReplace(dependency.Path, "", filepath.ToSlash(dependency.Dir), ""); err != nil {
-				return "", err
-			}
-		}
-		if dependency.Replace != nil && dependency.Path != "modernc.org/libc" && dependency.Path != "github.com/DonaldMurillo/gofastr" {
-			replacement := dependency.Replace
-			location := replacement.Path
-			if replacement.Version == "" {
-				location = filepath.ToSlash(replacement.Dir)
-			}
-			if err := m.AddReplace(dependency.Path, "", location, replacement.Version); err != nil {
+			if err := m.AddReplace(dep.Path, "", loc, dep.Replace.Version); err != nil {
 				return "", err
 			}
 		}
@@ -207,9 +174,9 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	if err := writeSource(filepath.Join(path, "go.mod"), encoded); err != nil {
 		return "", err
 	}
-	for _, dependency := range modules {
-		if dependency.Main && dependency.GoMod != "" {
-			if sum, err := os.ReadFile(filepath.Join(filepath.Dir(dependency.GoMod), "go.sum")); err == nil {
+	for _, dep := range modules {
+		if dep.Main && dep.GoMod != "" {
+			if sum, err := os.ReadFile(filepath.Join(filepath.Dir(dep.GoMod), "go.sum")); err == nil {
 				if err := writeSource(filepath.Join(path, "go.sum"), sum); err != nil {
 					return "", err
 				}
@@ -227,9 +194,6 @@ func androidLibcOverlay(r *runner, work string) (string, error) {
 	return path, nil
 }
 
-// Keep build copies separate when a pin or mutable local replacement changes.
-// Hash source paths, sizes and modification times before copying. Old snapshots
-// remain ordinary disposable build output; no user directory is removed.
 func androidModuleSnapshot(work, source, label string) (string, error) {
 	digest := sha256.New()
 	fmt.Fprintln(digest, source)
@@ -272,15 +236,11 @@ func patchAndroidLibc(content []byte) ([]byte, error) {
 		if !ok {
 			return true
 		}
-		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok || (sel.Sel.Name != "Syscall" && sel.Sel.Name != "Syscall6") {
 			return true
 		}
-		pkg, ok := selector.X.(*ast.Ident)
-		if !ok || pkg.Name != "unix" {
-			return true
-		}
-		if selector.Sel.Name != "Syscall" && selector.Sel.Name != "Syscall6" {
+		if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "unix" {
 			return true
 		}
 		call.Fun = ast.NewIdent("gofastrAndroidSyscall")
@@ -290,8 +250,6 @@ func patchAndroidLibc(content []byte) ([]byte, error) {
 		count++
 		return true
 	})
-	// libc v1.80.1 has nine: ___syscall_cp, the restart loop of the sleep
-	// syscalls, X__syscall0 and X__syscall1 to X__syscall6.
 	if count != 9 {
 		return nil, fmt.Errorf("SQLite libc syscall source changed: got %d entry points, expected 9; review the Android compatibility overlay", count)
 	}

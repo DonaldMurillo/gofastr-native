@@ -176,8 +176,11 @@ func (w *window) fieldEvent(data uintptr) {
 // setOptions lists the options a select offers while its value is value,
 // replacing the drop-down's model when they change.
 func (w *window) setOptions(f *fieldWidget, value string) {
-	next := f.spec.choices(value)
-	if slices.Equal(next, f.options) {
+	w.setDropDownOptions(f.control, &f.options, f.spec.choices(value), value)
+}
+
+func (w *window) setDropDownOptions(control uintptr, cur *[]option, next []option, value string) {
+	if slices.Equal(next, *cur) {
 		return
 	}
 	labels := make([]string, len(next))
@@ -189,11 +192,11 @@ func (w *window) setOptions(f *fieldWidget, value string) {
 	runtime.KeepAlive(array)
 	was := w.reconciling
 	w.reconciling = true
-	gtkDropDownSetModel(f.control, model)
+	gtkDropDownSetModel(control, model)
 	gObjectUnref(model)
-	f.options = next
+	*cur = next
 	if index := slices.IndexFunc(next, func(o option) bool { return o.Value == value }); index >= 0 {
-		gtkDropDownSetSelected(f.control, uint32(index))
+		gtkDropDownSetSelected(control, uint32(index))
 	}
 	w.reconciling = was
 }

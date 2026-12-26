@@ -127,17 +127,14 @@ type ServiceResult struct {
 	// checked by the library's AcceptService. Decode it with the library's
 	// typed helper.
 	Extension string `json:"extension,omitempty"`
-
 	// Clipboard is present only after a completed read.
 	Clipboard *sharing.ClipboardResult `json:"clipboard,omitempty"`
 	// SavePhoto is present only after a completed photo-library save.
 	SavePhoto *photos.SaveResult `json:"savePhoto,omitempty"`
-
 	// MediaControls is available after a supported background publication completes.
 	MediaControls *MediaControlsPublication `json:"-"`
 	// MediaControlsID is the renderer's opaque session identifier.
-	MediaControlsID string `json:"mediaControlsId,omitempty"`
-
+	MediaControlsID    string               `json:"mediaControlsId,omitempty"`
 	SpeechCapabilities *speech.Capabilities `json:"speechCapabilities,omitempty"`
 }
 
@@ -146,568 +143,345 @@ type ServiceResult struct {
 // their inbox until a separate explicit acknowledgement.
 type ServiceRespond func(context.Context, Request, ServiceResult) (Result, error)
 
+func validateNonCommit(commit bool, msg string, validate func() error) error {
+	if commit {
+		return errors.New(msg)
+	}
+	return validate()
+}
+
+func acceptRequired[T any](val *T, missing string, accept func(T) error) error {
+	if val == nil {
+		return errors.New(missing)
+	}
+	return accept(*val)
+}
+
 // Validate checks the operation without invoking application or platform code.
-func (request ServiceRequest) Validate() error {
-	operations := 0
-	for _, present := range []bool{request.Network != nil, request.DeviceInfo != nil, request.Brightness != nil, request.Push != nil, request.BluetoothLE != nil, request.NFC != nil, request.Browser != nil, request.Contacts != nil, request.Notification != nil, request.Share != nil, request.Print != nil, request.SavePhoto != nil, request.Clipboard != nil, request.OpenURL != nil, request.Handoff != nil, request.AppSettings != nil, request.KeepAwake != nil, request.Audio != nil, request.AudioRoute != nil, request.MediaControls != nil, request.Speech != nil, request.StatusBar != nil, request.StoreReview != nil, request.Orientation != nil, request.IncomingShare != nil, request.SecureStorage != nil, request.Widget != nil, request.Location != nil, request.Scan != nil, request.OCR != nil, request.AR != nil, request.Authentication != nil, request.Passkey != nil, request.Calendar != nil, request.Refresh != nil, request.BackgroundJob != nil, request.IAP != nil, request.Extension != nil} {
+func (r ServiceRequest) Validate() error {
+	ops := 0
+	for _, present := range []bool{
+		r.Network != nil, r.DeviceInfo != nil, r.Brightness != nil, r.Push != nil, r.BluetoothLE != nil, r.NFC != nil,
+		r.Browser != nil, r.Contacts != nil, r.Notification != nil, r.Share != nil, r.Print != nil, r.SavePhoto != nil,
+		r.Clipboard != nil, r.OpenURL != nil, r.Handoff != nil, r.AppSettings != nil, r.KeepAwake != nil, r.Audio != nil,
+		r.AudioRoute != nil, r.MediaControls != nil, r.Speech != nil, r.StatusBar != nil, r.StoreReview != nil,
+		r.Orientation != nil, r.IncomingShare != nil, r.SecureStorage != nil, r.Widget != nil, r.Location != nil,
+		r.Scan != nil, r.OCR != nil, r.AR != nil, r.Authentication != nil, r.Passkey != nil, r.Calendar != nil,
+		r.Refresh != nil, r.BackgroundJob != nil, r.IAP != nil, r.Extension != nil,
+	} {
 		if present {
-			operations++
+			ops++
 		}
 	}
-	if !behavior.SafeToken(request.ID) || operations != 1 {
+	if !behavior.SafeToken(r.ID) || ops != 1 {
 		return errors.New("nativeui: exactly one named device service is required")
 	}
 	switch {
-	case request.Network != nil:
-		return request.Network.Validate()
-	case request.DeviceInfo != nil:
-		return request.DeviceInfo.Validate()
-	case request.Brightness != nil:
-		if request.Commit {
-			return errors.New("nativeui: window brightness cannot commit editor state")
-		}
-		return request.Brightness.Validate()
-	case request.BluetoothLE != nil:
-		if request.Commit {
-			return errors.New("nativeui: Bluetooth LE cannot commit editor state")
-		}
-		return request.BluetoothLE.Validate()
-	case request.NFC != nil:
-		if request.Commit {
-			return errors.New("nativeui: NFC cannot commit editor state")
-		}
-		return request.NFC.Validate()
-	case request.Browser != nil:
-		return request.Browser.Validate()
-	case request.Contacts != nil:
-		return request.Contacts.Validate()
-	case request.Scan != nil:
-		return request.Scan.Validate()
-	case request.OCR != nil:
-		return request.OCR.Validate()
-	case request.AR != nil:
-		return request.AR.Validate()
-	case request.Push != nil:
-		return request.Push.Validate()
-	case request.Notification != nil:
-		return request.Notification.Validate()
-	case request.Share != nil:
-		if len(request.Share.StreamFiles) != 0 && request.Commit {
-			return errors.New("nativeui: streamed file sharing cannot commit editor state")
-		}
-		return request.Share.Validate()
-	case request.Print != nil:
-		if request.Commit {
-			return errors.New("nativeui: printing cannot commit editor state")
-		}
-		return request.Print.Validate()
-	case request.SavePhoto != nil:
-		if request.Commit {
-			return errors.New("nativeui: photo save cannot commit editor state")
-		}
-		return request.SavePhoto.Validate()
-	case request.Clipboard != nil:
-		return request.Clipboard.Validate()
-	case request.OpenURL != nil:
-		return request.OpenURL.Validate()
-	case request.Handoff != nil:
-		if request.Commit {
-			return errors.New("nativeui: a system handoff cannot commit an editor")
-		}
-		return request.Handoff.Validate()
-	case request.AppSettings != nil:
-		return request.AppSettings.Validate()
-	case request.KeepAwake != nil:
+	case r.Network != nil:
+		return r.Network.Validate()
+	case r.DeviceInfo != nil:
+		return r.DeviceInfo.Validate()
+	case r.Brightness != nil:
+		return validateNonCommit(r.Commit, "nativeui: window brightness cannot commit editor state", r.Brightness.Validate)
+	case r.BluetoothLE != nil:
+		return validateNonCommit(r.Commit, "nativeui: Bluetooth LE cannot commit editor state", r.BluetoothLE.Validate)
+	case r.NFC != nil:
+		return validateNonCommit(r.Commit, "nativeui: NFC cannot commit editor state", r.NFC.Validate)
+	case r.Browser != nil:
+		return r.Browser.Validate()
+	case r.Contacts != nil:
+		return r.Contacts.Validate()
+	case r.Scan != nil:
+		return r.Scan.Validate()
+	case r.OCR != nil:
+		return r.OCR.Validate()
+	case r.AR != nil:
+		return r.AR.Validate()
+	case r.Push != nil:
+		return r.Push.Validate()
+	case r.Notification != nil:
+		return r.Notification.Validate()
+	case r.Share != nil:
+		return validateNonCommit(len(r.Share.StreamFiles) != 0 && r.Commit, "nativeui: streamed file sharing cannot commit editor state", r.Share.Validate)
+	case r.Print != nil:
+		return validateNonCommit(r.Commit, "nativeui: printing cannot commit editor state", r.Print.Validate)
+	case r.SavePhoto != nil:
+		return validateNonCommit(r.Commit, "nativeui: photo save cannot commit editor state", r.SavePhoto.Validate)
+	case r.Clipboard != nil:
+		return r.Clipboard.Validate()
+	case r.OpenURL != nil:
+		return r.OpenURL.Validate()
+	case r.Handoff != nil:
+		return validateNonCommit(r.Commit, "nativeui: a system handoff cannot commit an editor", r.Handoff.Validate)
+	case r.AppSettings != nil:
+		return r.AppSettings.Validate()
+	case r.KeepAwake != nil:
 		return nil
-	case request.IncomingShare != nil:
-		return request.IncomingShare.Validate()
-	case request.SecureStorage != nil:
-		return request.SecureStorage.Validate()
-	case request.Calendar != nil:
-		return request.Calendar.Validate()
-	case request.Widget != nil:
-		if hasWidgetActions(&request) && request.Commit {
-			return errors.New("nativeui: widget actions cannot commit editor state")
-		}
-		return request.Widget.Validate()
-	case request.Location != nil:
-		if request.Location.IsGeofence() && request.Commit {
+	case r.IncomingShare != nil:
+		return r.IncomingShare.Validate()
+	case r.SecureStorage != nil:
+		return r.SecureStorage.Validate()
+	case r.Calendar != nil:
+		return r.Calendar.Validate()
+	case r.Widget != nil:
+		return validateNonCommit(hasWidgetActions(&r) && r.Commit, "nativeui: widget actions cannot commit editor state", r.Widget.Validate)
+	case r.Location != nil:
+		if r.Location.IsGeofence() && r.Commit {
 			return errors.New("nativeui: geofence operations cannot commit editor state")
 		}
-		if request.Location.IsBackground() && request.Commit {
-			return errors.New("nativeui: background location operations cannot commit editor state")
-		}
-		return request.Location.Validate()
-	case request.Authentication != nil:
-		return request.Authentication.Validate()
-	case request.Passkey != nil:
-		if request.Commit {
-			return errors.New("nativeui: passkey requests cannot commit editor state")
-		}
-		return request.Passkey.Validate()
-	case request.Refresh != nil:
-		return request.Refresh.Validate()
-	case request.BackgroundJob != nil:
-		return request.BackgroundJob.Validate()
-	case request.IAP != nil:
-		return request.IAP.Validate()
-	case request.Speech != nil:
-		return request.Speech.Validate()
-	case request.StatusBar != nil:
-		if request.Commit {
-			return errors.New("nativeui: status-bar appearance cannot commit editor state")
-		}
-		return request.StatusBar.Validate()
-	case request.MediaControls != nil:
-		if request.Commit {
-			return errors.New("nativeui: media controls cannot commit editor state")
-		}
-		return request.MediaControls.Validate()
-	case request.StoreReview != nil:
-		if request.Commit {
-			return errors.New("nativeui: store review cannot commit editor state")
-		}
-		return request.StoreReview.Validate()
-	case request.Orientation != nil:
-		if request.Commit {
-			return errors.New("nativeui: orientation cannot commit editor state")
-		}
-		return request.Orientation.Validate()
-	case request.Extension != nil:
-		if len(request.Extension.Payload) == 0 || len(request.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(request.Extension.Payload)) || !strings.HasPrefix(strings.TrimSpace(request.Extension.Payload), "{") {
+		return validateNonCommit(r.Location.IsBackground() && r.Commit, "nativeui: background location operations cannot commit editor state", r.Location.Validate)
+	case r.Authentication != nil:
+		return r.Authentication.Validate()
+	case r.Passkey != nil:
+		return validateNonCommit(r.Commit, "nativeui: passkey requests cannot commit editor state", r.Passkey.Validate)
+	case r.Refresh != nil:
+		return r.Refresh.Validate()
+	case r.BackgroundJob != nil:
+		return r.BackgroundJob.Validate()
+	case r.IAP != nil:
+		return r.IAP.Validate()
+	case r.Speech != nil:
+		return r.Speech.Validate()
+	case r.StatusBar != nil:
+		return validateNonCommit(r.Commit, "nativeui: status-bar appearance cannot commit editor state", r.StatusBar.Validate)
+	case r.MediaControls != nil:
+		return validateNonCommit(r.Commit, "nativeui: media controls cannot commit editor state", r.MediaControls.Validate)
+	case r.StoreReview != nil:
+		return validateNonCommit(r.Commit, "nativeui: store review cannot commit editor state", r.StoreReview.Validate)
+	case r.Orientation != nil:
+		return validateNonCommit(r.Commit, "nativeui: orientation cannot commit editor state", r.Orientation.Validate)
+	case r.Extension != nil:
+		if len(r.Extension.Payload) == 0 || len(r.Extension.Payload) > extension.MaxPayload || !json.Valid([]byte(r.Extension.Payload)) || !strings.HasPrefix(strings.TrimSpace(r.Extension.Payload), "{") {
 			return errors.New("nativeui: a service extension payload must be a JSON object of at most 8 KiB")
 		}
 		return nil
-	case request.AudioRoute != nil:
-		if request.Commit {
-			return errors.New("nativeui: audio route selection cannot commit editor state")
-		}
-		return request.AudioRoute.Validate()
+	case r.AudioRoute != nil:
+		return validateNonCommit(r.Commit, "nativeui: audio route selection cannot commit editor state", r.AudioRoute.Validate)
 	default:
-		return request.Audio.Validate()
+		return r.Audio.Validate()
 	}
 }
 
-func (request ServiceRequest) capability() Capability {
+func (r ServiceRequest) capability() Capability {
+	for _, entry := range []struct {
+		match bool
+		cap   Capability
+	}{
+		{r.Network != nil, CapabilityNetwork}, {r.DeviceInfo != nil, CapabilityDeviceInfo}, {r.Brightness != nil, CapabilityWindowBrightness},
+		{r.BluetoothLE != nil, CapabilityBluetoothLE}, {r.NFC != nil, CapabilityNFC}, {r.Browser != nil, CapabilityBrowser},
+		{r.Contacts != nil, CapabilityContacts}, {r.Scan != nil, CapabilityScanner}, {r.OCR != nil, CapabilityOCR},
+		{r.AR != nil, CapabilityAR}, {r.Push != nil, CapabilityPush}, {r.Share != nil, CapabilitySharing},
+		{r.Print != nil, CapabilityPrint}, {r.SavePhoto != nil, CapabilityPhotos}, {r.Orientation != nil, CapabilityScreenOrientation},
+		{r.Clipboard != nil, CapabilityClipboard}, {r.OpenURL != nil, CapabilityOpenURL}, {r.Handoff != nil, CapabilitySystemHandoff},
+		{r.AppSettings != nil, CapabilityAppSettings}, {r.KeepAwake != nil, CapabilityKeepAwake}, {r.IncomingShare != nil, CapabilityIncomingShares},
+		{r.SecureStorage != nil, CapabilitySecureStorage}, {r.Calendar != nil, CapabilityCalendar}, {r.Location != nil, CapabilityLocation},
+		{r.Passkey != nil, CapabilityPasskeys}, {r.Refresh != nil, CapabilityBackgroundRefresh}, {r.BackgroundJob != nil, CapabilityBackgroundJobs},
+		{r.IAP != nil, CapabilityIAP}, {r.StatusBar != nil, CapabilityStatusBar}, {r.MediaControls != nil, CapabilityMediaControls},
+		{r.StoreReview != nil, CapabilityStoreReview}, {r.AudioRoute != nil, CapabilityAudio},
+	} {
+		if entry.match {
+			return entry.cap
+		}
+	}
 	switch {
-	case request.Network != nil:
-		return CapabilityNetwork
-	case request.DeviceInfo != nil:
-		return CapabilityDeviceInfo
-	case request.Brightness != nil:
-		return CapabilityWindowBrightness
-	case request.BluetoothLE != nil:
-		return CapabilityBluetoothLE
-	case request.NFC != nil:
-		return CapabilityNFC
-	case request.Browser != nil:
-		return CapabilityBrowser
-	case request.Contacts != nil:
-		return CapabilityContacts
-	case request.Scan != nil:
-		return CapabilityScanner
-	case request.OCR != nil:
-		return CapabilityOCR
-	case request.AR != nil:
-		return CapabilityAR
-	case request.Push != nil:
-		return CapabilityPush
-	case request.Notification != nil:
-		if len(request.Notification.Actions) > 0 {
+	case r.Notification != nil:
+		if len(r.Notification.Actions) > 0 {
 			return CapabilityNotificationActions
 		}
-		if request.Notification.Repeat != "" {
+		if r.Notification.Repeat != "" {
 			return CapabilityRepeatingNotifications
 		}
 		return CapabilityNotifications
-	case request.Share != nil:
-		return CapabilitySharing
-	case request.Print != nil:
-		return CapabilityPrint
-	case request.SavePhoto != nil:
-		return CapabilityPhotos
-	case request.Orientation != nil:
-		return CapabilityScreenOrientation
-	case request.Clipboard != nil:
-		return CapabilityClipboard
-	case request.OpenURL != nil:
-		return CapabilityOpenURL
-	case request.Handoff != nil:
-		return CapabilitySystemHandoff
-	case request.AppSettings != nil:
-		return CapabilityAppSettings
-	case request.KeepAwake != nil:
-		return CapabilityKeepAwake
-	case request.IncomingShare != nil:
-		return CapabilityIncomingShares
-	case request.SecureStorage != nil:
-		return CapabilitySecureStorage
-	case request.Calendar != nil:
-		return CapabilityCalendar
-	case request.Widget != nil:
-		if hasWidgetActions(&request) {
+	case r.Widget != nil:
+		if hasWidgetActions(&r) {
 			return CapabilityWidgetActions
 		}
 		return CapabilityWidgets
-	case request.Location != nil:
-		return CapabilityLocation
-	case request.Authentication != nil:
-		if request.Authentication.Operation == authentication.Apple {
+	case r.Authentication != nil:
+		if r.Authentication.Operation == authentication.Apple {
 			return CapabilitySignInWithApple
 		}
 		return CapabilityOAuthWebLogin
-	case request.Passkey != nil:
-		return CapabilityPasskeys
-	case request.Refresh != nil:
-		return CapabilityBackgroundRefresh
-	case request.BackgroundJob != nil:
-		return CapabilityBackgroundJobs
-	case request.IAP != nil:
-		return CapabilityIAP
-	case request.Speech != nil:
-		if request.Speech.IsStatus() {
+	case r.Speech != nil:
+		if r.Speech.IsStatus() {
 			return CapabilitySpeechPolicy
 		}
-		if request.Speech.Operation == speech.Speak {
+		if r.Speech.Operation == speech.Speak {
 			return CapabilityTextToSpeech
 		}
 		return CapabilitySpeechRecognition
-	case request.StatusBar != nil:
-		return CapabilityStatusBar
-	case request.MediaControls != nil:
-		return CapabilityMediaControls
-	case request.StoreReview != nil:
-		return CapabilityStoreReview
-	case request.Extension != nil:
-		return Capability(request.Extension.Name)
-	case request.AudioRoute != nil:
-		return CapabilityAudio
+	case r.Extension != nil:
+		return Capability(r.Extension.Name)
 	default:
 		return CapabilityAudio
 	}
 }
 
-func (request ServiceRequest) accept(outcome ServiceResult) error {
-	if request.Orientation != nil && outcome.Permission != "" {
-		return errors.New("nativeui: orientation outcomes cannot report permission")
+func (r ServiceRequest) accept(o ServiceResult) error {
+	if o.Permission != "" {
+		for _, chk := range []struct {
+			bad bool
+			msg string
+		}{
+			{r.Orientation != nil, "nativeui: orientation outcomes cannot report permission"},
+			{r.Brightness != nil, "nativeui: window brightness has no permission result"},
+			{r.Passkey != nil, "nativeui: passkey outcomes cannot report permission"},
+			{r.MediaControls != nil, "nativeui: media controls cannot report permission"},
+			{r.StoreReview != nil, "nativeui: store review outcomes cannot report permission"},
+			{r.AudioRoute != nil, "nativeui: audio route selection outcomes cannot report permission"},
+			{r.AppSettings != nil, "nativeui: opening app settings cannot report a permission state"},
+			{r.NFC != nil, "nativeui: NFC outcomes cannot report permission"},
+			{r.Handoff != nil, "nativeui: a system handoff does not report permission state"},
+			{r.Location != nil && !location.ValidPermission(location.Permission(o.Permission)), "nativeui: invalid location permission"},
+		} {
+			if chk.bad {
+				return errors.New(chk.msg)
+			}
+		}
 	}
-	if request.Brightness != nil && outcome.Permission != "" {
-		return errors.New("nativeui: window brightness has no permission result")
-	}
-	if request.Passkey != nil && outcome.Permission != "" {
-		return errors.New("nativeui: passkey outcomes cannot report permission")
-	}
-	if request.MediaControls != nil && outcome.Permission != "" {
-		return errors.New("nativeui: media controls cannot report permission")
-	}
-	if outcome.MediaControlsID != "" && (request.MediaControls == nil ||
-		request.MediaControls.Operation != mediacontrols.Publish ||
-		request.MediaControls.State == mediacontrols.StateStopped || outcome.Status != EffectCompleted ||
-		!uitext.Plain(outcome.MediaControlsID, 64)) {
+	if o.MediaControlsID != "" && (r.MediaControls == nil || r.MediaControls.Operation != mediacontrols.Publish || r.MediaControls.State == mediacontrols.StateStopped || o.Status != EffectCompleted || !uitext.Plain(o.MediaControlsID, 64)) {
 		return errors.New("nativeui: unexpected media controls publication")
 	}
-	if request.StoreReview != nil && outcome.Permission != "" {
-		return errors.New("nativeui: store review outcomes cannot report permission")
+	clipboardRead := r.Clipboard != nil && r.Clipboard.IsRead()
+	completed := o.Status == EffectCompleted
+	for _, g := range []struct {
+		has, allow bool
+		msg        string
+	}{
+		{o.StoreReview != nil, r.StoreReview != nil && completed, "nativeui: unexpected store review content"},
+		{o.AudioRoute != nil, r.AudioRoute != nil && completed, "nativeui: unexpected audio route selection content"},
+		{o.BackgroundJob != nil, r.BackgroundJob != nil && completed, "nativeui: unexpected background job content"},
+		{o.Clipboard != nil, clipboardRead && completed, "nativeui: only a completed clipboard read may return content"},
+		{o.SavePhoto != nil, r.SavePhoto != nil && completed, "nativeui: unexpected photo save content"},
+		{o.AppSettings != nil, r.AppSettings != nil && completed, "nativeui: unexpected app settings handoff"},
+		{o.SpeechCapabilities != nil, r.Speech != nil && completed, "nativeui: unrelated or unsuccessful speech capabilities"},
+		{o.Transcript != "", r.Speech != nil && completed, "nativeui: only successful speech recognition may return a transcript"},
+		{o.Extension != "", r.Extension != nil && completed, "nativeui: only a completed service extension may return a result"},
+		{o.Network != nil, r.Network != nil && completed, "nativeui: unrelated or unsuccessful network content"},
+		{o.Location != nil, r.Location != nil && completed, "nativeui: unexpected location content"},
+		{o.Scan != nil, r.Scan != nil && completed, "nativeui: unexpected scanner content"},
+		{o.BluetoothLE != nil, r.BluetoothLE != nil && completed, "nativeui: unexpected Bluetooth LE content"},
+		{o.NFC != nil, r.NFC != nil && completed, "nativeui: unexpected NFC content"},
+		{o.OCR != nil, r.OCR != nil && completed, "nativeui: unexpected recognized text"},
+		{o.AR != nil, r.AR != nil && completed, "nativeui: unexpected AR content"},
+	} {
+		if g.has && !g.allow {
+			return errors.New(g.msg)
+		}
 	}
-	if outcome.StoreReview != nil && (request.StoreReview == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected store review content")
+	for _, pair := range [][2]bool{
+		{o.DeviceInfo != nil, r.DeviceInfo != nil}, {o.Push != nil, r.Push != nil}, {o.Calendar != nil, r.Calendar != nil},
+		{o.Contacts != nil, r.Contacts != nil}, {o.IncomingShare != nil, r.IncomingShare != nil}, {o.SecureStorage != nil, r.SecureStorage != nil},
+		{o.Widget != nil, r.Widget != nil}, {o.Authentication != nil, r.Authentication != nil}, {o.Passkey != nil, r.Passkey != nil},
+		{o.Refresh != nil, r.Refresh != nil}, {o.IAP != nil, r.IAP != nil},
+	} {
+		if pair[0] && !pair[1] {
+			return errors.New("nativeui: service result contains unrelated device content")
+		}
+		if pair[0] && !completed {
+			return errors.New("nativeui: unsuccessful service cannot return device content")
+		}
 	}
-	if request.AudioRoute != nil && outcome.Permission != "" {
-		return errors.New("nativeui: audio route selection outcomes cannot report permission")
-	}
-	if outcome.AudioRoute != nil && (request.AudioRoute == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected audio route selection content")
-	}
-	if outcome.BackgroundJob != nil && (request.BackgroundJob == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected background job content")
-	}
-	clipboardRead := request.Clipboard != nil && request.Clipboard.IsRead()
-	if outcome.Clipboard != nil && (!clipboardRead || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: only a completed clipboard read may return content")
-	}
-	if outcome.SavePhoto != nil && (request.SavePhoto == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected photo save content")
-	}
-	if outcome.AppSettings != nil && (request.AppSettings == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected app settings handoff")
-	}
-	if request.AppSettings != nil && outcome.Permission != "" {
-		return errors.New("nativeui: opening app settings cannot report a permission state")
-	}
-	if outcome.SpeechCapabilities != nil && (request.Speech == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unrelated or unsuccessful speech capabilities")
-	}
-	if outcome.Transcript != "" && (request.Speech == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: only successful speech recognition may return a transcript")
-	}
-	if outcome.Extension != "" && (request.Extension == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: only a completed service extension may return a result")
-	}
-	if outcome.Network != nil && (request.Network == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unrelated or unsuccessful network content")
-	}
-	if outcome.DeviceInfo != nil && request.DeviceInfo == nil {
-		return errors.New("nativeui: service result contains unrelated device content")
-	}
-	if outcome.DeviceInfo != nil && outcome.Status != EffectCompleted {
-		return errors.New("nativeui: unsuccessful service cannot return device content")
-	}
-	if outcome.Location != nil && (request.Location == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected location content")
-	}
-	if request.Location != nil && outcome.Permission != "" && !location.ValidPermission(location.Permission(outcome.Permission)) {
-		return errors.New("nativeui: invalid location permission")
-	}
-	if outcome.Scan != nil && (request.Scan == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected scanner content")
-	}
-	if outcome.BluetoothLE != nil && (request.BluetoothLE == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected Bluetooth LE content")
-	}
-	if outcome.NFC != nil && (request.NFC == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected NFC content")
-	}
-	if request.NFC != nil && outcome.Permission != "" {
-		return errors.New("nativeui: NFC outcomes cannot report permission")
-	}
-	if outcome.OCR != nil && (request.OCR == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected recognized text")
-	}
-	if outcome.AR != nil && (request.AR == nil || outcome.Status != EffectCompleted) {
-		return errors.New("nativeui: unexpected AR content")
-	}
-	if outcome.Push != nil && request.Push == nil {
-		return errors.New("nativeui: service result contains unrelated device content")
-	}
-	if outcome.Push != nil && outcome.Status != EffectCompleted {
-		return errors.New("nativeui: unsuccessful service cannot return device content")
-	}
-	if (outcome.Calendar != nil && request.Calendar == nil) || (outcome.Contacts != nil && request.Contacts == nil) || (outcome.IncomingShare != nil && request.IncomingShare == nil) || (outcome.SecureStorage != nil && request.SecureStorage == nil) || (outcome.Widget != nil && request.Widget == nil) || (outcome.Authentication != nil && request.Authentication == nil) || (outcome.Passkey != nil && request.Passkey == nil) || (outcome.Refresh != nil && request.Refresh == nil) || (outcome.IAP != nil && request.IAP == nil) {
-		return errors.New("nativeui: service result contains unrelated device content")
-	}
-	if outcome.Status != EffectCompleted && (outcome.Contacts != nil || outcome.IncomingShare != nil || outcome.SecureStorage != nil || outcome.Widget != nil || outcome.Authentication != nil || outcome.Passkey != nil || outcome.Calendar != nil || outcome.Refresh != nil || outcome.IAP != nil) {
-		return errors.New("nativeui: unsuccessful service cannot return device content")
-	}
-	for _, text := range []string{outcome.Message, outcome.Permission, outcome.Identifier} {
+	for _, text := range []string{o.Message, o.Permission, o.Identifier} {
 		if !uitext.Plain(text, 512) {
 			return errors.New("nativeui: invalid service outcome text")
 		}
 	}
-	if outcome.Identifier != "" && (request.Notification == nil || outcome.Identifier != request.Notification.Identifier) {
+	if o.Identifier != "" && (r.Notification == nil || o.Identifier != r.Notification.Identifier) {
 		return errors.New("nativeui: service result has a different reminder identifier")
 	}
-	if request.Handoff != nil && outcome.Permission != "" {
-		return errors.New("nativeui: a system handoff does not report permission state")
-	}
-	switch outcome.Status {
+	switch o.Status {
 	case EffectCompleted:
-		if request.AppSettings != nil && (outcome.AppSettings == nil || !outcome.AppSettings.HandedOff) {
-			return errors.New("nativeui: a completed app settings request requires handoff confirmation")
+		if err := r.acceptCompleted(o, clipboardRead); err != nil {
+			return err
 		}
-		if clipboardRead {
-			if outcome.Clipboard == nil {
-				return errors.New("nativeui: a completed clipboard read requires content")
-			}
-			if err := request.Clipboard.Accept(*outcome.Clipboard); err != nil {
-				return err
-			}
-		}
-		if request.Extension != nil && outcome.Extension == "" {
-			return errors.New("nativeui: a completed service extension must return a result")
-		}
-		if request.Network != nil {
-			if outcome.Network == nil {
-				return errors.New("nativeui: network result is required")
-			}
-			if err := request.Network.Accept(*outcome.Network); err != nil {
-				return err
-			}
-		}
-		if request.DeviceInfo != nil {
-			if outcome.DeviceInfo == nil {
-				return errors.New("nativeui: device info result is required")
-			}
-			if err := request.DeviceInfo.Accept(*outcome.DeviceInfo); err != nil {
-				return err
-			}
-		}
-		if request.Contacts != nil {
-			if err := request.Contacts.Accept(outcome.Contacts); err != nil {
-				return err
-			}
-		}
-		if request.Location != nil {
-			if outcome.Location == nil {
-				return errors.New("nativeui: location result is required")
-			}
-			if err := request.Location.Accept(*outcome.Location); err != nil {
-				return err
-			}
-		}
-		if request.Scan != nil {
-			if outcome.Scan == nil {
-				return errors.New("nativeui: scanner result is required")
-			}
-			if err := request.Scan.Accept(*outcome.Scan); err != nil {
-				return err
-			}
-		}
-		if request.BluetoothLE != nil {
-			result := outcome.BluetoothLE
-			if result == nil && (request.BluetoothLE.Operation == bluetoothle.Disconnect || request.BluetoothLE.Operation == bluetoothle.Write) {
-				result = &bluetoothle.Result{}
-			}
-			if result == nil {
-				return errors.New("nativeui: Bluetooth LE result is required")
-			}
-			if err := request.BluetoothLE.Accept(*result); err != nil {
-				return err
-			}
-		}
-		if request.NFC != nil {
-			if outcome.NFC == nil {
-				return errors.New("nativeui: NFC result is required")
-			}
-			if err := request.NFC.Accept(*outcome.NFC); err != nil {
-				return err
-			}
-		}
-		if request.OCR != nil {
-			if outcome.OCR == nil {
-				return errors.New("nativeui: a completed OCR request requires a text result")
-			}
-			if err := outcome.OCR.Validate(); err != nil {
-				return err
-			}
-		}
-		if request.AR != nil {
-			if outcome.AR == nil {
-				return errors.New("nativeui: AR result is required")
-			}
-			if err := request.AR.Accept(*outcome.AR); err != nil {
-				return err
-			}
-		}
-		if request.Calendar != nil {
-			result := outcome.Calendar
-			if result == nil && request.Calendar.Operation == calendar.Edit {
-				// The editor reports only that it closed.
-				result = &calendar.Result{}
-			}
-			if result == nil {
-				return errors.New("nativeui: calendar result required")
-			}
-			if err := request.Calendar.Accept(*result); err != nil {
-				return err
-			}
-		}
-		if request.Push != nil {
-			if outcome.Push == nil {
-				return errors.New("nativeui: push result is required")
-			}
-			if err := request.Push.Accept(*outcome.Push); err != nil {
-				return err
-			}
-		}
-		if request.IncomingShare != nil {
-			if err := request.IncomingShare.Accept(outcome.IncomingShare); err != nil {
-				return err
-			}
-		}
-		if request.SecureStorage != nil {
-			if outcome.SecureStorage == nil {
-				return errors.New("nativeui: secure storage result is required")
-			}
-			if err := request.SecureStorage.Accept(*outcome.SecureStorage); err != nil {
-				return err
-			}
-		}
-		if request.Widget != nil {
-			if outcome.Widget == nil {
-				return errors.New("nativeui: widget result is required")
-			}
-			if err := request.Widget.Accept(*outcome.Widget); err != nil {
-				return err
-			}
-		}
-		if request.Authentication != nil {
-			if err := request.Authentication.Accept(outcome.Authentication); err != nil {
-				return err
-			}
-		}
-		if request.Passkey != nil {
-			if err := request.Passkey.Accept(outcome.Passkey); err != nil {
-				return err
-			}
-		}
-		if request.Refresh != nil {
-			if outcome.Refresh == nil {
-				return errors.New("nativeui: background refresh result is required")
-			}
-			if err := request.Refresh.Accept(*outcome.Refresh); err != nil {
-				return err
-			}
-		}
-		if request.BackgroundJob != nil {
-			if outcome.BackgroundJob == nil {
-				return errors.New("nativeui: background job result is required")
-			}
-			if err := request.BackgroundJob.Accept(*outcome.BackgroundJob); err != nil {
-				return err
-			}
-		}
-		if request.IAP != nil {
-			if outcome.IAP == nil {
-				return errors.New("nativeui: in-app purchase result is required")
-			}
-			if err := request.IAP.Accept(*outcome.IAP); err != nil {
-				return err
-			}
-		}
-		if request.SavePhoto != nil {
-			if outcome.SavePhoto == nil {
-				return errors.New("nativeui: photo save result is required")
-			}
-			if err := request.SavePhoto.Accept(*outcome.SavePhoto); err != nil {
-				return err
-			}
-		}
-		if request.StoreReview != nil {
-			if outcome.StoreReview == nil {
-				return errors.New("nativeui: store review result is required")
-			}
-			if err := request.StoreReview.Accept(*outcome.StoreReview); err != nil {
-				return err
-			}
-		}
-		if request.Audio != nil {
-			if outcome.File == nil {
-				return errors.New("nativeui: successful recording requires audio content")
-			}
-			return request.Audio.Accept(*outcome.File, outcome.DurationMillis)
-		}
-		if request.AudioRoute != nil {
-			if outcome.AudioRoute == nil {
-				return errors.New("nativeui: audio route selection result is required")
-			}
-			if err := request.AudioRoute.Accept(*outcome.AudioRoute); err != nil {
-				return err
-			}
-		}
-		if request.Speech != nil {
-			if err := request.Speech.AcceptCapabilities(outcome.SpeechCapabilities); err != nil {
-				return err
-			}
-			if err := request.Speech.Accept(outcome.Transcript); err != nil {
-				return err
-			}
+		if r.Audio != nil {
+			return nil
 		}
 	case EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
 	default:
 		return errors.New("nativeui: unknown service outcome")
 	}
-	if outcome.File != nil || outcome.DurationMillis != 0 {
+	if o.File != nil || o.DurationMillis != 0 {
 		return errors.New("nativeui: only successful audio may return bytes or duration")
+	}
+	return nil
+}
+
+func (r ServiceRequest) acceptCompleted(o ServiceResult, clipboardRead bool) error {
+	switch {
+	case r.AppSettings != nil:
+		if o.AppSettings == nil || !o.AppSettings.HandedOff {
+			return errors.New("nativeui: a completed app settings request requires handoff confirmation")
+		}
+	case clipboardRead:
+		return acceptRequired(o.Clipboard, "nativeui: a completed clipboard read requires content", r.Clipboard.Accept)
+	case r.Extension != nil:
+		if o.Extension == "" {
+			return errors.New("nativeui: a completed service extension must return a result")
+		}
+	case r.Network != nil:
+		return acceptRequired(o.Network, "nativeui: network result is required", r.Network.Accept)
+	case r.DeviceInfo != nil:
+		return acceptRequired(o.DeviceInfo, "nativeui: device info result is required", r.DeviceInfo.Accept)
+	case r.Contacts != nil:
+		return r.Contacts.Accept(o.Contacts)
+	case r.Location != nil:
+		return acceptRequired(o.Location, "nativeui: location result is required", r.Location.Accept)
+	case r.Scan != nil:
+		return acceptRequired(o.Scan, "nativeui: scanner result is required", r.Scan.Accept)
+	case r.BluetoothLE != nil:
+		res := o.BluetoothLE
+		if res == nil && (r.BluetoothLE.Operation == bluetoothle.Disconnect || r.BluetoothLE.Operation == bluetoothle.Write) {
+			res = &bluetoothle.Result{}
+		}
+		return acceptRequired(res, "nativeui: Bluetooth LE result is required", r.BluetoothLE.Accept)
+	case r.NFC != nil:
+		return acceptRequired(o.NFC, "nativeui: NFC result is required", r.NFC.Accept)
+	case r.OCR != nil:
+		return acceptRequired(o.OCR, "nativeui: a completed OCR request requires a text result", func(v ocr.Result) error { return v.Validate() })
+	case r.AR != nil:
+		return acceptRequired(o.AR, "nativeui: AR result is required", r.AR.Accept)
+	case r.Calendar != nil:
+		res := o.Calendar
+		if res == nil && r.Calendar.Operation == calendar.Edit {
+			res = &calendar.Result{}
+		}
+		return acceptRequired(res, "nativeui: calendar result required", r.Calendar.Accept)
+	case r.Push != nil:
+		return acceptRequired(o.Push, "nativeui: push result is required", r.Push.Accept)
+	case r.IncomingShare != nil:
+		return r.IncomingShare.Accept(o.IncomingShare)
+	case r.SecureStorage != nil:
+		return acceptRequired(o.SecureStorage, "nativeui: secure storage result is required", r.SecureStorage.Accept)
+	case r.Widget != nil:
+		return acceptRequired(o.Widget, "nativeui: widget result is required", r.Widget.Accept)
+	case r.Authentication != nil:
+		return r.Authentication.Accept(o.Authentication)
+	case r.Passkey != nil:
+		return r.Passkey.Accept(o.Passkey)
+	case r.Refresh != nil:
+		return acceptRequired(o.Refresh, "nativeui: background refresh result is required", r.Refresh.Accept)
+	case r.BackgroundJob != nil:
+		return acceptRequired(o.BackgroundJob, "nativeui: background job result is required", r.BackgroundJob.Accept)
+	case r.IAP != nil:
+		return acceptRequired(o.IAP, "nativeui: in-app purchase result is required", r.IAP.Accept)
+	case r.SavePhoto != nil:
+		return acceptRequired(o.SavePhoto, "nativeui: photo save result is required", r.SavePhoto.Accept)
+	case r.StoreReview != nil:
+		return acceptRequired(o.StoreReview, "nativeui: store review result is required", r.StoreReview.Accept)
+	case r.Audio != nil:
+		if o.File == nil {
+			return errors.New("nativeui: successful recording requires audio content")
+		}
+		return r.Audio.Accept(*o.File, o.DurationMillis)
+	case r.AudioRoute != nil:
+		return acceptRequired(o.AudioRoute, "nativeui: audio route selection result is required", r.AudioRoute.Accept)
+	case r.Speech != nil:
+		if err := r.Speech.AcceptCapabilities(o.SpeechCapabilities); err != nil {
+			return err
+		}
+		return r.Speech.Accept(o.Transcript)
 	}
 	return nil
 }

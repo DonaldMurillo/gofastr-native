@@ -12,23 +12,37 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
+func multiFileHello(renderer string, ops ...string) *Hello {
+	return &Hello{
+		Minimum: 1, Maximum: 1, Renderer: renderer,
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
+		Operations:   map[Capability][]string{CapabilityFiles: ops},
+	}
+}
+
+func multiFileRoute(pick *files.MultiPick, onFiles FileRespond) Route {
+	return Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Files", Text: "Files", Actions: []Action{{ID: "multi", Label: "Import files"}}}, nil
+		},
+		Actions: map[string]Handle{"multi": func(context.Context, Request) (Result, error) {
+			return Result{Files: &FileRequest{ID: "multi", MultiPick: pick}}, nil
+		}},
+		Files: map[string]FileRespond{"multi": onFiles},
+	}
+}
+
 func TestMultiFileAdmission(t *testing.T) {
 	pick := files.MultiPick{Title: "Open files", MaxFiles: 2, MaxBytes: 4, MaxTotalBytes: 6}
-	request := FileRequest{MultiPick: &pick}
-	if _, reply := openStreamFixture(t, false, request, nil); reply.Error == nil || reply.Error.Code != "unsupported" || reply.FileID != "" {
+	if _, reply := openStreamFixture(t, false, FileRequest{MultiPick: &pick}, nil); reply.Error == nil || reply.Error.Code != "unsupported" || reply.FileID != "" {
 		t.Fatalf("single-stream renderer admitted multi-file import: %+v", reply)
 	}
 	for _, renderer := range []string{"win32", "appkit", "uikit"} {
-		if _, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
-			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
-			Operations:   map[Capability][]string{CapabilityFiles: {FileMultiImportOperation}},
-		}); err == nil {
+		if _, err := Negotiate(*multiFileHello(renderer, FileMultiImportOperation)); err == nil {
 			t.Fatalf("%s multi-file import was negotiated without stream support", renderer)
 		}
-		if contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: renderer,
-			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
-			Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileMultiImportOperation}},
-		}); err != nil || contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportAvailable {
+		if contract, err := Negotiate(*multiFileHello(renderer, FileStreamOperation, FileMultiImportOperation)); err != nil || contract.OperationSupport(CapabilityFiles, FileMultiImportOperation) != SupportAvailable {
 			t.Fatalf("%s multi-file import negotiation failed: %+v, %v", renderer, contract, err)
 		}
 	}
@@ -49,105 +63,37 @@ func TestUIKitMultiFileAdmissionAndGuards(t *testing.T) {
 	pick := files.MultiPick{Title: "Choose files", Extensions: []string{".txt"}, MaxFiles: 3, MaxBytes: 1024, MaxTotalBytes: 2048}
 	var calls int
 	var received []*files.Handle
-	app, err := New("/", Route{
-		Path: "/",
-		Screen: func(context.Context, Request) (Screen, error) {
-			return Screen{Title: "Files", Text: "Files", Actions: []Action{{ID: "multi", Label: "Import files"}}}, nil
-		},
-		Actions: map[string]Handle{
-			"multi": func(context.Context, Request) (Result, error) {
-				return Result{Files: &FileRequest{ID: "multi", MultiPick: &pick}}, nil
-			},
-		},
-		Files: map[string]FileRespond{
-			"multi": func(_ context.Context, _ Request, result FileResult) (Result, error) {
-				calls++
-				received = slices.Clone(result.Handles)
-				return Result{Announcement: "Imported"}, nil
-			},
-		},
+	route := multiFileRoute(&pick, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+		calls++
+		received = slices.Clone(result.Handles)
+		return Result{Announcement: "Imported"}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	caps := map[Capability]Support{
-		CapabilityNavigation: SupportAvailable,
-		CapabilityEditor:     SupportAvailable,
-		CapabilityFiles:      SupportAvailable,
-	}
 	t.Run("stream only refuses multi-pick", func(t *testing.T) {
-		rt, err := NewRuntime(app, RuntimeOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hello := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "hello",
-			Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: caps,
-				Operations: map[Capability][]string{CapabilityFiles: {FileStreamOperation}}},
-		})
-		if hello.Error != nil {
-			t.Fatalf("hello failed: %+v", hello.Error)
-		}
-		opened := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
-		if opened.Error != nil {
-			t.Fatalf("open failed: %+v", opened.Error)
-		}
-		if reply := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-1", Action: "multi"}); reply.Error != nil {
-			t.Fatalf("action failed: %+v", reply.Error)
-		}
-		completed := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-1"})
+		rt, conn, inst := openClipApp(t, route, RuntimeOptions{}, multiFileHello("uikit", FileStreamOperation))
+		completed := runFileAction(t, rt, conn, inst, "req-1", "multi")
 		if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" {
 			t.Fatalf("uikit without multi-import admitted MultiPick: %+v", completed)
 		}
 	})
-
 	t.Run("admits multi-pick and rejects unfinished or forged results", func(t *testing.T) {
-		calls = 0
-		received = nil
+		calls, received = 0, nil
 		dir := t.TempDir()
-		rt, err := NewRuntime(app, RuntimeOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hello := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "hello",
-			Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: caps,
-				Operations: map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileMultiImportOperation}}},
-		})
-		if hello.Error != nil {
-			t.Fatalf("hello failed: %+v", hello.Error)
-		}
-		opened := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
-		if opened.Error != nil {
-			t.Fatalf("open failed: %+v", opened.Error)
-		}
-		if reply := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-1", Action: "multi"}); reply.Error != nil {
-			t.Fatalf("action failed: %+v", reply.Error)
-		}
-		completed := rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "req-1"})
+		rt, conn, inst := openClipApp(t, route, RuntimeOptions{}, multiFileHello("uikit", FileStreamOperation, FileMultiImportOperation))
+		completed := runFileAction(t, rt, conn, inst, "req-1", "multi")
 		if completed.Error != nil || completed.FileID == "" || completed.Response == nil || completed.Response.Files == nil || completed.Response.Files.MultiPick == nil {
 			t.Fatalf("uikit with multi-import did not admit MultiPick: %+v", completed)
 		}
 		id := completed.FileID
 		defer filebridge.Release(id)
-
-		// Reject forged handles and inline document payloads.
-		if reply := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "file-result", Connection: hello.Connection,
-			Instance: opened.Instance, RequestID: "forged-handle", FileID: id,
-			FileResult: &FileResult{Status: EffectCompleted, Handles: []*files.Handle{{}}},
-		}); reply.Error == nil || reply.Error.Code != "invalid_request" {
-			t.Fatalf("forged handles admitted: %+v", reply)
+		sendRes := func(reqID string, fr *FileResult) Reply {
+			return rt.Handle(t.Context(), Command{Version: ProtocolVersion, Kind: "file-result", Connection: conn, Instance: inst, RequestID: reqID, FileID: id, FileResult: fr})
 		}
-		if reply := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "file-result", Connection: hello.Connection,
-			Instance: opened.Instance, RequestID: "inline-doc", FileID: id,
-			FileResult: &FileResult{Status: EffectCompleted, File: &files.Document{Name: "a.txt", MediaType: "text/plain", Data: []byte("x")}},
-		}); reply.Error == nil || reply.Error.Code != "invalid_request" {
-			t.Fatalf("inline document admitted for MultiPick: %+v", reply)
+		if r := sendRes("forged-handle", &FileResult{Status: EffectCompleted, Handles: []*files.Handle{{}}}); r.Error == nil || r.Error.Code != "invalid_request" {
+			t.Fatalf("forged handles admitted: %+v", r)
 		}
-
-		// Leaving a file open causes FinishMultiImport to fail and settlement to reject with validation.
+		if r := sendRes("inline-doc", &FileResult{Status: EffectCompleted, File: &files.Document{Name: "a.txt", MediaType: "text/plain", Data: []byte("x")}}); r.Error == nil || r.Error.Code != "invalid_request" {
+			t.Fatalf("inline document admitted for MultiPick: %+v", r)
+		}
 		if err := filebridge.BeginImport(id, dir, "first.txt", "text/plain"); err != nil {
 			t.Fatal(err)
 		}
@@ -157,36 +103,21 @@ func TestUIKitMultiFileAdmissionAndGuards(t *testing.T) {
 		if err := filebridge.FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
 			t.Fatalf("FinishMultiImport with open file err = %v, want %v", err, filebridge.ErrUnavailable)
 		}
-		if reply := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "file-result", Connection: hello.Connection,
-			Instance: opened.Instance, RequestID: "unfinished", FileID: id,
-			FileResult: &FileResult{Status: EffectCompleted},
-		}); reply.Error == nil || reply.Error.Code != "validation" || calls != 0 {
-			t.Fatalf("unfinished multi-import settled: %+v, calls %d", reply, calls)
+		if r := sendRes("unfinished", &FileResult{Status: EffectCompleted}); r.Error == nil || r.Error.Code != "validation" || calls != 0 {
+			t.Fatalf("unfinished multi-import settled: %+v, calls %d", r, calls)
 		}
-
-		// Finish first file, stream second file, call FinishMultiImport, and settle cleanly.
-		if err := filebridge.FinishImport(id); err != nil {
-			t.Fatal(err)
+		for _, step := range []func() error{
+			func() error { return filebridge.FinishImport(id) },
+			func() error { return filebridge.BeginImport(id, dir, "second.txt", "text/plain") },
+			func() error { return filebridge.WriteImport(id, []byte("two")) },
+			func() error { return filebridge.FinishImport(id) },
+			func() error { return filebridge.FinishMultiImport(id) },
+		} {
+			if err := step(); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := filebridge.BeginImport(id, dir, "second.txt", "text/plain"); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.WriteImport(id, []byte("two")); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.FinishImport(id); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.FinishMultiImport(id); err != nil {
-			t.Fatal(err)
-		}
-		settled := rt.Handle(t.Context(), Command{
-			Version: ProtocolVersion, Kind: "file-result", Connection: hello.Connection,
-			Instance: opened.Instance, RequestID: "done", FileID: id,
-			FileResult: &FileResult{Status: EffectCompleted},
-		})
-		if settled.Error != nil || calls != 1 || len(received) != 2 || received[0].Info().Name != "first.txt" || received[1].Info().Name != "second.txt" {
+		if settled := sendRes("done", &FileResult{Status: EffectCompleted}); settled.Error != nil || calls != 1 || len(received) != 2 || received[0].Info().Name != "first.txt" || received[1].Info().Name != "second.txt" {
 			t.Fatalf("uikit multi-import settlement failed: %+v, calls %d, handles %v", settled, calls, received)
 		}
 		for _, handle := range received {
@@ -200,38 +131,12 @@ func TestUIKitMultiFileAdmissionAndGuards(t *testing.T) {
 
 func TestAndroidMultiFileAdmission(t *testing.T) {
 	pick := files.MultiPick{Title: "Choose files", Extensions: []string{".txt"}, MaxFiles: 4, MaxBytes: 1024, MaxTotalBytes: 4096}
-	app, err := New("/", Route{
-		Path: "/",
-		Screen: func(context.Context, Request) (Screen, error) {
-			return Screen{Title: "Files", Text: "Files", Actions: []Action{{ID: "multi", Label: "Import files"}}}, nil
-		},
-		Actions: map[string]Handle{
-			"multi": func(context.Context, Request) (Result, error) {
-				return Result{Files: &FileRequest{ID: "multi", MultiPick: &pick}}, nil
-			},
-		},
-		Files: map[string]FileRespond{
-			"multi": func(context.Context, Request, FileResult) (Result, error) {
-				return Result{Announcement: "Imported"}, nil
-			},
-		},
+	route := multiFileRoute(&pick, func(context.Context, Request, FileResult) (Result, error) {
+		return Result{Announcement: "Imported"}, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	caps := map[Capability]Support{
-		CapabilityNavigation: SupportAvailable,
-		CapabilityEditor:     SupportAvailable,
-		CapabilityFiles:      SupportAvailable,
-	}
-	if _, err := Negotiate(Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: caps,
-		Operations:   map[Capability][]string{CapabilityFiles: {FileMultiImportOperation}},
-	}); err == nil {
+	if _, err := Negotiate(*multiFileHello("android", FileMultiImportOperation)); err == nil {
 		t.Fatal("android negotiated multi-import without stream")
 	}
-
 	for _, tc := range []struct {
 		name  string
 		ops   []string
@@ -241,47 +146,15 @@ func TestAndroidMultiFileAdmission(t *testing.T) {
 		{"stream and multi-import admits multi-pick", []string{FileStreamOperation, FileMultiImportOperation}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := rt.Handle(t.Context(), Command{
-				Version: ProtocolVersion, Kind: "hello",
-				Hello: &Hello{
-					Minimum: 1, Maximum: 1, Renderer: "android",
-					Capabilities: caps,
-					Operations:   map[Capability][]string{CapabilityFiles: tc.ops},
-				},
-			})
-			if hello.Error != nil {
-				t.Fatalf("hello failed: %+v", hello.Error)
-			}
-			opened := rt.Handle(t.Context(), Command{
-				Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/",
-			})
-			if opened.Error != nil {
-				t.Fatalf("open failed: %+v", opened.Error)
-			}
-			action := rt.Handle(t.Context(), Command{
-				Version: ProtocolVersion, Kind: "action", Connection: hello.Connection,
-				Instance: opened.Instance, RequestID: "req-1", Action: "multi",
-			})
-			if action.Error != nil {
-				t.Fatalf("action failed: %+v", action.Error)
-			}
-			completed := rt.Handle(t.Context(), Command{
-				Version: ProtocolVersion, Kind: "complete", Connection: hello.Connection,
-				Instance: opened.Instance, RequestID: "req-1",
-			})
+			rt, conn, inst := openClipApp(t, route, RuntimeOptions{}, multiFileHello("android", tc.ops...))
+			completed := runFileAction(t, rt, conn, inst, "req-1", "multi")
 			if tc.admit {
 				if completed.Error != nil || completed.FileID == "" || completed.Response == nil || completed.Response.Files == nil || completed.Response.Files.MultiPick == nil {
 					t.Fatalf("android with multi-import did not admit MultiPick: %+v", completed)
 				}
 				filebridge.Release(completed.FileID)
-			} else {
-				if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" {
-					t.Fatalf("android without multi-import admitted MultiPick: %+v", completed)
-				}
+			} else if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" {
+				t.Fatalf("android without multi-import admitted MultiPick: %+v", completed)
 			}
 		})
 	}
@@ -296,9 +169,7 @@ func TestMultiFileSettlement(t *testing.T) {
 			var snapshots []*files.Handle
 			var id string
 			var f *streamFixture
-			f, issued := openStreamFixture(t, mode == "screen locked", FileRequest{
-				MultiPick: pick, Commit: mode == "owner lost before continuation",
-			},
+			f, issued := openStreamFixture(t, mode == "screen locked", FileRequest{MultiPick: pick, Commit: mode == "owner lost before continuation"},
 				func(_ context.Context, _ Request, result FileResult) (Result, error) {
 					calls++
 					if result.Handle != nil {
@@ -339,14 +210,10 @@ func TestMultiFileSettlement(t *testing.T) {
 			}
 			cmd := f.result("done", FileResult{Status: EffectCompleted})
 			for _, name := range []string{"second.txt", "first.txt"} {
-				if err := filebridge.BeginImport(id, dir, name, "text/plain"); err != nil {
-					t.Fatal(err)
-				}
-				if err := filebridge.WriteImport(id, []byte("abc")); err != nil {
-					t.Fatal(err)
-				}
-				if err := filebridge.FinishImport(id); err != nil {
-					t.Fatal(err)
+				for _, err := range []error{filebridge.BeginImport(id, dir, name, "text/plain"), filebridge.WriteImport(id, []byte("abc")), filebridge.FinishImport(id)} {
+					if err != nil {
+						t.Fatal(err)
+					}
 				}
 				if reply := f.send(cmd); reply.Error == nil || reply.Error.Code != "validation" || calls != 0 {
 					t.Fatalf("an unfinished selection settled: %+v", reply)
@@ -383,13 +250,10 @@ func TestMultiFileSettlement(t *testing.T) {
 					if mode == "revoked before result" && f.send(cmd).Error != nil {
 						t.Fatal("duplicate completion did not observe the recorded cancellation")
 					}
-					settled := f.send(Command{Kind: "complete", Connection: f.connection, Instance: f.instance, RequestID: cmd.RequestID})
-					if settled.Error != nil || settled.Response == nil || settled.Response.Announcement != "File task cancelled" {
+					if settled := f.send(Command{Kind: "complete", Connection: f.connection, Instance: f.instance, RequestID: cmd.RequestID}); settled.Error != nil || settled.Response == nil || settled.Response.Announcement != "File task cancelled" {
 						t.Fatalf("cancelled batch did not settle: %+v", settled)
 					}
 				}
-				// A second screen on the same connection must be able to issue
-				// another foreground task after the first owner goes away.
 				opened := f.send(Command{Kind: "open", Connection: f.connection, Route: "/files"})
 				next := Command{Kind: "action", Connection: f.connection, Instance: opened.Instance, RequestID: "next", Action: "go"}
 				if reply := f.send(next); reply.Error != nil {
@@ -435,7 +299,6 @@ func TestMultiFileSettlement(t *testing.T) {
 	}
 }
 
-// Hold the commit barrier until the runtime borrows the completed snapshots.
 func settleMultiFileAfterOwnerLoss(t *testing.T, f *streamFixture, command Command) Reply {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

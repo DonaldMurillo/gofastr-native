@@ -415,8 +415,7 @@ func validateTriggers(triggers []Trigger) (map[string]struct{}, error) {
 		if len(trig.Items) > MaxTriggerItems {
 			return nil, fmt.Errorf("blockeditor: trigger %q allows at most %d items", trig.Prefix, MaxTriggerItems)
 		}
-		totalItems += len(trig.Items)
-		if totalItems > MaxTotalTriggerItems {
+		if totalItems += len(trig.Items); totalItems > MaxTotalTriggerItems {
 			return nil, fmt.Errorf("blockeditor: triggers allow at most %d total items", MaxTotalTriggerItems)
 		}
 		seenItems := make(map[string]struct{}, len(trig.Items))
@@ -428,33 +427,39 @@ func validateTriggers(triggers []Trigger) (map[string]struct{}, error) {
 				return nil, fmt.Errorf("blockeditor: trigger %q has duplicate item id %q", trig.Prefix, item.ID)
 			}
 			seenItems[item.ID] = struct{}{}
-			if strings.TrimSpace(item.Label) == "" || !plainLine(item.Label, MaxTriggerItemLabel) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid label", trig.Prefix, item.ID)
-			}
-			if !plainLine(item.Subtitle, MaxTriggerItemSubtitle) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid subtitle", trig.Prefix, item.ID)
-			}
-			if !plainLine(item.Badge, MaxTriggerItemBadge) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid badge", trig.Prefix, item.ID)
-			}
-			if item.Tint != "" && !validHexColorRGB(item.Tint) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid tint %q", trig.Prefix, item.ID, item.Tint)
-			}
-			if !plainLine(item.Keywords, MaxTriggerItemKeywords) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid keywords", trig.Prefix, item.ID)
-			}
-			if !multilineText(item.InsertText, MaxInsertTextBytes) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid insertText", trig.Prefix, item.ID)
-			}
-			if item.TokenLabel != "" && (strings.TrimSpace(item.TokenLabel) == "" || !plainLine(item.TokenLabel, MaxTokenLabelBytes)) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid tokenLabel", trig.Prefix, item.ID)
-			}
-			if item.Event != "" && (!behavior.SafeToken(item.Event) || len(item.Event) > MaxEventKeyBytes) {
-				return nil, fmt.Errorf("blockeditor: trigger %q item %q has invalid event %q", trig.Prefix, item.ID, item.Event)
+			if err := validateTriggerItem(trig.Prefix, item); err != nil {
+				return nil, err
 			}
 		}
 	}
 	return seenPrefixes, nil
+}
+
+func validateTriggerItem(prefix string, item TriggerItem) error {
+	if strings.TrimSpace(item.Label) == "" || !plainLine(item.Label, MaxTriggerItemLabel) {
+		return fmt.Errorf("blockeditor: trigger %q item %q has invalid label", prefix, item.ID)
+	}
+	for _, f := range []struct {
+		name, val string
+		max       int
+	}{{"subtitle", item.Subtitle, MaxTriggerItemSubtitle}, {"badge", item.Badge, MaxTriggerItemBadge}, {"keywords", item.Keywords, MaxTriggerItemKeywords}} {
+		if !plainLine(f.val, f.max) {
+			return fmt.Errorf("blockeditor: trigger %q item %q has invalid %s", prefix, item.ID, f.name)
+		}
+	}
+	if item.Tint != "" && !validHexColorRGB(item.Tint) {
+		return fmt.Errorf("blockeditor: trigger %q item %q has invalid tint %q", prefix, item.ID, item.Tint)
+	}
+	if !multilineText(item.InsertText, MaxInsertTextBytes) {
+		return fmt.Errorf("blockeditor: trigger %q item %q has invalid insertText", prefix, item.ID)
+	}
+	if item.TokenLabel != "" && (strings.TrimSpace(item.TokenLabel) == "" || !plainLine(item.TokenLabel, MaxTokenLabelBytes)) {
+		return fmt.Errorf("blockeditor: trigger %q item %q has invalid tokenLabel", prefix, item.ID)
+	}
+	if item.Event != "" && (!behavior.SafeToken(item.Event) || len(item.Event) > MaxEventKeyBytes) {
+		return fmt.Errorf("blockeditor: trigger %q item %q has invalid event %q", prefix, item.ID, item.Event)
+	}
+	return nil
 }
 
 func validateToolbarActions(actions []ToolbarAction, declaredPrefixes map[string]struct{}) error {
@@ -547,9 +552,8 @@ func ValidKind(kind string) bool {
 		KindTodo, KindBullet, KindNumbered,
 		KindQuote, KindCode, KindCallout, KindDivider:
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
 // ParseMarkdown parses Markdown text into a flat slice of ContentBlocks.
@@ -558,11 +562,22 @@ func ParseMarkdown(raw string) []ContentBlock {
 	return parseMarkdownLimited(raw, 0)
 }
 
-func parseMarkdownLimited(raw string, limit int) []ContentBlock {
-	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
-	normalized = strings.ReplaceAll(normalized, "\r", "\n")
-	lines := strings.Split(normalized, "\n")
+var headingPrefixes = [3]struct{ mark, kind string }{{"###", KindHeading3}, {"##", KindHeading2}, {"#", KindHeading1}}
 
+func parseHeadingLine(trimmed string) (ContentBlock, bool) {
+	for _, h := range headingPrefixes {
+		if after, ok := strings.CutPrefix(trimmed, h.mark+" "); ok {
+			return ContentBlock{Kind: h.kind, Text: after}, true
+		}
+		if trimmed == h.mark {
+			return ContentBlock{Kind: h.kind}, true
+		}
+	}
+	return ContentBlock{}, false
+}
+
+func parseMarkdownLimited(raw string, limit int) []ContentBlock {
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n"), "\n")
 	var blocks []ContentBlock
 	for i := 0; i < len(lines); {
 		if limit > 0 && len(blocks) >= limit {
@@ -574,8 +589,6 @@ func parseMarkdownLimited(raw string, limit int) []ContentBlock {
 			i++
 			continue
 		}
-
-		// Fenced code block (supports dynamic backtick fence lengths >= 3)
 		if fenceLen, lang, ok := parseOpeningFence(trimmed); ok {
 			i++
 			var codeLines []string
@@ -587,88 +600,42 @@ func parseMarkdownLimited(raw string, limit int) []ContentBlock {
 				codeLines = append(codeLines, lines[i])
 				i++
 			}
-			blocks = append(blocks, ContentBlock{
-				Kind:     KindCode,
-				Text:     strings.Join(codeLines, "\n"),
-				Language: lang,
-			})
+			blocks = append(blocks, ContentBlock{Kind: KindCode, Text: strings.Join(codeLines, "\n"), Language: lang})
 			continue
 		}
-
-		// Divider
 		if trimmed == "---" || trimmed == "***" || trimmed == "___" {
 			blocks = append(blocks, ContentBlock{Kind: KindDivider})
 			i++
 			continue
 		}
-
-		// Headings (including empty headings)
-		if after, ok := strings.CutPrefix(trimmed, "### "); ok {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading3, Text: after})
+		if b, ok := parseHeadingLine(trimmed); ok {
+			blocks = append(blocks, b)
 			i++
 			continue
 		}
-		if trimmed == "###" {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading3})
-			i++
-			continue
-		}
-		if after, ok := strings.CutPrefix(trimmed, "## "); ok {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading2, Text: after})
-			i++
-			continue
-		}
-		if trimmed == "##" {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading2})
-			i++
-			continue
-		}
-		if after, ok := strings.CutPrefix(trimmed, "# "); ok {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading1, Text: after})
-			i++
-			continue
-		}
-		if trimmed == "#" {
-			blocks = append(blocks, ContentBlock{Kind: KindHeading1})
-			i++
-			continue
-		}
-
-		// Todo checklist
 		if todo, ok := parseTodoLine(trimmed); ok {
 			blocks = append(blocks, todo)
 			i++
 			continue
 		}
-
-		// Bullet list
 		if after, ok := cutBulletPrefix(trimmed); ok {
 			blocks = append(blocks, ContentBlock{Kind: KindBullet, Text: after})
 			i++
 			continue
 		}
-
-		// Numbered list
 		if after, ok := stripNumberedPrefix(trimmed); ok {
 			blocks = append(blocks, ContentBlock{Kind: KindNumbered, Text: after})
 			i++
 			continue
 		}
-
-		// Quote or Callout (group consecutive '>' lines)
 		if strings.HasPrefix(trimmed, ">") {
 			var quoteLines []string
-			for i < len(lines) {
+			for ; i < len(lines); i++ {
 				qt := strings.TrimSpace(lines[i])
 				if after, ok := strings.CutPrefix(qt, "> "); ok {
 					quoteLines = append(quoteLines, after)
-					i++
-				} else if qt == ">" {
-					quoteLines = append(quoteLines, "")
-					i++
 				} else if after, ok := strings.CutPrefix(qt, ">"); ok {
 					quoteLines = append(quoteLines, after)
-					i++
 				} else {
 					break
 				}
@@ -680,31 +647,28 @@ func parseMarkdownLimited(raw string, limit int) []ContentBlock {
 			}
 			continue
 		}
-
-		// Paragraph (group consecutive plain lines)
 		paraLines := []string{line}
-		i++
-		for i < len(lines) {
-			next := lines[i]
-			nt := strings.TrimSpace(next)
-			if nt == "" || isBlockStarter(nt) {
+		for i++; i < len(lines); i++ {
+			if nt := strings.TrimSpace(lines[i]); nt == "" || isBlockStarter(nt) {
 				break
 			}
-			paraLines = append(paraLines, next)
-			i++
+			paraLines = append(paraLines, lines[i])
 		}
 		blocks = append(blocks, ContentBlock{Kind: KindParagraph, Text: strings.Join(paraLines, "\n")})
 	}
-
 	return blocks
+}
+
+func prefixedLine(prefix, own string) string {
+	if own == "" {
+		return prefix
+	}
+	return prefix + " " + own
 }
 
 // RenderMarkdown serializes ContentBlocks back into canonical Markdown.
 func RenderMarkdown(blocks []ContentBlock) string {
-	type part struct {
-		kind string
-		text string
-	}
+	type part struct{ kind, text string }
 	parts := make([]part, 0, len(blocks))
 	numberCounter := 0
 
@@ -714,69 +678,35 @@ func RenderMarkdown(blocks []ContentBlock) string {
 		} else {
 			numberCounter = 0
 		}
-
 		// Reading the text back drops these spaces, so storing them would not keep them.
 		own := strings.TrimSpace(b.Text)
 		var rendered string
 		switch b.Kind {
-		case KindParagraph:
-			if own == "" {
-				continue
-			}
-			rendered = own
 		case KindHeading1:
-			if own == "" {
-				rendered = "#"
-			} else {
-				rendered = "# " + own
-			}
+			rendered = prefixedLine("#", own)
 		case KindHeading2:
-			if own == "" {
-				rendered = "##"
-			} else {
-				rendered = "## " + own
-			}
+			rendered = prefixedLine("##", own)
 		case KindHeading3:
-			if own == "" {
-				rendered = "###"
-			} else {
-				rendered = "### " + own
-			}
+			rendered = prefixedLine("###", own)
 		case KindTodo:
 			prefix := "- [ ]"
 			if b.Checked {
 				prefix = "- [x]"
 			}
-			if own != "" {
-				rendered = prefix + " " + own
-			} else {
-				rendered = prefix
-			}
+			rendered = prefixedLine(prefix, own)
 		case KindBullet:
-			if own == "" {
-				rendered = "-"
-			} else {
-				rendered = "- " + own
-			}
+			rendered = prefixedLine("-", own)
 		case KindNumbered:
-			if own == "" {
-				rendered = strconv.Itoa(numberCounter) + "."
-			} else {
-				rendered = strconv.Itoa(numberCounter) + ". " + own
-			}
-		case KindQuote:
-			lines := strings.Split(b.Text, "\n")
-			for i, l := range lines {
-				lines[i] = strings.TrimRightFunc("> "+l, unicode.IsSpace)
-			}
-			rendered = strings.Join(lines, "\n")
-		case KindCallout:
-			if b.Text == "" {
+			rendered = prefixedLine(strconv.Itoa(numberCounter)+".", own)
+		case KindQuote, KindCallout:
+			if b.Kind == KindCallout && b.Text == "" {
 				rendered = "> [!NOTE]"
 			} else {
 				lines := strings.Split(b.Text, "\n")
 				out := make([]string, 0, len(lines)+1)
-				out = append(out, "> [!NOTE]")
+				if b.Kind == KindCallout {
+					out = append(out, "> [!NOTE]")
+				}
 				for _, l := range lines {
 					out = append(out, strings.TrimRightFunc("> "+l, unicode.IsSpace))
 				}
@@ -784,10 +714,7 @@ func RenderMarkdown(blocks []ContentBlock) string {
 			}
 		case KindCode:
 			fence := codeFence(b.Text)
-			open := fence
-			if b.Language != "" {
-				open += b.Language
-			}
+			open := fence + b.Language
 			if b.Text == "" {
 				rendered = open + "\n" + fence
 			} else {
@@ -801,14 +728,13 @@ func RenderMarkdown(blocks []ContentBlock) string {
 			}
 			rendered = own
 		}
-		parts = append(parts, part{kind: b.Kind, text: rendered})
+		parts = append(parts, part{b.Kind, rendered})
 	}
 
 	var buf strings.Builder
 	for i, p := range parts {
 		if i > 0 {
-			prev := parts[i-1].kind
-			if isListKind(prev) && p.kind == prev {
+			if prev := parts[i-1].kind; isListKind(prev) && p.kind == prev {
 				buf.WriteByte('\n')
 			} else {
 				buf.WriteString("\n\n")
@@ -824,21 +750,19 @@ func isListKind(kind string) bool {
 }
 
 func parseTodoLine(trimmed string) (ContentBlock, bool) {
-	for _, prefix := range []string{"- [x] ", "- [X] ", "* [x] ", "* [X] "} {
-		if after, ok := strings.CutPrefix(trimmed, prefix); ok {
-			return ContentBlock{Kind: KindTodo, Text: after, Checked: true}, true
+	for _, tc := range []struct {
+		prefix  string
+		checked bool
+	}{
+		{"- [x]", true}, {"- [X]", true}, {"* [x]", true}, {"* [X]", true},
+		{"- [ ]", false}, {"* [ ]", false},
+	} {
+		if after, ok := strings.CutPrefix(trimmed, tc.prefix+" "); ok {
+			return ContentBlock{Kind: KindTodo, Text: after, Checked: tc.checked}, true
 		}
-	}
-	for _, prefix := range []string{"- [ ] ", "* [ ] "} {
-		if after, ok := strings.CutPrefix(trimmed, prefix); ok {
-			return ContentBlock{Kind: KindTodo, Text: after, Checked: false}, true
+		if trimmed == tc.prefix {
+			return ContentBlock{Kind: KindTodo, Checked: tc.checked}, true
 		}
-	}
-	switch trimmed {
-	case "- [x]", "- [X]", "* [x]", "* [X]":
-		return ContentBlock{Kind: KindTodo, Checked: true}, true
-	case "- [ ]", "* [ ]":
-		return ContentBlock{Kind: KindTodo, Checked: false}, true
 	}
 	return ContentBlock{}, false
 }
@@ -848,21 +772,17 @@ func parseOpeningFence(trimmed string) (int, string, bool) {
 	for count < len(trimmed) && trimmed[count] == '`' {
 		count++
 	}
-	if count < 3 {
+	if count < 3 || strings.ContainsRune(trimmed[count:], '`') {
 		return 0, "", false
 	}
-	rest := trimmed[count:]
-	if strings.ContainsRune(rest, '`') {
-		return 0, "", false
-	}
-	return count, strings.TrimSpace(rest), true
+	return count, strings.TrimSpace(trimmed[count:]), true
 }
 
 func isClosingFence(trimmed string, openLen int) bool {
 	if len(trimmed) < openLen {
 		return false
 	}
-	for i := 0; i < len(trimmed); i++ {
+	for i := range len(trimmed) {
 		if trimmed[i] != '`' {
 			return false
 		}
@@ -871,34 +791,27 @@ func isClosingFence(trimmed string, openLen int) bool {
 }
 
 func codeFence(text string) string {
-	maxRun := 0
-	run := 0
-	for i := 0; i < len(text); i++ {
+	maxRun, run := 0, 0
+	for i := range len(text) {
 		if text[i] == '`' {
-			run++
-			if run > maxRun {
+			if run++; run > maxRun {
 				maxRun = run
 			}
 		} else {
 			run = 0
 		}
 	}
-	fenceLen := 3
-	if maxRun+1 > fenceLen {
-		fenceLen = maxRun + 1
-	}
-	return strings.Repeat("`", fenceLen)
+	return strings.Repeat("`", max(3, maxRun+1))
 }
 
 func cutBulletPrefix(trimmed string) (string, bool) {
-	for _, prefix := range []string{"- ", "* ", "• "} {
-		if after, ok := strings.CutPrefix(trimmed, prefix); ok {
+	for _, prefix := range []string{"-", "*", "•"} {
+		if after, ok := strings.CutPrefix(trimmed, prefix+" "); ok {
 			return after, true
 		}
-	}
-	switch trimmed {
-	case "-", "*", "•":
-		return "", true
+		if trimmed == prefix {
+			return "", true
+		}
 	}
 	return "", false
 }
@@ -908,7 +821,7 @@ func stripNumberedPrefix(trimmed string) (string, bool) {
 	if dot <= 0 {
 		return "", false
 	}
-	for i := 0; i < dot; i++ {
+	for i := range dot {
 		if trimmed[i] < '0' || trimmed[i] > '9' {
 			return "", false
 		}
@@ -932,8 +845,7 @@ func parseCalloutLines(lines []string) (string, bool) {
 			return strings.Join(lines[1:], "\n"), true
 		}
 		if after, ok := strings.CutPrefix(first, marker+" "); ok {
-			rest := append([]string{after}, lines[1:]...)
-			return strings.Join(rest, "\n"), true
+			return strings.Join(append([]string{after}, lines[1:]...), "\n"), true
 		}
 	}
 	return "", false
@@ -943,10 +855,10 @@ func isBlockStarter(trimmed string) bool {
 	if _, _, ok := parseOpeningFence(trimmed); ok {
 		return true
 	}
-	if trimmed == "---" || trimmed == "***" || trimmed == "___" ||
-		trimmed == "#" || trimmed == "##" || trimmed == "###" ||
-		strings.HasPrefix(trimmed, "# ") || strings.HasPrefix(trimmed, "## ") || strings.HasPrefix(trimmed, "### ") ||
-		strings.HasPrefix(trimmed, ">") {
+	if trimmed == "---" || trimmed == "***" || trimmed == "___" || strings.HasPrefix(trimmed, ">") {
+		return true
+	}
+	if _, ok := parseHeadingLine(trimmed); ok {
 		return true
 	}
 	if _, ok := parseTodoLine(trimmed); ok {
@@ -976,10 +888,7 @@ func plainLine(value string, limit int) bool {
 }
 
 func validText(value string, limit int) bool {
-	if !utf8.ValidString(value) || len(value) > limit {
-		return false
-	}
-	return !strings.ContainsRune(value, 0)
+	return utf8.ValidString(value) && len(value) <= limit && !strings.ContainsRune(value, 0)
 }
 
 func multilineText(value string, limit int) bool {
@@ -998,7 +907,7 @@ func validTriggerPrefix(prefix string) bool {
 	if len(prefix) < 1 || len(prefix) > 2 {
 		return false
 	}
-	for i := 0; i < len(prefix); i++ {
+	for i := range len(prefix) {
 		if prefix[i] < 0x21 || prefix[i] > 0x7e {
 			return false
 		}

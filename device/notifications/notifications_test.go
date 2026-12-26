@@ -14,32 +14,57 @@ import (
 	"testing"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestRepeatIsOptionalAndOnlyValidForSchedules(t *testing.T) {
 	request := Request{Operation: Schedule, Identifier: "notes:1", Title: "Reminder", Route: "/notes/1", Date: "2028-02-29", Time: "09:00"}
 	for _, repeat := range []Repeat{"", RepeatEvery24Hours, RepeatEvery7Days} {
 		request.Repeat = repeat
-		if err := request.Validate(); err != nil {
-			t.Fatalf("repeat %q: %v", repeat, err)
-		}
+		mustErrf(t, request.Validate(), "repeat %q", repeat)
 		data, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if repeat == "" && strings.Contains(string(data), `"repeat"`) {
-			t.Fatalf("one-shot request includes repeat: %s", data)
-		}
-		if strings.Contains(string(data), `"actions"`) {
-			t.Fatalf("plain request includes actions: %s", data)
-		}
+		mustErr(t, err)
+		mustErrIf(t, repeat == "" && strings.Contains(string(data), `"repeat"`), "one-shot request includes repeat: %s", data)
+		mustErrIf(t, strings.Contains(string(data), `"actions"`), "plain request includes actions: %s", data)
 		var decoded Request
 		if err := json.Unmarshal(data, &decoded); err != nil || !reflect.DeepEqual(decoded, request) {
 			t.Fatalf("request round trip: %+v, %v", decoded, err)
 		}
 	}
 	request.Repeat = Repeat("every-minute")
-	if request.Validate() == nil {
-		t.Fatal("accepted unsupported interval")
-	}
+	mustErrIf(t, request.Validate() == nil, "accepted unsupported interval")
 	for _, operation := range []string{Cancel, Status} {
 		if err := (Request{Operation: operation, Identifier: request.Identifier, Repeat: RepeatEvery24Hours}).Validate(); err == nil {
 			t.Fatalf("%s accepted repeat", operation)
@@ -57,25 +82,19 @@ func TestActionsAreBoundedAndOnlyValidForSchedules(t *testing.T) {
 	for count := 1; count <= MaxActions; count++ {
 		request := base
 		request.Actions = allActions[:count]
-		if err := request.Validate(); err != nil {
-			t.Fatalf("%d actions rejected: %v", count, err)
-		}
+		mustErrf(t, request.Validate(), "%d actions rejected", count)
 		data, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		var decoded Request
 		if err := json.Unmarshal(data, &decoded); err != nil || !reflect.DeepEqual(decoded, request) {
 			t.Fatalf("%d actions round trip: %+v, %v", count, decoded, err)
 		}
 	}
-
 	for _, operation := range []string{Cancel, Status} {
 		if err := (Request{Operation: operation, Identifier: base.Identifier, Actions: allActions[:1]}).Validate(); err == nil {
 			t.Fatalf("%s accepted actions", operation)
 		}
 	}
-
 	for _, tc := range []struct {
 		name    string
 		actions []Action
@@ -111,13 +130,9 @@ func TestActionsAreBoundedAndOnlyValidForSchedules(t *testing.T) {
 
 func TestRequestShapeAndDeviceLocalCalendar(t *testing.T) {
 	valid := Request{Operation: Schedule, Identifier: "notes:owned.note-1", Title: "Reminder", Body: "Body\nline", Route: "/notes/1", Date: "2028-02-29", Time: "23:59"}
-	if err := valid.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Validate())
 	for _, operation := range []string{Cancel, Status} {
-		if err := (Request{Operation: operation, Identifier: valid.Identifier}).Validate(); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, (Request{Operation: operation, Identifier: valid.Identifier}).Validate())
 	}
 	for _, mutate := range []func(*Request){
 		func(value *Request) { value.Operation = "permission" },
@@ -133,9 +148,7 @@ func TestRequestShapeAndDeviceLocalCalendar(t *testing.T) {
 	} {
 		invalid := valid
 		mutate(&invalid)
-		if invalid.Validate() == nil {
-			t.Fatalf("invalid reminder accepted: %+v", invalid)
-		}
+		mustErrIf(t, invalid.Validate() == nil, "invalid reminder accepted: %+v", invalid)
 	}
 	valid.Date = "2000-01-01"
 	if err := valid.Validate(); err != nil {
@@ -155,37 +168,27 @@ func TestNotificationReplyInputAndBadge(t *testing.T) {
 		if count == 0 {
 			data, err := json.Marshal(request)
 			var decoded Request
-			if err != nil || json.Unmarshal(data, &decoded) != nil || !reflect.DeepEqual(decoded, request) {
-				t.Fatalf("lost explicit zero or input: %s", data)
-			}
+			mustErrIf(t, err != nil || json.Unmarshal(data, &decoded) != nil || !reflect.DeepEqual(decoded, request), "lost explicit zero or input: %s", data)
 		}
 	}
 	request.BadgeCount = nil
 	for _, operation := range []string{Status, Cancel} {
-		if (Request{Operation: operation, Identifier: request.Identifier, BadgeCount: new(int)}).Validate() == nil {
-			t.Fatalf("%s accepted badge", operation)
-		}
+		mustErrIf(t, (Request{Operation: operation, Identifier: request.Identifier, BadgeCount: new(int)}).Validate() == nil, "%s accepted badge", operation)
 	}
 	for _, invalid := range []ReplyInput{
 		{}, {Placeholder: "\u00a0"}, {Placeholder: "bad\n"}, {Placeholder: "\xff"},
 		{Placeholder: strings.Repeat("\u00e9", 25)}, {Placeholder: "Reply", MaxBytes: -1}, {Placeholder: "Reply", MaxBytes: MaxReplyBytes + 1},
 	} {
 		request.Actions[0].Reply = &invalid
-		if request.Validate() == nil {
-			t.Fatal("accepted invalid input")
-		}
+		mustErrIf(t, request.Validate() == nil, "accepted invalid input")
 	}
 	request.Actions[0].Reply = &ReplyInput{Placeholder: "Reply"}
-	if err := request.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, request.Validate())
 }
 
 func TestNotificationReplyBoundsAndRedaction(t *testing.T) {
 	valid := Reply{Identifier: "messages:1", ActionID: "reply", Route: "/messages/1", Text: strings.Repeat("\U0001f642", MaxReplyBytes/4)}
-	if err := valid.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Validate())
 	for _, mutate := range []func(*Reply){
 		func(r *Reply) { r.Identifier = "bad/id" },
 		func(r *Reply) { r.ActionID = " " },
@@ -214,9 +217,7 @@ func makeTestPNG(t *testing.T, width, height int) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	img.Set(0, 0, color.RGBA{R: 0x22, G: 0x66, B: 0xaa, A: 0xff})
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, png.Encode(&buf, img))
 	return buf.Bytes()
 }
 
@@ -225,9 +226,7 @@ func makeTestJPEG(t *testing.T, width, height int) []byte {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	img.Set(0, 0, color.RGBA{R: 0xaa, G: 0x44, B: 0x22, A: 0xff})
 	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}))
 	return buf.Bytes()
 }
 
@@ -237,8 +236,8 @@ func makePNGHeaderOnly(width, height uint32) []byte {
 	var ihdr [13]byte
 	binary.BigEndian.PutUint32(ihdr[0:4], width)
 	binary.BigEndian.PutUint32(ihdr[4:8], height)
-	ihdr[8] = 8 // bit depth
-	ihdr[9] = 2 // RGB
+	ihdr[8] = 8
+	ihdr[9] = 2
 	var length [4]byte
 	binary.BigEndian.PutUint32(length[:], 13)
 	buf.Write(length[:])
@@ -263,17 +262,9 @@ func TestNotificationAttachmentValidationAndRoundTrip(t *testing.T) {
 		Date:       "2030-06-15",
 		Time:       "14:30",
 	}
-
-	// Plain schedule omits attachment on the wire.
 	plainWire, err := json.Marshal(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(plainWire), `"attachment"`) {
-		t.Fatalf("plain request includes attachment: %s", plainWire)
-	}
-
-	// Valid PNG and JPEG attachments (with and without AltText) validate and round-trip.
+	mustErr(t, err)
+	mustErrIf(t, strings.Contains(string(plainWire), `"attachment"`), "plain request includes attachment: %s", plainWire)
 	for _, tc := range []struct {
 		name       string
 		attachment Attachment
@@ -288,47 +279,25 @@ func TestNotificationAttachmentValidationAndRoundTrip(t *testing.T) {
 			req := base
 			att := tc.attachment
 			req.Attachment = &att
-			if err := req.Validate(); err != nil {
-				t.Fatalf("valid attachment rejected: %v", err)
-			}
+			mustErrf(t, req.Validate(), "valid attachment rejected")
 			encoded, err := json.Marshal(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !tc.wantAlt && strings.Contains(string(encoded), `"altText"`) {
-				t.Fatalf("empty altText was not omitted: %s", encoded)
-			}
+			mustErr(t, err)
+			mustErrIf(t, !tc.wantAlt && strings.Contains(string(encoded), `"altText"`), "empty altText was not omitted: %s", encoded)
 			var decoded Request
-			if err := json.Unmarshal(encoded, &decoded); err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, json.Unmarshal(encoded, &decoded))
 			if !reflect.DeepEqual(decoded, req) {
 				t.Fatalf("round trip mismatch:\ngot:  %+v\nwant: %+v", decoded.Attachment, req.Attachment)
 			}
 		})
 	}
-
-	// Cancel and Status reject attachments.
 	for _, op := range []string{Cancel, Status} {
-		req := Request{
-			Operation:  op,
-			Identifier: base.Identifier,
-			Attachment: &Attachment{MediaType: "image/png", Data: pngBytes},
-		}
-		if req.Validate() == nil {
-			t.Fatalf("%s accepted attachment", op)
-		}
+		req := Request{Operation: op, Identifier: base.Identifier, Attachment: &Attachment{MediaType: "image/png", Data: pngBytes}}
+		mustErrIf(t, req.Validate() == nil, "%s accepted attachment", op)
 	}
-
-	// Oversized payload (> MaxAttachmentBytes).
 	oversizedPNG := make([]byte, MaxAttachmentBytes+1)
 	copy(oversizedPNG, pngBytes)
-
-	// Truncated PNG (valid header + IHDR, missing IDAT/IEND).
 	truncatedPNG := makePNGHeaderOnly(4, 4)
-	// Truncated JPEG (valid SOI + partial data).
 	truncatedJPEG := append([]byte(nil), jpegBytes[:len(jpegBytes)/2]...)
-
 	for _, tc := range []struct {
 		name       string
 		attachment Attachment
@@ -363,9 +332,7 @@ func TestNotificationAttachmentValidationAndRoundTrip(t *testing.T) {
 			if err == nil {
 				t.Fatalf("invalid attachment accepted: %s", tc.name)
 			}
-			if strings.Contains(err.Error(), "secret") {
-				t.Fatalf("error disclosed alt text: %v", err)
-			}
+			mustErrIf(t, strings.Contains(err.Error(), "secret"), "error disclosed alt text: %v", err)
 		})
 	}
 }

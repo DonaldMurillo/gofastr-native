@@ -9,35 +9,60 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 )
 
-func audioEventHello(t *testing.T, runtime *Runtime, renderer string, lifecycle bool, operations ...string) Reply {
+func audioEventHello(t *testing.T, rt *Runtime, renderer string, lifecycle bool, ops ...string) Reply {
 	t.Helper()
 	hello := Hello{
 		Minimum: 1, Maximum: 1, Renderer: renderer,
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable,
-			CapabilityAudio: SupportAvailable, CapabilityNetwork: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityNetwork: {network.Status, network.Observe},
-		},
+		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityAudio: SupportAvailable, CapabilityNetwork: SupportAvailable},
+		Operations:   map[Capability][]string{CapabilityNetwork: {network.Status, network.Observe}},
 	}
 	if lifecycle {
 		hello.Capabilities[CapabilityLifecycle] = SupportAvailable
 	}
-	if len(operations) > 0 {
-		hello.Operations[CapabilityAudio] = operations
+	if len(ops) > 0 {
+		hello.Operations[CapabilityAudio] = ops
 	}
-	reply := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: &hello})
+	reply := serviceCommand(t, context.Background(), rt, Command{Kind: "hello", Hello: &hello})
 	if reply.Error != nil {
 		t.Fatal(reply.Error)
 	}
 	return reply
 }
 
+func assertAudioWatch(t *testing.T, reply Reply, watch *NetworkWatch, active bool, label string) uint64 {
+	t.Helper()
+	if reply.Error != nil || watch == nil || watch.Active != active {
+		t.Fatalf("%s = %+v, want active %v", label, reply, active)
+	}
+	return watch.Generation
+}
+
+func assertAudioErrCode(t *testing.T, reply Reply, want, label string) {
+	t.Helper()
+	code := ""
+	if reply.Error != nil {
+		code = reply.Error.Code
+	}
+	if code != want {
+		t.Fatalf("%s = %+v, want error %q", label, reply, want)
+	}
+}
+
+func waitAudioInterest(t *testing.T, send func(Command) Reply, kind string, gen uint64) <-chan Reply {
+	t.Helper()
+	done := make(chan Reply, 1)
+	go func() { done <- send(Command{Kind: kind, EventGeneration: gen}) }()
+	synctest.Wait()
+	noEvent(t, done)
+	return done
+}
+
 func TestAppEventsAudioDiscovery(t *testing.T) {
 	events, closed := new(AppEvents), new(AppEvents)
 	t.Cleanup(events.Close)
 	closed.Close()
+	allObs := []string{audio.ObserveRoute, audio.ObserveInterruptions}
+	allRec := []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions}
 	for _, tc := range []struct {
 		name, renderer                 string
 		events                         *AppEvents
@@ -46,49 +71,41 @@ func TestAppEventsAudioDiscovery(t *testing.T) {
 		wantRecord, wantRoute, wantInt Support
 		routeError, interruptionError  string
 	}{
-		{"full with record", "android", events, true, []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions}, SupportAvailable, SupportAvailable, SupportAvailable, "", ""},
-		{"observe only", "android", events, true, []string{audio.ObserveRoute, audio.ObserveInterruptions}, SupportUnavailable, SupportAvailable, SupportAvailable, "", ""},
+		{"full with record", "android", events, true, allRec, SupportAvailable, SupportAvailable, SupportAvailable, "", ""},
+		{"observe only", "android", events, true, allObs, SupportUnavailable, SupportAvailable, SupportAvailable, "", ""},
 		{"route only", "android", events, true, []string{audio.ObserveRoute}, SupportUnavailable, SupportAvailable, SupportUnavailable, "", "unsupported"},
 		{"interruptions only", "android", events, true, []string{audio.ObserveInterruptions}, SupportUnavailable, SupportUnavailable, SupportAvailable, "unsupported", ""},
 		{"legacy Android", "android", events, true, nil, SupportUnavailable, SupportUnavailable, SupportUnavailable, "unsupported", "unsupported"},
-		{"no lifecycle", "android", events, false, []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions}, SupportAvailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
-		{"no owner", "android", nil, true, []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions}, SupportAvailable, SupportUnavailable, SupportUnavailable, "unsupported", "unsupported"},
-		{"closed owner", "android", closed, true, []string{audio.Record, audio.ObserveRoute, audio.ObserveInterruptions}, SupportAvailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
-		{"UIKit", "uikit", events, true, []string{audio.ObserveRoute, audio.ObserveInterruptions}, SupportUnavailable, SupportUnavailable, SupportUnavailable, "unsupported", "unsupported"},
-		{"WebView", "webview", events, true, []string{audio.ObserveRoute, audio.ObserveInterruptions}, SupportUnavailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
+		{"no lifecycle", "android", events, false, allRec, SupportAvailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
+		{"no owner", "android", nil, true, allRec, SupportAvailable, SupportUnavailable, SupportUnavailable, "unsupported", "unsupported"},
+		{"closed owner", "android", closed, true, allRec, SupportAvailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
+		{"UIKit", "uikit", events, true, allObs, SupportUnavailable, SupportUnavailable, SupportUnavailable, "unsupported", "unsupported"},
+		{"WebView", "webview", events, true, allObs, SupportUnavailable, SupportUnavailable, SupportUnavailable, "expired", "expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			runtime := eventRuntime(t, tc.events, nil)
-			hello := audioEventHello(t, runtime, tc.renderer, tc.lifecycle, tc.operations...)
-			if got := hello.Contract.OperationSupport(CapabilityAudio, audio.Record); got != tc.wantRecord {
-				t.Fatalf("record support = %q, want %q", got, tc.wantRecord)
-			}
-			if got := hello.Contract.OperationSupport(CapabilityAudio, audio.ObserveRoute); got != tc.wantRoute {
-				t.Fatalf("route observation support = %q, want %q", got, tc.wantRoute)
-			}
-			if got := hello.Contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions); got != tc.wantInt {
-				t.Fatalf("interruption observation support = %q, want %q", got, tc.wantInt)
-			}
-			wantAudioEvents := tc.wantRoute == SupportAvailable || tc.wantInt == SupportAvailable
-			if hello.AudioEvents != wantAudioEvents {
-				t.Fatalf("AudioEvents handshake = %t, want %t", hello.AudioEvents, wantAudioEvents)
-			}
-			routeReply := sendAppEvent(runtime, hello.Connection, Command{Kind: "audio-route-interest"})
-			if tc.routeError == "" {
-				if routeReply.Error != nil || routeReply.AudioRouteWatch == nil || routeReply.AudioRouteWatch.Active {
-					t.Fatalf("discovery started route observation: %+v", routeReply)
+			rt := eventRuntime(t, tc.events, nil)
+			hello := audioEventHello(t, rt, tc.renderer, tc.lifecycle, tc.operations...)
+			for _, chk := range []struct {
+				op   string
+				want Support
+			}{{audio.Record, tc.wantRecord}, {audio.ObserveRoute, tc.wantRoute}, {audio.ObserveInterruptions, tc.wantInt}} {
+				if got := hello.Contract.OperationSupport(CapabilityAudio, chk.op); got != chk.want {
+					t.Fatalf("%s support = %q, want %q", chk.op, got, chk.want)
 				}
-			} else if routeReply.AudioRouteWatch != nil || routeReply.Error == nil || routeReply.Error.Code != tc.routeError {
-				t.Fatalf("route interest = %+v, want %q", routeReply, tc.routeError)
 			}
-			intReply := sendAppEvent(runtime, hello.Connection, Command{Kind: "audio-interruption-interest"})
-			if tc.interruptionError == "" {
-				if intReply.Error != nil || intReply.AudioInterruptionWatch == nil || intReply.AudioInterruptionWatch.Active {
-					t.Fatalf("discovery started interruption observation: %+v", intReply)
+			if want := tc.wantRoute == SupportAvailable || tc.wantInt == SupportAvailable; hello.AudioEvents != want {
+				t.Fatalf("AudioEvents handshake = %t, want %t", hello.AudioEvents, want)
+			}
+			checkInterest := func(kind, wantErr string, watch func(Reply) *NetworkWatch) {
+				r := sendAppEvent(rt, hello.Connection, Command{Kind: kind})
+				if wantErr == "" {
+					assertAudioWatch(t, r, watch(r), false, kind)
+				} else if watch(r) != nil || r.Error == nil || r.Error.Code != wantErr {
+					t.Fatalf("%s = %+v, want %q", kind, r, wantErr)
 				}
-			} else if intReply.AudioInterruptionWatch != nil || intReply.Error == nil || intReply.Error.Code != tc.interruptionError {
-				t.Fatalf("interruption interest = %+v, want %q", intReply, tc.interruptionError)
 			}
+			checkInterest("audio-route-interest", tc.routeError, func(r Reply) *NetworkWatch { return (*NetworkWatch)(r.AudioRouteWatch) })
+			checkInterest("audio-interruption-interest", tc.interruptionError, func(r Reply) *NetworkWatch { return (*NetworkWatch)(r.AudioInterruptionWatch) })
 		})
 	}
 }
@@ -97,30 +114,14 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := new(AppEvents)
 		defer events.Close()
-		runtime := eventRuntime(t, events, nil)
-		hello := audioEventHello(t, runtime, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
-		send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
-		watch := func(reply Reply, active bool) uint64 {
-			t.Helper()
-			if reply.Error != nil || reply.AudioRouteWatch == nil || reply.AudioRouteWatch.Active != active {
-				t.Fatalf("audio route interest = %+v, want active %v", reply, active)
-			}
-			return reply.AudioRouteWatch.Generation
+		rt := eventRuntime(t, events, nil)
+		hello := audioEventHello(t, rt, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
+		send := func(c Command) Reply { return sendAppEvent(rt, hello.Connection, c) }
+		watch := func(r Reply, active bool) uint64 {
+			return assertAudioWatch(t, r, (*NetworkWatch)(r.AudioRouteWatch), active, "audio route interest")
 		}
-		wait := func(generation uint64) <-chan Reply {
-			t.Helper()
-			done := make(chan Reply, 1)
-			go func() { done <- send(Command{Kind: "audio-route-interest", EventGeneration: generation}) }()
-			synctest.Wait()
-			noEvent(t, done)
-			return done
-		}
-		change := func(generation uint64, route *audio.Route, code string) {
-			t.Helper()
-			reply := send(Command{Kind: "audio-route-change", EventGeneration: generation, AudioRouteChange: route})
-			if code == "" && reply.Error != nil || code != "" && (reply.Error == nil || reply.Error.Code != code) {
-				t.Fatalf("audio route change = %+v, want error %q", reply, code)
-			}
+		change := func(gen uint64, route *audio.Route, code string) {
+			assertAudioErrCode(t, send(Command{Kind: "audio-route-change", EventGeneration: gen, AudioRouteChange: route}), code, "audio route change")
 		}
 		needRoute := func(ch <-chan audio.Route, want audio.Route) audio.Route {
 			t.Helper()
@@ -143,10 +144,8 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		gen := watch(send(Command{Kind: "audio-route-interest"}), true)
 
-		// Route demand does not activate interruption or network watches.
-		if other := send(Command{Kind: "audio-interruption-interest"}); other.Error != nil || other.AudioInterruptionWatch == nil || other.AudioInterruptionWatch.Active {
-			t.Fatalf("route demand affected interruption watch: %+v", other)
-		}
+		otherInt := send(Command{Kind: "audio-interruption-interest"})
+		assertAudioWatch(t, otherInt, (*NetworkWatch)(otherInt.AudioInterruptionWatch), false, "interruption watch")
 		if other := send(Command{Kind: "network-interest"}); other.Error != nil || other.NetworkWatch == nil || other.NetworkWatch.Active {
 			t.Fatalf("route demand affected network watch: %+v", other)
 		}
@@ -154,16 +153,12 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		speaker := audio.Route{Outputs: []audio.OutputKind{audio.OutputSpeaker}}
 		bt := audio.Route{Outputs: []audio.OutputKind{audio.OutputSpeaker, audio.OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: true}
 		wired := audio.Route{Outputs: []audio.OutputKind{audio.OutputWiredHeadphones}, HasExternalOutput: true}
-		invalid := audio.Route{Outputs: []audio.OutputKind{"user-airpods"}}
-		inconsistent := audio.Route{Outputs: []audio.OutputKind{audio.OutputBluetoothA2DP}, BluetoothActive: false, HasExternalOutput: true}
-
 		change(gen, nil, "invalid_request")
-		change(gen, &invalid, "invalid_request")
-		change(gen, &inconsistent, "invalid_request")
+		change(gen, &audio.Route{Outputs: []audio.OutputKind{"user-airpods"}}, "invalid_request")
+		change(gen, &audio.Route{Outputs: []audio.OutputKind{audio.OutputBluetoothA2DP}, HasExternalOutput: true}, "invalid_request")
 
 		change(gen, &speaker, "")
 		received := needRoute(routes, speaker)
-		// Mutating caller slice must not corrupt stored route.
 		received.Outputs[0] = audio.OutputOther
 		change(gen, &speaker, "")
 		noEvent(t, routes)
@@ -173,19 +168,15 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		cancelSecond()
 		closedEvents(t, second)
 
-		// Slow reader receives newest pending snapshot.
 		change(gen, &bt, "")
 		change(gen, &wired, "")
 		needRoute(routes, wired)
 
-		waiting := wait(gen)
-		if reply := send(Command{Kind: "audio-route-interest", EventGeneration: gen}); reply.Error == nil || reply.Error.Code != "pending" {
-			t.Fatalf("admitted overlapping route interest: %+v", reply)
-		}
+		waiting := waitAudioInterest(t, send, "audio-route-interest", gen)
+		assertAudioErrCode(t, send(Command{Kind: "audio-route-interest", EventGeneration: gen}), "pending", "overlapping route interest")
 		change(gen, &bt, "")
 		send(Command{Kind: "lifecycle", Lifecycle: Background})
-		bg := watch(needInterestReply(t, waiting, "background"), false)
-		if bg == gen {
+		if bg := watch(needInterestReply(t, waiting, "background"), false); bg == gen {
 			t.Fatal("background did not revoke route generation")
 		}
 		noEvent(t, routes)
@@ -198,7 +189,7 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		change(resumed, &wired, "")
 		needRoute(routes, wired)
 
-		waiting = wait(resumed)
+		waiting = waitAudioInterest(t, send, "audio-route-interest", resumed)
 		change(resumed, &speaker, "")
 		cancel()
 		cancel()
@@ -209,11 +200,11 @@ func TestAppEventsAudioRouteDemandAndDelivery(t *testing.T) {
 		}
 		change(resumed, &bt, "stale")
 
-		waiting = wait(stopped)
+		waiting = waitAudioInterest(t, send, "audio-route-interest", stopped)
 		routes, _ = events.SubscribeAudioRoute()
 		noEvent(t, routes)
 		resub := watch(needInterestReply(t, waiting, "resubscribe"), true)
-		waiting = wait(resub)
+		waiting = waitAudioInterest(t, send, "audio-route-interest", resub)
 		change(resub, &bt, "")
 		send(Command{Kind: "events-close"})
 		needExpiredInterest(t, waiting)
@@ -228,30 +219,14 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		events := new(AppEvents)
 		defer events.Close()
-		runtime := eventRuntime(t, events, nil)
-		hello := audioEventHello(t, runtime, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
-		send := func(command Command) Reply { return sendAppEvent(runtime, hello.Connection, command) }
-		watch := func(reply Reply, active bool) uint64 {
-			t.Helper()
-			if reply.Error != nil || reply.AudioInterruptionWatch == nil || reply.AudioInterruptionWatch.Active != active {
-				t.Fatalf("audio interruption interest = %+v, want active %v", reply, active)
-			}
-			return reply.AudioInterruptionWatch.Generation
+		rt := eventRuntime(t, events, nil)
+		hello := audioEventHello(t, rt, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
+		send := func(c Command) Reply { return sendAppEvent(rt, hello.Connection, c) }
+		watch := func(r Reply, active bool) uint64 {
+			return assertAudioWatch(t, r, (*NetworkWatch)(r.AudioInterruptionWatch), active, "audio interruption interest")
 		}
-		wait := func(generation uint64) <-chan Reply {
-			t.Helper()
-			done := make(chan Reply, 1)
-			go func() { done <- send(Command{Kind: "audio-interruption-interest", EventGeneration: generation}) }()
-			synctest.Wait()
-			noEvent(t, done)
-			return done
-		}
-		change := func(generation uint64, event *audio.Interruption, code string) {
-			t.Helper()
-			reply := send(Command{Kind: "audio-interruption-change", EventGeneration: generation, AudioInterruptionChange: event})
-			if code == "" && reply.Error != nil || code != "" && (reply.Error == nil || reply.Error.Code != code) {
-				t.Fatalf("audio interruption change = %+v, want error %q", reply, code)
-			}
+		change := func(gen uint64, ev *audio.Interruption, code string) {
+			assertAudioErrCode(t, send(Command{Kind: "audio-interruption-change", EventGeneration: gen, AudioInterruptionChange: ev}), code, "audio interruption change")
 		}
 
 		interruptions, cancel := events.SubscribeAudioInterruptions()
@@ -270,56 +245,49 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		duck := audio.Interruption{Kind: audio.InterruptionDuck, Reason: audio.InterruptionReasonDuck}
 		unduck := audio.Interruption{Kind: audio.InterruptionUnduck, Reason: audio.InterruptionReasonRegained}
 		beganLoss := audio.Interruption{Kind: audio.InterruptionBegan, Reason: audio.InterruptionReasonLoss}
-		invalid := audio.Interruption{Kind: audio.InterruptionBegan, Reason: audio.InterruptionReasonTransient, ShouldResume: true}
-
 		change(gen, nil, "invalid_request")
-		change(gen, &invalid, "invalid_request")
+		change(gen, &audio.Interruption{Kind: audio.InterruptionBegan, Reason: audio.InterruptionReasonTransient, ShouldResume: true}, "invalid_request")
 
-		// Rapid back-to-back transitions stay ordered.
 		change(gen, &beganTransient, "")
 		change(gen, &endedResume, "")
 		needEvent(t, interruptions, beganTransient)
 		needEvent(t, interruptions, endedResume)
 
-		// New subscriber does not receive past historical interruptions.
 		second, cancelSecond := events.SubscribeAudioInterruptions()
 		noEvent(t, second)
 		change(gen, &duck, "")
 		change(gen, &unduck, "")
-		needEvent(t, interruptions, duck)
-		needEvent(t, interruptions, unduck)
-		needEvent(t, second, duck)
-		needEvent(t, second, unduck)
+		for _, ch := range []<-chan audio.Interruption{interruptions, second} {
+			needEvent(t, ch, duck)
+			needEvent(t, ch, unduck)
+		}
 		cancelSecond()
 		closedEvents(t, second)
 
-		// Bounded buffer drops oldest unread without blocking.
-		for i := 0; i < audioInterruptionBuffer+3; i++ {
+		for i := range audioInterruptionBuffer + 3 {
 			ev := beganTransient
 			if i == audioInterruptionBuffer+2 {
 				ev = beganLoss
 			}
 			change(gen, &ev, "")
 		}
-		var drained []audio.Interruption
-		for i := 0; i < audioInterruptionBuffer; i++ {
+		var last audio.Interruption
+		for i := range audioInterruptionBuffer {
 			select {
-			case ev := <-interruptions:
-				drained = append(drained, ev)
+			case last = <-interruptions:
 			default:
 				t.Fatalf("expected %d buffered interruptions, got %d", audioInterruptionBuffer, i)
 			}
 		}
-		if drained[len(drained)-1] != beganLoss {
-			t.Fatalf("newest buffered interruption = %+v, want %+v", drained[len(drained)-1], beganLoss)
+		if last != beganLoss {
+			t.Fatalf("newest buffered interruption = %+v, want %+v", last, beganLoss)
 		}
 		noEvent(t, interruptions)
 
-		waiting := wait(gen)
+		waiting := waitAudioInterest(t, send, "audio-interruption-interest", gen)
 		change(gen, &beganLoss, "")
 		send(Command{Kind: "lifecycle", Lifecycle: Background})
-		bg := watch(needInterestReply(t, waiting, "background"), false)
-		if bg == gen {
+		if bg := watch(needInterestReply(t, waiting, "background"), false); bg == gen {
 			t.Fatal("background did not revoke interruption generation")
 		}
 		noEvent(t, interruptions)
@@ -328,7 +296,7 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		send(Command{Kind: "lifecycle", Lifecycle: Foreground})
 		send(Command{Kind: "audio-visibility", Lifecycle: Foreground})
 		resumed := watch(send(Command{Kind: "audio-interruption-interest"}), true)
-		waiting = wait(resumed)
+		waiting = waitAudioInterest(t, send, "audio-interruption-interest", resumed)
 		change(resumed, &beganTransient, "")
 		cancel()
 		cancel()
@@ -339,10 +307,10 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 		}
 		change(resumed, &endedResume, "stale")
 
-		waiting = wait(stopped)
+		waiting = waitAudioInterest(t, send, "audio-interruption-interest", stopped)
 		interruptions, _ = events.SubscribeAudioInterruptions()
 		active := watch(needInterestReply(t, waiting, "resubscribe"), true)
-		waiting = wait(active)
+		waiting = waitAudioInterest(t, send, "audio-interruption-interest", active)
 		change(active, &beganLoss, "")
 		events.Close()
 		needExpiredInterest(t, waiting)
@@ -352,123 +320,107 @@ func TestAppEventsAudioInterruptionDemandAndDelivery(t *testing.T) {
 }
 
 func TestAppEventsAudioPauseWhileScreenOpens(t *testing.T) {
-	synctest.Test(t, testAppEventsAudioPauseWhileScreenOpens)
-}
-
-func testAppEventsAudioPauseWhileScreenOpens(t *testing.T) {
-	events := new(AppEvents)
-	defer events.Close()
-	entered, subscribe := make(chan struct{}), make(chan struct{})
-	var pausedRoutes <-chan audio.Route
-	var pausedInterruptions <-chan audio.Interruption
-	app, err := New("/", Route{Path: "/", Screen: func(ctx context.Context, _ Request) (Screen, error) {
-		close(entered)
-		select {
-		case <-subscribe:
-		case <-ctx.Done():
-			return Screen{}, ctx.Err()
-		}
-		pausedRoutes, _ = events.SubscribeAudioRoute()
-		pausedInterruptions, _ = events.SubscribeAudioInterruptions()
-		return Screen{Title: "Home", Text: "Audio"}, nil
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := NewRuntime(app, RuntimeOptions{Events: events})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hello := audioEventHello(t, runtime, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
-	send := func(command Command, wantCode string) Reply {
-		t.Helper()
-		reply := sendAppEvent(runtime, hello.Connection, command)
-		code := ""
-		if reply.Error != nil {
-			code = reply.Error.Code
-		}
-		if code != wantCode {
-			t.Fatalf("%s returned %+v, want error code %q", command.Kind, reply.Error, wantCode)
-		}
-		return reply
-	}
-	watches := func(active bool) (uint64, uint64) {
-		t.Helper()
-		route := send(Command{Kind: "audio-route-interest"}, "").AudioRouteWatch
-		interruption := send(Command{Kind: "audio-interruption-interest"}, "").AudioInterruptionWatch
-		if route == nil || interruption == nil || route.Active != active || interruption.Active != active {
-			t.Fatalf("audio demand = route %+v, interruption %+v, want active %t", route, interruption, active)
-		}
-		return route.Generation, interruption.Generation
-	}
-	speaker := audio.Route{Outputs: []audio.OutputKind{audio.OutputSpeaker}}
-	duck := audio.Interruption{Kind: audio.InterruptionDuck, Reason: audio.InterruptionReasonDuck}
-	publish := func(route, interruption uint64, code string) {
-		t.Helper()
-		send(Command{Kind: "audio-route-change", EventGeneration: route, AudioRouteChange: &speaker}, code)
-		send(Command{Kind: "audio-interruption-change", EventGeneration: interruption, AudioInterruptionChange: &duck}, code)
-	}
-
-	lifecycle, _ := events.SubscribeLifecycle()
-	routes, _ := events.SubscribeAudioRoute()
-	interruptions, _ := events.SubscribeAudioInterruptions()
-	send(Command{Kind: "lifecycle", Lifecycle: Foreground}, "")
-	needEvent(t, lifecycle, Foreground)
-	watches(false)
-	send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
-	routeGen, interruptionGen := watches(true)
-	publish(routeGen, interruptionGen, "")
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	opened := make(chan Reply, 1)
-	go func() {
-		opened <- runtime.Handle(ctx, Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
-	}()
-	<-entered
-	// A blocked screen handler must leave Go free to process the Android pause.
-	send(Command{Kind: "audio-visibility", Lifecycle: Background}, "")
-	watches(false)
-	noEvent(t, lifecycle)
-	noEvent(t, routes)
-	noEvent(t, interruptions)
-	publish(routeGen, interruptionGen, "stale")
-	close(subscribe)
-	if reply := <-opened; reply.Error != nil {
-		t.Fatal(reply.Error)
-	}
-	noEvent(t, pausedRoutes)
-	noEvent(t, pausedInterruptions)
-	watches(false)
-
-	send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
-	newRouteGen, newInterruptionGen := watches(true)
-	publish(routeGen, interruptionGen, "stale")
-	publish(newRouteGen, newInterruptionGen, "")
-	for _, ch := range []<-chan audio.Route{routes, pausedRoutes} {
-		select {
-		case got := <-ch:
-			if !got.Equal(speaker) {
-				t.Fatalf("resumed route = %+v, want %+v", got, speaker)
+	synctest.Test(t, func(t *testing.T) {
+		events := new(AppEvents)
+		defer events.Close()
+		entered, subscribe := make(chan struct{}), make(chan struct{})
+		var pausedRoutes <-chan audio.Route
+		var pausedInterruptions <-chan audio.Interruption
+		app, err := New("/", Route{Path: "/", Screen: func(ctx context.Context, _ Request) (Screen, error) {
+			close(entered)
+			select {
+			case <-subscribe:
+			case <-ctx.Done():
+				return Screen{}, ctx.Err()
 			}
-		default:
-			t.Fatal("missing fresh route after resume")
+			pausedRoutes, _ = events.SubscribeAudioRoute()
+			pausedInterruptions, _ = events.SubscribeAudioInterruptions()
+			return Screen{Title: "Home", Text: "Audio"}, nil
+		}})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	needEvent(t, interruptions, duck)
-	needEvent(t, pausedInterruptions, duck)
-	noEvent(t, lifecycle)
+		rt, err := NewRuntime(app, RuntimeOptions{Events: events})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hello := audioEventHello(t, rt, "android", true, audio.ObserveRoute, audio.ObserveInterruptions)
+		send := func(c Command, wantCode string) Reply {
+			r := sendAppEvent(rt, hello.Connection, c)
+			assertAudioErrCode(t, r, wantCode, c.Kind)
+			return r
+		}
+		watches := func(active bool) (uint64, uint64) {
+			r1 := send(Command{Kind: "audio-route-interest"}, "")
+			r2 := send(Command{Kind: "audio-interruption-interest"}, "")
+			return assertAudioWatch(t, r1, (*NetworkWatch)(r1.AudioRouteWatch), active, "route"), assertAudioWatch(t, r2, (*NetworkWatch)(r2.AudioInterruptionWatch), active, "interruption")
+		}
+		speaker := audio.Route{Outputs: []audio.OutputKind{audio.OutputSpeaker}}
+		duck := audio.Interruption{Kind: audio.InterruptionDuck, Reason: audio.InterruptionReasonDuck}
+		publish := func(routeGen, intGen uint64, code string) {
+			send(Command{Kind: "audio-route-change", EventGeneration: routeGen, AudioRouteChange: &speaker}, code)
+			send(Command{Kind: "audio-interruption-change", EventGeneration: intGen, AudioInterruptionChange: &duck}, code)
+		}
+
+		lifecycle, _ := events.SubscribeLifecycle()
+		routes, _ := events.SubscribeAudioRoute()
+		interruptions, _ := events.SubscribeAudioInterruptions()
+		send(Command{Kind: "lifecycle", Lifecycle: Foreground}, "")
+		needEvent(t, lifecycle, Foreground)
+		watches(false)
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
+		routeGen, interruptionGen := watches(true)
+		publish(routeGen, interruptionGen, "")
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		opened := make(chan Reply, 1)
+		go func() {
+			opened <- rt.Handle(ctx, Command{Version: ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
+		}()
+		<-entered
+		send(Command{Kind: "audio-visibility", Lifecycle: Background}, "")
+		watches(false)
+		noEvent(t, lifecycle)
+		noEvent(t, routes)
+		noEvent(t, interruptions)
+		publish(routeGen, interruptionGen, "stale")
+		close(subscribe)
+		if reply := <-opened; reply.Error != nil {
+			t.Fatal(reply.Error)
+		}
+		noEvent(t, pausedRoutes)
+		noEvent(t, pausedInterruptions)
+		watches(false)
+
+		send(Command{Kind: "audio-visibility", Lifecycle: Foreground}, "")
+		newRouteGen, newInterruptionGen := watches(true)
+		publish(routeGen, interruptionGen, "stale")
+		publish(newRouteGen, newInterruptionGen, "")
+		for _, ch := range []<-chan audio.Route{routes, pausedRoutes} {
+			select {
+			case got := <-ch:
+				if !got.Equal(speaker) {
+					t.Fatalf("resumed route = %+v, want %+v", got, speaker)
+				}
+			default:
+				t.Fatal("missing fresh route after resume")
+			}
+		}
+		needEvent(t, interruptions, duck)
+		needEvent(t, pausedInterruptions, duck)
+		noEvent(t, lifecycle)
+	})
 }
 
 func TestAudioRecordingCompatibilityWithObservationOperations(t *testing.T) {
 	ctx := context.Background()
 	request := ServiceRequest{ID: "device", Audio: &audio.Request{Title: "Voice note"}}
 	for _, tc := range []struct {
-		name        string
-		renderer    string
-		withEvents  bool
-		operations  []string
-		wantAllowed bool
+		name, renderer string
+		withEvents     bool
+		operations     []string
+		wantAllowed    bool
 	}{
 		{"Android observe only with events refuses record", "android", true, []string{audio.ObserveRoute, audio.ObserveInterruptions}, false},
 		{"Android observe only without events refuses record", "android", false, []string{audio.ObserveRoute, audio.ObserveInterruptions}, false},
@@ -482,14 +434,10 @@ func TestAudioRecordingCompatibilityWithObservationOperations(t *testing.T) {
 				Screen: func(context.Context, Request) (Screen, error) {
 					return Screen{Title: "Device", Text: "Audio", Actions: []Action{{ID: "start", Label: "Start"}}}, nil
 				},
-				Actions: map[string]Handle{
-					"start": func(context.Context, Request) (Result, error) { return Result{Service: &request}, nil },
-				},
-				Services: map[string]ServiceRespond{
-					"device": func(_ context.Context, _ Request, _ ServiceResult) (Result, error) {
-						return Result{Announcement: "Recorded"}, nil
-					},
-				},
+				Actions: map[string]Handle{"start": func(context.Context, Request) (Result, error) { return Result{Service: &request}, nil }},
+				Services: map[string]ServiceRespond{"device": func(context.Context, Request, ServiceResult) (Result, error) {
+					return Result{Announcement: "Recorded"}, nil
+				}},
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -499,21 +447,16 @@ func TestAudioRecordingCompatibilityWithObservationOperations(t *testing.T) {
 				events = new(AppEvents)
 				t.Cleanup(events.Close)
 			}
-			runtime, err := NewRuntime(app, RuntimeOptions{Events: events})
+			rt, err := NewRuntime(app, RuntimeOptions{Events: events})
 			if err != nil {
 				t.Fatal(err)
 			}
-			hello := audioEventHello(t, runtime, tc.renderer, true, tc.operations...)
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: hello.Connection, Route: "/device"})
+			hello := audioEventHello(t, rt, tc.renderer, true, tc.operations...)
+			opened := serviceCommand(t, ctx, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/device"})
 			if opened.Error != nil {
 				t.Fatal(opened.Error)
 			}
-			command := Command{Connection: hello.Connection, Instance: opened.Instance, Revision: 1, Kind: "action", RequestID: "start", Action: "start"}
-			if reply := serviceCommand(t, ctx, runtime, command); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			command.Kind = "complete"
-			reply := serviceCommand(t, ctx, runtime, command)
+			reply := runFileAction(t, rt, hello.Connection, opened.Instance, "start", "start")
 			if tc.wantAllowed {
 				if reply.Error != nil || reply.ServiceID == "" {
 					t.Fatalf("expected audio recording admission, got %+v", reply)

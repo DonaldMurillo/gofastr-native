@@ -7,22 +7,54 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/examples/notes/notes"
+	"github.com/DonaldMurillo/gofastr-native/examples/notes/notesapp/application"
 	"github.com/DonaldMurillo/gofastr/core/handler"
 	"github.com/DonaldMurillo/gofastr/framework"
 	"github.com/DonaldMurillo/gofastr/framework/localapp"
 	"github.com/DonaldMurillo/gofastr/framework/owner"
-
-	"github.com/DonaldMurillo/gofastr-native/behavior"
-	"github.com/DonaldMurillo/gofastr-native/examples/notes/notes"
-	"github.com/DonaldMurillo/gofastr-native/examples/notes/notesapp/application"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 func TestDesktopNotesValidatesAndRecoversNewerEdits(t *testing.T) {
 	dir := t.TempDir()
 	shared, err := application.Open(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	old := owner.GetExtractor()
 	localapp.Install()
 	t.Cleanup(func() { owner.SetExtractor(old) })
@@ -47,13 +79,9 @@ func TestDesktopNotesValidatesAndRecoversNewerEdits(t *testing.T) {
 	}
 	ctx = handler.SetUser(ctx, shared.Data.User)
 	drafts, err := behavior.NewFileDraftStore(filepath.Join(dir, "drafts"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	w, err := New(ctx, shared.Service, drafts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	complete := func() {
 		t.Helper()
 		select {
@@ -66,61 +94,39 @@ func TestDesktopNotesValidatesAndRecoversNewerEdits(t *testing.T) {
 	w.change("body", "first line\nsecond line")
 	w.save()
 	complete()
-	if w.state.FieldErrors["title"] == "" || w.note.ID != "" {
-		t.Fatal("a missing title did not stop the save")
-	}
+	mustErrIf(t, w.state.FieldErrors["title"] == "" || w.note.ID != "", "a missing title did not stop the save")
 	w.change("title", "Design notes")
 	w.change("pinned", "true")
 	w.save()
 	w.change("body", "typed during the save")
 	complete()
-	if w.note.ID == "" || !w.note.Pinned || w.note.Body != "first line\nsecond line" ||
-		w.state.Current["body"] != "typed during the save" || !w.state.Dirty {
+	if w.note.ID == "" || !w.note.Pinned || w.note.Body != "first line\nsecond line" || w.state.Current["body"] != "typed during the save" || !w.state.Dirty {
 		t.Fatalf("save or draft state was lost: %#v", w.state)
 	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, w.Close())
 	next, err := New(ctx, shared.Service, drafts)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	next.choose(w.note)
-	if next.state.Current["body"] != "typed during the save" || next.status != "Draft restored" {
-		t.Fatal("the saved note's newer draft did not reopen")
-	}
+	mustErrIf(t, next.state.Current["body"] != "typed during the save" || next.status != "Draft restored", "the saved note's newer draft did not reopen")
 	next.discardDraft()
-	if next.state.Dirty || next.state.Current["body"] != "first line\nsecond line" || next.status != "Draft discarded" {
-		t.Fatal("discard did not reload the saved text")
-	}
+	mustErrIf(t, next.state.Dirty || next.state.Current["body"] != "first line\nsecond line" || next.status != "Draft discarded", "discard did not reload the saved text")
 	if _, found, err := drafts.Load(ctx, draftKey(w.note.ID)); err != nil || found {
 		t.Fatalf("discard left a stored draft: found=%t, err=%v", found, err)
 	}
-
 	next.change("body", "draft in this window")
-	if err := next.flush(ctx); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, next.flush(ctx))
 	key := draftKey(w.note.ID)
 	baseline := notes.EditorValues(w.note)
 	other, err := behavior.NewEditor("other-window", key, baseline)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	baseline["body"] = "draft saved elsewhere"
 	replacement := other.Checkpoint(baseline)
-	if err := drafts.Put(ctx, key, replacement); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, drafts.Put(ctx, key, replacement))
 	next.discardDraft()
-	if !next.state.Dirty || next.state.Current["body"] != "draft in this window" {
-		t.Fatal("a conflicting stored draft caused the current editor to lose its changes")
-	}
+	mustErrIf(t, !next.state.Dirty || next.state.Current["body"] != "draft in this window", "a conflicting stored draft caused the current editor to lose its changes")
 	if err := next.Close(); !errors.Is(err, behavior.ErrDraftConflict) {
 		t.Fatalf("a stale editor could overwrite the newer draft on close: %v", err)
 	}
 	persisted, found, err := drafts.Load(ctx, key)
-	if err != nil || !found || !replacement.DraftRevision().Matches(persisted) {
-		t.Fatalf("discard removed a newer stored draft: found=%t, err=%v", found, err)
-	}
+	mustErrIf(t, err != nil || !found || !replacement.DraftRevision().Matches(persisted), "discard removed a newer stored draft: found=%t, err=%v", found, err)
 }

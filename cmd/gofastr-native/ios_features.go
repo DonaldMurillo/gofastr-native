@@ -37,14 +37,9 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		}
 		ext := a
 		ext.ID, ext.Exe = a.ID+"."+f.name, f.name
-		ext.AppLinkHosts = nil
-		ext.IOSPasskeysRPIDs = nil
-		ext.SecureStorage = false
-		ext.SignInWithApple = false
-		ext.Calendar = false
-		ext.Push = false
-		directory := filepath.Join(work, "ios-"+f.name)
-		bundle := filepath.Join(appDir, "PlugIns", f.name+".appex")
+		ext.AppLinkHosts, ext.IOSPasskeysRPIDs = nil, nil
+		ext.SecureStorage, ext.SignInWithApple, ext.Calendar, ext.Push = false, false, false, false
+		directory, bundle := filepath.Join(work, "ios-"+f.name), filepath.Join(appDir, "PlugIns", f.name+".appex")
 		if err := r.do("prepare "+f.name+" extension bundle", func() error {
 			if err := writeRendered("templates/ios/"+f.plist, filepath.Join(bundle, "Info.plist"), ext); err != nil {
 				return err
@@ -66,18 +61,14 @@ func buildIOSExtensions(r *runner, a app, work, appDir, sdk string, t iosTarget,
 		if err != nil {
 			return err
 		}
-		sources = append(sources, filepath.Join(directory, f.shared))
 		args := []string{"--sdk", t.sdk, "swiftc", "-parse-as-library", "-application-extension", "-O", "-module-name", f.module, "-target", t.triple, "-sdk", sdk, "-framework", "Foundation"}
 		for _, framework := range f.frameworks {
 			args = append(args, "-framework", framework)
 		}
 		if f.name == "Share" {
-			// Principal-class extensions enter through Foundation, rather than
-			// a Swift @main declaration (which the Widget supplies itself).
 			args = append(args, "-Xlinker", "-e", "-Xlinker", "_NSExtensionMain")
 		}
-		args = append(args, "-o", filepath.Join(bundle, ext.Exe))
-		args = append(args, sources...)
+		args = append(append(args, "-o", filepath.Join(bundle, ext.Exe)), append(sources, filepath.Join(directory, f.shared))...)
 		if err := r.run("compile "+f.name+" extension", "xcrun", args...); err != nil {
 			return err
 		}

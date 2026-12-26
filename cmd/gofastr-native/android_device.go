@@ -10,13 +10,10 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-// adbDevice is one line of `adb devices`: a serial and its state.
 type adbDevice struct {
 	serial  string
-	state   string // device, unauthorized, offline, "no permissions ...", ...
-	network bool   // host:port or an mDNS service name
-	// virtual is set by markVirtualDevices for an emulator attached over
-	// TCP (adb connect), whose serial does not start with emulator-.
+	state   string
+	network bool
 	virtual bool
 }
 
@@ -25,7 +22,6 @@ func (d adbDevice) emulator() bool { return d.virtual || strings.HasPrefix(d.ser
 
 const adbProbeTimeout = 3 * time.Second
 
-// Limit each read-only probe independently of the build or watch session.
 func (r runner) adbProbe(adb string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(r.ctx, adbProbeTimeout)
 	defer cancel()
@@ -42,8 +38,6 @@ func (r runner) adbProbe(adb string, args ...string) (string, error) {
 	return string(out), err
 }
 
-// Only probe candidates for selection. A disconnected or unresponsive
-// device cannot qualify as a phone, regardless of its transport.
 func markVirtualDevices(devices []adbDevice, want, adb string, query func(name string, args ...string) (string, error)) {
 	for i, d := range devices {
 		if (want != "" && d.serial != want) || !d.ready() || d.emulator() {
@@ -58,15 +52,11 @@ func markVirtualDevices(devices []adbDevice, want, adb string, query func(name s
 	}
 }
 
-// deviceLookupError is a failure to find or use the device before anything
-// was installed, so callers can say nothing changed on it.
 type deviceLookupError struct{ err error }
 
 func (e *deviceLookupError) Error() string { return e.err.Error() }
 func (e *deviceLookupError) Unwrap() error { return e.err }
 
-// parseADBDeviceStates reads every device line of `adb devices`, whatever
-// its state.
 func parseADBDeviceStates(out string) []adbDevice {
 	var devices []adbDevice
 	for _, d := range devicekit.ParseADBDevices(out) {
@@ -75,8 +65,6 @@ func parseADBDeviceStates(out string) []adbDevice {
 	return devices
 }
 
-// androidStateFix says what to do on the phone or host for a device adb
-// lists but cannot use. It is advice only: nothing here changes a device.
 func androidStateFix(d adbDevice) string {
 	switch {
 	case d.emulator():
@@ -106,70 +94,56 @@ func androidStateFix(d adbDevice) string {
 
 const androidPhoneSetup = "on the phone, turn on Developer options (tap Build number 7 times in Settings > About phone), then USB debugging, connect the cable and accept the prompt. For Wi-Fi: Developer options > Wireless debugging > Pair device with pairing code, then adb pair <ip:port> and adb connect <ip:port>"
 
-// pickAndroidPhone chooses the physical device for --platform
-// android-device. It never chooses an emulator and never boots one.
-// want is --device: an exact adb serial, or empty for "the only phone".
 func pickAndroidPhone(devices []adbDevice, want string) (string, error) {
 	if want != "" {
 		for _, d := range devices {
 			if d.serial != want {
 				continue
 			}
-			switch {
-			case d.emulator():
+			if d.emulator() {
 				return "", fmt.Errorf("%s is an emulator; --platform android-device installs only on phones. Use --platform android-emu for emulators", want)
-			case !d.ready():
+			}
+			if !d.ready() {
 				return "", fmt.Errorf("phone %s is %s: %s", want, d.state, androidStateFix(d))
 			}
 			return want, nil
 		}
 		return "", fmt.Errorf("no attached phone has the adb serial %q. %s. Reconnect the phone with USB debugging enabled or choose a phone from adb devices with --device <serial>", want, attachedSummary(devices))
 	}
-	var ready, waiting []adbDevice
+	var ready []string
+	var waiting []string
 	for _, d := range devices {
 		if d.emulator() {
 			continue
 		}
 		if d.ready() {
-			ready = append(ready, d)
+			ready = append(ready, d.serial)
 		} else {
-			waiting = append(waiting, d)
+			waiting = append(waiting, fmt.Sprintf("phone %s is %s: %s", d.serial, d.state, androidStateFix(d)))
 		}
 	}
 	switch {
 	case len(ready) == 1:
-		return ready[0].serial, nil
+		return ready[0], nil
 	case len(ready) > 1:
-		serials := make([]string, len(ready))
-		for i, d := range ready {
-			serials[i] = d.serial
-		}
-		return "", fmt.Errorf("%d phones are attached (%s); choose one with --device <serial>", len(ready), strings.Join(serials, ", "))
+		return "", fmt.Errorf("%d phones are attached (%s); choose one with --device <serial>", len(ready), strings.Join(ready, ", "))
 	case len(waiting) > 0:
-		var lines []string
-		for _, d := range waiting {
-			lines = append(lines, fmt.Sprintf("phone %s is %s: %s", d.serial, d.state, androidStateFix(d)))
-		}
-		return "", errors.New(strings.Join(lines, "\n"))
+		return "", errors.New(strings.Join(waiting, "\n"))
 	}
 	return "", errors.New("no phone is attached. " + androidPhoneSetup)
 }
 
-// attachedSummary lists what adb does see, for a --device that matched
-// nothing.
 func attachedSummary(devices []adbDevice) string {
 	if len(devices) == 0 {
 		return "adb lists no devices"
 	}
-	var parts []string
-	for _, d := range devices {
-		parts = append(parts, d.serial+" ("+d.state+")")
+	parts := make([]string, len(devices))
+	for i, d := range devices {
+		parts[i] = d.serial + " (" + d.state + ")"
 	}
 	return "adb lists: " + strings.Join(parts, ", ")
 }
 
-// Package manager failures that have a fix worth spelling out. adb prints
-// them as "Failure [INSTALL_FAILED_...: detail]".
 var androidInstallFailures = []string{
 	signingMismatch,
 	"INSTALL_FAILED_VERSION_DOWNGRADE",
@@ -179,28 +153,19 @@ var androidInstallFailures = []string{
 	"INSTALL_FAILED_INSUFFICIENT_STORAGE",
 }
 
-// androidInstallHint explains the install failures adb reported. found
-// holds the failure codes seen in adb's output. The CLI never uninstalls:
-// that deletes the app's data, so the hint names the command instead.
 func androidInstallHint(found map[string]bool, id, serial, adb string) string {
 	var hints []string
-	if found[signingMismatch] {
-		hints = append(hints, fmt.Sprintf("%s is already installed with a different signing key (a debug build and a release build, or debug builds from two computers with different debug keys). Android will not replace it. Use a different --id, or uninstall it yourself, which deletes its data: %s", id, shellJoin(adb, []string{"-s", serial, "uninstall", id})))
-	}
-	if found["INSTALL_FAILED_VERSION_DOWNGRADE"] {
-		hints = append(hints, "the installed copy has a higher build number; pass a higher --build-number")
-	}
-	if found["INSTALL_FAILED_NO_MATCHING_ABIS"] {
-		hints = append(hints, "the device's CPU matches none of the APK's ABIs (arm64-v8a and x86_64, unless --abi narrowed them). 32-bit-only phones are not supported")
-	}
-	if found["INSTALL_FAILED_OLDER_SDK"] {
-		hints = append(hints, fmt.Sprintf("the device runs an Android version older than the app's minimum (API %d, Android 7.0)", minSDK))
-	}
-	if found["INSTALL_FAILED_USER_RESTRICTED"] {
-		hints = append(hints, "the phone refused an install over USB. Accept the prompt on the phone; some phones also need Developer options > Install via USB turned on")
-	}
-	if found["INSTALL_FAILED_INSUFFICIENT_STORAGE"] {
-		hints = append(hints, "the device is out of storage; free some space and try again")
+	for _, item := range []struct{ code, msg string }{
+		{signingMismatch, fmt.Sprintf("%s is already installed with a different signing key (a debug build and a release build, or debug builds from two computers with different debug keys). Android will not replace it. Use a different --id, or uninstall it yourself, which deletes its data: %s", id, shellJoin(adb, []string{"-s", serial, "uninstall", id}))},
+		{"INSTALL_FAILED_VERSION_DOWNGRADE", "the installed copy has a higher build number; pass a higher --build-number"},
+		{"INSTALL_FAILED_NO_MATCHING_ABIS", "the device's CPU matches none of the APK's ABIs (arm64-v8a and x86_64, unless --abi narrowed them). 32-bit-only phones are not supported"},
+		{"INSTALL_FAILED_OLDER_SDK", fmt.Sprintf("the device runs an Android version older than the app's minimum (API %d, Android 7.0)", minSDK)},
+		{"INSTALL_FAILED_USER_RESTRICTED", "the phone refused an install over USB. Accept the prompt on the phone; some phones also need Developer options > Install via USB turned on"},
+		{"INSTALL_FAILED_INSUFFICIENT_STORAGE", "the device is out of storage; free some space and try again"},
+	} {
+		if found[item.code] {
+			hints = append(hints, item.msg)
+		}
 	}
 	return strings.Join(hints, "\n    ")
 }

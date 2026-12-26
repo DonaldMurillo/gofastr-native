@@ -1,17 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
-	"flag"
 	"fmt"
-	"go/format"
 	"io"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"text/template"
 )
 
 const pluginUsage = `Usage:
@@ -29,7 +24,7 @@ screens/plugins.go.
 var pluginNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}(\.[a-z][a-z0-9-]{0,39}){0,5}$`)
 
 func pluginCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
+	if len(args) == 0 || isHelpArg(args) {
 		fmt.Fprint(stdout, pluginUsage)
 		return 0
 	}
@@ -37,18 +32,13 @@ func pluginCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stderr, "unknown plugin command %q\n%s", args[0], pluginUsage)
 		return 2
 	}
-	flags := flag.NewFlagSet("plugin init", flag.ContinueOnError)
-	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprint(stderr, pluginUsage) }
+	flags := newCmdFlagSet("plugin init", pluginUsage, stderr)
 	dry := flags.Bool("dry-run", false, "list the files without writing them")
 	name := flags.String("name", "", "the plugin's unique name, such as example.feedback")
 	directory := flags.String("out", "", "new package directory")
 	goPackage := flags.String("package", "", "Go package name (default: the --out directory name)")
-	if err := flags.Parse(args[1:]); err != nil {
-		if err == flag.ErrHelp {
-			return 0
-		}
-		return 2
+	if code, done := parseCmdFlags(flags, args[1:], stderr, false); done {
+		return code
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintln(stderr, "unexpected plugin arguments:", flags.Args())
@@ -73,24 +63,11 @@ func scaffoldPlugin(r *runner, name, directory, pkg string) error {
 	if err != nil {
 		return err
 	}
-	if err := r.do("create plugin "+name+" in "+directory, func() error {
-		return writeScaffold(directory, files, writeNewScaffoldFile)
-	}); err != nil {
+	rel, dry, err := runScaffoldWrite(r, "create plugin "+name+" in "+directory, directory, module, files)
+	if err != nil || dry {
 		return err
 	}
-	for _, filename := range sortedScaffoldFiles(files) {
-		fmt.Fprintf(r.out, "  %s\n", filepath.Join(directory, filename))
-	}
-	if r.dryRun {
-		fmt.Fprintln(r.out, "NOT RUN: no files or directories created (dry run)")
-		return nil
-	}
-	relative, err := filepath.Rel(module, directory)
-	if err != nil {
-		relative = directory
-	}
-	fmt.Fprintf(r.out, "Created plugin package %s. Next, from %s:\n  go mod tidy\n  go test ./%s\n", pkg, module, filepath.ToSlash(relative))
-	fmt.Fprintln(r.out, "Then add it to an app's screens/plugins.go. See its README.md.")
+	fmt.Fprintf(r.out, "Created plugin package %s. Next, from %s:\n  go mod tidy\n  go test ./%s\nThen add it to an app's screens/plugins.go. See its README.md.\n", pkg, module, rel)
 	return nil
 }
 
@@ -110,23 +87,9 @@ func pluginFiles(name, pkg string) (map[string][]byte, error) {
 	}
 	files := map[string][]byte{}
 	for source, target := range map[string]string{"plugin.go.tmpl": "plugin.go", "plugin_test.go.tmpl": "plugin_test.go", "readme.md.tmpl": "README.md"} {
-		content, err := extensionScaffolds.ReadFile("scaffolds/plugin/" + source)
+		content, err := renderScaffoldTemplate(extensionScaffolds, "scaffolds/plugin/"+source, source, "<%", "%>", data, strings.HasSuffix(target, ".go"))
 		if err != nil {
 			return nil, err
-		}
-		parsed, err := template.New(source).Delims("<%", "%>").Option("missingkey=error").Parse(string(content))
-		if err != nil {
-			return nil, err
-		}
-		var rendered bytes.Buffer
-		if err := parsed.Execute(&rendered, data); err != nil {
-			return nil, err
-		}
-		content = rendered.Bytes()
-		if strings.HasSuffix(target, ".go") {
-			if content, err = format.Source(content); err != nil {
-				return nil, fmt.Errorf("%s: %w", source, err)
-			}
 		}
 		files[target] = content
 	}

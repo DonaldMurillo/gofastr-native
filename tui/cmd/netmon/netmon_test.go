@@ -19,33 +19,63 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/tui/widget"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestParseLsof(t *testing.T) {
 	out := strings.Join([]string{
 		"p123", "ccupsd",
 		"f5", "tIPv4", "PTCP", "n127.0.0.1:631", "TST=LISTEN", "TQR=0", "TQS=0",
 		"f6", "tIPv6", "PTCP", "n[::1]:5000->[::1]:6000", "TST=ESTABLISHED",
-		"f7", "tIPv4", "PTCP", "n127.0.0.1:631", "TST=LISTEN", // same socket, another descriptor
+		"f7", "tIPv4", "PTCP", "n127.0.0.1:631", "TST=LISTEN",
 		"p456", "cmDNSResponder",
 		"f8", "tIPv4", "PUDP", "n*:5353",
 		"f9", "tIPv4", "PTCP", "n10.0.0.2:50000->140.82.112.4:443", "TST=ESTABLISHED",
 	}, "\n") + "\n"
 	got, err := parseLsof(strings.NewReader(out))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want := []Conn{
 		{Proto: "tcp", Local: "127.0.0.1:631", Remote: "*:*", State: "LISTEN", PID: 123, Process: "cupsd"},
 		{Proto: "tcp6", Local: "[::1]:5000", Remote: "[::1]:6000", State: "ESTABLISHED", PID: 123, Process: "cupsd"},
 		{Proto: "udp", Local: "*:5353", Remote: "*:*", PID: 456, Process: "mDNSResponder"},
 		{Proto: "tcp", Local: "10.0.0.2:50000", Remote: "140.82.112.4:443", State: "ESTABLISHED", PID: 456, Process: "mDNSResponder"},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %+v\nwant %+v", got, want)
-	}
+	mustErrIf(t, !slices.Equal(got, want), "got %+v\nwant %+v", got, want)
 }
 
 func TestParseProcNet(t *testing.T) {
-	// /proc/net prints each address word as a host-order 32-bit integer.
 	address := func(ip string) string {
 		var out strings.Builder
 		for bytes := netip.MustParseAddr(ip).AsSlice(); len(bytes) > 0; bytes = bytes[4:] {
@@ -57,43 +87,28 @@ func TestParseProcNet(t *testing.T) {
 		"   0: " + address("127.0.0.1") + ":0277 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 12345 1 0 100 0 0 10 0\n" +
 		"   1: " + address("10.0.0.2") + ":C350 " + address("140.82.112.4") + ":01BB 01 00000000:00000000 02:000A7B2C 00000000  1000        0 67890 2 0 20 4 30 10 -1\n"
 	got, err := parseProcNet(strings.NewReader(tcp), "tcp")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want := []procSocket{
 		{Conn{Proto: "tcp", Local: "127.0.0.1:631", Remote: "*:*", State: "LISTEN"}, 12345},
 		{Conn{Proto: "tcp", Local: "10.0.0.2:50000", Remote: "140.82.112.4:443", State: "ESTABLISHED"}, 67890},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("tcp: got %+v\nwant %+v", got, want)
-	}
-
+	mustErrIf(t, !slices.Equal(got, want), "tcp: got %+v\nwant %+v", got, want)
 	tcp6 := "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n" +
 		"   0: " + address("::1") + ":0016 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 111 1 0 100 0 0 10 0\n" +
 		"   1: " + address("::ffff:127.0.0.1") + ":1F90 " + address("::ffff:127.0.0.1") + ":D431 01 00000000:00000000 00:00000000 00000000  1000        0 222 1 0 20 4 30 10 -1\n"
 	got, err = parseProcNet(strings.NewReader(tcp6), "tcp6")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want = []procSocket{
 		{Conn{Proto: "tcp6", Local: "[::1]:22", Remote: "*:*", State: "LISTEN"}, 111},
 		{Conn{Proto: "tcp6", Local: "127.0.0.1:8080", Remote: "127.0.0.1:54321", State: "ESTABLISHED"}, 222},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("tcp6: got %+v\nwant %+v", got, want)
-	}
-
+	mustErrIf(t, !slices.Equal(got, want), "tcp6: got %+v\nwant %+v", got, want)
 	udp := "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n" +
 		"  10: 00000000:14E9 00000000:0000 07 00000000:00000000 00:00000000 00000000   101        0 333 2 0 0\n"
 	got, err = parseProcNet(strings.NewReader(udp), "udp")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want = []procSocket{{Conn{Proto: "udp", Local: "*:5353", Remote: "*:*"}, 333}}
-	if !slices.Equal(got, want) {
-		t.Fatalf("udp: got %+v\nwant %+v", got, want)
-	}
-
+	mustErrIf(t, !slices.Equal(got, want), "udp: got %+v\nwant %+v", got, want)
 	if _, err := parseProcNet(strings.NewReader("header\n 0: zz:0000 00000000:0000 0A 0 0 0 0 0 0 1\n"), "tcp"); err == nil {
 		t.Fatal("bad hex parsed")
 	}
@@ -108,9 +123,7 @@ func TestParseNetstat(t *testing.T) {
 		"  UDP    0.0.0.0:5353           *:*                                    2216\r\n" +
 		"  UDP    [::1]:1900             *:*                                    5000\r\n"
 	got, err := parseNetstat(strings.NewReader(out))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want := []Conn{
 		{Proto: "tcp", Local: "*:135", Remote: "*:*", State: "LISTEN", PID: 1044},
 		{Proto: "tcp", Local: "192.168.1.5:50000", Remote: "140.82.112.4:443", State: "ESTABLISHED", PID: 7720},
@@ -118,9 +131,7 @@ func TestParseNetstat(t *testing.T) {
 		{Proto: "udp", Local: "*:5353", Remote: "*:*", PID: 2216},
 		{Proto: "udp6", Local: "[::1]:1900", Remote: "*:*", PID: 5000},
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %+v\nwant %+v", got, want)
-	}
+	mustErrIf(t, !slices.Equal(got, want), "got %+v\nwant %+v", got, want)
 }
 
 func TestParseTasklist(t *testing.T) {
@@ -128,21 +139,15 @@ func TestParseTasklist(t *testing.T) {
 		"\"chrome.exe\",\"7720\",\"Console\",\"1\",\"200,000 K\"\r\n" +
 		"\"svchost.exe\",\"1044\",\"Services\",\"0\",\"12,000 K\"\r\n"
 	got, err := parseTasklist(strings.NewReader(out))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got[7720] != "chrome" || got[1044] != "svchost" || got[0] != "System Idle Process" || len(got) != 3 {
-		t.Fatalf("got %v", got)
-	}
+	mustErr(t, err)
+	mustErrIf(t, got[7720] != "chrome" || got[1044] != "svchost" || got[0] != "System Idle Process" || len(got) != 3, "got %v", got)
 }
 
 func TestFakeSourceChurns(t *testing.T) {
 	src := fakeSource(200)
 	a, _ := src(context.Background())
 	b, _ := src(context.Background())
-	if len(a) < 150 || len(b) < 150 {
-		t.Fatalf("sizes %d %d", len(a), len(b))
-	}
+	mustErrIf(t, len(a) < 150 || len(b) < 150, "sizes %d %d", len(a), len(b))
 	keys := map[string]bool{}
 	for _, c := range a {
 		keys[c.Key()] = true
@@ -153,12 +158,9 @@ func TestFakeSourceChurns(t *testing.T) {
 			kept++
 		}
 	}
-	if kept == len(b) || kept < len(b)/2 {
-		t.Fatalf("%d of %d kept", kept, len(b))
-	}
+	mustErrIf(t, kept == len(b) || kept < len(b)/2, "%d of %d kept", kept, len(b))
 }
 
-// fakeHost stands in for the app loop.
 type fakeHost struct {
 	tree   *view.Tree
 	posts  chan func()
@@ -184,11 +186,12 @@ func (timer *pendingTimer) fire() {
 	}
 }
 
-func (h *fakeHost) Post(fn func())   { h.posts <- fn }
-func (h *fakeHost) Quit()            { h.quit = true }
+func (h *fakeHost) Post(fn func()) { h.posts <- fn }
+
+func (h *fakeHost) Quit() { h.quit = true }
+
 func (h *fakeHost) Tree() *view.Tree { return h.tree }
 
-// screen renders the model after every event, the way the app loop does.
 type screen struct {
 	t    *testing.T
 	m    *model
@@ -254,7 +257,6 @@ func (s *screen) text() string {
 	return b.String()
 }
 
-// find returns the screen position of the first occurrence of text.
 func (s *screen) find(text string) (x, y int) {
 	s.t.Helper()
 	for y, line := range strings.Split(s.text(), "\n") {
@@ -281,7 +283,6 @@ func (s *screen) wantProcesses(want ...string) {
 	if got := s.processes(); !slices.Equal(got, want) {
 		s.t.Fatalf("rows %v, want %v", got, want)
 	}
-	// The screen lists them in the same order.
 	lines := strings.Split(s.text(), "\n")
 	y := 0
 	for _, p := range want {
@@ -320,18 +321,14 @@ func TestFilterNarrowsAndEscapeClears(t *testing.T) {
 	s := newScreen(t, nil)
 	s.load(cups, firefox, mdns)
 	s.typed("/")
-	if !s.m.focusIn("filter") {
-		t.Fatalf("focus not in the filter after /")
-	}
+	mustErrIf(t, !s.m.focusIn("filter"), "focus not in the filter after /")
 	s.typed("FIRE 443")
 	s.wantProcesses("firefox")
 	if !s.shows("3 sockets · 1 shown") {
 		t.Fatalf("header:\n%s", s.text())
 	}
 	s.key(input.KeyEscape)
-	if !s.m.focusIn("table") {
-		t.Fatalf("focus not in the table after esc in the filter")
-	}
+	mustErrIf(t, !s.m.focusIn("table"), "focus not in the table after esc in the filter")
 	s.wantProcesses("firefox")
 	s.key(input.KeyEscape)
 	if s.m.filter != "" {
@@ -348,23 +345,21 @@ func TestFilterEnterReturnsToTable(t *testing.T) {
 	s.load(cups, firefox, mdns)
 	s.typed("/udp")
 	s.key(input.KeyEnter)
-	if !s.m.focusIn("table") {
-		t.Fatalf("focus not in the table after enter")
-	}
+	mustErrIf(t, !s.m.focusIn("table"), "focus not in the table after enter")
 	s.wantProcesses("mdns")
 }
 
 func TestNumberKeysSortAndReverse(t *testing.T) {
 	s := newScreen(t, nil)
 	s.load(mdns, firefox, cups)
-	s.typed("5") // PID
+	s.typed("5")
 	s.wantProcesses("cupsd", "firefox", "mdns")
 	s.typed("5")
 	s.wantProcesses("mdns", "firefox", "cupsd")
 	if !s.shows("PID▼") && !s.shows("▼") {
 		t.Fatalf("no descending marker:\n%s", s.text())
 	}
-	s.typed("4") // state: "" < ESTABLISHED < LISTEN
+	s.typed("4")
 	s.wantProcesses("mdns", "firefox", "cupsd")
 	s.typed("4")
 	s.wantProcesses("cupsd", "firefox", "mdns")
@@ -378,13 +373,9 @@ func TestHeaderClickSorts(t *testing.T) {
 	if s.m.sortBy != colRemote || s.m.desc {
 		t.Fatalf("sort %d desc %v", s.m.sortBy, s.m.desc)
 	}
-	// *:* sorts before digits; ties fall back to the key, tcp before udp,
-	// in both directions.
 	s.wantProcesses("cupsd", "mdns", "firefox")
 	s.send(press(x, y), release(x, y))
-	if !s.m.desc {
-		t.Fatal("second click did not reverse")
-	}
+	mustErrIf(t, !s.m.desc, "second click did not reverse")
 	s.wantProcesses("firefox", "cupsd", "mdns")
 }
 
@@ -403,7 +394,6 @@ func TestSelectionFollowsItsConnection(t *testing.T) {
 	if !s.shows("firefox (pid 20) · 1 socket") {
 		t.Fatalf("details do not follow:\n%s", s.text())
 	}
-	// When it goes away, the selection stays at the same position.
 	s.load(early, cups, mdns)
 	if s.selected() != "mdns" || s.m.index != 2 {
 		t.Fatalf("selected %q at %d after it closed", s.selected(), s.m.index)
@@ -464,7 +454,7 @@ func TestPauseStopsTicks(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatalf("%d source calls while paused", calls.Load())
 	}
-	s.typed("r") // refreshing by hand still works
+	s.typed("r")
 	(<-s.host.posts)()
 	s.frame()
 	s.wantProcesses("cupsd")
@@ -510,9 +500,7 @@ func TestErrorKeepsLastRows(t *testing.T) {
 	s.frame()
 	s.wantProcesses("cupsd", "firefox")
 	s.load(cups)
-	if s.shows("lsof failed") {
-		t.Fatal("error stayed after a good refresh")
-	}
+	mustErrIf(t, s.shows("lsof failed"), "error stayed after a good refresh")
 }
 
 func TestHelpOpensAndCloses(t *testing.T) {
@@ -526,53 +514,37 @@ func TestHelpOpensAndCloses(t *testing.T) {
 	if !ok || button.Label != "Close" || button.Variant != widget.ButtonPrimary {
 		t.Fatalf("default focus is not the primary Close button: %#v", s.host.tree.Focused().Widget())
 	}
-	s.typed("q") // the modal traps keys
-	if s.host.quit {
-		t.Fatal("q reached the table through the modal")
-	}
+	s.typed("q")
+	mustErrIf(t, s.host.quit, "q reached the table through the modal")
 	s.key(input.KeyEscape)
 	if s.m.help || s.shows("move the selection") {
 		t.Fatalf("help still open:\n%s", s.text())
 	}
-	if !s.m.focusIn("table") {
-		t.Fatal("Escape did not restore table focus")
-	}
+	mustErrIf(t, !s.m.focusIn("table"), "Escape did not restore table focus")
 	s.typed("?")
 	x, y := s.find("Close")
 	s.send(press(x+1, y), release(x+1, y))
-	if s.m.help {
-		t.Fatal("close button did not close")
-	}
-	if !s.m.focusIn("table") {
-		t.Fatalf("focus not in the table after the modal, want the table back")
-	}
+	mustErrIf(t, s.m.help, "close button did not close")
+	mustErrIf(t, !s.m.focusIn("table"), "focus not in the table after the modal, want the table back")
 	s.typed("q")
-	if !s.host.quit {
-		t.Fatal("q did not quit")
-	}
+	mustErrIf(t, !s.host.quit, "q did not quit")
 }
 
 func TestNewRowsAreHighlighted(t *testing.T) {
 	s := newScreen(t, nil)
 	s.load(cups, firefox)
 	x, y := s.find(" firefox")
-	if s.buf.At(x+1, y).Style == styleNew {
-		t.Fatal("first load highlighted as new")
-	}
+	mustErrIf(t, s.buf.At(x+1, y).Style == styleNew, "first load highlighted as new")
 	s.load(cups, firefox, mdns)
 	x, y = s.find(" mdns")
 	if got := s.buf.At(x+1, y).Style; got != styleNew {
 		t.Fatalf("new row style %+v", got)
 	}
 	x, y = s.find(" firefox")
-	if s.buf.At(x+1, y).Style == styleNew {
-		t.Fatal("old row highlighted")
-	}
+	mustErrIf(t, s.buf.At(x+1, y).Style == styleNew, "old row highlighted")
 	s.load(cups, firefox, mdns)
 	x, y = s.find(" mdns")
-	if s.buf.At(x+1, y).Style == styleNew {
-		t.Fatal("row still new on the next refresh")
-	}
+	mustErrIf(t, s.buf.At(x+1, y).Style == styleNew, "row still new on the next refresh")
 }
 
 func TestHistoryIsBounded(t *testing.T) {
@@ -662,28 +634,18 @@ func TestNoticesAppearAndAutoDismiss(t *testing.T) {
 				t.Fatalf("notice missing:\n%s", s.text())
 			}
 			x, y := s.find(test.title)
-			if x < s.buf.Width()-40 || y != 1 {
-				t.Fatalf("notice at %d,%d, want top-right", x, y)
-			}
+			mustErrIf(t, x < s.buf.Width()-40 || y != 1, "notice at %d,%d, want top-right", x, y)
 			items := s.m.notices.Items()
-			if len(items) != 1 || items[0].Level != test.level || items[0].Text != test.text {
-				t.Fatalf("notices %+v", items)
-			}
-			if !s.m.focusIn("table") {
-				t.Fatal("notice took table focus")
-			}
+			mustErrIf(t, len(items) != 1 || items[0].Level != test.level || items[0].Text != test.text, "notices %+v", items)
+			mustErrIf(t, !s.m.focusIn("table"), "notice took table focus")
 			timer := s.host.timers[len(s.host.timers)-1]
-			if timer.delay != 4*time.Second {
-				t.Fatalf("notice timeout %v, want 4s", timer.delay)
-			}
+			mustErrIf(t, timer.delay != 4*time.Second, "notice timeout %v, want 4s", timer.delay)
 			timer.fire()
 			s.frame()
 			if s.m.notices.Len() != 0 || s.shows(test.title) {
 				t.Fatalf("notice stayed after timeout:\n%s", s.text())
 			}
-			if test.name == "error" && !s.shows("permission denied") {
-				t.Fatal("header error disappeared with the notice")
-			}
+			mustErrIf(t, test.name == "error" && !s.shows("permission denied"), "header error disappeared with the notice")
 		})
 	}
 }
@@ -699,27 +661,17 @@ func TestRefreshNoticesOnlyOnErrorChanges(t *testing.T) {
 	}
 	s.host.timers[0].fire()
 	s.m.apply(nil, errors.New("permission denied"))
-	if len(s.host.timers) != 1 || s.m.notices.Len() != 0 {
-		t.Fatal("persistent error reappeared after dismissal")
-	}
+	mustErrIf(t, len(s.host.timers) != 1 || s.m.notices.Len() != 0, "persistent error reappeared after dismissal")
 	s.m.apply(nil, errors.New("source unavailable"))
 	s.frame()
-	if len(s.host.timers) != 2 || !s.shows("source unavailable") {
-		t.Fatal("changed error did not produce a new notice")
-	}
+	mustErrIf(t, len(s.host.timers) != 2 || !s.shows("source unavailable"), "changed error did not produce a new notice")
 	s.host.timers[1].fire()
 	s.load(cups)
-	if !s.shows("Refreshing again") {
-		t.Fatal("recovery notice missing")
-	}
+	mustErrIf(t, !s.shows("Refreshing again"), "recovery notice missing")
 	s.load(cups)
-	if len(s.host.timers) != 3 {
-		t.Fatal("successful refresh repeated the recovery notice")
-	}
+	mustErrIf(t, len(s.host.timers) != 3, "successful refresh repeated the recovery notice")
 	s.m.apply(nil, errors.New("source unavailable"))
-	if len(s.host.timers) != 4 {
-		t.Fatal("same error after recovery did not produce a notice")
-	}
+	mustErrIf(t, len(s.host.timers) != 4, "same error after recovery did not produce a notice")
 }
 
 func TestClickNoticeDismissesWithoutTakingFocus(t *testing.T) {
@@ -729,18 +681,12 @@ func TestClickNoticeDismissesWithoutTakingFocus(t *testing.T) {
 	s.frame()
 	x, y := s.find("Copied")
 	s.send(press(x, y), release(x, y))
-	if s.shows("Copied") || s.m.notices.Len() != 0 {
-		t.Fatal("click did not dismiss the notice")
-	}
-	if !s.m.focusIn("table") {
-		t.Fatal("clicking a notice took table focus")
-	}
+	mustErrIf(t, s.shows("Copied") || s.m.notices.Len() != 0, "click did not dismiss the notice")
+	mustErrIf(t, !s.m.focusIn("table"), "clicking a notice took table focus")
 	s.m.copied("another socket")
 	s.host.timers[0].fire()
 	s.frame()
-	if !s.shows("Copied") || s.m.notices.Len() != 1 {
-		t.Fatal("old timer dismissed the new notice")
-	}
+	mustErrIf(t, !s.shows("Copied") || s.m.notices.Len() != 1, "old timer dismissed the new notice")
 }
 
 func TestNoticeDoesNotBlockFilter(t *testing.T) {

@@ -20,6 +20,41 @@ import (
 	"github.com/makiuchi-d/gozxing/qrcode"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestLibraryContract(t *testing.T) {
 	def := qr.Definition()
 	extensiontest.Check(t, def)
@@ -27,9 +62,7 @@ func TestLibraryContract(t *testing.T) {
 		t.Fatalf("extensionlint errors: %v", problems)
 	}
 	m := def.Manifest
-	if m.Name != qr.Name || m.Kind != extension.ComponentKind || m.API != extension.APIVersion {
-		t.Fatalf("manifest identity = %q kind=%q api=%d", m.Name, m.Kind, m.API)
-	}
+	mustErrIf(t, m.Name != qr.Name || m.Kind != extension.ComponentKind || m.API != extension.APIVersion, "manifest identity = %q kind=%q api=%d", m.Name, m.Kind, m.API)
 	if m.IOS.Factory != "GofastrQRComponent" || m.Android == nil || m.Android.Factory != "GofastrQR" || m.WebView.Script != "qr.js" {
 		t.Fatalf("unexpected adapters: ios=%+v android=%+v webview=%+v", m.IOS, m.Android, m.WebView)
 	}
@@ -38,14 +71,10 @@ func TestLibraryContract(t *testing.T) {
 func decodePayload(t *testing.T, component extension.Component) qr.Payload {
 	t.Helper()
 	var p qr.Payload
-	if err := json.Unmarshal([]byte(component.Payload), &p); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, json.Unmarshal([]byte(component.Payload), &p))
 	return p
 }
 
-// scan paints the matrix the way the adapters do and decodes it with an
-// independent QR reader.
 func scan(t *testing.T, p qr.Payload) string {
 	t.Helper()
 	const scale, margin = 4, 4
@@ -69,46 +98,30 @@ func scan(t *testing.T, p qr.Payload) string {
 		}
 	}
 	bitmap, err := gozxing.NewBinaryBitmapFromImage(img)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	result, err := qrcode.NewQRCodeReader().Decode(bitmap, map[gozxing.DecodeHintType]interface{}{gozxing.DecodeHintType_PURE_BARCODE: true})
-	if err != nil {
-		t.Fatalf("matrix does not scan: %v", err)
-	}
+	mustErrf(t, err, "matrix does not scan")
 	return result.GetText()
 }
 
 func TestBlockDefaultsAndScan(t *testing.T) {
 	registry, err := extension.New(qr.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	block, err := qr.Block("pairing", qr.Payload{Data: "https://example.com/pair?code=42", MatrixSize: 99, Matrix: "forged"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if block.ID != "pairing" || block.Name != qr.Name || len(block.Destinations) != 0 {
-		t.Fatalf("unexpected component %+v", block)
-	}
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
+	mustErrIf(t, block.ID != "pairing" || block.Name != qr.Name || len(block.Destinations) != 0, "unexpected component %+v", block)
+	mustErr(t, registry.ValidateComponent(block))
 	p := decodePayload(t, block)
-	if p.Size != qr.DefaultSize || p.QuietZone != qr.DefaultQuietZone || p.Correction != qr.CorrectionM ||
-		p.DarkHex != qr.DefaultDarkHex || p.LightHex != qr.DefaultLightHex {
-		t.Fatalf("defaults not applied: %+v", p)
-	}
-	if p.MatrixSize == 99 || len(p.Matrix) != p.MatrixSize*p.MatrixSize || strings.Trim(p.Matrix, "01") != "" {
-		t.Fatalf("matrix not computed: size=%d len=%d", p.MatrixSize, len(p.Matrix))
-	}
+	mustErrIf(t, p.Size != qr.DefaultSize || p.QuietZone != qr.DefaultQuietZone || p.Correction != qr.CorrectionM ||
+		p.DarkHex != qr.DefaultDarkHex || p.LightHex != qr.DefaultLightHex,
+		"defaults not applied: %+v", p)
+	mustErrIf(t, p.MatrixSize == 99 || len(p.Matrix) != p.MatrixSize*p.MatrixSize || strings.Trim(p.Matrix, "01") != "",
+		"matrix not computed: size=%d len=%d", p.MatrixSize, len(p.Matrix))
 	if got := scan(t, p); got != "https://example.com/pair?code=42" {
 		t.Fatalf("scanned %q", got)
 	}
 	again, err := qr.Block("pairing", qr.Payload{Data: "https://example.com/pair?code=42"})
-	if err != nil || again.Payload != block.Payload {
-		t.Fatalf("Block is not deterministic: %v", err)
-	}
+	mustErrIf(t, err != nil || again.Payload != block.Payload, "Block is not deterministic: %v", err)
 }
 
 func TestEncodeLevelsAndText(t *testing.T) {
@@ -125,21 +138,14 @@ func TestEncodeLevelsAndText(t *testing.T) {
 		}
 	}
 	size, matrix, err := qr.Encode("A", qr.CorrectionL)
-	if err != nil || size != 21 || len(matrix) != 21*21 {
-		t.Fatalf("Encode(A) = %d, %d, %v", size, len(matrix), err)
-	}
-	// The three finder patterns sit at the corners of every QR symbol.
+	mustErrIf(t, err != nil || size != 21 || len(matrix) != 21*21, "Encode(A) = %d, %d, %v", size, len(matrix), err)
 	for _, corner := range [][2]int{{0, 0}, {0, size - 7}, {size - 7, 0}} {
 		for i := 0; i < 7; i++ {
-			if matrix[(corner[0])*size+corner[1]+i] != '1' {
-				t.Fatalf("finder pattern missing at %v", corner)
-			}
+			mustErrIf(t, matrix[(corner[0])*size+corner[1]+i] != '1', "finder pattern missing at %v", corner)
 		}
 	}
 	block, err := qr.Block("max", qr.Payload{Data: strings.Repeat("x", qr.MaxDataBytes), Correction: qr.CorrectionL})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if p := decodePayload(t, block); p.MatrixSize > 177 {
 		t.Fatalf("matrix size %d", p.MatrixSize)
 	}
@@ -150,18 +156,12 @@ func TestPresentationFields(t *testing.T) {
 		Data: "hello", Caption: "Scan to join", DarkHex: "#1e3a8a", LightHex: "#fefce8",
 		Size: qr.MaxSize, QuietZone: qr.NoQuietZone, Correction: qr.CorrectionH,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	p := decodePayload(t, block)
-	if p.DarkHex != "#1E3A8A" || p.LightHex != "#FEFCE8" || p.QuietZone != 0 || p.Size != qr.MaxSize || p.Caption != "Scan to join" {
-		t.Fatalf("presentation fields = %+v", p)
-	}
+	mustErrIf(t, p.DarkHex != "#1E3A8A" || p.LightHex != "#FEFCE8" || p.QuietZone != 0 || p.Size != qr.MaxSize || p.Caption != "Scan to join", "presentation fields = %+v", p)
 	for _, quiet := range []int{1, qr.MaxQuietZone} {
 		block, err := qr.Block("q", qr.Payload{Data: "x", QuietZone: quiet, Size: qr.MinSize})
-		if err != nil || decodePayload(t, block).QuietZone != quiet {
-			t.Fatalf("quiet zone %d: %v", quiet, err)
-		}
+		mustErrIf(t, err != nil || decodePayload(t, block).QuietZone != quiet, "quiet zone %d: %v", quiet, err)
 	}
 }
 
@@ -203,19 +203,13 @@ func TestInvalidPayloadsRejected(t *testing.T) {
 
 func TestValidateRejectsTampering(t *testing.T) {
 	registry, err := extension.New(qr.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	block, err := qr.Block("code", qr.Payload{Data: "tamper check", Caption: "Ticket"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	p := decodePayload(t, block)
 	mutate := func(change func(map[string]any)) extension.Component {
 		var raw map[string]any
-		if err := json.Unmarshal([]byte(block.Payload), &raw); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, json.Unmarshal([]byte(block.Payload), &raw))
 		change(raw)
 		data, _ := json.Marshal(raw)
 		return extension.Component{ID: block.ID, Name: block.Name, Payload: string(data)}
@@ -247,27 +241,18 @@ func TestValidateRejectsTampering(t *testing.T) {
 
 func TestNegotiation(t *testing.T) {
 	block, err := qr.Block("code", qr.Payload{Data: "https://example.com", Caption: "Open the site"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	app, err := nativeui.NewWithExtensions("/", []extension.Definition{qr.Definition()}, nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		return nativeui.Screen{Title: "Share", Components: []extension.Component{block}}, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, test := range []struct {
 		renderer  string
 		available bool
 	}{{"uikit", true}, {"android", true}, {"webview", true}, {"android", false}} {
-		capabilities := map[nativeui.Capability]nativeui.Support{
-			nativeui.CapabilityNavigation: nativeui.SupportAvailable,
-			nativeui.CapabilityEditor:     nativeui.SupportAvailable,
-		}
+		capabilities := map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable}
 		if test.available {
 			capabilities[qr.Name] = nativeui.SupportAvailable
 		}
@@ -290,21 +275,15 @@ func TestNegotiation(t *testing.T) {
 	}
 }
 
-// TestWebViewAdapter mounts qr.js in Node with a recording DOM stub and checks
-// that its SVG path covers exactly the dark modules of the Go matrix.
 func TestWebViewAdapter(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node unavailable: WebView adapter NOT RUN")
 	}
 	script, err := os.ReadFile("qr.js")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	block, err := qr.Block("code", qr.Payload{Data: "Café ☕ parity", Caption: "Menu", Size: 300, Correction: qr.CorrectionQ})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	p := decodePayload(t, block)
 	harness := `'use strict';
 const vm = require('node:vm');
@@ -343,9 +322,7 @@ mounted.dispose();
 assert.strictEqual(figure.removed, true);
 `
 	path := filepath.Join(t.TempDir(), "harness.cjs")
-	if err := os.WriteFile(path, []byte(harness), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(path, []byte(harness), 0o600))
 	if output, err := exec.Command(node, path, string(script), block.Payload).CombinedOutput(); err != nil {
 		t.Fatalf("WebView adapter: %v\n%s\npayload size=%d", err, output, p.MatrixSize)
 	}

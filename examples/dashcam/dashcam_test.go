@@ -13,47 +13,71 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestEveryChoiceIsAValidConfig(t *testing.T) {
 	for _, quality := range []string{"720", "1080"} {
 		for _, segment := range []int{60, 180, 300} {
 			for _, budget := range []int{2048, 4096, 8192, 16384, 32768} {
 				for _, impact := range []string{"off", "low", "medium", "high"} {
 					settings := Settings{Quality: quality, Segment: segment, Budget: budget, Impact: impact}
-					if err := settings.valid(); err != nil {
-						t.Fatalf("%+v: %v", settings, err)
-					}
+					mustErrf(t, settings.valid(), "%+v", settings)
 				}
 			}
 		}
 	}
-	// 1080p at 8 Mbps fills a 10-second file with 10 MB.
 	small := defaults()
 	small.Segment, small.Budget = 10, 19
 	if err := small.valid(); err == nil {
 		t.Fatal("accepted a loop that cannot hold two files")
 	}
 	small.Budget = 20
-	if err := small.valid(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, small.valid())
 	config := defaults().Config()
-	if config.Audio || !config.Record || config.Height != 1080 || config.Impact != 2 || config.Segment != time.Minute || config.Budget != 4<<30 {
-		t.Fatalf("defaults = %+v", config)
-	}
+	mustErrIf(t, config.Audio || !config.Record || config.Height != 1080 || config.Impact != 2 || config.Segment != time.Minute || config.Budget != 4<<30, "defaults = %+v", config)
 	if got := defaults().Summary(); got != "1080p in 1-minute files, 4 GB loop, locks on impacts over 2 g, no sound." {
 		t.Fatalf("summary = %q", got)
 	}
 }
 
 func TestSettingsPersist(t *testing.T) {
-	if err := capture.Attach(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, capture.Attach(t.TempDir()))
 	dir := t.TempDir()
 	app, err := New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	ctx := context.Background()
 	for _, route := range []string{root, clipsRoute, settingsRoute} {
 		if _, err := app.RenderJSON(ctx, route, "{}"); err != nil {
@@ -68,42 +92,23 @@ func TestSettingsPersist(t *testing.T) {
 	}
 	reopened := openStore(dir).get()
 	want := Settings{Quality: "720", Segment: 180, Budget: 8192, Impact: "high", Audio: true, AutoStart: true}
-	if reopened != want {
-		t.Fatalf("reopened = %+v", reopened)
-	}
-	// The form refuses a value outside its options before save runs.
+	mustErrIf(t, reopened != want, "reopened = %+v", reopened)
 	app.DispatchJSON(ctx, settingsRoute, "save", `{"quality":"4k"}`)
-	if openStore(dir).get() != want {
-		t.Fatal("a rejected save changed the file")
-	}
-	if err := os.WriteFile(filepath.Join(dir, "dashcam.json"), []byte(`{"quality":"8k"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if openStore(dir).get() != defaults() {
-		t.Fatal("an invalid file must give the defaults")
-	}
-
-	// Valid values the form does not offer still open, as an extra option.
+	mustErrIf(t, openStore(dir).get() != want, "a rejected save changed the file")
+	mustErr(t, os.WriteFile(filepath.Join(dir, "dashcam.json"), []byte(`{"quality":"8k"}`), 0o600))
+	mustErrIf(t, openStore(dir).get() != defaults(), "an invalid file must give the defaults")
 	odd := defaults()
 	odd.Segment, odd.Budget = 10, 40
-	if err := openStore(dir).set(odd); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, openStore(dir).set(odd))
 	if app, err = New(dir); err != nil {
 		t.Fatal(err)
 	}
 	screen, err := app.RenderJSON(ctx, settingsRoute, "{}")
-	if err != nil || !strings.Contains(screen, `"10 seconds"`) || !strings.Contains(screen, `"40 MB"`) {
-		t.Fatalf("settings with values outside the options = %s %v", screen, err)
-	}
+	mustErrIf(t, err != nil || !strings.Contains(screen, `"10 seconds"`) || !strings.Contains(screen, `"40 MB"`), "settings with values outside the options = %s %v", screen, err)
 }
 
-// A live screen's version must be the one its watch compares against, or
-// the watch reports a change every time and the screen reloads nonstop.
 func TestLiveScreensSettle(t *testing.T) {
-	if err := capture.Attach(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, capture.Attach(t.TempDir()))
 	a := &app{settings: openStore("")}
 	for _, route := range a.routes() {
 		if route.Watch == nil {
@@ -122,41 +127,28 @@ func TestLiveScreensSettle(t *testing.T) {
 	}
 }
 
-// device plays the Android adapter: start, then finish one segment file.
 func device(t *testing.T, session *capture.Session, captureRoot string) {
 	t.Helper()
 	info, _ := json.Marshal(capture.Info{Width: 1920, Height: 1080, Location: true, Motion: true, Acceleration: true, Clock: 1e9, Wall: time.Now()})
 	capture.Event(session.ID(), "started", string(info))
-	if err := os.WriteFile(filepath.Join(captureRoot, session.ID(), "segment-00001.mp4"), make([]byte, 2048), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(filepath.Join(captureRoot, session.ID(), "segment-00001.mp4"), make([]byte, 2048), 0o600))
 	capture.Event(session.ID(), "segment", `{"index":1,"start":1000000000,"end":61000000000}`)
 }
 
 func TestAutoStartLockAndClips(t *testing.T) {
 	captureRoot := t.TempDir()
-	if err := capture.Attach(captureRoot); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, capture.Attach(captureRoot))
 	dir := t.TempDir()
 	saved := defaults()
 	saved.AutoStart = true
-	if err := openStore(dir).set(saved); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, openStore(dir).set(saved))
 	app, err := New(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	ctx := context.Background()
 	screen, err := app.RenderJSON(ctx, root, "{}")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	session := capture.Current()
-	if session == nil || session.State() != capture.Pending || !strings.Contains(screen, session.ID()) {
-		t.Fatalf("opening the app must start recording: %s", screen)
-	}
+	mustErrIf(t, session == nil || session.State() != capture.Pending || !strings.Contains(screen, session.ID()), "opening the app must start recording: %s", screen)
 	t.Cleanup(func() {
 		session.Stop()
 		capture.Event(session.ID(), "stopped", `{}`)
@@ -166,20 +158,12 @@ func TestAutoStartLockAndClips(t *testing.T) {
 		t.Fatalf("a second render must not start again: %v", err)
 	}
 	screen, _ = app.RenderJSON(ctx, root, "{}")
-	if !strings.Contains(screen, `"lock"`) || !strings.Contains(screen, "file 2") {
-		t.Fatalf("recording screen = %s", screen)
-	}
-
-	// 25 m/s² is past the 2 g default: segment 1 locks.
+	mustErrIf(t, !strings.Contains(screen, `"lock"`) || !strings.Contains(screen, "file 2"), "recording screen = %s", screen)
 	capture.Event(session.ID(), "acceleration", `{"clock":62000000000,"x":25,"y":0,"z":0}`)
 	screen, _ = app.RenderJSON(ctx, root, "{}")
-	if !strings.Contains(screen, "after a 2.5 g impact") || !strings.Contains(screen, "1 locked clip") {
-		t.Fatalf("after impact = %s", screen)
-	}
+	mustErrIf(t, !strings.Contains(screen, "after a 2.5 g impact") || !strings.Contains(screen, "1 locked clip"), "after impact = %s", screen)
 	clips, err := app.RenderJSON(ctx, clipsRoute, "{}")
-	if err != nil || !strings.Contains(clips, "Impact, 1m0s") {
-		t.Fatalf("clips = %s %v", clips, err)
-	}
+	mustErrIf(t, err != nil || !strings.Contains(clips, "Impact, 1m0s"), "clips = %s %v", clips, err)
 	clipRoute := clipsRoute + "/" + session.ID() + "/1"
 	if detail, err := app.RenderJSON(ctx, clipRoute, "{}"); err != nil || !strings.Contains(detail, "segment-00001.mp4") {
 		t.Fatalf("clip = %s %v", detail, err)

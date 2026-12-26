@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,26 +19,18 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-// The physical-device build: the simulator pipeline against the iphoneos
-// SDK, signed inside-out with the owner's identity and one provisioning
-// profile per bundle, verified, then zipped into an IPA. Nothing here
-// creates an identity or profile, unlocks a keychain, or talks to Apple.
-
-// deviceBundle is one signed bundle: the app or an extension.
 type deviceBundle struct {
 	label, id, profilePath string
 	keychain               bool
-	profile                *provisioningProfile // nil when not decoded (dry run)
+	profile                *provisioningProfile
 	entitlements           entitlementSet
 }
 
-// deviceSigner signs with one identity and per-bundle profiles.
 type deviceSigner struct {
-	identity, keychain string // identity is a SHA-1 once resolved
-	work               string
-	appStore           bool // App Store distribution requires store checks
-	bundles            map[string]*deviceBundle
-	order              []string // bundle IDs in signing order
+	identity, keychain, work string
+	appStore                 bool
+	bundles                  map[string]*deviceBundle
+	order                    []string
 }
 
 func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
@@ -46,11 +39,7 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 		return fmt.Errorf("no provisioning profile configured for %s", bundleID)
 	}
 	if err := r.do("embed the "+label+" provisioning profile as embedded.mobileprovision", func() error {
-		content, err := os.ReadFile(b.profilePath)
-		if err != nil {
-			return err
-		}
-		return writeOwnerOnly(filepath.Join(bundle, "embedded.mobileprovision"), content)
+		return copyFileOwnerOnly(b.profilePath, filepath.Join(bundle, "embedded.mobileprovision"))
 	}); err != nil {
 		return err
 	}
@@ -59,10 +48,7 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 		if b.entitlements == nil {
 			return errors.New("entitlements were not generated")
 		}
-		if err := os.MkdirAll(filepath.Dir(entitlements), 0o700); err != nil {
-			return err
-		}
-		return writeOwnerOnly(entitlements, b.entitlements.plist())
+		return writeSource(entitlements, b.entitlements.plist())
 	}); err != nil {
 		return err
 	}
@@ -70,13 +56,10 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 	if s.keychain != "" {
 		args = append(args, "--keychain", s.keychain)
 	}
-	// Packaging must work without reaching a timestamp server.
 	args = append(args, "--entitlements", entitlements, "--generate-entitlement-der", "--timestamp=none", bundle)
 	return r.run("sign the "+label+" with the owner identity", "codesign", args...)
 }
 
-// buildIOSDevice builds, signs, verifies and packages an ios-device app.
-// It returns the IPA path.
 func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, error) {
 	a = a.forIOS()
 	if !r.dryRun && runtime.GOOS != "darwin" {
@@ -104,10 +87,7 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		return "", err
 	}
 	signer.identity = identity
-	wantKind := profileDevelopment
-	if o.release() {
-		wantKind = profileAdHoc
-	}
+	wantKind := map[bool]string{true: profileAdHoc, false: profileDevelopment}[o.release()]
 	rep := newReleaseReport(a, "ios-device")
 	rep.IOS = &reportIOS{TeamID: s.teamID, MinimumOS: a.MinOS, Entitlements: map[string]map[string]any{}}
 	if sha1HexRe.MatchString(identity) {
@@ -153,11 +133,11 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 			b.entitlements[entAssociatedDomains] = a.IOSAssociatedDomains()
 		}
 		if id == a.ID && a.Push {
-			environment := profile.APSEnvironment
-			if environment != "development" && environment != "production" {
+			if env := profile.APSEnvironment; env != "development" && env != "production" {
 				return "", errors.New("push requires a provisioning profile with aps-environment")
+			} else {
+				b.entitlements["aps-environment"] = env
 			}
-			b.entitlements["aps-environment"] = environment
 		}
 		if id != a.ID {
 			if _, leaked := b.entitlements[entKeychainGroups]; leaked {
@@ -181,12 +161,9 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		signer.appStore = true
 	}
 
-	meta, err := resolveIOSBuildMetadata(r, "iphoneos")
-	if err != nil {
+	if a.IOSBuildMetadata, err = resolveIOSBuildMetadata(r, "iphoneos"); err != nil {
 		return "", err
 	}
-	a.IOSBuildMetadata = meta
-
 	appDir, err := buildIOSFor(r, a, out, deviceTarget(a.MinOS), signer, o.release())
 	if err != nil {
 		return "", err
@@ -224,22 +201,18 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 	if err := r.do("write "+reportName, func() error {
 		rep.printChecks(r.out)
 		if !o.release() {
-			return nil // the report belongs to release builds; the checks still printed
+			return nil
 		}
 		return rep.write(out, time.Now())
 	}); err != nil {
 		return "", err
 	}
 	if signer.appStore {
-		fmt.Fprintf(r.out, "\nApp Store IPA ready. Validate or upload with Apple Transporter or xcrun altool:\n")
-		fmt.Fprintf(r.out, "  xcrun altool --validate-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n", shellQuote(ipa))
-		fmt.Fprintf(r.out, "  xcrun altool --upload-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n", shellQuote(ipa))
+		fmt.Fprintf(r.out, "\nApp Store IPA ready. Validate or upload with Apple Transporter or xcrun altool:\n  xcrun altool --validate-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n  xcrun altool --upload-app -f %s -t ios --apiKey <KEY_ID> --apiIssuer <ISSUER_ID>\n", shellQuote(ipa), shellQuote(ipa))
 	}
 	return ipa, nil
 }
 
-// resolveSigningIdentity returns the identity SHA-1. A name is looked up
-// with security find-identity; a dry run keeps the name.
 func resolveSigningIdentity(r *runner, s iosSigning) (string, error) {
 	if sha1HexRe.MatchString(s.identity) {
 		return strings.ToUpper(s.identity), nil
@@ -259,19 +232,15 @@ func resolveSigningIdentity(r *runner, s iosSigning) (string, error) {
 	return parseFindIdentity(listing, s.identity)
 }
 
-// verifyDeviceApp checks the signature, each bundle's entitlements, and
-// runs the doctor's own inspection of a signed device app.
 func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep *releaseReport) error {
 	if err := r.run("verify the signature", "codesign", "--verify", "--deep", "--strict", appDir); err != nil {
 		return err
 	}
 	rep.check("codesign --verify --deep --strict", nil, "")
 	for _, id := range signer.order {
-		b := signer.bundles[id]
-		bundle := appDir
+		b, bundle := signer.bundles[id], appDir
 		if id != a.ID {
-			name := strings.TrimPrefix(id, a.ID+".")
-			bundle = filepath.Join(appDir, "PlugIns", name+".appex")
+			bundle = filepath.Join(appDir, "PlugIns", strings.TrimPrefix(id, a.ID+".")+".appex")
 		}
 		dumped, err := r.outputBytes("read the signed "+b.label+" entitlements", nil, "codesign", "-d", "--entitlements", "-", "--xml", bundle)
 		if err != nil {
@@ -296,16 +265,14 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 		}
 		return nil
 	}
-	app := signer.bundles[a.ID]
 	var devices []devicekit.Device
-	if app.profile != nil {
-		for _, udid := range app.profile.Devices {
+	if appBundle := signer.bundles[a.ID]; appBundle.profile != nil {
+		for _, udid := range appBundle.profile.Devices {
 			devices = append(devices, devicekit.Device{UDID: udid})
 		}
 	}
 	execute := func(name string, args ...string) ([]byte, error) {
 		if name == "codesign" {
-			// codesign -d writes its report (TeamIdentifier=...) to stderr.
 			return r.combinedOutputBytes("self-check: "+name, name, args...)
 		}
 		return r.outputBytes("self-check: "+name, nil, name, args...)
@@ -328,11 +295,6 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 	return nil
 }
 
-// packIPA zips appDir as Payload/<name>.app. Entries are sorted, carry a
-// fixed time and Unix modes (0755 for directories and executables, 0644
-// otherwise), so the same bundle always gives the same bytes. Symlinks and
-// special files are refused. The IPA is written beside its final path and
-// renamed into place.
 func packIPA(appDir, ipa string, executables []string) error {
 	root := "Payload/" + filepath.Base(appDir)
 	type item struct {
@@ -341,16 +303,9 @@ func packIPA(appDir, ipa string, executables []string) error {
 		mode      fs.FileMode
 	}
 	items := []item{{name: "Payload/", dir: true}, {name: root + "/", dir: true}}
-	exec := map[string]bool{}
-	for _, e := range executables {
-		exec[e] = true
-	}
 	err := filepath.WalkDir(appDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
+		if err != nil || p == appDir {
 			return err
-		}
-		if p == appDir {
-			return nil
 		}
 		rel, err := filepath.Rel(appDir, p)
 		if err != nil {
@@ -368,7 +323,7 @@ func packIPA(appDir, ipa string, executables []string) error {
 			items = append(items, item{name: root + "/" + rel + "/", dir: true})
 		case info.Mode().IsRegular():
 			mode := fs.FileMode(0o644)
-			if exec[rel] || info.Mode()&0o111 != 0 {
+			if slices.Contains(executables, rel) || info.Mode()&0o111 != 0 {
 				mode = 0o755
 			}
 			items = append(items, item{name: root + "/" + rel, src: p, mode: mode})
@@ -386,11 +341,7 @@ func packIPA(appDir, ipa string, executables []string) error {
 	if err != nil {
 		return err
 	}
-	fail := func(err error) error {
-		f.Close()
-		os.Remove(tmp)
-		return err
-	}
+	fail := func(err error) error { f.Close(); os.Remove(tmp); return err }
 	zw := zip.NewWriter(f)
 	stamp := time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC)
 	for _, it := range items {
@@ -428,26 +379,16 @@ func packIPA(appDir, ipa string, executables []string) error {
 	return os.Rename(tmp, ipa)
 }
 
-// runIOSDevice installs the signed app on the exact --device and
-// launches it. It never uninstalls, resets, pairs or enables Developer
-// Mode. An install whose outcome is unclear is reported UNKNOWN and not
-// retried.
 func runIOSDevice(r *runner, a app, ipa string, opts runOpts) error {
-	appDir := filepath.Join(filepath.Dir(ipa), a.Exe+".app")
-	device := opts.device
+	appDir, device := filepath.Join(filepath.Dir(ipa), a.Exe+".app"), opts.device
 	if !r.dryRun {
-		execute := func(name string, args ...string) ([]byte, error) {
+		devices, err := readDeviceReport(func(name string, args ...string) ([]byte, error) {
 			return r.outputBytes("read-only: "+name, nil, name, args...)
-		}
-		devices, err := readDeviceReport(execute)
+		})
 		if err != nil {
 			return fmt.Errorf("list devices: %w", err)
 		}
-		found := false
-		for _, d := range devices {
-			found = found || installableDevice(d, device)
-		}
-		if !found {
+		if !slices.ContainsFunc(devices, func(d devicekit.Device) bool { return installableDevice(d, device) }) {
 			return fmt.Errorf("device %q is not a paired physical iPhone with Developer Mode on (check: gofastr-native doctor --platform ios-device --device %s)", device, device)
 		}
 	}

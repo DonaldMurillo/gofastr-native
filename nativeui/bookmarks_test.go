@@ -15,30 +15,65 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
-func TestBookmarkProtocolRequiresStreamedFiles(t *testing.T) {
-	base := func(support Support, ops []string) Hello {
-		hello := Hello{
-			Minimum:  1,
-			Maximum:  1,
-			Renderer: "android",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable,
-				CapabilityEditor:     SupportAvailable,
-				CapabilityFiles:      support,
-			},
-		}
-		if ops != nil {
-			hello.Operations = map[Capability][]string{CapabilityFiles: ops}
-		}
-		return hello
+func bookmarkHello(renderer string, support Support, ops ...string) Hello {
+	h := Hello{
+		Minimum: 1, Maximum: 1, Renderer: renderer,
+		Capabilities: map[Capability]Support{
+			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: support,
+		},
 	}
-	if _, err := Negotiate(base(SupportAvailable, []string{FileBookmarkOperation})); err == nil {
+	if len(ops) > 0 {
+		h.Operations = map[Capability][]string{CapabilityFiles: ops}
+	}
+	return h
+}
+
+func runFileAction(t *testing.T, rt *Runtime, conn, inst, reqID, action string) Reply {
+	t.Helper()
+	cmd := Command{Kind: "action", Connection: conn, Instance: inst, RequestID: reqID, Action: action}
+	if r := presentationCommand(t, rt, cmd); r.Error != nil {
+		t.Fatalf("action %s: %+v", action, r.Error)
+	}
+	cmd.Kind = "complete"
+	r := presentationCommand(t, rt, cmd)
+	if r.FileID != "" {
+		t.Cleanup(func() { filebridge.Release(r.FileID) })
+	}
+	return r
+}
+
+func importBookmarkBytes(t *testing.T, fileID, name, payload string) {
+	t.Helper()
+	if err := filebridge.BeginImport(fileID, t.TempDir(), name, "text/plain"); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.WriteImport(fileID, []byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	if err := filebridge.FinishImport(fileID); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readBookmarkHandle(h *files.Handle) (string, error) {
+	defer h.Close()
+	r, err := h.Open()
+	if err != nil {
+		return "", err
+	}
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	return string(data), err
+}
+
+func TestBookmarkProtocolRequiresStreamedFiles(t *testing.T) {
+	if _, err := Negotiate(bookmarkHello("android", SupportAvailable, FileBookmarkOperation)); err == nil {
 		t.Fatal("bookmarks without stream was accepted")
 	}
-	if _, err := Negotiate(base(SupportFallback, []string{FileStreamOperation, FileBookmarkOperation})); err == nil {
+	if _, err := Negotiate(bookmarkHello("android", SupportFallback, FileStreamOperation, FileBookmarkOperation)); err == nil {
 		t.Fatal("bookmarks with fallback files capability was accepted")
 	}
-	contract, err := Negotiate(base(SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}))
+	contract, err := Negotiate(bookmarkHello("android", SupportAvailable, FileStreamOperation, FileBookmarkOperation))
 	if err != nil {
 		t.Fatalf("valid bookmarks contract rejected: %v", err)
 	}
@@ -49,34 +84,35 @@ func TestBookmarkProtocolRequiresStreamedFiles(t *testing.T) {
 
 func TestBookmarkAdmissionAndRendererGate(t *testing.T) {
 	const id = "bm-0123456789abcdef0123456789abcdef"
+	both := []string{FileStreamOperation, FileBookmarkOperation}
+	streamOnly := []string{FileStreamOperation}
 	for _, tc := range []struct {
-		name     string
-		renderer string
-		support  Support
-		ops      []string
-		want     bool
+		name, renderer string
+		ops            []string
+		want           bool
 	}{
-		{"android with bookmarks", "android", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
-		{"android stream only", "android", SupportAvailable, []string{FileStreamOperation}, false},
-		{"android no operations", "android", SupportAvailable, nil, false},
-		{"win32 with bookmarks", "win32", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
-		{"win32 stream only", "win32", SupportAvailable, []string{FileStreamOperation}, false},
-		{"win32 no operations", "win32", SupportAvailable, nil, false},
-		{"gpu with bookmarks", "gpu", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
-		{"gpu stream only", "gpu", SupportAvailable, []string{FileStreamOperation}, false},
-		{"gpu no operations", "gpu", SupportAvailable, nil, false},
-		{"appkit with bookmarks", "appkit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
-		{"appkit stream only", "appkit", SupportAvailable, []string{FileStreamOperation}, false},
-		{"appkit no operations", "appkit", SupportAvailable, nil, false},
-		{"uikit with bookmarks", "uikit", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, true},
-		{"uikit stream only", "uikit", SupportAvailable, []string{FileStreamOperation}, false},
-		{"uikit no operations", "uikit", SupportAvailable, nil, false},
-		{"gtk with bookmarks", "gtk", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
-		{"webview with bookmarks", "webview", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
-		{"tui with bookmarks", "tui", SupportAvailable, []string{FileStreamOperation, FileBookmarkOperation}, false},
+		{"android with bookmarks", "android", both, true},
+		{"android stream only", "android", streamOnly, false},
+		{"android no operations", "android", nil, false},
+		{"win32 with bookmarks", "win32", both, true},
+		{"win32 stream only", "win32", streamOnly, false},
+		{"win32 no operations", "win32", nil, false},
+		{"gpu with bookmarks", "gpu", both, true},
+		{"gpu stream only", "gpu", streamOnly, false},
+		{"gpu no operations", "gpu", nil, false},
+		{"appkit with bookmarks", "appkit", both, true},
+		{"appkit stream only", "appkit", streamOnly, false},
+		{"appkit no operations", "appkit", nil, false},
+		{"uikit with bookmarks", "uikit", both, true},
+		{"uikit stream only", "uikit", streamOnly, false},
+		{"uikit no operations", "uikit", nil, false},
+		{"gtk with bookmarks", "gtk", both, false},
+		{"webview with bookmarks", "webview", both, false},
+		{"tui with bookmarks", "tui", both, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			app, err := New("/docs", Route{
+			h := bookmarkHello(tc.renderer, SupportAvailable, tc.ops...)
+			rt, conn, inst := openClipApp(t, Route{
 				Path: "/docs",
 				Screen: func(context.Context, Request) (Screen, error) {
 					return Screen{Title: "Docs", Text: "Bookmarks", Actions: []Action{{ID: "reopen", Label: "Reopen"}}}, nil
@@ -86,44 +122,9 @@ func TestBookmarkAdmissionAndRendererGate(t *testing.T) {
 						return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{BookmarkID: id, MaxBytes: 128}}}, nil
 					},
 				},
-				Files: map[string]FileRespond{
-					"reopen": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil },
-				},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			rt, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := Command{Kind: "hello", Hello: &Hello{
-				Minimum:  1,
-				Maximum:  1,
-				Renderer: tc.renderer,
-				Capabilities: map[Capability]Support{
-					CapabilityNavigation: SupportAvailable,
-					CapabilityEditor:     SupportAvailable,
-					CapabilityFiles:      tc.support,
-				},
-			}}
-			if tc.ops != nil {
-				hello.Hello.Operations = map[Capability][]string{CapabilityFiles: tc.ops}
-			}
-			connected := presentationCommand(t, rt, hello)
-			if connected.Error != nil {
-				t.Fatal(connected.Error)
-			}
-			opened := presentationCommand(t, rt, Command{Kind: "open", Connection: connected.Connection, Route: "/docs"})
-			action := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, RequestID: "reopen-1", Action: "reopen"}
-			if reply := presentationCommand(t, rt, action); reply.Error != nil {
-				t.Fatal(reply.Error)
-			}
-			action.Kind = "complete"
-			completed := presentationCommand(t, rt, action)
-			if completed.FileID != "" {
-				t.Cleanup(func() { filebridge.Release(completed.FileID) })
-			}
+				Files: map[string]FileRespond{"reopen": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }},
+			}, RuntimeOptions{}, &h)
+			completed := runFileAction(t, rt, conn, inst, "reopen-1", "reopen")
 			if !tc.want {
 				if completed.Error == nil || completed.Error.Code != "unsupported" || completed.FileID != "" || completed.Response.Files != nil {
 					t.Fatalf("unsupported bookmark request admitted: %+v", completed)
@@ -154,14 +155,10 @@ func TestBookmarkRequiresExplicitNonCommittingActionAndRefusesContinuation(t *te
 				Screen: func(context.Context, Request) (Screen, error) {
 					return Screen{Title: "Docs", Text: "Saved", Actions: []Action{{ID: "list", Label: "List", Commit: tc.commit}}}, nil
 				},
-				Actions: map[string]Handle{
-					"list": func(context.Context, Request) (Result, error) {
-						return Result{Files: request, ClearDraft: tc.clear}, nil
-					},
-				},
-				Files: map[string]FileRespond{
-					"list": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil },
-				},
+				Actions: map[string]Handle{"list": func(context.Context, Request) (Result, error) {
+					return Result{Files: request, ClearDraft: tc.clear}, nil
+				}},
+				Files: map[string]FileRespond{"list": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }},
 			}
 			app, err := New("/", route)
 			if err != nil {
@@ -182,18 +179,13 @@ func TestBookmarkRequiresExplicitNonCommittingActionAndRefusesContinuation(t *te
 		})
 	}
 
-	// Verify runtime presentFiles independently refuses continuations (record.resolves != "").
 	app, err := New("/", Route{
 		Path: "/",
 		Screen: func(context.Context, Request) (Screen, error) {
 			return Screen{Title: "Docs", Text: "Saved", Actions: []Action{{ID: "list", Label: "List"}}}, nil
 		},
-		Actions: map[string]Handle{
-			"list": func(context.Context, Request) (Result, error) { return Result{Files: request}, nil },
-		},
-		Files: map[string]FileRespond{
-			"list": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil },
-		},
+		Actions: map[string]Handle{"list": func(context.Context, Request) (Result, error) { return Result{Files: request}, nil }},
+		Files:   map[string]FileRespond{"list": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,16 +197,9 @@ func TestBookmarkRequiresExplicitNonCommittingActionAndRefusesContinuation(t *te
 	session := &runtimeSession{
 		connection: "conn-1",
 		contract: Contract{
-			Version:  ProtocolVersion,
-			Renderer: "android",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable,
-				CapabilityEditor:     SupportAvailable,
-				CapabilityFiles:      SupportAvailable,
-			},
-			Operations: map[Capability][]string{
-				CapabilityFiles: {FileStreamOperation, FileBookmarkOperation},
-			},
+			Version: ProtocolVersion, Renderer: "android",
+			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
+			Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileBookmarkOperation}},
 		},
 	}
 	reply := Reply{Version: ProtocolVersion, Response: &Response{Version: ProtocolVersion, Result: Result{Files: request}}}
@@ -228,38 +213,33 @@ func TestBookmarkPickListReopenAcrossRestartAndForget(t *testing.T) {
 	const bookmarkID = "bm-0123456789abcdef0123456789abcdef"
 	const payload = "persisted SAF document payload"
 
-	// Shared application-side persisted ID store surviving a runtime restart.
 	savedBookmarkID := ""
+	var reopenedData string
+	var listed []files.Bookmark
+	var forgotten bool
 
-	buildApp := func(gotHandle *string, gotList *[]files.Bookmark, forgotten *bool) *App {
-		app, err := New("/docs", Route{
+	openSession := func() (*Runtime, string, string) {
+		h := bookmarkHello("android", SupportAvailable, FileStreamOperation, FileBookmarkOperation)
+		return openClipApp(t, Route{
 			Path: "/docs",
 			Screen: func(context.Context, Request) (Screen, error) {
 				return Screen{Title: "Docs", Text: "Bookmarks", Actions: []Action{
-					{ID: "pick", Label: "Pick bookmark"},
-					{ID: "list", Label: "List bookmarks"},
-					{ID: "reopen", Label: "Reopen bookmark"},
-					{ID: "forget", Label: "Forget bookmark"},
+					{ID: "pick", Label: "Pick bookmark"}, {ID: "list", Label: "List bookmarks"},
+					{ID: "reopen", Label: "Reopen bookmark"}, {ID: "forget", Label: "Forget bookmark"},
 				}}, nil
 			},
 			Actions: map[string]Handle{
 				"pick": func(context.Context, Request) (Result, error) {
-					return Result{Files: &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{
-						Title: "Pin report", Extensions: []string{".txt"}, MaxBytes: 1024,
-					}}}, nil
+					return Result{Files: &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{Title: "Pin report", Extensions: []string{".txt"}, MaxBytes: 1024}}}, nil
 				},
 				"list": func(context.Context, Request) (Result, error) {
 					return Result{Files: &FileRequest{ID: "list", ListBookmarks: &files.ListBookmarks{}}}, nil
 				},
 				"reopen": func(context.Context, Request) (Result, error) {
-					return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{
-						BookmarkID: savedBookmarkID, MaxBytes: 1024,
-					}}}, nil
+					return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{BookmarkID: savedBookmarkID, MaxBytes: 1024}}}, nil
 				},
 				"forget": func(context.Context, Request) (Result, error) {
-					return Result{Files: &FileRequest{ID: "forget", ForgetBookmark: &files.ForgetBookmark{
-						BookmarkID: savedBookmarkID,
-					}}}, nil
+					return Result{Files: &FileRequest{ID: "forget", ForgetBookmark: &files.ForgetBookmark{BookmarkID: savedBookmarkID}}}, nil
 				},
 			},
 			Files: map[string]FileRespond{
@@ -271,176 +251,76 @@ func TestBookmarkPickListReopenAcrossRestartAndForget(t *testing.T) {
 					return Result{Announcement: "Pinned " + result.Bookmark.Name}, nil
 				},
 				"list": func(_ context.Context, _ Request, result FileResult) (Result, error) {
-					*gotList = result.Bookmarks
+					listed = result.Bookmarks
 					return Result{Announcement: fmt.Sprintf("%d bookmarks", len(result.Bookmarks))}, nil
 				},
 				"reopen": func(_ context.Context, _ Request, result FileResult) (Result, error) {
 					if result.Status != EffectCompleted || result.Handle == nil || result.GrantStatus != files.BookmarkActive {
 						t.Fatalf("unexpected reopen result: %+v", result)
 					}
-					defer result.Handle.Close()
-					r, err := result.Handle.Open()
+					data, err := readBookmarkHandle(result.Handle)
 					if err != nil {
 						return Result{}, err
 					}
-					defer r.Close()
-					data, err := io.ReadAll(r)
-					if err != nil {
-						return Result{}, err
-					}
-					*gotHandle = string(data)
+					reopenedData = data
 					return Result{Announcement: "Opened " + result.Handle.Info().Name}, nil
 				},
 				"forget": func(_ context.Context, _ Request, result FileResult) (Result, error) {
 					if result.Status != EffectCompleted || result.GrantStatus != files.BookmarkRevoked {
 						t.Fatalf("unexpected forget result: %+v", result)
 					}
-					*forgotten = true
+					forgotten = true
 					return Result{Announcement: "Bookmark forgotten"}, nil
 				},
 			},
-		})
-		if err != nil {
-			t.Fatal(err)
+		}, RuntimeOptions{}, &h)
+	}
+	sendResult := func(rt *Runtime, conn, inst, reqID, fileID string, res FileResult) Reply {
+		return presentationCommand(t, rt, Command{Kind: "file-result", Connection: conn, Instance: inst, RequestID: reqID, FileID: fileID, FileResult: &res})
+	}
+	mustComplete := func(rt *Runtime, conn, inst, reqID string) {
+		if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: conn, Instance: inst, RequestID: reqID}); s.Error != nil {
+			t.Fatal(s.Error)
 		}
-		return app
 	}
 
-	openAndroid := func(rt *Runtime) (string, string) {
-		hello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
-			Minimum:  1,
-			Maximum:  1,
-			Renderer: "android",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable,
-				CapabilityEditor:     SupportAvailable,
-				CapabilityFiles:      SupportAvailable,
-			},
-			Operations: map[Capability][]string{
-				CapabilityFiles: {FileStreamOperation, FileBookmarkOperation},
-			},
-		}})
-		if hello.Error != nil {
-			t.Fatal(hello.Error)
-		}
-		opened := presentationCommand(t, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/docs"})
-		if opened.Error != nil {
-			t.Fatal(opened.Error)
-		}
-		return hello.Connection, opened.Instance
+	rt1, conn1, inst1 := openSession()
+	picked := runFileAction(t, rt1, conn1, inst1, "pick-1", "pick")
+	if picked.Error != nil {
+		t.Fatalf("complete pick: %+v", picked.Error)
 	}
-
-	runAction := func(rt *Runtime, conn, inst, reqID, action string) Reply {
-		cmd := Command{Kind: "action", Connection: conn, Instance: inst, RequestID: reqID, Action: action}
-		if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
-			t.Fatalf("action %s: %+v", action, reply.Error)
-		}
-		cmd.Kind = "complete"
-		reply := presentationCommand(t, rt, cmd)
-		if reply.Error != nil {
-			t.Fatalf("complete %s: %+v", action, reply.Error)
-		}
-		if reply.FileID != "" {
-			t.Cleanup(func() { filebridge.Release(reply.FileID) })
-		}
-		return reply
-	}
-
-	// Session 1: pick bookmark and list it.
-	var reopenedData string
-	var listed []files.Bookmark
-	var forgotten bool
-	rt1, err := NewRuntime(buildApp(&reopenedData, &listed, &forgotten), RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn1, inst1 := openAndroid(rt1)
-
-	picked := runAction(rt1, conn1, inst1, "pick-1", "pick")
-	// Reject wrong extension first.
-	badExt := presentationCommand(t, rt1, Command{
-		Kind: "file-result", Connection: conn1, Instance: inst1, RequestID: "pick-bad", FileID: picked.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, Bookmark: &files.Bookmark{ID: bookmarkID, Name: "bad.bin", MediaType: "application/octet-stream", Size: 10}},
-	})
-	if badExt.Error == nil || badExt.Error.Code != "validation" {
+	if badExt := sendResult(rt1, conn1, inst1, "pick-bad", picked.FileID, FileResult{Status: EffectCompleted, Bookmark: &files.Bookmark{ID: bookmarkID, Name: "bad.bin", MediaType: "application/octet-stream", Size: 10}}); badExt.Error == nil || badExt.Error.Code != "validation" {
 		t.Fatalf("wrong extension bookmark accepted: %+v", badExt)
 	}
-	pickDone := presentationCommand(t, rt1, Command{
-		Kind: "file-result", Connection: conn1, Instance: inst1, RequestID: "pick-ok", FileID: picked.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, Bookmark: &files.Bookmark{ID: bookmarkID, Name: "notes.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive}},
-	})
-	if pickDone.Error != nil || savedBookmarkID != bookmarkID {
+	bm := files.Bookmark{ID: bookmarkID, Name: "notes.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive}
+	if pickDone := sendResult(rt1, conn1, inst1, "pick-ok", picked.FileID, FileResult{Status: EffectCompleted, Bookmark: &bm}); pickDone.Error != nil || savedBookmarkID != bookmarkID {
 		t.Fatalf("pick failed: %+v", pickDone)
 	}
-	if settled := presentationCommand(t, rt1, Command{Kind: "complete", Connection: conn1, Instance: inst1, RequestID: "pick-ok"}); settled.Error != nil {
-		t.Fatal(settled.Error)
-	}
+	mustComplete(rt1, conn1, inst1, "pick-ok")
 
-	listIssued := runAction(rt1, conn1, inst1, "list-1", "list")
-	listDone := presentationCommand(t, rt1, Command{
-		Kind: "file-result", Connection: conn1, Instance: inst1, RequestID: "list-ok", FileID: listIssued.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, Bookmarks: []files.Bookmark{
-			{ID: bookmarkID, Name: "notes.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
-		}},
-	})
-	if listDone.Error != nil || len(listed) != 1 || listed[0].ID != bookmarkID || listed[0].Status != files.BookmarkActive {
+	listIssued := runFileAction(t, rt1, conn1, inst1, "list-1", "list")
+	if listDone := sendResult(rt1, conn1, inst1, "list-ok", listIssued.FileID, FileResult{Status: EffectCompleted, Bookmarks: []files.Bookmark{bm}}); listDone.Error != nil || len(listed) != 1 || listed[0].ID != bookmarkID || listed[0].Status != files.BookmarkActive {
 		t.Fatalf("list failed: %+v listed=%+v", listDone, listed)
 	}
-	if settled := presentationCommand(t, rt1, Command{Kind: "complete", Connection: conn1, Instance: inst1, RequestID: "list-ok"}); settled.Error != nil {
-		t.Fatal(settled.Error)
-	}
+	mustComplete(rt1, conn1, inst1, "list-ok")
 
-	// Simulate app restart: brand new Runtime and connection reusing savedBookmarkID.
-	rt2, err := NewRuntime(buildApp(&reopenedData, &listed, &forgotten), RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn2, inst2 := openAndroid(rt2)
-
-	reopenIssued := runAction(rt2, conn2, inst2, "reopen-1", "reopen")
-	// Completing before EOF must fail validation.
-	early := presentationCommand(t, rt2, Command{
-		Kind: "file-result", Connection: conn2, Instance: inst2, RequestID: "reopen-early", FileID: reopenIssued.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive},
-	})
-	if early.Error == nil || early.Error.Code != "validation" {
+	// Simulate app restart reusing savedBookmarkID.
+	rt2, conn2, inst2 := openSession()
+	reopenIssued := runFileAction(t, rt2, conn2, inst2, "reopen-1", "reopen")
+	if early := sendResult(rt2, conn2, inst2, "reopen-early", reopenIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive}); early.Error == nil || early.Error.Code != "validation" {
 		t.Fatalf("reopen completed before EOF: %+v", early)
 	}
-	dir := t.TempDir()
-	if err := filebridge.BeginImport(reopenIssued.FileID, dir, "notes.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := filebridge.WriteImport(reopenIssued.FileID, []byte(payload)); err != nil {
-		t.Fatal(err)
-	}
-	if err := filebridge.FinishImport(reopenIssued.FileID); err != nil {
-		t.Fatal(err)
-	}
-	reopenDone := presentationCommand(t, rt2, Command{
-		Kind: "file-result", Connection: conn2, Instance: inst2, RequestID: "reopen-ok", FileID: reopenIssued.FileID,
-		FileResult: &FileResult{
-			Status:      EffectCompleted,
-			GrantStatus: files.BookmarkActive,
-			Bookmark:    &files.Bookmark{ID: bookmarkID, Name: "notes.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
-		},
-	})
-	if reopenDone.Error != nil || reopenedData != payload {
+	importBookmarkBytes(t, reopenIssued.FileID, "notes.txt", payload)
+	if reopenDone := sendResult(rt2, conn2, inst2, "reopen-ok", reopenIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &bm}); reopenDone.Error != nil || reopenedData != payload {
 		t.Fatalf("reopen after restart failed: %+v data=%q", reopenDone, reopenedData)
 	}
 	if filebridge.Check(reopenIssued.FileID) == nil {
 		t.Fatal("filebridge transfer survived reopen settlement")
 	}
-	if settled := presentationCommand(t, rt2, Command{Kind: "complete", Connection: conn2, Instance: inst2, RequestID: "reopen-ok"}); settled.Error != nil {
-		t.Fatal(settled.Error)
-	}
+	mustComplete(rt2, conn2, inst2, "reopen-ok")
 
-	// Forget bookmark.
-	forgetIssued := runAction(rt2, conn2, inst2, "forget-1", "forget")
-	forgetDone := presentationCommand(t, rt2, Command{
-		Kind: "file-result", Connection: conn2, Instance: inst2, RequestID: "forget-ok", FileID: forgetIssued.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkRevoked},
-	})
-	if forgetDone.Error != nil || !forgotten {
+	forgetIssued := runFileAction(t, rt2, conn2, inst2, "forget-1", "forget")
+	if forgetDone := sendResult(rt2, conn2, inst2, "forget-ok", forgetIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkRevoked}); forgetDone.Error != nil || !forgotten {
 		t.Fatalf("forget failed: %+v", forgetDone)
 	}
 }
@@ -460,9 +340,7 @@ func TestBookmarkReopenRevokedAndExpiredReporting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var got FileResult
 			called := 0
-			f, issued := openStreamFixture(t, false, FileRequest{
-				ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 64},
-			}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+			f, issued := openStreamFixture(t, false, FileRequest{ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 64}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
 				called++
 				got = result
 				if tc.tryCommit {
@@ -493,14 +371,11 @@ func TestBookmarkReopenRevokedAndExpiredReporting(t *testing.T) {
 func TestBookmarkValidationRejectsMalformedOutcomesAndOversizedStreams(t *testing.T) {
 	const bookmarkID = "bm-11112222333344445555666677778888"
 
-	// Non-bookmark stream pick must reject bookmark metadata.
 	stream := newStreamFixture(t, false, FileRequest{StreamPick: &files.StreamPick{Title: "Pick", MaxBytes: 16}}, nil)
 	if reply := stream.send(stream.result("polluted", FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive})); reply.Error == nil || reply.Error.Code != "invalid_request" {
 		t.Fatalf("non-bookmark task accepted bookmark field: %+v", reply)
 	}
 
-	// Oversized reopen stream is rejected by filebridge.
-	// Release the transfer before TempDir removes its scratch file.
 	dir := t.TempDir()
 	reopen, issued := openStreamFixture(t, false, FileRequest{ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 4}}, nil, FileBookmarkOperation)
 	if issued.Error != nil {
@@ -512,42 +387,42 @@ func TestBookmarkValidationRejectsMalformedOutcomesAndOversizedStreams(t *testin
 	if err := filebridge.WriteImport(reopen.transfer, bytes.Repeat([]byte("a"), 5)); err == nil {
 		t.Fatal("filebridge accepted bytes over reopen MaxBytes")
 	}
-	// Inline document rejected on bookmark task.
-	if reply := reopen.send(reopen.result("inline", FileResult{Status: EffectCompleted, File: &files.Document{Name: "doc.txt", MediaType: "text/plain", Data: []byte("hi")}})); reply.Error == nil || reply.Error.Code != "invalid_request" {
-		t.Fatalf("bookmark task accepted inline file: %+v", reply)
+	for _, tc := range []struct {
+		id  string
+		res FileResult
+	}{
+		{"inline", FileResult{Status: EffectCompleted, File: &files.Document{Name: "doc.txt", MediaType: "text/plain", Data: []byte("hi")}}},
+		{"bad-grant", FileResult{Status: EffectFailed, GrantStatus: files.BookmarkActive}},
+		{"bad-cancel", FileResult{Status: EffectCancelled, GrantStatus: files.BookmarkRevoked}},
+	} {
+		if reply := reopen.send(reopen.result(tc.id, tc.res)); reply.Error == nil || reply.Error.Code != "invalid_request" {
+			t.Fatalf("%s accepted: %+v", tc.id, reply)
+		}
 	}
-	// Active grant on failed status rejected.
-	if reply := reopen.send(reopen.result("bad-grant", FileResult{Status: EffectFailed, GrantStatus: files.BookmarkActive})); reply.Error == nil || reply.Error.Code != "invalid_request" {
-		t.Fatalf("failed task accepted active grant: %+v", reply)
-	}
-	// Cancelled status with grantStatus rejected.
-	if reply := reopen.send(reopen.result("bad-cancel", FileResult{Status: EffectCancelled, GrantStatus: files.BookmarkRevoked})); reply.Error == nil || reply.Error.Code != "invalid_request" {
-		t.Fatalf("cancelled task accepted grant status: %+v", reply)
-	}
-	// Duplicate IDs and >32 entries rejected on ListBookmarks.
+
 	list, listIssued := openStreamFixture(t, false, FileRequest{ListBookmarks: &files.ListBookmarks{}}, nil, FileBookmarkOperation)
 	if listIssued.Error != nil {
 		t.Fatal(listIssued.Error)
-	}
-	dup := []files.Bookmark{
-		{ID: bookmarkID, Name: "a.txt", MediaType: "text/plain", Size: 1, Status: files.BookmarkActive},
-		{ID: bookmarkID, Name: "b.txt", MediaType: "text/plain", Size: 1, Status: files.BookmarkActive},
-	}
-	if reply := list.send(list.result("dup", FileResult{Status: EffectCompleted, Bookmarks: dup})); reply.Error == nil || reply.Error.Code != "validation" {
-		t.Fatalf("duplicate bookmark IDs accepted: %+v", reply)
 	}
 	tooMany := make([]files.Bookmark, files.MaxBookmarks+1)
 	for i := range tooMany {
 		tooMany[i] = files.Bookmark{ID: fmt.Sprintf("bm-%032x", i), Name: "a.txt", MediaType: "text/plain", Size: 1}
 	}
-	if reply := list.send(list.result("too-many", FileResult{Status: EffectCompleted, Bookmarks: tooMany})); reply.Error == nil || reply.Error.Code != "validation" {
-		t.Fatalf("more than MaxBookmarks accepted: %+v", reply)
+	for _, tc := range []struct {
+		id  string
+		bms []files.Bookmark
+	}{
+		{"dup", []files.Bookmark{
+			{ID: bookmarkID, Name: "a.txt", MediaType: "text/plain", Size: 1, Status: files.BookmarkActive},
+			{ID: bookmarkID, Name: "b.txt", MediaType: "text/plain", Size: 1, Status: files.BookmarkActive},
+		}},
+		{"too-many", tooMany},
+		{"raw-uri", []files.Bookmark{{ID: "content://provider/doc/1", Name: "a.txt", MediaType: "text/plain", Size: 1}}},
+	} {
+		if reply := list.send(list.result(tc.id, FileResult{Status: EffectCompleted, Bookmarks: tc.bms})); reply.Error == nil || reply.Error.Code != "validation" {
+			t.Fatalf("%s accepted: %+v", tc.id, reply)
+		}
 	}
-	// Raw URI in bookmark ID rejected.
-	if reply := list.send(list.result("raw-uri", FileResult{Status: EffectCompleted, Bookmarks: []files.Bookmark{{ID: "content://provider/doc/1", Name: "a.txt", MediaType: "text/plain", Size: 1}}})); reply.Error == nil || reply.Error.Code != "validation" {
-		t.Fatalf("raw URI bookmark ID accepted: %+v", reply)
-	}
-	// Handle never serialized into FileResult JSON.
 	wire, err := json.Marshal(FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Handle: &files.Handle{}})
 	if err != nil || strings.Contains(string(wire), "handle") || strings.Contains(string(wire), "Handle") {
 		t.Fatalf("handle leaked into JSON: %s %v", wire, err)
@@ -558,9 +433,7 @@ func TestBookmarkReopenHandleRevokedOnLockOrContinuationError(t *testing.T) {
 	const bookmarkID = "bm-aaaa1111bbbb2222cccc3333dddd4444"
 	entered, release := make(chan struct{}), make(chan struct{})
 	var opened *files.Handle
-	f, issued := openStreamFixture(t, true, FileRequest{
-		ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 16},
-	}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+	f, issued := openStreamFixture(t, true, FileRequest{ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 16}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
 		opened = result.Handle
 		close(entered)
 		<-release
@@ -595,11 +468,8 @@ func TestBookmarkReopenHandleRevokedOnLockOrContinuationError(t *testing.T) {
 		t.Fatalf("reopen handle survived screen lock: %v", err)
 	}
 
-	// Continuation error also closes the handle.
 	var errHandle *files.Handle
-	f2, issued2 := openStreamFixture(t, false, FileRequest{
-		ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 16},
-	}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+	f2, issued2 := openStreamFixture(t, false, FileRequest{ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 16}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
 		errHandle = result.Handle
 		return Result{}, errors.New("import failed")
 	}, FileBookmarkOperation)
@@ -622,30 +492,23 @@ func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
 	var picked files.Bookmark
 	var reopened string
 	var forgotten bool
-	app, err := New("/docs", Route{
+	h := bookmarkHello("uikit", SupportAvailable, FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation)
+	rt, conn, inst := openClipApp(t, Route{
 		Path: "/docs",
 		Screen: func(context.Context, Request) (Screen, error) {
 			return Screen{Title: "Docs", Text: "UIKit Bookmarks", Actions: []Action{
-				{ID: "pick", Label: "Pick"},
-				{ID: "reopen", Label: "Reopen"},
-				{ID: "forget", Label: "Forget"},
+				{ID: "pick", Label: "Pick"}, {ID: "reopen", Label: "Reopen"}, {ID: "forget", Label: "Forget"},
 			}}, nil
 		},
 		Actions: map[string]Handle{
 			"pick": func(context.Context, Request) (Result, error) {
-				return Result{Files: &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{
-					Title: "Choose document", Extensions: []string{".txt"}, MaxBytes: 1024,
-				}}}, nil
+				return Result{Files: &FileRequest{ID: "pick", PickBookmark: &files.PickBookmark{Title: "Choose document", Extensions: []string{".txt"}, MaxBytes: 1024}}}, nil
 			},
 			"reopen": func(context.Context, Request) (Result, error) {
-				return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{
-					BookmarkID: bookmarkID, MaxBytes: 1024,
-				}}}, nil
+				return Result{Files: &FileRequest{ID: "reopen", ReopenBookmark: &files.ReopenBookmark{BookmarkID: bookmarkID, MaxBytes: 1024}}}, nil
 			},
 			"forget": func(context.Context, Request) (Result, error) {
-				return Result{Files: &FileRequest{ID: "forget", ForgetBookmark: &files.ForgetBookmark{
-					BookmarkID: bookmarkID,
-				}}}, nil
+				return Result{Files: &FileRequest{ID: "forget", ForgetBookmark: &files.ForgetBookmark{BookmarkID: bookmarkID}}}, nil
 			},
 		},
 		Files: map[string]FileRespond{
@@ -659,17 +522,11 @@ func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
 				if result.Handle == nil {
 					return Result{}, errors.New("missing handle")
 				}
-				defer result.Handle.Close()
-				r, err := result.Handle.Open()
+				data, err := readBookmarkHandle(result.Handle)
 				if err != nil {
 					return Result{}, err
 				}
-				defer r.Close()
-				data, err := io.ReadAll(r)
-				if err != nil {
-					return Result{}, err
-				}
-				reopened = string(data)
+				reopened = data
 				return Result{Announcement: "Reopened"}, nil
 			},
 			"forget": func(_ context.Context, _ Request, result FileResult) (Result, error) {
@@ -679,29 +536,14 @@ func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
 				return Result{Announcement: "Forgotten"}, nil
 			},
 		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, RuntimeOptions{}, &h)
 
-	// Present refuses continuation and file-drop bookmark admissions on uikit.
 	uikitSession := &runtimeSession{
 		connection: "conn-uikit",
 		contract: Contract{
-			Version:  ProtocolVersion,
-			Renderer: "uikit",
-			Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable,
-				CapabilityEditor:     SupportAvailable,
-				CapabilityFiles:      SupportAvailable,
-			},
-			Operations: map[Capability][]string{
-				CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation},
-			},
+			Version: ProtocolVersion, Renderer: "uikit",
+			Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
+			Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation}},
 		},
 	}
 	dropRev := uint64(1)
@@ -720,42 +562,18 @@ func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
 		}
 	}
 
-	hello := presentationCommand(t, rt, Command{Kind: "hello", Hello: &Hello{
-		Minimum:  1,
-		Maximum:  1,
-		Renderer: "uikit",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable,
-			CapabilityEditor:     SupportAvailable,
-			CapabilityFiles:      SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityFiles: {FileStreamOperation, FileMultiImportOperation, FileBookmarkOperation},
-		},
-	}})
-	if hello.Error != nil {
-		t.Fatal(hello.Error)
+	sendResult := func(reqID, fileID string, res FileResult) Reply {
+		return presentationCommand(t, rt, Command{Kind: "file-result", Connection: conn, Instance: inst, RequestID: reqID, FileID: fileID, FileResult: &res})
 	}
-	opened := presentationCommand(t, rt, Command{Kind: "open", Connection: hello.Connection, Route: "/docs"})
-	if opened.Error != nil {
-		t.Fatal(opened.Error)
-	}
-	runAction := func(reqID, action string) Reply {
-		cmd := Command{Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: reqID, Action: action}
-		if r := presentationCommand(t, rt, cmd); r.Error != nil {
-			t.Fatalf("action %s: %+v", action, r.Error)
-		}
-		cmd.Kind = "complete"
-		r := presentationCommand(t, rt, cmd)
+	mustRun := func(reqID, action string) Reply {
+		r := runFileAction(t, rt, conn, inst, reqID, action)
 		if r.Error != nil || r.FileID == "" {
 			t.Fatalf("complete %s: %+v", action, r)
 		}
-		t.Cleanup(func() { filebridge.Release(r.FileID) })
 		return r
 	}
 
-	pickIssued := runAction("uikit-pick-1", "pick")
-	// Reject forged OS path in bookmark ID and oversized bookmark before accepting valid result.
+	pickIssued := mustRun("uikit-pick-1", "pick")
 	for _, bad := range []struct {
 		reqID  string
 		result FileResult
@@ -765,74 +583,34 @@ func TestUIKitBookmarkAdmissionRefusalsAndInvalidOutcomes(t *testing.T) {
 		{"forged-list", FileResult{Status: EffectCompleted, Bookmarks: []files.Bookmark{{ID: bookmarkID, Name: "doc.txt", MediaType: "text/plain", Size: 5}}}, "invalid_request"},
 		{"oversized", FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &files.Bookmark{ID: bookmarkID, Name: "doc.txt", MediaType: "text/plain", Size: 2048}}, "validation"},
 	} {
-		r := presentationCommand(t, rt, Command{
-			Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
-			RequestID: bad.reqID, FileID: pickIssued.FileID, FileResult: &bad.result,
-		})
-		if r.Error == nil || r.Error.Code != bad.code {
+		if r := sendResult(bad.reqID, pickIssued.FileID, bad.result); r.Error == nil || r.Error.Code != bad.code {
 			t.Fatalf("uikit %s accepted: %+v", bad.reqID, r)
 		}
 	}
-	pickOK := presentationCommand(t, rt, Command{
-		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
-		RequestID: "uikit-pick-ok", FileID: pickIssued.FileID,
-		FileResult: &FileResult{
-			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
-			Bookmark: &files.Bookmark{ID: bookmarkID, Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
-		},
-	})
-	if pickOK.Error != nil || picked.ID != bookmarkID {
+	bm := files.Bookmark{ID: bookmarkID, Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive}
+	if pickOK := sendResult("uikit-pick-ok", pickIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &bm}); pickOK.Error != nil || picked.ID != bookmarkID {
 		t.Fatalf("uikit pick failed: %+v picked=%+v", pickOK, picked)
 	}
-	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "uikit-pick-ok"}); s.Error != nil {
+	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: conn, Instance: inst, RequestID: "uikit-pick-ok"}); s.Error != nil {
 		t.Fatal(s.Error)
 	}
 
-	reopenIssued := runAction("uikit-reopen-1", "reopen")
-	dir := t.TempDir()
-	if err := filebridge.BeginImport(reopenIssued.FileID, dir, "note.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := filebridge.WriteImport(reopenIssued.FileID, []byte(payload)); err != nil {
-		t.Fatal(err)
-	}
-	if err := filebridge.FinishImport(reopenIssued.FileID); err != nil {
-		t.Fatal(err)
-	}
-	// Reject mismatched bookmark ID on reopen completion.
-	badID := presentationCommand(t, rt, Command{
-		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
-		RequestID: "uikit-reopen-bad-id", FileID: reopenIssued.FileID,
-		FileResult: &FileResult{
-			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
-			Bookmark: &files.Bookmark{ID: "bm-00000000000000000000000000000000", Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
-		},
-	})
-	if badID.Error == nil || badID.Error.Code != "validation" {
+	reopenIssued := mustRun("uikit-reopen-1", "reopen")
+	importBookmarkBytes(t, reopenIssued.FileID, "note.txt", payload)
+	wrongBM := bm
+	wrongBM.ID = "bm-00000000000000000000000000000000"
+	if badID := sendResult("uikit-reopen-bad-id", reopenIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &wrongBM}); badID.Error == nil || badID.Error.Code != "validation" {
 		t.Fatalf("mismatched reopen ID accepted: %+v", badID)
 	}
-	reopenOK := presentationCommand(t, rt, Command{
-		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
-		RequestID: "uikit-reopen-ok", FileID: reopenIssued.FileID,
-		FileResult: &FileResult{
-			Status: EffectCompleted, GrantStatus: files.BookmarkActive,
-			Bookmark: &files.Bookmark{ID: bookmarkID, Name: "note.txt", MediaType: "text/plain", Size: int64(len(payload)), Status: files.BookmarkActive},
-		},
-	})
-	if reopenOK.Error != nil || reopened != payload {
+	if reopenOK := sendResult("uikit-reopen-ok", reopenIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkActive, Bookmark: &bm}); reopenOK.Error != nil || reopened != payload {
 		t.Fatalf("uikit reopen failed: %+v reopened=%q", reopenOK, reopened)
 	}
-	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "uikit-reopen-ok"}); s.Error != nil {
+	if s := presentationCommand(t, rt, Command{Kind: "complete", Connection: conn, Instance: inst, RequestID: "uikit-reopen-ok"}); s.Error != nil {
 		t.Fatal(s.Error)
 	}
 
-	forgetIssued := runAction("uikit-forget-1", "forget")
-	forgetOK := presentationCommand(t, rt, Command{
-		Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
-		RequestID: "uikit-forget-ok", FileID: forgetIssued.FileID,
-		FileResult: &FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkRevoked},
-	})
-	if forgetOK.Error != nil || !forgotten {
+	forgetIssued := mustRun("uikit-forget-1", "forget")
+	if forgetOK := sendResult("uikit-forget-ok", forgetIssued.FileID, FileResult{Status: EffectCompleted, GrantStatus: files.BookmarkRevoked}); forgetOK.Error != nil || !forgotten {
 		t.Fatalf("uikit forget failed: %+v", forgetOK)
 	}
 }
