@@ -361,20 +361,24 @@ public class AudioRouteSelectChecks {
         int ib = MediaRouter2.instanceCalls;
         h.foreground = false; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "bg");
         h.foreground = true; h.run(pReq, false); check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "unadmitted");
-        h.disposed = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")), "disposed"); h.disposed = false;
-        host.finishing = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")), "finishing"); host.finishing = false;
-        host.destroyed = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")), "destroyed"); host.destroyed = false;
+        h.disposed = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "disposed"); h.disposed = false;
+        host.finishing = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "finishing"); host.finishing = false;
+        host.destroyed = true; h.run(pReq, true); check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "destroyed"); host.destroyed = false;
         Looper.current = Looper.WORKER; h.run(pReq, true); Looper.current = Looper.MAIN;
-        check("cancelled".equals(h.finished.optString("status")) && MediaRouter2.instanceCalls == ib && router.showCalls == 0, "off-main");
-        check("failed".equals(AudioObserver.selectRoute(host, null, true).optString("status"))
-            && "failed".equals(AudioObserver.selectRoute(host, JSON.object("mode", "system-picker", "deviceName", "AirPods"), true).optString("status"))
-            && "failed".equals(AudioObserver.selectRoute(host, JSON.object("mode", 42), true).optString("status"))
-            && "unsupported".equals(AudioObserver.selectRoute(host, JSON.object("mode", "bluetooth"), true).optString("status"))
+        check("cancelled".equals(h.finished.optString("status")) && !h.finished.has("audioRoute") && MediaRouter2.instanceCalls == ib && router.showCalls == 0, "off-main");
+        JSONObject rNull = AudioObserver.selectRoute(host, null, true),
+            rName = AudioObserver.selectRoute(host, JSON.object("mode", "system-picker", "deviceName", "AirPods"), true),
+            rNum = AudioObserver.selectRoute(host, JSON.object("mode", 42), true),
+            rBt = AudioObserver.selectRoute(host, JSON.object("mode", "bluetooth"), true);
+        check("failed".equals(rNull.optString("status")) && !rNull.has("audioRoute")
+            && "failed".equals(rName.optString("status")) && !rName.has("audioRoute")
+            && "failed".equals(rNum.optString("status")) && !rNum.has("audioRoute")
+            && "unsupported".equals(rBt.optString("status")) && !rBt.has("audioRoute")
             && MediaRouter2.instanceCalls == ib && router.showCalls == 0, "invalid");
         int prev = Build.VERSION.SDK_INT;
         try {
-            Build.VERSION.SDK_INT = 33; h.run(pReq, true); check("unsupported".equals(h.finished.optString("status")), "API 33");
-            Build.VERSION.SDK_INT = 24; h.run(dReq, true); check("unsupported".equals(h.finished.optString("status")) && MediaRouter2.instanceCalls == ib && router.showCalls == 0, "API 24");
+            Build.VERSION.SDK_INT = 33; h.run(pReq, true); check("unsupported".equals(h.finished.optString("status")) && !h.finished.has("audioRoute"), "API 33");
+            Build.VERSION.SDK_INT = 24; h.run(dReq, true); check("unsupported".equals(h.finished.optString("status")) && !h.finished.has("audioRoute") && MediaRouter2.instanceCalls == ib && router.showCalls == 0, "API 24");
         } finally { Build.VERSION.SDK_INT = prev; }
         router.showResult = false; h.run(pReq, true); check("unsupported".equals(h.finished.optString("status")) && !h.finished.has("audioRoute") && router.showCalls == 1, "false");
         router.showResult = true;

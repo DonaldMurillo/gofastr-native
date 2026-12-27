@@ -200,6 +200,8 @@ func TestTestSprawl(t *testing.T) {
 		}
 		write("pkgok/plat_test.go", "//go:build linux\n\n"+big)
 		write("pkgok/plat_darwin_test.go", big)
+		write("pkgok/plat_android_test.go", big)
+		write("pkgok/plat_ios_test.go", big)
 
 		write("smallfit/one_test.go", "package s\nvar _ = 1\n")
 		write("smallfit/two_test.go", "package s\nvar _ = 1\n")
