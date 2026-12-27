@@ -149,3 +149,48 @@ func TestClassifyLicense(t *testing.T) {
 		}
 	}
 }
+
+func TestTestSprawl(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		p := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	big := "package p\n" + strings.Repeat("var _ = 1\n", 180)
+	for _, f := range []string{"pkg/a_test.go", "pkg/b_test.go", "pkg/c_test.go", "pkg/d_test.go", "pkg/e_test.go"} {
+		write(f, big)
+	}
+	write("small/one_test.go", "package s\nvar _ = 1\n")
+	write("small/two_test.go", "package s\nvar _ = 1\n")
+	write("okpkg/main_test.go", big)
+	write("okpkg/main_linux_test.go", "package o\nvar _ = 1\n")
+	write("okpkg/ext_test.go", "package o_test\nvar _ = 1\n")
+
+	files, err := Files(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := checkTestSprawl(root, files)
+	got := map[string]bool{}
+	for _, f := range findings {
+		got[f.File+" "+f.Rule] = true
+	}
+	for _, want := range []string{"pkg test-file-sprawl", "small test-file-sprawl"} {
+		if !got[want] {
+			t.Errorf("missing %s in %v", want, findings)
+		}
+	}
+	if got["okpkg test-file-sprawl"] {
+		t.Errorf("unexpected finding on okpkg: %v", findings)
+	}
+	ratioFindings := checkTreeRatios(map[string]*treeLineStats{".": {prodLines: 2000, testLines: 3000}})
+	if len(ratioFindings) != 1 || ratioFindings[0].Rule != "test-prod-ratio" {
+		t.Fatalf("expected test-prod-ratio finding, got %v", ratioFindings)
+	}
+}
