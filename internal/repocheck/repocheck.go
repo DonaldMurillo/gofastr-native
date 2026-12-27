@@ -238,6 +238,7 @@ func Check(root string) ([]Finding, error) {
 	}
 	findings = append(findings, checkLayout(root, files)...)
 	findings = append(findings, checkThirdParty(root, files)...)
+	findings = append(findings, checkTestSprawl(root, files)...)
 	return findings, nil
 }
 

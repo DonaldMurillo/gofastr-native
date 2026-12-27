@@ -16,6 +16,10 @@ their own `AGENTS.md` (`render/ios`, `render/android`, `extension/media`,
   generated scaffold against another package), add a
   `//gofastr:test-reads <repo-relative-path>` comment in a `*_test.go` file of
   that package so `cmd/affected` selects it on pull requests.
+- Append new tests to an existing same-package `*_test.go` suite and reuse
+  package helpers or table-driven cases instead of spawning drive-by test
+  files; `internal/repocheck` enforces per-package file caps, small-sibling
+  limits, and test-to-production line ratio ceilings.
 
 ## Writing docs, notes and comments
 
