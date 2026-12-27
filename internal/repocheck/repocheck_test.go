@@ -193,4 +193,8 @@ func TestTestSprawl(t *testing.T) {
 	if len(ratioFindings) != 1 || ratioFindings[0].Rule != "test-prod-ratio" {
 		t.Fatalf("expected test-prod-ratio finding, got %v", ratioFindings)
 	}
+	commentFindings := checkCommentRatios(&treeLineStats{prodNonBlank: 2000, prodComments: 300, testNonBlank: 2000, testComments: 100})
+	if len(commentFindings) != 2 || commentFindings[0].Rule != "comment-ratio" {
+		t.Fatalf("expected 2 comment-ratio findings, got %v", commentFindings)
+	}
 }
