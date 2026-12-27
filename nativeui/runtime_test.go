@@ -15,15 +15,9 @@ import (
 )
 
 func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
-	session := &runtimeSession{
-		actions: make(map[string]*runtimeAction),
-		effects: make(map[string]EffectReceipt),
-	}
+	session := &runtimeSession{actions: make(map[string]*runtimeAction), effects: make(map[string]EffectReceipt)}
 	record := func(id string, change func(*runtimeAction)) {
-		entry := &runtimeAction{
-			finished: true, settled: true,
-			effectIDs: map[string]string{"haptic": id},
-		}
+		entry := &runtimeAction{finished: true, settled: true, effectIDs: map[string]string{"haptic": id}}
 		if change != nil {
 			change(entry)
 		}
@@ -31,7 +25,7 @@ func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
 		session.effects[id] = EffectReceipt{ID: id}
 	}
 	record("oldest", nil)
-	for _, protected := range []struct {
+	for _, p := range []struct {
 		id     string
 		change func(*runtimeAction)
 	}{
@@ -43,18 +37,15 @@ func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
 		{"service", func(r *runtimeAction) { r.serviceID = "admitted" }},
 		{"continuation", func(r *runtimeAction) { r.resolves = "resolved" }},
 		{"service-response", func(r *runtimeAction) { r.response.Service = &ServiceRequest{} }},
-		{"append", nil},
-		{"current-admission", nil},
-		{"newest", nil},
+		{"append", nil}, {"current-admission", nil}, {"newest", nil},
 	} {
-		record(protected.id, protected.change)
+		record(p.id, p.change)
 	}
 	session.appendRequest = "append"
 	target := len(session.actions) - 1
 	session.active = true
 	session.reclaimSettledActions(target, "current-admission")
-	session.active = false
-	session.uncertain = true
+	session.active, session.uncertain = false, true
 	session.reclaimSettledActions(target, "current-admission")
 	session.uncertain = false
 	if len(session.actions) != target+1 {
@@ -77,8 +68,7 @@ func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
 		}
 	}
 	(&Runtime{}).scrubProtected(session)
-	if len(session.actions) != 0 || len(session.actionOrder) != 0 || len(session.effects) != 0 ||
-		len(session.retiredActionIDs) != 0 || len(session.retiredActionOrder) != 0 {
+	if len(session.actions) != 0 || len(session.actionOrder) != 0 || len(session.effects) != 0 || len(session.retiredActionIDs) != 0 || len(session.retiredActionOrder) != 0 {
 		t.Fatal("protected-screen scrub retained action or effect state")
 	}
 }
@@ -86,12 +76,11 @@ func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
 func TestRetiredActionIdentitiesStayBounded(t *testing.T) {
 	const retained = 1024
 	session := &runtimeSession{}
-	for i := 0; i < retained+2; i++ {
+	for i := range retained + 2 {
 		session.retireActionID(fmt.Sprintf("receipt-%d", i))
 	}
 	if len(session.retiredActionIDs) != retained || len(session.retiredActionOrder) != retained {
-		t.Fatalf("expected exactly %d retired identities, got %d map entries and %d ring slots",
-			retained, len(session.retiredActionIDs), len(session.retiredActionOrder))
+		t.Fatalf("expected %d retired identities, got %d/%d", retained, len(session.retiredActionIDs), len(session.retiredActionOrder))
 	}
 	for _, id := range []string{"receipt-0", "receipt-1"} {
 		if _, ok := session.retiredActionIDs[id]; ok {
@@ -112,15 +101,9 @@ func TestForegroundAdmissionReclaimsSettledReceiptsAtCapacity(t *testing.T) {
 		show Result
 		id   func(Reply) string
 	}{
-		{"presentation", maxForegroundReceipts,
-			Result{Presentation: &Presentation{ID: "show", Kind: PresentationAlert, Title: "Choose", Choices: []PresentationChoice{{ID: "ok", Label: "OK"}}}},
-			func(reply Reply) string { return reply.PresentationID }},
-		{"files", maxForegroundReceipts,
-			Result{Files: &FileRequest{ID: "show", Pick: &files.Pick{Title: "Choose", MaxBytes: 16}}},
-			func(reply Reply) string { return reply.FileID }},
-		{"service", maxActionReceipts,
-			Result{Service: &ServiceRequest{ID: "show", Network: &network.Request{Operation: network.Status}}},
-			func(reply Reply) string { return reply.ServiceID }},
+		{"presentation", maxForegroundReceipts, Result{Presentation: &Presentation{ID: "show", Kind: PresentationAlert, Title: "Choose", Choices: []PresentationChoice{{ID: "ok", Label: "OK"}}}}, func(r Reply) string { return r.PresentationID }},
+		{"files", maxForegroundReceipts, Result{Files: &FileRequest{ID: "show", Pick: &files.Pick{Title: "Choose", MaxBytes: 16}}}, func(r Reply) string { return r.FileID }},
+		{"service", maxActionReceipts, Result{Service: &ServiceRequest{ID: "show", Network: &network.Request{Operation: network.Status}}}, func(r Reply) string { return r.ServiceID }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			app, err := New("/limit", Route{
@@ -128,40 +111,33 @@ func TestForegroundAdmissionReclaimsSettledReceiptsAtCapacity(t *testing.T) {
 				Screen: func(context.Context, Request) (Screen, error) {
 					return Screen{Title: "Limit", Text: "Choose", Actions: []Action{{ID: "show", Label: "Show"}}}, nil
 				},
-				Actions: map[string]Handle{"show": func(context.Context, Request) (Result, error) { return tc.show, nil }},
-				Presentations: map[string]Respond{"show": func(context.Context, Request, PresentationResult) (Result, error) {
-					return Result{}, nil
-				}},
-				Files: map[string]FileRespond{"show": func(context.Context, Request, FileResult) (Result, error) {
-					return Result{}, nil
-				}},
-				Services: map[string]ServiceRespond{"show": func(context.Context, Request, ServiceResult) (Result, error) {
-					return Result{}, nil
-				}},
+				Actions:       map[string]Handle{"show": func(context.Context, Request) (Result, error) { return tc.show, nil }},
+				Presentations: map[string]Respond{"show": func(context.Context, Request, PresentationResult) (Result, error) { return Result{}, nil }},
+				Files:         map[string]FileRespond{"show": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }},
+				Services:      map[string]ServiceRespond{"show": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }},
 			})
 			if err != nil {
 				t.Fatal(err)
 			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
+			rt, err := NewRuntime(app, RuntimeOptions{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			connection := serviceConnection(t, runtime)
-			opened := presentationCommand(t, runtime, Command{Kind: "open", Connection: connection, Route: "/limit"})
+			conn := serviceConnection(t, rt)
+			opened := presentationCommand(t, rt, Command{Kind: "open", Connection: conn, Route: "/limit"})
 			if opened.Error != nil {
 				t.Fatal(opened.Error)
 			}
-			cmd := Command{Kind: "action", Connection: connection, Instance: opened.Instance, RequestID: "show", Action: "show"}
-			if reply := presentationCommand(t, runtime, cmd); reply.Error != nil {
+			cmd := Command{Kind: "action", Connection: conn, Instance: opened.Instance, RequestID: "show", Action: "show"}
+			if reply := presentationCommand(t, rt, cmd); reply.Error != nil {
 				t.Fatal(reply.Error)
 			}
-			session := runtime.sessions[opened.Instance]
+			session := rt.sessions[opened.Instance]
 			for i := 1; i < tc.cap; i++ {
 				session.recordAction(fmt.Sprintf("settled-%d", i), &runtimeAction{finished: true, settled: true})
 			}
 			cmd.Kind = "complete"
-			completed := presentationCommand(t, runtime, cmd)
-			if completed.Error != nil || tc.id(completed) == "" {
+			if completed := presentationCommand(t, rt, cmd); completed.Error != nil || tc.id(completed) == "" {
 				t.Fatalf("foreground task was refused at a reclaimable limit: %+v", completed)
 			}
 			if len(session.actions) != maxActionReceipts/2 || session.actions["show"] == nil {
@@ -192,76 +168,68 @@ func TestReplyAlwaysEncodesZeroRevisionAndEditorFlags(t *testing.T) {
 }
 
 func TestRuntimeNewEditorOwnsSemanticDraft(t *testing.T) {
-	runtime, connection, _ := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+	rt, conn, _ := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
 	store, err := behavior.NewFileDraftStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime.options.Drafts = store
-	open := Command{Version: 1, Kind: "open", Connection: connection, Route: "/new"}
-	first := runtime.Handle(context.Background(), open)
-	checkpoint := Command{Version: 1, Kind: "checkpoint", Connection: connection, Instance: first.Instance, Revision: 1, Values: map[string]string{"title": "first draft"}}
-	if reply := runtime.Handle(context.Background(), checkpoint); reply.Error != nil || !reply.Editor.DraftStored {
-		t.Fatalf("first checkpoint: %+v", reply)
+	rt.options.Drafts = store
+	open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
+	first := rt.Handle(context.Background(), open)
+	cp := Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: first.Instance, Revision: 1, Values: map[string]string{"title": "first draft"}}
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || !r.Editor.DraftStored {
+		t.Fatalf("first checkpoint: %+v", r)
 	}
-	second := runtime.Handle(context.Background(), open)
+	second := rt.Handle(context.Background(), open)
 	if second.Error != nil || !second.Editor.Restored || second.Editor.Values["title"] != "first draft" {
 		t.Fatalf("new editor did not recover draft: %+v", second)
 	}
-	checkpoint.Values["title"], checkpoint.Revision = "obsolete delayed checkpoint", 2
-	if reply := runtime.Handle(context.Background(), checkpoint); reply.Error == nil || reply.Error.Code != "superseded" {
-		t.Fatalf("obsolete editor retained draft ownership: %+v", reply)
+	cp.Values["title"], cp.Revision = "obsolete delayed checkpoint", 2
+	assertAudioErrCode(t, rt.Handle(context.Background(), cp), "superseded", "obsolete editor checkpoint")
+	cp.Instance, cp.Values["title"] = second.Instance, "new owner"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || !r.Editor.DraftStored {
+		t.Fatalf("new owner could not checkpoint: %+v", r)
 	}
-	checkpoint.Instance, checkpoint.Values["title"] = second.Instance, "new owner"
-	if reply := runtime.Handle(context.Background(), checkpoint); reply.Error != nil || !reply.Editor.DraftStored {
-		t.Fatalf("new owner could not checkpoint: %+v", reply)
-	}
-	stored, found, err := store.Load(context.Background(), "test-draft")
-	if err != nil || !found || stored.Current["title"] != "new owner" {
+	if stored, found, err := store.Load(context.Background(), "test-draft"); err != nil || !found || stored.Current["title"] != "new owner" {
 		t.Fatalf("obsolete work replaced newer draft: %+v, %v", stored, err)
 	}
-	runtime.options.MaxSessions = len(runtime.sessions)
-	if reply := runtime.Handle(context.Background(), open); reply.Error == nil || reply.Error.Code != "busy" {
-		t.Fatalf("screen capacity was not enforced: %+v", reply)
-	}
-	checkpoint.Revision, checkpoint.Values["title"] = 3, "owner after refused open"
-	if reply := runtime.Handle(context.Background(), checkpoint); reply.Error != nil || !reply.Editor.DraftStored {
-		t.Fatalf("refused open stole the current editor's draft: %+v", reply)
+	rt.options.MaxSessions = len(rt.sessions)
+	assertAudioErrCode(t, rt.Handle(context.Background(), open), "busy", "screen capacity")
+	cp.Revision, cp.Values["title"] = 3, "owner after refused open"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || !r.Editor.DraftStored {
+		t.Fatalf("refused open stole the current editor's draft: %+v", r)
 	}
 }
 
 func runtimeFixture(t *testing.T, save Handle) (*Runtime, string, string) {
 	t.Helper()
 	editor := func(context.Context, Request) (Screen, error) {
-		return Screen{Title: "Editor", Actions: []Action{{ID: "save", Label: "Save", Commit: true}},
-			Form: &Form{Fields: []Field{{Key: "title", Label: "Title", Kind: "text", Value: "saved"}}, Draft: &Draft{Key: "test-draft"}}}, nil
+		return Screen{Title: "Editor", Actions: []Action{{ID: "save", Label: "Save", Commit: true}}, Form: &Form{Fields: []Field{{Key: "title", Label: "Title", Kind: "text", Value: "saved"}}, Draft: &Draft{Key: "test-draft"}}}, nil
 	}
 	app, err := New("/new", Route{Path: "/new", Screen: editor, Actions: map[string]Handle{"save": save}}, Route{Path: "/items/{id}", Screen: editor, Actions: map[string]Handle{"save": save}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
+	rt, err := NewRuntime(app, RuntimeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	hello := runtime.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "webview", Capabilities: map[Capability]Support{
-		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback,
-	}}})
+	hello := rt.Handle(context.Background(), Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "webview", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}}})
 	if hello.Error != nil || hello.Connection == "" {
 		t.Fatalf("handshake: %+v", hello)
 	}
-	opened := runtime.Handle(context.Background(), Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/new"})
+	opened := rt.Handle(context.Background(), Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/new"})
 	if opened.Error != nil || opened.Instance == "" || opened.Editor == nil {
 		t.Fatalf("open: %+v", opened)
 	}
-	return runtime, hello.Connection, opened.Instance
+	return rt, hello.Connection, opened.Instance
 }
 
 func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	var finalRoute string
-	runtime, connection, instance := runtimeFixture(t, func(ctx context.Context, request Request) (Result, error) {
+	rt, conn, inst := runtimeFixture(t, func(ctx context.Context, request Request) (Result, error) {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release
@@ -269,99 +237,92 @@ func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {
 		finalRoute = request.Route
 		return Result{ClearDraft: true, Navigation: &Navigation{Kind: "pop"}, Saved: &SavedState{Route: "/items/42", Values: map[string]string{"title": request.Values["title"]}}, Haptic: "success"}, nil
 	})
-	command := Command{Version: 1, Kind: "action", Connection: connection, Instance: instance, RequestID: "save-1", Action: "save", Revision: 1, Values: map[string]string{"title": "submitted"}}
+	cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: inst, RequestID: "save-1", Action: "save", Revision: 1, Values: map[string]string{"title": "submitted"}}
 	completed := make(chan Reply, 1)
-	go func() { completed <- runtime.Handle(context.Background(), command) }()
+	go func() { completed <- rt.Handle(context.Background(), cmd) }()
 	<-started
-	checkpoint := command
-	checkpoint.Kind, checkpoint.Revision, checkpoint.Values = "checkpoint", 2, map[string]string{"title": "newer typing"}
-	observed := runtime.Handle(context.Background(), checkpoint)
-	if observed.Error != nil || !observed.Editor.Pending || observed.Editor.Values["title"] != "newer typing" {
-		t.Fatalf("checkpoint blocked by business execution: %+v", observed)
+	cp := cmd
+	cp.Kind, cp.Revision, cp.Values = "checkpoint", 2, map[string]string{"title": "newer typing"}
+	if obs := rt.Handle(context.Background(), cp); obs.Error != nil || !obs.Editor.Pending || obs.Editor.Values["title"] != "newer typing" {
+		t.Fatalf("checkpoint blocked by business execution: %+v", obs)
 	}
-	duplicate := command
-	duplicate.Revision = 2
-	if result := runtime.Handle(context.Background(), duplicate); result.Error == nil {
+	dup := cmd
+	dup.Revision = 2
+	if r := rt.Handle(context.Background(), dup); r.Error == nil {
 		t.Fatal("duplicate pending action admitted")
 	}
 	close(release)
-	if result := <-completed; result.Error != nil {
-		t.Fatal(result.Error)
+	if r := <-completed; r.Error != nil {
+		t.Fatal(r.Error)
 	}
-	checkpoint.Kind = "complete"
-	result := runtime.Handle(context.Background(), checkpoint)
-	if result.Error != nil || result.Response.Navigation != nil || result.Editor.CanNavigate || result.Editor.Pending || result.Editor.Baseline["title"] != "submitted" || result.Editor.Values["title"] != "newer typing" {
-		t.Fatalf("completion lost newer input: %+v %+v", result, result.Editor)
+	cp.Kind = "complete"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || r.Response.Navigation != nil || r.Editor.CanNavigate || r.Editor.Pending || r.Editor.Baseline["title"] != "submitted" || r.Editor.Values["title"] != "newer typing" {
+		t.Fatalf("completion lost newer input: %+v %+v", r, r.Editor)
 	}
-	checkpoint.Kind, checkpoint.RequestID = "action", "save-2"
-	if result := runtime.Handle(context.Background(), checkpoint); result.Error != nil {
-		t.Fatal(result.Error)
+	cp.Kind, cp.RequestID = "action", "save-2"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil {
+		t.Fatal(r.Error)
 	}
-	checkpoint.Kind = "complete"
-	result = runtime.Handle(context.Background(), checkpoint)
-	if result.Error != nil || !result.Editor.CanNavigate || result.Response.Navigation == nil || finalRoute != "/items/42" || calls.Load() != 2 {
-		t.Fatalf("a second save recreated the entity or failed: route=%q calls=%d reply=%+v", finalRoute, calls.Load(), result)
+	cp.Kind = "complete"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || !r.Editor.CanNavigate || r.Response.Navigation == nil || finalRoute != "/items/42" || calls.Load() != 2 {
+		t.Fatalf("a second save recreated the entity or failed: route=%q calls=%d reply=%+v", finalRoute, calls.Load(), r)
 	}
-	checkpoint.Kind = "action"
-	if result := runtime.Handle(context.Background(), checkpoint); result.Error != nil || calls.Load() != 2 {
-		t.Fatalf("completed request replayed the mutation: %+v calls=%d", result, calls.Load())
+	cp.Kind = "action"
+	if r := rt.Handle(context.Background(), cp); r.Error != nil || calls.Load() != 2 {
+		t.Fatalf("completed request replayed the mutation: %+v calls=%d", r, calls.Load())
 	}
 }
 
 func TestRuntimeForwardNavigationRequiresPreservedDraft(t *testing.T) {
-	for _, scenario := range []struct {
-		name    string
-		kind    string
-		persist bool
-		allowed bool
+	for _, sc := range []struct {
+		name, kind       string
+		persist, allowed bool
 	}{
-		{name: "push with stored draft", kind: "push", persist: true, allowed: true},
-		{name: "sheet with stored draft", kind: "sheet", persist: true, allowed: true},
-		{name: "push without draft storage", kind: "push"},
-		{name: "pop does not abandon dirty editor", kind: "pop", persist: true},
+		{"push with stored draft", "push", true, true},
+		{"sheet with stored draft", "sheet", true, true},
+		{"push without draft storage", "push", false, false},
+		{"pop does not abandon dirty editor", "pop", true, false},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			app, err := New("/editor", Route{Path: "/editor", Screen: func(context.Context, Request) (Screen, error) {
-				return Screen{Title: "Editor", Actions: []Action{{ID: "next", Label: "Next"}}, Form: &Form{
-					Fields: []Field{{Key: "title", Label: "Title", Kind: "text", Value: "Saved"}}, Draft: &Draft{Key: "draft"},
-				}}, nil
-			}, Actions: map[string]Handle{"next": func(context.Context, Request) (Result, error) {
-				return Result{Navigation: &Navigation{Kind: scenario.kind, Route: "/child"}, ClearDraft: true}, nil
-			}}}, Route{Path: "/child", Screen: func(context.Context, Request) (Screen, error) {
-				return Screen{Title: "Child", Text: "Content"}, nil
-			}})
+		t.Run(sc.name, func(t *testing.T) {
+			app, err := New("/editor",
+				Route{Path: "/editor", Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "Editor", Actions: []Action{{ID: "next", Label: "Next"}}, Form: &Form{Fields: []Field{{Key: "title", Label: "Title", Kind: "text", Value: "Saved"}}, Draft: &Draft{Key: "draft"}}}, nil
+				}, Actions: map[string]Handle{"next": func(context.Context, Request) (Result, error) {
+					return Result{Navigation: &Navigation{Kind: sc.kind, Route: "/child"}, ClearDraft: true}, nil
+				}}},
+				Route{Path: "/child", Screen: func(context.Context, Request) (Screen, error) { return Screen{Title: "Child", Text: "Content"}, nil }},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
-			options := RuntimeOptions{}
-			if scenario.persist {
-				options.Drafts, err = behavior.NewFileDraftStore(t.TempDir())
-				if err != nil {
+			var opts RuntimeOptions
+			if sc.persist {
+				if opts.Drafts, err = behavior.NewFileDraftStore(t.TempDir()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			runtime, err := NewRuntime(app, options)
+			rt, err := NewRuntime(app, opts)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx := context.Background()
-			hello := runtime.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable}}})
-			opened := runtime.Handle(ctx, Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/editor"})
-			command := Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "next", Action: "next", Revision: 1, Values: map[string]string{"title": "Unsaved"}}
-			if reply := runtime.Handle(ctx, command); reply.Error != nil {
-				t.Fatal(reply.Error)
+			hello := rt.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable}}})
+			opened := rt.Handle(ctx, Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/editor"})
+			cmd := Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "next", Action: "next", Revision: 1, Values: map[string]string{"title": "Unsaved"}}
+			if r := rt.Handle(ctx, cmd); r.Error != nil {
+				t.Fatal(r.Error)
 			}
-			command.Kind = "complete"
-			reply := runtime.Handle(ctx, command)
-			if reply.Editor == nil || !reply.Editor.Dirty || reply.Editor.Values["title"] != "Unsaved" || reply.Response == nil || reply.Response.ClearDraft {
-				t.Fatalf("navigation lost or cleared current edits: %+v", reply)
+			cmd.Kind = "complete"
+			r := rt.Handle(ctx, cmd)
+			if r.Editor == nil || !r.Editor.Dirty || r.Editor.Values["title"] != "Unsaved" || r.Response == nil || r.Response.ClearDraft {
+				t.Fatalf("navigation lost or cleared current edits: %+v", r)
 			}
-			if scenario.allowed {
-				if reply.Error != nil || reply.Response.Navigation == nil || !reply.Editor.DraftStored {
-					t.Fatalf("stored draft cannot open a child screen: %+v", reply)
+			if sc.allowed {
+				if r.Error != nil || r.Response.Navigation == nil || !r.Editor.DraftStored {
+					t.Fatalf("stored draft cannot open a child screen: %+v", r)
 				}
-			} else if reply.Response.Navigation != nil || reply.Error == nil || reply.Error.Code != "unsaved_changes" {
-				t.Fatalf("unsafe navigation must fail visibly: %+v", reply)
+			} else if r.Response.Navigation != nil || r.Error == nil || r.Error.Code != "unsaved_changes" {
+				t.Fatalf("unsafe navigation must fail visibly: %+v", r)
 			}
 		})
 	}
@@ -369,123 +330,88 @@ func TestRuntimeForwardNavigationRequiresPreservedDraft(t *testing.T) {
 
 func TestRuntimeUnknownSaveIsNotRetried(t *testing.T) {
 	var writes atomic.Int32
-	runtime, connection, instance := runtimeFixture(t, func(context.Context, Request) (Result, error) {
+	rt, conn, inst := runtimeFixture(t, func(context.Context, Request) (Result, error) {
 		writes.Add(1)
 		return Result{}, errors.New("commit succeeded but response failed")
 	})
-	command := Command{Version: 1, Kind: "action", Connection: connection, Instance: instance, RequestID: "first", Action: "save", Revision: 1, Values: map[string]string{"title": "maybe saved"}}
-	if result := runtime.Handle(context.Background(), command); result.Error == nil || result.Error.Code != "unknown" {
-		t.Fatalf("uncertain mutation reported as definite failure: %+v", result)
+	cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: inst, RequestID: "first", Action: "save", Revision: 1, Values: map[string]string{"title": "maybe saved"}}
+	assertAudioErrCode(t, rt.Handle(context.Background(), cmd), "unknown", "uncertain mutation")
+	cmd.Kind = "complete"
+	if r := rt.Handle(context.Background(), cmd); r.Editor == nil || !r.Editor.Unknown || !r.Editor.Dirty {
+		t.Fatalf("uncertain outcome lost the buffer: %+v", r)
 	}
-	command.Kind = "complete"
-	if result := runtime.Handle(context.Background(), command); result.Editor == nil || !result.Editor.Unknown || !result.Editor.Dirty {
-		t.Fatalf("uncertain outcome lost the buffer: %+v", result)
-	}
-	command.Kind, command.RequestID = "action", "retry"
-	if result := runtime.Handle(context.Background(), command); result.Error == nil || writes.Load() != 1 {
-		t.Fatalf("unsafe unknown-outcome retry: %+v writes=%d", result, writes.Load())
+	cmd.Kind, cmd.RequestID = "action", "retry"
+	if r := rt.Handle(context.Background(), cmd); r.Error == nil || writes.Load() != 1 {
+		t.Fatalf("unsafe unknown-outcome retry: %+v writes=%d", r, writes.Load())
 	}
 }
 
-func TestRuntimeWorksAfterAnActionFails(t *testing.T) {
+func openRingRuntime(t *testing.T, commit bool) (*Runtime, Command, *atomic.Int32) {
+	t.Helper()
 	var calls atomic.Int32
-	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
-		return Screen{Title: "Home", Text: "Call", Actions: []Action{{ID: "ring", Label: "Ring"}}}, nil
-	}, Actions: map[string]Handle{"ring": func(context.Context, Request) (Result, error) {
-		if calls.Add(1) == 1 {
-			return Result{}, errors.New("no answer")
-		}
-		return Result{}, nil
-	}}})
-	if err != nil {
-		t.Fatal(err)
+	rt, conn, inst := openClipApp(t, Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Home", Text: "Call", Actions: []Action{{ID: "ring", Label: "Ring", Commit: commit}}}, nil
+		},
+		Actions: map[string]Handle{"ring": func(context.Context, Request) (Result, error) {
+			if calls.Add(1) == 1 {
+				return Result{}, errors.New("no answer")
+			}
+			return Result{}, nil
+		}},
+	}, RuntimeOptions{}, &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}})
+	return rt, Command{Version: 1, Kind: "action", Connection: conn, Instance: inst, RequestID: "first", Action: "ring"}, &calls
+}
+
+func TestRuntimeWorksAfterAnActionFails(t *testing.T) {
+	rt, cmd, calls := openRingRuntime(t, false)
+	if r := rt.Handle(context.Background(), cmd); r.Error == nil || r.Error.Code != "internal" || (r.Editor != nil && r.Editor.Unknown) {
+		t.Fatalf("a failed action must be a known failure: %+v", r)
 	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	hello := runtime.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}}})
-	opened := runtime.Handle(ctx, Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
-	if opened.Error != nil {
-		t.Fatalf("open: %+v", opened.Error)
-	}
-	command := Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "first", Action: "ring", Revision: opened.Revision}
-	if reply := runtime.Handle(ctx, command); reply.Error == nil || reply.Error.Code != "internal" || reply.Editor != nil && reply.Editor.Unknown {
-		t.Fatalf("a failed action must be a known failure: %+v", reply)
-	}
-	command.RequestID = "second"
-	if reply := runtime.Handle(ctx, command); reply.Error != nil || calls.Load() != 2 {
-		t.Fatalf("the action must work again: %+v calls=%d", reply.Error, calls.Load())
+	cmd.RequestID = "second"
+	if r := rt.Handle(context.Background(), cmd); r.Error != nil || calls.Load() != 2 {
+		t.Fatalf("the action must work again: %+v calls=%d", r.Error, calls.Load())
 	}
 }
 
 func TestRuntimeNeverRepeatsAnUnknownCommit(t *testing.T) {
-	var calls atomic.Int32
-	app, err := New("/", Route{Path: "/", Screen: func(context.Context, Request) (Screen, error) {
-		return Screen{Title: "Home", Text: "Call", Actions: []Action{{ID: "ring", Label: "Ring", Commit: true}}}, nil
-	}, Actions: map[string]Handle{"ring": func(context.Context, Request) (Result, error) {
-		if calls.Add(1) == 1 {
-			return Result{}, errors.New("no answer")
-		}
-		return Result{}, nil
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
-	hello := runtime.Handle(ctx, Command{Version: 1, Kind: "hello", Hello: &Hello{Minimum: 1, Maximum: 1, Renderer: "uikit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityShare: SupportFallback}}})
-	opened := runtime.Handle(ctx, Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
-	if opened.Error != nil {
-		t.Fatalf("open: %+v", opened.Error)
-	}
-	command := Command{Version: 1, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "first", Action: "ring", Revision: opened.Revision}
-	if reply := runtime.Handle(ctx, command); reply.Error == nil || reply.Error.Code != "unknown" {
-		t.Fatalf("a failed commit may have been saved: %+v", reply.Error)
-	}
-	command.RequestID = "second"
-	if reply := runtime.Handle(ctx, command); reply.Error == nil || calls.Load() != 1 {
-		t.Fatalf("committed again after an unknown outcome: %+v calls=%d", reply.Error, calls.Load())
+	rt, cmd, calls := openRingRuntime(t, true)
+	assertAudioErrCode(t, rt.Handle(context.Background(), cmd), "unknown", "failed commit")
+	cmd.RequestID = "second"
+	if r := rt.Handle(context.Background(), cmd); r.Error == nil || calls.Load() != 1 {
+		t.Fatalf("committed again after an unknown outcome: %+v calls=%d", r.Error, calls.Load())
 	}
 }
 
 func TestRuntimeRejectsStaleAndForeignInstances(t *testing.T) {
-	runtime, connection, instance := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
-	command := Command{Version: 1, Kind: "checkpoint", Connection: connection, Instance: instance, Revision: 2, Values: map[string]string{"title": "new"}}
-	if result := runtime.Handle(context.Background(), command); result.Error != nil {
-		t.Fatal(result.Error)
+	rt, conn, inst := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+	cmd := Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: inst, Revision: 2, Values: map[string]string{"title": "new"}}
+	if r := rt.Handle(context.Background(), cmd); r.Error != nil {
+		t.Fatal(r.Error)
 	}
-	command.Revision, command.Values = 1, map[string]string{"title": "old"}
-	if result := runtime.Handle(context.Background(), command); result.Error == nil || result.Error.Code != "stale" {
-		t.Fatalf("accepted stale checkpoint: %+v", result)
-	}
-	command.Connection = "another-renderer"
-	if result := runtime.Handle(context.Background(), command); result.Error == nil {
+	cmd.Revision, cmd.Values = 1, map[string]string{"title": "old"}
+	assertAudioErrCode(t, rt.Handle(context.Background(), cmd), "stale", "stale checkpoint")
+	cmd.Connection = "another-renderer"
+	if r := rt.Handle(context.Background(), cmd); r.Error == nil {
 		t.Fatal("accepted another renderer's instance")
 	}
 	for _, payload := range []string{`{"version":1,"kind":"hello","unexpected":true}`, `{} {}`, stringsOfSize(8<<20 + 1)} {
-		if _, err := runtime.CommandJSON(context.Background(), payload); err == nil {
+		if _, err := rt.CommandJSON(context.Background(), payload); err == nil {
 			t.Fatal("invalid command escaped the bounded wire decoder")
 		}
 	}
 }
 
 func TestRuntimeExpiresIdleConnections(t *testing.T) {
-	runtime, connection, instance := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+	rt, conn, inst := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
 	now := time.Now()
-	runtime.options.Now = func() time.Time { return now }
+	rt.options.Now = func() time.Time { return now }
 	now = now.Add(time.Hour)
-	runtime.mu.Lock()
-	runtime.expire()
-	runtime.mu.Unlock()
-	result := runtime.Handle(context.Background(), Command{Version: 1, Kind: "checkpoint", Connection: connection, Instance: instance})
-	if result.Error == nil || result.Error.Code != "expired" {
-		t.Fatalf("expired renderer remained active: %+v", result)
-	}
+	rt.mu.Lock()
+	rt.expire()
+	rt.mu.Unlock()
+	assertAudioErrCode(t, rt.Handle(context.Background(), Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: inst}), "expired", "expired renderer")
 }
 
 func stringsOfSize(size int) string { return string(make([]byte, size)) }

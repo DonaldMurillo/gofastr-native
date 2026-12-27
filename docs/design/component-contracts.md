@@ -461,7 +461,7 @@ application-authoring requirement is introduced.
 ## Verification and durable implementation note
 
 Focused public-boundary coverage is in `nativeui/components_test.go`; deterministic
-query/paging/selection coverage is in `behavior/collection_test.go`. Existing
+query/paging/selection coverage is in `behavior/behavior_test.go`. Existing
 runtime draft, asynchronous-save, identity, presentation, files, and photos tests
 remain part of the same packages. There is no new integration lane.
 
@@ -469,6 +469,6 @@ remain part of the same packages. There is no new integration lane.
 - Scope: nativeui, behavior
 - Trigger: typed metadata and collection targets share the existing string map.
 - Approach: validate current definitions at Dispatch/continuation boundaries; merge partial form buffers and canonical saves before editor settlement.
-- Evidence: `nativeui/components_test.go`, `behavior/collection_test.go`; `go test -race ./nativeui ./behavior`.
+- Evidence: `nativeui/components_test.go`, `behavior/behavior_test.go`; `go test -race ./nativeui ./behavior`.
 - Next time: extend these shared validators and public command tests instead of adding renderer-specific validation or replacing partial baselines.
 - Status: active

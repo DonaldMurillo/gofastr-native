@@ -4,6 +4,10 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -11,6 +15,41 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 func valid() maps.Content {
 	return maps.Content{Pins: []maps.Pin{{ID: "one", Title: "<Plain text>", Latitude: 90, Longitude: -180, Destination: "/detail"}}}
@@ -22,21 +61,13 @@ func TestValidation(t *testing.T) {
 		content.Pins[0].ID = strings.Repeat("p", length)
 		block, err := maps.Block("map", content)
 		if length == 65 {
-			if err == nil {
-				t.Fatal("overlong pin ID accepted")
-			}
+			mustErrIf(t, err == nil, "overlong pin ID accepted")
 			continue
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		registry, err := extension.New(maps.Definition())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := registry.ValidateComponent(block); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
+		mustErr(t, registry.ValidateComponent(block))
 	}
 	for name, change := range map[string]func(*maps.Content){
 		"empty":                func(c *maps.Content) { c.Pins = nil },
@@ -66,21 +97,15 @@ func TestValidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry, err := extension.New(maps.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	c := valid()
 	c.Pins = nil
 	for i := 0; i < 200; i++ {
 		c.Pins = append(c.Pins, maps.Pin{ID: fmt.Sprintf("p%d", i), Title: "Place", Destination: "/detail"})
 	}
 	block, err := maps.Block("map", c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
+	mustErr(t, registry.ValidateComponent(block))
 	block.Destinations["pin.p0"] = "/forged"
 	if err := registry.ValidateComponent(block); err == nil {
 		t.Fatal("forged destination accepted")
@@ -116,27 +141,17 @@ func TestRouteValidation(t *testing.T) {
 			}
 		})
 	}
-
 	registry, err := extension.New(maps.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	c := valid()
 	c.Route = &maps.Route{ID: strings.Repeat("r", 64), Points: make([]maps.Coordinate, maps.MaxRoutePoints)}
 	c.Route.Points[0] = maps.Coordinate{Latitude: -90, Longitude: -180}
 	c.Route.Points[1] = maps.Coordinate{Latitude: 90, Longitude: 180}
 	block, err := maps.Block("places", c)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	c.Route.Points[1].Latitude = 100
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatalf("maximum-size route was rejected or mutated: %v", err)
-	}
-	if len(block.Destinations) != 1 || block.Destinations["pin.one"] != "/detail" {
-		t.Fatalf("route affected pin events: %v", block.Destinations)
-	}
-
+	mustErrf(t, registry.ValidateComponent(block), "maximum-size route was rejected or mutated")
+	mustErrIf(t, len(block.Destinations) != 1 || block.Destinations["pin.one"] != "/detail", "route affected pin events: %v", block.Destinations)
 	for _, point := range []string{
 		`null`, `{}`, `{"latitude":0}`, `{"longitude":0}`,
 		`{"latitude":null,"longitude":0}`, `{"latitude":"0","longitude":0}`,
@@ -153,30 +168,20 @@ func TestRouteValidation(t *testing.T) {
 
 func TestMapNegotiation(t *testing.T) {
 	definition := maps.Definition()
-	if err := definition.Manifest.Validate(); err != nil {
-		t.Fatal(err)
-	}
-	if !definition.Manifest.HasIOS() || !definition.Manifest.HasWebView() || definition.Manifest.Android == nil {
-		t.Fatal("unexpected adapter")
-	}
+	mustErr(t, definition.Manifest.Validate())
+	mustErrIf(t, !definition.Manifest.HasIOS() || !definition.Manifest.HasWebView() || definition.Manifest.Android == nil, "unexpected adapter")
 	content := valid()
 	content.Route = &maps.Route{ID: "one", Points: []maps.Coordinate{{Latitude: 89}, {Latitude: 90}}}
 	block, err := maps.Block("map", content)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	app, err := nativeui.NewWithExtensions("/", []extension.Definition{definition}, nativeui.Route{Path: "/", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		return nativeui.Screen{Title: "Map", Components: []extension.Component{block}}, nil
 	}}, nativeui.Route{Path: "/detail", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 		return nativeui.Screen{Title: "Detail"}, nil
 	}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, test := range []struct {
 		name, renderer string
 		available      bool
@@ -189,10 +194,7 @@ func TestMapNegotiation(t *testing.T) {
 		{"webview", "webview", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			capabilities := map[nativeui.Capability]nativeui.Support{
-				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
-				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
-			}
+			capabilities := map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable}
 			if test.available {
 				capabilities[maps.Name] = nativeui.SupportAvailable
 			}
@@ -211,17 +213,98 @@ func TestMapNegotiation(t *testing.T) {
 			}
 			opened := runtime.Handle(context.Background(), nativeui.Command{Version: 1, Kind: "open", Connection: hello.Connection, Route: "/"})
 			if !test.available {
-				if opened.Error == nil {
-					t.Fatal("unsupported map opened")
-				}
+				mustErrIf(t, opened.Error == nil, "unsupported map opened")
 				return
 			}
-			if opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1 {
-				t.Fatalf("configured map failed to open: %+v", opened)
-			}
+			mustErrIf(t, opened.Error != nil || opened.Screen == nil || len(opened.Screen.Components) != 1, "configured map failed to open: %+v", opened)
 			if got := opened.Screen.Components[0].Destinations["pin.one"]; got != "/detail" {
 				t.Fatalf("pin.one routes to %q", got)
 			}
 		})
 	}
+}
+
+func TestAndroidRasterTileFetchPolicy(t *testing.T) {
+	t.Parallel()
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	source, err := os.ReadFile("RasterMap.java")
+	mustErr(t, err)
+	section := func(start, end string) string {
+		t.Helper()
+		_, after, found := strings.Cut(string(source), start)
+		body, _, ended := strings.Cut(after, end)
+		mustErrIf(t, !found || !ended, "raster policy section missing: %s", start)
+		return start + body
+	}
+	constants := section("    private static final int TILE_SIZE", "    private static final int WORKERS")
+	load := section("    private Bitmap load(", "    private final class TileCanvas")
+	fixture, err := os.ReadFile(filepath.Join("testdata", "RasterTileTest.java"))
+	mustErr(t, err)
+	path := filepath.Join(t.TempDir(), "RasterTileTest.java")
+	program := strings.Replace(string(fixture), "    // Production policy", constants+load, 1)
+	mustErr(t, os.WriteFile(path, []byte(program), 0o600))
+	if output, err := exec.Command(java, path).CombinedOutput(); err != nil {
+		t.Fatalf("raster tile fixture: %v\n%s", err, output)
+	}
+}
+
+func TestAndroidMapPresentation(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK unavailable")
+	}
+	classes := t.TempDir()
+	if output, err := exec.Command(javac, "--release", "11", "-d", classes, "MapPresentation.java", "MapViewport.java", filepath.Join("testdata", "MapPresentationTest.java")).CombinedOutput(); err != nil {
+		t.Fatalf("compile map and doubles: %v\n%s", err, output)
+	}
+	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.maps.MapPresentationTest").CombinedOutput()
+	mustErrIf(t, err != nil, "run map against doubles: %v\n%s", err, output)
+	t.Logf("%s", output)
+}
+
+func TestGalleryMapUI(t *testing.T) {
+	if os.Getenv("GOFASTR_IOS_UITEST") != "1" {
+		t.Skip("set GOFASTR_IOS_UITEST=1 for simulator UI acceptance")
+	}
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires macOS")
+	}
+	if _, err := exec.LookPath("xcodebuild"); err != nil {
+		t.Skip("requires Xcode")
+	}
+	device := os.Getenv("GOFASTR_IOS_DEVICE")
+	mustErrIf(t, device == "", "GOFASTR_IOS_DEVICE must name a booted simulator UDID")
+	output := os.Getenv("GOFASTR_IOS_UITEST_OUT")
+	mustErrIf(t, output == "", "GOFASTR_IOS_UITEST_OUT must name an output directory outside the repository")
+	output, err := filepath.Abs(output)
+	mustErr(t, err)
+	root, err := filepath.Abs("../..")
+	mustErr(t, err)
+	if relative, err := filepath.Rel(root, output); err != nil || !(relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator))) {
+		t.Fatal("output must be outside the repository")
+	}
+	mustErr(t, os.MkdirAll(output, 0755))
+	run := func(name string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(name, args...)
+		cmd.Dir = root
+		cmd.Env = append(os.Environ(), "GOWORK=off")
+		data, err := cmd.CombinedOutput()
+		t.Logf("%s: %s", name, data)
+		mustErrf(t, err, "%s", name)
+	}
+	run("go", "run", "./cmd/gofastr-native", "build", "--platform", "ios-sim", "--renderer", "native", "--pkg", "./examples/gallery/gallerynative", "--location", "--location-usage", "Show your position on the map.", "--out", output)
+	run("xcrun", "simctl", "install", device, filepath.Join(output, "Gallerynative.app"))
+	run("xcrun", "simctl", "privacy", device, "grant", "location", "dev.gofastr.gallerynative")
+	run("xcrun", "simctl", "location", device, "set", "37.765,-122.435")
+	run("xcodebuild", "test", "-project", "extension/maps/uitest/MapsUITests.xcodeproj", "-scheme", "MapsUITests", "-destination", "platform=iOS Simulator,id="+device, "-parallel-testing-enabled", "NO", "-collect-test-diagnostics", "never", "-derivedDataPath", filepath.Join(output, "DerivedData"), "-resultBundlePath", filepath.Join(output, "Maps.xcresult"), "CODE_SIGNING_ALLOWED=NO")
+	run("xcrun", "simctl", "io", device, "screenshot", filepath.Join(output, "map-screen.png"))
 }

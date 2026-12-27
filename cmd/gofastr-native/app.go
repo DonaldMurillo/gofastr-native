@@ -3,13 +3,8 @@ package main
 import (
 	"bytes"
 	"embed"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"github.com/DonaldMurillo/gofastr-native/extension"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,6 +12,7 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
@@ -70,64 +66,47 @@ type app struct {
 	MinSDK      int
 	TargetSDK   int
 
-	Scheme                    string
-	Origin                    string
-	Host                      string
-	HostTemplate              string
-	Icon                      string // absolute path of a square PNG app icon (macOS, iOS)
-	IOSPrivacyManifest        string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
-	IOSNonExemptEncryption    bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
-	Renderer                  string
-	CameraUsage               string
-	MicrophoneUsage           string
-	SpeechUsage               string
-	URLScheme                 string
-	AppLinkHosts              []string
-	ReceiveShares             bool
-	SecureStorage             bool
-	NetworkStatus             bool
-	BluetoothLE               bool
-	AndroidNFC                bool
-	AndroidSteps              bool
-	Calendar                  bool
-	CalendarUsage             string
-	BiometricUsage            string
-	Location                  bool
-	LocationUsage             string
-	Widgets                   bool
-	SignInWithApple           bool
-	Push                      bool
-	AndroidGeofences          bool
-	AndroidBackgroundLocation bool
-	Contacts                  bool
+	Scheme                 string
+	Origin                 string
+	Host                   string
+	HostTemplate           string
+	Icon                   string // absolute path of a square PNG app icon (macOS, iOS)
+	IOSPrivacyManifest     string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
+	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
+	Renderer               string
+
+	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme     string
+	AppLinkHosts                                             []string
+	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
+	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
+	SignInWithApple, Push, AndroidGeofences                  bool
+	AndroidBackgroundLocation, Contacts                      bool
+	CalendarUsage, BiometricUsage, LocationUsage             string
 	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
 	PhotoLibraryUsage string
 	// PushConfig is google-services.json and PushLibraries the directory
 	// push-libraries filled; both set enables FCM push on Android.
-	PushConfig             string
-	PushLibraries          string
-	LibraryPermissions     string // merged Android library manifest entries
-	LibraryComponents      string
-	LibraryQueries         string
-	PlayBillingConfig      string
-	PlayBillingLibs        string
-	PlayBilling            playBillingConfig
-	ARCoreAAR              string
-	AndroidMapConfig       string
-	HealthRationale        string
-	AndroidDocumentScan    bool
-	OAuthRedirect          androidOAuthRedirect
-	AndroidPasskeysRPIDs   []string
-	IOSPasskeysRPIDs       []string
-	IOSLocalNetworkUsage   string
-	IOSBonjourServices     []string
-	IOSExtensionUsage      []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
-	androidMapConfig       string
-	healthRationaleJava    []byte
-	ARCoreComponents       string
-	AppGroup               string
-	AndroidBackgroundAudio bool
-	PictureInPicture       bool
+	PushConfig                                                 string
+	PushLibraries                                              string
+	LibraryPermissions                                         string // merged Android library manifest entries
+	LibraryComponents                                          string
+	LibraryQueries                                             string
+	PlayBillingConfig                                          string
+	PlayBillingLibs                                            string
+	PlayBilling                                                playBillingConfig
+	ARCoreAAR                                                  string
+	AndroidMapConfig                                           string
+	HealthRationale                                            string
+	AndroidDocumentScan                                        bool
+	OAuthRedirect                                              androidOAuthRedirect
+	AndroidPasskeysRPIDs, IOSPasskeysRPIDs, IOSBonjourServices []string
+	IOSLocalNetworkUsage                                       string
+	IOSExtensionUsage                                          []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
+	androidMapConfig                                           string
+	healthRationaleJava                                        []byte
+	ARCoreComponents                                           string
+	AppGroup                                                   string
+	AndroidBackgroundAudio, PictureInPicture                   bool
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
 	// service on Android, that calls the bound package's
 	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
@@ -163,17 +142,13 @@ var (
 
 // javaReserved are the Java keywords an application id segment may not
 // be: the id doubles as the generated Activity's Java package.
-var javaReserved = map[string]bool{
-	"abstract": true, "assert": true, "boolean": true, "break": true, "byte": true, "case": true,
-	"catch": true, "char": true, "class": true, "const": true, "continue": true, "default": true,
-	"do": true, "double": true, "else": true, "enum": true, "extends": true, "final": true,
-	"finally": true, "float": true, "for": true, "goto": true, "if": true, "implements": true,
-	"import": true, "instanceof": true, "int": true, "interface": true, "long": true, "native": true,
-	"new": true, "package": true, "private": true, "protected": true, "public": true, "return": true,
-	"short": true, "static": true, "strictfp": true, "super": true, "switch": true, "synchronized": true,
-	"this": true, "throw": true, "throws": true, "transient": true, "try": true, "void": true,
-	"volatile": true, "true": true, "false": true, "null": true,
-}
+var javaReserved = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile true false null") {
+		m[w] = true
+	}
+	return m
+}()
 
 // newApp validates the inputs that land in generated source and derives
 // the names gomobile will generate. Every value that reaches a template
@@ -193,8 +168,9 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 			return app{}, fmt.Errorf("--id %q: segment %q is a Java keyword, and the id is the Android Activity's package", id, seg)
 		}
 	}
+	prefix := strings.ToUpper(pkgName[:1]) + pkgName[1:]
 	if name == "" {
-		name = strings.ToUpper(pkgName[:1]) + pkgName[1:]
+		name = prefix
 	}
 	if !appNameRe.MatchString(name) {
 		return app{}, fmt.Errorf("--name %q: 1-30 letters, digits, spaces, . _ -", name)
@@ -205,30 +181,12 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 	if !versionRe.MatchString(version) {
 		return app{}, fmt.Errorf("--version %q: want N, N.N or N.N.N", version)
 	}
-	prefix := strings.ToUpper(pkgName[:1]) + pkgName[1:]
 	return app{
-		PkgPath:     pkgPath,
-		PkgName:     pkgName,
-		Prefix:      prefix,
-		JavaPkg:     pkgName,
-		JavaClass:   prefix,
-		ID:          id,
-		Name:        name,
-		Exe:         prefix,
-		Version:     version,
-		Build:       "1",
-		VersionCode: 1,
-		MinOS:       minIOS,
-		MacMinOS:    minMacOS,
-		MinSDK:      minSDK,
-		TargetSDK:   minSDK,
-		CameraUsage: defaultCameraUsage,
-
-		Profile:              profileDebug,
-		Debuggable:           true,
-		ABIs:                 debugOptions().abis,
-		IOSPlatform:          "iphonesimulator",
-		IOSSupportedPlatform: "iPhoneSimulator",
+		PkgPath: pkgPath, PkgName: pkgName, Prefix: prefix, JavaPkg: pkgName, JavaClass: prefix,
+		ID: id, Name: name, Exe: prefix, Version: version, Build: "1", VersionCode: 1,
+		MinOS: minIOS, MacMinOS: minMacOS, MinSDK: minSDK, TargetSDK: minSDK,
+		CameraUsage: defaultCameraUsage, Profile: profileDebug, Debuggable: true,
+		ABIs: debugOptions().abis, IOSPlatform: "iphonesimulator", IOSSupportedPlatform: "iPhoneSimulator",
 	}, nil
 }
 
@@ -260,9 +218,7 @@ func (a app) forIOS() app {
 
 func (a app) forAndroid(targetSDK int) app {
 	a.Scheme, a.Origin, a.Host = "https", androidOrigin, androidHost
-	if targetSDK > a.MinSDK {
-		a.TargetSDK = targetSDK
-	}
+	a.TargetSDK = max(a.MinSDK, targetSDK)
 	return a
 }
 
@@ -270,13 +226,14 @@ func (a app) forAndroid(targetSDK int) app {
 func render(path string, a app) ([]byte, error) {
 	var src []byte
 	var err error
-	if a.HostTemplate != "" && (path == "templates/ios/App.swift.tmpl" || path == "templates/android/MainActivity.java.tmpl") {
+	switch {
+	case a.HostTemplate != "" && (path == "templates/ios/App.swift.tmpl" || path == "templates/android/MainActivity.java.tmpl"):
 		src, err = os.ReadFile(a.HostTemplate)
-	} else if a.Renderer == "native" && path == "templates/ios/App.swift.tmpl" {
+	case a.Renderer == "native" && path == "templates/ios/App.swift.tmpl":
 		src, err = templates.ReadFile("templates/ios/NativeApp.swift.tmpl")
-	} else if a.Renderer == "native" && path == "templates/android/MainActivity.java.tmpl" {
+	case a.Renderer == "native" && path == "templates/android/MainActivity.java.tmpl":
 		src, err = templates.ReadFile("templates/android/NativeActivity.java.tmpl")
-	} else {
+	default:
 		src, err = templates.ReadFile(path)
 	}
 	if err != nil {
@@ -284,13 +241,7 @@ func render(path string, a app) ([]byte, error) {
 	}
 	t, err := template.New(filepath.Base(path)).Option("missingkey=error").Funcs(template.FuncMap{
 		"javaClass": extension.JavaClass,
-		"xml": func(s string) (string, error) {
-			var b bytes.Buffer
-			if err := xml.EscapeText(&b, []byte(s)); err != nil {
-				return "", err
-			}
-			return b.String(), nil
-		},
+		"xml":       xmlEscapeString,
 	}).Parse(string(src))
 	if err != nil {
 		return nil, err
@@ -315,12 +266,7 @@ func writeRendered(tmpl, dst string, a app) error {
 }
 
 // writeOwnerOnly writes b to path as 0600 even when path already exists
-// with a wider mode (os.WriteFile's mode applies only at create). A file
-// that already holds b is left in place with its modification time, so
-// regenerated host sources that did not change look unchanged to tools
-// that compare timestamps. It follows gofastr's
-// internal/fileperm.WriteOwnerOnly, which a module outside
-// github.com/DonaldMurillo/gofastr cannot import.
+// with a wider mode (os.WriteFile's mode applies only at create).
 func writeOwnerOnly(path string, b []byte) error {
 	_, err := writeFileIfChanged(path, b, 0o600)
 	return err
@@ -329,12 +275,7 @@ func writeOwnerOnly(path string, b []byte) error {
 // resolvePkg asks the go tool which package --pkg names, so a relative
 // directory and an import path both work.
 func resolvePkg(r *runner, pkg string) (path, name string, err error) {
-	// Resolved even in a dry run: it is read-only and the plan needs the
-	// real names.
-	dry := r.dryRun
-	r.dryRun = false
-	defer func() { r.dryRun = dry }()
-	out, err := r.output("resolve the bind package", "", "go", "list", "-f", "{{.ImportPath}} {{.Name}}", pkg)
+	out, err := readOnlyOutput(r, "resolve the bind package", "go", "list", "-f", "{{.ImportPath}} {{.Name}}", pkg)
 	if err != nil {
 		return "", "", err
 	}
@@ -349,49 +290,31 @@ func resolvePkg(r *runner, pkg string) (path, name string, err error) {
 var bindExports = map[string][]string{
 	"webview": {"Start", "Stop", "Handle", "Open", "Bridge"},
 	"native":  {"Start", "Stop", "Root", "Render", "Dispatch"},
-	// The Windows host opens every screen through the command protocol.
-	"win32": {"Start", "Stop", "Root", "Command"},
-	// So do the GPU window's and the GTK host's.
-	"gpu": {"Start", "Stop", "Root", "Command"},
-	"gtk": {"Start", "Stop", "Root", "Command"},
+	"win32":   {"Start", "Stop", "Root", "Command"},
+	"gpu":     {"Start", "Stop", "Root", "Command"},
+	"gtk":     {"Start", "Stop", "Root", "Command"},
 }
 
 // checkBindExports reports, before any build step, a bind package that lacks
 // the functions the selected renderer's host calls, instead of letting javac
 // or swiftc fail on the generated host. A custom host template is the
 // caller's contract and is not checked.
-// It lists the package for the target platform with cgo, as the bind does, and
-// fails open: anything it cannot read lets the build continue.
 func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error {
 	if hostTemplate != "" || bindExports[renderer] == nil {
 		return nil
 	}
-	dry := r.dryRun
-	r.dryRun = false
-	defer func() { r.dryRun = dry }()
 	quiet := *r
 	quiet.out = io.Discard
 	quiet.env = append(append([]string(nil), r.env...), "GOOS="+goos, "GOARCH=arm64", "CGO_ENABLED=1")
-	out, err := quiet.output("list the bind package's files", "", "go", "list", "-f", "{{.Dir}}\t{{join .GoFiles \"\\t\"}}\t{{join .CgoFiles \"\\t\"}}", pkg)
+	out, err := readOnlyOutput(&quiet, "list the bind package's files", "go", "list", "-f", "{{.Dir}}\t{{join .GoFiles \"\\t\"}}\t{{join .CgoFiles \"\\t\"}}", pkg)
 	r.step = quiet.step
 	if err != nil {
 		return nil // resolvePkg already reported a broken package
 	}
 	fields := strings.Split(out, "\t")
-	exported := map[string]bool{}
-	for _, name := range fields[1:] {
-		if name == "" {
-			continue
-		}
-		file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(fields[0], name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			return nil
-		}
-		for _, declaration := range file.Decls {
-			if function, ok := declaration.(*ast.FuncDecl); ok && function.Recv == nil && function.Name.IsExported() {
-				exported[function.Name.Name] = true
-			}
-		}
+	exported, _, err := scanPackageExports(fields[0], fields[1:], true)
+	if err != nil {
+		return nil
 	}
 	var missing []string
 	for _, name := range bindExports[renderer] {

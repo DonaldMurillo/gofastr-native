@@ -13,10 +13,6 @@ import (
 	"github.com/hajimehoshi/ebiten/v2"
 )
 
-// testGPUWorkspace opens a real window: it checks the graphics library,
-// that the back buffer matches the window at the display's scale, a custom
-// paint node, an icon button and the selected-row indicator in the back
-// buffer, and that a paused table keeps its viewport while rows arrive.
 func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 	const initial = 100_000
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
@@ -31,8 +27,7 @@ func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 			Cell:    func(row, _ int) string { return fmt.Sprintf("Entry %d", row+1) },
 			Select:  func(row int) { selected = row },
 		}
-		right := VStack(4,
-			Paint(func(c Canvas) { c.Fill(c.Bounds().Inset(-4), marker) }).Height(12),
+		right := VStack(4, Paint(func(c Canvas) { c.Fill(c.Bounds().Inset(-4), marker) }).Height(12),
 			Details("details", Detail{Title: "Entry details", Text: "Paused on the selected log entry."}),
 			HStack(0, PushButton("icon", Button{Label: "Share", Icon: IconShare, Press: func() {}}).Width(iconButtonWidth), Node{}),
 		)
@@ -108,8 +103,6 @@ func testGPUWorkspace(library ebiten.GraphicsLibrary) error {
 	return nil
 }
 
-// checkIconPixels checks that the icon button drew its icon in the text
-// colour inside the icon's square, leaving the button's corner bare.
 func checkIconPixels(window *gpuWindow, screen *ebiten.Image) error {
 	item, ok := window.scene.find("icon")
 	if !ok {
@@ -119,9 +112,6 @@ func checkIconPixels(window *gpuWindow, screen *ebiten.Image) error {
 	inked := 0
 	for y := box.Min.Y; y < box.Max.Y; y++ {
 		for x := box.Min.X; x < box.Max.X; x++ {
-			// Antialiased strokes at a scale of 1 rarely reach the
-			// full colour: count pixels nearer the text colour than
-			// the button's or the accent.
 			c := color.RGBAModel.Convert(screen.At(x, y)).(color.RGBA)
 			if d := distance(c, textColor); d < distance(c, control) && d < distance(c, accent) {
 				inked++

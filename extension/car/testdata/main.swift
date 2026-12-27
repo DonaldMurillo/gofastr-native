@@ -1387,7 +1387,7 @@ private func runWireRoundTrip(payloads: [String]) -> [String] {
         // 4: push (pane)
         // 5: update (message)
         // 6: driver action tap -> next-event (connected event first, or drained earlier)
-        // Actually we keep transitions explicit by index to match ios_test.go!
+        // Actually we keep transitions explicit by index to match car_test.go!
         switch index {
         case 1:
             check(bridge.handleDidConnect(client: client), "wire connect")

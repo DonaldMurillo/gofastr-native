@@ -8,6 +8,41 @@ import (
 	"testing"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 const (
 	heartRate      = "0000180d-0000-1000-8000-00805f9b34fb"
 	battery        = "0000180f-0000-1000-8000-00805f9b34fb"
@@ -19,9 +54,7 @@ const (
 
 func TestScanBounds(t *testing.T) {
 	valid := Request{Operation: Scan, ServiceUUIDs: []string{heartRate, battery}, DurationMillis: MaxScanMillis, MaxResults: MaxDevices}
-	if err := valid.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -58,9 +91,7 @@ func TestScanResultMatchesRequest(t *testing.T) {
 	third := Device{ID: "ble-0123456789abcdef0123456789abcde1", ServiceUUIDs: []string{heartRate}, RSSI: -61}
 	valid := []Device{first, second}
 	for _, devices := range [][]Device{{}, valid} {
-		if err := request.Accept(Result{Devices: devices}); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, request.Accept(Result{Devices: devices}))
 	}
 	for _, devices := range [][]Device{
 		nil, {first, first}, {first, second, third},
@@ -85,13 +116,9 @@ func TestScanResultMatchesRequest(t *testing.T) {
 
 func TestConnectValidationAndResults(t *testing.T) {
 	valid := Request{Operation: Connect, DeviceID: validDeviceID, ServiceUUIDs: []string{heartRate}, TimeoutMillis: MaxTimeoutMillis}
-	if err := valid.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Validate())
 	noFilter := Request{Operation: Connect, DeviceID: validDeviceID}
-	if err := noFilter.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, noFilter.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -116,20 +143,10 @@ func TestConnectValidationAndResults(t *testing.T) {
 			}
 		})
 	}
-
-	good := Result{
-		SessionID: validSessionID,
-		Services:  []Service{{UUID: heartRate, CharacteristicUUIDs: []string{heartRateValue}}},
-	}
-	if err := valid.Accept(good); err != nil {
-		t.Fatal(err)
-	}
-	if err := valid.Accept(Result{SessionID: validSessionID, Services: []Service{}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := valid.Accept(Result{SessionID: validSessionID, Services: []Service{{UUID: heartRate, CharacteristicUUIDs: []string{}}}}); err != nil {
-		t.Fatal(err)
-	}
+	good := Result{SessionID: validSessionID, Services: []Service{{UUID: heartRate, CharacteristicUUIDs: []string{heartRateValue}}}}
+	mustErr(t, valid.Accept(good))
+	mustErr(t, valid.Accept(Result{SessionID: validSessionID, Services: []Service{}}))
+	mustErr(t, valid.Accept(Result{SessionID: validSessionID, Services: []Service{{UUID: heartRate, CharacteristicUUIDs: []string{}}}}))
 	for _, test := range []struct {
 		name   string
 		result Result
@@ -164,9 +181,7 @@ func TestConnectValidationAndResults(t *testing.T) {
 
 func TestDisconnectValidationAndResults(t *testing.T) {
 	valid := Request{Operation: Disconnect, SessionID: validSessionID}
-	if err := valid.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -184,9 +199,7 @@ func TestDisconnectValidationAndResults(t *testing.T) {
 			}
 		})
 	}
-	if err := valid.Accept(Result{}); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, valid.Accept(Result{}))
 	for _, bad := range []Result{
 		{SessionID: validSessionID},
 		{Data: []byte{}},
@@ -201,16 +214,8 @@ func TestDisconnectValidationAndResults(t *testing.T) {
 }
 
 func TestReadAndWriteValidationAndResults(t *testing.T) {
-	readReq := Request{
-		Operation:          Read,
-		SessionID:          validSessionID,
-		ServiceUUID:        battery,
-		CharacteristicUUID: batteryLevel,
-		TimeoutMillis:      5000,
-	}
-	if err := readReq.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	readReq := Request{Operation: Read, SessionID: validSessionID, ServiceUUID: battery, CharacteristicUUID: batteryLevel, TimeoutMillis: 5000}
+	mustErr(t, readReq.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -250,7 +255,6 @@ func TestReadAndWriteValidationAndResults(t *testing.T) {
 			t.Errorf("accepted invalid read result %+v", badResult)
 		}
 	}
-
 	writeReq := Request{
 		Operation:          Write,
 		SessionID:          validSessionID,
@@ -260,14 +264,10 @@ func TestReadAndWriteValidationAndResults(t *testing.T) {
 		WithoutResponse:    true,
 		TimeoutMillis:      MaxTimeoutMillis,
 	}
-	if err := writeReq.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, writeReq.Validate())
 	writeReq.WithoutResponse = false
 	writeReq.Data = make([]byte, MaxValueBytes)
-	if err := writeReq.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, writeReq.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -286,9 +286,7 @@ func TestReadAndWriteValidationAndResults(t *testing.T) {
 			}
 		})
 	}
-	if err := writeReq.Accept(Result{}); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, writeReq.Accept(Result{}))
 	if err := writeReq.Accept(Result{Data: []byte{1}}); err == nil {
 		t.Fatal("accepted data in write result")
 	}
@@ -303,9 +301,7 @@ func TestReadNotificationsValidationAndResults(t *testing.T) {
 		DurationMillis:     MaxNotificationMillis,
 		MaxNotifications:   MaxNotifications,
 	}
-	if err := req.Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, req.Validate())
 	for _, test := range []struct {
 		name   string
 		change func(*Request)
@@ -332,9 +328,7 @@ func TestReadNotificationsValidationAndResults(t *testing.T) {
 		{Notifications: []Notification{}},
 		{Notifications: []Notification{{Data: []byte{}, TimestampNanos: 0}, {Data: make([]byte, MaxValueBytes), TimestampNanos: 12345}}},
 	} {
-		if err := bounded.Accept(okResult); err != nil {
-			t.Fatalf("rejected valid notifications result: %v", err)
-		}
+		mustErrf(t, bounded.Accept(okResult), "rejected valid notifications result")
 	}
 	for _, badResult := range []Result{
 		{},
@@ -365,18 +359,8 @@ func TestResultJSONRoundTripPreservesEmptySlicesAndOmitsNil(t *testing.T) {
 				return r.Devices != nil && len(r.Devices) == 0 && r.Data == nil && r.Services == nil && r.Notifications == nil
 			},
 		},
-		{
-			name:  "empty read value",
-			value: Result{Data: []byte{}},
-			want:  `{"data":""}`,
-			check: func(r Result) bool { return r.Data != nil && len(r.Data) == 0 && r.Devices == nil },
-		},
-		{
-			name:  "nonempty read value",
-			value: Result{Data: []byte{0x01, 0x02}},
-			want:  `{"data":"AQI="}`,
-			check: func(r Result) bool { return bytes.Equal(r.Data, []byte{0x01, 0x02}) },
-		},
+		{name: "empty read value", value: Result{Data: []byte{}}, want: `{"data":""}`, check: func(r Result) bool { return r.Data != nil && len(r.Data) == 0 && r.Devices == nil }},
+		{name: "nonempty read value", value: Result{Data: []byte{0x01, 0x02}}, want: `{"data":"AQI="}`, check: func(r Result) bool { return bytes.Equal(r.Data, []byte{0x01, 0x02}) }},
 		{
 			name:  "empty notifications",
 			value: Result{Notifications: []Notification{}},
@@ -401,19 +385,11 @@ func TestResultJSONRoundTripPreservesEmptySlicesAndOmitsNil(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			raw, err := json.Marshal(tc.value)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if string(raw) != tc.want {
-				t.Fatalf("json = %s, want %s", raw, tc.want)
-			}
+			mustErr(t, err)
+			mustErrIf(t, string(raw) != tc.want, "json = %s, want %s", raw, tc.want)
 			var decoded Result
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatal(err)
-			}
-			if !tc.check(decoded) {
-				t.Fatalf("decoded result did not match: %+v", decoded)
-			}
+			mustErr(t, json.Unmarshal(raw, &decoded))
+			mustErrIf(t, !tc.check(decoded), "decoded result did not match: %+v", decoded)
 		})
 	}
 }

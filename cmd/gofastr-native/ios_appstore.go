@@ -14,23 +14,12 @@ import (
 	"strings"
 )
 
-// iosBuildMetadata holds the Xcode and SDK version keys Apple requires in
-// Info.plist for App Store and TestFlight uploads.
 type iosBuildMetadata struct {
-	Compiler        string // DTCompiler
-	PlatformBuild   string // DTPlatformBuild
-	PlatformVersion string // DTPlatformVersion
-	SDKBuild        string // DTSDKBuild
-	SDKName         string // DTSDKName
-	Xcode           string // DTXcode
-	XcodeBuild      string // DTXcodeBuild
-	MachineOSBuild  string // BuildMachineOSBuild
+	Compiler, PlatformBuild, PlatformVersion, SDKBuild, SDKName, Xcode, XcodeBuild, MachineOSBuild string
 }
 
 const iosDTCompiler = "com.apple.compilers.llvm.clang.1_0"
 
-// parseXcodeVersion extracts DTXcode (4-digit version, e.g. "2720" for 27.2)
-// and DTXcodeBuild (e.g. "27B52") from `xcodebuild -version` output.
 func parseXcodeVersion(output string) (dtXcode, dtXcodeBuild string, err error) {
 	var verLine, buildLine string
 	for _, line := range strings.Split(output, "\n") {
@@ -48,107 +37,73 @@ func parseXcodeVersion(output string) (dtXcode, dtXcodeBuild string, err error) 
 	if len(parts) < 2 || len(parts) > 3 {
 		return "", "", fmt.Errorf("unexpected Xcode version %q", verLine)
 	}
-	major, err := strconv.Atoi(parts[0])
-	if err != nil || major < 1 || major > 99 {
-		return "", "", fmt.Errorf("unexpected Xcode major version %q", verLine)
-	}
-	minor, err := strconv.Atoi(parts[1])
-	if err != nil || minor < 0 || minor > 9 {
-		return "", "", fmt.Errorf("unexpected Xcode minor version %q", verLine)
-	}
-	patch := 0
-	if len(parts) == 3 {
-		patch, err = strconv.Atoi(parts[2])
-		if err != nil || patch < 0 || patch > 9 {
-			return "", "", fmt.Errorf("unexpected Xcode patch version %q", verLine)
+	var nums [3]int
+	for i, spec := range []struct {
+		label  string
+		lo, hi int
+	}{{"major", 1, 99}, {"minor", 0, 9}, {"patch", 0, 9}} {
+		if i >= len(parts) {
+			break
 		}
+		n, err := strconv.Atoi(parts[i])
+		if err != nil || n < spec.lo || n > spec.hi {
+			return "", "", fmt.Errorf("unexpected Xcode %s version %q", spec.label, verLine)
+		}
+		nums[i] = n
 	}
-	return fmt.Sprintf("%02d%d%d", major, minor, patch), buildLine, nil
+	return fmt.Sprintf("%02d%d%d", nums[0], nums[1], nums[2]), buildLine, nil
 }
 
-// resolveIOSBuildMetadata reads the local Xcode, SDK, and macOS build versions
-// for Info.plist DT* metadata. In a dry run it records the read-only probes
-// and returns placeholder strings.
 func resolveIOSBuildMetadata(r *runner, sdk string) (iosBuildMetadata, error) {
-	xcodeOut, err := r.output("read Xcode version for Info.plist metadata", "Xcode 16.0\nBuild version 16A000", "xcodebuild", "-version")
-	if err != nil {
-		return iosBuildMetadata{}, err
-	}
-	sdkVer, err := r.output("read iOS SDK version", "<sdk-version>", "xcrun", "--sdk", sdk, "--show-sdk-version")
-	if err != nil {
-		return iosBuildMetadata{}, err
-	}
-	sdkBuild, err := r.output("read iOS SDK build version", "<sdk-build>", "xcrun", "--sdk", sdk, "--show-sdk-build-version")
-	if err != nil {
-		return iosBuildMetadata{}, err
-	}
-	platVer, err := r.output("read iOS platform version", "<platform-version>", "xcrun", "--sdk", sdk, "--show-sdk-platform-version")
-	if err != nil {
-		return iosBuildMetadata{}, err
-	}
-	osBuild, err := r.output("read macOS build version", "<os-build>", "sw_vers", "-buildVersion")
-	if err != nil {
-		return iosBuildMetadata{}, err
+	var xcodeOut, sdkVer, sdkBuild, platVer, osBuild string
+	for _, probe := range []struct {
+		dst                    *string
+		desc, placeholder, cmd string
+		args                   []string
+	}{
+		{&xcodeOut, "read Xcode version for Info.plist metadata", "Xcode 16.0\nBuild version 16A000", "xcodebuild", []string{"-version"}},
+		{&sdkVer, "read iOS SDK version", "<sdk-version>", "xcrun", []string{"--sdk", sdk, "--show-sdk-version"}},
+		{&sdkBuild, "read iOS SDK build version", "<sdk-build>", "xcrun", []string{"--sdk", sdk, "--show-sdk-build-version"}},
+		{&platVer, "read iOS platform version", "<platform-version>", "xcrun", []string{"--sdk", sdk, "--show-sdk-platform-version"}},
+		{&osBuild, "read macOS build version", "<os-build>", "sw_vers", []string{"-buildVersion"}},
+	} {
+		out, err := r.output(probe.desc, probe.placeholder, probe.cmd, probe.args...)
+		if err != nil {
+			return iosBuildMetadata{}, err
+		}
+		*probe.dst = strings.TrimSpace(out)
 	}
 	if r.dryRun {
 		return iosBuildMetadata{
-			Compiler:        iosDTCompiler,
-			PlatformBuild:   "<sdk-build>",
-			PlatformVersion: "<platform-version>",
-			SDKBuild:        "<sdk-build>",
-			SDKName:         sdk + "<sdk-version>",
-			Xcode:           "<xcode>",
-			XcodeBuild:      "<xcode-build>",
-			MachineOSBuild:  "<os-build>",
+			Compiler: iosDTCompiler, PlatformBuild: "<sdk-build>", PlatformVersion: "<platform-version>",
+			SDKBuild: "<sdk-build>", SDKName: sdk + "<sdk-version>", Xcode: "<xcode>", XcodeBuild: "<xcode-build>", MachineOSBuild: "<os-build>",
 		}, nil
 	}
 	dtXcode, dtXcodeBuild, err := parseXcodeVersion(xcodeOut)
 	if err != nil {
 		return iosBuildMetadata{}, err
 	}
-	sdkVer = strings.TrimSpace(sdkVer)
-	sdkBuild = strings.TrimSpace(sdkBuild)
-	platVer = strings.TrimSpace(platVer)
-	osBuild = strings.TrimSpace(osBuild)
 	if sdkVer == "" || sdkBuild == "" || platVer == "" {
 		return iosBuildMetadata{}, errors.New("xcrun returned empty iOS SDK version metadata")
 	}
 	return iosBuildMetadata{
-		Compiler:        iosDTCompiler,
-		PlatformBuild:   sdkBuild,
-		PlatformVersion: platVer,
-		SDKBuild:        sdkBuild,
-		SDKName:         sdk + sdkVer,
-		Xcode:           dtXcode,
-		XcodeBuild:      dtXcodeBuild,
-		MachineOSBuild:  osBuild,
+		Compiler: iosDTCompiler, PlatformBuild: sdkBuild, PlatformVersion: platVer,
+		SDKBuild: sdkBuild, SDKName: sdk + sdkVer, Xcode: dtXcode, XcodeBuild: dtXcodeBuild, MachineOSBuild: osBuild,
 	}, nil
 }
 
-// checkIOSIcon verifies that path is a square, fully opaque PNG at least
-// 1024x1024 pixels wide (App Store Connect rejects icons with transparency or
-// smaller marketing sizes) and returns its absolute path.
 func checkIOSIcon(path string) (string, error) {
-	resolved, err := filepath.Abs(path)
+	resolved, f, err := openIconFile(path)
 	if err != nil {
 		return "", err
 	}
-	f, err := os.Open(resolved)
-	if err != nil {
-		return "", fmt.Errorf("--icon: %w", err)
-	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
-		return "", fmt.Errorf("--icon must be a regular file under 16 MB")
-	}
 	img, err := png.Decode(f)
 	if err != nil {
 		return "", fmt.Errorf("--icon %s: not a PNG: %v", path, err)
 	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	if w != h || w < 1024 {
-		return "", fmt.Errorf("--icon %s is %dx%d; iOS requires a square PNG at least 1024x1024 pixels", path, w, h)
+	if b := img.Bounds(); b.Dx() != b.Dy() || b.Dx() < 1024 {
+		return "", fmt.Errorf("--icon %s is %dx%d; iOS requires a square PNG at least 1024x1024 pixels", path, b.Dx(), b.Dy())
 	}
 	if !imageIsOpaque(img) {
 		return "", fmt.Errorf("--icon %s has transparent pixels; iOS App Store icons must be fully opaque", path)
@@ -163,8 +118,7 @@ func imageIsOpaque(img image.Image) bool {
 	b := img.Bounds()
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
-			_, _, _, a := img.At(x, y).RGBA()
-			if a != 0xffff {
+			if _, _, _, a := img.At(x, y).RGBA(); a != 0xffff {
 				return false
 			}
 		}
@@ -172,8 +126,6 @@ func imageIsOpaque(img image.Image) bool {
 	return true
 }
 
-// writeOpaque1024PNG reads an opaque square PNG >= 1024x1024 and writes a
-// 1024x1024 24-bit RGB PNG (no alpha channel) suitable for AppIcon.appiconset.
 func writeOpaque1024PNG(srcPath, dstPath string) error {
 	f, err := os.Open(srcPath)
 	if err != nil {
@@ -191,64 +143,30 @@ func writeOpaque1024PNG(srcPath, dstPath string) error {
 	}
 	const target = 1024
 	dst := image.NewRGBA(image.Rect(0, 0, target, target))
-	if w == target {
-		for y := 0; y < target; y++ {
-			for x := 0; x < target; x++ {
-				r, g, bl, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-				if a != 0xffff {
-					return fmt.Errorf("icon %s has transparent pixels; iOS App Store icons must be fully opaque", srcPath)
-				}
-				dst.SetRGBA(x, y, color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(bl >> 8), A: 0xff})
-			}
-		}
-	} else {
-		// Area-average downsample for icons larger than 1024x1024.
-		for dy := 0; dy < target; dy++ {
-			sy0 := dy * h / target
-			sy1 := (dy + 1) * h / target
-			if sy1 <= sy0 {
-				sy1 = sy0 + 1
-			}
-			for dx := 0; dx < target; dx++ {
-				sx0 := dx * w / target
-				sx1 := (dx + 1) * w / target
-				if sx1 <= sx0 {
-					sx1 = sx0 + 1
-				}
-				var sr, sg, sb, count uint64
-				for sy := sy0; sy < sy1; sy++ {
-					for sx := sx0; sx < sx1; sx++ {
-						r, g, bl, a := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
-						if a != 0xffff {
-							return fmt.Errorf("icon %s has transparent pixels; iOS App Store icons must be fully opaque", srcPath)
-						}
-						sr += uint64(r >> 8)
-						sg += uint64(g >> 8)
-						sb += uint64(bl >> 8)
-						count++
+	for dy := 0; dy < target; dy++ {
+		sy0, sy1 := dy*h/target, max((dy+1)*h/target, dy*h/target+1)
+		for dx := 0; dx < target; dx++ {
+			sx0, sx1 := dx*w/target, max((dx+1)*w/target, dx*w/target+1)
+			var sr, sg, sb, count uint64
+			for sy := sy0; sy < sy1; sy++ {
+				for sx := sx0; sx < sx1; sx++ {
+					r, g, bl, a := img.At(b.Min.X+sx, b.Min.Y+sy).RGBA()
+					if a != 0xffff {
+						return fmt.Errorf("icon %s has transparent pixels; iOS App Store icons must be fully opaque", srcPath)
 					}
+					sr, sg, sb, count = sr+uint64(r>>8), sg+uint64(g>>8), sb+uint64(bl>>8), count+1
 				}
-				dst.SetRGBA(dx, dy, color.RGBA{
-					R: uint8((sr + count/2) / count),
-					G: uint8((sg + count/2) / count),
-					B: uint8((sb + count/2) / count),
-					A: 0xff,
-				})
 			}
+			dst.SetRGBA(dx, dy, color.RGBA{R: uint8((sr + count/2) / count), G: uint8((sg + count/2) / count), B: uint8((sb + count/2) / count), A: 0xff})
 		}
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, dst); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(dstPath), 0o700); err != nil {
-		return err
-	}
-	return writeOwnerOnly(dstPath, buf.Bytes())
+	return writeSource(dstPath, buf.Bytes())
 }
 
-// addIOSIcon builds Assets.car and legacy icon PNGs with xcrun actool from
-// a.Icon and merges actool's partial Info.plist into appDir/Info.plist.
 func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 	if a.Icon == "" {
 		return nil
@@ -263,25 +181,10 @@ func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 		if err := os.MkdirAll(iconset, 0o700); err != nil {
 			return err
 		}
-		rootJSON := []byte("{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")
-		if err := writeOwnerOnly(filepath.Join(xcassets, "Contents.json"), rootJSON); err != nil {
+		if err := writeOwnerOnly(filepath.Join(xcassets, "Contents.json"), []byte("{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")); err != nil {
 			return err
 		}
-		appIconJSON := []byte(`{
-  "images": [
-    {
-      "filename": "AppIcon-1024.png",
-      "idiom": "universal",
-      "platform": "ios",
-      "size": "1024x1024"
-    }
-  ],
-  "info": {
-    "author": "xcode",
-    "version": 1
-  }
-}
-`)
+		appIconJSON := []byte("{\n  \"images\": [\n    {\n      \"filename\": \"AppIcon-1024.png\",\n      \"idiom\": \"universal\",\n      \"platform\": \"ios\",\n      \"size\": \"1024x1024\"\n    }\n  ],\n  \"info\": {\n    \"author\": \"xcode\",\n    \"version\": 1\n  }\n}\n")
 		if err := writeOwnerOnly(filepath.Join(iconset, "Contents.json"), appIconJSON); err != nil {
 			return err
 		}
@@ -290,16 +193,9 @@ func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 		return err
 	}
 	if err := r.run("compile the iOS app icon asset catalog", "xcrun", "actool",
-		xcassets,
-		"--compile", appDir,
-		"--platform", t.sdk,
-		"--minimum-deployment-target", a.MinOS,
-		"--app-icon", "AppIcon",
-		"--output-partial-info-plist", partialPlist,
-		"--target-device", "iphone",
-		"--target-device", "ipad",
-		"--output-format", "human-readable-text",
-	); err != nil {
+		xcassets, "--compile", appDir, "--platform", t.sdk, "--minimum-deployment-target", a.MinOS,
+		"--app-icon", "AppIcon", "--output-partial-info-plist", partialPlist,
+		"--target-device", "iphone", "--target-device", "ipad", "--output-format", "human-readable-text"); err != nil {
 		return err
 	}
 	return r.do("merge actool icon entries into Info.plist", func() error {
@@ -320,8 +216,6 @@ func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 	})
 }
 
-// mergePlistDict appends top-level entries from partialXML's <dict> into
-// baseXML's top-level <dict>, skipping any key already present in baseXML.
 func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
 	baseRoot, err := plistRoot(baseXML)
 	if err != nil {
@@ -338,13 +232,11 @@ func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
 		if partialRoot.Children[i].XMLName.Local != "key" {
 			return nil, errors.New("partial Info.plist has malformed dictionary")
 		}
-		key := partialRoot.Children[i].Text
-		if baseRoot.field(key).XMLName.Local != "" {
+		if key := partialRoot.Children[i].Text; baseRoot.field(key).XMLName.Local != "" {
 			return nil, fmt.Errorf("partial Info.plist duplicates existing Info.plist key %q", key)
 		}
 	}
-	openIdx := bytes.Index(partialXML, []byte("<dict>"))
-	closeIdx := bytes.LastIndex(partialXML, []byte("</dict>"))
+	openIdx, closeIdx := bytes.Index(partialXML, []byte("<dict>")), bytes.LastIndex(partialXML, []byte("</dict>"))
 	if openIdx < 0 || closeIdx <= openIdx {
 		return nil, errors.New("partial Info.plist lacks a <dict> block")
 	}
@@ -372,8 +264,6 @@ func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
 	return merged, nil
 }
 
-// checkIOSPrivacyManifest verifies that path is a readable XML plist
-// dictionary under 1 MB and returns its absolute path.
 func checkIOSPrivacyManifest(path string) (string, error) {
 	resolved, err := filepath.Abs(path)
 	if err != nil {
@@ -396,9 +286,6 @@ func checkIOSPrivacyManifest(path string) (string, error) {
 	return resolved, nil
 }
 
-// addIOSPrivacyManifest writes PrivacyInfo.xcprivacy into bundleDir, either
-// copying the caller's --ios-privacy-manifest or rendering the default runtime
-// manifest declaring UserDefaults, FileTimestamp, and SystemBootTime reasons.
 func addIOSPrivacyManifest(r *runner, a app, bundleDir string) error {
 	dst := filepath.Join(bundleDir, "PrivacyInfo.xcprivacy")
 	if a.IOSPrivacyManifest != "" {
@@ -418,10 +305,6 @@ func addIOSPrivacyManifest(r *runner, a app, bundleDir string) error {
 	})
 }
 
-// verifyAppStoreBundle checks the App Store packaging requirements on the
-// assembled .app bundle: compiled Assets.car, PrivacyInfo.xcprivacy, icon
-// entries, DT* Xcode/SDK metadata, export-compliance flag, and iPad
-// multitasking orientations.
 func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	record := func(name string, err error, detail string) error {
 		if rep != nil {
@@ -429,8 +312,14 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 		}
 		return err
 	}
-	assetsPath := filepath.Join(appDir, "Assets.car")
-	info, err := os.Stat(assetsPath)
+	readPlist := func(file string) (provisioningNode, error) {
+		b, err := os.ReadFile(filepath.Join(appDir, file))
+		if err != nil {
+			return provisioningNode{}, err
+		}
+		return plistRoot(b)
+	}
+	info, err := os.Stat(filepath.Join(appDir, "Assets.car"))
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
 		if err == nil {
 			err = errors.New("Assets.car is empty or not a regular file")
@@ -439,12 +328,7 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	}
 	_ = record("App Store asset catalog (Assets.car)", nil, fmt.Sprintf("%d bytes", info.Size()))
 
-	privacyPath := filepath.Join(appDir, "PrivacyInfo.xcprivacy")
-	privacyBytes, err := os.ReadFile(privacyPath)
-	if err != nil {
-		return record("App Store privacy manifest (PrivacyInfo.xcprivacy)", err, "")
-	}
-	privacyRoot, err := plistRoot(privacyBytes)
+	privacyRoot, err := readPlist("PrivacyInfo.xcprivacy")
 	if err != nil {
 		return record("App Store privacy manifest (PrivacyInfo.xcprivacy)", err, "")
 	}
@@ -453,26 +337,12 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	}
 	_ = record("App Store privacy manifest (PrivacyInfo.xcprivacy)", nil, "valid plist")
 
-	plistBytes, err := os.ReadFile(filepath.Join(appDir, "Info.plist"))
-	if err != nil {
-		return record("App Store Info.plist metadata", err, "")
-	}
-	root, err := plistRoot(plistBytes)
+	root, err := readPlist("Info.plist")
 	if err != nil {
 		return record("App Store Info.plist metadata", err, "")
 	}
 	var missing []string
-	for _, key := range []string{
-		"CFBundleIconName",
-		"DTCompiler",
-		"DTPlatformBuild",
-		"DTPlatformName",
-		"DTPlatformVersion",
-		"DTSDKBuild",
-		"DTSDKName",
-		"DTXcode",
-		"DTXcodeBuild",
-	} {
+	for _, key := range []string{"CFBundleIconName", "DTCompiler", "DTPlatformBuild", "DTPlatformName", "DTPlatformVersion", "DTSDKBuild", "DTSDKName", "DTXcode", "DTXcodeBuild"} {
 		if strings.TrimSpace(root.field(key).Text) == "" {
 			missing = append(missing, key)
 		}
@@ -480,12 +350,10 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	if root.field("CFBundleIcons").XMLName.Local != "dict" {
 		missing = append(missing, "CFBundleIcons")
 	}
-	enc := root.field("ITSAppUsesNonExemptEncryption").XMLName.Local
-	if enc != "true" && enc != "false" {
+	if enc := root.field("ITSAppUsesNonExemptEncryption").XMLName.Local; enc != "true" && enc != "false" {
 		missing = append(missing, "ITSAppUsesNonExemptEncryption")
 	}
-	ipadOrientations := root.field("UISupportedInterfaceOrientations~ipad").strings()
-	if len(ipadOrientations) < 4 {
+	if len(root.field("UISupportedInterfaceOrientations~ipad").strings()) < 4 {
 		missing = append(missing, "UISupportedInterfaceOrientations~ipad")
 	}
 	if len(missing) > 0 {
@@ -496,6 +364,5 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 		"xcode": strings.TrimSpace(root.field("DTXcode").Text),
 		"icon":  strings.TrimSpace(root.field("CFBundleIconName").Text),
 	})
-	_ = record("App Store Info.plist metadata", nil, string(summary))
-	return nil
+	return record("App Store Info.plist metadata", nil, string(summary))
 }

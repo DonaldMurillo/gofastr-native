@@ -3,9 +3,7 @@ package main
 import (
 	"archive/zip"
 	"bufio"
-	"crypto/sha256"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -32,15 +30,11 @@ type keystoreCert struct {
 	expires time.Time
 }
 
-// parseKeystoreListing reads `keytool -list -rfc -alias A`: one
-// PrivateKeyEntry and its PEM certificate chain. It refuses the SDK debug
-// certificate and an expired one.
 func parseKeystoreListing(listing []byte, now time.Time) (keystoreCert, error) {
 	if !strings.Contains(string(listing), "PrivateKeyEntry") {
 		return keystoreCert{}, errors.New("the alias is not a private key entry (keytool -list shows no PrivateKeyEntry)")
 	}
-	rest := listing
-	for {
+	for rest := listing; ; {
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
@@ -62,13 +56,10 @@ func parseKeystoreListing(listing []byte, now time.Time) (keystoreCert, error) {
 		if now.Before(cert.NotBefore) {
 			return keystoreCert{}, fmt.Errorf("the signing certificate is not valid until %s", cert.NotBefore.UTC().Format("2006-01-02"))
 		}
-		sum := sha256.Sum256(cert.Raw)
-		return keystoreCert{sha256: hex.EncodeToString(sum[:]), subject: cert.Subject.String(), expires: cert.NotAfter}, nil
+		return keystoreCert{sha256: bytesSHA256(cert.Raw), subject: cert.Subject.String(), expires: cert.NotAfter}, nil
 	}
 }
 
-// preflightKeystore checks the key before the slow build so a wrong
-// password, alias or a debug key fails in seconds.
 func preflightKeystore(r *runner, sdk androidSDK, s androidSigning, now time.Time) (keystoreCert, error) {
 	listing, err := r.outputBytes("check the release key (keytool reads the password from $"+s.storePassEnv+")", nil,
 		sdk.keytool, "-list", "-rfc", "-keystore", s.keystore, "-alias", s.alias, "-storepass:env", s.storePassEnv)
@@ -82,14 +73,16 @@ func preflightKeystore(r *runner, sdk androidSDK, s androidSigning, now time.Tim
 	return parseKeystoreListing(listing, now)
 }
 
-// badging is what `aapt2 dump badging` says about an APK.
 type badging struct {
 	pkg, versionCode, versionName, targetSDK string
 	nativeCode                               []string
 	debuggable                               bool
 }
 
-var badgingAttr = regexp.MustCompile(`(\w+)='([^']*)'`)
+var (
+	badgingAttr      = regexp.MustCompile(`(\w+)='([^']*)'`)
+	signerDigestLine = regexp.MustCompile(`^(?:V[0-9.]+ )?Signer(?: #\d+| \([^)]*\))?:? certificate SHA-256 digest: *([0-9A-Fa-f]+)$`)
+)
 
 func parseBadging(text string) badging {
 	var b badging
@@ -122,23 +115,18 @@ func parseBadging(text string) badging {
 	return b
 }
 
-// checkBadging compares the packaged APK against what was asked for.
 func checkBadging(b badging, a app) error {
 	var problems []string
-	if b.pkg != a.ID {
-		problems = append(problems, fmt.Sprintf("package %q, want %q", b.pkg, a.ID))
-	}
-	if b.versionCode != strconv.Itoa(a.VersionCode) {
-		problems = append(problems, fmt.Sprintf("versionCode %q, want %d", b.versionCode, a.VersionCode))
-	}
-	if b.versionName != a.Version {
-		problems = append(problems, fmt.Sprintf("versionName %q, want %q", b.versionName, a.Version))
-	}
-	if !sameSet(b.nativeCode, a.ABIs) {
-		problems = append(problems, fmt.Sprintf("native-code %v, want %v", b.nativeCode, a.ABIs))
-	}
-	if b.debuggable {
-		problems = append(problems, "the APK is debuggable")
+	for _, c := range []checkRule{
+		{b.pkg != a.ID, fmt.Sprintf("package %q, want %q", b.pkg, a.ID)},
+		{b.versionCode != strconv.Itoa(a.VersionCode), fmt.Sprintf("versionCode %q, want %d", b.versionCode, a.VersionCode)},
+		{b.versionName != a.Version, fmt.Sprintf("versionName %q, want %q", b.versionName, a.Version)},
+		{!sameSet(b.nativeCode, a.ABIs), fmt.Sprintf("native-code %v, want %v", b.nativeCode, a.ABIs)},
+		{b.debuggable, "the APK is debuggable"},
+	} {
+		if c.bad {
+			problems = append(problems, c.msg)
+		}
 	}
 	if len(problems) > 0 {
 		return errors.New(strings.Join(problems, "; "))
@@ -146,25 +134,13 @@ func checkBadging(b badging, a app) error {
 	return nil
 }
 
-// signerDigestLine matches the signer certificate digest lines of
-// `apksigner verify --print-certs`. The label differs by build-tools
-// version and signature scheme: "Signer #1" (35 and older), "Signer
-// (minSdkVersion=33, maxSdkVersion=...)" (with a v3.1 block) and "V3.0
-// Signer:" (37). Source stamp and lineage certificates do not match.
-var signerDigestLine = regexp.MustCompile(`^(?:V[0-9.]+ )?Signer(?: #\d+| \([^)]*\))?:? certificate SHA-256 digest: *([0-9A-Fa-f]+)$`)
-
-// parseSignerDigests reads the distinct signer SHA-256 digests from
-// `apksigner verify --print-certs`. One key signing several schemes is
-// one digest.
 func parseSignerDigests(text string) []string {
 	var digests []string
 	for _, line := range strings.Split(text, "\n") {
-		m := signerDigestLine.FindStringSubmatch(strings.TrimSpace(line))
-		if m == nil {
-			continue
-		}
-		if d := strings.ToLower(m[1]); !slices.Contains(digests, d) {
-			digests = append(digests, d)
+		if m := signerDigestLine.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			if d := strings.ToLower(m[1]); !slices.Contains(digests, d) {
+				digests = append(digests, d)
+			}
 		}
 	}
 	return digests
@@ -174,20 +150,12 @@ func sameSet(got, want []string) bool {
 	if len(got) != len(want) {
 		return false
 	}
-	g := append([]string(nil), got...)
-	w := append([]string(nil), want...)
+	g, w := slices.Clone(got), slices.Clone(want)
 	sort.Strings(g)
 	sort.Strings(w)
-	for i := range g {
-		if g[i] != w[i] {
-			return false
-		}
-	}
-	return true
+	return slices.Equal(g, w)
 }
 
-// checkAARABIs confirms gomobile wrote exactly the requested jni/<abi>
-// directories.
 func checkAARABIs(jniDir string, abis []string) error {
 	entries, err := os.ReadDir(jniDir)
 	if err != nil {
@@ -205,15 +173,12 @@ func checkAARABIs(jniDir string, abis []string) error {
 	return nil
 }
 
-// buildToolsMajor is the major version of the build-tools in use.
 func buildToolsMajor(sdk androidSDK) int {
 	major, _, _ := strings.Cut(filepath.Base(sdk.buildTools), ".")
 	n, _ := strconv.Atoi(major)
 	return n
 }
 
-// androidReleaseInputs are the shared outputs of the build that both the
-// APK and the bundle are assembled from.
 type androidReleaseInputs struct {
 	work, manifest, dexFile, jniDir string
 	resourceArgs                    []string
@@ -237,8 +202,6 @@ func (o releaseOptions) androidPlatform() string {
 	return "android-emu"
 }
 
-// releaseAndroid assembles, signs and verifies the requested release
-// artifacts, then writes the report. It returns the primary artifact.
 func releaseAndroid(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert) (string, error) {
 	rep := newReleaseReport(a, o.androidPlatform())
 	rep.Android = &reportAndroid{SignerCertificateSHA256: cert.sha256, MinSDK: a.MinSDK, TargetSDK: a.TargetSDK}
@@ -273,19 +236,29 @@ func releaseAndroid(r *runner, sdk androidSDK, a app, o releaseOptions, out stri
 	return primary, nil
 }
 
+func moveVerifiedArtifact(r *runner, label, src, dst string, rep *releaseReport) (string, error) {
+	if err := r.do("move the verified "+label+" to "+dst, func() error {
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+		return rep.addArtifact(dst)
+	}); err != nil {
+		return "", err
+	}
+	return dst, nil
+}
+
 func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert, rep *releaseReport) (string, error) {
 	dir := filepath.Join(in.work, "android")
-	base := filepath.Join(dir, "base.apk")
+	base, unsigned, aligned, signed := filepath.Join(dir, "base.apk"), filepath.Join(dir, "unsigned.apk"), filepath.Join(dir, "aligned.apk"), filepath.Join(dir, "signed.apk")
 	if err := r.run("link the manifest into a base APK", sdk.tool("aapt2"), aapt2LinkArgs(sdk, a, in.manifest, base, in.resourceArgs, false)...); err != nil {
 		return "", err
 	}
-	unsigned := filepath.Join(dir, "unsigned.apk")
 	if err := r.do("add classes.dex and the native libraries", func() error {
 		return addToAPK(base, unsigned, in.dexFile, in.jniDir)
 	}); err != nil {
 		return "", err
 	}
-	aligned := filepath.Join(dir, "aligned.apk")
 	pageAlign := buildToolsMajor(sdk) >= 35 || r.dryRun
 	alignArgs := []string{"-p", "-f", "4", unsigned, aligned}
 	if pageAlign {
@@ -295,7 +268,6 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		return "", err
 	}
 	s := o.android
-	signed := filepath.Join(dir, "signed.apk")
 	if err := r.do("clear the previous signed APK", func() error { return removeIfExists(signed) }); err != nil {
 		return "", err
 	}
@@ -305,8 +277,7 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		return "", err
 	}
 	if pageAlign {
-		err := r.run("check zip and 16 KiB page alignment", sdk.tool("zipalign"), "-c", "-P", "16", "-v", "4", signed)
-		if err != nil {
+		if err := r.run("check zip and 16 KiB page alignment", sdk.tool("zipalign"), "-c", "-P", "16", "-v", "4", signed); err != nil {
 			return "", err
 		}
 		rep.check("zipalign -c -P 16 4", nil, "")
@@ -318,8 +289,7 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		return "", err
 	}
 	if !r.dryRun {
-		digests := parseSignerDigests(verify)
-		if len(digests) != 1 || digests[0] != cert.sha256 {
+		if digests := parseSignerDigests(verify); len(digests) != 1 || digests[0] != cert.sha256 {
 			return "", fmt.Errorf("apksigner reports signer digests %v, want the release key %s; apksigner printed:\n%s", digests, cert.sha256, verify)
 		}
 	}
@@ -338,51 +308,35 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		}
 	}
 	rep.check("aapt2 badging: package, versionCode, versionName, native-code, not debuggable", nil, strings.Join(a.ABIs, ","))
-	apk := filepath.Join(out, a.Exe+".apk")
-	if err := r.do("move the verified APK to "+apk, func() error {
-		if err := os.Rename(signed, apk); err != nil {
-			return err
-		}
-		return rep.addArtifact(apk)
-	}); err != nil {
-		return "", err
-	}
-	return apk, nil
+	return moveVerifiedArtifact(r, "APK", signed, filepath.Join(out, a.Exe+".apk"), rep)
 }
 
 func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, rep *releaseReport) (string, error) {
 	dir := filepath.Join(in.work, "android")
-	java := jdkTool("java")
-	jarsigner := jdkTool("jarsigner")
+	java, jarsigner := jdkTool("java"), jdkTool("jarsigner")
 	if java == "" || jarsigner == "" {
 		if !r.dryRun {
 			return "", errors.New("a JDK with java and jarsigner is required to build and sign an app bundle")
 		}
 		java, jarsigner = "java", "jarsigner"
 	}
-	proto := filepath.Join(dir, "proto.apk")
+	proto, module, config := filepath.Join(dir, "proto.apk"), filepath.Join(dir, "base.zip"), filepath.Join(dir, "BundleConfig.json")
 	if err := r.run("link the manifest and resources in protobuf format", sdk.tool("aapt2"), aapt2LinkArgs(sdk, a, in.manifest, proto, in.resourceArgs, true)...); err != nil {
 		return "", err
 	}
-	module := filepath.Join(dir, "base.zip")
 	if err := r.do("assemble the base bundle module", func() error {
 		return buildBundleModule(proto, in.dexFile, in.jniDir, a.ABIs, module)
 	}); err != nil {
 		return "", err
 	}
-	config := filepath.Join(dir, "BundleConfig.json")
 	if err := r.do("write BundleConfig.json (uncompressed, 16 KiB-aligned native libraries)", func() error {
 		return writeOwnerOnly(config, []byte(bundleConfigJSON))
 	}); err != nil {
 		return "", err
 	}
-	unsigned := filepath.Join(dir, "unsigned.aab")
-	signed := filepath.Join(dir, "signed.aab")
+	unsigned, signed := filepath.Join(dir, "unsigned.aab"), filepath.Join(dir, "signed.aab")
 	if err := r.do("clear the previous bundle", func() error {
-		if err := removeIfExists(unsigned); err != nil {
-			return err
-		}
-		return removeIfExists(signed)
+		return errors.Join(removeIfExists(unsigned), removeIfExists(signed))
 	}); err != nil {
 		return "", err
 	}
@@ -417,33 +371,15 @@ func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		return "", errors.New("bundletool dump config shows no PAGE_ALIGNMENT_16K: this bundletool ignored the 16 KiB native-library alignment")
 	}
 	rep.check("bundle config keeps PAGE_ALIGNMENT_16K", nil, "")
-	aab := filepath.Join(out, a.Exe+".aab")
-	if err := r.do("move the verified bundle to "+aab, func() error {
-		if err := os.Rename(signed, aab); err != nil {
-			return err
-		}
-		return rep.addArtifact(aab)
-	}); err != nil {
-		return "", err
-	}
-	return aab, nil
+	return moveVerifiedArtifact(r, "bundle", signed, filepath.Join(out, a.Exe+".aab"), rep)
 }
 
-// bundleConfigJSON asks bundletool to store native libraries
-// uncompressed and 16 KiB aligned. config.proto marks the alignment field
-// experimental, so the build reads it back with `dump config`.
 const bundleConfigJSON = `{"optimizations":{"uncompressNativeLibraries":{"enabled":true,"alignment":"PAGE_ALIGNMENT_16K"}}}` + "\n"
 
-// localBundleAPK turns a bundle into a universal APK for a local install.
-// bundletool signs it with its own debug key: this checks the bundle on
-// an emulator, it is not how Play delivers the app.
 func localBundleAPK(r *runner, o releaseOptions, aab string) (string, error) {
-	java := jdkTool("java")
-	if java == "" {
-		java = "java"
-	}
+	java := firstNonEmpty(jdkTool("java"), "java")
 	dir := filepath.Join(filepath.Dir(aab), "work", "android")
-	apks := filepath.Join(dir, "universal.apks")
+	apks, apk := filepath.Join(dir, "universal.apks"), filepath.Join(dir, "universal.apk")
 	if err := r.do("clear the previous universal APK set", func() error { return removeIfExists(apks) }); err != nil {
 		return "", err
 	}
@@ -451,7 +387,6 @@ func localBundleAPK(r *runner, o releaseOptions, aab string) (string, error) {
 		"-jar", o.bundletool, "build-apks", "--bundle="+aab, "--output="+apks, "--mode=universal"); err != nil {
 		return "", err
 	}
-	apk := filepath.Join(dir, "universal.apk")
 	if err := r.do("extract universal.apk", func() error { return extractZipEntry(apks, "universal.apk", apk) }); err != nil {
 		return "", err
 	}
@@ -493,8 +428,6 @@ func removeIfExists(path string) error {
 	return nil
 }
 
-// runAndroidProfile installs a build. An APK installs as today; a
-// bundle-only build installs a local universal APK made from the bundle.
 func runAndroidProfile(r *runner, a app, artifact string, opts runOpts, o releaseOptions) error {
 	if strings.HasSuffix(artifact, ".aab") {
 		apk, err := localBundleAPK(r, o, artifact)

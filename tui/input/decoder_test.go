@@ -6,6 +6,41 @@ import (
 	"testing"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func decode(t *testing.T, chunks ...string) []Event {
 	t.Helper()
 	var d Decoder
@@ -78,16 +113,11 @@ func TestDecode(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			got := decode(t, test.in)
-			if !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("decode(%q)\n got %#v\nwant %#v", test.in, got, test.want)
-			}
+			mustErrIf(t, !reflect.DeepEqual(got, test.want), "decode(%q)\n got %#v\nwant %#v", test.in, got, test.want)
 		})
 	}
 }
 
-// With event types on, keys sent as escape codes say whether they are a
-// press or auto-repeat, releases are dropped, and reported text is the
-// rune. Plain bytes stay unreported.
 func TestDecodeEventTypes(t *testing.T) {
 	tests := []struct {
 		name string
@@ -115,20 +145,14 @@ func TestDecodeEventTypes(t *testing.T) {
 			emit := func(e Event) { got = append(got, e) }
 			d.Feed([]byte(test.in), emit)
 			d.Flush(emit)
-			if !reflect.DeepEqual(got, test.want) {
-				t.Fatalf("decode(%q)\n got %#v\nwant %#v", test.in, got, test.want)
-			}
+			mustErrIf(t, !reflect.DeepEqual(got, test.want), "decode(%q)\n got %#v\nwant %#v", test.in, got, test.want)
 		})
 	}
-	// Without event types an arrow release is not a thing the terminal
-	// sends, and keys stay unreported.
 	if got := decode(t, "\x1b[32;;32u"); !reflect.DeepEqual(got, []Event{Key{Rune: ' '}}) {
 		t.Fatalf("text key without event types: %#v", got)
 	}
 }
 
-// Delivering a sequence one byte per read must decode exactly like one read:
-// terminals and ssh links split writes arbitrarily.
 func TestSplitReadsDecodeIdentically(t *testing.T) {
 	stream := "a\x1b[1;5C界\x1b[<0;10;5M\x1b[200~p\r\nq\x1b[201~\x1b]11;rgb:ffff/0000/0000\x07\x1b[?62c\x1bP>|x\x1b\\🙂\x1b[97;5u\x1b[<0;10;5m"
 	whole := decode(t, stream)
@@ -137,42 +161,28 @@ func TestSplitReadsDecodeIdentically(t *testing.T) {
 		chunks = append(chunks, string([]byte{b}))
 	}
 	split := decode(t, chunks...)
-	if !reflect.DeepEqual(whole, split) {
-		t.Fatalf("split reads changed decoding\nwhole %#v\nsplit %#v", whole, split)
-	}
-	if len(whole) != 11 {
-		t.Fatalf("expected 11 events, got %d: %#v", len(whole), whole)
-	}
+	mustErrIf(t, !reflect.DeepEqual(whole, split), "split reads changed decoding\nwhole %#v\nsplit %#v", whole, split)
+	mustErrIf(t, len(whole) != 11, "expected 11 events, got %d: %#v", len(whole), whole)
 }
 
 func TestPendingOnlyForAmbiguousInput(t *testing.T) {
 	var d Decoder
 	emit := func(Event) {}
 	d.Feed([]byte("\x1b"), emit)
-	if !d.Pending() {
-		t.Fatal("lone ESC should be pending")
-	}
+	mustErrIf(t, !d.Pending(), "lone ESC should be pending")
 	d.Feed([]byte("[A"), emit)
-	if d.Pending() {
-		t.Fatal("completed sequence should not be pending")
-	}
+	mustErrIf(t, d.Pending(), "completed sequence should not be pending")
 	d.Feed([]byte("\x1b[200~partial"), emit)
-	if d.Pending() {
-		t.Fatal("an open paste must not be resolved by a timeout")
-	}
+	mustErrIf(t, d.Pending(), "an open paste must not be resolved by a timeout")
 	var got []Event
 	d.Flush(func(e Event) { got = append(got, e) })
-	if got != nil {
-		t.Fatalf("flush during paste emitted %#v", got)
-	}
+	mustErrIf(t, got != nil, "flush during paste emitted %#v", got)
 }
 
 func TestPasteEndMarkerSplitAcrossReads(t *testing.T) {
 	got := decode(t, "\x1b[200~abc\x1b[2", "01~")
 	want := []Event{Paste{Text: "abc"}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v want %#v", got, want)
-	}
+	mustErrIf(t, !reflect.DeepEqual(got, want), "got %#v want %#v", got, want)
 }
 
 func TestPasteTruncatesAtLimitWithoutSplittingRunes(t *testing.T) {
@@ -180,16 +190,12 @@ func TestPasteTruncatesAtLimitWithoutSplittingRunes(t *testing.T) {
 	var got []Event
 	d.Feed([]byte("\x1b[200~ab界cd\x1b[201~"), func(e Event) { got = append(got, e) })
 	want := []Event{Paste{Text: "ab界", Truncated: true}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v want %#v", got, want)
-	}
+	mustErrIf(t, !reflect.DeepEqual(got, want), "got %#v want %#v", got, want)
 	d = Decoder{MaxPaste: 4}
 	got = nil
 	d.Feed([]byte("\x1b[200~ab界\x1b[201~"), func(e Event) { got = append(got, e) })
 	want = []Event{Paste{Text: "ab", Truncated: true}}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v want %#v", got, want)
-	}
+	mustErrIf(t, !reflect.DeepEqual(got, want), "got %#v want %#v", got, want)
 }
 
 func TestOverlongSequenceIsDroppedAndBounded(t *testing.T) {
@@ -198,9 +204,7 @@ func TestOverlongSequenceIsDroppedAndBounded(t *testing.T) {
 	emit := func(e Event) { got = append(got, e) }
 	d.Feed([]byte("\x1b["+strings.Repeat("1", maxSequence+10)), emit)
 	d.Feed([]byte("x"), emit)
-	if len(d.buf) != 0 {
-		t.Fatalf("decoder kept %d bytes", len(d.buf))
-	}
+	mustErrIf(t, len(d.buf) != 0, "decoder kept %d bytes", len(d.buf))
 	if want := []Event{Key{Rune: 'x'}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %#v want %#v", got, want)
 	}
@@ -223,13 +227,40 @@ func FuzzDecoder(f *testing.F) {
 		step := int(split)%7 + 1
 		for i := 0; i < len(data); i += step {
 			d.Feed(data[i:min(i+step, len(data))], emit)
-			if len(d.buf) > maxSequence+step+16 {
-				t.Fatalf("decoder buffer grew to %d", len(d.buf))
-			}
+			mustErrIf(t, len(d.buf) > maxSequence+step+16, "decoder buffer grew to %d", len(d.buf))
 		}
 		d.Flush(emit)
 		if d.Pending() {
 			t.Fatalf("flush left %q pending", d.buf)
 		}
 	})
+}
+
+func TestImageGraphicsReplySplit(t *testing.T) {
+	sequence := "\x1b_Gi=2147483647;OK\x1b\\"
+	for split := 1; split < len(sequence); split++ {
+		var decoder Decoder
+		var events []Event
+		emit := func(event Event) { events = append(events, event) }
+		decoder.Feed([]byte(sequence[:split]), emit)
+		mustErrIf(t, len(events) != 0, "premature reply at %d: %v", split, events)
+		decoder.Feed([]byte(sequence[split:]+"x"), emit)
+		want := []Event{GraphicsReply{ID: 2147483647, Message: "OK"}, Key{Rune: 'x'}}
+		if !reflect.DeepEqual(events, want) || decoder.Pending() {
+			t.Fatalf("split %d: %v pending %v", split, events, decoder.Pending())
+		}
+	}
+}
+
+func TestImageGraphicsRepliesAndCellSize(t *testing.T) {
+	var decoder Decoder
+	var events []Event
+	for _, character := range []byte("\x1b_Gi=7,p=2;ENOENT:no image\x1b\\\x1b[6;24;12t") {
+		decoder.Feed([]byte{character}, func(event Event) { events = append(events, event) })
+	}
+	want := []Event{GraphicsReply{ID: 7, Message: "ENOENT:no image"}, CellSize{Width: 12, Height: 24}}
+	mustErrIf(t, !reflect.DeepEqual(events, want), "%v != %v", events, want)
+	for _, sequence := range []string{"\x1b_Gi=0;OK\x1b\\", "\x1b_Gi=no;OK\x1b\\", "\x1b_Gi=4294967296;OK\x1b\\", "\x1b_Gx=1;OK\x1b\\", "\x1b[6;0;12t"} {
+		decoder.Feed([]byte(sequence), func(event Event) { t.Errorf("malformed %q emitted %v", sequence, event) })
+	}
 }

@@ -27,8 +27,7 @@ func discoverExtensions(r *runner, packagePath string) ([]compiledExtension, err
 	return discoverPlatformExtensions(r, packagePath, "ios")
 }
 
-// discoverAllExtensions returns the extensions in either the iOS or the
-// Android dependency graph, so Android-only libraries are checked too.
+// discoverAllExtensions returns the extensions in either the iOS or Android dependency graph.
 func discoverAllExtensions(r *runner, packagePath string) ([]compiledExtension, error) {
 	var result []compiledExtension
 	seen := map[string]bool{}
@@ -37,29 +36,33 @@ func discoverAllExtensions(r *runner, packagePath string) ([]compiledExtension, 
 		if err != nil {
 			return nil, err
 		}
-		for _, definition := range definitions {
-			if !seen[definition.directory] {
-				seen[definition.directory] = true
-				result = append(result, definition)
+		for _, d := range definitions {
+			if !seen[d.directory] {
+				seen[d.directory] = true
+				result = append(result, d)
 			}
 		}
 	}
-	sort.Slice(result, func(first, second int) bool { return result[first].manifest.Name < result[second].manifest.Name })
+	sort.Slice(result, func(i, j int) bool { return result[i].manifest.Name < result[j].manifest.Name })
 	return result, nil
 }
 
-func discoverGraph(r *runner, packagePath, target string) ([]compiledExtension, error) {
+func discoverTargetExtensions(r *runner, packagePath, target, desc string) ([]compiledExtension, error) {
 	if packagePath == "" || strings.HasPrefix(packagePath, "-") {
 		return nil, errors.New("--pkg must name a Go package, not a go list flag")
 	}
 	probe := *r
 	probe.env = append(append([]string(nil), r.env...), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=1")
-	content, err := probe.outputBytes("discover compiled native extensions ("+target+")", nil, "go", "list", "-deps", "-json", packagePath)
+	content, err := probe.outputBytes(desc, nil, "go", "list", "-deps", "-json", packagePath)
 	r.step = probe.step
 	if err != nil {
 		return nil, err
 	}
 	return discoverExtensionManifests(content)
+}
+
+func discoverGraph(r *runner, packagePath, target string) ([]compiledExtension, error) {
+	return discoverTargetExtensions(r, packagePath, target, "discover compiled native extensions ("+target+")")
 }
 
 // assetDir reads a library's assets through extensionAsset's bounds.
@@ -74,25 +77,14 @@ func (directory assetDir) Open(name string) (fs.File, error) {
 }
 
 func discoverPlatformExtensions(r *runner, packagePath, target string) ([]compiledExtension, error) {
-	if packagePath == "" || strings.HasPrefix(packagePath, "-") {
-		return nil, errors.New("--pkg must name a Go package, not a go list flag")
-	}
-	probe := *r
-	probe.env = append(append([]string(nil), r.env...), "GOOS="+target, "GOARCH=arm64", "CGO_ENABLED=1")
-	content, err := probe.outputBytes("discover compiled native extensions", nil, "go", "list", "-deps", "-json", packagePath)
-	r.step = probe.step
-	if err != nil {
-		return nil, err
-	}
-	definitions, err := discoverExtensionManifests(content)
+	definitions, err := discoverTargetExtensions(r, packagePath, target, "discover compiled native extensions")
 	if err != nil || target != "ios" {
 		return definitions, err
 	}
-	// Android-only libraries have no UIKit adapter; iOS reports them missing.
 	kept := definitions[:0]
-	for _, definition := range definitions {
-		if definition.manifest.HasIOS() {
-			kept = append(kept, definition)
+	for _, d := range definitions {
+		if d.manifest.HasIOS() {
+			kept = append(kept, d)
 		}
 	}
 	return kept, nil
@@ -103,15 +95,15 @@ func discoverExtensionManifests(content []byte) ([]compiledExtension, error) {
 	var directories []string
 	importPaths := map[string]string{}
 	for {
-		var dependency struct{ Dir, ImportPath string }
-		if err := decoder.Decode(&dependency); errors.Is(err, io.EOF) {
+		var dep struct{ Dir, ImportPath string }
+		if err := decoder.Decode(&dep); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
 			return nil, fmt.Errorf("decode compiled dependency graph: %w", err)
 		}
-		if dependency.Dir != "" {
-			directories = append(directories, dependency.Dir)
-			importPaths[dependency.Dir] = dependency.ImportPath
+		if dep.Dir != "" {
+			directories = append(directories, dep.Dir)
+			importPaths[dep.Dir] = dep.ImportPath
 		}
 	}
 	sort.Strings(directories)
@@ -124,19 +116,19 @@ func discoverExtensionManifests(content []byte) ([]compiledExtension, error) {
 		} else if err != nil {
 			return nil, err
 		}
-		content, err := extensionAsset(directory, extension.ManifestName, extension.MaxPayload)
+		raw, err := extensionAsset(directory, extension.ManifestName, extension.MaxPayload)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		manifest, err := extension.ParseManifest(content)
+		manifest, err := extension.ParseManifest(raw)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
 		}
-		if previous, exists := seen[manifest.Name]; exists {
-			return nil, fmt.Errorf("%s: extension identity %q also declared in %s; use distinct versioned names", path, manifest.Name, previous)
+		if prev, exists := seen[manifest.Name]; exists {
+			return nil, fmt.Errorf("%s: extension identity %q also declared in %s; use distinct versioned names", path, manifest.Name, prev)
 		}
-		if previous, exists := factories[manifest.IOS.Factory]; exists && manifest.HasIOS() {
-			return nil, fmt.Errorf("%s: Swift factory %q also owned by %s; rename one factory and its manifest entry", path, manifest.IOS.Factory, previous)
+		if prev, exists := factories[manifest.IOS.Factory]; exists && manifest.HasIOS() {
+			return nil, fmt.Errorf("%s: Swift factory %q also owned by %s; rename one factory and its manifest entry", path, manifest.IOS.Factory, prev)
 		}
 		if len(result) >= 16 {
 			return nil, fmt.Errorf("%s: compiled extension limit is 16; remove unused extension imports", path)
@@ -145,11 +137,11 @@ func discoverExtensionManifests(content []byte) ([]compiledExtension, error) {
 		if manifest.HasIOS() {
 			factories[manifest.IOS.Factory] = manifest.Name
 		}
-		for _, capability := range manifest.Capabilities {
-			if previous, exists := capabilities[capability]; exists {
-				return nil, fmt.Errorf("%s: capability %q also owned by %s; each capability must have one compiled owner", path, capability, previous)
+		for _, capName := range manifest.Capabilities {
+			if prev, exists := capabilities[capName]; exists {
+				return nil, fmt.Errorf("%s: capability %q also owned by %s; each capability must have one compiled owner", path, capName, prev)
 			}
-			capabilities[capability] = manifest.Name
+			capabilities[capName] = manifest.Name
 		}
 		assets := append([]string(nil), manifest.IOS.Sources...)
 		if manifest.HasWebView() {
@@ -165,7 +157,7 @@ func discoverExtensionManifests(content []byte) ([]compiledExtension, error) {
 		}
 		result = append(result, compiledExtension{manifest, directory, importPaths[directory]})
 	}
-	sort.Slice(result, func(first, second int) bool { return result[first].manifest.Name < result[second].manifest.Name })
+	sort.Slice(result, func(i, j int) bool { return result[i].manifest.Name < result[j].manifest.Name })
 	return result, nil
 }
 
@@ -185,8 +177,7 @@ func extensionAsset(directory, name string, limit int64) ([]byte, error) {
 	if real != path || !strings.HasPrefix(real, root+string(filepath.Separator)) {
 		return nil, errors.New("extension assets must stay in their package without symlinks")
 	}
-	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("extension asset must be a regular file")
 	}
 	file, err := os.Open(path)
@@ -194,8 +185,7 @@ func extensionAsset(directory, name string, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	defer file.Close()
-	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if info, err := file.Stat(); err != nil || !info.Mode().IsRegular() {
 		return nil, errors.New("extension asset must be a regular file")
 	}
 	content, err := io.ReadAll(io.LimitReader(file, limit+1))
@@ -210,37 +200,36 @@ func extensionAsset(directory, name string, limit int64) ([]byte, error) {
 
 func copyIOSExtensions(r *runner, definitions []compiledExtension, directory string) ([]string, error) {
 	definitions = append([]compiledExtension(nil), definitions...)
-	sort.Slice(definitions, func(first, second int) bool {
-		return definitions[first].manifest.Name < definitions[second].manifest.Name
-	})
+	sort.Slice(definitions, func(i, j int) bool { return definitions[i].manifest.Name < definitions[j].manifest.Name })
 	var sources, fileFactories, componentFactories, serviceFactories, guards []string
-	for _, definition := range definitions {
-		if definition.manifest.Kind == extension.ComponentKind {
-			componentFactories = append(componentFactories, definition.manifest.IOS.Factory+".self")
-		} else if definition.manifest.Kind == extension.ServiceKind {
-			serviceFactories = append(serviceFactories, definition.manifest.IOS.Factory+".self")
-		} else {
-			fileFactories = append(fileFactories, definition.manifest.IOS.Factory+".self")
+	for _, d := range definitions {
+		switch d.manifest.Kind {
+		case extension.ComponentKind:
+			componentFactories = append(componentFactories, d.manifest.IOS.Factory+".self")
+		case extension.ServiceKind:
+			serviceFactories = append(serviceFactories, d.manifest.IOS.Factory+".self")
+		default:
+			fileFactories = append(fileFactories, d.manifest.IOS.Factory+".self")
 		}
 		var capabilities []string
-		for _, capability := range definition.manifest.Capabilities {
-			capabilities = append(capabilities, strconv.Quote(capability))
+		for _, c := range d.manifest.Capabilities {
+			capabilities = append(capabilities, strconv.Quote(c))
 		}
-		guards = append(guards, "        precondition("+definition.manifest.IOS.Factory+".name == "+strconv.Quote(definition.manifest.Name)+")\n",
-			"        precondition(Set("+definition.manifest.IOS.Factory+".capabilities().keys) == Set(["+strings.Join(capabilities, ", ")+"]))\n")
-		digest := sha256.Sum256([]byte(definition.manifest.Name))
-		for index, source := range definition.manifest.IOS.Sources {
-			destination := filepath.Join(directory, fmt.Sprintf("ext-%x-%d.swift", digest[:8], index))
-			if err := r.do("copy compiled extension "+definition.manifest.Name+" "+source, func() error {
-				content, err := extensionAsset(definition.directory, source, 512*1024)
+		guards = append(guards, "        precondition("+d.manifest.IOS.Factory+".name == "+strconv.Quote(d.manifest.Name)+")\n",
+			"        precondition(Set("+d.manifest.IOS.Factory+".capabilities().keys) == Set(["+strings.Join(capabilities, ", ")+"]))\n")
+		digest := sha256.Sum256([]byte(d.manifest.Name))
+		for index, source := range d.manifest.IOS.Sources {
+			dst := filepath.Join(directory, fmt.Sprintf("ext-%x-%d.swift", digest[:8], index))
+			if err := r.do("copy compiled extension "+d.manifest.Name+" "+source, func() error {
+				content, err := extensionAsset(d.directory, source, 512*1024)
 				if err != nil {
 					return err
 				}
-				return writeOwnerOnly(destination, content)
+				return writeOwnerOnly(dst, content)
 			}); err != nil {
 				return nil, err
 			}
-			sources = append(sources, destination)
+			sources = append(sources, dst)
 		}
 	}
 	catalog := filepath.Join(directory, "GofastrCompiledExtensions.swift")

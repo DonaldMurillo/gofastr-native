@@ -11,13 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	tuiapp "github.com/DonaldMurillo/gofastr-native/tui/app"
 	"github.com/DonaldMurillo/gofastr-native/tui/input"
 	"github.com/DonaldMurillo/gofastr-native/tui/term"
+	"golang.org/x/sys/unix"
 )
 
 func openTestPTY(t *testing.T) (master, slave *os.File) {
@@ -27,21 +26,13 @@ func openTestPTY(t *testing.T) (master, slave *os.File) {
 		t.Skipf("no PTY available: %v", err)
 	}
 	t.Cleanup(func() { master.Close() })
-	if err := unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, unix.IoctlSetPointerInt(int(master.Fd()), unix.TIOCSPTLCK, 0))
 	n, err := unix.IoctlGetInt(int(master.Fd()), unix.TIOCGPTN)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	slave, err = os.OpenFile("/dev/pts/"+strconv.Itoa(n), os.O_RDWR|unix.O_NOCTTY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	t.Cleanup(func() { slave.Close() })
-	if err := unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: 24}); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, unix.IoctlSetWinsize(int(master.Fd()), unix.TIOCSWINSZ, &unix.Winsize{Col: 80, Row: 24}))
 	return master, slave
 }
 
@@ -55,18 +46,14 @@ func TestRunPanicRestoresTerminal(t *testing.T) {
 		t.Run(stage, func(t *testing.T) {
 			master, slave := openTestPTY(t)
 			before, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			terminalOutput := make(chan string, 1)
 			go func() {
 				data, _ := io.ReadAll(master)
 				terminalOutput <- string(data)
 			}()
 			exe, err := os.Executable()
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, exe, "-test.run=^TestRunPanicRestoresTerminal$")
@@ -74,12 +61,8 @@ func TestRunPanicRestoresTerminal(t *testing.T) {
 			cmd.Stdin = slave
 			output, runErr := cmd.CombinedOutput()
 			after, err := unix.IoctlGetTermios(int(slave.Fd()), unix.TCGETS)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if *before != *after {
-				t.Error("PTY settings were not restored")
-			}
+			mustErr(t, err)
+			mustErrLogIf(t, *before != *after, "PTY settings were not restored")
 			slave.Close()
 			var raw string
 			select {
@@ -88,13 +71,9 @@ func TestRunPanicRestoresTerminal(t *testing.T) {
 				t.Fatal("PTY output did not drain")
 			}
 			for _, seq := range []string{term.AltScreen.Enable, term.AltScreen.Disable, term.FocusEvents.Disable} {
-				if !strings.Contains(raw, seq) {
-					t.Errorf("PTY output lacks %q", seq)
-				}
+				mustErrLogIf(t, !strings.Contains(raw, seq), "PTY output lacks %q", seq)
 			}
-			if runErr != nil {
-				t.Fatalf("child failed: %v\n%s", runErr, output)
-			}
+			mustErrIf(t, runErr != nil, "child failed: %v\n%s", runErr, output)
 		})
 	}
 }
@@ -102,13 +81,9 @@ func TestRunPanicRestoresTerminal(t *testing.T) {
 func testRunPanic(t *testing.T, stage string) {
 	t.Helper()
 	before, err := unix.IoctlGetTermios(int(os.Stdin.Fd()), unix.TCGETS)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	terminal, err := term.OpenFiles(os.Stdin, os.Stdin)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	var loop *tuiapp.App
 	stops, disconnects := 0, 0
 	app := App{
@@ -172,16 +147,12 @@ func testRunPanic(t *testing.T, stage string) {
 		}})
 		return nil
 	}()
-	if failure != stage {
-		t.Errorf("panic = %v, want %q (Run error: %v)", failure, stage, runErr)
-	}
+	mustErrLogIf(t, failure != stage, "panic = %v, want %q (Run error: %v)", failure, stage, runErr)
 	wantDisconnects := 1
 	if stage == "start" || stage == "root" {
 		wantDisconnects = 0
 	}
-	if stops != 1 || disconnects != wantDisconnects {
-		t.Errorf("Stop ran %d times, disconnect ran %d times, want 1 and %d", stops, disconnects, wantDisconnects)
-	}
+	mustErrLogIf(t, stops != 1 || disconnects != wantDisconnects, "Stop ran %d times, disconnect ran %d times, want 1 and %d", stops, disconnects, wantDisconnects)
 }
 
 func TestRunClipboardRequiresFocus(t *testing.T) {
@@ -201,9 +172,7 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			master, slave := openTestPTY(t)
 			terminal, err := term.OpenFiles(slave, slave)
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			t.Cleanup(func() { terminal.Close() })
 			results := make(chan nativeui.ServiceResult, 1)
 			ui, err := nativeui.New("/home", nativeui.Route{
@@ -226,9 +195,7 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 					},
 				},
 			})
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			app, _, _ := newRuntimeApp(t, ui, nil)
 			var calls, focusReports int
 			ready := make(chan struct{})
@@ -285,7 +252,7 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 			const dragStatusBar = "\x1b[<0;1;24M\x1b[<32;13;24M\x1b[<0;13;24m"
 			keys := "q"
 			if tc.want != "" {
-				keys = "\t\r" // Activate Paste after the mouse release.
+				keys = "\t\r"
 			}
 			if _, err := master.WriteString(tc.events + dragStatusBar + keys); err != nil {
 				t.Fatal(err)
@@ -327,9 +294,7 @@ func TestRunClipboardRequiresFocus(t *testing.T) {
 			if tc.want == nativeui.EffectCompleted {
 				wantCalls = 1
 			}
-			if calls != wantCalls {
-				t.Errorf("clipboard handler ran %d times, want %d", calls, wantCalls)
-			}
+			mustErrLogIf(t, calls != wantCalls, "clipboard handler ran %d times, want %d", calls, wantCalls)
 		})
 	}
 }

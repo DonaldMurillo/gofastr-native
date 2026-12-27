@@ -7,21 +7,11 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
 
-// buildBundleModule repacks aapt2's --proto-format output, the dex file
-// and the native libraries into the base module zip bundletool expects:
-//
-//	AndroidManifest.xml -> manifest/AndroidManifest.xml
-//	resources.pb        -> resources.pb
-//	res/**              -> res/**
-//	classes*.dex        -> dex/classes*.dex
-//	jni/<abi>/*.so      -> lib/<abi>/*.so
-//
-// Any other entry in the proto APK is an error: nothing is dropped
-// silently, and no entry name can escape the module.
 func buildBundleModule(protoAPK, dexFile, jniDir string, abis []string, dst string) error {
 	zr, err := zip.OpenReader(protoAPK)
 	if err != nil {
@@ -48,11 +38,10 @@ func buildBundleModule(protoAPK, dexFile, jniDir string, abis []string, dst stri
 		if err != nil {
 			return err
 		}
-		if name == "" {
-			continue // directory entry
-		}
-		if err := add(entry{name: name, file: f}); err != nil {
-			return err
+		if name != "" {
+			if err := add(entry{name: name, file: f}); err != nil {
+				return err
+			}
 		}
 	}
 	if !seen["manifest/AndroidManifest.xml"] || !seen["resources.pb"] {
@@ -79,7 +68,7 @@ func buildBundleModule(protoAPK, dexFile, jniDir string, abis []string, dst stri
 		}
 		rel = filepath.ToSlash(rel)
 		abi, file, ok := strings.Cut(rel, "/")
-		if !ok || strings.Contains(file, "/") || !contains(abis, abi) {
+		if !ok || strings.Contains(file, "/") || !slices.Contains(abis, abi) {
 			return fmt.Errorf("unexpected native library %s (selected ABIs: %v)", rel, abis)
 		}
 		found[abi] = true
@@ -99,12 +88,7 @@ func buildBundleModule(protoAPK, dexFile, jniDir string, abis []string, dst stri
 		return err
 	}
 	zw := zip.NewWriter(out)
-	fail := func(err error) error {
-		zw.Close()
-		out.Close()
-		os.Remove(dst)
-		return err
-	}
+	fail := func(err error) error { zw.Close(); out.Close(); os.Remove(dst); return err }
 	for _, e := range entries {
 		w, err := zw.CreateHeader(&zip.FileHeader{Name: e.name, Method: zip.Deflate})
 		if err != nil {
@@ -133,8 +117,6 @@ func buildBundleModule(protoAPK, dexFile, jniDir string, abis []string, dst stri
 	return out.Close()
 }
 
-// moduleEntryName maps one proto APK entry to its module path. It returns
-// "" for a directory entry and an error for anything unexpected.
 func moduleEntryName(name string) (string, error) {
 	if strings.HasSuffix(name, "/") {
 		return "", nil
@@ -146,9 +128,7 @@ func moduleEntryName(name string) (string, error) {
 	switch {
 	case clean == "AndroidManifest.xml":
 		return "manifest/AndroidManifest.xml", nil
-	case clean == "resources.pb":
-		return clean, nil
-	case strings.HasPrefix(clean, "res/"):
+	case clean == "resources.pb", strings.HasPrefix(clean, "res/"):
 		return clean, nil
 	}
 	return "", fmt.Errorf("unexpected proto APK entry %q: the bundle module has no place for it", name)

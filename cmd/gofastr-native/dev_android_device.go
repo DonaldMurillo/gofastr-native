@@ -3,14 +3,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
-	"sync"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
-// Once pinned, a serial is never an AVD name, even if a phone selected
-// through android-emu disappears. Only the initial lookup may boot an AVD.
 func (s *devSession) checkAndroid(r *runner) error {
 	if s.phone {
 		_, err := androidDevice(r, s.sdk, s.serial, true)
@@ -33,8 +29,6 @@ func (s *devSession) checkAndroid(r *runner) error {
 
 func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) error {
 	s.stopLogs()
-	// Verify before sending HOME, and again after the checkpoint wait.
-	// A wireless address may now belong to a different target.
 	if s.launched && s.checkpoint {
 		if err := s.checkAndroid(r); err != nil {
 			return fmt.Errorf("skipped checkpoint and install: %w. %s", err, s.reconnectAndroid())
@@ -92,18 +86,6 @@ func (s *devSession) reconnectAndroid() string {
 	return "Reconnect the device, then save a change to retry"
 }
 
-// logcat writes concurrently with the build and watch loop.
-type devLogWriter struct {
-	mu  sync.Mutex
-	out io.Writer
-}
-
-func (w *devLogWriter) Write(p []byte) (int, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.out.Write(p)
-}
-
 func (s *devSession) stopLogs() {
 	if s.stopLogcat != nil {
 		s.stopLogcat()
@@ -111,8 +93,6 @@ func (s *devSession) stopLogs() {
 	}
 }
 
-// Start before launch to include startup messages. The next install
-// joins this stream, including one that ended on disconnect.
 func (s *devSession) startLogs(r *runner) {
 	args := androidLogArgs(s.serial, "-T", "1")
 	r.header("stream phone logs")
@@ -131,10 +111,7 @@ func (s *devSession) startLogs(r *runner) {
 		return
 	}
 	done := make(chan struct{})
-	s.stopLogcat = func() {
-		cancel()
-		<-done
-	}
+	s.stopLogcat = func() { cancel(); <-done }
 	go func() {
 		defer close(done)
 		err := cmd.Wait()

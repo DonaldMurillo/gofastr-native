@@ -116,7 +116,7 @@ readiness. Listener closure during a normal WebView Stop does
 not start a second, shorter shutdown budget. Long requests such as live watches
 drain against the Stop caller's context rather than producing an unrelated
 five-second follower timeout. The HTTP-boundary regression is
-`TestStopDrainsLongRequestWithOneShutdownOwner` in `mobilehost/lifecycle_test.go`.
+`TestStopDrainsLongRequestWithOneShutdownOwner` in `mobilehost/host_test.go`.
 
 The WebView Host also owns the bridge-request context. Stop cancels outstanding
 native-channel requests before HTTP drain, so abandoned live polls cannot
@@ -154,7 +154,7 @@ HTTP dependencies or route registration from the application. It leaves those
 routes unused and rejects `Host.Do` and `Host.Open` with the exported
 `mobilehost.ErrServiceOnly`, including before startup and after shutdown.
 
-`mobilehost/lifecycle_test.go` exercises these boundaries:
+`mobilehost/host_test.go` exercises these boundaries:
 
 - `TestServiceOnlyHasNoTransport` checks construction and startup without a
   listener, client or cookie jar, unused `WrapServer`, readiness, and transport

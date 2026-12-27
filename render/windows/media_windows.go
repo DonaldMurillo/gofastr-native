@@ -474,27 +474,7 @@ func (w *window) mediaPanelMessage(panel *mediaPanel, msg uint32, wparam, lparam
 		}
 		return 0, true
 	case wmVScroll:
-		y := panel.offset
-		switch uint16(wparam) {
-		case 0: // SB_LINEUP
-			y -= w.px(24)
-		case 1: // SB_LINEDOWN
-			y += w.px(24)
-		case 2: // SB_PAGEUP
-			y -= panel.height
-		case 3: // SB_PAGEDOWN
-			y += panel.height
-		case 4, 5: // SB_THUMBPOSITION, SB_THUMBTRACK
-			info := scrollInfo{mask: 0x10} // SIF_TRACKPOS
-			info.size = uint32(unsafe.Sizeof(info))
-			getScrollInfo.Call(panel.hwnd, 1, uintptr(unsafe.Pointer(&info)))
-			y = int(info.trackPos)
-		case 6: // SB_TOP
-			y = 0
-		case 7: // SB_BOTTOM
-			y = panel.total
-		}
-		if y != panel.offset {
+		if y := w.vscrollPos(panel.hwnd, wparam, panel.offset, panel.height, panel.total); y != panel.offset {
 			w.scrollMedia(panel, y)
 		}
 		return 0, true

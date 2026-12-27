@@ -9,27 +9,40 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
+func mediaControlsHello(renderer string, support Support, lifecycle bool, ops ...string) *Hello {
+	caps := map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityMediaControls: support}
+	if lifecycle {
+		caps[CapabilityLifecycle] = SupportAvailable
+	}
+	h := &Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: caps}
+	if len(ops) > 0 {
+		h.Operations = map[Capability][]string{CapabilityMediaControls: ops}
+	}
+	return h
+}
+
+func mediaControlsEventHello(t *testing.T, runtime *Runtime, renderer string, lifecycle bool, operations ...string) Reply {
+	t.Helper()
+	reply := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: mediaControlsHello(renderer, SupportAvailable, lifecycle, operations...)})
+	if reply.Error != nil {
+		t.Fatal(reply.Error)
+	}
+	return reply
+}
+
 func TestMediaControlsServiceValidationAndNegotiation(t *testing.T) {
 	publish := &mediacontrols.Request{
-		Operation:       mediacontrols.Publish,
-		Title:           "Ambient Rain",
-		Artist:          "Field Recordings",
-		State:           mediacontrols.StatePlaying,
-		PositionMillis:  1000,
-		DurationMillis:  60000,
-		PlaybackRate:    1.0,
-		AllowedActions:  []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek},
-		BackgroundAudio: true,
+		Operation: mediacontrols.Publish, Title: "Ambient Rain", Artist: "Field Recordings", State: mediacontrols.StatePlaying,
+		PositionMillis: 1000, DurationMillis: 60000, PlaybackRate: 1.0,
+		AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop, mediacontrols.ActionSeek}, BackgroundAudio: true,
 	}
-	clearReq := &mediacontrols.Request{Operation: mediacontrols.Clear}
-
 	for _, tc := range []struct {
 		name    string
 		request ServiceRequest
 		valid   bool
 	}{
 		{"publish", ServiceRequest{ID: "media", MediaControls: publish}, true},
-		{"clear", ServiceRequest{ID: "media", MediaControls: clearReq}, true},
+		{"clear", ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{Operation: mediacontrols.Clear}}, true},
 		{"commit refused", ServiceRequest{ID: "media", MediaControls: publish, Commit: true}, false},
 		{"competing service", ServiceRequest{ID: "media", MediaControls: publish, Clipboard: &sharing.Clipboard{Text: "x"}}, false},
 		{"invalid publish", ServiceRequest{ID: "media", MediaControls: &mediacontrols.Request{Operation: mediacontrols.Publish}}, false},
@@ -43,36 +56,17 @@ func TestMediaControlsServiceValidationAndNegotiation(t *testing.T) {
 			}
 		})
 	}
-
 	req := ServiceRequest{ID: "media", MediaControls: publish}
 	if err := req.accept(ServiceResult{Status: EffectCompleted}); err != nil {
 		t.Fatalf("completed status-only outcome rejected: %v", err)
 	}
-	if err := req.accept(ServiceResult{Status: EffectCompleted, Permission: "authorized"}); err == nil {
+	if req.accept(ServiceResult{Status: EffectCompleted, Permission: "authorized"}) == nil {
 		t.Fatal("media controls accepted a permission field")
 	}
-
-	validHello := Hello{
-		Minimum:  1,
-		Maximum:  1,
-		Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation:    SupportAvailable,
-			CapabilityEditor:        SupportAvailable,
-			CapabilityMediaControls: SupportAvailable,
-		},
-		Operations: map[Capability][]string{
-			CapabilityMediaControls: {string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls},
-		},
-	}
-	if _, err := Negotiate(validHello); err != nil {
+	if _, err := Negotiate(*mediaControlsHello("android", SupportAvailable, false, string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls)); err != nil {
 		t.Fatalf("Negotiate rejected valid media-controls operations: %v", err)
 	}
-	badHello := validHello
-	badHello.Operations = map[Capability][]string{
-		CapabilityMediaControls: {"publish", "unknown-op"},
-	}
-	if _, err := Negotiate(badHello); err == nil {
+	if _, err := Negotiate(*mediaControlsHello("android", SupportAvailable, false, "publish", "unknown-op")); err == nil {
 		t.Fatal("Negotiate accepted unknown media-controls operation")
 	}
 }
@@ -80,42 +74,32 @@ func TestMediaControlsServiceValidationAndNegotiation(t *testing.T) {
 func TestMediaControlsAdmissionAndDraft(t *testing.T) {
 	ctx := context.Background()
 	publish := &mediacontrols.Request{
-		Operation:       mediacontrols.Publish,
-		Title:           "Podcast Episode",
-		Artist:          "Host",
-		State:           mediacontrols.StatePlaying,
-		PositionMillis:  5000,
-		DurationMillis:  120000,
-		PlaybackRate:    1.0,
-		AllowedActions:  []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop},
-		BackgroundAudio: true,
+		Operation: mediacontrols.Publish, Title: "Podcast Episode", Artist: "Host", State: mediacontrols.StatePlaying,
+		PositionMillis: 5000, DurationMillis: 120000, PlaybackRate: 1.0,
+		AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop}, BackgroundAudio: true,
 	}
+	pub, clr := string(mediacontrols.Publish), string(mediacontrols.Clear)
 	for _, tc := range []struct {
 		name, renderer string
 		support        Support
 		operations     []string
 		want           bool
 	}{
-		{"native Android publish", "android", SupportAvailable, []string{string(mediacontrols.Publish), string(mediacontrols.Clear)}, true},
+		{"native Android publish", "android", SupportAvailable, []string{pub, clr}, true},
 		{"older Android without operations", "android", SupportAvailable, nil, false},
-		{"clear only rejects publish", "android", SupportAvailable, []string{string(mediacontrols.Clear)}, false},
-		{"fallback rejected", "android", SupportFallback, []string{string(mediacontrols.Publish)}, false},
-		{"WebView rejected", "webview", SupportAvailable, []string{string(mediacontrols.Publish)}, false},
-		{"UIKit rejected", "uikit", SupportAvailable, []string{string(mediacontrols.Publish)}, false},
+		{"clear only rejects publish", "android", SupportAvailable, []string{clr}, false},
+		{"fallback rejected", "android", SupportFallback, []string{pub}, false},
+		{"WebView rejected", "webview", SupportAvailable, []string{pub}, false},
+		{"UIKit rejected", "uikit", SupportAvailable, []string{pub}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var actions, continuations int
-			app, err := New("/player", Route{
+			var continuations int
+			rt, conn, inst := openClipApp(t, Route{
 				Path: "/player",
 				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{
-						Title:   "Player",
-						Actions: []Action{{ID: "play", Label: "Publish Now Playing"}},
-						Form:    &Form{Fields: []Field{{Key: "notes", Label: "Notes", Kind: "multiline", Value: "saved"}}},
-					}, nil
+					return Screen{Title: "Player", Actions: []Action{{ID: "play", Label: "Publish Now Playing"}}, Form: &Form{Fields: []Field{{Key: "notes", Label: "Notes", Kind: "multiline", Value: "saved"}}}}, nil
 				},
 				Actions: map[string]Handle{"play": func(context.Context, Request) (Result, error) {
-					actions++
 					return Result{Service: &ServiceRequest{ID: "media", MediaControls: publish}}, nil
 				}},
 				Services: map[string]ServiceRespond{"media": func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
@@ -125,44 +109,18 @@ func TestMediaControlsAdmissionAndDraft(t *testing.T) {
 					}
 					return Result{Announcement: "Now Playing updated."}, nil
 				}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := &Hello{
-				Minimum:  1,
-				Maximum:  1,
-				Renderer: tc.renderer,
-				Capabilities: map[Capability]Support{
-					CapabilityNavigation:    SupportAvailable,
-					CapabilityEditor:        SupportAvailable,
-					CapabilityMediaControls: tc.support,
-				},
-			}
-			if len(tc.operations) > 0 {
-				hello.Operations = map[Capability][]string{CapabilityMediaControls: tc.operations}
-			}
-			conn := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
-			if conn.Error != nil {
-				t.Fatal(conn.Error)
-			}
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: conn.Connection, Route: "/player"})
-			if opened.Error != nil || actions != 0 || continuations != 0 {
-				t.Fatalf("open failed: %+v", opened)
-			}
-			cmd := Command{Kind: "action", Action: "play", RequestID: "play-1", Connection: conn.Connection, Instance: opened.Instance, Revision: 1, Values: map[string]string{"notes": "draft"}}
-			if reply := serviceCommand(t, ctx, runtime, cmd); reply.Error != nil || reply.ServiceID != "" {
+			}, RuntimeOptions{}, mediaControlsHello(tc.renderer, tc.support, false, tc.operations...))
+
+			cmd := Command{Kind: "action", Action: "play", RequestID: "play-1", Connection: conn, Instance: inst, Revision: 1, Values: map[string]string{"notes": "draft"}}
+			if reply := serviceCommand(t, ctx, rt, cmd); reply.Error != nil || reply.ServiceID != "" {
 				t.Fatalf("action reply: %+v", reply)
 			}
 			cmd.Kind = "complete"
-			admitted := serviceCommand(t, ctx, runtime, cmd)
+			admitted := serviceCommand(t, ctx, rt, cmd)
 			if !tc.want {
-				if admitted.Error == nil || admitted.Error.Code != "unsupported" || admitted.ServiceID != "" || continuations != 0 {
-					t.Fatalf("unsupported operation admitted: %+v", admitted)
+				assertRefusedCode(t, admitted, "unsupported", "unsupported media controls")
+				if continuations != 0 {
+					t.Fatalf("unexpected continuations=%d", continuations)
 				}
 				return
 			}
@@ -170,16 +128,14 @@ func TestMediaControlsAdmissionAndDraft(t *testing.T) {
 				t.Fatalf("publish refused: %+v", admitted)
 			}
 			cmd.Kind, cmd.RequestID, cmd.ServiceID, cmd.Revision = "service-result", "settled-1", admitted.ServiceID, 2
-			cmd.Values["notes"] = "newer draft"
-			cmd.ServiceResult = &ServiceResult{Status: EffectCompleted}
+			cmd.Values["notes"], cmd.ServiceResult = "newer draft", &ServiceResult{Status: EffectCompleted}
 			for range 2 {
-				if reply := serviceCommand(t, ctx, runtime, cmd); reply.Error != nil || reply.Response.Announcement != "Now Playing updated." {
+				if reply := serviceCommand(t, ctx, rt, cmd); reply.Error != nil || reply.Response.Announcement != "Now Playing updated." {
 					t.Fatalf("service-result failed: %+v", reply)
 				}
 			}
 			cmd.Kind = "complete"
-			settled := serviceCommand(t, ctx, runtime, cmd)
-			if settled.Error != nil || continuations != 1 || !settled.Editor.Dirty || settled.Editor.Values["notes"] != "newer draft" {
+			if settled := serviceCommand(t, ctx, rt, cmd); settled.Error != nil || continuations != 1 || !settled.Editor.Dirty || settled.Editor.Values["notes"] != "newer draft" {
 				t.Fatalf("settlement lost draft or replayed continuation: %+v", settled)
 			}
 		})
@@ -201,18 +157,12 @@ func TestMediaControlsRequiresExplicitNonCommittingActionAndRefusesContinuation(
 			route := Route{
 				Path: "/",
 				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{
-						Title:   "Player",
-						Text:    "Clear Now Playing.",
-						Actions: []Action{{ID: "clear", Label: "Clear", Commit: tc.commit}},
-					}, nil
+					return Screen{Title: "Player", Text: "Clear Now Playing.", Actions: []Action{{ID: "clear", Label: "Clear", Commit: tc.commit}}}, nil
 				},
 				Actions: map[string]Handle{"clear": func(context.Context, Request) (Result, error) {
 					return Result{Service: request, ClearDraft: tc.clear}, nil
 				}},
-				Services: map[string]ServiceRespond{"media": func(context.Context, Request, ServiceResult) (Result, error) {
-					return Result{}, nil
-				}},
+				Services: map[string]ServiceRespond{"media": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }},
 			}
 			app, err := New("/", route)
 			if err != nil {
@@ -233,79 +183,22 @@ func TestMediaControlsRequiresExplicitNonCommittingActionAndRefusesContinuation(
 		})
 	}
 
-	// Verify runtime.presentService also refuses a continuation record (record.resolves != "").
-	ctx := context.Background()
-	app, err := New("/", Route{
+	rt, _, inst := openClipApp(t, Route{
 		Path: "/",
 		Screen: func(context.Context, Request) (Screen, error) {
 			return Screen{Title: "Player", Text: "Ready.", Actions: []Action{{ID: "clear", Label: "Clear"}}}, nil
 		},
-		Actions: map[string]Handle{"clear": func(context.Context, Request) (Result, error) {
-			return Result{Service: request}, nil
-		}},
-		Services: map[string]ServiceRespond{"media": func(context.Context, Request, ServiceResult) (Result, error) {
-			return Result{}, nil
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	runtime, err := NewRuntime(app, RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: &Hello{
-		Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityMediaControls: SupportAvailable,
-		},
-		Operations: map[Capability][]string{CapabilityMediaControls: {string(mediacontrols.Clear)}},
-	}})
-	if conn.Error != nil {
-		t.Fatal(conn.Error)
-	}
-	opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: conn.Connection, Route: "/"})
-	if opened.Error != nil {
-		t.Fatal(opened.Error)
-	}
-	session := runtime.sessions[opened.Instance]
+		Actions:  map[string]Handle{"clear": func(context.Context, Request) (Result, error) { return Result{Service: request}, nil }},
+		Services: map[string]ServiceRespond{"media": func(context.Context, Request, ServiceResult) (Result, error) { return Result{}, nil }},
+	}, RuntimeOptions{}, mediaControlsHello("android", SupportAvailable, false, string(mediacontrols.Clear)))
+	session := rt.sessions[inst]
 	session.mu.Lock()
-	record := &runtimeAction{
-		sourceAction: "clear",
-		resolves:     "prior-service-id",
-		response:     Response{Version: 1, Result: Result{Service: request}},
-	}
 	reply := Reply{Version: 1, Response: &Response{Version: 1}}
-	runtime.presentService(ctx, session, record, Command{Revision: 0}, &reply)
+	rt.presentService(context.Background(), session, &runtimeAction{sourceAction: "clear", resolves: "prior-service-id", response: Response{Version: 1, Result: Result{Service: request}}}, Command{Revision: 0}, &reply)
 	session.mu.Unlock()
 	if reply.Error == nil || reply.Error.Code != "invalid_request" {
 		t.Fatalf("continuation admission = %+v, want invalid_request", reply)
 	}
-}
-
-func mediaControlsEventHello(t *testing.T, runtime *Runtime, renderer string, lifecycle bool, operations ...string) Reply {
-	t.Helper()
-	hello := Hello{
-		Minimum:  1,
-		Maximum:  1,
-		Renderer: renderer,
-		Capabilities: map[Capability]Support{
-			CapabilityNavigation:    SupportAvailable,
-			CapabilityEditor:        SupportAvailable,
-			CapabilityMediaControls: SupportAvailable,
-		},
-	}
-	if len(operations) > 0 {
-		hello.Operations = map[Capability][]string{CapabilityMediaControls: operations}
-	}
-	if lifecycle {
-		hello.Capabilities[CapabilityLifecycle] = SupportAvailable
-	}
-	reply := serviceCommand(t, context.Background(), runtime, Command{Kind: "hello", Hello: &hello})
-	if reply.Error != nil {
-		t.Fatal(reply.Error)
-	}
-	return reply
 }
 
 func TestAppEventsMediaControlsDiscovery(t *testing.T) {
@@ -334,12 +227,10 @@ func TestAppEventsMediaControlsDiscovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			runtime := eventRuntime(t, tc.events, nil)
 			hello := mediaControlsEventHello(t, runtime, tc.renderer, tc.lifecycle, tc.operations...)
-			if got := hello.Contract.OperationSupport(CapabilityMediaControls, pub); got != tc.wantPub {
-				t.Fatalf("publish support = %q, want %q", got, tc.wantPub)
-			}
-			if got := hello.Contract.OperationSupport(CapabilityMediaControls, obs); got != tc.wantObs ||
+			if hello.Contract.OperationSupport(CapabilityMediaControls, pub) != tc.wantPub ||
+				hello.Contract.OperationSupport(CapabilityMediaControls, obs) != tc.wantObs ||
 				hello.MediaControlEvents != (tc.wantObs == SupportAvailable) {
-				t.Fatalf("observe support = %q, handshake = %t, want %q", got, hello.MediaControlEvents, tc.wantObs)
+				t.Fatalf("unexpected media-controls hello: %+v", hello)
 			}
 			reply := sendAppEvent(runtime, hello.Connection, Command{Kind: "media-controls-interest"})
 			if tc.interestError == "" {
@@ -359,8 +250,8 @@ func TestAppEventsMediaControlsDemandDeliveryAndBackgroundSurvival(t *testing.T)
 		defer events.Close()
 		runtime := eventRuntime(t, events, nil)
 		hello := mediaControlsEventHello(t, runtime, "android", true, string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls)
-		send := func(command Command) Reply { return serviceCommand(t, context.Background(), runtime, command) }
-		command := func(kind string) Command { return Command{Kind: kind, Connection: hello.Connection} }
+		send := func(c Command) Reply { return serviceCommand(t, context.Background(), runtime, c) }
+		cmd := func(kind string) Command { return Command{Kind: kind, Connection: hello.Connection} }
 		watch := func(reply Reply, active bool) uint64 {
 			t.Helper()
 			if reply.Error != nil || reply.MediaControlsWatch == nil || reply.MediaControlsWatch.Active != active {
@@ -368,68 +259,61 @@ func TestAppEventsMediaControlsDemandDeliveryAndBackgroundSurvival(t *testing.T)
 			}
 			return reply.MediaControlsWatch.Generation
 		}
-		wait := func(generation uint64) <-chan Reply {
+		wait := func(gen uint64) <-chan Reply {
 			t.Helper()
-			c := command("media-controls-interest")
-			c.EventGeneration = generation
+			c := cmd("media-controls-interest")
+			c.EventGeneration = gen
 			done := make(chan Reply, 1)
 			go func() { done <- send(c) }()
 			synctest.Wait()
 			noEvent(t, done)
 			return done
 		}
-		deliver := func(generation uint64, ev *mediacontrols.ControlEvent, wantCode string) {
+		deliver := func(gen uint64, ev *mediacontrols.ControlEvent, wantCode string) {
 			t.Helper()
-			c := command("media-controls-event")
-			c.EventGeneration, c.MediaControl = generation, ev
+			c := cmd("media-controls-event")
+			c.EventGeneration, c.MediaControl = gen, ev
 			reply := send(c)
 			if wantCode == "" && reply.Error != nil || wantCode != "" && (reply.Error == nil || reply.Error.Code != wantCode) {
 				t.Fatalf("media-controls event = %+v, want error %q", reply, wantCode)
 			}
 		}
 
-		// No subscriber yet: inactive watch and stale delivery.
-		idle := watch(send(command("media-controls-interest")), false)
+		idle := watch(send(cmd("media-controls-interest")), false)
 		deliver(idle, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 1}, "stale")
 
 		waiting := wait(idle)
-		// Duplicate waiter is rejected as pending.
-		dup := command("media-controls-interest")
+		dup := cmd("media-controls-interest")
 		dup.EventGeneration = idle
 		if reply := send(dup); reply.Error == nil || reply.Error.Code != "pending" {
 			t.Fatalf("duplicate waiter = %+v, want pending", reply)
 		}
 
-		// Subscribing activates observation immediately.
 		controls, cancel := events.SubscribeMediaControls()
 		defer cancel()
 		active := watch(needInterestReply(t, waiting, "subscribe"), true)
 
-		// Validation rejects malformed events even with active generation.
 		deliver(active, nil, "invalid_request")
 		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionSeek, SeekPositionMillis: -5, TimestampNanos: 2}, "invalid_request")
 		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, SeekPositionMillis: 100, TimestampNanos: 3}, "invalid_request")
 		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPlay, TimestampNanos: 0}, "invalid_request")
 		noEvent(t, controls)
 
-		// Background lifecycle transition must NOT stop media-controls observation!
-		bg := command("lifecycle")
+		bg := cmd("lifecycle")
 		bg.Lifecycle = Background
 		if reply := send(bg); reply.Error != nil {
 			t.Fatal(reply.Error)
 		}
-		// Consecutive identical command kinds (e.g., double next) and seek are all delivered in background.
-		e1 := mediacontrols.ControlEvent{Command: mediacontrols.ActionNext, TimestampNanos: 10}
-		e2 := mediacontrols.ControlEvent{Command: mediacontrols.ActionNext, TimestampNanos: 20}
-		e3 := mediacontrols.ControlEvent{Command: mediacontrols.ActionSeek, SeekPositionMillis: 42000, TimestampNanos: 30}
-		deliver(active, &e1, "")
-		deliver(active, &e2, "")
-		deliver(active, &e3, "")
-		needEvent(t, controls, e1)
-		needEvent(t, controls, e2)
-		needEvent(t, controls, e3)
+		for _, ev := range []mediacontrols.ControlEvent{
+			{Command: mediacontrols.ActionNext, TimestampNanos: 10},
+			{Command: mediacontrols.ActionNext, TimestampNanos: 20},
+			{Command: mediacontrols.ActionSeek, SeekPositionMillis: 42000, TimestampNanos: 30},
+		} {
+			e := ev
+			deliver(active, &e, "")
+			needEvent(t, controls, e)
+		}
 
-		// Cancelling subscription deactivates watch and fences late events.
 		waiting = wait(active)
 		cancel()
 		closedEvents(t, controls)
@@ -437,13 +321,11 @@ func TestAppEventsMediaControlsDemandDeliveryAndBackgroundSurvival(t *testing.T)
 		deliver(active, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 40}, "stale")
 		deliver(inactive, &mediacontrols.ControlEvent{Command: mediacontrols.ActionPause, TimestampNanos: 50}, "stale")
 
-		// events-close expires a waiting interest request.
 		waiting = wait(inactive)
-		if reply := send(command("events-close")); reply.Error != nil {
+		if reply := send(cmd("events-close")); reply.Error != nil {
 			t.Fatal(reply.Error)
 		}
-		closedReply := needInterestReply(t, waiting, "events-close")
-		if closedReply.Error == nil || closedReply.Error.Code != "expired" {
+		if closedReply := needInterestReply(t, waiting, "events-close"); closedReply.Error == nil || closedReply.Error.Code != "expired" {
 			t.Fatalf("events-close reply = %+v, want expired", closedReply)
 		}
 	})
@@ -456,25 +338,20 @@ func TestMediaControlsPublicationSettlesPauseAndStopWhileHidden(t *testing.T) {
 		published := make(chan *MediaControlsPublication, 2)
 		playing := mediacontrols.Request{
 			Operation: mediacontrols.Publish, Title: "Podcast", State: mediacontrols.StatePlaying,
-			PlaybackRate: 1, BackgroundAudio: true,
-			AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop},
+			PlaybackRate: 1, BackgroundAudio: true, AllowedActions: []mediacontrols.Action{mediacontrols.ActionPause, mediacontrols.ActionStop},
 		}
 		app, err := New("/", Route{
 			Path: "/",
 			Screen: func(context.Context, Request) (Screen, error) {
 				return Screen{Title: "Player", Text: "Podcast", Actions: []Action{{ID: "play", Label: "Play"}}}, nil
 			},
-			Actions: map[string]Handle{
-				"play": func(context.Context, Request) (Result, error) {
-					return Result{Service: &ServiceRequest{ID: "media", MediaControls: &playing}}, nil
-				},
-			},
-			Services: map[string]ServiceRespond{
-				"media": func(_ context.Context, _ Request, outcome ServiceResult) (Result, error) {
-					published <- outcome.MediaControls
-					return Result{}, nil
-				},
-			},
+			Actions: map[string]Handle{"play": func(context.Context, Request) (Result, error) {
+				return Result{Service: &ServiceRequest{ID: "media", MediaControls: &playing}}, nil
+			}},
+			Services: map[string]ServiceRespond{"media": func(_ context.Context, _ Request, o ServiceResult) (Result, error) {
+				published <- o.MediaControls
+				return Result{}, nil
+			}},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -490,22 +367,13 @@ func TestMediaControlsPublicationSettlesPauseAndStopWhileHidden(t *testing.T) {
 		if !owner.MediaControlsUpdates {
 			t.Fatal("Android did not negotiate media controls updates")
 		}
-		send := func(command Command) Reply { return serviceCommand(t, t.Context(), runtime, command) }
+		send := func(c Command) Reply { return serviceCommand(t, t.Context(), runtime, c) }
 		open := send(Command{Kind: "open", Connection: owner.Connection, Route: "/"})
-		begin := Command{Kind: "action", Action: "play", RequestID: "play", Connection: owner.Connection,
-			Instance: open.Instance, Revision: 1}
-		if reply := send(begin); reply.Error != nil || reply.ServiceID != "" {
-			t.Fatalf("screen action = %+v", reply)
-		}
-		begin.Kind = "complete"
-		admitted := send(begin)
+		admitted := runFileAction(t, runtime, owner.Connection, open.Instance, "play", "play")
 		if admitted.Error != nil || admitted.ServiceID == "" {
 			t.Fatalf("publish admission = %+v", admitted)
 		}
-		settle := Command{Kind: "service-result", RequestID: "publish-result", Connection: owner.Connection,
-			Instance: open.Instance, Revision: 2, ServiceID: admitted.ServiceID,
-			ServiceResult: &ServiceResult{Status: EffectCompleted, MediaControlsID: "android-media-session"}}
-		if reply := send(settle); reply.Error != nil {
+		if reply := send(Command{Kind: "service-result", RequestID: "publish-result", Connection: owner.Connection, Instance: open.Instance, Revision: 2, ServiceID: admitted.ServiceID, ServiceResult: &ServiceResult{Status: EffectCompleted, MediaControlsID: "android-media-session"}}); reply.Error != nil {
 			t.Fatal(reply.Error)
 		}
 		publication := <-published
@@ -538,8 +406,7 @@ func TestMediaControlsPublicationSettlesPauseAndStopWhileHidden(t *testing.T) {
 			synctest.Wait()
 			noEvent(t, waiting)
 			event := mediacontrols.ControlEvent{Command: tc.remote, TimestampNanos: int64(i + 1)}
-			if reply := send(Command{Kind: "media-controls-event", Connection: owner.Connection,
-				EventGeneration: watch.EventGeneration, MediaControl: &event}); reply.Error != nil {
+			if reply := send(Command{Kind: "media-controls-event", Connection: owner.Connection, EventGeneration: watch.EventGeneration, MediaControl: &event}); reply.Error != nil {
 				t.Fatal(reply.Error)
 			}
 			needEvent(t, controls, event)
@@ -562,8 +429,7 @@ func TestMediaControlsPublicationSettlesPauseAndStopWhileHidden(t *testing.T) {
 			if reply := send(Command{Kind: "media-controls-interest", Connection: other.Connection}); reply.MediaControlsUpdate != nil {
 				t.Fatalf("another activity received the media update: %+v", reply)
 			}
-			result := Command{Kind: "media-controls-result", Connection: other.Connection, MediaUpdateID: task.ID,
-				ServiceResult: &ServiceResult{Status: EffectCompleted}}
+			result := Command{Kind: "media-controls-result", Connection: other.Connection, MediaUpdateID: task.ID, ServiceResult: &ServiceResult{Status: EffectCompleted}}
 			if reply := send(result); reply.Error == nil || reply.Error.Code != "stale" {
 				t.Fatalf("other activity settled the media update: %+v", reply)
 			}

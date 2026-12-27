@@ -11,6 +11,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
+	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
@@ -18,16 +19,47 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestEveryDemoActionUsesValidSharedServiceContracts(t *testing.T) {
 	app, err := newApp(new(deviceObservations))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, route := range []string{"/features", "/features/network", "/features/inbox", "/features/secure", "/features/widgets", "/features/location", "/features/sign-in", "/features/calendar", "/features/refresh", "/features/device"} {
 		screen, err := app.Render(context.Background(), route, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		for _, action := range screen.Actions {
 			response, err := app.Dispatch(context.Background(), route, action.ID, nil)
 			if err != nil {
@@ -48,13 +80,9 @@ func demoCommand(t *testing.T) func(nativeui.Command) nativeui.Reply {
 		t.Helper()
 		command.Version = nativeui.ProtocolVersion
 		data, err := json.Marshal(command)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		encoded, err := Command(string(data))
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		var reply nativeui.Reply
 		if err := json.Unmarshal([]byte(encoded), &reply); err != nil || reply.Error != nil {
 			t.Fatalf("%s: %+v (%v)", command.Kind, reply, err)
@@ -64,9 +92,7 @@ func demoCommand(t *testing.T) func(nativeui.Command) nativeui.Reply {
 }
 
 func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
 	send := demoCommand(t)
 	hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[nativeui.Capability]nativeui.Support{
@@ -75,9 +101,7 @@ func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
 	older := send(nativeui.Command{Kind: "hello", Hello: hello})
 	root := send(nativeui.Command{Kind: "open", Connection: older.Connection, Route: Root()})
 	for _, row := range root.Screen.List.Rows {
-		if row.Destination == statusBarPath {
-			t.Fatal("demo showed the status-bar screen without advertised operations")
-		}
+		mustErrIf(t, row.Destination == statusBarPath, "demo showed the status-bar screen without advertised operations")
 	}
 	hello.Capabilities[nativeui.CapabilityStatusBar] = nativeui.SupportAvailable
 	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityStatusBar: {string(statusbar.DarkIcons)}}
@@ -89,9 +113,7 @@ func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
 			visible = true
 		}
 	}
-	if !visible {
-		t.Fatal("demo did not show the status-bar screen")
-	}
+	mustErrIf(t, !visible, "demo did not show the status-bar screen")
 	opened := send(nativeui.Command{Kind: "open", Connection: connection, Route: statusBarPath})
 	if actions := opened.Screen.Actions; len(actions) != 1 || actions[0].ID != string(statusbar.DarkIcons) {
 		t.Fatalf("status-bar actions = %+v", actions)
@@ -100,9 +122,7 @@ func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
 	send(command)
 	command.Kind = "complete"
 	admitted := send(command)
-	if admitted.ServiceID == "" || admitted.Response.Service.StatusBar.Operation != statusbar.DarkIcons {
-		t.Fatalf("status-bar service = %+v", admitted)
-	}
+	mustErrIf(t, admitted.ServiceID == "" || admitted.Response.Service.StatusBar.Operation != statusbar.DarkIcons, "status-bar service = %+v", admitted)
 	command.Kind, command.RequestID, command.ServiceID, command.Revision = "service-result", "observed", admitted.ServiceID, 2
 	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
 	if result := send(command); result.Response.Announcement != "Set dark status-bar icons." {
@@ -111,9 +131,7 @@ func TestDemoStatusBarUsesAdvertisedOperations(t *testing.T) {
 }
 
 func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
 	send := demoCommand(t)
 	hello := &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "webview",
@@ -122,19 +140,15 @@ func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
 		}}
 	connected := send(nativeui.Command{Kind: "hello", Hello: hello})
 	opened := send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
-	if slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" }) {
-		t.Fatal("a WebView without orientation support advertised the demo")
-	}
-
+	mustErrIf(t, slices.ContainsFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" }),
+		"a WebView without orientation support advertised the demo")
 	hello.Renderer = "android"
 	hello.Capabilities[nativeui.CapabilityScreenOrientation] = nativeui.SupportAvailable
 	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityScreenOrientation: {"landscape", "reset"}}
 	connected = send(nativeui.Command{Kind: "hello", Hello: hello})
 	opened = send(nativeui.Command{Kind: "open", Route: Root(), Connection: connected.Connection})
 	index := slices.IndexFunc(opened.Screen.List.Rows, func(row nativeui.Row) bool { return row.ID == "orientation" })
-	if index == -1 {
-		t.Fatal("orientation demo missing from the native Android list")
-	}
+	mustErrIf(t, index == -1, "orientation demo missing from the native Android list")
 	opened = send(nativeui.Command{Kind: "open", Route: opened.Screen.List.Rows[index].Destination, Connection: connected.Connection})
 	if actions := opened.Screen.Actions; len(actions) != 2 || actions[0].ID != "landscape" || actions[1].ID != "reset" {
 		t.Fatalf("orientation actions = %+v", actions)
@@ -144,21 +158,17 @@ func TestDemoOrientationUsesAdvertisedActionsAndKeepsDraft(t *testing.T) {
 	send(command)
 	command.Kind = "complete"
 	admitted := send(command)
-	if admitted.ServiceID == "" || admitted.Response.Service.Orientation.Operation != orientation.Landscape || !admitted.Editor.DraftStored {
-		t.Fatalf("orientation admission or draft storage failed: %+v", admitted)
-	}
+	mustErrIf(t, admitted.ServiceID == "" || admitted.Response.Service.Orientation.Operation != orientation.Landscape || !admitted.Editor.DraftStored,
+		"orientation admission or draft storage failed: %+v", admitted)
 	command.Kind, command.RequestID, command.ServiceID = "service-result", "result", admitted.ServiceID
 	command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Message: "App orientation request accepted."}
 	observed := send(command)
-	if observed.Response.Announcement != command.ServiceResult.Message || observed.Editor.Values["sample"] != "Keep this draft" || !observed.Editor.Dirty {
-		t.Fatalf("orientation result or draft mismatch: %+v", observed)
-	}
+	mustErrIf(t, observed.Response.Announcement != command.ServiceResult.Message || observed.Editor.Values["sample"] != "Keep this draft" || !observed.Editor.Dirty,
+		"orientation result or draft mismatch: %+v", observed)
 }
 
 func TestDemoKeepAwakeThroughBinding(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
 	send := demoCommand(t)
 	hello := nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[nativeui.Capability]nativeui.Support{
@@ -174,9 +184,7 @@ func TestDemoKeepAwakeThroughBinding(t *testing.T) {
 	hello.Capabilities[nativeui.CapabilityKeepAwake] = nativeui.SupportAvailable
 	hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityKeepAwake: {keepawake.Set}}
 	opened := connect()
-	if len(opened.Screen.Actions) != 4 || opened.ServiceID != "" {
-		t.Fatalf("keep-awake did not discover both explicit actions: %+v", opened)
-	}
+	mustErrIf(t, len(opened.Screen.Actions) != 4 || opened.ServiceID != "", "keep-awake did not discover both explicit actions: %+v", opened)
 	for _, action := range []struct {
 		id      string
 		enabled bool
@@ -189,8 +197,7 @@ func TestDemoKeepAwakeThroughBinding(t *testing.T) {
 		send(command)
 		command.Kind = "complete"
 		admitted := send(command)
-		if admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.KeepAwake == nil ||
-			admitted.Response.Service.KeepAwake.Enabled != action.enabled {
+		if admitted.ServiceID == "" || admitted.Response.Service == nil || admitted.Response.Service.KeepAwake == nil || admitted.Response.Service.KeepAwake.Enabled != action.enabled {
 			t.Fatalf("%s issued a different request: %+v", action.id, admitted)
 		}
 		command.Kind, command.ServiceID, command.RequestID = "service-result", admitted.ServiceID, action.id+"-result"
@@ -204,9 +211,7 @@ func TestDemoKeepAwakeThroughBinding(t *testing.T) {
 }
 
 func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
 	send := demoCommand(t)
 	hello := send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
@@ -215,10 +220,7 @@ func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
 			nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
 			nativeui.CapabilityScanner: nativeui.SupportAvailable, nativeui.CapabilityCalendar: nativeui.SupportAvailable,
 		},
-		Operations: map[nativeui.Capability][]string{
-			nativeui.CapabilityScanner:  {scanner.ModeImage},
-			nativeui.CapabilityCalendar: {string(calendar.Edit)},
-		},
+		Operations: map[nativeui.Capability][]string{nativeui.CapabilityScanner: {scanner.ModeImage}, nativeui.CapabilityCalendar: {string(calendar.Edit)}},
 	}})
 	start := func(route, action string) (nativeui.Command, nativeui.Reply) {
 		t.Helper()
@@ -230,9 +232,7 @@ func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
 		send(command)
 		command.Kind = "complete"
 		shown := send(command)
-		if shown.ServiceID == "" || shown.Response.Service == nil {
-			t.Fatalf("service was not admitted: %+v", shown)
-		}
+		mustErrIf(t, shown.ServiceID == "" || shown.Response.Service == nil, "service was not admitted: %+v", shown)
 		command.Kind, command.RequestID, command.ServiceID, command.Revision = "service-result", "observed", shown.ServiceID, 2
 		return command, shown
 	}
@@ -247,9 +247,7 @@ func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
 	} {
 		command, shown := start("/features/calendar", "calendar-edit")
 		request := shown.Response.Service.Calendar
-		if request == nil || request.Operation != calendar.Edit || request.Event == nil || request.Event.Title != "GoFastr sample event" {
-			t.Fatalf("editor request = %+v", request)
-		}
+		mustErrIf(t, request == nil || request.Operation != calendar.Edit || request.Event == nil || request.Event.Title != "GoFastr sample event", "editor request = %+v", request)
 		command.ServiceResult = &test.result
 		if reply := send(command); reply.Response.Announcement != test.want {
 			t.Fatalf("editor closed with %q, want %q", reply.Response.Announcement, test.want)
@@ -257,7 +255,6 @@ func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
 		command.Kind = "complete"
 		send(command)
 	}
-
 	command, shown := start(Root(), "scan-image")
 	if request := shown.Response.Service.Scan; request == nil || request.Mode != scanner.ModeImage {
 		t.Fatalf("scanner request = %+v", request)
@@ -276,9 +273,7 @@ func TestDemoCalendarAndScannerThroughBinding(t *testing.T) {
 }
 
 func TestDemoAppEventsThroughBinding(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
 	owner := appEvents
 	owned, _ := owner.SubscribeLifecycle()
@@ -295,24 +290,17 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 			nativeui.CapabilityDeviceInfo: {string(deviceinfo.ReadLocale), deviceinfo.ObserveLocale},
 		},
 	}})
-	if !hello.AppEvents {
-		t.Fatal("Start did not attach the event owner")
-	}
+	mustErrIf(t, !hello.AppEvents, "Start did not attach the event owner")
 	send(nativeui.Command{Kind: "lifecycle", Connection: hello.Connection, Lifecycle: nativeui.Foreground})
 	watch := send(nativeui.Command{Kind: "network-interest", Connection: hello.Connection}).NetworkWatch
-	if watch == nil || !watch.Active {
-		t.Fatal("Start did not subscribe to network status")
-	}
+	mustErrIf(t, watch == nil || !watch.Active, "Start did not subscribe to network status")
 	send(nativeui.Command{Kind: "network-change", Connection: hello.Connection, EventGeneration: watch.Generation,
 		NetworkChange: &network.Result{Connected: true, Transport: "wifi", Validated: true}})
 	reply := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/network"})
-	if reply.Screen == nil || !strings.Contains(reply.Screen.Text, "foreground") || !strings.Contains(reply.Screen.Text, "transport: wifi") {
-		t.Fatalf("network screen missed lifecycle or provider status: %+v", reply.Screen)
-	}
+	mustErrIf(t, reply.Screen == nil || !strings.Contains(reply.Screen.Text, "foreground") || !strings.Contains(reply.Screen.Text, "transport: wifi"),
+		"network screen missed lifecycle or provider status: %+v", reply.Screen)
 	localeWatch := send(nativeui.Command{Kind: "locale-interest", Connection: hello.Connection}).LocaleWatch
-	if localeWatch == nil || !localeWatch.Active {
-		t.Fatal("Start did not subscribe to locale settings")
-	}
+	mustErrIf(t, localeWatch == nil || !localeWatch.Active, "Start did not subscribe to locale settings")
 	snapshot := deviceinfo.Locale{LanguageTag: "fr-CA", TimeZone: "America/Toronto"}
 	send(nativeui.Command{Kind: "locale-change", Connection: hello.Connection, EventGeneration: localeWatch.Generation, LocaleChange: &snapshot})
 	opened := send(nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/features/locale"})
@@ -323,18 +311,15 @@ func TestDemoAppEventsThroughBinding(t *testing.T) {
 	send(read)
 	read.Kind = "complete"
 	shown := send(read)
-	if shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil ||
-		shown.Response.Service.DeviceInfo == nil || shown.Response.Service.DeviceInfo.Operation != deviceinfo.ReadLocale {
-		t.Fatalf("locale read was not admitted: %+v", shown)
-	}
+	mustErrIf(t, shown.ServiceID == "" || shown.Response == nil || shown.Response.Service == nil ||
+		shown.Response.Service.DeviceInfo == nil || shown.Response.Service.DeviceInfo.Operation != deviceinfo.ReadLocale,
+		"locale read was not admitted: %+v", shown)
 	read.Kind, read.RequestID, read.ServiceID, read.Revision = "service-result", "observed", shown.ServiceID, 2
 	read.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted, DeviceInfo: &deviceinfo.Result{Locale: &snapshot}}
 	if got := send(read).Response.Announcement; got != "Language fr-CA. Time zone America/Toronto." {
 		t.Fatalf("one-shot locale read = %q", got)
 	}
-	if err := Stop(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Stop())
 	select {
 	case _, ok := <-owned:
 		if ok {
@@ -381,29 +366,17 @@ func TestCalendarMessages(t *testing.T) {
 }
 
 func TestBackgroundRefreshRecordsTheLastRun(t *testing.T) {
-	if err := Start(t.TempDir()); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, Start(t.TempDir()))
 	t.Cleanup(func() { _ = Stop() })
-	if lastRefresh() != "never" {
-		t.Fatal("refresh reported before it ran")
-	}
-	if err := BackgroundRefresh(1_000); err != nil {
-		t.Fatal(err)
-	}
-	if lastRefresh() == "never" {
-		t.Fatal("refresh did not record its run")
-	}
+	mustErrIf(t, lastRefresh() != "never", "refresh reported before it ran")
+	mustErr(t, BackgroundRefresh(1_000))
+	mustErrIf(t, lastRefresh() == "never", "refresh did not record its run")
 	CancelBackgroundRefresh()
 }
 
-// Android serves the root screen's Scan code action through the compiled
-// barcode adapter; iOS serves the same scanner/v1 request natively.
 func TestScannerAdapterIsRegisteredForAndroid(t *testing.T) {
 	app, err := newApp(new(deviceObservations))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, definition := range app.Extensions() {
 		for _, capability := range definition.Manifest.Capabilities {
 			if capability == string(nativeui.CapabilityScanner) && definition.Manifest.Android != nil {
@@ -412,4 +385,77 @@ func TestScannerAdapterIsRegisteredForAndroid(t *testing.T) {
 		}
 	}
 	t.Fatal("no Android scanner/v1 adapter is registered")
+}
+
+func TestLocationResultsAreVisibleWithStableIDs(t *testing.T) {
+	routes, ctx := newLocationRoutes(), context.Background()
+	route := routes[0]
+	for index, operation := range []string{"status", "authorize", "current", "track"} {
+		response, err := route.Actions[operation](ctx, nativeui.Request{})
+		mustErr(t, err)
+		mustErr(t, response.Service.Validate())
+		mustErrIf(t, string(response.Service.Location.Operation) != operation, "wrong location operation")
+		mustErrIf(t, operation == "track" && (response.Service.Location.MaxSamples != 5 || response.Service.Location.DurationMillis != 5000),
+			"tracking must be bounded to 5 samples over 5 seconds")
+		observed := &location.Result{Permission: location.WhenInUse, ServicesEnabled: true}
+		if operation == "current" || operation == "track" {
+			observed.Fixes = []location.Fix{{Latitude: 37.3349, Longitude: -122.009}}
+		}
+		for _, result := range []nativeui.ServiceResult{
+			{Status: nativeui.EffectCompleted, Location: observed},
+			{Status: nativeui.EffectDenied, Permission: "denied"}, {Status: nativeui.EffectFailed},
+		} {
+			if _, err := route.Services["location"](ctx, nativeui.Request{Service: response.Service}, result); err != nil {
+				t.Fatal(err)
+			}
+			screen, err := route.Screen(ctx, nativeui.Request{})
+			mustErr(t, err)
+			found := false
+			for _, row := range screen.List.Rows {
+				if row.ID != "location-"+operation {
+					continue
+				}
+				found = true
+				mustErrIf(t, !strings.Contains(row.Subtitle, string(result.Status)), "missing observed status")
+				mustErrIf(t, result.Location != nil && len(result.Location.Fixes) > 0 && !strings.Contains(row.Subtitle, "37.3349, -122.0090"), "missing visible coordinates")
+				mustErrIf(t, result.Status != nativeui.EffectCompleted && strings.Contains(row.Subtitle, "37.3349"), "failed result kept stale coordinates")
+				detail, err := routes[index+1].Screen(ctx, nativeui.Request{})
+				mustErr(t, err)
+				mustErrIf(t, detail.Text != row.Subtitle, "detail must display the full result")
+			}
+			mustErrIf(t, !found, "missing stable result row")
+		}
+	}
+}
+
+func TestLocationInitiallyShowsNoCoordinates(t *testing.T) {
+	routes := newLocationRoutes()
+	screen, err := routes[0].Screen(context.Background(), nativeui.Request{})
+	mustErr(t, err)
+	for _, row := range screen.List.Rows {
+		mustErrIf(t, row.Subtitle != "Not requested", "unexpected initial location")
+	}
+	for _, route := range routes[1:] {
+		detail, err := route.Screen(context.Background(), nativeui.Request{})
+		mustErr(t, err)
+		mustErrIf(t, detail.Text != "Not requested", "unexpected initial detail")
+	}
+}
+
+func TestLocationFailureMessageIsShown(t *testing.T) {
+	route, ctx := newLocationRoutes()[0], context.Background()
+	response, err := route.Actions["current"](ctx, nativeui.Request{})
+	mustErr(t, err)
+	for _, outcome := range []struct {
+		result nativeui.ServiceResult
+		want   string
+	}{
+		{nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Permission: "when_in_use", Message: "Location services are off."}, "unsupported; permission: when_in_use; Location services are off."},
+		{nativeui.ServiceResult{Status: nativeui.EffectFailed, Message: "No location fix arrived in time."}, "failed; No location fix arrived in time."},
+		{nativeui.ServiceResult{Status: nativeui.EffectDenied, Permission: "denied"}, "denied; permission: denied"},
+	} {
+		got, err := route.Services["location"](ctx, nativeui.Request{Service: response.Service}, outcome.result)
+		mustErr(t, err)
+		mustErrIf(t, got.Announcement != outcome.want, "announcement = %q, want %q", got.Announcement, outcome.want)
+	}
 }

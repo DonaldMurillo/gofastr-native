@@ -44,18 +44,49 @@ type AppEvents struct {
 	extensions          map[string]*eventQueue[ExtensionEvent]
 }
 
+func subscribeLatest[T comparable](events *AppEvents, stream *latestEvent[T], onChange func()) (<-chan T, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := stream.subscribe(events.closed)
+	if onChange != nil {
+		onChange()
+	}
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		stream.cancel(ch)
+		if onChange != nil {
+			onChange()
+		}
+	}
+}
+
+func subscribeQueue[T any](events *AppEvents, stream *eventQueue[T], onChange func()) (<-chan T, func()) {
+	events.mu.Lock()
+	defer events.mu.Unlock()
+	ch := stream.subscribe(events.closed)
+	if onChange != nil {
+		onChange()
+	}
+	return ch, func() {
+		events.mu.Lock()
+		defer events.mu.Unlock()
+		stream.cancel(ch)
+		if onChange != nil {
+			onChange()
+		}
+	}
+}
+
+func subscribeObservation[T comparable](events *AppEvents, stream *latestEvent[T]) (<-chan T, func()) {
+	return subscribeLatest(events, stream, func() { events.updateDemand(nil) })
+}
+
 // SubscribeLifecycle returns the latest known state, if any, and subsequent
 // changes. A slow reader receives the newest pending state. Cancel discards
 // any pending state and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeLifecycle() (<-chan LifecycleState, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.lifecycle.subscribe(events.closed)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.lifecycle.cancel(ch)
-	}
+	return subscribeLatest(events, &events.lifecycle, nil)
 }
 
 // SubscribeNetwork receives the initial active network status and changes
@@ -85,35 +116,13 @@ func (events *AppEvents) SubscribeLocale() (<-chan deviceinfo.Locale, func()) {
 	return subscribeObservation(events, &events.locale)
 }
 
-func subscribeObservation[T comparable](events *AppEvents, stream *latestEvent[T]) (<-chan T, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := stream.subscribe(events.closed)
-	events.updateDemand(nil)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		stream.cancel(ch)
-		events.updateDemand(nil)
-	}
-}
-
 // SubscribeThermal receives an initial thermal snapshot and distinct changes
 // while a supporting native Android renderer is in the foreground. A slow
 // reader receives the newest pending snapshot. Observation restarts with a
 // fresh snapshot after backgrounding. Cancel discards pending snapshots and
 // closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.thermal.subscribe(events.closed)
-	events.updateDemand(nil)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.thermal.cancel(ch)
-		events.updateDemand(nil)
-	}
+	return subscribeObservation(events, &events.thermal)
 }
 
 // SubscribeViewport receives the latest window size a renderer reported, if
@@ -123,14 +132,7 @@ func (events *AppEvents) SubscribeThermal() (<-chan deviceinfo.Thermal, func()) 
 // Cancel discards the pending viewport and closes the channel. Cancel is
 // safe to call twice.
 func (events *AppEvents) SubscribeViewport() (<-chan Viewport, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.viewport.subscribe(events.closed)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.viewport.cancel(ch)
-	}
+	return subscribeLatest(events, &events.viewport, nil)
 }
 
 // publishViewport records a normalized viewport. A nil AppEvents ignores it.
@@ -149,14 +151,7 @@ func (events *AppEvents) publishViewport(viewport Viewport) {
 // launch the app. Subscribe before connecting the renderer. A slow reader keeps
 // the latest 64 replies. Cancel discards pending replies and closes the channel.
 func (events *AppEvents) SubscribeNotificationReplies() (<-chan notifications.Reply, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.notificationReplies.subscribe(events.closed)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.notificationReplies.cancel(ch)
-	}
+	return subscribeQueue(events, &events.notificationReplies, nil)
 }
 
 // SubscribeGeofences receives validated entry and exit geofence transitions
@@ -166,16 +161,7 @@ func (events *AppEvents) SubscribeNotificationReplies() (<-chan notifications.Re
 // dropped. Cancel discards pending events and closes the channel. Cancel is
 // safe to call twice.
 func (events *AppEvents) SubscribeGeofences() (<-chan location.GeofenceEvent, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.geofences.subscribe(events.closed)
-	events.updateDemand(nil)
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.geofences.cancel(ch)
-		events.updateDemand(nil)
-	}
+	return subscribeQueue(events, &events.geofences, func() { events.updateDemand(nil) })
 }
 
 // SubscribeBackgroundLocation receives validated background location fixes from
@@ -184,16 +170,7 @@ func (events *AppEvents) SubscribeGeofences() (<-chan location.GeofenceEvent, fu
 // falls behind, the oldest buffered fix is dropped. Cancel discards pending
 // fixes and closes the channel. Cancel is safe to call twice.
 func (events *AppEvents) SubscribeBackgroundLocation() (<-chan location.Fix, func()) {
-	events.mu.Lock()
-	defer events.mu.Unlock()
-	ch := events.backgroundLocation.subscribe(events.closed)
-	events.updateBackgroundLocationDemand()
-	return ch, func() {
-		events.mu.Lock()
-		defer events.mu.Unlock()
-		events.backgroundLocation.cancel(ch)
-		events.updateBackgroundLocationDemand()
-	}
+	return subscribeQueue(events, &events.backgroundLocation, events.updateBackgroundLocationDemand)
 }
 
 func (events *AppEvents) updateBackgroundLocationDemand() {
@@ -209,24 +186,12 @@ func (events *AppEvents) Close() {
 	events.mu.Lock()
 	defer events.mu.Unlock()
 	events.closed = true
-	for ch := range events.lifecycle.subscribers {
-		events.lifecycle.cancel(ch)
-	}
-	for ch := range events.network.subscribers {
-		events.network.cancel(ch)
-	}
-	for ch := range events.battery.subscribers {
-		events.battery.cancel(ch)
-	}
-	for ch := range events.locale.subscribers {
-		events.locale.cancel(ch)
-	}
-	for ch := range events.thermal.subscribers {
-		events.thermal.cancel(ch)
-	}
-	for ch := range events.viewport.subscribers {
-		events.viewport.cancel(ch)
-	}
+	events.lifecycle.close()
+	events.network.close()
+	events.battery.close()
+	events.locale.close()
+	events.thermal.close()
+	events.viewport.close()
 	for ch := range events.audioRoute.subscribers {
 		events.audioRoute.cancel(ch)
 	}
@@ -292,6 +257,12 @@ func (event *latestEvent[T]) cancel(ch chan T) {
 	close(ch)
 }
 
+func (event *latestEvent[T]) close() {
+	for ch := range event.subscribers {
+		event.cancel(ch)
+	}
+}
+
 func discardPending[T any](ch chan T) {
 	select {
 	case <-ch:
@@ -333,10 +304,7 @@ func (stream *eventQueue[T]) offer(event T) {
 		select {
 		case ch <- event:
 		default:
-			select {
-			case <-ch:
-			default:
-			}
+			discardPending(ch)
 			select {
 			case ch <- event:
 			default:
@@ -367,22 +335,14 @@ func (stream *eventQueue[T]) close() {
 }
 
 type appEventSource struct {
-	lifecycle              bool
-	requireBackgroundAudio bool
-	phase                  LifecycleState
-	audioResumed           bool
-	network                *appEventWatch
-	battery                *appEventWatch
-	locale                 *appEventWatch
-	thermal                *appEventWatch
-	audioRoute             *appEventWatch
-	audioInterruption      *appEventWatch
-	motion                 *motionSource
-	geofences              *appEventWatch
-	backgroundLocation     *appEventWatch
-	mediaControls          *appEventWatch
-	publication            string
-	mediaUpdate            *mediaControlsPending
+	lifecycle, requireBackgroundAudio, audioResumed bool
+	phase                                           LifecycleState
+	network, battery, locale, thermal               *appEventWatch
+	audioRoute, audioInterruption                   *appEventWatch
+	geofences, backgroundLocation, mediaControls    *appEventWatch
+	motion                                          *motionSource
+	publication                                     string
+	mediaUpdate                                     *mediaControlsPending
 }
 
 type appEventWatch struct {
@@ -396,32 +356,10 @@ func newAppEventWatch() *appEventWatch {
 }
 
 func (source *appEventSource) close() {
-	if source.network != nil {
-		close(source.network.changed)
-	}
-	if source.battery != nil {
-		close(source.battery.changed)
-	}
-	if source.locale != nil {
-		close(source.locale.changed)
-	}
-	if source.thermal != nil {
-		close(source.thermal.changed)
-	}
-	if source.audioRoute != nil {
-		close(source.audioRoute.changed)
-	}
-	if source.audioInterruption != nil {
-		close(source.audioInterruption.changed)
-	}
-	if source.geofences != nil {
-		close(source.geofences.changed)
-	}
-	if source.backgroundLocation != nil {
-		close(source.backgroundLocation.changed)
-	}
-	if source.mediaControls != nil {
-		close(source.mediaControls.changed)
+	for _, w := range []*appEventWatch{source.network, source.battery, source.locale, source.thermal, source.audioRoute, source.audioInterruption, source.geofences, source.backgroundLocation, source.mediaControls} {
+		if w != nil {
+			close(w.changed)
+		}
 	}
 	if source.mediaUpdate != nil {
 		source.mediaUpdate.result <- ServiceResult{Status: EffectCancelled, Message: "The media controls source is closed."}
@@ -432,10 +370,8 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 	if events == nil {
 		return false
 	}
-	mobileLifecycle := contract.Capabilities[CapabilityLifecycle] == SupportAvailable &&
-		(contract.Renderer == "android" || contract.Renderer == "uikit")
-	desktopMediaControls := (contract.Renderer == "win32" || contract.Renderer == "gpu") &&
-		contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
+	mobileLifecycle := contract.Capabilities[CapabilityLifecycle] == SupportAvailable && (contract.Renderer == "android" || contract.Renderer == "uikit")
+	desktopMediaControls := (contract.Renderer == "win32" || contract.Renderer == "gpu") && contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable
 	if !mobileLifecycle && !desktopMediaControls {
 		return false
 	}
@@ -447,42 +383,31 @@ func (events *AppEvents) attach(id string, contract Contract) bool {
 	if events.sources == nil {
 		events.sources = make(map[string]*appEventSource)
 	}
-	source := &appEventSource{
-		lifecycle:              mobileLifecycle,
-		requireBackgroundAudio: contract.Renderer == "android",
-		motion:                 newMotionSource(contract),
-	}
+	source := &appEventSource{lifecycle: mobileLifecycle, requireBackgroundAudio: contract.Renderer == "android", motion: newMotionSource(contract)}
 	if contract.Renderer == "android" {
-		if contract.OperationSupport(CapabilityNetwork, network.Observe) == SupportAvailable {
-			source.network = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveBattery) == SupportAvailable {
-			source.battery = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveLocale) == SupportAvailable {
-			source.locale = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityDeviceInfo, deviceinfo.ObserveThermal) == SupportAvailable {
-			source.thermal = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityAudio, audio.ObserveRoute) == SupportAvailable {
-			source.audioRoute = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityAudio, audio.ObserveInterruptions) == SupportAvailable {
-			source.audioInterruption = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityLocation, string(location.ObserveGeofences)) == SupportAvailable {
-			source.geofences = newAppEventWatch()
-		}
-		if contract.OperationSupport(CapabilityLocation, string(location.ObserveBackground)) == SupportAvailable {
-			source.backgroundLocation = newAppEventWatch()
-			if len(events.backgroundLocation.subscribers) > 0 {
-				source.backgroundLocation.watch = NetworkWatch{Generation: 2, Active: true}
+		for _, spec := range []struct {
+			cap  Capability
+			op   string
+			slot **appEventWatch
+		}{
+			{CapabilityNetwork, network.Observe, &source.network},
+			{CapabilityDeviceInfo, deviceinfo.ObserveBattery, &source.battery},
+			{CapabilityDeviceInfo, deviceinfo.ObserveLocale, &source.locale},
+			{CapabilityDeviceInfo, deviceinfo.ObserveThermal, &source.thermal},
+			{CapabilityAudio, audio.ObserveRoute, &source.audioRoute},
+			{CapabilityAudio, audio.ObserveInterruptions, &source.audioInterruption},
+			{CapabilityLocation, string(location.ObserveGeofences), &source.geofences},
+			{CapabilityLocation, string(location.ObserveBackground), &source.backgroundLocation},
+		} {
+			if contract.OperationSupport(spec.cap, spec.op) == SupportAvailable {
+				*spec.slot = newAppEventWatch()
 			}
 		}
+		if source.backgroundLocation != nil && len(events.backgroundLocation.subscribers) > 0 {
+			source.backgroundLocation.watch = NetworkWatch{Generation: 2, Active: true}
+		}
 	}
-	if (contract.Renderer == "android" || desktopMediaControls) &&
-		contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
+	if (contract.Renderer == "android" || desktopMediaControls) && contract.OperationSupport(CapabilityMediaControls, mediacontrols.ObserveControls) == SupportAvailable {
 		source.mediaControls = newAppEventWatch()
 		if len(events.mediaControls.subscribers) > 0 {
 			source.mediaControls.watch = NetworkWatch{Generation: 2, Active: true}
@@ -525,41 +450,41 @@ func (events *AppEvents) updateLifecycle() {
 }
 
 func (events *AppEvents) updateDemand(transition *appEventSource) {
-	var observingNetwork, observingBattery, observingThermal, observingLocale bool
+	var obsNet, obsBat, obsTherm, obsLoc bool
 	for _, source := range events.sources {
-		visible := source.phase == Foreground
-		observingNetwork = source.network.update(visible && len(events.network.subscribers) > 0, source == transition) || observingNetwork
-		observingBattery = source.battery.update(visible && len(events.battery.subscribers) > 0, source == transition) || observingBattery
-		observingThermal = source.thermal.update(visible && len(events.thermal.subscribers) > 0, source == transition) || observingThermal
-		observingLocale = source.locale.update(visible && len(events.locale.subscribers) > 0, source == transition) || observingLocale
-		source.geofences.update(visible && len(events.geofences.subscribers) > 0, source == transition)
+		visible, tr := source.phase == Foreground, source == transition
+		obsNet = source.network.update(visible && len(events.network.subscribers) > 0, tr) || obsNet
+		obsBat = source.battery.update(visible && len(events.battery.subscribers) > 0, tr) || obsBat
+		obsTherm = source.thermal.update(visible && len(events.thermal.subscribers) > 0, tr) || obsTherm
+		obsLoc = source.locale.update(visible && len(events.locale.subscribers) > 0, tr) || obsLoc
+		source.geofences.update(visible && len(events.geofences.subscribers) > 0, tr)
 	}
-	if !observingNetwork {
+	if !obsNet {
 		events.network.known = false
 	}
-	if !observingBattery {
+	if !obsBat {
 		events.battery.clearPending()
 	}
-	if !observingThermal {
+	if !obsTherm {
 		events.thermal.clearPending()
 	}
-	if !observingLocale {
+	if !obsLoc {
 		events.locale.clearPending()
 	}
 	events.updateAudioDemand(transition)
 }
 
 func (events *AppEvents) updateAudioDemand(transition *appEventSource) {
-	var observingAudioRoute, observingAudioInterruption bool
+	var obsRoute, obsInt bool
 	for _, source := range events.sources {
-		resumed := source.phase == Foreground && source.audioResumed
-		observingAudioRoute = source.audioRoute.update(resumed && len(events.audioRoute.subscribers) > 0, source == transition) || observingAudioRoute
-		observingAudioInterruption = source.audioInterruption.update(resumed && len(events.audioInterruption.subscribers) > 0, source == transition) || observingAudioInterruption
+		resumed, tr := source.phase == Foreground && source.audioResumed, source == transition
+		obsRoute = source.audioRoute.update(resumed && len(events.audioRoute.subscribers) > 0, tr) || obsRoute
+		obsInt = source.audioInterruption.update(resumed && len(events.audioInterruption.subscribers) > 0, tr) || obsInt
 	}
-	if !observingAudioRoute {
+	if !obsRoute {
 		events.audioRoute.clearPending()
 	}
-	if !observingAudioInterruption {
+	if !obsInt {
 		events.audioInterruption.clearPending()
 	}
 }
@@ -574,6 +499,17 @@ func (observation *appEventWatch) update(active, transition bool) bool {
 		observation.changed = make(chan struct{})
 	}
 	return active
+}
+
+func deliverWatchEvent(watch *appEventWatch, gen uint64, staleMsg, invalidMsg string, valid bool, deliver func()) *ActionError {
+	if !watch.accepts(gen) {
+		return commandFailure("stale", staleMsg)
+	}
+	if !valid {
+		return commandFailure("invalid_request", invalidMsg)
+	}
+	deliver()
+	return nil
 }
 
 func (events *AppEvents) handle(ctx context.Context, command Command, reply Reply) Reply {
@@ -627,95 +563,42 @@ func (events *AppEvents) handle(ctx context.Context, command Command, reply Repl
 			reply.Error = commandFailure("invalid_request", "Invalid audio visibility state.")
 			return reply
 		}
-		resumed := source.phase == Foreground && command.Lifecycle == Foreground
-		if resumed != source.audioResumed {
+		if resumed := source.phase == Foreground && command.Lifecycle == Foreground; resumed != source.audioResumed {
 			source.audioResumed = resumed
 			events.updateAudioDemand(source)
 		}
 	case "network-change":
-		if !source.network.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This network observation has ended.")
-			return reply
-		}
-		request := network.Request{Operation: network.Status}
-		if command.NetworkChange == nil || request.Accept(*command.NetworkChange) != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid network status.")
-			return reply
-		}
-		events.network.publish(*command.NetworkChange)
+		reply.Error = deliverWatchEvent(source.network, command.EventGeneration, "This network observation has ended.", "Invalid network status.",
+			command.NetworkChange != nil && (network.Request{Operation: network.Status}).Accept(*command.NetworkChange) == nil,
+			func() { events.network.publish(*command.NetworkChange) })
 	case "battery-change":
-		if !source.battery.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This battery observation has ended.")
-			return reply
-		}
-		request := deviceinfo.Request{Operation: deviceinfo.ReadBattery}
-		if request.Accept(deviceinfo.Result{Battery: command.BatteryChange}) != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid battery snapshot.")
-			return reply
-		}
-		events.battery.publish(*command.BatteryChange)
+		reply.Error = deliverWatchEvent(source.battery, command.EventGeneration, "This battery observation has ended.", "Invalid battery snapshot.",
+			(deviceinfo.Request{Operation: deviceinfo.ReadBattery}).Accept(deviceinfo.Result{Battery: command.BatteryChange}) == nil,
+			func() { events.battery.publish(*command.BatteryChange) })
 	case "thermal-change":
-		if !source.thermal.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This thermal observation has ended.")
-			return reply
-		}
-		request := deviceinfo.Request{Operation: deviceinfo.ReadThermal}
-		if request.Accept(deviceinfo.Result{Thermal: command.ThermalChange}) != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid thermal snapshot.")
-			return reply
-		}
-		events.thermal.publish(*command.ThermalChange)
+		reply.Error = deliverWatchEvent(source.thermal, command.EventGeneration, "This thermal observation has ended.", "Invalid thermal snapshot.",
+			(deviceinfo.Request{Operation: deviceinfo.ReadThermal}).Accept(deviceinfo.Result{Thermal: command.ThermalChange}) == nil,
+			func() { events.thermal.publish(*command.ThermalChange) })
 	case "locale-change":
-		if !source.locale.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This locale observation has ended.")
-			return reply
-		}
-		request := deviceinfo.Request{Operation: deviceinfo.ReadLocale}
-		if request.Accept(deviceinfo.Result{Locale: command.LocaleChange}) != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid locale snapshot.")
-			return reply
-		}
-		events.locale.publish(*command.LocaleChange)
+		reply.Error = deliverWatchEvent(source.locale, command.EventGeneration, "This locale observation has ended.", "Invalid locale snapshot.",
+			(deviceinfo.Request{Operation: deviceinfo.ReadLocale}).Accept(deviceinfo.Result{Locale: command.LocaleChange}) == nil,
+			func() { events.locale.publish(*command.LocaleChange) })
 	case "audio-route-change":
-		if !source.audioRoute.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This audio route observation has ended.")
-			return reply
-		}
-		if command.AudioRouteChange == nil || command.AudioRouteChange.Validate() != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid audio route snapshot.")
-			return reply
-		}
-		events.audioRoute.publish(*command.AudioRouteChange)
+		reply.Error = deliverWatchEvent(source.audioRoute, command.EventGeneration, "This audio route observation has ended.", "Invalid audio route snapshot.",
+			command.AudioRouteChange != nil && command.AudioRouteChange.Validate() == nil,
+			func() { events.audioRoute.publish(*command.AudioRouteChange) })
 	case "audio-interruption-change":
-		if !source.audioInterruption.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This audio interruption observation has ended.")
-			return reply
-		}
-		if command.AudioInterruptionChange == nil || command.AudioInterruptionChange.Validate() != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid audio interruption.")
-			return reply
-		}
-		events.audioInterruption.publish(*command.AudioInterruptionChange)
+		reply.Error = deliverWatchEvent(source.audioInterruption, command.EventGeneration, "This audio interruption observation has ended.", "Invalid audio interruption.",
+			command.AudioInterruptionChange != nil && command.AudioInterruptionChange.Validate() == nil,
+			func() { events.audioInterruption.publish(*command.AudioInterruptionChange) })
 	case "geofence-event":
-		if !source.geofences.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This geofence observation has ended.")
-			return reply
-		}
-		if command.GeofenceEvent == nil || command.GeofenceEvent.Validate() != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid geofence event.")
-			return reply
-		}
-		events.geofences.offer(*command.GeofenceEvent)
+		reply.Error = deliverWatchEvent(source.geofences, command.EventGeneration, "This geofence observation has ended.", "Invalid geofence event.",
+			command.GeofenceEvent != nil && command.GeofenceEvent.Validate() == nil,
+			func() { events.geofences.offer(*command.GeofenceEvent) })
 	case "background-location-fix":
-		if !source.backgroundLocation.accepts(command.EventGeneration) {
-			reply.Error = commandFailure("stale", "This background location observation has ended.")
-			return reply
-		}
-		if command.BackgroundLocationFix == nil || command.BackgroundLocationFix.Validate() != nil {
-			reply.Error = commandFailure("invalid_request", "Invalid background location fix.")
-			return reply
-		}
-		events.backgroundLocation.offer(*command.BackgroundLocationFix)
+		reply.Error = deliverWatchEvent(source.backgroundLocation, command.EventGeneration, "This background location observation has ended.", "Invalid background location fix.",
+			command.BackgroundLocationFix != nil && command.BackgroundLocationFix.Validate() == nil,
+			func() { events.backgroundLocation.offer(*command.BackgroundLocationFix) })
 	case "events-close":
 		events.removeSource(command.Connection)
 	}
@@ -735,21 +618,22 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 		return reply
 	}
 	observation, name, unavailable := source.network, "network", "Network changes are unavailable."
+	setReply := func(w NetworkWatch) { reply.NetworkWatch = &w }
 	switch command.Kind {
 	case "battery-interest":
-		observation, name, unavailable = source.battery, "battery", "Battery changes are unavailable."
+		observation, name, unavailable, setReply = source.battery, "battery", "Battery changes are unavailable.", func(w NetworkWatch) { v := BatteryWatch(w); reply.BatteryWatch = &v }
 	case "thermal-interest":
-		observation, name, unavailable = source.thermal, "thermal", "Thermal changes are unavailable."
+		observation, name, unavailable, setReply = source.thermal, "thermal", "Thermal changes are unavailable.", func(w NetworkWatch) { v := ThermalWatch(w); reply.ThermalWatch = &v }
 	case "locale-interest":
-		observation, name, unavailable = source.locale, "locale", "Locale changes are unavailable."
+		observation, name, unavailable, setReply = source.locale, "locale", "Locale changes are unavailable.", func(w NetworkWatch) { v := LocaleWatch(w); reply.LocaleWatch = &v }
 	case "audio-route-interest":
-		observation, name, unavailable = source.audioRoute, "audio route", "Audio route observation is unavailable."
+		observation, name, unavailable, setReply = source.audioRoute, "audio route", "Audio route observation is unavailable.", func(w NetworkWatch) { v := AudioRouteWatch(w); reply.AudioRouteWatch = &v }
 	case "audio-interruption-interest":
-		observation, name, unavailable = source.audioInterruption, "audio interruption", "Audio interruption observation is unavailable."
+		observation, name, unavailable, setReply = source.audioInterruption, "audio interruption", "Audio interruption observation is unavailable.", func(w NetworkWatch) { v := AudioInterruptionWatch(w); reply.AudioInterruptionWatch = &v }
 	case "geofence-interest":
-		observation, name, unavailable = source.geofences, "geofence", "Geofence events are unavailable."
+		observation, name, unavailable, setReply = source.geofences, "geofence", "Geofence events are unavailable.", func(w NetworkWatch) { v := GeofenceWatch(w); reply.GeofenceWatch = &v }
 	case "background-location-interest":
-		observation, name, unavailable = source.backgroundLocation, "background location", "Background location events are unavailable."
+		observation, name, unavailable, setReply = source.backgroundLocation, "background location", "Background location events are unavailable.", func(w NetworkWatch) { v := BackgroundLocationWatch(w); reply.BackgroundLocationWatch = &v }
 	}
 	if observation == nil {
 		reply.Error = commandFailure("unsupported", unavailable)
@@ -776,31 +660,6 @@ func (events *AppEvents) interest(ctx context.Context, command Command, reply Re
 			return reply
 		}
 	}
-	switch command.Kind {
-	case "battery-interest":
-		watch := BatteryWatch(observation.watch)
-		reply.BatteryWatch = &watch
-	case "thermal-interest":
-		watch := ThermalWatch(observation.watch)
-		reply.ThermalWatch = &watch
-	case "locale-interest":
-		watch := LocaleWatch(observation.watch)
-		reply.LocaleWatch = &watch
-	case "audio-route-interest":
-		watch := AudioRouteWatch(observation.watch)
-		reply.AudioRouteWatch = &watch
-	case "audio-interruption-interest":
-		watch := AudioInterruptionWatch(observation.watch)
-		reply.AudioInterruptionWatch = &watch
-	case "geofence-interest":
-		watch := GeofenceWatch(observation.watch)
-		reply.GeofenceWatch = &watch
-	case "background-location-interest":
-		watch := BackgroundLocationWatch(observation.watch)
-		reply.BackgroundLocationWatch = &watch
-	default:
-		watch := observation.watch
-		reply.NetworkWatch = &watch
-	}
+	setReply(observation.watch)
 	return reply
 }

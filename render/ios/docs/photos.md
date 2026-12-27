@@ -105,7 +105,7 @@ go test ./cmd/gofastr-native ./render/ios
 go vet ./render/ios
 ```
 
-`photos_test.go` executes the real Swift helpers on macOS: optional/exclusive DTOs,
+`media_audio_capture_test.go` executes the real Swift helpers on macOS: optional/exclusive DTOs,
 regular/symlink/directory/size-bounded reads, malformed inputs, valid JPEG decode
 in Swift **and Go**, all eight library/camera orientation paths, metadata removal,
 byte-budget downscaling, impossible limits, cancellation, and terminal-state race

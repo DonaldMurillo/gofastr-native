@@ -7,16 +7,47 @@ import (
 	"testing"
 )
 
-func TestValidate(t *testing.T) {
-	for _, request := range []Request{{Operation: Status}, {Operation: Authorize, Reason: "Show nearby places"}, {Operation: Current}, {Operation: Current, Accuracy: Coarse, TimeoutMillis: 60000}, {Operation: Track, MaxSamples: 100, DurationMillis: 120000, DistanceFilterMeters: 5}} {
-		if err := request.Validate(); err != nil {
-			t.Fatalf("%+v: %v", request, err)
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
 		}
 	}
+}
+
+func TestValidate(t *testing.T) {
+	for _, request := range []Request{{Operation: Status}, {Operation: Authorize, Reason: "Show nearby places"}, {Operation: Current}, {Operation: Current, Accuracy: Coarse, TimeoutMillis: 60000}, {Operation: Track, MaxSamples: 100, DurationMillis: 120000, DistanceFilterMeters: 5}} {
+		mustErrf(t, request.Validate(), "%+v", request)
+	}
 	for _, request := range []Request{{}, {Operation: Status, Reason: "prompt"}, {Operation: Authorize, Accuracy: Best}, {Operation: Current, TimeoutMillis: -1}, {Operation: Current, TimeoutMillis: 60001}, {Operation: Current, MaxSamples: 1}, {Operation: Current, DurationMillis: 1000}, {Operation: Current, DistanceFilterMeters: 1}, {Operation: Current, Accuracy: "invalid"}, {Operation: Current, Reason: "bad\nreason"}, {Operation: Track, MaxSamples: 1}, {Operation: Track, MaxSamples: 101, DurationMillis: 1000}, {Operation: Track, MaxSamples: 1, DurationMillis: 120001}, {Operation: Track, MaxSamples: 1, DurationMillis: 1000, TimeoutMillis: 1}, {Operation: Track, MaxSamples: 1, DurationMillis: 1000, DistanceFilterMeters: math.NaN()}} {
-		if request.Validate() == nil {
-			t.Fatalf("accepted %+v", request)
-		}
+		mustErrIf(t, request.Validate() == nil, "accepted %+v", request)
 	}
 }
 
@@ -24,26 +55,16 @@ func TestAccept(t *testing.T) {
 	fix := Fix{Latitude: 37.3349, Longitude: -122.009, HorizontalAccuracyMeters: 5, VerticalAccuracyMeters: -1, SpeedMetersPerSecond: -1, CourseDegrees: -1, TimestampMillis: 1}
 	result := Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}}
 	for _, request := range []Request{{Operation: Current}, {Operation: Track, MaxSamples: 5, DurationMillis: 1000}} {
-		if err := request.Accept(result); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, request.Accept(result))
 		empty := result
 		empty.Fixes = nil
-		if request.Accept(empty) == nil {
-			t.Fatal("accepted no fixes")
-		}
+		mustErrIf(t, request.Accept(empty) == nil, "accepted no fixes")
 	}
 	for _, permission := range []Permission{NotDetermined, Denied, Restricted, WhenInUse, Always} {
-		if err := (Request{Operation: Status}).Accept(Result{Permission: permission}); err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, (Request{Operation: Status}).Accept(Result{Permission: permission}))
 	}
-	if (Request{Operation: Status}).Accept(result) == nil {
-		t.Fatal("status accepted fixes")
-	}
-	if (Request{Operation: Authorize}).Accept(result) == nil {
-		t.Fatal("authorize accepted fixes")
-	}
+	mustErrIf(t, (Request{Operation: Status}).Accept(result) == nil, "status accepted fixes")
+	mustErrIf(t, (Request{Operation: Authorize}).Accept(result) == nil, "authorize accepted fixes")
 	for _, mutate := range []func(*Result){
 		func(r *Result) { r.Permission = "unknown" }, func(r *Result) { r.Permission = Denied }, func(r *Result) { r.ServicesEnabled = false },
 		func(r *Result) { r.Fixes = append(r.Fixes, fix) }, func(r *Result) { r.Fixes[0].Latitude = 91 }, func(r *Result) { r.Fixes[0].Longitude = -181 },
@@ -53,21 +74,15 @@ func TestAccept(t *testing.T) {
 		bad := result
 		bad.Fixes = []Fix{fix}
 		mutate(&bad)
-		if (Request{Operation: Current}).Accept(bad) == nil {
-			t.Fatalf("accepted %+v", bad)
-		}
+		mustErrIf(t, (Request{Operation: Current}).Accept(bad) == nil, "accepted %+v", bad)
 	}
 }
 
 func TestRequiredWireFlags(t *testing.T) {
 	encoded, err := json.Marshal(Result{Permission: NotDetermined})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, flag := range []string{`"servicesEnabled":false`, `"precise":false`} {
-		if !strings.Contains(string(encoded), flag) {
-			t.Fatalf("missing %s: %s", flag, encoded)
-		}
+		mustErrIf(t, !strings.Contains(string(encoded), flag), "missing %s: %s", flag, encoded)
 	}
 }
 
@@ -86,9 +101,7 @@ func TestGeofenceValidationAndBounds(t *testing.T) {
 		{ID: "a", Latitude: -90, Longitude: -180, RadiusMeters: MinGeofenceRadiusMeters, ExpirationMillis: 0, NotifyOnExit: true},
 		{ID: strings.Repeat("Z", 64), Latitude: 90, Longitude: 180, RadiusMeters: MaxGeofenceRadiusMeters, ExpirationMillis: MaxGeofenceExpiration, NotifyOnEntry: true, NotifyOnExit: true},
 	} {
-		if err := g.Validate(); err != nil {
-			t.Fatalf("rejected valid geofence %+v: %v", g, err)
-		}
+		mustErrf(t, g.Validate(), "rejected valid geofence %+v", g)
 	}
 	for _, mutate := range []func(*Geofence){
 		func(g *Geofence) { g.ID = "" },
@@ -117,18 +130,13 @@ func TestGeofenceValidationAndBounds(t *testing.T) {
 	} {
 		bad := valid
 		mutate(&bad)
-		if bad.Validate() == nil {
-			t.Fatalf("accepted invalid geofence %+v", bad)
-		}
+		mustErrIf(t, bad.Validate() == nil, "accepted invalid geofence %+v", bad)
 	}
-
 	for _, event := range []GeofenceEvent{
 		{GeofenceID: "home", Transition: GeofenceEnter, TimestampMillis: 1},
 		{GeofenceID: "office.1", Transition: GeofenceExit, TimestampMillis: 1700000000000},
 	} {
-		if err := event.Validate(); err != nil {
-			t.Fatalf("rejected valid geofence event %+v: %v", event, err)
-		}
+		mustErrf(t, event.Validate(), "rejected valid geofence event %+v", event)
 	}
 	for _, bad := range []GeofenceEvent{
 		{GeofenceID: "", Transition: GeofenceEnter, TimestampMillis: 1},
@@ -138,36 +146,21 @@ func TestGeofenceValidationAndBounds(t *testing.T) {
 		{GeofenceID: "home", Transition: GeofenceEnter, TimestampMillis: 0},
 		{GeofenceID: "home", Transition: GeofenceExit, TimestampMillis: -5},
 	} {
-		if bad.Validate() == nil {
-			t.Fatalf("accepted invalid geofence event %+v", bad)
-		}
+		mustErrIf(t, bad.Validate() == nil, "accepted invalid geofence event %+v", bad)
 	}
 }
 
 func TestGeofenceRequestValidationAndAccept(t *testing.T) {
-	fence := Geofence{
-		ID:            "home",
-		Latitude:      37.3349,
-		Longitude:     -122.009,
-		RadiusMeters:  150,
-		NotifyOnEntry: true,
-		NotifyOnExit:  true,
-	}
+	fence := Geofence{ID: "home", Latitude: 37.3349, Longitude: -122.009, RadiusMeters: 150, NotifyOnEntry: true, NotifyOnExit: true}
 	for _, req := range []Request{
 		{Operation: RegisterGeofence, Geofence: &fence},
 		{Operation: RemoveGeofence, GeofenceID: "home"},
 		{Operation: ListGeofences},
 	} {
-		if !req.IsGeofence() {
-			t.Fatalf("IsGeofence() = false for %+v", req)
-		}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("rejected valid request %+v: %v", req, err)
-		}
+		mustErrIf(t, !req.IsGeofence(), "IsGeofence() = false for %+v", req)
+		mustErrf(t, req.Validate(), "rejected valid request %+v", req)
 	}
-	if (Request{Operation: ObserveGeofences}).IsGeofence() {
-		t.Fatal("observe-geofences must not be treated as a one-shot request")
-	}
+	mustErrIf(t, (Request{Operation: ObserveGeofences}).IsGeofence(), "observe-geofences must not be treated as a one-shot request")
 	for _, bad := range []Request{
 		{Operation: ObserveGeofences},
 		{Operation: Status, Geofence: &fence},
@@ -194,17 +187,12 @@ func TestGeofenceRequestValidationAndAccept(t *testing.T) {
 		{Operation: ListGeofences, GeofenceID: "home"},
 		{Operation: ListGeofences, Accuracy: Coarse},
 	} {
-		if bad.Validate() == nil {
-			t.Fatalf("accepted invalid request %+v", bad)
-		}
+		mustErrIf(t, bad.Validate() == nil, "accepted invalid request %+v", bad)
 	}
-
 	fix := Fix{Latitude: 37.3349, Longitude: -122.009, HorizontalAccuracyMeters: 5, VerticalAccuracyMeters: -1, SpeedMetersPerSecond: -1, CourseDegrees: -1, TimestampMillis: 1}
 	regReq := Request{Operation: RegisterGeofence, Geofence: &fence}
 	regRes := Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence}}
-	if err := regReq.Accept(regRes); err != nil {
-		t.Fatalf("register accept: %v", err)
-	}
+	mustErrf(t, regReq.Accept(regRes), "register accept")
 	for _, bad := range []Result{
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}, Geofences: []Geofence{fence}},
 		{Permission: WhenInUse, ServicesEnabled: false, Precise: true, Geofences: []Geofence{fence}},
@@ -214,37 +202,25 @@ func TestGeofenceRequestValidationAndAccept(t *testing.T) {
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence, fence}},
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{{ID: "other", Latitude: 1, Longitude: 2, RadiusMeters: 100, NotifyOnEntry: true}}},
 	} {
-		if regReq.Accept(bad) == nil {
-			t.Fatalf("register accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, regReq.Accept(bad) == nil, "register accepted invalid result %+v", bad)
 	}
-
 	remReq := Request{Operation: RemoveGeofence, GeofenceID: "home"}
-	if err := remReq.Accept(Result{Permission: Denied}); err != nil {
-		t.Fatalf("remove accept: %v", err)
-	}
+	mustErrf(t, remReq.Accept(Result{Permission: Denied}), "remove accept")
 	for _, bad := range []Result{
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}},
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence}},
 	} {
-		if remReq.Accept(bad) == nil {
-			t.Fatalf("remove accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, remReq.Accept(bad) == nil, "remove accepted invalid result %+v", bad)
 	}
-
 	listReq := Request{Operation: ListGeofences}
-	if err := listReq.Accept(Result{Permission: NotDetermined}); err != nil {
-		t.Fatalf("empty list accept: %v", err)
-	}
+	mustErrf(t, listReq.Accept(Result{Permission: NotDetermined}), "empty list accept")
 	maxList := make([]Geofence, 0, MaxGeofences)
 	for i := 0; i < MaxGeofences; i++ {
 		g := fence
 		g.ID = "zone-" + string(rune('a'+i))
 		maxList = append(maxList, g)
 	}
-	if err := listReq.Accept(Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: maxList}); err != nil {
-		t.Fatalf("max list accept: %v", err)
-	}
+	mustErrf(t, listReq.Accept(Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: maxList}), "max list accept")
 	tooMany := append(append([]Geofence(nil), maxList...), Geofence{ID: "extra", Latitude: 0, Longitude: 0, RadiusMeters: 100, NotifyOnEntry: true})
 	for _, bad := range []Result{
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}},
@@ -252,28 +228,15 @@ func TestGeofenceRequestValidationAndAccept(t *testing.T) {
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence, fence}},
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Geofences: []Geofence{{ID: "bad id", Latitude: 0, Longitude: 0, RadiusMeters: 100, NotifyOnEntry: true}}},
 	} {
-		if listReq.Accept(bad) == nil {
-			t.Fatalf("list accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, listReq.Accept(bad) == nil, "list accepted invalid result %+v", bad)
 	}
-
-	// Non-geofence operations must reject geofences in results.
-	if (Request{Operation: Status}).Accept(Result{Permission: WhenInUse, Geofences: []Geofence{fence}}) == nil {
-		t.Fatal("status accepted geofences")
-	}
-	if (Request{Operation: Current}).Accept(Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}, Geofences: []Geofence{fence}}) == nil {
-		t.Fatal("current accepted geofences")
-	}
+	mustErrIf(t, (Request{Operation: Status}).Accept(Result{Permission: WhenInUse, Geofences: []Geofence{fence}}) == nil, "status accepted geofences")
+	mustErrIf(t, (Request{Operation: Current}).Accept(Result{Permission: WhenInUse, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}, Geofences: []Geofence{fence}}) == nil,
+		"current accepted geofences")
 }
 
 func TestBackgroundLocationValidationAndAccept(t *testing.T) {
-	fence := Geofence{
-		ID:            "home",
-		Latitude:      37.3349,
-		Longitude:     -122.009,
-		RadiusMeters:  150,
-		NotifyOnEntry: true,
-	}
+	fence := Geofence{ID: "home", Latitude: 37.3349, Longitude: -122.009, RadiusMeters: 150, NotifyOnEntry: true}
 	validReqs := []Request{
 		{Operation: AuthorizeBackground},
 		{Operation: AuthorizeBackground, Reason: "Record workout routes while the screen is off."},
@@ -284,20 +247,11 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Operation: StopBackground},
 	}
 	for _, req := range validReqs {
-		if !req.IsBackground() {
-			t.Fatalf("IsBackground() = false for %+v", req)
-		}
-		if req.IsGeofence() {
-			t.Fatalf("IsGeofence() = true for %+v", req)
-		}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("rejected valid background request %+v: %v", req, err)
-		}
+		mustErrIf(t, !req.IsBackground(), "IsBackground() = false for %+v", req)
+		mustErrIf(t, req.IsGeofence(), "IsGeofence() = true for %+v", req)
+		mustErrf(t, req.Validate(), "rejected valid background request %+v", req)
 	}
-	if (Request{Operation: ObserveBackground}).IsBackground() {
-		t.Fatal("observe-background must not be treated as a one-shot request")
-	}
-
+	mustErrIf(t, (Request{Operation: ObserveBackground}).IsBackground(), "observe-background must not be treated as a one-shot request")
 	invalidReqs := []Request{
 		{Operation: ObserveBackground},
 		{Operation: Status, IntervalMillis: MinBackgroundIntervalMillis},
@@ -343,15 +297,10 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Operation: StopBackground, GeofenceID: "home"},
 	}
 	for _, bad := range invalidReqs {
-		if bad.Validate() == nil {
-			t.Fatalf("accepted invalid background request %+v", bad)
-		}
+		mustErrIf(t, bad.Validate() == nil, "accepted invalid background request %+v", bad)
 	}
-
 	fix := Fix{Latitude: 37.3349, Longitude: -122.009, HorizontalAccuracyMeters: 5, VerticalAccuracyMeters: -1, SpeedMetersPerSecond: -1, CourseDegrees: -1, TimestampMillis: 1000}
-	if err := fix.Validate(); err != nil {
-		t.Fatalf("valid fix rejected: %v", err)
-	}
+	mustErrf(t, fix.Validate(), "valid fix rejected")
 	for _, badFix := range []Fix{
 		{Latitude: math.NaN(), Longitude: 0, HorizontalAccuracyMeters: 1},
 		{Latitude: 0, Longitude: math.Inf(1), HorizontalAccuracyMeters: 1},
@@ -364,18 +313,11 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, CourseDegrees: 360},
 		{Latitude: 0, Longitude: 0, HorizontalAccuracyMeters: 1, TimestampMillis: -1},
 	} {
-		if badFix.Validate() == nil {
-			t.Fatalf("accepted invalid fix %+v", badFix)
-		}
+		mustErrIf(t, badFix.Validate() == nil, "accepted invalid fix %+v", badFix)
 	}
-
 	authReq := Request{Operation: AuthorizeBackground}
-	if err := authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true}); err != nil {
-		t.Fatalf("authorize-background accept: %v", err)
-	}
-	if err := authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false}); err != nil {
-		t.Fatalf("authorize-background coarse accept: %v", err)
-	}
+	mustErrf(t, authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true}), "authorize-background accept")
+	mustErrf(t, authReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false}), "authorize-background coarse accept")
 	for _, bad := range []Result{
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true},
 		{Permission: Denied, ServicesEnabled: true, Precise: true},
@@ -384,15 +326,10 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Permission: Always, ServicesEnabled: true, Precise: true, Fixes: []Fix{fix}},
 		{Permission: Always, ServicesEnabled: true, Precise: true, Geofences: []Geofence{fence}},
 	} {
-		if authReq.Accept(bad) == nil {
-			t.Fatalf("authorize-background accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, authReq.Accept(bad) == nil, "authorize-background accepted invalid result %+v", bad)
 	}
-
 	startReq := Request{Operation: StartBackground, IntervalMillis: MinBackgroundIntervalMillis}
-	if err := startReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}); err != nil {
-		t.Fatalf("start-background accept: %v", err)
-	}
+	mustErrf(t, startReq.Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}), "start-background accept")
 	for _, bad := range []Result{
 		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: false},
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, BackgroundActive: true},
@@ -400,35 +337,21 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true, Fixes: []Fix{fix}},
 		{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true, Geofences: []Geofence{fence}},
 	} {
-		if startReq.Accept(bad) == nil {
-			t.Fatalf("start-background accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, startReq.Accept(bad) == nil, "start-background accepted invalid result %+v", bad)
 	}
-
 	stopReq := Request{Operation: StopBackground}
 	for _, perm := range []Permission{NotDetermined, Denied, Restricted, WhenInUse, Always} {
-		if err := stopReq.Accept(Result{Permission: perm}); err != nil {
-			t.Fatalf("stop-background accept %s: %v", perm, err)
-		}
+		mustErrf(t, stopReq.Accept(Result{Permission: perm}), "stop-background accept %s", perm)
 	}
 	for _, bad := range []Result{
 		{Permission: Always, ServicesEnabled: true, BackgroundActive: true},
 		{Permission: Always, ServicesEnabled: true, Fixes: []Fix{fix}},
 		{Permission: Always, ServicesEnabled: true, Geofences: []Geofence{fence}},
 	} {
-		if stopReq.Accept(bad) == nil {
-			t.Fatalf("stop-background accepted invalid result %+v", bad)
-		}
+		mustErrIf(t, stopReq.Accept(bad) == nil, "stop-background accepted invalid result %+v", bad)
 	}
-
-	// Status may report BackgroundActive only when ServicesEnabled && Permission == Always;
-	// non-status non-start operations reject BackgroundActive.
-	if err := (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}); err != nil {
-		t.Fatalf("status with backgroundActive rejected: %v", err)
-	}
-	if err := (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false, BackgroundActive: true}); err != nil {
-		t.Fatalf("status with coarse always and backgroundActive rejected: %v", err)
-	}
+	mustErrf(t, (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: true, BackgroundActive: true}), "status with backgroundActive rejected")
+	mustErrf(t, (Request{Operation: Status}).Accept(Result{Permission: Always, ServicesEnabled: true, Precise: false, BackgroundActive: true}), "status with coarse always and backgroundActive rejected")
 	for _, badStatus := range []Result{
 		{Permission: Always, ServicesEnabled: false, Precise: true, BackgroundActive: true},
 		{Permission: WhenInUse, ServicesEnabled: true, Precise: true, BackgroundActive: true},
@@ -436,9 +359,7 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 		{Permission: Restricted, ServicesEnabled: true, Precise: false, BackgroundActive: true},
 		{Permission: NotDetermined, ServicesEnabled: true, Precise: false, BackgroundActive: true},
 	} {
-		if (Request{Operation: Status}).Accept(badStatus) == nil {
-			t.Fatalf("status accepted invalid backgroundActive result %+v", badStatus)
-		}
+		mustErrIf(t, (Request{Operation: Status}).Accept(badStatus) == nil, "status accepted invalid backgroundActive result %+v", badStatus)
 	}
 	for _, req := range []Request{
 		{Operation: Authorize},
@@ -459,8 +380,6 @@ func TestBackgroundLocationValidationAndAccept(t *testing.T) {
 			t.Fatalf("%s accepted backgroundActive=true", req.Operation)
 		}
 	}
-
-	// Strict JSON decoding rejects unknown fields and null operations.
 	for _, raw := range []string{
 		`{"operation":"start-background","intervalMillis":5000,"extra":1}`,
 		`{"operation":null}`,

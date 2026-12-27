@@ -2,7 +2,6 @@ package main
 
 import (
 	"archive/zip"
-	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +19,7 @@ func prepareARCore(r *runner, a *app, dir, jniDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if fmt.Sprintf("%x", sha256.Sum256(b)) != arcoreSHA256 {
+		if bytesSHA256(b) != arcoreSHA256 {
 			return fmt.Errorf("--arcore-aar must be the Google Maven ARCore %s AAR (SHA-256 %s)", arcoreVersion, arcoreSHA256)
 		}
 		if err := os.RemoveAll(root); err != nil {
@@ -51,16 +50,14 @@ func addARCoreNativeLibraries(aar, jniDir string, abis []string) error {
 		return err
 	}
 	defer root.Close()
+	byName := make(map[string]*zip.File, len(zr.File))
+	for _, file := range zr.File {
+		byName[file.Name] = file
+	}
 	for _, abi := range abis {
 		for _, lib := range []string{"libarcore_sdk_c.so", "libarcore_sdk_jni.so"} {
 			name := abi + "/" + lib
-			var entry *zip.File
-			for _, file := range zr.File {
-				if file.Name == "jni/"+name {
-					entry = file
-					break
-				}
-			}
+			entry := byName["jni/"+name]
 			if entry == nil {
 				return fmt.Errorf("ARCore %s lacks %s", arcoreVersion, name)
 			}
@@ -73,9 +70,8 @@ func addARCoreNativeLibraries(aar, jniDir string, abis []string) error {
 }
 
 func compileARCoreResources(r *runner, sdk androidSDK, dir string) ([]string, error) {
-	root := filepath.Join(dir, "arcore")
-	compiled := filepath.Join(root, "res.zip")
-	err := r.run("compile ARCore resources", sdk.tool("aapt2"), "compile", "--dir", filepath.Join(root, "res"), "-o", compiled)
+	compiled := filepath.Join(dir, "arcore", "res.zip")
+	err := r.run("compile ARCore resources", sdk.tool("aapt2"), "compile", "--dir", filepath.Join(dir, "arcore", "res"), "-o", compiled)
 	return []string{"-R", compiled}, err
 }
 
@@ -87,12 +83,7 @@ func linkAndroidLibraryResources(r *runner, sdk androidSDK, a app, dir, manifest
 	if len(packages) > 0 {
 		link = append(link, "--extra-packages", strings.Join(packages, ":"))
 	}
-	if err := r.do("clear old generated R classes", func() error {
-		if err := os.RemoveAll(root); err != nil {
-			return err
-		}
-		return os.MkdirAll(root, 0o700)
-	}); err != nil {
+	if err := r.do("clear old generated R classes", func() error { return resetDir(root) }); err != nil {
 		return nil, "", err
 	}
 	if err := r.run("generate R classes for Android libraries", sdk.tool("aapt2"), link...); err != nil {

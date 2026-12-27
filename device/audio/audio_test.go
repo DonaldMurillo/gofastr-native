@@ -9,9 +9,42 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/fixtures"
 )
 
-func wav() files.Document {
-	return fixtures.WAV(8000, 2)
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
 }
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
+func wav() files.Document { return fixtures.WAV(8000, 2) }
 
 func mp4Box(kind string, body []byte) []byte {
 	data := make([]byte, 8+len(body))
@@ -23,41 +56,25 @@ func mp4Box(kind string, body []byte) []byte {
 
 func TestAudioBoundsAndUntrustedContent(t *testing.T) {
 	request, document := Request{Title: "Record"}, wav()
-	if err := request.Accept(document, 1000); err != nil {
-		t.Fatal(err)
-	}
-	if err := (Document{File: document, DurationMillis: 60000}).Validate(); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, request.Accept(document, 1000))
+	mustErr(t, (Document{File: document, DurationMillis: 60000}).Validate())
 	for _, duration := range []int{-1, 0, 60001} {
-		if request.Accept(document, duration) == nil {
-			t.Fatalf("accepted duration %d", duration)
-		}
+		mustErrIf(t, request.Accept(document, duration) == nil, "accepted duration %d", duration)
 	}
-	if (Request{Title: "Record", MaxSeconds: 1}).Accept(document, 1001) == nil {
-		t.Fatal("request duration bound ignored")
-	}
-	if (Request{Title: "Record", MaxBytes: 45}).Accept(document, 1000) == nil {
-		t.Fatal("request size bound ignored")
-	}
+	mustErrIf(t, (Request{Title: "Record", MaxSeconds: 1}).Accept(document, 1001) == nil, "request duration bound ignored")
+	mustErrIf(t, (Request{Title: "Record", MaxBytes: 45}).Accept(document, 1000) == nil, "request size bound ignored")
 	for _, request := range []Request{{}, {Title: "Record", MaxSeconds: -1}, {Title: "Record", MaxSeconds: 61}, {Title: "Record", MaxBytes: MaxBytes + 1}} {
-		if request.Validate() == nil {
-			t.Fatalf("invalid request: %+v", request)
-		}
+		mustErrIf(t, request.Validate() == nil, "invalid request: %+v", request)
 	}
 	for _, mediaType := range []string{"audio/mpeg", "audio/mp4", "audio/webm", "audio/ogg", "audio/aac", "audio/wav; codecs=opus"} {
 		forged := document
 		forged.MediaType = mediaType
-		if request.Accept(forged, 1000) == nil {
-			t.Fatalf("trusted MIME %s without signature", mediaType)
-		}
+		mustErrIf(t, request.Accept(forged, 1000) == nil, "trusted MIME %s without signature", mediaType)
 	}
 	for length := 0; length < len(document.Data); length++ {
 		truncated := document
 		truncated.Data = document.Data[:length]
-		if request.Accept(truncated, 1000) == nil {
-			t.Fatalf("accepted truncated WAV %d", length)
-		}
+		mustErrIf(t, request.Accept(truncated, 1000) == nil, "accepted truncated WAV %d", length)
 	}
 }
 
@@ -76,9 +93,7 @@ func TestAcceptedAudioContainers(t *testing.T) {
 	webm := append([]byte{0x1a, 0x45, 0xdf, 0xa3}, []byte("webm....OpusHead................")...)
 	webm = append(webm, 0x18, 0x53, 0x80, 0x67)
 	for mediaType, data := range map[string][]byte{"audio/mp4": m4a, "audio/ogg; codecs=opus": ogg, "audio/webm; codecs=opus": webm, "audio/aac": {0xff, 0xf1, 0x50, 0x80, 0x01, 0x1f, 0xfc, 1}} {
-		if err := (Request{Title: "Record"}).Accept(files.Document{Name: "untrusted.bin", MediaType: mediaType, Data: data}, 1000); err != nil {
-			t.Fatalf("%s: %v", mediaType, err)
-		}
+		mustErrf(t, (Request{Title: "Record"}).Accept(files.Document{Name: "untrusted.bin", MediaType: mediaType, Data: data}, 1000), "%s", mediaType)
 	}
 }
 
@@ -92,21 +107,15 @@ func TestAndroidM4AExtendedSizeMediaBox(t *testing.T) {
 	content := append(append([]byte(nil), header...), media...)
 	request := Request{Title: "Android recording"}
 	document := files.Document{Name: "Recording.m4a", MediaType: "audio/mp4", Data: content}
-	if err := request.Accept(document, 1000); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, request.Accept(document, 1000))
 	for length := 0; length < len(content); length++ {
 		document.Data = content[:length]
-		if request.Accept(document, 1000) == nil {
-			t.Fatalf("accepted truncated extended box at %d", length)
-		}
+		mustErrIf(t, request.Accept(document, 1000) == nil, "accepted truncated extended box at %d", length)
 	}
 	for _, size := range []uint64{0, 8, 15, 21, ^uint64(0)} {
 		binary.BigEndian.PutUint64(media[8:], size)
 		document.Data = append(append([]byte(nil), header...), media...)
-		if request.Accept(document, 1000) == nil {
-			t.Fatalf("accepted invalid extended size %d", size)
-		}
+		mustErrIf(t, request.Accept(document, 1000) == nil, "accepted invalid extended size %d", size)
 	}
 }
 
@@ -133,21 +142,14 @@ func TestRouteValidation(t *testing.T) {
 		},
 	}
 	for _, route := range valid {
-		if err := route.Validate(); err != nil {
-			t.Fatalf("valid route %+v rejected: %v", route, err)
-		}
+		mustErrf(t, route.Validate(), "valid route %+v rejected", route)
 		cloned := route.Clone()
-		if !route.Equal(cloned) {
-			t.Fatalf("cloned route %+v != %+v", cloned, route)
-		}
+		mustErrIf(t, !route.Equal(cloned), "cloned route %+v != %+v", cloned, route)
 		if len(cloned.Outputs) > 0 {
 			cloned.Outputs[0] = OutputOther
-			if route.Outputs[0] != OutputOther && route.Equal(cloned) {
-				t.Fatal("Clone aliased Outputs slice")
-			}
+			mustErrIf(t, route.Outputs[0] != OutputOther && route.Equal(cloned), "Clone aliased Outputs slice")
 		}
 	}
-
 	oversized := make([]OutputKind, MaxRouteOutputs+1)
 	for i := range oversized {
 		oversized[i] = OutputSpeaker
@@ -166,9 +168,7 @@ func TestRouteValidation(t *testing.T) {
 		{Outputs: []OutputKind{OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: false},
 	}
 	for _, route := range invalid {
-		if route.Validate() == nil {
-			t.Fatalf("accepted invalid route %+v", route)
-		}
+		mustErrIf(t, route.Validate() == nil, "accepted invalid route %+v", route)
 	}
 }
 
@@ -186,11 +186,8 @@ func TestInterruptionValidation(t *testing.T) {
 		{Kind: InterruptionUnduck, Reason: InterruptionReasonUnknown},
 	}
 	for _, event := range valid {
-		if err := event.Validate(); err != nil {
-			t.Fatalf("valid interruption %+v rejected: %v", event, err)
-		}
+		mustErrf(t, event.Validate(), "valid interruption %+v rejected", event)
 	}
-
 	invalid := []Interruption{
 		{},
 		{Kind: "pause", Reason: InterruptionReasonLoss},
@@ -211,19 +208,14 @@ func TestInterruptionValidation(t *testing.T) {
 		{Kind: InterruptionUnduck, Reason: InterruptionReasonRegained, ShouldResume: true},
 	}
 	for _, event := range invalid {
-		if event.Validate() == nil {
-			t.Fatalf("accepted invalid interruption %+v", event)
-		}
+		mustErrIf(t, event.Validate() == nil, "accepted invalid interruption %+v", event)
 	}
 }
 
 func TestRouteSelectionValidationAndJSON(t *testing.T) {
-	if SelectRoute != "select-route" {
-		t.Fatalf("SelectRoute = %q, want select-route", SelectRoute)
-	}
+	mustErrIf(t, SelectRoute != "select-route", "SelectRoute = %q, want select-route", SelectRoute)
 	speaker := Route{Outputs: []OutputKind{OutputSpeaker}}
 	bt := Route{Outputs: []OutputKind{OutputSpeaker, OutputBluetoothA2DP}, BluetoothActive: true, HasExternalOutput: true}
-
 	for _, req := range []RouteSelectionRequest{
 		{},
 		{Mode: RouteSelectionSystemPicker},
@@ -231,40 +223,28 @@ func TestRouteSelectionValidationAndJSON(t *testing.T) {
 		if req.EffectiveMode() != RouteSelectionSystemPicker {
 			t.Fatalf("EffectiveMode(%+v) = %q, want %q", req, req.EffectiveMode(), RouteSelectionSystemPicker)
 		}
-		if err := req.Validate(); err != nil {
-			t.Fatalf("valid route selection request %+v rejected: %v", req, err)
-		}
+		mustErrf(t, req.Validate(), "valid route selection request %+v rejected", req)
 		for _, res := range []RouteSelectionResult{
 			{HandedOff: true},
 			{HandedOff: true, Route: &speaker},
 			{HandedOff: true, Route: &bt},
 		} {
-			if err := req.Accept(res); err != nil {
-				t.Fatalf("valid route selection result %+v rejected: %v", res, err)
-			}
+			mustErrf(t, req.Accept(res), "valid route selection result %+v rejected", res)
 			cloned := res.Clone()
 			if cloned.Route != nil {
 				cloned.Route.Outputs[0] = OutputOther
-				if res.Route.Outputs[0] == OutputOther {
-					t.Fatal("Clone aliased Route.Outputs")
-				}
+				mustErrIf(t, res.Route.Outputs[0] == OutputOther, "Clone aliased Route.Outputs")
 			}
 		}
 	}
-
 	for _, req := range []RouteSelectionRequest{
 		{Mode: "bluetooth"},
 		{Mode: "speaker"},
 		{Mode: "airpods-pro"},
 	} {
-		if req.Validate() == nil {
-			t.Fatalf("accepted invalid route selection request %+v", req)
-		}
-		if req.Accept(RouteSelectionResult{HandedOff: true}) == nil {
-			t.Fatalf("invalid request %+v accepted result", req)
-		}
+		mustErrIf(t, req.Validate() == nil, "accepted invalid route selection request %+v", req)
+		mustErrIf(t, req.Accept(RouteSelectionResult{HandedOff: true}) == nil, "invalid request %+v accepted result", req)
 	}
-
 	invalidResults := []RouteSelectionResult{
 		{},
 		{HandedOff: false, Route: &speaker},
@@ -275,14 +255,9 @@ func TestRouteSelectionValidationAndJSON(t *testing.T) {
 		{HandedOff: true, Route: &Route{Outputs: []OutputKind{OutputSpeaker}, HasExternalOutput: true}},
 	}
 	for _, res := range invalidResults {
-		if res.Validate() == nil {
-			t.Fatalf("accepted invalid route selection result %+v", res)
-		}
-		if (RouteSelectionRequest{}).Accept(res) == nil {
-			t.Fatalf("accepted invalid route selection result %+v via Accept", res)
-		}
+		mustErrIf(t, res.Validate() == nil, "accepted invalid route selection result %+v", res)
+		mustErrIf(t, (RouteSelectionRequest{}).Accept(res) == nil, "accepted invalid route selection result %+v via Accept", res)
 	}
-
 	// Valid JSON round-trip.
 	var decodedReq RouteSelectionRequest
 	if err := json.Unmarshal([]byte(`{}`), &decodedReq); err != nil || decodedReq.EffectiveMode() != RouteSelectionSystemPicker {
@@ -292,14 +267,8 @@ func TestRouteSelectionValidationAndJSON(t *testing.T) {
 		t.Fatalf("unmarshal explicit request: %+v, %v", decodedReq, err)
 	}
 	var decodedRes RouteSelectionResult
-	if err := json.Unmarshal([]byte(`{"handedOff":true,"route":{"outputs":["bluetooth-a2dp"],"bluetoothActive":true,"hasExternalOutput":true}}`), &decodedRes); err != nil {
-		t.Fatalf("unmarshal valid result: %v", err)
-	}
-	if err := decodedReq.Accept(decodedRes); err != nil {
-		t.Fatalf("accept decoded result: %v", err)
-	}
-
-	// Strict UnmarshalJSON rejects null, unknown/sensitive fields, wrong types, and trailing JSON.
+	mustErrf(t, json.Unmarshal([]byte(`{"handedOff":true,"route":{"outputs":["bluetooth-a2dp"],"bluetoothActive":true,"hasExternalOutput":true}}`), &decodedRes), "unmarshal valid result")
+	mustErrf(t, decodedReq.Accept(decodedRes), "accept decoded result")
 	for _, raw := range []string{
 		`null`,
 		`{"mode":"system-picker","deviceName":"AirPods"}`,

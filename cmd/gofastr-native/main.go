@@ -18,7 +18,6 @@ package main
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -206,41 +205,27 @@ func stopSignals() []os.Signal {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 || isHelpArg(args) {
 		fmt.Fprint(stdout, usage)
 		return 0
 	}
 	sub, rest := args[0], args[1:]
-	switch sub {
-	case "extension":
-		return extensionCommand(ctx, rest, stdout, stderr)
-	case "plugin":
-		return pluginCommand(ctx, rest, stdout, stderr)
-	case "init":
-		return initCommand(ctx, rest, stdout, stderr)
-	case "push-libraries":
-		return pushLibrariesCommand(ctx, rest, stdout, stderr)
-	case "kotlin-toolchain":
-		return kotlinToolchainCommand(ctx, rest, stdout, stderr)
-	case "play-billing-libraries":
-		return playBillingLibrariesCommand(ctx, rest, stdout, stderr)
-	case "dev":
+	if sub == "dev" {
 		if previewArgs, ok := devPreviewArgs(rest); ok {
 			return previewCommand(ctx, previewArgs, stdout, stderr)
 		}
 		return devCommand(ctx, rest, stdout, stderr)
-	case "preview":
-		return previewCommand(ctx, rest, stdout, stderr)
-	case "inspect":
-		return inspectCommand(ctx, rest, stdout, stderr)
-	case "share":
-		return shareCommand(ctx, rest, stdout, stderr)
 	}
-	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, usage) }
-	f := registerBuildFlags(fs)
-	rel := addReleaseFlags(fs)
+	if fn, ok := map[string]func(context.Context, []string, io.Writer, io.Writer) int{
+		"extension": extensionCommand, "plugin": pluginCommand, "init": initCommand,
+		"push-libraries": pushLibrariesCommand, "kotlin-toolchain": kotlinToolchainCommand,
+		"play-billing-libraries": playBillingLibrariesCommand,
+		"preview":                previewCommand, "inspect": inspectCommand, "share": shareCommand,
+	}[sub]; ok {
+		return fn(ctx, rest, stdout, stderr)
+	}
+	fs := newCmdFlagSet(sub, usage, stderr)
+	f, rel := registerBuildFlags(fs), addReleaseFlags(fs)
 	if err := fs.Parse(rest); err != nil {
 		return 2
 	}

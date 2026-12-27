@@ -6,6 +6,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -19,12 +22,52 @@ import (
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
+	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/ios/iosfilebind"
 )
 
-// sharedSwiftModuleCache returns a process- and cross-package-shared
-// Clang/Swift module cache directory partitioned by target kind ("macosx",
-// "iphonesimulator", "maccatalyst") so repeated swiftc invocations reuse
-// compiled SDK modules.
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mustVal[T any](v T, err error) func(*testing.T) T {
+	return func(t *testing.T) T {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+}
+
+func writeFile(t *testing.T, path string, data []byte) {
+	t.Helper()
+	must(t, os.WriteFile(path, data, 0o600))
+}
+
+func writeJSON(t *testing.T, dir, name string, v any) string {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	writeFile(t, path, mustVal(json.Marshal(v))(t))
+	return path
+}
+
+func copyExtSwift(t *testing.T, dir, rel string) string {
+	t.Helper()
+	dst := filepath.Join(dir, filepath.Base(rel))
+	writeFile(t, dst, mustVal(os.ReadFile(rel))(t))
+	return dst
+}
+
+func newTestRuntime(t *testing.T, initial string, routes ...nativeui.Route) *nativeui.Runtime {
+	t.Helper()
+	app := mustVal(nativeui.New(initial, routes...))(t)
+	return mustVal(nativeui.NewRuntime(app, nativeui.RuntimeOptions{}))(t)
+}
+
 func sharedSwiftModuleCache(t *testing.T, target, _ string) string {
 	t.Helper()
 	return swiftcheck.ModuleCache(t, target)
@@ -38,17 +81,14 @@ func uikitCatalystBaseSpec(t *testing.T) swiftcheck.BaseSpec {
 	}
 	frameworks := filepath.Join(sdk, "System", "iOSSupport", "System", "Library", "Frameworks")
 	return swiftcheck.BaseSpec{
-		SDK:         "macosx",
-		Partition:   "maccatalyst",
+		SDK: "macosx", Partition: "maccatalyst",
 		Target:      simulatorArchitecture() + "-apple-ios16.0-macabi",
 		ModuleName:  "UIKitChecks",
-		CompileArgs: []string{"-F", frameworks},
-		LinkArgs:    []string{"-F", frameworks},
-		Sources:     swiftcheck.SourcesFromFS(t, Sources),
+		CompileArgs: []string{"-F", frameworks}, LinkArgs: []string{"-F", frameworks},
+		Sources: swiftcheck.SourcesFromFS(t, Sources),
 	}
 }
 
-// requireSwift skips executable Swift checks unless the macOS toolchain is present.
 func requireSwift(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
@@ -59,7 +99,6 @@ func requireSwift(t *testing.T) {
 	}
 }
 
-// rendererSourceFiles lists every renderer Swift source compiled by the executable Foundation checks.
 var rendererSourceFiles = []string{
 	"GofastrComponents.swift", "GofastrComponentExtensions.swift", "GofastrActions.swift", "GofastrFiles.swift", "GofastrFileStreams.swift", "GofastrBookmarks.swift", "GofastrFolderImport.swift", "GofastrMediaPicker.swift",
 	"GofastrPresentation.swift", "GofastrImages.swift", "GofastrAttachments.swift", "GofastrServices.swift", "GofastrServiceExtensions.swift", "GofastrExtensionHost.swift", "GofastrSwiftUIBridge.swift",
@@ -71,39 +110,26 @@ var rendererSourceFiles = []string{
 	"GofastrSystemHandoff.swift",
 }
 
-// readSource returns one source file of fsys as a string.
 func readSource(t *testing.T, fsys fs.FS, name string) string {
 	t.Helper()
-	source, err := fs.ReadFile(fsys, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(source)
+	return string(mustVal(fs.ReadFile(fsys, name))(t))
 }
 
-// swiftSources materializes the named sources into directory and returns their paths.
 func swiftSources(t *testing.T, directory string, fsys fs.FS, names ...string) []string {
 	t.Helper()
 	paths := make([]string, 0, len(names))
 	for _, name := range names {
 		path := filepath.Join(directory, name)
-		if err := os.WriteFile(path, []byte(readSource(t, fsys, name)), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, path, []byte(readSource(t, fsys, name)))
 		paths = append(paths, path)
 	}
 	return paths
 }
 
-// swiftDirectorySources materializes every .swift file of sources into directory.
 func swiftDirectorySources(t *testing.T, directory string, sources fs.FS) []string {
 	t.Helper()
-	entries, err := fs.ReadDir(sources, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
 	var names []string
-	for _, entry := range entries {
+	for _, entry := range mustVal(fs.ReadDir(sources, "."))(t) {
 		if strings.HasSuffix(entry.Name(), ".swift") {
 			names = append(names, entry.Name())
 		}
@@ -111,7 +137,6 @@ func swiftDirectorySources(t *testing.T, directory string, sources fs.FS) []stri
 	return swiftSources(t, directory, sources, names...)
 }
 
-// draftDTOs returns the binding-independent DTO slice of GofastrNative.swift.
 func draftDTOs(t *testing.T) string {
 	t.Helper()
 	native := readSource(t, Sources, "GofastrNative.swift")
@@ -123,21 +148,12 @@ func draftDTOs(t *testing.T) string {
 	return native[start:end]
 }
 
-// compileRunChecks compiles checks (after the pre source paths and swiftc flags)
-// into the executable named name inside directory, then runs it with post
-// arguments. compileErr and runErr keep each check's failure wording; an empty
-// runErr skips execution and only the executable path is returned.
 func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr string, pre, post []string) string {
 	t.Helper()
 	checksPath := filepath.Join(directory, name+".swift")
-	if err := os.WriteFile(checksPath, []byte(checks), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, checksPath, []byte(checks))
 	executable := filepath.Join(directory, name)
 
-	// When pre includes the full rendererSourceFiles base, reuse precompiled
-	// object files from the shared Swift object cache instead of recompiling
-	// all 35 Foundation sources per test.
 	var flags, swiftFiles []string
 	for _, arg := range pre {
 		if strings.HasSuffix(arg, ".swift") && !strings.HasPrefix(arg, "-") {
@@ -150,11 +166,9 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	for _, n := range rendererSourceFiles {
 		baseSet[n] = true
 	}
-	var matchedBase []string
-	var extraSwift []string
+	var matchedBase, extraSwift []string
 	for _, f := range swiftFiles {
-		bn := filepath.Base(f)
-		if baseSet[bn] && filepath.Dir(f) == directory {
+		if bn := filepath.Base(f); baseSet[bn] && filepath.Dir(f) == directory {
 			matchedBase = append(matchedBase, bn)
 		} else {
 			extraSwift = append(extraSwift, f)
@@ -163,11 +177,8 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	if len(matchedBase) == len(rendererSourceFiles) && slices.Equal(matchedBase, rendererSourceFiles) {
 		prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		precompiled, err := swiftcheck.Prepare(prepCtx, t, swiftcheck.BaseSpec{
-			SDK:         "macosx",
-			Partition:   "macosx",
-			ModuleName:  "GofastrFoundationChecks",
-			CompileArgs: flags,
-			Sources:     swiftcheck.SourcesFromFS(t, Sources, rendererSourceFiles...),
+			SDK: "macosx", Partition: "macosx", ModuleName: "GofastrFoundationChecks",
+			CompileArgs: flags, Sources: swiftcheck.SourcesFromFS(t, Sources, rendererSourceFiles...),
 		})
 		prepCancel()
 		if err != nil {
@@ -175,8 +186,7 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 		defer cancel()
-		allExtras := append(extraSwift, checksPath)
-		if err := precompiled.LinkExecutable(ctx, directory, executable, true, nil, allExtras...); err != nil {
+		if err := precompiled.LinkExecutable(ctx, directory, executable, true, nil, append(extraSwift, checksPath)...); err != nil {
 			t.Fatalf("%s: %v", compileErr, err)
 		}
 		if runErr != "" {
@@ -201,7 +211,25 @@ func compileRunChecks(t *testing.T, directory, name, checks, compileErr, runErr 
 	return executable
 }
 
-// simulatorArchitecture maps the host architecture onto the Swift target triple.
+func runFoundationChecks(t *testing.T, name, extraImports, body, compileErr, runErr string, extraFlags []string, post ...string) {
+	t.Helper()
+	requireSwift(t)
+	directory := t.TempDir()
+	pre := append(slices.Clone(extraFlags), swiftSources(t, directory, Sources, rendererSourceFiles...)...)
+	compileRunChecks(t, directory, name, "import Foundation\n"+extraImports+draftDTOs(t)+body, compileErr, runErr, pre, post)
+}
+
+func runExecutableScenarios(t *testing.T, executable, failFmt string, scenarios ...string) {
+	t.Helper()
+	for _, scenario := range scenarios {
+		t.Run(scenario, func(t *testing.T) {
+			if output, err := exec.CommandContext(t.Context(), executable, scenario).CombinedOutput(); err != nil {
+				t.Fatalf(failFmt, scenario, err, output)
+			}
+		})
+	}
+}
+
 func simulatorArchitecture() string {
 	if runtime.GOARCH == "amd64" {
 		return "x86_64"
@@ -209,8 +237,6 @@ func simulatorArchitecture() string {
 	return runtime.GOARCH
 }
 
-// uikitSimulatorArguments builds the shared iOS simulator swiftc argument
-// header around the per-check flags; it skips unless the simulator SDK exists.
 func uikitSimulatorArguments(t *testing.T, directory string, flags ...string) []string {
 	t.Helper()
 	if runtime.GOOS != "darwin" {
@@ -227,7 +253,6 @@ func uikitSimulatorArguments(t *testing.T, directory string, flags ...string) []
 			"-module-cache-path", sharedSwiftModuleCache(t, "iphonesimulator", directory))...)
 }
 
-// requireXcrun runs xcrun with arguments and fails with fail as the message.
 func requireXcrun(t *testing.T, fail string, arguments ...string) {
 	t.Helper()
 	if output, err := exec.Command("xcrun", arguments...).CombinedOutput(); err != nil {
@@ -235,7 +260,53 @@ func requireXcrun(t *testing.T, fail string, arguments ...string) {
 	}
 }
 
-// requireTokens fails when source no longer contains any token.
+func checkStrictFoundation(t *testing.T, sdk, failMsg string, files ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	var args []string
+	if sdk == "macosx" {
+		requireSwift(t)
+		args = []string{"--sdk", "macosx", "swiftc", "-parse-as-library", "-typecheck", "-warnings-as-errors",
+			"-module-cache-path", sharedSwiftModuleCache(t, "macosx", dir)}
+	} else {
+		args = uikitSimulatorArguments(t, dir, "-parse-as-library", "-typecheck", "-warnings-as-errors")
+	}
+	args = append(args, swiftSources(t, dir, Sources, files...)...)
+	requireXcrun(t, failMsg, args...)
+}
+
+func checkSimZeroWarnings(t *testing.T, failMsg string, extraFlags []string, watched ...string) {
+	t.Helper()
+	dir := t.TempDir()
+	flags := append([]string{"-parse-as-library", "-typecheck"}, extraFlags...)
+	args := append(uikitSimulatorArguments(t, dir, flags...), swiftDirectorySources(t, dir, Sources)...)
+	output, err := exec.CommandContext(t.Context(), "xcrun", args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", failMsg, err, output)
+	}
+	for line := range strings.SplitSeq(string(output), "\n") {
+		if !strings.Contains(line, "warning:") {
+			continue
+		}
+		for _, file := range watched {
+			if strings.Contains(line, file) {
+				t.Fatalf("unexpected Swift warning in %s:\n%s", file, line)
+			}
+		}
+	}
+}
+
+func compileExtUIKitLib(t *testing.T, moduleName, extRel, catalogSwift, libName, failMsg string) {
+	t.Helper()
+	dir := t.TempDir()
+	args := append(uikitSimulatorArguments(t, dir, "-O", "-parse-as-library", "-emit-library", "-module-name", moduleName),
+		swiftDirectorySources(t, dir, Sources)...)
+	catalog := filepath.Join(dir, "Catalog.swift")
+	writeFile(t, catalog, []byte(catalogSwift))
+	args = append(args, copyExtSwift(t, dir, extRel), catalog, "-o", filepath.Join(dir, libName))
+	requireXcrun(t, failMsg, args...)
+}
+
 func requireTokens(t *testing.T, source, message string, tokens ...string) {
 	t.Helper()
 	for _, token := range tokens {
@@ -245,8 +316,6 @@ func requireTokens(t *testing.T, source, message string, tokens ...string) {
 	}
 }
 
-// requireTokenMap applies requireTokens to every checked source file; format
-// receives the file name as its single argument.
 func requireTokenMap(t *testing.T, checks map[string][]string, format string) {
 	t.Helper()
 	for name, tokens := range checks {
@@ -254,22 +323,26 @@ func requireTokenMap(t *testing.T, checks map[string][]string, format string) {
 	}
 }
 
-// runUIKitCatalystChecks executes UIKit on the macOS test host with a real application bundle.
+func forbidTokens(t *testing.T, source, message string, tokens ...string) {
+	t.Helper()
+	for _, token := range tokens {
+		if strings.Contains(source, token) {
+			t.Errorf("%s: %s", message, token)
+		}
+	}
+}
+
 func runUIKitCatalystChecks(t *testing.T, program string) {
 	t.Helper()
 	runUIKitCatalystCommandChecks(t, program, nil)
 }
 
 func catalystBundleID(prefix, directory string) string {
-	// Derive an isolated CFBundleIdentifier per test TempDir so parallel
-	// Catalyst processes do not share a UserDefaults domain or Application
-	// Support directory.
 	var suffix strings.Builder
 	for _, r := range filepath.Base(filepath.Dir(directory)) + "-" + filepath.Base(directory) {
-		switch {
-		case (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-':
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
 			suffix.WriteRune(r)
-		default:
+		} else {
 			suffix.WriteByte('-')
 		}
 	}
@@ -279,59 +352,51 @@ func catalystBundleID(prefix, directory string) string {
 func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(string) (string, error), arguments ...string) {
 	t.Helper()
 	requireSwift(t)
-	directory := t.TempDir()
-	contents := filepath.Join(directory, "UIKitChecks.app", "Contents")
-	if err := os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	fixture := filepath.Join(dir, "UIKitChecks.swift")
+	writeFile(t, fixture, []byte(program))
+	runUIKitCatalystFileChecks(t, dir, "dev.gofastr.uikit-checks", "UIKitChecks", fixture, "compile UIKit check", "run UIKit check", command, arguments...)
+}
+
+func runUIKitCatalystFileChecks(t *testing.T, dir, bundlePrefix, appName, swiftPath, compileErr, runErr string, command func(string) (string, error), arguments ...string) {
+	t.Helper()
+	requireSwift(t)
+	contents := filepath.Join(dir, appName+".app", "Contents")
+	must(t, os.MkdirAll(filepath.Join(contents, "MacOS"), 0o700))
 	info := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>%s</string>
-<key>CFBundleExecutable</key><string>UIKitChecks</string>
+<key>CFBundleExecutable</key><string>%s</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSUIElement</key><true/>
-</dict></plist>`, catalystBundleID("dev.gofastr.uikit-checks", directory))
-	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(info), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	fixture := filepath.Join(directory, "UIKitChecks.swift")
-	if err := os.WriteFile(fixture, []byte(program), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	executable := filepath.Join(contents, "MacOS", "UIKitChecks")
+</dict></plist>`, catalystBundleID(bundlePrefix, dir), appName)
+	writeFile(t, filepath.Join(contents, "Info.plist"), []byte(info))
+	executable := filepath.Join(contents, "MacOS", appName)
 	prepCtx, prepCancel := context.WithTimeout(t.Context(), 5*time.Minute)
 	pre, err := swiftcheck.Prepare(prepCtx, t, uikitCatalystBaseSpec(t))
 	prepCancel()
 	if err != nil {
-		t.Fatalf("compile UIKit check: %v", err)
+		t.Fatalf("%s: %v", compileErr, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Minute)
 	defer cancel()
-	if err := pre.LinkExecutable(ctx, directory, executable, true, nil, fixture); err != nil {
-		t.Fatalf("compile UIKit check: %v", err)
+	if err := pre.LinkExecutable(ctx, dir, executable, true, nil, swiftPath); err != nil {
+		t.Fatalf("%s: %v", compileErr, err)
 	}
 	run, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
 	process := exec.CommandContext(run, executable, arguments...)
 	if command == nil {
 		if output, err := process.CombinedOutput(); err != nil {
-			t.Fatalf("run UIKit check: %v\n%s", err, output)
+			t.Fatalf("%s: %v\n%s", runErr, err, output)
 		}
 		return
 	}
-	input, err := process.StdinPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	output, err := process.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	input := mustVal(process.StdinPipe())(t)
+	output := mustVal(process.StdoutPipe())(t)
 	var diagnostics bytes.Buffer
 	process.Stderr = &diagnostics
-	if err := process.Start(); err != nil {
-		t.Fatal(err)
-	}
+	must(t, process.Start())
 	lines := bufio.NewScanner(output)
 	for lines.Scan() {
 		reply, err := command(lines.Text())
@@ -350,4 +415,60 @@ func runUIKitCatalystCommandChecks(t *testing.T, program string, command func(st
 	if err := process.Wait(); err != nil {
 		t.Fatalf("run UIKit command check: %v\n%s", err, diagnostics.String())
 	}
+}
+
+func handleIOSFileBindStream(line, defaultDir, okJSON string, onBegin func(string), onWrite func()) (string, bool, error) {
+	if !strings.HasPrefix(line, "STREAM:") {
+		return "", false, nil
+	}
+	var req struct {
+		Op        string `json:"op"`
+		ID        string `json:"id"`
+		Dir       string `json:"dir"`
+		Name      string `json:"name"`
+		MediaType string `json:"mediaType"`
+		Data      string `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "STREAM:")), &req); err != nil {
+		return "", true, err
+	}
+	dir := defaultDir
+	if dir == "" {
+		dir = req.Dir
+	}
+	var callErr error
+	switch req.Op {
+	case "beginImport":
+		if onBegin != nil {
+			onBegin(req.ID)
+		}
+		callErr = iosfilebind.BeginImport(req.ID, dir, req.Name, req.MediaType)
+	case "writeImport":
+		raw, decErr := base64.StdEncoding.DecodeString(req.Data)
+		if decErr != nil {
+			callErr = decErr
+		} else {
+			if onWrite != nil {
+				onWrite()
+			}
+			callErr = iosfilebind.WriteImport(req.ID, raw)
+		}
+	case "finishImport":
+		callErr = iosfilebind.FinishImport(req.ID)
+	case "finishMultiImport":
+		callErr = iosfilebind.FinishMultiImport(req.ID)
+	case "check":
+		callErr = iosfilebind.Check(req.ID)
+	case "cancel":
+		iosfilebind.Cancel(req.ID)
+	case "release":
+		iosfilebind.Release(req.ID)
+	default:
+		callErr = errors.New("unknown stream op")
+	}
+	if callErr != nil {
+		b, _ := json.Marshal(map[string]string{"error": callErr.Error()})
+		return string(b), true, nil
+	}
+	return okJSON, true, nil
 }

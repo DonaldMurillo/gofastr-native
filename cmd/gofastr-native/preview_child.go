@@ -2,9 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"strconv"
 	"text/template"
 )
@@ -282,18 +279,5 @@ func previewChildSource(importPath, name string, native bool) ([]byte, error) {
 // places it in pkgDir/previewMainDir. Unchanged files keep their
 // timestamps.
 func writePreviewChild(source []byte, pkgDir, work string) (string, error) {
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		return "", err
-	}
-	path := filepath.Join(work, "main.go")
-	if err := writeOwnerOnly(path, source); err != nil {
-		return "", err
-	}
-	replace := map[string]string{filepath.Join(pkgDir, previewMainDir, "main.go"): path}
-	encoded, err := json.MarshalIndent(map[string]any{"Replace": replace}, "", "  ")
-	if err != nil {
-		return "", err
-	}
-	overlay := filepath.Join(work, "overlay.json")
-	return overlay, writeOwnerOnly(overlay, encoded)
+	return writeOverlayHost(previewMainDir, pkgDir, work, source)
 }

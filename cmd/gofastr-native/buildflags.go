@@ -131,283 +131,183 @@ func (f *buildFlags) given(name string) bool {
 	return set
 }
 
+var doctorRejectedBuildRunDevFlags = []string{
+	"arcore-aar", "android-document-scan", "android-background-audio", "picture-in-picture", "contacts",
+	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
+	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
+}
+
 // validate runs the checks that need no go tool or file system beyond
 // --host-template. It returns 0 when the flags are usable, else the exit
 // code after printing the reason. sub is doctor, build, run, or dev. It
 // rewrites the android and android-device names to android-emu, recording
 // android-device in f.phone.
 func (f *buildFlags) validate(sub string, stderr io.Writer) int {
+	fail := func(msg string) int { fmt.Fprintln(stderr, msg); return 2 }
+	failf := func(format string, a ...any) int { fmt.Fprintf(stderr, format+"\n", a...); return 2 }
 	f.phone = *f.platform == "android-device"
 	*f.platform = normalizePlatform(*f.platform)
-	if (*f.existingApp != "" || *f.require != "") && (sub != "doctor" || *f.platform != "ios-device") {
-		fmt.Fprintln(stderr, "--app and --require are only supported by doctor --platform ios-device")
-		return 2
+	p, r := *f.platform, *f.renderer
+	isIOS := p == "ios-sim" || p == "ios-device"
+	if (*f.existingApp != "" || *f.require != "") && (sub != "doctor" || p != "ios-device") {
+		return fail("--app and --require are only supported by doctor --platform ios-device")
 	}
 	if *f.devices && sub != "doctor" {
-		fmt.Fprintln(stderr, "--devices is only supported by doctor")
-		return 2
+		return fail("--devices is only supported by doctor")
 	}
-	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || *f.platform != "windows" || (*f.renderer != "native" && *f.renderer != "gpu")) {
-		fmt.Fprintln(stderr, "--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
-		return 2
+	if f.given("notification-area-icon") && ((sub != "build" && sub != "run") || p != "windows" || (r != "native" && r != "gpu")) {
+		return fail("--notification-area-icon requires build or run with --platform windows and --renderer native or gpu")
 	}
 	if (sub != "build" && sub != "run") && (f.given("ios-privacy-manifest") || f.given("ios-non-exempt-encryption")) {
-		fmt.Fprintln(stderr, "--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
-		return 2
+		return fail("--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
 	}
 	if sub == "doctor" {
 		if f.given("icon") {
-			fmt.Fprintln(stderr, "--icon applies only to build and run")
-			return 2
-		}
-		if f.given("arcore-aar") {
-			fmt.Fprintln(stderr, "--arcore-aar applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-document-scan") {
-			fmt.Fprintln(stderr, "--android-document-scan applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-background-audio") {
-			fmt.Fprintln(stderr, "--android-background-audio applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("picture-in-picture") {
-			fmt.Fprintln(stderr, "--picture-in-picture applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("contacts") {
-			fmt.Fprintln(stderr, "--contacts applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-health-rationale") {
-			fmt.Fprintln(stderr, "--android-health-rationale applies only to build, run, and dev")
-			return 2
+			return fail("--icon applies only to build and run")
 		}
 		if f.given("play-billing-config") || f.given("play-billing-libraries") {
-			fmt.Fprintln(stderr, "Play Billing flags apply only to build, run, and dev")
-			return 2
+			return fail("Play Billing flags apply only to build, run, and dev")
 		}
-		if f.given("app-link-hosts") {
-			fmt.Fprintln(stderr, "--app-link-hosts applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-oauth-redirect-uri") {
-			fmt.Fprintln(stderr, "--android-oauth-redirect-uri applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-passkeys-rp-id") {
-			fmt.Fprintln(stderr, "--android-passkeys-rp-id applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("ios-passkeys-rp-id") {
-			fmt.Fprintln(stderr, "--ios-passkeys-rp-id applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-background-jobs") {
-			fmt.Fprintln(stderr, "--android-background-jobs applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-geofences") {
-			fmt.Fprintln(stderr, "--android-geofences applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-background-location") {
-			fmt.Fprintln(stderr, "--android-background-location applies only to build, run, and dev")
-			return 2
-		}
-		if f.given("android-steps") {
-			fmt.Fprintln(stderr, "--android-steps applies only to build, run, and dev")
-			return 2
+		for _, name := range doctorRejectedBuildRunDevFlags {
+			if f.given(name) {
+				return failf("--%s applies only to build, run, and dev", name)
+			}
 		}
 		if *f.debugTrace {
-			fmt.Fprintln(stderr, "--debug-trace applies only to build, run, and dev")
-			return 2
+			return fail("--debug-trace applies only to build, run, and dev")
 		}
 		return 0
 	}
 	switch {
 	case sub == "dev":
-		if *f.platform != "ios-sim" && *f.platform != "android-emu" && *f.platform != "go" {
-			fmt.Fprintln(stderr, "dev --platform must be android-emu, android-device, ios-sim, or go")
-			return 2
+		if p != "ios-sim" && p != "android-emu" && p != "go" {
+			return fail("dev --platform must be android-emu, android-device, ios-sim, or go")
 		}
 		for _, name := range []string{"screenshot", "wait", "logs"} {
 			if !f.phone && f.given(name) {
-				fmt.Fprintf(stderr, "dev --%s requires --platform android-device\n", name)
-				return 2
+				return failf("dev --%s requires --platform android-device", name)
 			}
 		}
 		if f.given("wait") && *f.shot == "" {
-			fmt.Fprintln(stderr, "dev --wait requires --screenshot")
-			return 2
+			return fail("dev --wait requires --screenshot")
 		}
-	case desktopPlatform(*f.platform):
-		// Every desktop has a native renderer, a web host and the GPU
-		// window.
-		switch *f.renderer {
-		case "native", "webview", "gpu":
-		default:
-			fmt.Fprintf(stderr, "--platform %s supports only --renderer native, webview or gpu\n", *f.platform)
-			return 2
+	case desktopPlatform(p):
+		if r != "native" && r != "webview" && r != "gpu" {
+			return failf("--platform %s supports only --renderer native, webview or gpu", p)
 		}
 		if name := f.phoneOnlyFlag(); name != "" {
-			fmt.Fprintf(stderr, "--%s applies only to phone platforms, not --platform %s\n", name, *f.platform)
-			return 2
+			return failf("--%s applies only to phone platforms, not --platform %s", name, p)
 		}
-	case *f.platform != "ios-sim" && *f.platform != "android-emu" && *f.platform != "ios-device":
-		fmt.Fprintln(stderr, "--platform must be ios-sim, android-emu (or android), android-device, ios-device, macos, windows, or linux")
-		return 2
+	case p != "ios-sim" && p != "android-emu" && p != "ios-device":
+		return fail("--platform must be ios-sim, android-emu (or android), android-device, ios-device, macos, windows, or linux")
 	}
-	if *f.pkg == "" {
-		fmt.Fprintln(stderr, "--pkg is required (for this module: --pkg ./examples/notes/notesmobile)")
-		return 2
+	if err := firstCheckErr(
+		checkRule{*f.pkg == "", "--pkg is required (for this module: --pkg ./examples/notes/notesmobile)"},
+		checkRule{r != "webview" && r != "native" && r != "gpu", "--renderer must be webview, native or gpu"},
+		checkRule{r == "gpu" && !desktopPlatform(p), "--renderer gpu is for --platform macos, windows and linux"},
+		checkRule{r == "native" && *f.hostTemplate != "", "--renderer native cannot use --host-template"},
+	); err != nil {
+		return fail(err.Error())
 	}
-	if *f.renderer != "webview" && *f.renderer != "native" && *f.renderer != "gpu" {
-		fmt.Fprintln(stderr, "--renderer must be webview, native or gpu")
-		return 2
-	}
-	if *f.renderer == "gpu" && !desktopPlatform(*f.platform) {
-		fmt.Fprintln(stderr, "--renderer gpu is for --platform macos, windows and linux")
-		return 2
-	}
-	if *f.renderer == "native" && *f.hostTemplate != "" {
-		fmt.Fprintln(stderr, "--renderer native cannot use --host-template")
-		return 2
-	}
-	if _, err := debugTraceBindFlags(*f.debugTrace, false, *f.renderer); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+	if _, err := debugTraceBindFlags(*f.debugTrace, false, r); err != nil {
+		return fail(err.Error())
 	}
 	if err := validateURLScheme(*f.urlScheme); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return fail(err.Error())
 	}
-	if *f.urlScheme != "" && *f.renderer != "native" {
-		fmt.Fprintln(stderr, "--url-scheme requires --renderer native")
-		return 2
+	if *f.urlScheme != "" && r != "native" {
+		return fail("--url-scheme requires --renderer native")
 	}
-	if *f.appLinkHosts != "" && (*f.renderer != "native" || (*f.platform != "android-emu" && *f.platform != "ios-sim" && *f.platform != "ios-device")) {
-		fmt.Fprintln(stderr, "--app-link-hosts requires an iOS or Android --platform and --renderer native")
-		return 2
+	if *f.appLinkHosts != "" && (r != "native" || (p != "android-emu" && !isIOS)) {
+		return fail("--app-link-hosts requires an iOS or Android --platform and --renderer native")
 	}
 	if _, err := parseAppLinkHosts(*f.appLinkHosts); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return fail(err.Error())
 	}
-	if *f.oauthRedirect != "" && (*f.platform != "android-emu" || *f.renderer != "native") {
-		fmt.Fprintln(stderr, "--android-oauth-redirect-uri requires the native Android renderer")
-		return 2
+	if *f.oauthRedirect != "" && (p != "android-emu" || r != "native") {
+		return fail("--android-oauth-redirect-uri requires the native Android renderer")
 	}
 	if _, err := parseAndroidOAuthRedirect(*f.oauthRedirect, *f.urlScheme); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+		return fail(err.Error())
 	}
 	if f.given("android-passkeys-rp-id") || *f.passkeysRPID != "" {
-		if *f.platform != "android-emu" || *f.renderer != "native" {
-			fmt.Fprintln(stderr, "--android-passkeys-rp-id requires the native Android renderer")
-			return 2
+		if p != "android-emu" || r != "native" {
+			return fail("--android-passkeys-rp-id requires the native Android renderer")
 		}
 		if strings.TrimSpace(*f.passkeysRPID) == "" {
-			fmt.Fprintln(stderr, "--android-passkeys-rp-id expects one or more lowercase registrable domains")
-			return 2
+			return fail("--android-passkeys-rp-id expects one or more lowercase registrable domains")
 		}
 		if _, err := parseAndroidPasskeysRPIDs(*f.passkeysRPID); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
+			return fail(err.Error())
 		}
 	}
 	if f.given("ios-passkeys-rp-id") || len(f.iosPasskeysRPID.values) > 0 {
-		if (*f.platform != "ios-sim" && *f.platform != "ios-device") || *f.renderer != "native" {
-			fmt.Fprintln(stderr, "--ios-passkeys-rp-id requires the native iOS renderer")
-			return 2
+		if !isIOS || r != "native" {
+			return fail("--ios-passkeys-rp-id requires the native iOS renderer")
 		}
 		if _, err := parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values); err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
+			return fail(err.Error())
 		}
 	}
 	if *f.wait < 0 {
-		fmt.Fprintln(stderr, "--wait must not be negative")
-		return 2
+		return fail("--wait must not be negative")
 	}
-	if err := validateUsage("camera-usage", *f.cameraUsage, "disables native camera access"); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+	for _, u := range []struct{ name, val, empty string }{
+		{"camera-usage", *f.cameraUsage, "disables native camera access"},
+		{"photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose"},
+		{"microphone-usage", *f.microphoneUsage, "disables microphone access"},
+		{"speech-usage", *f.speechUsage, "disables speech recognition"},
+	} {
+		if err := validateUsage(u.name, u.val, u.empty); err != nil {
+			return fail(err.Error())
+		}
 	}
-	if err := validateUsage("photo-library-usage", *f.photoLibraryUsage, "omits the photo library purpose"); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	if strings.TrimSpace(*f.photoLibraryUsage) != "" && *f.platform != "ios-sim" && *f.platform != "ios-device" {
-		fmt.Fprintln(stderr, "--photo-library-usage requires iOS")
-		return 2
-	}
-	if err := validateUsage("microphone-usage", *f.microphoneUsage, "disables microphone access"); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
-	}
-	if err := validateUsage("speech-usage", *f.speechUsage, "disables speech recognition"); err != nil {
-		fmt.Fprintln(stderr, err)
-		return 2
+	if strings.TrimSpace(*f.photoLibraryUsage) != "" && !isIOS {
+		return fail("--photo-library-usage requires iOS")
 	}
 	if strings.TrimSpace(*f.speechUsage) != "" {
-		if *f.renderer != "native" || (*f.platform != "ios-sim" && *f.platform != "ios-device") {
-			fmt.Fprintln(stderr, "--speech-usage requires iOS and --renderer native")
-			return 2
+		if r != "native" || !isIOS {
+			return fail("--speech-usage requires iOS and --renderer native")
 		}
 		if strings.TrimSpace(*f.microphoneUsage) == "" {
-			fmt.Fprintln(stderr, "--speech-usage requires nonempty --microphone-usage")
-			return 2
+			return fail("--speech-usage requires nonempty --microphone-usage")
 		}
 	}
 	if *f.icon != "" {
-		switch *f.platform {
-		case "macos":
-			resolved, err := checkIcon(*f.icon)
-			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return 2
-			}
-			*f.icon = resolved
-		case "ios-sim", "ios-device":
-			resolved, err := checkIOSIcon(*f.icon)
-			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return 2
-			}
-			*f.icon = resolved
+		var resolved string
+		var err error
+		switch {
+		case p == "macos":
+			resolved, err = checkIcon(*f.icon)
+		case isIOS:
+			resolved, err = checkIOSIcon(*f.icon)
 		default:
-			fmt.Fprintln(stderr, "--icon applies only to --platform macos, ios-sim, or ios-device")
-			return 2
+			return fail("--icon applies only to --platform macos, ios-sim, or ios-device")
 		}
+		if err != nil {
+			return fail(err.Error())
+		}
+		*f.icon = resolved
 	}
-	if f.given("ios-privacy-manifest") && *f.platform != "ios-sim" && *f.platform != "ios-device" {
-		fmt.Fprintln(stderr, "--ios-privacy-manifest applies only to --platform ios-sim or ios-device")
-		return 2
+	for _, flagName := range []string{"ios-privacy-manifest", "ios-non-exempt-encryption"} {
+		if f.given(flagName) && !isIOS {
+			return failf("--%s applies only to --platform ios-sim or ios-device", flagName)
+		}
 	}
 	if *f.iosPrivacyManifest != "" {
 		resolved, err := checkIOSPrivacyManifest(*f.iosPrivacyManifest)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
+			return fail(err.Error())
 		}
 		*f.iosPrivacyManifest = resolved
-	}
-	if f.given("ios-non-exempt-encryption") && *f.platform != "ios-sim" && *f.platform != "ios-device" {
-		fmt.Fprintln(stderr, "--ios-non-exempt-encryption applies only to --platform ios-sim or ios-device")
-		return 2
 	}
 	if *f.hostTemplate != "" {
 		resolved, err := filepath.Abs(*f.hostTemplate)
 		if err != nil {
-			fmt.Fprintln(stderr, err)
-			return 2
+			return fail(err.Error())
 		}
-		info, err := os.Stat(resolved)
-		if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-			fmt.Fprintln(stderr, "--host-template must be a readable regular file under 1 MB")
-			return 2
+		if info, err := os.Stat(resolved); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+			return fail("--host-template must be a readable regular file under 1 MB")
 		}
 		*f.hostTemplate = resolved
 	}
@@ -418,82 +318,54 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 // dry run) and builds the validated app identity. It returns the exit code
 // main.go uses for each failure: 1 for go list, 2 for bad identity flags.
 func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
+	fail := func(code int, err error) (app, int) { fmt.Fprintln(stderr, err); return app{}, code }
 	pkgPath, pkgName, err := resolvePkg(r, *f.pkg)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return app{}, 1
+		return fail(1, err)
 	}
 	a, err := newApp(pkgPath, pkgName, *f.id, *f.name, *f.version)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return app{}, 2
+		return fail(2, err)
 	}
-	a.Calendar = *f.calendar
-	if a.Calendar {
+	if a.Calendar = *f.calendar; a.Calendar {
 		a.CalendarUsage = strings.TrimSpace(*f.calendarUsage)
 	}
-	a.Contacts = *f.contacts
-	a.HostTemplate = *f.hostTemplate
-	a.Icon = *f.icon
-	a.IOSPrivacyManifest = *f.iosPrivacyManifest
-	a.IOSNonExemptEncryption = *f.iosNonExemptEncryption
-	a.NotificationAreaIcon = *f.notifyIcon
-	a.Renderer = *f.renderer
-	a.DebugTrace = *f.debugTrace
-	a.CameraUsage = strings.TrimSpace(*f.cameraUsage)
-	a.PhotoLibraryUsage = strings.TrimSpace(*f.photoLibraryUsage)
-	a.IOSLocalNetworkUsage = strings.TrimSpace(*f.iosLocalNetworkUsage)
-	services, err := parseIOSBonjourServices(*f.iosBonjourServices)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return app{}, 2
+	a.Contacts, a.HostTemplate, a.Icon = *f.contacts, *f.hostTemplate, *f.icon
+	a.IOSPrivacyManifest, a.IOSNonExemptEncryption, a.NotificationAreaIcon = *f.iosPrivacyManifest, *f.iosNonExemptEncryption, *f.notifyIcon
+	a.Renderer, a.DebugTrace = *f.renderer, *f.debugTrace
+	a.CameraUsage, a.PhotoLibraryUsage = strings.TrimSpace(*f.cameraUsage), strings.TrimSpace(*f.photoLibraryUsage)
+	a.IOSLocalNetworkUsage, a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)
+	if a.IOSBonjourServices, err = parseIOSBonjourServices(*f.iosBonjourServices); err != nil {
+		return fail(2, err)
 	}
-	a.IOSBonjourServices = services
-	a.MicrophoneUsage = strings.TrimSpace(*f.microphoneUsage)
-	a.SpeechUsage = strings.TrimSpace(*f.speechUsage)
 	a.URLScheme = *f.urlScheme
 	a.AppLinkHosts, _ = parseAppLinkHosts(*f.appLinkHosts)
 	a.OAuthRedirect, _ = parseAndroidOAuthRedirect(*f.oauthRedirect, a.URLScheme)
 	a.AndroidPasskeysRPIDs, _ = parseAndroidPasskeysRPIDs(*f.passkeysRPID)
 	a.IOSPasskeysRPIDs, _ = parseIOSPasskeysRPIDValues(f.iosPasskeysRPID.values)
 	a.ReceiveShares, a.SecureStorage, a.Widgets = *f.receiveShares, *f.secureStorage, *f.widgets
-	a.NetworkStatus = *f.networkStatus
-	a.SignInWithApple = *f.signInWithApple
-	a.BackgroundRefresh = *f.backgroundRefresh
-	a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs(*f.androidJobNames)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return app{}, 2
+	a.NetworkStatus, a.SignInWithApple, a.BackgroundRefresh, a.Push = *f.networkStatus, *f.signInWithApple, *f.backgroundRefresh, *f.push
+	if a.AndroidBackgroundJobs, err = parseAndroidBackgroundJobs(*f.androidJobNames); err != nil {
+		return fail(2, err)
 	}
-	a.Push = *f.push
 	a.BiometricUsage, a.AppGroup = strings.TrimSpace(*f.biometricUsage), *f.appGroup
 	for _, value := range []struct{ flag, dst *string }{
 		{f.pushConfig, &a.PushConfig}, {f.pushLibraries, &a.PushLibraries}, {f.arcoreAAR, &a.ARCoreAAR},
-		{f.androidMapConfig, &a.AndroidMapConfig},
-		{f.healthRationale, &a.HealthRationale},
+		{f.androidMapConfig, &a.AndroidMapConfig}, {f.healthRationale, &a.HealthRationale},
 		{f.playBillingConfig, &a.PlayBillingConfig}, {f.playBillingLibs, &a.PlayBillingLibs},
 	} {
 		if *value.flag != "" {
-			absolute, err := filepath.Abs(*value.flag)
-			if err != nil {
-				fmt.Fprintln(stderr, err)
-				return app{}, 2
+			if *value.dst, err = filepath.Abs(*value.flag); err != nil {
+				return fail(2, err)
 			}
-			*value.dst = absolute
 		}
 	}
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
-	a.AndroidDocumentScan = *f.androidDocumentScan
-	a.AndroidGeofences = *f.androidGeofences
-	a.AndroidBackgroundLocation = *f.androidBackgroundLocation
-	a.AndroidBackgroundAudio = *f.androidBackgroundAudio
-	a.PictureInPicture = *f.pictureInPicture
-	a.BluetoothLE = *f.bluetoothLE
-	a.AndroidNFC = *f.androidNFC
-	a.AndroidSteps = *f.androidSteps
+	a.AndroidDocumentScan, a.AndroidGeofences, a.AndroidBackgroundLocation = *f.androidDocumentScan, *f.androidGeofences, *f.androidBackgroundLocation
+	a.AndroidBackgroundAudio, a.PictureInPicture = *f.androidBackgroundAudio, *f.pictureInPicture
+	a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, *f.androidNFC, *f.androidSteps
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
-		fmt.Fprintln(stderr, err)
-		return app{}, 2
+		return fail(2, err)
 	}
 	return a, 0
 }

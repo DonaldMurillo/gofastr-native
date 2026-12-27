@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,10 +25,7 @@ func usableDevice(device devicekit.Device, selection string) bool {
 }
 
 // installableDevice is what run needs before devicectl install: a paired
-// physical device with Developer Mode on. devicectl list devices reports
-// the tunnel as disconnected, and DDI services as unavailable, whenever no
-// tool is using the device; the install opens the tunnel and mounts the
-// developer disk image itself.
+// physical device with Developer Mode on.
 func installableDevice(device devicekit.Device, selection string) bool {
 	selected := device.Type == "iPhone"
 	if selection != "" {
@@ -54,15 +52,14 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	if required["notifications"] && options.scheme == "" {
+	switch {
+	case required["notifications"] && options.scheme == "":
 		fmt.Fprintln(stderr, "--require notifications needs --url-scheme <expected app scheme>")
 		return 2
-	}
-	if required["extensions"] && options.pkg == "" {
+	case required["extensions"] && options.pkg == "":
 		fmt.Fprintln(stderr, "--require extensions needs --pkg <consuming Go package>")
 		return 2
-	}
-	if strings.HasPrefix(options.pkg, "-") {
+	case strings.HasPrefix(options.pkg, "-"):
 		fmt.Fprintln(stderr, "--pkg must name a Go package, not a go list flag")
 		return 2
 	}
@@ -75,9 +72,9 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 		options.app = absolute
 	}
 	if r.dryRun {
-		fmt.Fprintln(r.out, "Plan: read selected Xcode, iphoneos SDK/swiftc, and devicectl JSON (temporary report outside the repository, removed afterward).")
-		fmt.Fprintln(r.out, "Plan: inspect existing .app Info.plist, arm64 executable, codesign verification/team, and embedded provisioning expiry/device allowlist; optionally inspect compiled extensions.")
-		fmt.Fprintln(r.out, "NOT RUN: readiness and physical acceptance (dry run; no commands, writes, installation, signing or device changes)")
+		fmt.Fprint(r.out, "Plan: read selected Xcode, iphoneos SDK/swiftc, and devicectl JSON (temporary report outside the repository, removed afterward).\n"+
+			"Plan: inspect existing .app Info.plist, arm64 executable, codesign verification/team, and embedded provisioning expiry/device allowlist; optionally inspect compiled extensions.\n"+
+			"NOT RUN: readiness and physical acceptance (dry run; no commands, writes, installation, signing or device changes)\n")
 		return 0
 	}
 	if runtime.GOOS != "darwin" {
@@ -95,20 +92,16 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 	}
 	var checks []check
 	for _, tool := range []struct {
-		name  string
-		args  []string
-		label string
+		name, label string
+		args        []string
 	}{
-		{"xcode-select", []string{"-p"}, "selected full Xcode"},
-		{"xcodebuild", []string{"-version"}, "Xcode version"},
-		{"xcrun", []string{"--sdk", "iphoneos", "--show-sdk-path"}, "physical iOS SDK"},
-		{"xcrun", []string{"--sdk", "iphoneos", "--find", "swiftc"}, "physical iOS Swift compiler"},
+		{"xcode-select", "selected full Xcode", []string{"-p"}},
+		{"xcodebuild", "Xcode version", []string{"-version"}},
+		{"xcrun", "physical iOS SDK", []string{"--sdk", "iphoneos", "--show-sdk-path"}},
+		{"xcrun", "physical iOS Swift compiler", []string{"--sdk", "iphoneos", "--find", "swiftc"}},
 	} {
 		content, err := execute(tool.name, tool.args...)
-		ok := err == nil
-		if tool.name == "xcode-select" {
-			ok = ok && strings.Contains(string(content), ".app/")
-		}
+		ok := err == nil && (tool.name != "xcode-select" || strings.Contains(string(content), ".app/"))
 		checks = append(checks, check{name: tool.label, ok: ok, got: strings.TrimSpace(string(content)), fix: "select an installed full Xcode and its iOS SDK manually; doctor never changes toolchains"})
 	}
 	devices, err := readDeviceReport(execute)
@@ -148,8 +141,8 @@ func doctorIOSDevice(r *runner, options deviceDoctorOptions, stderr io.Writer) i
 			fmt.Fprintf(r.out, "  fix: %s\n", item.fix)
 		}
 	}
-	fmt.Fprintln(r.out, "NOT RUN: physical camera/microphone, permission UX, reminder tap, share provider, VoiceOver, Dynamic Type, keyboard/IME, restart/drafts. See docs/ios-device-acceptance.md.")
-	fmt.Fprintln(r.out, "Readiness is not hardware acceptance or App Store/distribution certification. No app/device/signing/permission/user-data changes made.")
+	fmt.Fprint(r.out, "NOT RUN: physical camera/microphone, permission UX, reminder tap, share provider, VoiceOver, Dynamic Type, keyboard/IME, restart/drafts. See docs/ios-device-acceptance.md.\n"+
+		"Readiness is not hardware acceptance or App Store/distribution certification. No app/device/signing/permission/user-data changes made.\n")
 	if failed != 0 {
 		return 1
 	}
@@ -206,18 +199,15 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 		add("app Info.plist", false, err.Error(), "supply a valid existing .app bundle")
 		return checks
 	}
-	physical := len(info.Platforms) == 1 && info.Platforms[0] == "iPhoneOS"
-	add("physical iOS bundle identity/platform", physical && info.Identifier != "", fmt.Sprintf("%q %v", info.Identifier, info.Platforms), "use an iphoneos product, not an iphonesimulator build")
+	add("physical iOS bundle identity/platform", len(info.Platforms) == 1 && info.Platforms[0] == "iPhoneOS" && info.Identifier != "", fmt.Sprintf("%q %v", info.Identifier, info.Platforms), "use an iphoneos product, not an iphonesimulator build")
 	executable := info.Executable
 	validExecutable := executable != "" && filepath.Base(executable) == executable && !strings.ContainsAny(executable, `/\\`) && executable != "." && executable != ".."
 	if validExecutable {
 		path := filepath.Join(options.app, executable)
 		metadata, err := os.Lstat(path)
-		validExecutable = err == nil && metadata.Mode().IsRegular()
-		if validExecutable {
+		if validExecutable = err == nil && metadata.Mode().IsRegular(); validExecutable {
 			binary, err := macho.Open(path)
-			validExecutable = err == nil
-			if err == nil {
+			if validExecutable = err == nil; err == nil {
 				validExecutable = binary.Cpu == macho.CpuArm64 && binary.Type == macho.TypeExec
 				binary.Close()
 			}
@@ -226,18 +216,12 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 	add("arm64 Mach-O executable", validExecutable, executable, "supply the existing physical arm64 product; doctor will not compile or replace it")
 	for _, purpose := range []struct{ name, value string }{{"camera", info.Camera}, {"microphone", info.Microphone}} {
 		declared := strings.TrimSpace(purpose.value) != ""
-		got := "not declared; feature not checked unless --require includes it"
-		if declared {
-			got = purpose.value
-		}
-		add(purpose.name+" purpose string", declared || !required[purpose.name], got, "add a specific purpose string in your normal build before enabling this feature; doctor does not edit bundles or request permission")
+		add(purpose.name+" purpose string", declared || !required[purpose.name], firstNonEmpty(map[bool]string{true: purpose.value}[declared], "not declared; feature not checked unless --require includes it"), "add a specific purpose string in your normal build before enabling this feature; doctor does not edit bundles or request permission")
 	}
 	if options.scheme != "" {
 		found := false
 		for _, group := range info.URLTypes {
-			for _, scheme := range group.Schemes {
-				found = found || scheme == options.scheme
-			}
+			found = found || slices.Contains(group.Schemes, options.scheme)
 		}
 		add("expected reminder/deep-link scheme", found, options.scheme, "build the app with the expected --url-scheme; notification authorization and tapping remain manual NOT RUN gates")
 	}

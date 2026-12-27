@@ -11,7 +11,43 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 const (
 	phoneID = "00000000-0000-4000-8000-000000000001"
@@ -21,27 +57,19 @@ const (
 func fixture(t *testing.T, name string) []byte {
 	t.Helper()
 	content, err := os.ReadFile(filepath.Join("testdata", name))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	return content
 }
 
-// rewrite decodes the devicectl fixture, lets edit change every device
-// entry, and encodes it again.
 func rewrite(t *testing.T, edit func(device map[string]any)) []byte {
 	t.Helper()
 	var report map[string]any
-	if err := json.Unmarshal(fixture(t, "devicectl-devices-xcode27.json"), &report); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, json.Unmarshal(fixture(t, "devicectl-devices-xcode27.json"), &report))
 	for _, d := range report["result"].(map[string]any)["devices"].([]any) {
 		edit(d.(map[string]any))
 	}
 	content, err := json.Marshal(report)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	return content
 }
 
@@ -53,23 +81,15 @@ var wantPhone = Device{
 
 func TestParseCoreDevicesXcode27(t *testing.T) {
 	devices, err := ParseCoreDevices(fixture(t, "devicectl-devices-xcode27.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(devices) != 2 {
-		t.Fatalf("got %d devices", len(devices))
-	}
+	mustErr(t, err)
+	mustErrIf(t, len(devices) != 2, "got %d devices", len(devices))
 	if !reflect.DeepEqual(devices[0], wantPhone) {
 		t.Fatalf("phone:\n got %+v\nwant %+v", devices[0], wantPhone)
 	}
 	sim := devices[1]
-	if sim.ID != simID || sim.Kind != Simulator || sim.UDID != simID || sim.Name != "iPhone 17 Pro" || sim.OSVersion != "26.5" || sim.Transport != "" {
-		t.Fatalf("simulator: %+v", sim)
-	}
+	mustErrIf(t, sim.ID != simID || sim.Kind != Simulator || sim.UDID != simID || sim.Name != "iPhone 17 Pro" || sim.OSVersion != "26.5" || sim.Transport != "", "simulator: %+v", sim)
 }
 
-// Xcode 15 to 26 write only the *Properties blocks, and a later Xcode is
-// to drop them; both shapes must read the same.
 func TestParseCoreDevicesEitherShape(t *testing.T) {
 	for name, edit := range map[string]func(map[string]any){
 		"deprecated blocks only": func(d map[string]any) { delete(d, "properties") },
@@ -81,9 +101,7 @@ func TestParseCoreDevicesEitherShape(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			devices, err := ParseCoreDevices(rewrite(t, edit))
-			if err != nil {
-				t.Fatal(err)
-			}
+			mustErr(t, err)
 			if !reflect.DeepEqual(devices[0], wantPhone) {
 				t.Fatalf("\n got %+v\nwant %+v", devices[0], wantPhone)
 			}
@@ -100,26 +118,18 @@ func TestParseCoreDevicesConnectedOverUSB(t *testing.T) {
 		p["connection"].(map[string]any)["state"] = "connected"
 		p["state"].(map[string]any)["developerModeStatus"] = map[string]any{"disabled": map[string]any{}}
 	}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	phone := devices[0]
-	if !phone.DDI || phone.Transport != USB || phone.State != "connected" || phone.DeveloperMode != "disabled" || phone.Ready() {
-		t.Fatalf("%+v", phone)
-	}
+	mustErrIf(t, !phone.DDI || phone.Transport != USB || phone.State != "connected" || phone.DeveloperMode != "disabled" || phone.Ready(), "%+v", phone)
 }
 
 func TestPhoneReadiness(t *testing.T) {
-	if !wantPhone.Ready() {
-		t.Fatal("a paired phone on the local network with Developer Mode on is ready, tunnel open or not")
-	}
+	mustErrIf(t, !wantPhone.Ready(), "a paired phone on the local network with Developer Mode on is ready, tunnel open or not")
 	devices, err := ParseCoreDevices(rewrite(t, func(d map[string]any) {
 		delete(d["connectionProperties"].(map[string]any), "transportType")
 		delete(d["properties"].(map[string]any)["connection"].(map[string]any), "transportType")
 	}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if devices[0].Transport != "" || devices[0].Ready() {
 		t.Fatalf("a phone devicectl cannot reach is not ready: %+v", devices[0])
 	}
@@ -130,13 +140,9 @@ func TestParseCoreDevicesUnknownReality(t *testing.T) {
 		delete(d["hardwareProperties"].(map[string]any), "reality")
 		delete(d["properties"].(map[string]any)["hardware"].(map[string]any), "reality")
 	}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, d := range devices {
-		if d.Kind != "" {
-			t.Errorf("%s: kind %q from a report without reality", d.ID, d.Kind)
-		}
+		mustErrLogIf(t, d.Kind != "", "%s: kind %q from a report without reality", d.ID, d.Kind)
 	}
 }
 
@@ -153,14 +159,10 @@ func TestParseCoreDevicesRejectsBadReports(t *testing.T) {
 
 func TestParseCoreDeviceApps(t *testing.T) {
 	apps, err := ParseCoreDeviceApps(fixture(t, "devicectl-apps.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want := []App{{ID: "dev.gofastr.chordharp", Name: "Chord Harp", Version: "0.1.0", Build: "1",
 		Path: "/private/var/containers/Bundle/Application/00000000-0000-4000-8000-0000000000AA/Chordharp.app"}}
-	if !reflect.DeepEqual(apps, want) {
-		t.Fatalf("\n got %+v\nwant %+v", apps, want)
-	}
+	mustErrIf(t, !reflect.DeepEqual(apps, want), "\n got %+v\nwant %+v", apps, want)
 	notOurs := `{"info":{"outcome":"success"},"result":{"apps":[{"bundleIdentifier":"com.example.store","builtByDeveloper":false}]}}`
 	if apps, err := ParseCoreDeviceApps([]byte(notOurs)); err != nil || len(apps) != 0 {
 		t.Fatalf("store app listed: %v %v", apps, err)
@@ -169,27 +171,18 @@ func TestParseCoreDeviceApps(t *testing.T) {
 
 func TestParseSimulators(t *testing.T) {
 	devices, err := ParseSimulators(fixture(t, "simctl-devices.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	want := []Device{{Platform: IOS, Kind: Simulator, ID: simID, UDID: simID, Name: "iPhone 17 Pro", Type: "iPhone",
 		Model: "iPhone 17 Pro", OSVersion: "26.5", State: "Booted", Available: true}}
-	if !reflect.DeepEqual(devices, want) {
-		t.Fatalf("\n got %+v\nwant %+v", devices, want)
-	}
-	if !devices[0].Ready() {
-		t.Error("a booted simulator is ready")
-	}
+	mustErrIf(t, !reflect.DeepEqual(devices, want), "\n got %+v\nwant %+v", devices, want)
+	mustErrLogIf(t, !devices[0].Ready(), "a booted simulator is ready")
 	mixed := `{"devices":{
 	  "com.apple.CoreSimulator.SimRuntime.watchOS-11-0":[{"udid":"W","name":"Watch","state":"Shutdown","isAvailable":true}],
 	  "com.apple.CoreSimulator.SimRuntime.iOS-18-2":[{"udid":"B","name":"iPad Air","state":"Shutdown","isAvailable":false,"deviceTypeIdentifier":"com.apple.CoreSimulator.SimDeviceType.iPad-Air-11-inch-M2"}]}}`
 	devices, err = ParseSimulators([]byte(mixed))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(devices) != 1 || devices[0].ID != "B" || devices[0].Type != "iPad" || devices[0].OSVersion != "18.2" || devices[0].Available || devices[0].Ready() {
-		t.Fatalf("%+v", devices)
-	}
+	mustErr(t, err)
+	mustErrIf(t, len(devices) != 1 || devices[0].ID != "B" || devices[0].Type != "iPad" || devices[0].OSVersion != "18.2" || devices[0].Available || devices[0].Ready(),
+		"%+v", devices)
 	if _, err := ParseSimulators([]byte(`{}`)); err == nil {
 		t.Error("accepted a report with no devices")
 	}
@@ -197,24 +190,16 @@ func TestParseSimulators(t *testing.T) {
 
 func TestParseSimulatorApps(t *testing.T) {
 	apps, err := ParseSimulatorApps(fixture(t, "simctl-listapps.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	var ids []string
 	for _, a := range apps {
 		ids = append(ids, a.ID)
-		if a.Version != "0.1.0" || a.Build != "1" || !strings.HasSuffix(a.Path, ".app") || a.Executable == "" {
-			t.Errorf("%+v", a)
-		}
+		mustErrLogIf(t, a.Version != "0.1.0" || a.Build != "1" || !strings.HasSuffix(a.Path, ".app") || a.Executable == "", "%+v", a)
 	}
-	if strings.Join(slices.Sorted(slices.Values(ids)), ",") != "dev.gofastr.chordharp,dev.gofastr.notesmobile" {
-		t.Fatalf("user apps: %v", ids)
-	}
+	mustErrIf(t, strings.Join(slices.Sorted(slices.Values(ids)), ",") != "dev.gofastr.chordharp,dev.gofastr.notesmobile", "user apps: %v", ids)
 }
 
 func TestParseADBDevices(t *testing.T) {
-	// The first line is recorded `adb devices -l` output from an API 35
-	// emulator; the others cover phones in each state adb reports.
 	listing := `List of devices attached
 emulator-5554          device product:sdk_gphone64_arm64 model:sdk_gphone64_arm64 device:emu64a transport_id:1
 R5CT0000000            device usb:1-1 product:p3sxxx model:SM_S918B device:dm3q transport_id:2
@@ -238,9 +223,7 @@ FEDCBA9876543210       no permissions (missing udev rules? user is in the plugde
 		{"0123456789ABCDEF", "unauthorized", "", Physical, USB},
 		{"FEDCBA9876543210", "no permissions (missing udev rules? user is in the plugdev group); see [http://developer.android.com/tools/device.html]", "", Physical, USB},
 	}
-	if len(devices) != len(want) {
-		t.Fatalf("got %d devices: %+v", len(devices), devices)
-	}
+	mustErrIf(t, len(devices) != len(want), "got %d devices: %+v", len(devices), devices)
 	for i, w := range want {
 		d := devices[i]
 		if (row{d.ID, d.State, d.Model, d.Kind, d.Transport}) != w {
@@ -250,11 +233,8 @@ FEDCBA9876543210       no permissions (missing udev rules? user is in the plugde
 			t.Errorf("%s: Ready() = %v", d.ID, d.Ready())
 		}
 	}
-	// Plain `adb devices`, as the CLI runs it.
 	plain := ParseADBDevices("List of devices attached\nemulator-5554\tdevice\nR5CT0000000\tunauthorized\n\n")
-	if len(plain) != 2 || plain[0].State != "device" || plain[1].State != "unauthorized" {
-		t.Fatalf("%+v", plain)
-	}
+	mustErrIf(t, len(plain) != 2 || plain[0].State != "device" || plain[1].State != "unauthorized", "%+v", plain)
 }
 
 func TestCompleteEmulatorProbe(t *testing.T) {
@@ -269,9 +249,7 @@ func TestCompleteEmulatorProbe(t *testing.T) {
 		"error\n\nqcom\n":     false,
 		"\n\nqcom\nextra\n":   false,
 	} {
-		if CompleteEmulatorProbe(out) != want {
-			t.Errorf("CompleteEmulatorProbe(%q) != %v", out, want)
-		}
+		mustErrLogIf(t, CompleteEmulatorProbe(out) != want, "CompleteEmulatorProbe(%q) != %v", out, want)
 	}
 }
 
@@ -284,15 +262,11 @@ func TestLooksLikeEmulator(t *testing.T) {
 		"\r\n\r\nvbox86\r\n": true,
 		"":                   false,
 	} {
-		if LooksLikeEmulator(out) != want {
-			t.Errorf("LooksLikeEmulator(%q) != %v", out, want)
-		}
+		mustErrLogIf(t, LooksLikeEmulator(out) != want, "LooksLikeEmulator(%q) != %v", out, want)
 	}
 }
 
 func TestParsePackages(t *testing.T) {
-	// Recorded from `pm list packages -3 --show-versioncode` on an API 35
-	// emulator.
 	out := "package:dev.gofastr.chordharp versionCode:1\r\npackage:com.callstack.agentdevice.imehelper versionCode:21036\r\n\r\n"
 	want := []App{{ID: "dev.gofastr.chordharp", Build: "1"}, {ID: "com.callstack.agentdevice.imehelper", Build: "21036"}}
 	if got := ParsePackages(out); !reflect.DeepEqual(got, want) {
@@ -300,8 +274,6 @@ func TestParsePackages(t *testing.T) {
 	}
 }
 
-// fakeTools answers each command from a table keyed by the command line.
-// A --json-output argument is filled from the table instead of stdout.
 type call struct {
 	out []byte
 	err error
@@ -360,9 +332,7 @@ func TestToolsListAndApps(t *testing.T) {
 		t.Fatalf("order:\n got %s\nwant %s", strings.Join(got, ","), want)
 	}
 	emulator := devices[3]
-	if emulator.OSVersion != "15" || emulator.Model != "sdk_gphone64_arm64" || !emulator.Ready() {
-		t.Fatalf("%+v", emulator)
-	}
+	mustErrIf(t, emulator.OSVersion != "15" || emulator.Model != "sdk_gphone64_arm64" || !emulator.Ready(), "%+v", emulator)
 	for _, d := range devices {
 		if !d.Ready() {
 			continue
@@ -374,14 +344,11 @@ func TestToolsListAndApps(t *testing.T) {
 	}
 	for _, line := range *ran {
 		for _, verb := range []string{" install", " uninstall", " launch", " boot", " pair", " reboot"} {
-			if strings.Contains(line, verb) {
-				t.Errorf("ran a command that changes a device: %s", line)
-			}
+			mustErrLogIf(t, strings.Contains(line, verb), "ran a command that changes a device: %s", line)
 		}
 	}
 }
 
-// One source failing must not hide the others.
 func TestToolsListKeepsOtherSources(t *testing.T) {
 	tools, _ := fakeTools(t, map[string]call{
 		"xcrun devicectl list devices --quiet --timeout 15": {err: errors.New("devicectl crashed")},
@@ -389,12 +356,8 @@ func TestToolsListKeepsOtherSources(t *testing.T) {
 		"adb devices -l":                                    {out: []byte("List of devices attached\n\n")},
 	})
 	devices, errs := tools.List(context.Background())
-	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "devicectl crashed") {
-		t.Fatalf("errs: %v", errs)
-	}
-	if len(devices) != 1 || devices[0].Kind != Simulator {
-		t.Fatalf("devices: %+v", devices)
-	}
+	mustErrIf(t, len(errs) != 1 || !strings.Contains(errs[0].Error(), "devicectl crashed"), "errs: %v", errs)
+	mustErrIf(t, len(devices) != 1 || devices[0].Kind != Simulator, "devices: %+v", devices)
 }
 
 func TestToolsWithoutADB(t *testing.T) {
@@ -415,14 +378,206 @@ func TestFindADB(t *testing.T) {
 		name = "adb.exe"
 	}
 	adb := filepath.Join(root, "platform-tools", name)
-	if err := os.MkdirAll(filepath.Dir(adb), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(adb, nil, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.MkdirAll(filepath.Dir(adb), 0o755))
+	mustErr(t, os.WriteFile(adb, nil, 0o755))
 	t.Setenv("ANDROID_HOME", root)
 	if got := FindADB(); got != adb {
 		t.Fatalf("FindADB() = %q", got)
+	}
+}
+
+var (
+	testPhone = Device{Platform: IOS, Kind: Physical, ID: "PHONE", Name: "Phone"}
+	testSim   = Device{Platform: IOS, Kind: Simulator, ID: "SIM", Name: "Sim"}
+	testEmu   = Device{Platform: Android, Kind: Emulator, ID: "emulator-5554", Name: "Emu"}
+)
+
+func TestLaunch(t *testing.T) {
+	tools, ran := fakeTools(t, map[string]call{
+		"xcrun devicectl device process launch --device PHONE --terminate-existing dev.example.notes": {},
+		"xcrun simctl launch --terminate-running-process SIM dev.example.notes":                       {},
+		"adb -s emulator-5554 shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER dev.example.notes": {
+			out: []byte("priority=0 preferredOrder=0\ndev.example.notes/.MainActivity\n")},
+		"adb -s emulator-5554 shell am start -S -W -n dev.example.notes/.MainActivity": {out: []byte("Status: ok\n")},
+	})
+	ctx := context.Background()
+	for _, d := range []Device{testPhone, testSim, testEmu} {
+		if err := tools.Launch(ctx, d, "dev.example.notes"); err != nil {
+			t.Errorf("%s: %v", d.Name, err)
+		}
+	}
+	if len(*ran) != 4 {
+		t.Fatalf("ran %q", *ran)
+	}
+}
+
+func TestLaunchAndroidFailures(t *testing.T) {
+	tools, _ := fakeTools(t, map[string]call{
+		"adb -s emulator-5554 shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER dev.example.gone": {
+			out: []byte("No activity found\n")},
+		"adb -s emulator-5554 shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER dev.example.notes": {
+			out: []byte("dev.example.notes/.MainActivity\n")},
+		"adb -s emulator-5554 shell am start -S -W -n dev.example.notes/.MainActivity": {out: []byte("Starting: Intent\nError: Activity class does not exist.\n")}})
+	ctx := context.Background()
+	if err := tools.Launch(ctx, testEmu, "dev.example.gone"); err == nil || !strings.Contains(err.Error(), "no launcher activity") {
+		t.Errorf("missing app: %v", err)
+	}
+	if err := tools.Launch(ctx, testEmu, "dev.example.notes"); err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("am error: %v", err)
+	}
+}
+
+func TestInstall(t *testing.T) {
+	tools, ran := fakeTools(t, map[string]call{
+		"xcrun devicectl device install app --device PHONE dist/Notes.app": {},
+		"xcrun simctl install SIM dist/Notes.app/":                         {},
+		"adb -s emulator-5554 install -r --no-incremental dist/notes.apk":  {out: []byte("Performing Streamed Install\nSuccess\n")},
+	})
+	ctx := context.Background()
+	for _, c := range []struct {
+		d    Device
+		path string
+	}{{testPhone, "dist/Notes.app"}, {testSim, "dist/Notes.app/"}, {testEmu, "dist/notes.apk"}} {
+		if err := tools.Install(ctx, c.d, c.path); err != nil {
+			t.Errorf("%s: %v", c.d.Name, err)
+		}
+	}
+	if len(*ran) != 3 {
+		t.Fatalf("ran %q", *ran)
+	}
+	for _, c := range []struct {
+		d    Device
+		path string
+	}{{testPhone, "dist/Notes.ipa"}, {testEmu, "dist/Notes.app"}, {testSim, "dist/notes.aab"}} {
+		if err := tools.Install(ctx, c.d, c.path); err == nil {
+			t.Errorf("%s accepted %s", c.d.Name, c.path)
+		}
+	}
+}
+
+func TestInstallAndroidFailure(t *testing.T) {
+	tools, _ := fakeTools(t, map[string]call{
+		"adb -s emulator-5554 install -r --no-incremental notes.apk": {out: []byte("Failure [INSTALL_FAILED_UPDATE_INCOMPATIBLE: signatures do not match]\n")},
+	})
+	err := tools.Install(context.Background(), testEmu, "notes.apk")
+	mustErrIf(t, err == nil || !strings.Contains(err.Error(), "UPDATE_INCOMPATIBLE"), "err = %v", err)
+}
+
+func TestUninstall(t *testing.T) {
+	tools, ran := fakeTools(t, map[string]call{
+		"xcrun devicectl device uninstall app --device PHONE dev.example.notes": {},
+		"xcrun simctl uninstall SIM dev.example.notes":                          {},
+		"adb -s emulator-5554 uninstall dev.example.notes":                      {out: []byte("Success\n")},
+		"adb -s emulator-5554 uninstall dev.example.gone":                       {out: []byte("Failure [DELETE_FAILED_INTERNAL_ERROR]\n")},
+	})
+	ctx := context.Background()
+	for _, d := range []Device{testPhone, testSim, testEmu} {
+		if err := tools.Uninstall(ctx, d, "dev.example.notes"); err != nil {
+			t.Errorf("%s: %v", d.Name, err)
+		}
+	}
+	if err := tools.Uninstall(ctx, testEmu, "dev.example.gone"); err == nil {
+		t.Error("adb Failure was not an error")
+	}
+	if len(*ran) != 4 {
+		t.Fatalf("ran %q", *ran)
+	}
+}
+
+func TestActionsRejectFlagLikeIDs(t *testing.T) {
+	tools, ran := fakeTools(t, map[string]call{})
+	ctx := context.Background()
+	for _, id := range []string{"", "-rf", "a b", `x"y`, "a/b"} {
+		mustErrLogIf(t, tools.Launch(ctx, testSim, id) == nil || tools.Uninstall(ctx, testSim, id) == nil,
+			"accepted %q", id)
+
+		if _, err := tools.Logs(ctx, testSim, App{ID: id}); err == nil {
+			t.Errorf("logs accepted %q", id)
+		}
+	}
+	if len(*ran) != 0 {
+		t.Fatalf("ran %q", *ran)
+	}
+}
+
+func TestLogs(t *testing.T) {
+	var many strings.Builder
+	for i := 0; i < LogLines+50; i++ {
+		many.WriteString("line\n")
+	}
+	tools, _ := fakeTools(t, map[string]call{
+		`xcrun simctl spawn SIM log show --last 10m --style compact --predicate process == "Notes"`: {out: []byte(many.String())},
+		"adb -s emulator-5554 shell pidof dev.example.notes":                                        {out: []byte("4242\n")},
+		"adb -s emulator-5554 logcat -d -t 400 --pid=4242":                                          {out: []byte("I GoLog: hello\n")},
+		"adb -s emulator-5554 shell pidof dev.example.idle":                                         {err: errors.New("exit status 1")},
+	})
+	ctx := context.Background()
+	out, err := tools.Logs(ctx, testSim, App{ID: "dev.example.notes", Path: "/sim/Notes.app"})
+	if err != nil || strings.Count(out, "\n") != LogLines {
+		t.Errorf("sim logs: %d lines, %v", strings.Count(out, "\n"), err)
+	}
+	if out, err := tools.Logs(ctx, testEmu, App{ID: "dev.example.notes"}); err != nil || out != "I GoLog: hello\n" {
+		t.Errorf("android logs: %q %v", out, err)
+	}
+	if _, err := tools.Logs(ctx, testEmu, App{ID: "dev.example.idle"}); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Errorf("idle app: %v", err)
+	}
+	if _, err := tools.Logs(ctx, testPhone, App{ID: "dev.example.notes"}); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("phone logs: %v", err)
+	}
+}
+
+func TestPhoneAppsReadAgainWhenEmpty(t *testing.T) {
+	full, err := os.ReadFile("testdata/devicectl-apps.json")
+	mustErr(t, err)
+	empty := []byte(`{"info":{"outcome":"success"},"result":{"apps":[]}}`)
+	reads := 0
+	tools := Tools{Exec: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		reads++
+		out := empty
+		if reads > 1 {
+			out = full
+		}
+		return nil, os.WriteFile(args[len(args)-1], out, 0o600)
+	}}
+	apps, err := tools.Apps(context.Background(), testPhone)
+	mustErrIf(t, err != nil || len(apps) == 0 || reads != 2, "apps %d, reads %d, err %v", len(apps), reads, err)
+	reads = 0
+	tools.Exec = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		reads++
+		return nil, os.WriteFile(args[len(args)-1], empty, 0o600)
+	}
+	if apps, err := tools.Apps(context.Background(), testPhone); err != nil || len(apps) != 0 || reads != 2 {
+		t.Fatalf("empty phone: apps %d, reads %d, err %v", len(apps), reads, err)
+	}
+}
+
+func TestIPhoneThatDoesNotAnswerIsTriedAgain(t *testing.T) {
+	defer func(d time.Duration) { unreachableRetry = d }(unreachableRetry)
+	unreachableRetry = time.Millisecond
+	dropped := errors.New("xcrun devicectl device process launch: exit status 1: ERROR: A connection to a remote process could not be established. (com.apple.dt.CoreDeviceError error 4000 (0xFA0))")
+	tries := 0
+	answers := 1
+	tools := Tools{Exec: func(_ context.Context, name string, args ...string) ([]byte, error) {
+		tries++
+		if tries <= answers {
+			return nil, dropped
+		}
+		return nil, nil
+	}}
+	if err := tools.Launch(context.Background(), testPhone, "dev.example.notes"); err != nil || tries != 2 {
+		t.Fatalf("after one drop: err %v, tries %d", err, tries)
+	}
+	tries, answers = 0, 2
+	err := tools.Uninstall(context.Background(), testPhone, "dev.example.notes")
+	mustErrIf(t, !errors.Is(err, ErrUnreachable) || tries != 2 || strings.Contains(err.Error(), "CoreDeviceError") || !strings.Contains(err.Error(), "Phone did not answer. Unlock it"),
+		"after two drops: err %v, tries %d", err, tries)
+	tries = 0
+	tools.Exec = func(context.Context, string, ...string) ([]byte, error) {
+		tries++
+		return nil, errors.New("exit status 1: ERROR: The application is not installed")
+	}
+	if err := tools.Launch(context.Background(), testPhone, "dev.example.notes"); err == nil || tries != 1 {
+		t.Fatalf("other failure: err %v, tries %d", err, tries)
 	}
 }

@@ -2628,7 +2628,7 @@ allowlist filtering and optional deduplication, head-unit back pops, 32-entry
 FIFO inbox eviction, `CarPlaySessionBridge` connect/disconnect lifecycles,
 reentrant disconnect/pop superseding, concurrent access, cancellation,
 permanent `teardown()` tombstones, and Go `AcceptService`/`DecodeResult` wire
-round-trips (`extension/car/ios_test.go`, `extension/car/testdata/main.swift`).
+round-trips (`extension/car/car_test.go`, `extension/car/testdata/main.swift`).
 Unmodified `GofastrCar.swift` and `CarTemplatePolicy.swift` compile cleanly
 alongside the bundled UIKit renderer against the iOS Simulator SDK with
 `-framework CarPlay` (`TestIOSCarCompileAgainstSDK`), and
@@ -3416,8 +3416,8 @@ GTK 4 widgets (zero cgo) in both main panes and modal sheets:
   markup never injects tags and URLs are never auto-linked; text is cleared
   when absent or on teardown.
 
-Portable unit tests in `render/linux/collections_test.go` and
-`render/nativeframe/hello_downgrade_test.go` cover table sorting (UTF-8 text,
+Portable unit tests in `render/linux/collections_query_test.go` and
+`render/nativeframe/model_core_test.go` cover table sorting (UTF-8 text,
 prefix ordering, signed `int64` numeric comparison with text fallback, stable
 tie-breaks in both directions), header cycling, disabled/busy/modal gating,
 grid column calculation, `SelectionMax`, stale-index safety, Pango markup
@@ -4147,7 +4147,7 @@ editing keys) are never hijacked in editable text entries or views, and
 shortcuts dispatch only to the active owning pane (content, detail or modal
 sheet) while no busy command, presentation or modal dialog blocks input.
 
-Portable unit tests in `render/linux/menu_test.go` verify wire JSON keys
+Portable unit tests in `render/linux/ui_views_test.go` verify wire JSON keys
 (`appMenu`, `actionId`, `shortcut`), `Screen.AppMenu` projection and filtering,
 GTK 4 accelerator conversion and GDK key-event matching, text-editing chord
 preservation, modal/busy/stale-screen guards, and end-to-end
@@ -5045,9 +5045,9 @@ invalid capabilities.
   editor leaves the destination editor's draft ownership intact.
 
 Node unit tests in `render/webview/form_controls_richtext.test.cjs`, Go
-HTTP/runtime Gallery integration tests in `render/webview/rendering_test.go`
+HTTP/runtime Gallery integration tests in `render/webview/webview_services_test.go`
 and `render/webview/webview_test.go`, headless Chromium refresh tests in
-`render/webview/refresh_browser_test.go`, draft ownership tests in `nativeui`,
+`render/webview/webview_internal_test.go`, draft ownership tests in `nativeui`,
 and synthetic profile alignment checks in `cmd/gofastr-native` cover these
 behaviors. Interactive browser,
 WebView2, WKWebView, Android WebView visual checks, and screen-reader checks
@@ -5495,7 +5495,7 @@ opened as an image, and a PDF showed its metadata and unavailable message.
 Closing the previews kept the selected note, unsaved body and editor focus.
 Physical keyboard and VoiceOver acceptance are NOT RUN.
 
-The AppKit PDF preview Swift fixture (`render/macos/pdf_test.go`) ran locally
+The AppKit PDF preview Swift fixture (`render/macos/pdf_print_test.go`) ran locally
 on Apple silicon (macOS 27.2.1) and runs in the `macOS desktop` CI job
 (`macos-26-arm64`). It compiles against the macOS SDK and exercises real
 `PDFKit` rasterization for minimal single-page, multi-page, and rotated PDFs,
@@ -6836,7 +6836,7 @@ and again before handing files to the continuation. If delivery times out,
 the desktop requests completion with the ticket ID. The runtime revokes an
 unclaimed batch or returns the recorded result without repeating the import.
 
-Portable unit tests (`files_portal_test.go`) check prompt-free availability
+Portable unit tests (`files_bookmarks_test.go`) check prompt-free availability
 discovery, `OpenFile`/`SaveFile`/`MultiPick` options and filters, race-free
 response handling, mismatched portal request paths, strict `file://` URI
 decoding, cancellation via `Request.Close`, ticket revocation, and end-to-end
@@ -6928,7 +6928,7 @@ selection changes, and an announcement when the status line changes,
 plus `Event.Window` Activate and Deactivate as the window gains and
 loses the keyboard focus.
 
-Unit tests (`accessibility_atspi_test.go`) check roles, state sets,
+Unit tests (`platform_linux_test.go`) check roles, state sets,
 interfaces, actions, the read-only refusal, slider values, text
 boundaries, extents
 at scales 1 and 2, tree navigation and hit testing, and the events a
