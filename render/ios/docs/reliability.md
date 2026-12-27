@@ -126,6 +126,6 @@ effects remain outside this bounded change.
 - Scope: `ios/reliability`.
 - Trigger: worker-pool replies can arrive after a same-revision mutation or canonical completion.
 - Approach: sequence snapshots per instance, fence reply adoption, defer only completion/leave snapshots.
-- Evidence: executable `reliability_test.go` plus optimized UIKit compilation and public client checks.
+- Evidence: executable `services_platform_test.go` plus optimized UIKit compilation and public client checks.
 - Next time: keep long-running mutations out of the snapshot dependency chain; never recover by reopening an editor.
 - Status: active; physical lifecycle/IME/VoiceOver acceptance is still unverified.

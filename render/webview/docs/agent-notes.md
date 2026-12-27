@@ -25,7 +25,7 @@ Service/live integration and stable parent acceptance selectors:
 - Scope: WebView row gestures and action disclosures.
 - Trigger: snap-back moved the summary from under a real pointer between down/up; the next gesture then started at an offscreen transformed coordinate.
 - Approach: disable the content transition while its row menu is open, retaining normal closed-menu snap-back and reduced-motion behavior.
-- Evidence: the computed-transform assertion in `internal/simtest/components_test.go` failed in both styles before the fix; 30 repetitions per style then passed with real CDP taps/swipes.
+- Evidence: the computed-transform assertion in `internal/simtest/screens_components_test.go` failed in both styles before the fix; 30 repetitions per style then passed with real CDP taps/swipes.
 - Next time: assert stationary targets as soon as actions are visible; do not hide moving hit areas with sleeps, retries, or scripted clicks.
 - Status: active.
 
@@ -33,7 +33,7 @@ Service/live integration and stable parent acceptance selectors:
 - Scope: WebView service settlement, foreground ownership and recorder cleanup.
 - Trigger: host performs may outlive browser activation; lost result receipts cannot safely repeat device operations.
 - Approach: use explicit library dialogs, opaque service IDs and fresh result request IDs; retain only completion recovery, and share `foreground.js` with files/presentations.
-- Evidence: `services.test.cjs` tests explicit calls, lost receipts, current revision/values, bounded recording, interruption and private playback; `services_test.go` exercises HTTP settlement.
+- Evidence: `services.test.cjs` tests explicit calls, lost receipts, current revision/values, bounded recording, interruption and private playback; `webview_services_test.go` exercises HTTP settlement.
 - Next time: keep host calls decoded, pass AbortSignals through host transport, and use selectors documented in `services-live.md` for parent browser E2E.
 - Status: active.
 
@@ -41,7 +41,7 @@ Service/live integration and stable parent acceptance selectors:
 - Scope: WebView live collection reads.
 - Trigger: a visible list's ten-second watch must not delay leave/action/close or overwrite a newer query/editor.
 - Approach: abort without awaiting, guard generation/query/instance twice, open a fresh read-only instance and replace collection rows; reconcile selection/scroll and hidden query/page values, and clear prior row operands.
-- Evidence: `live.test.cjs` covers retirement, stale reads, retry/cancel and nonblocking leave; `services_test.go` checks concurrent watch/leave over the HTTP boundary.
+- Evidence: `live.test.cjs` covers retirement, stale reads, retry/cancel and nonblocking leave; `webview_services_test.go` checks concurrent watch/leave over the HTTP boundary.
 - Next time: preserve the existing form/query nodes and close late unused open instances instead of routing live changes through editor replacement.
 - Status: active.
 
@@ -57,7 +57,7 @@ Service/live integration and stable parent acceptance selectors:
 - Scope: WebView serialization/checkpoint restoration.
 - Trigger: checkbox `value` is not its boolean; select defaultValue is not its selected baseline; readonly is editable protocol data, not disabled.
 - Approach: read `checked` and option `defaultSelected`; preserve optional empty toggles until interaction and wait for compositionend before checkpoint/query.
-- Evidence: `components.test.cjs` serialization and optional-empty tests; `components_test.go` HTTP validation/fallback coverage.
+- Evidence: `components.test.cjs` serialization and optional-empty tests; `webview_test.go` HTTP validation/fallback coverage.
 - Next time: preserve browser control semantics rather than mapping every control to `value/defaultValue`.
 - Status: active.
 
@@ -65,7 +65,7 @@ Service/live integration and stable parent acceptance selectors:
 - Scope: WebView HTML form fallback.
 - Trigger: forwarding action-only `row` into `App.Render` rejected the subsequent screen with 422.
 - Approach: re-render from the registered route without action operands, then retain allowed visible form values; disabled baseline remains server-owned.
-- Evidence: `components_test.go` native selection and row-menu fallback HTTP tests.
+- Evidence: `webview_test.go` native selection and row-menu fallback HTTP tests.
 - Next time: separate mutation operands from render query/form buffers.
 - Status: active.
 

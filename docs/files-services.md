@@ -852,7 +852,7 @@ add remote executable presentation or upload attachments to a server.
   picker. Fresh picker/export GUI acceptance is incomplete: Simulator coordinate
   control failed with `noWindowsAvailable`, and toolbar items were absent from
   the available accessibility tree. Do not count this as a provider-flow retest.
-- `examples/notes/notesnative/files_test.go` covers the public binding boundary,
+- `examples/notes/notesnative/collections_live_test.go` covers the public binding boundary,
   task identities, duplicate results, attachment persistence across restart,
   invalid input, and shared file/presentation ownership. Renderer tests also
   exercise Swift DTOs/bounded I/O and browser settlement/recovery.

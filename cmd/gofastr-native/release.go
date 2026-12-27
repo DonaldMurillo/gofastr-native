@@ -117,6 +117,7 @@ type iosSigning struct {
 	forRun                                  bool
 }
 
+// releaseOptions is the validated profile and signing configuration.
 type releaseOptions struct {
 	profile     string
 	buildNumber int
@@ -125,7 +126,8 @@ type releaseOptions struct {
 	bundletool  string
 	android     androidSigning
 	ios         iosSigning
-	phone       bool
+	// phone preserves --platform android-device for diagnostics and reports.
+	phone bool
 }
 
 func (o releaseOptions) release() bool { return o.profile == profileRelease }
@@ -428,6 +430,10 @@ func isDebugKeystore(path string) bool {
 	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
+// inside reports whether path is dir or below it, lexically or after
+// resolving symlinks. Missing suffixes must use the same resolved ancestors
+// as existing paths (notably /var -> /private/var on macOS). Resolution errors
+// fail closed because this guards signing inputs from output cleanup.
 func inside(dir, path string) bool {
 	within := func(dir, path string) bool {
 		rel, err := filepath.Rel(dir, path)
@@ -451,6 +457,9 @@ func inside(dir, path string) bool {
 	return err != nil || within(dir, path)
 }
 
+// resolveExistingPath resolves the deepest existing ancestor and preserves any
+// missing suffix. A dangling link or inaccessible ancestor is an error, rather
+// than evidence that an input is safely outside the output directory.
 func resolveExistingPath(path string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved, nil
@@ -467,14 +476,25 @@ func resolveExistingPath(path string) (string, error) {
 	}
 }
 
+// redactWriter replaces secret values in everything a release build
+// prints. The tools never echo passwords; this is the backstop.
+//
+// Child processes write in arbitrary chunks, so a secret can arrive split
+// across Write calls. The writer holds back only the bytes that could still
+// be the start of a secret, plus up to longest-1 bytes of already decided
+// context so an occurrence that began in an earlier chunk is still found.
+// Every byte covered by any occurrence of any secret, overlapping ones
+// included, is replaced; each covered run prints as one "[redacted]".
+// Call Flush when the output ends to release the held-back tail.
+// It is safe for concurrent use by a command's stdout and stderr.
 type redactWriter struct {
 	mu      sync.Mutex
 	w       io.Writer
-	secrets []string
+	secrets []string // nonempty, distinct, longest first
 	maxLen  int
-	buf     []byte
-	decided int
-	inRun   bool
+	buf     []byte // context (already decided) followed by undecided bytes
+	decided int    // buf[:decided] is context that was already written
+	inRun   bool   // the last decided byte was redacted
 }
 
 const redactedMark = "[redacted]"
@@ -527,6 +547,7 @@ func (w *redactWriter) emit(final bool) error {
 	}
 	var out []byte
 	out, w.inRun = redactRange(nil, w.buf, w.decided, hold, w.secrets, w.inRun)
+	// Keep longest-1 bytes of decided context before the undecided tail.
 	start := max(0, hold-(w.maxLen-1))
 	w.buf = append(w.buf[:0], w.buf[start:]...)
 	w.decided = hold - start
@@ -537,6 +558,8 @@ func (w *redactWriter) emit(final bool) error {
 	return err
 }
 
+// holdFrom returns the first index at or after from where buf's remainder
+// is a proper prefix of some secret: those bytes could still become one.
 func holdFrom(buf []byte, from int, secrets []string) int {
 	for j := max(from, len(buf)-len(secrets[0])+1); j < len(buf); j++ {
 		rest := buf[j:]
@@ -549,6 +572,9 @@ func holdFrom(buf []byte, from int, secrets []string) int {
 	return len(buf)
 }
 
+// redactRange appends buf[from:to] to dst with every byte that any secret
+// occurrence in buf covers replaced. inRun says whether the byte before
+// from was redacted, so a run split across calls prints one marker.
 func redactRange(dst, buf []byte, from, to int, secrets []string, inRun bool) ([]byte, bool) {
 	if from >= to {
 		return dst, inRun
@@ -600,6 +626,9 @@ func secretValues(names ...string) []string {
 	return values
 }
 
+// redactedError is an error whose text had a secret removed. It answers
+// errors.Is for the original chain (so context.Canceled still maps to
+// exit 130) but has no Unwrap, so errors.As cannot reach the original text.
 type redactedError struct {
 	msg  string
 	orig error
@@ -634,7 +663,7 @@ func redactOutput(r *runner, secrets []string) func(*error) {
 
 type reportCheck struct {
 	Name   string `json:"name"`
-	Status string `json:"status"`
+	Status string `json:"status"` // PASS, FAIL, NOT RUN
 	Detail string `json:"detail,omitempty"`
 }
 

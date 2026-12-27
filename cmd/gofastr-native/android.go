@@ -700,6 +700,8 @@ func unpackAAR(aar, dst string) error {
 	return nil
 }
 
+// mkRoot creates dst and opens it as an os.Root: entry names from the
+// archive are written through it, so none can escape.
 func mkRoot(dst string) (*os.Root, error) {
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return nil, err
@@ -885,8 +887,15 @@ func firstEnv(keys ...string) string {
 func isDir(p string) bool      { st, err := os.Stat(p); return err == nil && st.IsDir() }
 func fileExists(p string) bool { st, err := os.Stat(p); return err == nil && !st.IsDir() }
 
+// linknameExempt lists packages that must reach into the standard library
+// with //go:linkname on Android. github.com/wlynxg/anet, which pion's
+// WebRTC stack uses, replaces net.Interfaces: Android 11+ forbids the
+// netlink socket the standard library opens. Go 1.23+ refuses such links
+// unless the linker gets -checklinkname=0.
 var linknameExempt = []string{"github.com/wlynxg/anet"}
 
+// androidLinknameFlags returns -checklinkname=0 only when the bound
+// packages depend on an exempt package, so other apps keep the check.
 func androidLinknameFlags(r *runner, packages []string) ([]string, error) {
 	probe := *r
 	probe.env = append(append([]string(nil), r.env...), "GOOS=android", "GOARCH=arm64", "CGO_ENABLED=1")

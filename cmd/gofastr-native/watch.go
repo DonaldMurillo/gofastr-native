@@ -19,24 +19,35 @@ import (
 	"time"
 )
 
+// stamp is what a poll compares. A save by rename changes the set or the
+// stamp, so editors that replace files are seen too.
 type stamp struct {
 	size int64
 	mod  int64
 	mode fs.FileMode
 }
 
+// watchSet is the polled input of one app. Directories are read
+// non-recursively on every poll, so a new file in a watched package is
+// seen without recomputing the set. Embed patterns are matched against the
+// package directory on every poll, so a new file a pattern would embed,
+// even one in a new subdirectory, is seen the same way.
 type watchSet struct {
-	dirs       []string
-	files      []string
-	embeds     []embedTree
-	exclude    []string
-	screenshot string
+	dirs       []string    // package directories, sorted
+	files      []string    // embedded files, go.mod and go.sum, sorted
+	embeds     []embedTree // //go:embed patterns, sorted
+	exclude    []string    // build output directories
+	screenshot string      // absolute capture destination, if configured
 }
 
+// embedTree is one //go:embed pattern of one package. A poll reads only
+// the directories the pattern can reach: each path element is matched with
+// path.Match, and a matched directory is taken whole, as go:embed does.
+// Symbolic links are never followed.
 type embedTree struct {
-	dir     string
-	pattern string
-	all     bool
+	dir     string // package directory
+	pattern string // slash-separated, without the all: prefix
+	all     bool   // all: keeps names starting with . or _ inside matched directories
 }
 
 func (w watchSet) equal(other watchSet) bool {

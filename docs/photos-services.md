@@ -177,9 +177,9 @@ or broad photo-library purpose key is added by this feature.
 `device/photos/photos_test.go` checks the pure content/limit policy.
 `nativeui/runtime_photos_test.go` exercises capability separation, the real
 command envelope, validation, cancellation, and duplicate outcomes.
-`examples/notes/notesnative/photos_test.go` exercises the public binding and
+`examples/notes/notesnative/collections_live_test.go` exercises the public binding and
 private photo persistence across restart without changing the note.
-`internal/simtest/photos_test.go` exercises actual image normalization, attachment/export
+`internal/simtest/files_media_test.go` exercises actual image normalization, attachment/export
 bytes, camera chooser hints, cancellation, invalid images, and large text in
 Chromium through the in-memory bridge for both platform styles.
 

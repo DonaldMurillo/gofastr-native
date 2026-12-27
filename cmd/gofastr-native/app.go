@@ -47,44 +47,89 @@ const (
 
 // app is everything the templates and steps need to know about the app.
 type app struct {
-	PkgPath, PkgName, Prefix, JavaPkg, JavaClass               string
-	ID, Name, Exe, Version, Build                              string
-	VersionCode, MinSDK, TargetSDK                             int
-	MinOS, MacMinOS, Scheme, Origin, Host, HostTemplate        string
-	Icon, IOSPrivacyManifest, Renderer                         string
-	IOSNonExemptEncryption                                     bool
-	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme       string
-	AppLinkHosts                                               []string
-	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE   bool
-	AndroidNFC, AndroidSteps, Calendar, Location, Widgets      bool
-	SignInWithApple, Push, AndroidGeofences                    bool
-	AndroidBackgroundLocation, Contacts                        bool
-	CalendarUsage, BiometricUsage, LocationUsage               string
-	PhotoLibraryUsage, PushConfig, PushLibraries               string
-	LibraryPermissions, LibraryComponents, LibraryQueries      string
-	PlayBillingConfig, PlayBillingLibs                         string
+	PkgPath string // import path gomobile binds
+	PkgName string // Go package name
+
+	Prefix    string // Objective-C/Swift name prefix gomobile derives (Notesmobile)
+	JavaPkg   string // Java package of the bindings (notesmobile)
+	JavaClass string // Java class holding the package functions (Notesmobile)
+
+	ID      string // bundle id / application id
+	Name    string // what the home screen shows
+	Exe     string // iOS bundle executable
+	Version string
+	Build   string
+
+	VersionCode int
+	MinOS       string
+	MacMinOS    string // LSMinimumSystemVersion of a macOS build
+	MinSDK      int
+	TargetSDK   int
+
+	Scheme                 string
+	Origin                 string
+	Host                   string
+	HostTemplate           string
+	Icon                   string // absolute path of a square PNG app icon (macOS, iOS)
+	IOSPrivacyManifest     string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
+	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
+	Renderer               string
+
+	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme     string
+	AppLinkHosts                                             []string
+	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
+	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
+	SignInWithApple, Push, AndroidGeofences                  bool
+	AndroidBackgroundLocation, Contacts                      bool
+	CalendarUsage, BiometricUsage, LocationUsage             string
+	// PhotoLibraryUsage opts into the iOS library prompt for album browsing.
+	PhotoLibraryUsage string
+	// PushConfig is google-services.json and PushLibraries the directory
+	// push-libraries filled; both set enables FCM push on Android.
+	PushConfig                                                 string
+	PushLibraries                                              string
+	LibraryPermissions                                         string // merged Android library manifest entries
+	LibraryComponents                                          string
+	LibraryQueries                                             string
+	PlayBillingConfig                                          string
+	PlayBillingLibs                                            string
 	PlayBilling                                                playBillingConfig
-	ARCoreAAR, AndroidMapConfig, HealthRationale               string
+	ARCoreAAR                                                  string
+	AndroidMapConfig                                           string
+	HealthRationale                                            string
 	AndroidDocumentScan                                        bool
 	OAuthRedirect                                              androidOAuthRedirect
 	AndroidPasskeysRPIDs, IOSPasskeysRPIDs, IOSBonjourServices []string
 	IOSLocalNetworkUsage                                       string
-	IOSExtensionUsage                                          []iosPlistString
+	IOSExtensionUsage                                          []iosPlistString // extension purpose strings; see mergeIOSExtensionPlist
 	androidMapConfig                                           string
 	healthRationaleJava                                        []byte
-	ARCoreComponents, AppGroup                                 string
+	ARCoreComponents                                           string
+	AppGroup                                                   string
 	AndroidBackgroundAudio, PictureInPicture                   bool
-	BackgroundRefresh                                          bool
-	AndroidBackgroundJobs                                      []androidJobDeclaration
-	Extensions                                                 []compiledExtension
-	NotificationAreaIcon                                       bool
-	WebViewFeatures                                            []string
-	Profile                                                    string
-	Debuggable, DebugTrace                                     bool
-	ABIs                                                       []string
-	IOSPlatform, IOSSupportedPlatform                          string
-	IOSDevice                                                  bool
-	IOSBuildMetadata                                           iosBuildMetadata
+	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
+	// service on Android, that calls the bound package's
+	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
+	// CancelBackgroundRefresh().
+	BackgroundRefresh     bool
+	AndroidBackgroundJobs []androidJobDeclaration
+	Extensions            []compiledExtension
+	// NotificationAreaIcon enables the Windows host's shell icon.
+	NotificationAreaIcon bool
+	// WebViewFeatures are the browser features ("camera", "geolocation")
+	// that WebView adapters in the app declare. Android WebView builds only.
+	WebViewFeatures []string
+
+	// Build profile (release.go). The defaults reproduce the debug,
+	// simulator output every template rendered before profiles existed.
+	Profile              string           // debug or release
+	Debuggable           bool             // WebView inspection hooks compiled in
+	DebugTrace           bool             // opt-in tracing in instrumented debug native apps
+	ABIs                 []string         // Android ABIs packaged
+	IOSPlatform          string           // DTPlatformName: iphonesimulator or iphoneos
+	IOSSupportedPlatform string           // CFBundleSupportedPlatforms: iPhoneSimulator or iPhoneOS
+	IOSDevice            bool             // physical-device Info.plist keys
+	IOSBuildMetadata     iosBuildMetadata // Xcode/SDK DT* Info.plist keys for device builds
 }
 
 var (

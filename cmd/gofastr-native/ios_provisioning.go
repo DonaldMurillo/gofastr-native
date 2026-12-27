@@ -260,6 +260,10 @@ const (
 	entAssociatedDomains = "com.apple.developer.associated-domains"
 )
 
+// deviceEntitlements builds the entitlements for one bundle. Only the app
+// gets keychain-access-groups: without it an extension's default
+// Keychain group is its own identifier, so it cannot read the app's
+// private items.
 func deviceEntitlements(p provisioningProfile, bundleID, teamID, appGroup string, keychain bool) entitlementSet {
 	e := entitlementSet{entApplicationID: p.Prefix + "." + bundleID, entTeamID: teamID, entGetTaskAllow: p.GetTaskAllow}
 	if p.kind() == profileAppStore && p.BetaReportsActive {

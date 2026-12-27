@@ -229,6 +229,10 @@ func inspectProfiles() []inspectProfile {
 	return profiles
 }
 
+// The only capability names, reply codes and field kinds a report may
+// echo. They mirror nativeui's built-in capabilities, the codes its trace
+// accepts and the field kinds validateFields accepts. Anything else becomes
+// "other" or is dropped.
 var (
 	inspectCapabilities = func() []string {
 		var names []string
@@ -692,6 +696,10 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	return results, stopped, nil
 }
 
+// inspectReadResult reads the harness result with a size limit and checks
+// every field against the redaction contract. A result that breaks it is
+// discarded whole: app code shares the harness process and could have
+// written the file.
 func inspectReadResult(path string, profiles []inspectProfile, registry bool) ([]inspectResult, *inspectFailure) {
 	file, err := os.Open(path)
 	if err != nil {

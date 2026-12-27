@@ -18,8 +18,14 @@ import (
 	"time"
 )
 
+// The Android release path. Passwords never appear in an argument, the
+// runner environment, a file or the output: every tool reads them from the
+// owner's environment variables (apksigner env:NAME, keytool and jarsigner
+// -storepass:env NAME).
+
+// keystoreCert is the public half of the owner's release key.
 type keystoreCert struct {
-	sha256  string
+	sha256  string // lowercase hex of the DER certificate, as apksigner prints it
 	subject string
 	expires time.Time
 }
