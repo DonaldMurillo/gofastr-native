@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	osArchTestSuffix = regexp.MustCompile(`_(linux|darwin|windows|unix|bsd|freebsd|openbsd|netbsd|amd64|arm64|386|wasm)_test\.go$`)
+	osArchTestSuffix = regexp.MustCompile(`_(aix|android|darwin|dragonfly|freebsd|illumos|ios|js|linux|netbsd|openbsd|plan9|solaris|unix|wasip1|windows|bsd|386|amd64|arm|arm64|loong64|mips|mips64|mips64le|mipsle|ppc64|ppc64le|riscv64|s390x|wasm)_test\.go$`)
 	goDirectiveLine  = regexp.MustCompile(`^//(go:|gofastr:|nolint|line |export | ?\+build)`)
 )
 
@@ -282,7 +282,7 @@ func checkTreeRatios(trees map[string]*treeLineStats) []Finding {
 
 var testFileCapBaseline = map[string]int{
 	"cmd/gofastr-native": 21,
-	"nativeui":           94,
+	"nativeui":           93,
 	"render/android":     6,
 	"render/desktop":     6,
 	"render/ios":         8,

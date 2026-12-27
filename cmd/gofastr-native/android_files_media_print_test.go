@@ -1368,7 +1368,11 @@ public final class AndroidMediaPickerChecks {
         byte[][] wantBytes = {JPG, PNG, WEBP, MP4, MOV, WEBM};
         for (int i = 0; i < 6; i++) check(wantNames[i].equals(b.files.get(i).name) && Arrays.equals(wantBytes[i], b.files.get(i).data.toByteArray()), "item " + i);
         JSONArray items = res.optJSONObject("media").optJSONArray("items");
-        check(items.length() == 6 && items.optJSONObject(0).optInt("width", 0) == 16 && items.optJSONObject(1).optInt("height", 0) == 10 && items.optJSONObject(2).optInt("width", 0) == 256 && items.optJSONObject(3).optLong("durationMillis", 0) == 4200, "meta");
+        check(items.length() == 6, "6 metadata items");
+        check(items.optJSONObject(0).optInt("width", 0) == 16 && items.optJSONObject(0).optInt("height", 0) == 12, "jpg dims");
+        check(items.optJSONObject(1).optInt("width", 0) == 14 && items.optJSONObject(1).optInt("height", 0) == 10, "png dims");
+        check(items.optJSONObject(2).optInt("width", 0) == 256 && items.optJSONObject(2).optInt("height", 0) == 128, "webp dims");
+        check(items.optJSONObject(3).optLong("durationMillis", 0) == 4200 && items.optJSONObject(3).optInt("width", 0) == 1920 && items.optJSONObject(3).optInt("height", 0) == 1080, "mp4 meta");
         p.settled("mixed-1"); return res;
     }
     static byte[] ftyp(String maj, String... c) {

@@ -111,6 +111,12 @@ func TestUIKitFailedActionKeepsTheScreenUsable(t *testing.T) {
 	requireTokens(t, native, "unexpected reason to block the screen", allowed...)
 }
 
+// TestUIKitViewRefreshSurvivesDisappear pins the view-screen read flag.
+// refreshViewTree sets viewLoading and only its reply clears it, but
+// disappearing or suspending bumps revision, which drops that reply. Unless
+// those paths clear viewLoading, startWatch never runs again on that screen.
+// The dropped read is also repeated on the next appearance, because Go may
+// already hold the viewport it carried.
 func TestUIKitViewRefreshSurvivesDisappear(t *testing.T) {
 	native := readSource(t, Sources, "GofastrNative.swift")
 	requireTokens(t, swiftMethodBody(t, native, "private func startWatch("), "live watch must wait for an in-flight view read", "!viewLoading")

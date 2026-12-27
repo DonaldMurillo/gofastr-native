@@ -691,6 +691,8 @@ public final class OpenGateCheck {
 	}
 }
 
+// A watch sent while an open is pending names the instance that open replaces.
+// Go refuses it, and the refusal's message used to stay on the screen.
 func TestAndroidWatchWaitsForPendingOpen(t *testing.T) {
 	source := strings.ReplaceAll(readAndroidSrc(t, "GofastrActivity.java"), "\r\n", "\n")
 	_, watch, ok := strings.Cut(source, "private void watch(Frame f) {")
