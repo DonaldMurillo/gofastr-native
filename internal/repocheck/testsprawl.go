@@ -18,9 +18,14 @@ const (
 	smallTestFileLines  = 150
 	mergeableSuiteLines = 600
 	maxRepoTestFiles    = 350
+	maxProdCommentBps   = 820
+	maxTestCommentBps   = 100
 )
 
-var osArchTestSuffix = regexp.MustCompile(`_(linux|darwin|windows|unix|bsd|freebsd|openbsd|netbsd|amd64|arm64|386|wasm)_test\.go$`)
+var (
+	osArchTestSuffix = regexp.MustCompile(`_(linux|darwin|windows|unix|bsd|freebsd|openbsd|netbsd|amd64|arm64|386|wasm)_test\.go$`)
+	goDirectiveLine  = regexp.MustCompile(`^//(go:|gofastr:|nolint|line |export | ?\+build)`)
+)
 
 type testFileMetrics struct {
 	name  string
@@ -33,12 +38,16 @@ type pkgTestStats struct {
 }
 
 type treeLineStats struct {
-	prodLines int
-	testLines int
+	prodLines    int
+	testLines    int
+	prodComments int
+	testComments int
+	prodNonBlank int
+	testNonBlank int
 }
 
 // checkTestSprawl enforces per-package test-file caps, blocks new small
-// drive-by sibling test files, and ratchets test-to-prod line ratios.
+// drive-by sibling test files, and ratchets test-to-prod and comment ratios.
 func checkTestSprawl(root string, files []string) []Finding {
 	pkgs := map[string]*pkgTestStats{}
 	trees := map[string]*treeLineStats{}
@@ -53,12 +62,14 @@ func checkTestSprawl(root string, files []string) []Finding {
 			continue
 		}
 		lines := countGoLines(data)
+		comments, nonBlank := countGoComments(data)
+		isTest := strings.HasSuffix(rel, "_test.go")
 		top := topTree(rel)
-		addTreeLines(trees, ".", strings.HasSuffix(rel, "_test.go"), lines)
+		addTreeLines(trees, ".", isTest, lines, comments, nonBlank)
 		if top != "." {
-			addTreeLines(trees, top, strings.HasSuffix(rel, "_test.go"), lines)
+			addTreeLines(trees, top, isTest, lines, comments, nonBlank)
 		}
-		if !strings.HasSuffix(rel, "_test.go") {
+		if !isTest {
 			continue
 		}
 		totalTestFiles++
@@ -75,6 +86,7 @@ func checkTestSprawl(root string, files []string) []Finding {
 		})
 	}
 	findings = append(findings, checkTreeRatios(trees)...)
+	findings = append(findings, checkCommentRatios(trees["."])...)
 	return findings
 }
 
@@ -106,7 +118,21 @@ func topTree(rel string) string {
 	return dir
 }
 
-func addTreeLines(trees map[string]*treeLineStats, key string, isTest bool, lines int) {
+func countGoComments(data []byte) (comments, nonBlank int) {
+	for raw := range bytes.Lines(data) {
+		line := bytes.TrimLeft(raw, " \t\r\n")
+		if len(line) == 0 {
+			continue
+		}
+		nonBlank++
+		if bytes.HasPrefix(line, []byte("//")) && !goDirectiveLine.Match(line) {
+			comments++
+		}
+	}
+	return comments, nonBlank
+}
+
+func addTreeLines(trees map[string]*treeLineStats, key string, isTest bool, lines, comments, nonBlank int) {
 	st := trees[key]
 	if st == nil {
 		st = &treeLineStats{}
@@ -114,9 +140,37 @@ func addTreeLines(trees map[string]*treeLineStats, key string, isTest bool, line
 	}
 	if isTest {
 		st.testLines += lines
+		st.testComments += comments
+		st.testNonBlank += nonBlank
 	} else {
 		st.prodLines += lines
+		st.prodComments += comments
+		st.prodNonBlank += nonBlank
 	}
+}
+
+func checkCommentRatios(st *treeLineStats) []Finding {
+	if st == nil {
+		return nil
+	}
+	var out []Finding
+	if st.prodNonBlank >= 1000 && st.prodComments*10000/st.prodNonBlank > maxProdCommentBps {
+		out = append(out, Finding{
+			File: ".",
+			Rule: "comment-ratio",
+			Hint: fmt.Sprintf("production comment ratio %.2f%% exceeds %.2f%% ceiling",
+				float64(st.prodComments*10000/st.prodNonBlank)/100, float64(maxProdCommentBps)/100),
+		})
+	}
+	if st.testNonBlank >= 1000 && st.testComments*10000/st.testNonBlank > maxTestCommentBps {
+		out = append(out, Finding{
+			File: ".",
+			Rule: "comment-ratio",
+			Hint: fmt.Sprintf("test comment ratio %.2f%% exceeds %.2f%% ceiling",
+				float64(st.testComments*10000/st.testNonBlank)/100, float64(maxTestCommentBps)/100),
+		})
+	}
+	return out
 }
 
 func recordPkgTestFile(pkgs map[string]*pkgTestStats, rel string, data []byte, lines int) {
