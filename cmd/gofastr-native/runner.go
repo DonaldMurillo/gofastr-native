@@ -48,6 +48,8 @@ func (r *runner) header(desc string) {
 }
 
 func (r *runner) command(name string, args ...string) *exec.Cmd {
+	// Call the SDK's Java entry points directly on Windows. This also avoids
+	// cmd.exe reparsing paths and arguments containing spaces or metacharacters.
 	if runtime.GOOS == "windows" {
 		switch strings.ToLower(filepath.Base(name)) {
 		case "d8.bat":
@@ -61,6 +63,8 @@ func (r *runner) command(name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(r.ctx, name, args...)
 	cmd.Dir = r.dir
 	cmd.Env = append(os.Environ(), r.env...)
+	// A child that keeps its pipes open after exit (a simulator helper,
+	// an emulator it forked) must not wedge Wait.
 	cmd.WaitDelay = 5 * time.Second
 	return cmd
 }

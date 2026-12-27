@@ -143,9 +143,14 @@ func newPreviewServer(addr net.Addr, shell previewShellOptions) (*previewServer,
 	return s, nil
 }
 
-func (s *previewServer) URL() string              { return s.origin + previewShellPath }
+func (s *previewServer) URL() string { return s.origin + previewShellPath }
+
+// ownHost reports whether a request is addressed to this server. Checking
+// Host blocks DNS rebinding: a page on another name that resolves to
+// 127.0.0.1 still sends its own name.
 func (s *previewServer) ownHost(host string) bool { return host == s.host }
-func (s *previewServer) ownOrigin(o string) bool  { return o == s.origin }
+
+func (s *previewServer) ownOrigin(o string) bool { return o == s.origin }
 
 func (s *previewServer) currentTarget() (*url.URL, string) {
 	s.mu.Lock()

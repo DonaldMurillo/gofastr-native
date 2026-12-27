@@ -134,7 +134,7 @@ contract.
 `go test ./device/widgets ./nativeui ./render/ios` checks the Go validators,
 capability gating, registered-route resolution, and explicit non-committing
 action admission. Controlled JDK 17 JVM fixture tests in
-`cmd/gofastr-native/android_widget_actions_test.go` compile unmodified
+`cmd/gofastr-native/android_ui_components_test.go` compile unmodified
 `HomeWidget.java` and extracted `GofastrActivity` launch and handshake logic
 against stubbed Android APIs to verify 1-to-3 action rendering, hidden unused
 slots, invalid-publish state preservation, cold and warm rejection of unverified

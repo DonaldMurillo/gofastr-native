@@ -99,7 +99,7 @@ go test ./render/webview ./extensions/media ./nativeui
 
 `rendering.test.cjs` executes the real bundled descriptor through the generic
 host: mount/update/dispose, payload/route security, audio cleanup, required/omitted
-support, dirty navigation, IME, and inline refresh. `rendering_test.go` exercises
+support, dirty navigation, IME, and inline refresh. `webview_services_test.go` exercises
 full/partial config, no legacy SSR fallback, selected module metadata, and
 required support at the HTTP command boundary. Dependency-free Node DOM tests
 are not Chromium, WKWebView, VoiceOver, real-device audio, or hardware IME

@@ -260,7 +260,7 @@ with `nativeui: invalid command`.
 
 Verification for `table/v1`, `grid/v1`, and `rich-text/v1` covers Go
 `RenderJSON` wire-key pinning, `nativeui.Runtime` admission, executable Swift
-Foundation checks (`table_grid_richtext_test.go`), `inspect` profile
+Foundation checks (`controls_collections_test.go`), `inspect` profile
 alignment, and optimized iOS simulator dylib compilation. A Mac Catalyst
 regression checks that a refresh can replace a preselected grid with a flat
 list of 129 rows and that tapping the last row pushes its destination.
@@ -316,7 +316,7 @@ tree because the empty message is a real cell; background/zero-row footer labels
 did not suffice. Public compose/share tab symbols now map to actual SF Symbols.
 See [measured acceptance and limits](../../../docs/design/mobile-components.md#verification).
 For `number-field/v1`,
-`secure-text-field/v1`, `slider/v1`, and `progress/v1`, `form_controls_test.go`
+`secure-text-field/v1`, `slider/v1`, and `progress/v1`, `controls_collections_test.go`
 exercises Go-marshaled Gallery screens in executable Foundation Swift checks.
 It also checks byte-distinct secure edits, validation and unknown action
 settlement, and preflight rejection of a route that Go refuses after a
@@ -351,7 +351,7 @@ is deferred.
 - Scope: UIKit components/navigation.
 - Trigger: optional typed controls and tab stacks extend an existing editor host.
 - Approach: preserve controls, correlate by stable IDs, and persist routes only.
-- Evidence: `components_test.go` executes Foundation checks and compiles optimized UIKit.
+- Evidence: `composer_components_test.go` executes Foundation checks and compiles optimized UIKit.
 - Next time: avoid naming a subclass property `tabs`; iOS 18 added `UITabBarController.tabs`.
 - Status: active; actual touch/VoiceOver/IME acceptance remains unverified.
 
@@ -359,6 +359,6 @@ is deferred.
 - Scope: UIKit collection queries/actions.
 - Trigger: a no-navigation mutation removes selected rows and replaces an undo token.
 - Approach: read with query keys only; replace authoritative action metadata, then reconcile IDs.
-- Evidence: executable `components_test.go` query/undo regression checks.
+- Evidence: executable `composer_components_test.go` query/undo regression checks.
 - Next time: never merge old action values over refreshed `Screen.Values`.
 - Status: active; native bulk/undo touch acceptance remains parent-owned.

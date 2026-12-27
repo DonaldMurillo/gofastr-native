@@ -18,8 +18,13 @@ their own `AGENTS.md` (`render/ios`, `render/android`, `extension/media`,
   that package so `cmd/affected` selects it on pull requests.
 - Append new tests to an existing same-package `*_test.go` suite and reuse
   package helpers or table-driven cases instead of spawning drive-by test
-  files; `internal/repocheck` enforces per-package file caps, small-sibling
-  limits, and test-to-production line ratio ceilings.
+  files; `internal/repocheck` enforces a 350-file repository test cap,
+  per-package file caps (build-tagged `//go:build` and OS/arch-suffixed
+  platform test files are exempt), small-sibling limits, whole-repo and
+  per-folder test-to-production line ratio ceilings, and a 1% test-comment
+  ratio ceiling. When a new feature legitimately needs more room, update the
+  relevant ceiling in `internal/repocheck/testsprawl.go` in the same change
+  with a brief rationale in the commit or PR description.
 
 ## Writing docs, notes and comments
 

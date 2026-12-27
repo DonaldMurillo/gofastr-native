@@ -347,6 +347,9 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 			}
 		}
 	}
+	// The title comes from the file or the command line and is printed to
+	// the terminal: drop control characters such as escape sequences, and
+	// skip a value that had nothing else.
 	meta.Title = firstNonEmpty(printable(o.name), printable(meta.Title), printable(strings.TrimSuffix(meta.FileName, filepath.Ext(meta.FileName))), "app")
 
 	host, hostWarning := o.host, ""
@@ -386,6 +389,7 @@ func prepareShare(o shareOptions, interfaces func() ([]shareIface, error)) (*sha
 	return srv, listen, nil
 }
 
+// printable drops control characters and trims spaces.
 func printable(s string) string {
 	return strings.TrimSpace(strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
@@ -395,6 +399,11 @@ func printable(s string) string {
 	}, s))
 }
 
+// snapshot copies the file into a new private directory and serves the
+// copy from then on, so a rebuild of --file while share runs cannot send
+// bytes that differ from the SHA-256 on the page. The copy must hash to
+// that SHA-256. remove deletes the directory.
+// A stop (Ctrl-C, SIGTERM) during the copy ends it at once.
 func (s *shareServer) snapshot(ctx context.Context) (remove func(), err error) {
 	dir, err := os.MkdirTemp("", "gofastr-share-")
 	if err != nil {
@@ -424,6 +433,7 @@ func (s *shareServer) snapshot(ctx context.Context) (remove func(), err error) {
 	if err != nil {
 		return nil, fmt.Errorf("copy %s: %w", s.meta.FileName, err)
 	}
+	// The size is checked too: the page shows a size read before the hash.
 	if n != s.meta.Size || hex.EncodeToString(h.Sum(nil)) != s.meta.SHA256 {
 		return nil, fmt.Errorf("%s changed while share was reading it; run share again once the build has finished", s.meta.FileName)
 	}
@@ -759,11 +769,14 @@ dd{margin:0;overflow-wrap:anywhere}
 func (s *shareServer) page(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'")
+	// html/template refuses itms-services as an unsafe URL scheme; it is
+	// built here from fixed text and a query-escaped URL.
+	install := template.URL(s.installURL())
 	_ = sharePage.Execute(w, struct {
 		Meta    shareMeta
 		Install template.URL
 		Size    string
-	}{s.meta, template.URL(s.installURL()), humanSize(s.meta.Size)})
+	}{s.meta, install, humanSize(s.meta.Size)})
 }
 
 func humanSize(n int64) string {

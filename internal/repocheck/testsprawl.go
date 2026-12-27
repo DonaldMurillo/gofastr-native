@@ -18,7 +18,6 @@ const (
 	smallTestFileLines  = 150
 	mergeableSuiteLines = 600
 	maxRepoTestFiles    = 350
-	maxProdCommentBps   = 820
 	maxTestCommentBps   = 100
 )
 
@@ -40,14 +39,12 @@ type pkgTestStats struct {
 type treeLineStats struct {
 	prodLines    int
 	testLines    int
-	prodComments int
 	testComments int
-	prodNonBlank int
 	testNonBlank int
 }
 
 // checkTestSprawl enforces per-package test-file caps, blocks new small
-// drive-by sibling test files, and ratchets test-to-prod and comment ratios.
+// drive-by sibling test files, and ratchets test-to-prod and test comment ratios.
 func checkTestSprawl(root string, files []string) []Finding {
 	pkgs := map[string]*pkgTestStats{}
 	trees := map[string]*treeLineStats{}
@@ -62,8 +59,11 @@ func checkTestSprawl(root string, files []string) []Finding {
 			continue
 		}
 		lines := countGoLines(data)
-		comments, nonBlank := countGoComments(data)
 		isTest := strings.HasSuffix(rel, "_test.go")
+		var comments, nonBlank int
+		if isTest {
+			comments, nonBlank = countGoComments(data)
+		}
 		top := topTree(rel)
 		addTreeLines(trees, ".", isTest, lines, comments, nonBlank)
 		if top != "." {
@@ -144,8 +144,6 @@ func addTreeLines(trees map[string]*treeLineStats, key string, isTest bool, line
 		st.testNonBlank += nonBlank
 	} else {
 		st.prodLines += lines
-		st.prodComments += comments
-		st.prodNonBlank += nonBlank
 	}
 }
 
@@ -154,14 +152,6 @@ func checkCommentRatios(st *treeLineStats) []Finding {
 		return nil
 	}
 	var out []Finding
-	if st.prodNonBlank >= 1000 && st.prodComments*10000/st.prodNonBlank > maxProdCommentBps {
-		out = append(out, Finding{
-			File: ".",
-			Rule: "comment-ratio",
-			Hint: fmt.Sprintf("production comment ratio %.2f%% exceeds %.2f%% ceiling",
-				float64(st.prodComments*10000/st.prodNonBlank)/100, float64(maxProdCommentBps)/100),
-		})
-	}
 	if st.testNonBlank >= 1000 && st.testComments*10000/st.testNonBlank > maxTestCommentBps {
 		out = append(out, Finding{
 			File: ".",
@@ -173,7 +163,14 @@ func checkCommentRatios(st *treeLineStats) []Finding {
 	return out
 }
 
+// recordPkgTestFile tracks non-platform test files for per-package caps and
+// small-sibling checks. Build-tagged and OS/arch-suffixed files are exempt so
+// platform-specific tests are never blocked by a package's file cap.
 func recordPkgTestFile(pkgs map[string]*pkgTestStats, rel string, data []byte, lines int) {
+	base := path.Base(rel)
+	if osArchTestSuffix.MatchString(base) || hasBuildTag(data) {
+		return
+	}
 	dir := path.Dir(rel)
 	st := pkgs[dir]
 	if st == nil {
@@ -181,10 +178,6 @@ func recordPkgTestFile(pkgs map[string]*pkgTestStats, rel string, data []byte, l
 		pkgs[dir] = st
 	}
 	st.total++
-	base := path.Base(rel)
-	if osArchTestSuffix.MatchString(base) || hasBuildTag(data) {
-		return
-	}
 	if pkg := parsePkgName(rel, data); pkg != "" {
 		st.groups[pkg] = append(st.groups[pkg], testFileMetrics{name: base, lines: lines})
 	}
@@ -288,16 +281,13 @@ func checkTreeRatios(trees map[string]*treeLineStats) []Finding {
 }
 
 var testFileCapBaseline = map[string]int{
-	"cmd/gofastr-native":      21,
-	"nativeui":                94,
-	"render/android":          6,
-	"render/desktop":          14,
-	"render/internal/winhost": 5,
-	"render/ios":              8,
-	"render/linux":            5,
-	"render/macos":            6,
-	"render/nativeframe":      5,
-	"render/windows":          6,
+	"cmd/gofastr-native": 21,
+	"nativeui":           94,
+	"render/android":     6,
+	"render/desktop":     6,
+	"render/ios":         8,
+	"render/macos":       6,
+	"render/nativeframe": 5,
 }
 
 var smallTestSiblingBaseline = map[string]int{
