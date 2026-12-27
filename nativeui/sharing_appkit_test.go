@@ -10,9 +10,26 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 )
 
-// The AppKit share fallback settles an observed outcome while the live form is
-// invalid. It must still refuse a changed non-form target, and it must not
-// extend to other AppKit services.
+func appKitShareRoute(actionID, serviceID string, def *ServiceRequest, onService ServiceRespond) Route {
+	return Route{
+		Path: "/",
+		Screen: func(context.Context, Request) (Screen, error) {
+			return Screen{Title: "Notes", Actions: []Action{{ID: actionID, Label: "Run"}},
+				Form: &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Note", Required: true, Value: "saved"}}}}, nil
+		},
+		Actions:  map[string]Handle{actionID: func(context.Context, Request) (Result, error) { return Result{Service: def}, nil }},
+		Services: map[string]ServiceRespond{serviceID: onService},
+	}
+}
+
+func appKitShareHello(cap Capability, ops []string) *Hello {
+	h := &Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, cap: SupportAvailable}}
+	if len(ops) > 0 {
+		h.Operations = map[Capability][]string{cap: ops}
+	}
+	return h
+}
+
 func TestAppKitShareFallbackKeepsTargetAndScope(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -22,62 +39,26 @@ func TestAppKitShareFallbackKeepsTargetAndScope(t *testing.T) {
 		live       map[string]string
 		want       string
 	}{
-		{name: "share with changed target", definition: ServiceRequest{ID: "device", Share: &sharing.Request{Text: "draft at action"}},
-			capability: CapabilitySharing, operation: sharing.ShareText,
-			live: map[string]string{"body": "", "scope": "archive"}, want: "conflict"},
-		{name: "clipboard with invalid live form", definition: ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "draft at action"}},
-			capability: CapabilityClipboard, operation: sharing.ClipboardWrite,
-			live: map[string]string{"body": "", "scope": "inbox"}, want: "validation"},
-		{name: "open URL with invalid live form", definition: ServiceRequest{ID: "device", OpenURL: &links.Open{URL: "https://example.com/notes"}},
-			capability: CapabilityOpenURL, operation: links.OpenOperation,
-			live: map[string]string{"body": "", "scope": "inbox"}, want: "validation"},
+		{"share with changed target", ServiceRequest{ID: "device", Share: &sharing.Request{Text: "draft at action"}}, CapabilitySharing, sharing.ShareText, map[string]string{"body": "", "scope": "archive"}, "conflict"},
+		{"clipboard with invalid live form", ServiceRequest{ID: "device", Clipboard: &sharing.Clipboard{Text: "draft at action"}}, CapabilityClipboard, sharing.ClipboardWrite, map[string]string{"body": "", "scope": "inbox"}, "validation"},
+		{"open URL with invalid live form", ServiceRequest{ID: "device", OpenURL: &links.Open{URL: "https://example.com/notes"}}, CapabilityOpenURL, links.OpenOperation, map[string]string{"body": "", "scope": "inbox"}, "validation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			definition := tc.definition
-			outcomes := 0
-			app, err := New("/", Route{
-				Path: "/",
-				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{Title: "Notes", Actions: []Action{{ID: "run", Label: "Run"}},
-						Form: &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Note", Required: true, Value: "saved"}}}}, nil
-				},
-				Actions: map[string]Handle{"run": func(context.Context, Request) (Result, error) {
-					return Result{Service: &definition}, nil
-				}},
-				Services: map[string]ServiceRespond{"device": func(context.Context, Request, ServiceResult) (Result, error) {
-					outcomes++
-					return Result{}, nil
-				}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := &Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, tc.capability: SupportAvailable,
-			}, Operations: map[Capability][]string{tc.capability: {tc.operation}}}
-			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
-			start := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
-				RequestID: "start", Action: "run", Revision: 1, Values: map[string]string{"body": "draft at action", "scope": "inbox"}}
-			if reply := serviceCommand(t, ctx, runtime, start); reply.Error != nil {
+			def, outcomes := tc.definition, 0
+			rt, conn, inst := openClipApp(t, appKitShareRoute("run", "device", &def, func(context.Context, Request, ServiceResult) (Result, error) { outcomes++; return Result{}, nil }), RuntimeOptions{}, appKitShareHello(tc.capability, []string{tc.operation}))
+			start := Command{Kind: "action", Connection: conn, Instance: inst, RequestID: "start", Action: "run", Revision: 1, Values: map[string]string{"body": "draft at action", "scope": "inbox"}}
+			if reply := serviceCommand(t, ctx, rt, start); reply.Error != nil {
 				t.Fatalf("action: %+v", reply.Error)
 			}
 			start.Kind = "complete"
-			admitted := serviceCommand(t, ctx, runtime, start)
+			admitted := serviceCommand(t, ctx, rt, start)
 			if admitted.Error != nil || admitted.ServiceID == "" {
 				t.Fatalf("service was not admitted: %+v", admitted)
 			}
-			observed := start
-			observed.Kind, observed.RequestID, observed.ServiceID = "service-result", "observed", admitted.ServiceID
-			observed.Revision, observed.Values = 2, tc.live
-			observed.ServiceResult = &ServiceResult{Status: EffectCompleted}
-			reply := serviceCommand(t, ctx, runtime, observed)
-			if reply.Error == nil || reply.Error.Code != tc.want || outcomes != 0 {
+			obs := start
+			obs.Kind, obs.RequestID, obs.ServiceID, obs.Revision, obs.Values, obs.ServiceResult = "service-result", "observed", admitted.ServiceID, 2, tc.live, &ServiceResult{Status: EffectCompleted}
+			if reply := serviceCommand(t, ctx, rt, obs); reply.Error == nil || reply.Error.Code != tc.want || outcomes != 0 {
 				t.Fatalf("want %s and no continuation, got %+v (outcomes %d)", tc.want, reply.Error, outcomes)
 			}
 		})
@@ -86,18 +67,16 @@ func TestAppKitShareFallbackKeepsTargetAndScope(t *testing.T) {
 
 func TestAppKitTextShareAdmissionAndSettlement(t *testing.T) {
 	for _, tc := range []struct {
-		name, live   string
-		status       EffectStatus
-		noOperation  bool
-		attachments  bool
-		chainService bool
+		name, live                         string
+		status                             EffectStatus
+		noOperation, attachments, chainSvc bool
 	}{
-		{name: "handoff", live: "newer draft", status: EffectCompleted},
-		{name: "cancelled", live: "newer draft", status: EffectCancelled},
-		{name: "failed with incomplete live draft", status: EffectFailed},
-		{name: "cannot chain share from a result", live: "newer draft", status: EffectCompleted, chainService: true},
-		{name: "unadvertised text", noOperation: true},
-		{name: "attachments", attachments: true},
+		{"handoff", "newer draft", EffectCompleted, false, false, false},
+		{"cancelled", "newer draft", EffectCancelled, false, false, false},
+		{"failed with incomplete live draft", "", EffectFailed, false, false, false},
+		{"cannot chain share from a result", "newer draft", EffectCompleted, false, false, true},
+		{"unadvertised text", "", "", true, false, false},
+		{"attachments", "", "", false, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -106,96 +85,62 @@ func TestAppKitTextShareAdmissionAndSettlement(t *testing.T) {
 			if tc.attachments {
 				share.Files = []files.Document{{Name: "note.txt", MediaType: "text/plain", Data: []byte("attachment")}}
 			}
-			definition := &ServiceRequest{ID: "share", Share: share}
-			outcomes := 0
-			app, err := New("/", Route{
-				Path: "/",
-				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{Title: "Notes", Actions: []Action{{ID: "share", Label: "Share"}},
-						Form: &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Note", Required: true, Value: "saved"}}}}, nil
-				},
-				Actions: map[string]Handle{"share": func(context.Context, Request) (Result, error) {
-					return Result{Service: definition}, nil
-				}},
-				Services: map[string]ServiceRespond{"share": func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
-					outcomes++
-					want := tc.live
-					if want == "" {
-						want = original
-					}
-					if outcome.Status != tc.status || request.ServiceValues["body"] != original || request.Values["body"] != want ||
-						request.Service.Share.Text != original {
-						t.Fatalf("incorrect share continuation: %+v, %+v", request, outcome)
-					}
-					if tc.chainService {
-						return Result{Service: definition}, nil
-					}
-					return Result{Announcement: "Share result observed."}, nil
-				}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := &Hello{Minimum: 1, Maximum: 1, Renderer: "appkit", Capabilities: map[Capability]Support{
-				CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilitySharing: SupportAvailable,
-			}}
+			def, outcomes := &ServiceRequest{ID: "share", Share: share}, 0
+			var ops []string
 			if !tc.noOperation {
-				hello.Operations = map[Capability][]string{CapabilitySharing: {sharing.ShareText}}
+				ops = []string{sharing.ShareText}
 			}
-			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
-			if opened.Error != nil || opened.ServiceID != "" {
-				t.Fatalf("open: %+v", opened)
-			}
-			start := Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
-				RequestID: "start", Action: "share", Revision: 1, Values: map[string]string{"body": original}}
+			rt, conn, inst := openClipApp(t, appKitShareRoute("share", "share", def, func(_ context.Context, req Request, outcome ServiceResult) (Result, error) {
+				outcomes++
+				want := tc.live
+				if want == "" {
+					want = original
+				}
+				if outcome.Status != tc.status || req.ServiceValues["body"] != original || req.Values["body"] != want || req.Service.Share.Text != original {
+					t.Fatalf("incorrect share continuation: %+v, %+v", req, outcome)
+				}
+				if tc.chainSvc {
+					return Result{Service: def}, nil
+				}
+				return Result{Announcement: "Share result observed."}, nil
+			}), RuntimeOptions{}, appKitShareHello(CapabilitySharing, ops))
+			start := Command{Kind: "action", Connection: conn, Instance: inst, RequestID: "start", Action: "share", Revision: 1, Values: map[string]string{"body": original}}
 			for range 2 {
-				reply := serviceCommand(t, ctx, runtime, start)
-				if reply.Error != nil || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
-					t.Fatalf("raw action exposed an unadmitted share: %+v", reply)
+				if r := serviceCommand(t, ctx, rt, start); r.Error != nil || r.ServiceID != "" || r.Response == nil || r.Response.Service != nil {
+					t.Fatalf("raw action exposed an unadmitted share: %+v", r)
 				}
 			}
 			start.Kind = "complete"
-			admitted := serviceCommand(t, ctx, runtime, start)
+			admitted := serviceCommand(t, ctx, rt, start)
 			if tc.noOperation || tc.attachments {
-				if admitted.Error == nil || admitted.Error.Code != "unsupported" || admitted.ServiceID != "" ||
-					admitted.Response == nil || admitted.Response.Service != nil || outcomes != 0 {
-					t.Fatalf("unsupported share reached the renderer: %+v", admitted)
+				assertRefusedCode(t, admitted, "unsupported", "share")
+				if outcomes != 0 {
+					t.Fatalf("outcomes = %d, want 0", outcomes)
 				}
 				return
 			}
-			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil ||
-				admitted.Response.Service == nil || admitted.Response.Service.Share.Text != original ||
-				admitted.Response.Service.Share.Title != share.Title {
+			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil || admitted.Response.Service.Share.Text != original || admitted.Response.Service.Share.Title != share.Title {
 				t.Fatalf("missing admitted share snapshot: %+v", admitted)
 			}
-			observed := start
-			observed.Kind, observed.RequestID, observed.ServiceID = "service-result", "observed", admitted.ServiceID
-			observed.Revision, observed.Values = 2, map[string]string{"body": tc.live}
-			observed.ServiceResult = &ServiceResult{Status: tc.status}
+			obs := start
+			obs.Kind, obs.RequestID, obs.ServiceID, obs.Revision, obs.Values, obs.ServiceResult = "service-result", "observed", admitted.ServiceID, 2, map[string]string{"body": tc.live}, &ServiceResult{Status: tc.status}
 			for range 2 {
-				if reply := serviceCommand(t, ctx, runtime, observed); reply.Error != nil {
-					t.Fatal(reply.Error)
+				if r := serviceCommand(t, ctx, rt, obs); r.Error != nil {
+					t.Fatal(r.Error)
 				}
 			}
-			observed.Kind = "complete"
-			reply := serviceCommand(t, ctx, runtime, observed)
+			obs.Kind = "complete"
+			reply := serviceCommand(t, ctx, rt, obs)
 			if outcomes != 1 || reply.Editor == nil || !reply.Editor.Dirty || reply.Editor.Values["body"] != tc.live {
 				t.Fatalf("share did not settle once with its live draft: %+v, outcomes %d", reply, outcomes)
 			}
-			if tc.chainService {
-				if reply.Error == nil || reply.Error.Code != "unsupported" || reply.ServiceID != "" || reply.Response.Service != nil {
-					t.Fatalf("a continuation admitted another share: %+v", reply)
-				}
+			if tc.chainSvc {
+				assertRefusedCode(t, reply, "unsupported", "chained share")
 			} else if reply.Error != nil || reply.Response.Announcement != "Share result observed." {
 				t.Fatalf("share result was missing: %+v", reply)
 			}
-			start.Revision, start.Values = observed.Revision, observed.Values
-			if replay := serviceCommand(t, ctx, runtime, start); replay.ServiceID != "" || replay.Response.Service != nil {
+			start.Revision, start.Values = obs.Revision, obs.Values
+			if replay := serviceCommand(t, ctx, rt, start); replay.ServiceID != "" || replay.Response.Service != nil {
 				t.Fatalf("settled share was admitted again: %+v", replay)
 			}
 		})
@@ -206,171 +151,74 @@ func TestAppKitFileShareAdmissionAndSettlement(t *testing.T) {
 	payload := []byte("bounded attachment bytes")
 	doc := files.Document{Name: "summary.txt", MediaType: "text/plain", Data: payload}
 	for _, tc := range []struct {
-		name           string
-		operations     []string
-		text           string
-		docs           []files.Document
-		live           string
-		liveScope      string
-		status         EffectStatus
-		wantAdmitError string
-		wantSettleErr  string
-		chainService   bool
+		name                        string
+		operations                  []string
+		text                        string
+		docs                        []files.Document
+		live, liveScope             string
+		status                      EffectStatus
+		wantAdmitErr, wantSettleErr string
+		chainSvc                    bool
 	}{
-		{
-			name:       "files only handoff",
-			operations: []string{sharing.ShareText, sharing.ShareFiles},
-			docs:       []files.Document{doc},
-			live:       "newer draft",
-			status:     EffectCompleted,
-		},
-		{
-			name:       "text and files handoff",
-			operations: []string{sharing.ShareText, sharing.ShareFiles},
-			text:       "Summary note",
-			docs:       []files.Document{doc, {Name: "empty.dat", MediaType: "application/octet-stream"}},
-			live:       "newer draft",
-			status:     EffectCompleted,
-		},
-		{
-			name:       "cancelled with invalid live form falls back to admitted values",
-			operations: []string{sharing.ShareFiles},
-			docs:       []files.Document{doc},
-			live:       "",
-			status:     EffectCancelled,
-		},
-		{
-			name:          "changed non-form target still conflicts",
-			operations:    []string{sharing.ShareFiles},
-			docs:          []files.Document{doc},
-			live:          "",
-			liveScope:     "archive",
-			status:        EffectCompleted,
-			wantSettleErr: "conflict",
-		},
-		{
-			name:         "cannot chain file share from continuation",
-			operations:   []string{sharing.ShareText, sharing.ShareFiles},
-			docs:         []files.Document{doc},
-			live:         "newer draft",
-			status:       EffectCompleted,
-			chainService: true,
-		},
-		{
-			name:           "files refused when only text operation advertised",
-			operations:     []string{sharing.ShareText},
-			docs:           []files.Document{doc},
-			wantAdmitError: "unsupported",
-		},
-		{
-			name:           "text and files refused when only text operation advertised",
-			operations:     []string{sharing.ShareText},
-			text:           "Caption",
-			docs:           []files.Document{doc},
-			wantAdmitError: "unsupported",
-		},
-		{
-			name:           "text only refused when only files operation advertised",
-			operations:     []string{sharing.ShareFiles},
-			text:           "Text only",
-			wantAdmitError: "unsupported",
-		},
+		{"files only handoff", []string{sharing.ShareText, sharing.ShareFiles}, "", []files.Document{doc}, "newer draft", "", EffectCompleted, "", "", false},
+		{"text and files handoff", []string{sharing.ShareText, sharing.ShareFiles}, "Summary note", []files.Document{doc, {Name: "empty.dat", MediaType: "application/octet-stream"}}, "newer draft", "", EffectCompleted, "", "", false},
+		{"cancelled with invalid live form falls back to admitted values", []string{sharing.ShareFiles}, "", []files.Document{doc}, "", "", EffectCancelled, "", "", false},
+		{"changed non-form target still conflicts", []string{sharing.ShareFiles}, "", []files.Document{doc}, "", "archive", EffectCompleted, "", "conflict", false},
+		{"cannot chain file share from continuation", []string{sharing.ShareText, sharing.ShareFiles}, "", []files.Document{doc}, "newer draft", "", EffectCompleted, "", "", true},
+		{"files refused when only text operation advertised", []string{sharing.ShareText}, "", []files.Document{doc}, "", "", "", "unsupported", "", false},
+		{"text and files refused when only text operation advertised", []string{sharing.ShareText}, "Caption", []files.Document{doc}, "", "", "", "unsupported", "", false},
+		{"text only refused when only files operation advertised", []string{sharing.ShareFiles}, "Text only", nil, "", "", "", "unsupported", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			const original = "draft at action"
 			share := &sharing.Request{Title: "Export", Text: tc.text, Files: tc.docs}
-			definition := &ServiceRequest{ID: "share-files", Share: share}
-			outcomes := 0
-			app, err := New("/", Route{
-				Path: "/",
-				Screen: func(context.Context, Request) (Screen, error) {
-					return Screen{
-						Title:   "Notes",
-						Actions: []Action{{ID: "share", Label: "Share Files"}},
-						Form:    &Form{Fields: []Field{{Key: "body", Kind: "multiline", Label: "Note", Required: true, Value: "saved"}}},
-					}, nil
-				},
-				Actions: map[string]Handle{"share": func(context.Context, Request) (Result, error) {
-					return Result{Service: definition}, nil
-				}},
-				Services: map[string]ServiceRespond{"share-files": func(_ context.Context, request Request, outcome ServiceResult) (Result, error) {
-					outcomes++
-					wantBody := tc.live
-					if wantBody == "" {
-						wantBody = original
-					}
-					if outcome.Status != tc.status || request.ServiceValues["body"] != original || request.Values["body"] != wantBody ||
-						request.Service.Share.Title != share.Title || request.Service.Share.Text != share.Text ||
-						len(request.Service.Share.Files) != len(tc.docs) ||
-						!bytes.Equal(request.Service.Share.Files[0].Data, payload) {
-						t.Fatalf("incorrect file share continuation: %+v, %+v", request, outcome)
-					}
-					if tc.chainService {
-						return Result{Service: definition}, nil
-					}
-					return Result{Announcement: "File share result observed."}, nil
-				}},
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			runtime, err := NewRuntime(app, RuntimeOptions{})
-			if err != nil {
-				t.Fatal(err)
-			}
-			hello := &Hello{
-				Minimum: 1, Maximum: 1, Renderer: "appkit",
-				Capabilities: map[Capability]Support{
-					CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilitySharing: SupportAvailable,
-				},
-				Operations: map[Capability][]string{CapabilitySharing: tc.operations},
-			}
-			connected := serviceCommand(t, ctx, runtime, Command{Kind: "hello", Hello: hello})
-			opened := serviceCommand(t, ctx, runtime, Command{Kind: "open", Connection: connected.Connection, Route: "/"})
-			if opened.Error != nil || opened.ServiceID != "" {
-				t.Fatalf("open: %+v", opened)
-			}
-			start := Command{
-				Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
-				RequestID: "start", Action: "share", Revision: 1,
-				Values: map[string]string{"body": original, "scope": "inbox"},
-			}
+			def, outcomes := &ServiceRequest{ID: "share-files", Share: share}, 0
+			rt, conn, inst := openClipApp(t, appKitShareRoute("share", "share-files", def, func(_ context.Context, req Request, outcome ServiceResult) (Result, error) {
+				outcomes++
+				wantBody := tc.live
+				if wantBody == "" {
+					wantBody = original
+				}
+				if outcome.Status != tc.status || req.ServiceValues["body"] != original || req.Values["body"] != wantBody ||
+					req.Service.Share.Title != share.Title || req.Service.Share.Text != share.Text ||
+					len(req.Service.Share.Files) != len(tc.docs) || !bytes.Equal(req.Service.Share.Files[0].Data, payload) {
+					t.Fatalf("incorrect file share continuation: %+v, %+v", req, outcome)
+				}
+				if tc.chainSvc {
+					return Result{Service: def}, nil
+				}
+				return Result{Announcement: "File share result observed."}, nil
+			}), RuntimeOptions{}, appKitShareHello(CapabilitySharing, tc.operations))
+			start := Command{Kind: "action", Connection: conn, Instance: inst, RequestID: "start", Action: "share", Revision: 1, Values: map[string]string{"body": original, "scope": "inbox"}}
 			for range 2 {
-				reply := serviceCommand(t, ctx, runtime, start)
-				if reply.Error != nil || reply.ServiceID != "" || reply.Response == nil || reply.Response.Service != nil {
-					t.Fatalf("raw action exposed an unadmitted file share: %+v", reply)
+				if r := serviceCommand(t, ctx, rt, start); r.Error != nil || r.ServiceID != "" || r.Response == nil || r.Response.Service != nil {
+					t.Fatalf("raw action exposed an unadmitted file share: %+v", r)
 				}
 			}
 			start.Kind = "complete"
-			admitted := serviceCommand(t, ctx, runtime, start)
-			if tc.wantAdmitError != "" {
-				if admitted.Error == nil || admitted.Error.Code != tc.wantAdmitError || admitted.ServiceID != "" ||
-					admitted.Response == nil || admitted.Response.Service != nil || outcomes != 0 {
-					t.Fatalf("expected admission error %q, got %+v", tc.wantAdmitError, admitted)
+			admitted := serviceCommand(t, ctx, rt, start)
+			if tc.wantAdmitErr != "" {
+				assertRefusedCode(t, admitted, tc.wantAdmitErr, "file share")
+				if outcomes != 0 {
+					t.Fatalf("outcomes = %d, want 0", outcomes)
 				}
 				return
 			}
-			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil ||
-				admitted.Response.Service == nil || admitted.Response.Service.Share == nil ||
-				len(admitted.Response.Service.Share.Files) != len(tc.docs) ||
-				!bytes.Equal(admitted.Response.Service.Share.Files[0].Data, payload) {
+			if admitted.Error != nil || admitted.ServiceID == "" || admitted.Response == nil || admitted.Response.Service == nil ||
+				admitted.Response.Service.Share == nil || len(admitted.Response.Service.Share.Files) != len(tc.docs) || !bytes.Equal(admitted.Response.Service.Share.Files[0].Data, payload) {
 				t.Fatalf("missing admitted file share snapshot: %+v", admitted)
 			}
-			// Replaying complete before settlement returns the active admission.
-			again := serviceCommand(t, ctx, runtime, start)
-			if again.Error != nil || again.ServiceID != admitted.ServiceID || again.Response == nil || again.Response.Service == nil {
+			if again := serviceCommand(t, ctx, rt, start); again.Error != nil || again.ServiceID != admitted.ServiceID || again.Response == nil || again.Response.Service == nil {
 				t.Fatalf("in-flight complete replay lost file share admission: %+v", again)
 			}
 			scope := tc.liveScope
 			if scope == "" {
 				scope = "inbox"
 			}
-			observed := start
-			observed.Kind, observed.RequestID, observed.ServiceID = "service-result", "observed", admitted.ServiceID
-			observed.Revision, observed.Values = 2, map[string]string{"body": tc.live, "scope": scope}
-			observed.ServiceResult = &ServiceResult{Status: tc.status}
-			reply := serviceCommand(t, ctx, runtime, observed)
+			obs := start
+			obs.Kind, obs.RequestID, obs.ServiceID, obs.Revision, obs.Values, obs.ServiceResult = "service-result", "observed", admitted.ServiceID, 2, map[string]string{"body": tc.live, "scope": scope}, &ServiceResult{Status: tc.status}
+			reply := serviceCommand(t, ctx, rt, obs)
 			if tc.wantSettleErr != "" {
 				if reply.Error == nil || reply.Error.Code != tc.wantSettleErr || outcomes != 0 {
 					t.Fatalf("expected settle error %q, got %+v (outcomes %d)", tc.wantSettleErr, reply.Error, outcomes)
@@ -380,23 +228,21 @@ func TestAppKitFileShareAdmissionAndSettlement(t *testing.T) {
 			if reply.Error != nil {
 				t.Fatal(reply.Error)
 			}
-			if dup := serviceCommand(t, ctx, runtime, observed); dup.Error != nil {
+			if dup := serviceCommand(t, ctx, rt, obs); dup.Error != nil {
 				t.Fatal(dup.Error)
 			}
-			observed.Kind = "complete"
-			settled := serviceCommand(t, ctx, runtime, observed)
+			obs.Kind = "complete"
+			settled := serviceCommand(t, ctx, rt, obs)
 			if outcomes != 1 || settled.Editor == nil || !settled.Editor.Dirty || settled.Editor.Values["body"] != tc.live {
 				t.Fatalf("file share did not settle once with its live draft: %+v, outcomes %d", settled, outcomes)
 			}
-			if tc.chainService {
-				if settled.Error == nil || settled.Error.Code != "unsupported" || settled.ServiceID != "" || settled.Response.Service != nil {
-					t.Fatalf("continuation admitted another file share: %+v", settled)
-				}
+			if tc.chainSvc {
+				assertRefusedCode(t, settled, "unsupported", "chained file share")
 			} else if settled.Error != nil || settled.Response.Announcement != "File share result observed." {
 				t.Fatalf("file share result was missing: %+v", settled)
 			}
-			start.Revision, start.Values = observed.Revision, observed.Values
-			if replay := serviceCommand(t, ctx, runtime, start); replay.ServiceID != "" || replay.Response.Service != nil {
+			start.Revision, start.Values = obs.Revision, obs.Values
+			if replay := serviceCommand(t, ctx, rt, start); replay.ServiceID != "" || replay.Response.Service != nil {
 				t.Fatalf("settled file share was admitted again: %+v", replay)
 			}
 		})

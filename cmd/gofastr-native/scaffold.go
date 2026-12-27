@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"go/format"
 	"go/token"
+	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -27,6 +29,56 @@ import (
 //go:embed scaffolds/*
 var extensionScaffolds embed.FS
 
+// runScaffoldWrite writes a scaffold directory, lists the files, and returns
+// the module-relative path (or "", nil in dry-run mode).
+func runScaffoldWrite(r *runner, desc, directory, module string, files map[string][]byte) (string, bool, error) {
+	if err := r.do(desc, func() error {
+		return writeScaffold(directory, files, writeNewScaffoldFile)
+	}); err != nil {
+		return "", false, err
+	}
+	for _, filename := range sortedScaffoldFiles(files) {
+		fmt.Fprintf(r.out, "  %s\n", filepath.Join(directory, filename))
+	}
+	if r.dryRun {
+		fmt.Fprintln(r.out, "NOT RUN: no files or directories created (dry run)")
+		return "", true, nil
+	}
+	rel, err := filepath.Rel(module, directory)
+	if err != nil {
+		rel = directory
+	}
+	return filepath.ToSlash(rel), false, nil
+}
+
+// renderScaffoldTemplate reads and executes one embedded template, formatting
+// Go output when formatGo is true.
+func renderScaffoldTemplate(fsys fs.ReadFileFS, path, name, leftDelim, rightDelim string, data any, formatGo bool) ([]byte, error) {
+	content, err := fsys.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	t := template.New(name).Option("missingkey=error")
+	if leftDelim != "" {
+		t = t.Delims(leftDelim, rightDelim)
+	}
+	parsed, err := t.Parse(string(content))
+	if err != nil {
+		return nil, err
+	}
+	var rendered bytes.Buffer
+	if err := parsed.Execute(&rendered, data); err != nil {
+		return nil, err
+	}
+	out := rendered.Bytes()
+	if formatGo {
+		if out, err = format.Source(out); err != nil {
+			return nil, fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return out, nil
+}
+
 // scaffoldExtension writes a new extension library. androidLang is java or
 // kotlin.
 func scaffoldExtension(r *runner, name, kind, directory, pkg, androidLang string) error {
@@ -38,28 +90,13 @@ func scaffoldExtension(r *runner, name, kind, directory, pkg, androidLang string
 	if err != nil {
 		return err
 	}
-	if err := r.do("create extension library "+name+" in "+directory, func() error {
-		return writeScaffold(directory, files, writeNewScaffoldFile)
-	}); err != nil {
+	rel, dry, err := runScaffoldWrite(r, "create extension library "+name+" in "+directory, directory, module, files)
+	if err != nil || dry {
 		return err
 	}
-	for _, filename := range sortedScaffoldFiles(files) {
-		fmt.Fprintf(r.out, "  %s\n", filepath.Join(directory, filename))
-	}
-	if r.dryRun {
-		fmt.Fprintln(r.out, "NOT RUN: no files or directories created (dry run)")
-		return nil
-	}
-	relative, err := filepath.Rel(module, directory)
-	if err != nil {
-		relative = directory
-	}
-	relative = "./" + filepath.ToSlash(relative)
-	fmt.Fprintf(r.out, "Created Go package %s (%s, adapter API %d). Next, from %s:\n", pkg, kind, extension.APIVersion, module)
-	fmt.Fprintln(r.out, "  go mod tidy")
-	fmt.Fprintf(r.out, "  go test %s\n", relative)
-	fmt.Fprintf(r.out, "  gofastr-native extension check --pkg %s\n", relative)
-	fmt.Fprintln(r.out, "Then import it and select Definition() with nativeui.NewWithExtensions in your app. See its README.md.")
+	rel = "./" + rel
+	fmt.Fprintf(r.out, "Created Go package %s (%s, adapter API %d). Next, from %s:\n  go mod tidy\n  go test %s\n  gofastr-native extension check --pkg %s\nThen import it and select Definition() with nativeui.NewWithExtensions in your app. See its README.md.\n",
+		pkg, kind, extension.APIVersion, module, rel, rel)
 	return nil
 }
 
@@ -77,8 +114,7 @@ func libraryDirectory(directory, pkg string) (string, string, string, error) {
 		return "", "", "", fmt.Errorf("--out %s would be ignored by go test ./... (names starting with _ or . and testdata directories are skipped); choose another directory", directory)
 	}
 	if pkg == "" {
-		pkg = defaultScaffoldPackage(filepath.Base(directory))
-		if pkg == "" {
+		if pkg = defaultScaffoldPackage(filepath.Base(directory)); pkg == "" {
 			return "", "", "", fmt.Errorf("cannot derive a Go package name from %q (it needs a letter first, at most 40 letters and digits, and not a Go keyword or main); pass --package <name>", filepath.Base(directory))
 		}
 	}
@@ -122,18 +158,10 @@ func requireNative(goMod string) error {
 			return fmt.Errorf("%s: %w", goMod, err)
 		}
 	}
-	if parsed.Module != nil && parsed.Module.Mod.Path == nativeModulePath {
+	if parsed.Module != nil && parsed.Module.Mod.Path == nativeModulePath ||
+		slices.ContainsFunc(parsed.Require, func(r *modfile.Require) bool { return r.Mod.Path == nativeModulePath }) ||
+		slices.ContainsFunc(parsed.Replace, func(r *modfile.Replace) bool { return r.Old.Path == nativeModulePath }) {
 		return nil
-	}
-	for _, requirement := range parsed.Require {
-		if requirement.Mod.Path == nativeModulePath {
-			return nil
-		}
-	}
-	for _, replacement := range parsed.Replace {
-		if replacement.Old.Path == nativeModulePath {
-			return nil // go mod tidy, the next step, adds the requirement
-		}
 	}
 	version := "latest"
 	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Path == nativeModulePath && semver.IsValid(info.Main.Version) &&
@@ -143,19 +171,23 @@ func requireNative(goMod string) error {
 	return fmt.Errorf("%s does not require %s, so the generated package would not build. Add it first:\n  go get %s@%s\nor, to build against a local checkout:\n  go mod edit -require=%s@v0.0.0-00010101000000-000000000000 -replace=%s=/path/to/gofastr-native", goMod, nativeModulePath, nativeModulePath, version, nativeModulePath, nativeModulePath)
 }
 
-// defaultScaffoldPackage turns a directory name into a Go package name, or
-// returns "" when it cannot.
-func defaultScaffoldPackage(base string) string {
+func cleanPackageName(base string) string {
 	var name strings.Builder
 	for _, r := range strings.ToLower(base) {
 		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
 			name.WriteRune(r)
 		}
 	}
-	if !validScaffoldPackage(name.String()) {
-		return ""
-	}
 	return name.String()
+}
+
+// defaultScaffoldPackage turns a directory name into a Go package name, or
+// returns "" when it cannot.
+func defaultScaffoldPackage(base string) string {
+	if name := cleanPackageName(base); validScaffoldPackage(name) {
+		return name
+	}
+	return ""
 }
 
 var goPackagePattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,39}$`)
@@ -164,13 +196,13 @@ func validScaffoldPackage(name string) bool {
 	return goPackagePattern.MatchString(name) && !token.IsKeyword(name) && name != "main"
 }
 
-var javaKeywords = map[string]bool{}
-
-func init() {
-	for _, word := range strings.Fields("abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp super switch synchronized this throw throws transient try void volatile while true false null var record yield sealed permits") {
-		javaKeywords[word] = true
+var javaKeywords = func() map[string]bool {
+	m := maps.Clone(javaReserved)
+	for _, word := range strings.Fields("while var record yield sealed permits") {
+		m[word] = true
 	}
-}
+	return m
+}()
 
 type scaffoldData struct {
 	Name, Identity, Kind, Package, Factory, JavaPackage, JavaClass, JavaFile string
@@ -220,15 +252,13 @@ func scaffoldNaming(name, kind, pkg string) (scaffoldData, error) {
 		return scaffoldData{}, fmt.Errorf("--name %q has more than 7 namespace segments", name)
 	}
 	segments = append(segments, version)
-	factory.WriteString(strings.ToUpper(version[:1]) + version[1:])
-	factory.WriteString(strings.ToUpper(kind[:1]) + kind[1:])
+	factory.WriteString(strings.ToUpper(version[:1]) + version[1:] + strings.ToUpper(kind[:1]) + kind[1:])
 	data := scaffoldData{Name: strconv.Quote(name), Identity: name, Kind: kind, Package: pkg, Factory: factory.String(),
 		JavaPackage: strings.Join(segments, "."), API: extension.APIVersion}
 	if data.Factory[0] >= '0' && data.Factory[0] <= '9' {
 		data.Factory = "X" + data.Factory
 	}
-	data.JavaClass = data.JavaPackage + "." + data.Factory
-	data.JavaFile = data.Factory + ".java"
+	data.JavaClass, data.JavaFile = data.JavaPackage+"."+data.Factory, data.Factory+".java"
 	if !extension.ValidJavaClass(data.JavaClass) {
 		return scaffoldData{}, fmt.Errorf("--name %q does not give a valid Java class (%s); choose another namespace", name, data.JavaClass)
 	}
@@ -251,9 +281,7 @@ func scaffoldFilesFor(name, kind, pkg, androidLang string) (map[string][]byte, e
 	switch androidLang {
 	case "", "java":
 	case "kotlin":
-		androidTemplate = ".kt.tmpl"
-		data.AndroidLanguage = "Kotlin"
-		data.JavaFile = data.Factory + ".kt"
+		androidTemplate, data.AndroidLanguage, data.JavaFile = ".kt.tmpl", "Kotlin", data.Factory+".kt"
 	default:
 		return nil, fmt.Errorf("--android-lang must be java or kotlin, not %q", androidLang)
 	}
@@ -272,37 +300,17 @@ func scaffoldFilesFor(name, kind, pkg, androidLang string) (map[string][]byte, e
 		{androidTemplate, data.JavaFile},
 	} {
 		source := kind + entry.source
-		content, err := extensionScaffolds.ReadFile("scaffolds/" + source)
+		rendered, err := renderScaffoldTemplate(extensionScaffolds, "scaffolds/"+source, source, "", "", data, strings.HasSuffix(entry.target, ".go"))
 		if err != nil {
 			return nil, err
 		}
-		parsed, err := template.New(source).Option("missingkey=error").Parse(string(content))
-		if err != nil {
-			return nil, err
-		}
-		var rendered bytes.Buffer
-		if err := parsed.Execute(&rendered, data); err != nil {
-			return nil, err
-		}
-		content = rendered.Bytes()
-		if strings.HasSuffix(entry.target, ".go") {
-			content, err = format.Source(content)
-			if err != nil {
-				return nil, err
-			}
-		}
-		files[entry.target] = content
+		files[entry.target] = rendered
 	}
 	return files, nil
 }
 
 func sortedScaffoldFiles(files map[string][]byte) []string {
-	var names []string
-	for name := range files {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	return names
+	return slices.Sorted(maps.Keys(files))
 }
 
 // writeScaffold creates directory and every file in files. Names are

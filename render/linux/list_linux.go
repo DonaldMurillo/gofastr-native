@@ -397,26 +397,27 @@ func (w *window) writeFilter(f *filterWidget, value string) {
 // setFilterOptions lists the options a select filter offers while its
 // value is value: a disabled option only while it is the value.
 func (w *window) setFilterOptions(f *filterWidget, value string) {
-	next := f.spec.choices(value)
-	if slices.Equal(next, f.options) {
+	w.setDropDownOptions(f.control, &f.options, f.spec.choices(value), value)
+}
+
+func (w *window) applyFilterEvent(level int, filters []*filterWidget, index int) {
+	if index >= len(filters) {
 		return
 	}
-	labels := make([]string, len(next))
-	for i, o := range next {
-		labels[i] = o.Label
+	f := filters[index]
+	var value string
+	if f.spec.Kind == "toggle" {
+		value = strconv.FormatBool(gtkToggleButtonGetActive(f.control))
+	} else {
+		i := gtkDropDownGetSelected(f.control)
+		if i == invalidListPosition || int(i) >= len(f.options) {
+			return
+		}
+		value = f.options[i].Value
+		// A disabled option left behind is no longer listed.
+		w.setFilterOptions(f, value)
 	}
-	array, first := cStrings(labels)
-	model := gtkStringListNew(first)
-	runtime.KeepAlive(array)
-	was := w.reconciling
-	w.reconciling = true
-	gtkDropDownSetModel(f.control, model)
-	gObjectUnref(model)
-	f.options = next
-	if i := slices.IndexFunc(next, func(o option) bool { return o.Value == value }); i >= 0 {
-		gtkDropDownSetSelected(f.control, uint32(i))
-	}
-	w.reconciling = was
+	w.controller.Query(level, f.spec.Key, value)
 }
 
 // queryEvent follows the search entry, a filter or Load More.
@@ -454,23 +455,7 @@ func (w *window) queryEvent(data uintptr) {
 			gtkWidgetGrabFocus(l.view)
 		}
 	case queryFilter:
-		if index >= len(l.filters) {
-			return
-		}
-		f := l.filters[index]
-		var value string
-		if f.spec.Kind == "toggle" {
-			value = strconv.FormatBool(gtkToggleButtonGetActive(f.control))
-		} else {
-			i := gtkDropDownGetSelected(f.control)
-			if i == invalidListPosition || int(i) >= len(f.options) {
-				return
-			}
-			value = f.options[i].Value
-			// A disabled option left behind is no longer listed.
-			w.setFilterOptions(f, value)
-		}
-		w.controller.Query(level, f.spec.Key, value)
+		w.applyFilterEvent(level, l.filters, index)
 	case queryMore:
 		l.loadingMore = true
 		w.controller.LoadMore(level)

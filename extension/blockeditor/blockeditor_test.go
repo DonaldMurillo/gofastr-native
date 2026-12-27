@@ -28,28 +28,54 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 func TestContract(t *testing.T) {
 	definition := blockeditor.Definition()
 	extensiontest.Check(t, definition)
 	if problems := extensionlint.Errors(extensionlint.Static(definition.Manifest, definition.Assets)); len(problems) != 0 {
 		t.Fatalf("extensionlint: %v", problems)
 	}
-	manifest := definition.Manifest
-	if manifest.Name != blockeditor.Name || manifest.Kind != extension.ComponentKind || manifest.API != extension.APIVersion {
-		t.Fatalf("manifest = %+v", manifest)
-	}
-	if !manifest.HasIOS() || manifest.Android == nil || !manifest.HasWebView() {
-		t.Fatal("expected iOS, Android and WebView adapters")
-	}
-	if !slices.Equal(manifest.IOS.Bind, []string{"blockeditorbind"}) {
-		t.Fatalf("ios bind = %v", manifest.IOS.Bind)
-	}
-	if !slices.Equal(manifest.Android.Bind, []string{"blockeditorbind"}) {
-		t.Fatalf("android bind = %v", manifest.Android.Bind)
-	}
+	m := definition.Manifest
+	mustErrIf(t, m.Name != blockeditor.Name || m.Kind != extension.ComponentKind || m.API != extension.APIVersion, "manifest = %+v", m)
+	mustErrIf(t, !m.HasIOS() || m.Android == nil || !m.HasWebView() || !slices.Equal(m.IOS.Bind, []string{"blockeditorbind"}) || !slices.Equal(m.Android.Bind, []string{"blockeditorbind"}),
+		"manifest adapters/binds = %+v", m)
 	for _, src := range []string{"BlockEditorCore.java", "GofastrBlockEditor.java"} {
-		if !slices.Contains(manifest.Android.Sources, src) {
-			t.Fatalf("android sources %v missing %s", manifest.Android.Sources, src)
+		if !slices.Contains(m.Android.Sources, src) {
+			t.Fatalf("android sources %v missing %s", m.Android.Sources, src)
 		}
 	}
 }
@@ -60,8 +86,8 @@ func TestMarkdownRoundTrip(t *testing.T) {
 		{Kind: blockeditor.KindParagraph, Text: "Intro paragraph with **bold**, *italic*, and `code`."},
 		{Kind: blockeditor.KindHeading2, Text: "Checklist"},
 		{Kind: blockeditor.KindTodo, Text: "Draft spec", Checked: true},
-		{Kind: blockeditor.KindTodo, Text: "Verify adapters", Checked: false},
-		{Kind: blockeditor.KindTodo, Text: "", Checked: false},
+		{Kind: blockeditor.KindTodo, Text: "Verify adapters"},
+		{Kind: blockeditor.KindTodo},
 		{Kind: blockeditor.KindHeading3, Text: "Bullets"},
 		{Kind: blockeditor.KindBullet, Text: "First point"},
 		{Kind: blockeditor.KindBullet, Text: "Second point"},
@@ -74,256 +100,124 @@ func TestMarkdownRoundTrip(t *testing.T) {
 		{Kind: blockeditor.KindDivider},
 		{Kind: blockeditor.KindParagraph, Text: "Closing note."},
 	}
-
-	if err := blockeditor.ValidateBlocks(blocks); err != nil {
-		t.Fatalf("ValidateBlocks: %v", err)
+	mustErrf(t, blockeditor.ValidateBlocks(blocks), "ValidateBlocks")
+	if rendered := blockeditor.RenderMarkdown(blocks); !reflect.DeepEqual(blockeditor.ParseMarkdown(rendered), blocks) {
+		t.Fatalf("round-trip mismatch\nrendered:\n%s", rendered)
 	}
-
-	rendered := blockeditor.RenderMarkdown(blocks)
-	parsed := blockeditor.ParseMarkdown(rendered)
-	if !reflect.DeepEqual(parsed, blocks) {
-		t.Fatalf("round-trip mismatch\nrendered:\n%s\nwant: %#v\ngot:  %#v", rendered, blocks, parsed)
-	}
-
-	alt := "# Title\r\n\r\n* [X] Done\r\n* Item\r\n***\r\n> [!CALLOUT] Inline callout\r\n> second line\r\n"
-	got := blockeditor.ParseMarkdown(alt)
-	want := []blockeditor.ContentBlock{
-		{Kind: blockeditor.KindHeading1, Text: "Title"},
-		{Kind: blockeditor.KindTodo, Text: "Done", Checked: true},
-		{Kind: blockeditor.KindBullet, Text: "Item"},
-		{Kind: blockeditor.KindDivider},
+	wantAlt := []blockeditor.ContentBlock{
+		{Kind: blockeditor.KindHeading1, Text: "Title"}, {Kind: blockeditor.KindTodo, Text: "Done", Checked: true},
+		{Kind: blockeditor.KindBullet, Text: "Item"}, {Kind: blockeditor.KindDivider},
 		{Kind: blockeditor.KindCallout, Text: "Inline callout\nsecond line"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("alternate markdown parse\nwant: %#v\ngot:  %#v", want, got)
+	if got := blockeditor.ParseMarkdown("# Title\r\n\r\n* [X] Done\r\n* Item\r\n***\r\n> [!CALLOUT] Inline callout\r\n> second line\r\n"); !reflect.DeepEqual(got, wantAlt) {
+		t.Fatalf("alternate markdown parse\nwant: %#v\ngot:  %#v", wantAlt, got)
 	}
-
 	if empty := blockeditor.ParseMarkdown("   \r\n\n  "); len(empty) != 0 {
 		t.Fatalf("expected empty slice for blank markdown, got %#v", empty)
 	}
 	if out := blockeditor.RenderMarkdown(nil); out != "" {
 		t.Fatalf("expected empty string for nil blocks, got %q", out)
 	}
-
-	// Reading drops these spaces, so writing drops them too.
 	for kind, want := range map[string]string{
-		blockeditor.KindParagraph: "One\u00a0 \nTwo",
-		blockeditor.KindQuote:     "> One\n> Two",
-		blockeditor.KindCallout:   "> [!NOTE]\n> One\n> Two",
+		blockeditor.KindParagraph: "One\u00a0 \nTwo", blockeditor.KindQuote: "> One\n> Two", blockeditor.KindCallout: "> [!NOTE]\n> One\n> Two",
 	} {
 		if got := blockeditor.RenderMarkdown([]blockeditor.ContentBlock{{Kind: kind, Text: "One\u00a0 \nTwo\u3000"}}); got != want {
 			t.Errorf("%s: got %q, want %q", kind, got, want)
 		}
 	}
-
 	edgeBlocks := []blockeditor.ContentBlock{
-		{Kind: blockeditor.KindHeading1, Text: ""},
-		{Kind: blockeditor.KindHeading2, Text: ""},
-		{Kind: blockeditor.KindHeading3, Text: ""},
-		{Kind: blockeditor.KindBullet, Text: ""},
-		{Kind: blockeditor.KindNumbered, Text: ""},
-		{Kind: blockeditor.KindTodo, Text: "", Checked: false},
+		{Kind: blockeditor.KindHeading1}, {Kind: blockeditor.KindHeading2}, {Kind: blockeditor.KindHeading3},
+		{Kind: blockeditor.KindBullet}, {Kind: blockeditor.KindNumbered}, {Kind: blockeditor.KindTodo},
 		{Kind: blockeditor.KindCode, Language: "markdown", Text: "Example:\n```go\nfmt.Println(1)\n```"},
 		{Kind: blockeditor.KindCode, Language: "md", Text: "````\nnested four\n````"},
 		{Kind: blockeditor.KindParagraph, Text: "```inline``` stays paragraph"},
 	}
-	edgeMD := blockeditor.RenderMarkdown(edgeBlocks)
-	edgeParsed := blockeditor.ParseMarkdown(edgeMD)
-	if !reflect.DeepEqual(edgeParsed, edgeBlocks) {
-		t.Fatalf("edge round-trip mismatch\nrendered:\n%s\nwant: %#v\ngot:  %#v", edgeMD, edgeBlocks, edgeParsed)
+	if edgeMD := blockeditor.RenderMarkdown(edgeBlocks); !reflect.DeepEqual(blockeditor.ParseMarkdown(edgeMD), edgeBlocks) {
+		t.Fatalf("edge round-trip mismatch\nrendered:\n%s", edgeMD)
 	}
 }
 
 func TestBlockRoundTripAndDestinations(t *testing.T) {
-	session, closeSave, err := blockeditor.RegisterSave("doc-42", func(context.Context, blockeditor.SaveRequest) error {
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("RegisterSave: %v", err)
-	}
+	session, closeSave, err := blockeditor.RegisterSave("doc-42", func(context.Context, blockeditor.SaveRequest) error { return nil })
+	mustErrf(t, err, "RegisterSave")
 	defer closeSave()
-
 	doc := blockeditor.Document{
-		ID:          "doc-42",
-		Title:       "Architecture Notes",
-		Subtitle:    "Updated 2m ago",
-		Badge:       "SPEC",
-		Markdown:    "# Overview\n\n- [ ] Review PR\n\n> [!NOTE]\n> Keep it generic.",
-		Placeholder: "Start writing...",
-		SaveSession: session,
+		ID: "doc-42", Title: "Architecture Notes", Subtitle: "Updated 2m ago", Badge: "SPEC",
+		Markdown: "# Overview\n\n- [ ] Review PR\n\n> [!NOTE]\n> Keep it generic.", Placeholder: "Start writing...", SaveSession: session,
 	}
 	destinations := map[string]string{"open_help": "/docs/help"}
-
 	component, err := blockeditor.Block("editor", doc, destinations)
-	if err != nil {
-		t.Fatalf("Block: %v", err)
-	}
+	mustErrf(t, err, "Block")
 	registry, err := extension.New(blockeditor.Definition())
-	if err != nil {
-		t.Fatalf("extension.New: %v", err)
-	}
-	if err := registry.ValidateComponent(component); err != nil {
-		t.Fatalf("ValidateComponent: %v", err)
-	}
+	mustErrf(t, err, "extension.New")
+	mustErrf(t, registry.ValidateComponent(component), "ValidateComponent")
 	for _, forbidden := range []string{"saveUrl", "authToken", "saveHeaders", "extraPayload", "saveActionId"} {
-		if strings.Contains(component.Payload, forbidden) {
-			t.Fatalf("payload leaked forbidden key %q: %s", forbidden, component.Payload)
-		}
+		mustErrIf(t, strings.Contains(component.Payload, forbidden), "payload leaked forbidden key %q: %s", forbidden, component.Payload)
 	}
-
 	var decoded blockeditor.Document
-	if err := extension.DecodeComponent(component.Payload, &decoded); err != nil {
-		t.Fatalf("DecodeComponent: %v", err)
+	if err := extension.DecodeComponent(component.Payload, &decoded); err != nil || !reflect.DeepEqual(decoded, doc) || !reflect.DeepEqual(component.Destinations, destinations) {
+		t.Fatalf("round trip: err=%v doc=%#v dests=%v", err, decoded, component.Destinations)
 	}
-	if !reflect.DeepEqual(decoded, doc) {
-		t.Fatalf("round trip changed document\nwant %#v\ngot  %#v", doc, decoded)
-	}
-	if !reflect.DeepEqual(component.Destinations, destinations) {
-		t.Fatalf("destinations = %v", component.Destinations)
-	}
-
-	// Unknown JSON fields (including legacy credential fields) must be rejected.
-	for _, extra := range []string{
-		`,"script":"x"`,
-		`,"saveUrl":"https://example.com/save"`,
-		`,"authToken":"tok-secret"`,
-		`,"saveHeaders":{"X-A":"1"}`,
-		`,"saveActionId":"save_doc"`,
-	} {
+	for _, extra := range []string{`,"script":"x"`, `,"saveUrl":"https://example.com/save"`, `,"authToken":"tok-secret"`, `,"saveHeaders":{"X-A":"1"}`, `,"saveActionId":"save_doc"`} {
 		unknown := component
 		unknown.Payload = strings.Replace(component.Payload, `"id":"doc-42"`, `"id":"doc-42"`+extra, 1)
-		if err := registry.ValidateComponent(unknown); err == nil {
-			t.Fatalf("unknown payload field %s accepted", extra)
-		}
+		mustErrIf(t, registry.ValidateComponent(unknown) == nil, "unknown payload field %s accepted", extra)
 	}
-
-	// Invalid component IDs must be rejected by both Block and ValidateComponent.
 	for _, badID := range []string{"", ".", "..", "../bad", "bad id", strings.Repeat("a", 129)} {
 		if _, err := blockeditor.Block(badID, doc, nil); err == nil {
 			t.Fatalf("Block accepted bad component id %q", badID)
 		}
 		badComp := component
 		badComp.ID = badID
-		if err := blockeditor.Definition().ValidateComponent(badComp); err == nil {
-			t.Fatalf("ValidateComponent accepted bad component id %q", badID)
-		}
-	}
-
-	// Destination route bounds and key checks.
-	if _, err := blockeditor.Block("editor", doc, map[string]string{"../bad": "/ok"}); err == nil {
-		t.Fatal("invalid destination key accepted")
-	}
-	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": ""}); err == nil {
-		t.Fatal("empty destination route accepted")
+		mustErrIf(t, blockeditor.Definition().ValidateComponent(badComp) == nil, "ValidateComponent accepted bad component id %q", badID)
 	}
 	exactRoute := "/" + strings.Repeat("a", blockeditor.MaxDestinationRoute-1)
 	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": exactRoute}); err != nil {
 		t.Fatalf("exact max destination route rejected: %v", err)
 	}
-	if _, err := blockeditor.Block("editor", doc, map[string]string{"help": exactRoute + "x"}); err == nil {
-		t.Fatal("oversized destination route accepted")
-	}
 	tooManyDests := make(map[string]string, blockeditor.MaxDestinations+1)
 	for i := 0; i <= blockeditor.MaxDestinations; i++ {
 		tooManyDests[fmt.Sprintf("k%d", i)] = "/ok"
 	}
-	if _, err := blockeditor.Block("editor", doc, tooManyDests); err == nil {
-		t.Fatal("too many destinations accepted")
+	for _, badDests := range []map[string]string{{"../bad": "/ok"}, {"help": ""}, {"help": exactRoute + "x"}, tooManyDests} {
+		if _, err := blockeditor.Block("editor", doc, badDests); err == nil {
+			t.Fatalf("accepted invalid destinations %d entries", len(badDests))
+		}
 	}
-
-	// Payload size cap (> extension.MaxComponentPayload after JSON escaping '<' -> '\u003c').
-	expandedDoc := blockeditor.Document{
-		ID:       "doc-big",
-		Markdown: strings.Repeat("<", 400_000),
-	}
-	if err := blockeditor.Validate(expandedDoc); err != nil {
-		t.Fatalf("Validate failed on 400KB markdown: %v", err)
-	}
+	expandedDoc := blockeditor.Document{ID: "doc-big", Markdown: strings.Repeat("<", 400_000)}
+	mustErrf(t, blockeditor.Validate(expandedDoc), "Validate failed on 400KB markdown")
 	if _, err := blockeditor.Block("editor", expandedDoc, nil); err == nil {
 		t.Fatal("Block accepted JSON payload exceeding MaxComponentPayload")
 	}
-
-	// Foreign component name must be rejected.
 	renamed := component
 	renamed.Name = "gofastr.other/v1"
-	if err := blockeditor.Definition().ValidateComponent(renamed); err == nil {
-		t.Fatal("foreign component name accepted")
-	}
-
-	// Minimal read-only document with nil destinations succeeds.
-	minimal := blockeditor.Document{ID: "doc-min", ReadOnly: true, Markdown: "Hello"}
-	if _, err := blockeditor.Block("readonly", minimal, nil); err != nil {
+	mustErrIf(t, blockeditor.Definition().ValidateComponent(renamed) == nil, "foreign component name accepted")
+	if _, err := blockeditor.Block("readonly", blockeditor.Document{ID: "doc-min", ReadOnly: true, Markdown: "Hello"}, nil); err != nil {
 		t.Fatalf("minimal Block: %v", err)
 	}
 }
 
 func TestValidateComponentDocumentPayloads(t *testing.T) {
 	validate := blockeditor.Definition().ValidateComponent
-	marshalPayload := func(doc blockeditor.Document) string {
+	comp := func(doc blockeditor.Document, dests map[string]string) extension.Component {
 		data, err := json.Marshal(doc)
-		if err != nil {
-			t.Fatalf("json.Marshal: %v", err)
-		}
-		return string(data)
+		mustErrf(t, err, "json.Marshal")
+		return extension.Component{ID: "editor", Name: blockeditor.Name, Payload: string(data), Destinations: dests}
 	}
-
-	cases := map[string]extension.Component{
-		"empty document id": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: ""}),
-		},
-		"traversal document id": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: "../bad"}),
-		},
-		"too many blocks": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("- item\n", blockeditor.MaxBlocks+1)}),
-		},
-		"oversized markdown": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("a", blockeditor.MaxMarkdownBytes+1)}),
-		},
-		"oversized title": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", Title: strings.Repeat("t", blockeditor.MaxTitleBytes+1)}),
-		},
-		"invalid saveSession": {
-			ID:      "editor",
-			Name:    blockeditor.Name,
-			Payload: marshalPayload(blockeditor.Document{ID: "doc-1", SaveSession: "https://example.com/save"}),
-		},
-		"invalid destination": {
-			ID:           "editor",
-			Name:         blockeditor.Name,
-			Payload:      marshalPayload(blockeditor.Document{ID: "doc-1"}),
-			Destinations: map[string]string{"../bad": "/ok"},
-		},
-	}
-
-	for name, comp := range cases {
-		t.Run(name, func(t *testing.T) {
-			if err := validate(comp); err == nil {
-				t.Fatalf("ValidateComponent accepted %s", name)
-			}
-		})
+	for name, c := range map[string]extension.Component{
+		"empty document id":     comp(blockeditor.Document{ID: ""}, nil),
+		"traversal document id": comp(blockeditor.Document{ID: "../bad"}, nil),
+		"too many blocks":       comp(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("- item\n", blockeditor.MaxBlocks+1)}, nil),
+		"oversized markdown":    comp(blockeditor.Document{ID: "doc-1", Markdown: strings.Repeat("a", blockeditor.MaxMarkdownBytes+1)}, nil),
+		"oversized title":       comp(blockeditor.Document{ID: "doc-1", Title: strings.Repeat("t", blockeditor.MaxTitleBytes+1)}, nil),
+		"invalid saveSession":   comp(blockeditor.Document{ID: "doc-1", SaveSession: "https://example.com/save"}, nil),
+		"invalid destination":   comp(blockeditor.Document{ID: "doc-1"}, map[string]string{"../bad": "/ok"}),
+	} {
+		t.Run(name, func(t *testing.T) { mustErrIf(t, validate(c) == nil, "ValidateComponent accepted %s", name) })
 	}
 }
 
 func TestValidationBounds(t *testing.T) {
-	base := func() blockeditor.Document {
-		return blockeditor.Document{
-			ID:       "doc-1",
-			Title:    "Title",
-			Markdown: "Body",
-		}
-	}
-
 	for name, mutate := range map[string]func(*blockeditor.Document){
 		"empty id":              func(d *blockeditor.Document) { d.ID = "" },
 		"dot id":                func(d *blockeditor.Document) { d.ID = "." },
@@ -348,102 +242,54 @@ func TestValidationBounds(t *testing.T) {
 		"saveSession oversized": func(d *blockeditor.Document) { d.SaveSession = "blk-" + strings.Repeat("a", blockeditor.MaxIDBytes) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			doc := base()
+			doc := blockeditor.Document{ID: "doc-1", Title: "Title", Markdown: "Body"}
 			mutate(&doc)
-			if err := blockeditor.Validate(doc); err == nil {
-				t.Fatalf("expected validation error for %s", name)
-			}
+			mustErrIf(t, blockeditor.Validate(doc) == nil, "expected validation error for %s", name)
 		})
 	}
-
-	// Exact boundary checks that MUST pass.
-	exactDoc := blockeditor.Document{
-		ID:          strings.Repeat("a", blockeditor.MaxIDBytes),
-		Title:       strings.Repeat("t", blockeditor.MaxTitleBytes),
-		Subtitle:    strings.Repeat("s", blockeditor.MaxSubtitleBytes),
-		Badge:       strings.Repeat("b", blockeditor.MaxBadgeBytes),
-		Placeholder: strings.Repeat("p", blockeditor.MaxPlaceholderBytes),
-		Markdown:    strings.Repeat("- item\n", blockeditor.MaxBlocks),
+	mustErrf(t, blockeditor.Validate(blockeditor.Document{
+		ID: strings.Repeat("a", blockeditor.MaxIDBytes), Title: strings.Repeat("t", blockeditor.MaxTitleBytes),
+		Subtitle: strings.Repeat("s", blockeditor.MaxSubtitleBytes), Badge: strings.Repeat("b", blockeditor.MaxBadgeBytes),
+		Placeholder: strings.Repeat("p", blockeditor.MaxPlaceholderBytes), Markdown: strings.Repeat("- item\n", blockeditor.MaxBlocks),
 		SaveSession: "blk-0123456789abcdef",
+	}), "exact boundary Document rejected")
+	for _, okBlk := range []blockeditor.ContentBlock{
+		{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes)},
+		{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes)},
+	} {
+		mustErrf(t, blockeditor.ValidateBlock(okBlk), "exact boundary block rejected")
 	}
-	if err := blockeditor.Validate(exactDoc); err != nil {
-		t.Fatalf("exact boundary Document rejected: %v", err)
+	for _, badBlk := range []blockeditor.ContentBlock{
+		{Kind: "table"}, {Kind: blockeditor.KindParagraph, Checked: true}, {Kind: blockeditor.KindParagraph, Language: "go"},
+		{Kind: blockeditor.KindDivider, Text: "x"}, {Kind: blockeditor.KindParagraph, Text: "a\x00b"},
+		{Kind: blockeditor.KindParagraph, Text: string([]byte{0xff, 0xfe})},
+		{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes+1)},
+		{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes+1)},
+		{Kind: blockeditor.KindCode, Language: "go`bad"}, {Kind: blockeditor.KindCode, Language: "go\nlang"},
+		{ID: "../bad", Kind: blockeditor.KindParagraph}, {ID: strings.Repeat("b", blockeditor.MaxIDBytes+1), Kind: blockeditor.KindParagraph},
+	} {
+		mustErrIf(t, blockeditor.ValidateBlock(badBlk) == nil, "invalid block accepted: %+v", badBlk)
 	}
-
-	// ContentBlock bounds: text length, UTF-8, NUL, language length/backtick/control, ID, kind, checked, divider, max blocks.
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: "table"}); err == nil {
-		t.Fatal("unknown block kind accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Checked: true}); err == nil {
-		t.Fatal("checked on paragraph accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Language: "go"}); err == nil {
-		t.Fatal("language on paragraph accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindDivider, Text: "x"}); err == nil {
-		t.Fatal("text on divider accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "a\x00b"}); err == nil {
-		t.Fatal("nul byte in block text accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: string([]byte{0xff, 0xfe})}); err == nil {
-		t.Fatal("invalid utf8 in block text accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes)}); err != nil {
-		t.Fatalf("exact MaxBlockTextBytes rejected: %v", err)
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: strings.Repeat("x", blockeditor.MaxBlockTextBytes+1)}); err == nil {
-		t.Fatal("oversized block text accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes)}); err != nil {
-		t.Fatalf("exact MaxLanguageBytes rejected: %v", err)
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: strings.Repeat("a", blockeditor.MaxLanguageBytes+1)}); err == nil {
-		t.Fatal("oversized code language accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: "go`bad"}); err == nil {
-		t.Fatal("backtick in code language accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{Kind: blockeditor.KindCode, Language: "go\nlang"}); err == nil {
-		t.Fatal("control char in code language accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{ID: "../bad", Kind: blockeditor.KindParagraph}); err == nil {
-		t.Fatal("invalid block id accepted")
-	}
-	if err := blockeditor.ValidateBlock(blockeditor.ContentBlock{ID: strings.Repeat("b", blockeditor.MaxIDBytes+1), Kind: blockeditor.KindParagraph}); err == nil {
-		t.Fatal("oversized block id accepted")
-	}
-	if err := blockeditor.ValidateBlocks([]blockeditor.ContentBlock{
-		{ID: "b1", Kind: blockeditor.KindParagraph, Text: "a"},
-		{ID: "b1", Kind: blockeditor.KindParagraph, Text: "b"},
-	}); err == nil {
-		t.Fatal("duplicate block id accepted")
-	}
+	mustErrIf(t, blockeditor.ValidateBlocks([]blockeditor.ContentBlock{{ID: "b1", Kind: blockeditor.KindParagraph, Text: "a"}, {ID: "b1", Kind: blockeditor.KindParagraph, Text: "b"}}) == nil,
+		"duplicate block id accepted")
 	exactBlocks := make([]blockeditor.ContentBlock, blockeditor.MaxBlocks)
 	for i := range exactBlocks {
 		exactBlocks[i] = blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "x"}
 	}
-	if err := blockeditor.ValidateBlocks(exactBlocks); err != nil {
-		t.Fatalf("exact MaxBlocks slice rejected: %v", err)
-	}
-	if err := blockeditor.ValidateBlocks(append(exactBlocks, blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "y"})); err == nil {
-		t.Fatal("oversized block slice accepted")
-	}
+	mustErrf(t, blockeditor.ValidateBlocks(exactBlocks), "exact MaxBlocks slice rejected")
+	mustErrIf(t, blockeditor.ValidateBlocks(append(exactBlocks, blockeditor.ContentBlock{Kind: blockeditor.KindParagraph, Text: "y"})) == nil, "oversized block slice accepted")
 }
 
 func TestSaveSessionLifecycleAndBounds(t *testing.T) {
-	// RegisterSave validation errors.
-	if _, _, err := blockeditor.RegisterSave("", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
-		t.Fatal("empty documentID accepted")
+	noop := func(context.Context, blockeditor.SaveRequest) error { return nil }
+	for _, tc := range []struct {
+		id string
+		fn func(context.Context, blockeditor.SaveRequest) error
+	}{{"", noop}, {"../bad", noop}, {"doc-1", nil}} {
+		if _, _, err := blockeditor.RegisterSave(tc.id, tc.fn); err == nil {
+			t.Fatalf("RegisterSave(%q, %v) accepted", tc.id, tc.fn != nil)
+		}
 	}
-	if _, _, err := blockeditor.RegisterSave("../bad", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
-		t.Fatal("unsafe documentID accepted")
-	}
-	if _, _, err := blockeditor.RegisterSave("doc-1", nil); err == nil {
-		t.Fatal("nil save handler accepted")
-	}
-
-	// Active session cap (64).
 	closers := make([]func(), 0, blockeditor.MaxActiveSaveSession)
 	defer func() {
 		for _, c := range closers {
@@ -451,91 +297,59 @@ func TestSaveSessionLifecycleAndBounds(t *testing.T) {
 		}
 	}()
 	for i := 0; i < blockeditor.MaxActiveSaveSession; i++ {
-		s, c, err := blockeditor.RegisterSave(fmt.Sprintf("cap-%d", i), func(context.Context, blockeditor.SaveRequest) error { return nil })
-		if err != nil {
-			t.Fatalf("RegisterSave %d failed: %v", i, err)
-		}
-		if !strings.HasPrefix(s, "blk-") {
-			t.Fatalf("unexpected session token %q", s)
-		}
+		s, c, err := blockeditor.RegisterSave(fmt.Sprintf("cap-%d", i), noop)
+		mustErrIf(t, err != nil || !strings.HasPrefix(s, "blk-"), "RegisterSave %d: %q %v", i, s, err)
 		closers = append(closers, c)
 	}
-	if _, _, err := blockeditor.RegisterSave("cap-overflow", func(context.Context, blockeditor.SaveRequest) error { return nil }); err == nil {
+	if _, _, err := blockeditor.RegisterSave("cap-overflow", noop); err == nil {
 		t.Fatal("expected error when exceeding MaxActiveSaveSession")
 	}
-	// Closing one session frees a slot (and repeated close is idempotent).
 	closers[0]()
 	closers[0]()
 	closers = closers[1:]
-
 	var gotReq blockeditor.SaveRequest
-	session, closeSession, err := blockeditor.RegisterSave("doc-save", func(ctx context.Context, req blockeditor.SaveRequest) error {
-		gotReq = req
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("RegisterSave after free failed: %v", err)
-	}
+	session, closeSession, err := blockeditor.RegisterSave("doc-save", func(_ context.Context, req blockeditor.SaveRequest) error { gotReq = req; return nil })
+	mustErrf(t, err, "RegisterSave after free failed")
 	defer closeSession()
-
-	st, ok := blockeditor.Status(session)
-	if !ok || st.State != blockeditor.SaveIdle {
+	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveIdle {
 		t.Fatalf("initial status = (%+v, %v), want idle", st, ok)
 	}
-
-	// Success through blockeditorbind.Save.
-	resp := blockeditorbind.Save(session, "", "My Title", "# Hello")
-	if resp != `{"ok":true}` {
+	if resp := blockeditorbind.Save(session, "", "My Title", "# Hello"); resp != `{"ok":true}` {
 		t.Fatalf("Save response = %s", resp)
 	}
-	if gotReq.Session != session || gotReq.DocumentID != "doc-save" || gotReq.Title != "My Title" || gotReq.Markdown != "# Hello" {
-		t.Fatalf("handler req = %+v", gotReq)
-	}
+	mustErrIf(t, gotReq.Session != session || gotReq.DocumentID != "doc-save" || gotReq.Title != "My Title" || gotReq.Markdown != "# Hello", "handler req = %+v", gotReq)
 	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveSaved || st.Error != "" {
 		t.Fatalf("saved status = (%+v, %v)", st, ok)
 	}
-
-	// Input validation errors on Save.
-	for name, call := range map[string]func() string{
-		"bad session":     func() string { return blockeditor.Save("not-blk", "T", "M") },
-		"unknown session": func() string { return blockeditor.Save("blk-00000000000000000000000000000000", "T", "M") },
-		"title newline":   func() string { return blockeditor.Save(session, "bad\ntitle", "M") },
-		"title oversized": func() string { return blockeditor.Save(session, strings.Repeat("t", blockeditor.MaxTitleBytes+1), "M") },
-		"md invalid utf8": func() string { return blockeditor.Save(session, "T", string([]byte{0xff, 0xfe})) },
-		"md nul":          func() string { return blockeditor.Save(session, "T", "a\x00b") },
-		"md oversized": func() string {
-			return blockeditor.Save(session, "T", strings.Repeat("a", blockeditor.MaxMarkdownBytes+1))
-		},
-		"md too many blks": func() string { return blockeditor.Save(session, "T", strings.Repeat("- x\n", blockeditor.MaxBlocks+1)) },
+	type saveResp struct {
+		OK    bool   `json:"ok"`
+		Error string `json:"error"`
+	}
+	for name, raw := range map[string]string{
+		"bad session":      blockeditor.Save("not-blk", "T", "M"),
+		"unknown session":  blockeditor.Save("blk-00000000000000000000000000000000", "T", "M"),
+		"title newline":    blockeditor.Save(session, "bad\ntitle", "M"),
+		"title oversized":  blockeditor.Save(session, strings.Repeat("t", blockeditor.MaxTitleBytes+1), "M"),
+		"md invalid utf8":  blockeditor.Save(session, "T", string([]byte{0xff, 0xfe})),
+		"md nul":           blockeditor.Save(session, "T", "a\x00b"),
+		"md oversized":     blockeditor.Save(session, "T", strings.Repeat("a", blockeditor.MaxMarkdownBytes+1)),
+		"md too many blks": blockeditor.Save(session, "T", strings.Repeat("- x\n", blockeditor.MaxBlocks+1)),
 	} {
-		var parsed struct {
-			OK    bool   `json:"ok"`
-			Error string `json:"error"`
-		}
-		raw := call()
+		var parsed saveResp
 		if err := json.Unmarshal([]byte(raw), &parsed); err != nil || parsed.OK || parsed.Error == "" {
 			t.Fatalf("%s: unexpected save response %q", name, raw)
 		}
 	}
-
-	// Close all cap filler sessions before error & cancel tests.
 	for _, c := range closers {
 		c()
 	}
 	closers = nil
-
-	// Handler error with oversized / control-char error string is sanitized and bounded.
 	errSession, closeErr, err := blockeditor.RegisterSave("doc-err", func(context.Context, blockeditor.SaveRequest) error {
 		return errors.New("boom\n" + strings.Repeat("e", 500))
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer closeErr()
-	var errRes struct {
-		OK    bool   `json:"ok"`
-		Error string `json:"error"`
-	}
+	var errRes saveResp
 	rawErr := blockeditor.Save(errSession, "T", "M")
 	if err := json.Unmarshal([]byte(rawErr), &errRes); err != nil || errRes.OK || len(errRes.Error) > blockeditor.MaxSaveErrorBytes || strings.Contains(errRes.Error, "\n") {
 		t.Fatalf("unexpected error response %q", rawErr)
@@ -543,34 +357,24 @@ func TestSaveSessionLifecycleAndBounds(t *testing.T) {
 	if st, ok := blockeditor.Status(errSession); !ok || st.State != blockeditor.SaveFailed || st.Error != errRes.Error {
 		t.Fatalf("failed status = (%+v, %v)", st, ok)
 	}
-
-	// Cancel in-flight save + duplicate concurrent save rejection.
-	started := make(chan struct{})
-	cancelled := make(chan struct{})
-	cancelSession, closeCancel, err := blockeditor.RegisterSave("doc-cancel", func(ctx context.Context, req blockeditor.SaveRequest) error {
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	cancelSession, closeCancel, err := blockeditor.RegisterSave("doc-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
 		close(started)
 		<-ctx.Done()
 		close(cancelled)
 		return ctx.Err()
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer closeCancel()
-
 	done := make(chan string, 1)
-	go func() {
-		done <- blockeditor.Save(cancelSession, "T", "M")
-	}()
+	go func() { done <- blockeditor.Save(cancelSession, "T", "M") }()
 	<-started
-
 	if st, ok := blockeditor.Status(cancelSession); !ok || st.State != blockeditor.SaveInFlight {
 		t.Fatalf("in-flight status = (%+v, %v)", st, ok)
 	}
 	if dup := blockeditor.Save(cancelSession, "T", "M"); !strings.Contains(dup, `"ok":false`) {
 		t.Fatalf("concurrent duplicate Save = %s, want failure", dup)
 	}
-
 	blockeditorbind.Cancel(cancelSession)
 	select {
 	case <-cancelled:
@@ -583,41 +387,24 @@ func TestSaveSessionLifecycleAndBounds(t *testing.T) {
 	if st, ok := blockeditor.Status(cancelSession); !ok || st.State != blockeditor.SaveCancelled {
 		t.Fatalf("cancelled status = (%+v, %v)", st, ok)
 	}
-
-	// Unknown / invalid session status returns false; Cancel on unknown is safe.
-	blockeditor.Cancel("bad")
-	blockeditor.Cancel("blk-00000000000000000000000000000000")
-	if _, ok := blockeditor.Status("bad"); ok {
-		t.Fatal("invalid session returned status")
-	}
-	if _, ok := blockeditor.Status("blk-00000000000000000000000000000000"); ok {
-		t.Fatal("unknown session returned status")
+	for _, s := range []string{"bad", "blk-00000000000000000000000000000000"} {
+		blockeditor.Cancel(s)
+		if _, ok := blockeditor.Status(s); ok {
+			t.Fatalf("session %q returned status", s)
+		}
 	}
 }
 
 func TestSaveSerializationAcrossCancelAndClose(t *testing.T) {
-	// 1. Overlapping save after Cancel waits for a ctx-ignoring handler to return
-	//    before starting the next save, so handlers never run concurrently and the
-	//    newer Markdown always writes last.
-	save1Started := make(chan struct{})
-	releaseSave1 := make(chan struct{})
-	save2Started := make(chan struct{})
-
-	var active atomic.Int32
-	var maxActive atomic.Int32
+	save1Started, releaseSave1, save2Started := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var active, maxActive atomic.Int32
 	var writesMu sync.Mutex
 	var writes []string
-
 	session, closeSession, err := blockeditor.RegisterSave("doc-serial", func(_ context.Context, req blockeditor.SaveRequest) error {
 		cur := active.Add(1)
-		for {
-			prev := maxActive.Load()
-			if cur <= prev || maxActive.CompareAndSwap(prev, cur) {
-				break
-			}
+		for prev := maxActive.Load(); cur > prev && !maxActive.CompareAndSwap(prev, cur); prev = maxActive.Load() {
 		}
 		defer active.Add(-1)
-
 		if req.Markdown == "older" {
 			close(save1Started)
 			<-releaseSave1
@@ -629,83 +416,48 @@ func TestSaveSerializationAcrossCancelAndClose(t *testing.T) {
 		writesMu.Unlock()
 		return nil
 	})
-	if err != nil {
-		t.Fatalf("RegisterSave: %v", err)
-	}
+	mustErrf(t, err, "RegisterSave")
 	defer closeSession()
-
-	res1Ch := make(chan string, 1)
-	go func() {
-		res1Ch <- blockeditor.Save(session, "T1", "older")
-	}()
+	res1Ch, res2Ch := make(chan string, 1), make(chan string, 1)
+	go func() { res1Ch <- blockeditor.Save(session, "T1", "older") }()
 	<-save1Started
-
 	blockeditor.Cancel(session)
 	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveCancelled {
 		t.Fatalf("status after Cancel = (%+v, %v), want cancelled", st, ok)
 	}
-
-	res2Ch := make(chan string, 1)
-	go func() {
-		res2Ch <- blockeditor.Save(session, "T2", "newer")
-	}()
-
-	// Save #2 must NOT start its handler while Save #1 is still running.
+	go func() { res2Ch <- blockeditor.Save(session, "T2", "newer") }()
 	select {
 	case <-save2Started:
 		t.Fatal("Save #2 started concurrently with cancelled Save #1")
 	case <-time.After(50 * time.Millisecond):
 	}
-
 	close(releaseSave1)
-
 	select {
 	case <-save2Started:
 	case <-time.After(2 * time.Second):
 		t.Fatal("Save #2 did not start after Save #1 returned")
 	}
-
-	res1 := <-res1Ch
-	res2 := <-res2Ch
-	if !strings.Contains(res1, `"ok":false`) {
-		t.Fatalf("cancelled Save #1 = %s, want ok:false", res1)
-	}
-	if res2 != `{"ok":true}` {
-		t.Fatalf("Save #2 = %s, want ok:true", res2)
-	}
-	if maxActive.Load() != 1 {
-		t.Fatalf("max concurrent handlers = %d, want 1", maxActive.Load())
+	if res1, res2 := <-res1Ch, <-res2Ch; !strings.Contains(res1, `"ok":false`) || res2 != `{"ok":true}` || maxActive.Load() != 1 {
+		t.Fatalf("res1=%s res2=%s maxActive=%d", res1, res2, maxActive.Load())
 	}
 	writesMu.Lock()
 	gotWrites := slices.Clone(writes)
 	writesMu.Unlock()
-	if !slices.Equal(gotWrites, []string{"older", "newer"}) {
-		t.Fatalf("write order = %v, want [older newer]", gotWrites)
-	}
+	mustErrIf(t, !slices.Equal(gotWrites, []string{"older", "newer"}), "write order = %v, want [older newer]", gotWrites)
 	if st, ok := blockeditor.Status(session); !ok || st.State != blockeditor.SaveSaved {
 		t.Fatalf("final status = (%+v, %v), want saved", st, ok)
 	}
-
-	// 2. close-cancel: calling the close func returned by RegisterSave cancels an
-	//    in-flight handler's context and unregisters the session.
-	closeStarted := make(chan struct{})
-	closeCancelled := make(chan struct{})
+	closeStarted, closeCancelled := make(chan struct{}), make(chan struct{})
 	closeSess, closeFn, err := blockeditor.RegisterSave("doc-close-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
 		close(closeStarted)
 		<-ctx.Done()
 		close(closeCancelled)
 		return ctx.Err()
 	})
-	if err != nil {
-		t.Fatalf("RegisterSave close-cancel: %v", err)
-	}
-
+	mustErrf(t, err, "RegisterSave close-cancel")
 	closeResCh := make(chan string, 1)
-	go func() {
-		closeResCh <- blockeditor.Save(closeSess, "T", "M")
-	}()
+	go func() { closeResCh <- blockeditor.Save(closeSess, "T", "M") }()
 	<-closeStarted
-
 	closeFn()
 	select {
 	case <-closeCancelled:
@@ -722,109 +474,63 @@ func TestSaveSerializationAcrossCancelAndClose(t *testing.T) {
 
 func TestWebViewHandler(t *testing.T) {
 	handler := blockeditor.WebViewHandler()
-
-	// GET -> 405 with Allow: POST and Cache-Control: no-store.
-	getRec := httptest.NewRecorder()
-	handler.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, blockeditor.WebViewPath, nil))
-	if getRec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("GET status = %d, want 405", getRec.Code)
-	}
-	if getRec.Header().Get("Allow") != http.MethodPost {
-		t.Fatalf("Allow = %q", getRec.Header().Get("Allow"))
-	}
-	if getRec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("Cache-Control = %q", getRec.Header().Get("Cache-Control"))
-	}
-
-	// Bad JSON, unknown field, trailing tokens, bad session token -> 400.
-	for name, body := range map[string]string{
-		"invalid json":   `{bad`,
-		"unknown field":  `{"session":"blk-1234","extra":true}`,
-		"trailing token": `{"session":"blk-1234"}{}`,
-		"bad session":    `{"session":"https://evil.com","title":"T","markdown":"M"}`,
-	} {
+	do := func(method string, body []byte) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
-		if rec.Code != http.StatusBadRequest {
+		var r *http.Request
+		if body == nil {
+			r = httptest.NewRequest(method, blockeditor.WebViewPath, nil)
+		} else {
+			r = httptest.NewRequest(method, blockeditor.WebViewPath, bytes.NewReader(body))
+		}
+		handler.ServeHTTP(rec, r)
+		return rec
+	}
+	if rec := do(http.MethodGet, nil); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("GET = %d headers=%v", rec.Code, rec.Header())
+	}
+	for name, body := range map[string]string{
+		"invalid json": `{bad`, "unknown field": `{"session":"blk-1234","extra":true}`,
+		"trailing token": `{"session":"blk-1234"}{}`, "bad session": `{"session":"https://evil.com","title":"T","markdown":"M"}`,
+	} {
+		if rec := do(http.MethodPost, []byte(body)); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: status = %d, want 400 (body=%s)", name, rec.Code, rec.Body.String())
 		}
 	}
-
-	// Oversized body (> 2 MiB) -> 413.
-	bigBody := bytes.Repeat([]byte("a"), extension.MaxComponentPayload+16)
-	bigRec := httptest.NewRecorder()
-	handler.ServeHTTP(bigRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, bytes.NewReader(bigBody)))
-	if bigRec.Code != http.StatusRequestEntityTooLarge {
-		t.Fatalf("oversized status = %d, want 413", bigRec.Code)
+	if rec := do(http.MethodPost, bytes.Repeat([]byte("a"), extension.MaxComponentPayload+16)); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized status = %d, want 413", rec.Code)
 	}
-
-	// Unknown session save -> ok:false.
-	unkRec := httptest.NewRecorder()
-	handler.ServeHTTP(unkRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(`{"session":"blk-unknown1234","title":"T","markdown":"M"}`)))
-	if unkRec.Code != http.StatusOK || !strings.Contains(unkRec.Body.String(), `"ok":false`) {
-		t.Fatalf("unknown session save = %d %s", unkRec.Code, unkRec.Body.String())
+	if rec := do(http.MethodPost, []byte(`{"session":"blk-unknown1234","title":"T","markdown":"M"}`)); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Fatalf("unknown session save = %d %s", rec.Code, rec.Body.String())
 	}
-
-	// Unknown session cancel -> 404 ok:false.
-	unkCancelRec := httptest.NewRecorder()
-	handler.ServeHTTP(unkCancelRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(`{"session":"blk-unknown1234","cancel":true}`)))
-	if unkCancelRec.Code != http.StatusNotFound || !strings.Contains(unkCancelRec.Body.String(), `"ok":false`) {
-		t.Fatalf("unknown session cancel = %d %s", unkCancelRec.Code, unkCancelRec.Body.String())
+	if rec := do(http.MethodPost, []byte(`{"session":"blk-unknown1234","cancel":true}`)); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"ok":false`) {
+		t.Fatalf("unknown session cancel = %d %s", rec.Code, rec.Body.String())
 	}
-
-	// Valid save POST.
 	var savedTitle, savedMD string
 	session, closeSave, err := blockeditor.RegisterSave("doc-web", func(_ context.Context, req blockeditor.SaveRequest) error {
-		savedTitle = req.Title
-		savedMD = req.Markdown
+		savedTitle, savedMD = req.Title, req.Markdown
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer closeSave()
-
-	saveBody := fmt.Sprintf(`{"session":%q,"title":"Web Title","markdown":"# Web"}`, session)
-	saveRec := httptest.NewRecorder()
-	handler.ServeHTTP(saveRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(saveBody)))
-	if saveRec.Code != http.StatusOK || saveRec.Body.String() != `{"ok":true}` {
-		t.Fatalf("valid save = %d %s", saveRec.Code, saveRec.Body.String())
+	if rec := do(http.MethodPost, []byte(fmt.Sprintf(`{"session":%q,"title":"Web Title","markdown":"# Web"}`, session))); rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true}` || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") || rec.Header().Get("Cache-Control") != "no-store" || savedTitle != "Web Title" || savedMD != "# Web" {
+		t.Fatalf("valid save = %d %s headers=%v got=(%q,%q)", rec.Code, rec.Body.String(), rec.Header(), savedTitle, savedMD)
 	}
-	if !strings.HasPrefix(saveRec.Header().Get("Content-Type"), "application/json") || saveRec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("headers = %v", saveRec.Header())
-	}
-	if savedTitle != "Web Title" || savedMD != "# Web" {
-		t.Fatalf("handler received (%q, %q)", savedTitle, savedMD)
-	}
-
-	// Cancel POST reports cancellation to Go and cancels in-flight context.
-	started := make(chan struct{})
-	ctxCancelled := make(chan struct{})
+	started, ctxCancelled := make(chan struct{}), make(chan struct{})
 	cSession, closeC, err := blockeditor.RegisterSave("doc-web-cancel", func(ctx context.Context, _ blockeditor.SaveRequest) error {
 		close(started)
 		<-ctx.Done()
 		close(ctxCancelled)
 		return ctx.Err()
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer closeC()
-
 	saveDone := make(chan int, 1)
 	go func() {
-		rec := httptest.NewRecorder()
-		body := fmt.Sprintf(`{"session":%q,"title":"T","markdown":"M"}`, cSession)
-		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(body)))
-		saveDone <- rec.Code
+		saveDone <- do(http.MethodPost, []byte(fmt.Sprintf(`{"session":%q,"title":"T","markdown":"M"}`, cSession))).Code
 	}()
 	<-started
-
-	cancelRec := httptest.NewRecorder()
-	cancelBody := fmt.Sprintf(`{"session":%q,"cancel":true}`, cSession)
-	handler.ServeHTTP(cancelRec, httptest.NewRequest(http.MethodPost, blockeditor.WebViewPath, strings.NewReader(cancelBody)))
-	if cancelRec.Code != http.StatusOK || cancelRec.Body.String() != `{"ok":true}` {
-		t.Fatalf("cancel POST = %d %s", cancelRec.Code, cancelRec.Body.String())
+	if rec := do(http.MethodPost, []byte(fmt.Sprintf(`{"session":%q,"cancel":true}`, cSession))); rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true}` {
+		t.Fatalf("cancel POST = %d %s", rec.Code, rec.Body.String())
 	}
 	select {
 	case <-ctxCancelled:
@@ -837,14 +543,10 @@ func TestWebViewHandler(t *testing.T) {
 	}
 }
 
-// runNode runs source from a file, since Windows limits a command line and one
-// environment variable to about 32 KB.
 func runNode(t *testing.T, node, source string) ([]byte, error) {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "harness.js")
-	if err := os.WriteFile(file, []byte(source), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(file, []byte(source), 0o600))
 	return exec.Command(node, file).CombinedOutput()
 }
 
@@ -861,9 +563,7 @@ func TestRevisionTravelsWithTheText(t *testing.T) {
 		based = append(based, req.Revision)
 		return stored, nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer done()
 	if got := blockeditorbind.Save(session, "12", "T", "M"); got != `{"ok":true,"revision":"13"}` {
 		t.Errorf("save = %s", got)
@@ -881,13 +581,9 @@ func TestRevisionTravelsWithTheText(t *testing.T) {
 	if got := blockeditor.Save(session, "T", "M"); got != `{"ok":true}` {
 		t.Errorf("save without a revision = %s", got)
 	}
-	if fmt.Sprint(based) != "[12 13 ]" {
-		t.Errorf("saves were based on %q", based)
-	}
+	mustErrLogIf(t, fmt.Sprint(based) != "[12 13 ]", "saves were based on %q", based)
 }
 
-// webViewPrelude loads the adapter against a small DOM and opens the async
-// function each test closes.
 const webViewPrelude = `'use strict';
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
@@ -901,6 +597,7 @@ class MockNode {
     this.children = [];
     this.attributes = {};
     this.listeners = {};
+    this.style = { setProperty(k, v) { this[k] = v; } };
     this.textContent = '';
     this.value = '';
     this.checked = false;
@@ -992,8 +689,6 @@ assert.equal(defs[0].name, 'gofastr.blockeditor/v1');
 assert.equal(defs[0].capabilities()['gofastr.blockeditor/v1'], 'available');
 `
 
-// cursorMoves are a paragraph with the cursor at |, newer text, and what the
-// editor shows then. A lone | is a new paragraph of its own.
 var cursorMoves = [][3]string{
 	{"hello| world", "Well, hello world again", "Well, hello| world again"},
 	{"Team| meeting", "Our Team meeting today", "Our Team| meeting today"},
@@ -2212,13 +1907,9 @@ assert.ok(Date.now() - began < 5000, 'a long text with many links is not searche
 		t.Fatalf("WebView token test: %v\n%s", err, output)
 	}
 	for _, bad := range []blockeditor.Token{{Text: "x"}, {Label: "x"}, {Label: "a\nb", Text: "x"}, {Label: "x", Text: "a\nb"}, {Label: "x", Text: "x", Tint: "red"}} {
-		if blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: []blockeditor.Token{bad}}) == nil {
-			t.Errorf("token %+v was accepted", bad)
-		}
+		mustErrLogIf(t, blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: []blockeditor.Token{bad}}) == nil, "token %+v was accepted", bad)
 	}
-	if blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: make([]blockeditor.Token, blockeditor.MaxTokens+1)}) == nil {
-		t.Error("too many tokens were accepted")
-	}
+	mustErrLogIf(t, blockeditor.Validate(blockeditor.Document{ID: "d", Tokens: make([]blockeditor.Token, blockeditor.MaxTokens+1)}) == nil, "too many tokens were accepted")
 }
 
 func TestLeavingSaveWaitsItsTurn(t *testing.T) {
@@ -2232,9 +1923,7 @@ func TestLeavingSaveWaitsItsTurn(t *testing.T) {
 		saves = append(saves, fmt.Sprint(req.Markdown, req.Leaving))
 		return "2", nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	slow, left := make(chan string), make(chan string)
 	go func() { slow <- blockeditorbind.Save(session, "1", "T", "slow") }()
 	<-started
@@ -2244,9 +1933,7 @@ func TestLeavingSaveWaitsItsTurn(t *testing.T) {
 	}
 	close(release)
 	for _, got := range []string{<-slow, <-left} {
-		if got != `{"ok":true,"revision":"2"}` {
-			t.Errorf("save = %s", got)
-		}
+		mustErrLogIf(t, got != `{"ok":true,"revision":"2"}`, "save = %s", got)
 	}
 	rec := httptest.NewRecorder()
 	body := fmt.Sprintf(`{"session":%q,"title":"T","markdown":"web","leave":true}`, session)
@@ -2259,14 +1946,10 @@ func TestLeavingSaveWaitsItsTurn(t *testing.T) {
 		t.Errorf("a closed session = %s", got)
 	}
 	for _, bad := range []blockeditor.Draft{{Title: "a\nb"}, {Markdown: "\x00"}, {Markdown: strings.Repeat("- x\n", blockeditor.MaxBlocks+1)}} {
-		if blockeditor.Validate(blockeditor.Document{ID: "d", Draft: &bad}) == nil {
-			t.Errorf("draft %.20q was accepted", bad)
-		}
+		mustErrLogIf(t, blockeditor.Validate(blockeditor.Document{ID: "d", Draft: &bad}) == nil, "draft %.20q was accepted", bad)
 	}
 }
 
-// noteStore is an app's store: it refuses another revision, and takes text it
-// already has for stored.
 type noteStore struct {
 	revision int
 	markdown string
@@ -2303,14 +1986,11 @@ func TestSaveAfterALostAnswer(t *testing.T) {
 	open := func() (*noteStore, string) {
 		store := &noteStore{revision: 1, markdown: "one"}
 		session, done, err := blockeditor.RegisterRevisionSave("d", store.save)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		t.Cleanup(done)
 		return store, session
 	}
 	save := func(session, markdown string) string { return blockeditorbind.Save(session, "1", "T", markdown) }
-
 	store, session := open()
 	store.lose = true
 	if got := save(session+".a", "two"); !strings.Contains(got, "reset") || strings.Contains(got, "unhandled") {
@@ -2320,14 +2000,12 @@ func TestSaveAfterALostAnswer(t *testing.T) {
 	save(session+".a", "two t")
 	save(session+".a", "two th")
 	store.down = false
-	// Another editor of the session still starts from the old text.
 	if got := save(session+".b", "old text"); !strings.Contains(got, "another device") {
 		t.Errorf("another editor = %s", got)
 	}
 	if got := save(session+".a", "two three"); got != `{"ok":true,"revision":"3"}` || store.markdown != "two three" {
 		t.Errorf("the next save = %s, stored %q, calls %q", got, store.markdown, store.calls)
 	}
-	// The answer reached Go and not the editor, so the editor sends the old revision.
 	if got := save(session+".a", "two three four"); got != `{"ok":true,"revision":"4"}` {
 		t.Errorf("an answer lost in a WebView = %s", got)
 	}
@@ -2335,8 +2013,6 @@ func TestSaveAfterALostAnswer(t *testing.T) {
 	if got := save(session+".a", "mine"); !strings.Contains(got, "another device") || store.markdown != "theirs" {
 		t.Errorf("text of someone else = %s, stored %q", got, store.markdown)
 	}
-
-	// Text that was merged is not what the editor has, so nothing may replace it.
 	store, session = open()
 	store.merge = " and theirs"
 	if got := save(session+".a", "two"); got != `{"ok":true}` {
@@ -2345,15 +2021,12 @@ func TestSaveAfterALostAnswer(t *testing.T) {
 	if got := save(session+".a", "two more"); !strings.Contains(got, "another device") || store.markdown != "two and theirs" {
 		t.Errorf("save after a merge = %s, stored %q", got, store.markdown)
 	}
-
-	// Without an ID nothing is known about the editor.
 	store, session = open()
 	store.lose = true
 	save(session, "two")
 	if got := save(session, "two three"); !strings.Contains(got, "another device") || len(store.calls) != 2 {
 		t.Errorf("save without an ID = %s, calls %q", got, store.calls)
 	}
-
 	rec := httptest.NewRecorder()
 	store, session = open()
 	store.lose = true
@@ -2372,29 +2045,23 @@ func TestLateSaveDoesNotReplaceNewerText(t *testing.T) {
 		store := &noteStore{revision: 1, markdown: "A"}
 		handler := store.save
 		if revision == "" {
-			// Without revisions the last save wins.
 			handler = func(_ context.Context, req blockeditor.SaveRequest) (string, error) {
 				store.markdown = req.Markdown
 				return "", nil
 			}
 		}
 		session, done, err := blockeditor.RegisterRevisionSave("d", handler)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		t.Cleanup(done)
-		// The next editor took AB over and stored ABC before AB arrived.
 		if got := blockeditorbind.Save(session+".a.8", revision, "T", "ABC"); !strings.Contains(got, `"ok":true`) {
 			t.Fatalf("revision %q: the newer save = %s", revision, got)
 		}
 		got := blockeditorbind.Leave(session+".a.7", revision, "T", "AB")
-		if store.markdown != "ABC" || !strings.Contains(got, "newer save") || strings.Contains(got, "unhandled") {
-			t.Errorf("revision %q: the late save = %s, stored %q", revision, got, store.markdown)
-		}
+		mustErrLogIf(t, store.markdown != "ABC" || !strings.Contains(got, "newer save") || strings.Contains(got, "unhandled"),
+			"revision %q: the late save = %s, stored %q", revision, got, store.markdown)
 		if status, _ := blockeditor.Status(session); status.State != blockeditor.SaveSaved {
 			t.Errorf("revision %q: status after the late save = %v", revision, status)
 		}
-		// A new try has the same number, and other editors count for themselves.
 		if got := blockeditorbind.Save(session+".a.8", revision, "T", "ABC"); !strings.Contains(got, `"ok":true`) {
 			t.Errorf("revision %q: the same save again = %s", revision, got)
 		}
@@ -2404,9 +2071,7 @@ func TestLateSaveDoesNotReplaceNewerText(t *testing.T) {
 	}
 	for _, bad := range []string{".a.", ".a.x", ".a.-1", ".a.1.2", "..1"} {
 		session, done, err := blockeditor.RegisterSave("d", func(context.Context, blockeditor.SaveRequest) error { return nil })
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		t.Cleanup(done)
 		if got := blockeditorbind.Save(session+bad, "", "T", "x"); !strings.Contains(got, `"unhandled":true`) {
 			t.Errorf("session ending in %q = %s", bad, got)
@@ -2422,9 +2087,7 @@ func TestEveryUnsureTextIsTriedAgain(t *testing.T) {
 		}
 		return store.save(ctx, req)
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer done()
 	save := func(markdown string) string { return blockeditorbind.Save(session+".a", "1", "T", markdown) }
 	save("a")
@@ -2452,9 +2115,7 @@ func TestTextOverALimitNeverReachesTheHandler(t *testing.T) {
 		t.Error("the handler got it")
 		return nil
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer done()
 	for name, text := range map[string][2]string{
 		"title":  {strings.Repeat("t", blockeditor.MaxTitleBytes+1), "x"},
@@ -2470,9 +2131,7 @@ func TestTextOverALimitNeverReachesTheHandler(t *testing.T) {
 func TestCloseAfterLeaving(t *testing.T) {
 	store := &noteStore{revision: 1}
 	session, done, err := blockeditor.RegisterRevisionSave("d", store.save)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer done()
 	blockeditor.CloseAfterLeaving(session, time.Hour)
 	if got := blockeditorbind.Leave(session+".a", "1", "T", "last"); got != `{"ok":true,"revision":"2"}` {
@@ -2482,18 +2141,14 @@ func TestCloseAfterLeaving(t *testing.T) {
 		t.Errorf("after the last save = %s", got)
 	}
 	session, done, err = blockeditor.RegisterRevisionSave("d", store.save)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	defer done()
 	blockeditor.CloseAfterLeaving(session, time.Millisecond)
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(time.Millisecond) {
 		if _, open := blockeditor.Status(session); !open {
 			break
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("a session nobody left stayed open")
-		}
+		mustErrIf(t, time.Now().After(deadline), "a session nobody left stayed open")
 	}
 }
 
@@ -2509,9 +2164,7 @@ func TestCloseAfterLeavingLetsSavesFinish(t *testing.T) {
 				return "", ctx.Err()
 			}
 		})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		defer done()
 		answers := make(chan string, 2)
 		save := blockeditorbind.Save
@@ -2522,7 +2175,6 @@ func TestCloseAfterLeavingLetsSavesFinish(t *testing.T) {
 		if got := <-arrived; got != "first" {
 			t.Fatalf("first save = %q", got)
 		}
-		// The second save waits for the first one.
 		go func() { answers <- blockeditorbind.Leave(session+".b", "1", "T", "second") }()
 		time.Sleep(20 * time.Millisecond)
 		blockeditor.CloseAfterLeaving(session, time.Millisecond)
@@ -2547,135 +2199,46 @@ func TestCloseAfterLeavingLetsSavesFinish(t *testing.T) {
 
 func TestBlockWithActionsTriggersAndToolbarActions(t *testing.T) {
 	doc := blockeditor.Document{
-		ID:       "doc-rich",
-		Title:    "Design Spec",
-		Markdown: "# Summary\n\nDraft notes.",
+		ID: "doc-rich", Title: "Design Spec", Markdown: "# Summary\n\nDraft notes.",
 		Triggers: []blockeditor.Trigger{
-			{
-				Prefix:       "@",
-				Label:        "People",
-				Presentation: blockeditor.TriggerPresentationPopover,
-				Items: []blockeditor.TriggerItem{
-					{
-						ID:         "u-ada",
-						Label:      "Ada Lovelace",
-						Subtitle:   "Engineering",
-						Badge:      "lead",
-						Tint:       "#2563EB",
-						Keywords:   "math compiler",
-						InsertText: "[@Ada](user:u-ada)",
-						TokenLabel: "@Ada",
-						Event:      "mentioned_user",
-					},
-				},
-			},
-			{
-				Prefix:       "[[",
-				Label:        "Documents",
-				Presentation: blockeditor.TriggerPresentationSheet,
-				Items: []blockeditor.TriggerItem{
-					{
-						ID:         "d-arch",
-						Label:      "Architecture",
-						Subtitle:   "System overview",
-						Tint:       "#10B981",
-						InsertText: "[[doc:d-arch|Architecture]]",
-						TokenLabel: "Architecture",
-					},
-				},
-			},
-			{
-				Prefix:       ">",
-				Label:        "Citations",
-				Presentation: blockeditor.TriggerPresentationPopover,
-				Items: []blockeditor.TriggerItem{
-					{
-						ID:         "c-1",
-						Label:      "Design Principle",
-						Subtitle:   "Section 2",
-						InsertText: "> Keep contracts domain-agnostic.\n> — Engineering Guide",
-					},
-				},
-			},
-			{
-				Prefix:       ":",
-				Label:        "Quick Command",
-				Presentation: blockeditor.TriggerPresentationAction,
-				Event:        "open_quick_cmd",
-			},
+			{Prefix: "@", Label: "People", Presentation: blockeditor.TriggerPresentationPopover, Items: []blockeditor.TriggerItem{
+				{ID: "u-ada", Label: "Ada Lovelace", Subtitle: "Engineering", Badge: "lead", Tint: "#2563EB", Keywords: "math compiler", InsertText: "[@Ada](user:u-ada)", TokenLabel: "@Ada", Event: "mentioned_user"},
+			}},
+			{Prefix: "[[", Label: "Documents", Presentation: blockeditor.TriggerPresentationSheet, Items: []blockeditor.TriggerItem{
+				{ID: "d-arch", Label: "Architecture", Subtitle: "System overview", Tint: "#10B981", InsertText: "[[doc:d-arch|Architecture]]", TokenLabel: "Architecture"},
+			}},
+			{Prefix: ">", Label: "Citations", Presentation: blockeditor.TriggerPresentationPopover, Items: []blockeditor.TriggerItem{
+				{ID: "c-1", Label: "Design Principle", Subtitle: "Section 2", InsertText: "> Keep contracts domain-agnostic.\n> — Engineering Guide"},
+			}},
+			{Prefix: ":", Label: "Quick Command", Presentation: blockeditor.TriggerPresentationAction, Event: "open_quick_cmd"},
 		},
 		ToolbarActions: []blockeditor.ToolbarAction{
-			{
-				ID:            "tb-mention",
-				Label:         "Mention",
-				Icon:          "at",
-				TriggerPrefix: "@",
-			},
-			{
-				ID:         "tb-cite",
-				Label:      "Cite",
-				Icon:       "quote",
-				InsertText: "> Citation\n> — Source",
-			},
-			{
-				ID:    "tb-export",
-				Label: "Export",
-				Icon:  "doc",
-				Event: "export_doc",
-			},
+			{ID: "tb-mention", Label: "Mention", Icon: "at", TriggerPrefix: "@"},
+			{ID: "tb-cite", Label: "Cite", Icon: "quote", InsertText: "> Citation\n> — Source"},
+			{ID: "tb-export", Label: "Export", Icon: "doc", Event: "export_doc"},
 		},
 	}
-	destinations := map[string]string{
-		"open_quick_cmd": "/commands",
-		"legacy_help":    "/help",
-	}
-	actions := map[string]string{
-		"mentioned_user": "record_mention",
-		"export_doc":     "run_export",
-	}
-
+	destinations := map[string]string{"open_quick_cmd": "/commands", "legacy_help": "/help"}
+	actions := map[string]string{"mentioned_user": "record_mention", "export_doc": "run_export"}
 	comp, err := blockeditor.BlockWithActions("editor", doc, destinations, actions)
-	if err != nil {
-		t.Fatalf("BlockWithActions: %v", err)
-	}
+	mustErrf(t, err, "BlockWithActions")
 	registry, err := extension.New(blockeditor.Definition())
-	if err != nil {
-		t.Fatalf("extension.New: %v", err)
-	}
-	if err := registry.ValidateComponent(comp); err != nil {
-		t.Fatalf("ValidateComponent: %v", err)
-	}
-	if !reflect.DeepEqual(comp.Actions, actions) {
-		t.Fatalf("actions = %v, want %v", comp.Actions, actions)
-	}
-	if !reflect.DeepEqual(comp.Destinations, destinations) {
-		t.Fatalf("destinations = %v, want %v", comp.Destinations, destinations)
-	}
-
+	mustErrf(t, err, "extension.New")
+	mustErrf(t, registry.ValidateComponent(comp), "ValidateComponent")
 	var decoded blockeditor.Document
-	if err := extension.DecodeComponent(comp.Payload, &decoded); err != nil {
-		t.Fatalf("DecodeComponent: %v", err)
+	if err := extension.DecodeComponent(comp.Payload, &decoded); err != nil || !reflect.DeepEqual(decoded, doc) || !reflect.DeepEqual(comp.Actions, actions) || !reflect.DeepEqual(comp.Destinations, destinations) {
+		t.Fatalf("component mismatch: err=%v actions=%v dests=%v", err, comp.Actions, comp.Destinations)
 	}
-	if !reflect.DeepEqual(decoded, doc) {
-		t.Fatalf("decoded document mismatch\nwant %#v\ngot  %#v", doc, decoded)
-	}
-
-	// Mutating caller maps after BlockWithActions must not mutate the frozen component.
 	actions["export_doc"] = "mutated"
 	if comp.Actions["export_doc"] != "run_export" {
 		t.Fatalf("component actions were not cloned: %v", comp.Actions)
 	}
-
-	// End-to-end nativeui route dispatch via Component.Actions and Component.Destinations.
 	var exported int
 	app, err := nativeui.NewWithExtensions("/doc", []extension.Definition{blockeditor.Definition()},
 		nativeui.Route{
 			Path: "/doc",
 			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				return nativeui.Screen{
-					Title:      "Editor",
-					Components: []extension.Component{comp},
-				}, nil
+				return nativeui.Screen{Title: "Editor", Components: []extension.Component{comp}}, nil
 			},
 			Actions: map[string]nativeui.Handle{
 				"record_mention": func(context.Context, nativeui.Request) (nativeui.Result, error) {
@@ -2687,100 +2250,50 @@ func TestBlockWithActionsTriggersAndToolbarActions(t *testing.T) {
 				},
 			},
 		},
-		nativeui.Route{
-			Path: "/commands",
-			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				return nativeui.Screen{Title: "Commands", Text: "Quick command palette"}, nil
-			},
-		},
-		nativeui.Route{
-			Path: "/help",
-			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				return nativeui.Screen{Title: "Help", Text: "Help center"}, nil
-			},
-		},
+		nativeui.Route{Path: "/commands", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Commands", Text: "Quick command palette"}, nil
+		}},
+		nativeui.Route{Path: "/help", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Help", Text: "Help center"}, nil
+		}},
 	)
-	if err != nil {
-		t.Fatalf("nativeui.NewWithExtensions: %v", err)
+	mustErrf(t, err, "nativeui.NewWithExtensions")
+	if screen, err := app.Render(context.Background(), "/doc", nil); err != nil || len(screen.Components) != 1 || screen.Components[0].Actions["export_doc"] != "run_export" {
+		t.Fatalf("app.Render: err=%v components=%+v", err, screen.Components)
 	}
-
-	screen, err := app.Render(context.Background(), "/doc", nil)
-	if err != nil {
-		t.Fatalf("app.Render: %v", err)
-	}
-	if len(screen.Components) != 1 || screen.Components[0].Actions["export_doc"] != "run_export" {
-		t.Fatalf("rendered component actions missing: %+v", screen.Components)
-	}
-	res, err := app.Dispatch(context.Background(), "/doc", "run_export", nil)
-	if err != nil {
-		t.Fatalf("app.Dispatch(run_export): %v", err)
-	}
-	if exported != 1 || res.Announcement != "Exported" {
-		t.Fatalf("expected export action dispatch, exported=%d res=%+v", exported, res)
+	if res, err := app.Dispatch(context.Background(), "/doc", "run_export", nil); err != nil || exported != 1 || res.Announcement != "Exported" {
+		t.Fatalf("app.Dispatch(run_export): err=%v exported=%d res=%+v", err, exported, res)
 	}
 }
 
 func TestBlockTriggersAndToolbarValidation(t *testing.T) {
-	baseDoc := func() blockeditor.Document {
-		return blockeditor.Document{ID: "doc-val"}
+	reject := func(t *testing.T, label string, doc blockeditor.Document) {
+		t.Helper()
+		mustErrIf(t, blockeditor.Validate(doc) == nil, "accepted %s", label)
 	}
-
 	t.Run("too many triggers", func(t *testing.T) {
-		doc := baseDoc()
-		prefixes := []string{"@", "#", ":", ">", "/", "$", "+", "~", "!"}
-		for _, p := range prefixes {
+		doc := blockeditor.Document{ID: "doc-val"}
+		for _, p := range []string{"@", "#", ":", ">", "/", "$", "+", "~", "!"} {
 			doc.Triggers = append(doc.Triggers, blockeditor.Trigger{Prefix: p})
 		}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted > MaxTriggers")
-		}
+		reject(t, "> MaxTriggers", doc)
 	})
-
 	t.Run("invalid and duplicate trigger prefixes", func(t *testing.T) {
 		for _, bad := range []string{"", " ", "@ ", "@@@", "\t", "é"} {
-			doc := baseDoc()
-			doc.Triggers = []blockeditor.Trigger{{Prefix: bad}}
-			if err := blockeditor.Validate(doc); err == nil {
-				t.Fatalf("accepted bad prefix %q", bad)
-			}
+			reject(t, fmt.Sprintf("bad prefix %q", bad), blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: bad}}})
 		}
-		doc := baseDoc()
-		doc.Triggers = []blockeditor.Trigger{{Prefix: "@"}, {Prefix: "@"}}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted duplicate trigger prefix")
-		}
+		reject(t, "duplicate trigger prefix", blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: "@"}, {Prefix: "@"}}})
 	})
-
 	t.Run("presentation and required action event", func(t *testing.T) {
-		doc := baseDoc()
-		doc.Triggers = []blockeditor.Trigger{{Prefix: "@", Presentation: "modal"}}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted unsupported presentation")
-		}
-		doc.Triggers = []blockeditor.Trigger{{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction}}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted action trigger without event")
-		}
-		doc.Triggers = []blockeditor.Trigger{{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "../bad"}}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted action trigger with bad event token")
+		for label, trig := range map[string]blockeditor.Trigger{
+			"unsupported presentation": {Prefix: "@", Presentation: "modal"},
+			"action without event":     {Prefix: ":", Presentation: blockeditor.TriggerPresentationAction},
+			"action bad event":         {Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "../bad"},
+		} {
+			reject(t, label, blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{trig}})
 		}
 	})
-
 	t.Run("trigger item limits and field validation", func(t *testing.T) {
-		// > MaxTriggerItems on one trigger.
-		doc := baseDoc()
-		items := make([]blockeditor.TriggerItem, blockeditor.MaxTriggerItems+1)
-		for i := range items {
-			items[i] = blockeditor.TriggerItem{ID: fmt.Sprintf("i%d", i), Label: "Item"}
-		}
-		doc.Triggers = []blockeditor.Trigger{{Prefix: "@", Items: items}}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted > MaxTriggerItems")
-		}
-
-		// > MaxTotalTriggerItems across triggers (250 + 250 + 1 = 501).
-		doc = baseDoc()
 		makeItems := func(n int) []blockeditor.TriggerItem {
 			out := make([]blockeditor.TriggerItem, n)
 			for i := range out {
@@ -2788,136 +2301,59 @@ func TestBlockTriggersAndToolbarValidation(t *testing.T) {
 			}
 			return out
 		}
-		doc.Triggers = []blockeditor.Trigger{
-			{Prefix: "@", Items: makeItems(250)},
-			{Prefix: "#", Items: makeItems(250)},
-			{Prefix: ":", Items: makeItems(1)},
-		}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted > MaxTotalTriggerItems")
-		}
-
-		// Duplicate item id, bad tint, oversized fields, control chars.
-		badItems := []blockeditor.TriggerItem{
-			{ID: "", Label: "Ok"},
-			{ID: "../bad", Label: "Ok"},
-			{ID: "i1", Label: "   "},
+		reject(t, "> MaxTriggerItems", blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: "@", Items: makeItems(blockeditor.MaxTriggerItems + 1)}}})
+		reject(t, "> MaxTotalTriggerItems", blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: "@", Items: makeItems(250)}, {Prefix: "#", Items: makeItems(250)}, {Prefix: ":", Items: makeItems(1)}}})
+		for idx, bad := range []blockeditor.TriggerItem{
+			{ID: "", Label: "Ok"}, {ID: "../bad", Label: "Ok"}, {ID: "i1", Label: "   "},
 			{ID: "i1", Label: strings.Repeat("a", blockeditor.MaxTriggerItemLabel+1)},
 			{ID: "i1", Label: "Ok", Subtitle: strings.Repeat("s", blockeditor.MaxTriggerItemSubtitle+1)},
 			{ID: "i1", Label: "Ok", Badge: strings.Repeat("b", blockeditor.MaxTriggerItemBadge+1)},
-			{ID: "i1", Label: "Ok", Tint: "#FFF"},
-			{ID: "i1", Label: "Ok", Tint: "red"},
-			{ID: "i1", Label: "Ok", Tint: "#GGGGGG"},
+			{ID: "i1", Label: "Ok", Tint: "#FFF"}, {ID: "i1", Label: "Ok", Tint: "red"}, {ID: "i1", Label: "Ok", Tint: "#GGGGGG"},
 			{ID: "i1", Label: "Ok", Keywords: strings.Repeat("k", blockeditor.MaxTriggerItemKeywords+1)},
 			{ID: "i1", Label: "Ok", InsertText: strings.Repeat("x", blockeditor.MaxInsertTextBytes+1)},
-			{ID: "i1", Label: "Ok", InsertText: "bad\x00nul"},
-			{ID: "i1", Label: "Ok", TokenLabel: "   "},
+			{ID: "i1", Label: "Ok", InsertText: "bad\x00nul"}, {ID: "i1", Label: "Ok", TokenLabel: "   "},
 			{ID: "i1", Label: "Ok", TokenLabel: strings.Repeat("t", blockeditor.MaxTokenLabelBytes+1)},
 			{ID: "i1", Label: "Ok", Event: "bad event"},
+		} {
+			reject(t, fmt.Sprintf("case %d invalid trigger item %+v", idx, bad), blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: "@", Items: []blockeditor.TriggerItem{bad}}}})
 		}
-		for idx, bad := range badItems {
-			d := baseDoc()
-			d.Triggers = []blockeditor.Trigger{{Prefix: "@", Items: []blockeditor.TriggerItem{bad}}}
-			if err := blockeditor.Validate(d); err == nil {
-				t.Fatalf("case %d: accepted invalid trigger item %+v", idx, bad)
-			}
-		}
-
-		dupDoc := baseDoc()
-		dupDoc.Triggers = []blockeditor.Trigger{{
-			Prefix: "@",
-			Items: []blockeditor.TriggerItem{
-				{ID: "same", Label: "One"},
-				{ID: "same", Label: "Two"},
-			},
-		}}
-		if err := blockeditor.Validate(dupDoc); err == nil {
-			t.Fatal("accepted duplicate trigger item id")
-		}
+		reject(t, "duplicate trigger item id", blockeditor.Document{ID: "doc-val", Triggers: []blockeditor.Trigger{{Prefix: "@", Items: []blockeditor.TriggerItem{{ID: "same", Label: "One"}, {ID: "same", Label: "Two"}}}}})
 	})
-
 	t.Run("toolbar action limits and validation", func(t *testing.T) {
-		doc := baseDoc()
+		doc := blockeditor.Document{ID: "doc-val"}
 		for i := 0; i <= blockeditor.MaxToolbarActions; i++ {
-			doc.ToolbarActions = append(doc.ToolbarActions, blockeditor.ToolbarAction{
-				ID: fmt.Sprintf("a%d", i), Label: "Btn", InsertText: "x",
-			})
+			doc.ToolbarActions = append(doc.ToolbarActions, blockeditor.ToolbarAction{ID: fmt.Sprintf("a%d", i), Label: "Btn", InsertText: "x"})
 		}
-		if err := blockeditor.Validate(doc); err == nil {
-			t.Fatal("accepted > MaxToolbarActions")
-		}
-
-		badActions := []blockeditor.ToolbarAction{
-			{ID: "", Label: "Btn"},
-			{ID: "../bad", Label: "Btn"},
-			{ID: "a1", Label: "  "},
+		reject(t, "> MaxToolbarActions", doc)
+		for idx, bad := range []blockeditor.ToolbarAction{
+			{ID: "", Label: "Btn"}, {ID: "../bad", Label: "Btn"}, {ID: "a1", Label: "  "},
 			{ID: "a1", Label: strings.Repeat("l", blockeditor.MaxToolbarActionLabel+1)},
-			{ID: "a1", Label: "Btn", Icon: "bad icon"},
-			{ID: "a1", Label: "Btn", TriggerPrefix: "@"}, // undeclared triggerPrefix
+			{ID: "a1", Label: "Btn", Icon: "bad icon"}, {ID: "a1", Label: "Btn", TriggerPrefix: "@"},
 			{ID: "a1", Label: "Btn", InsertText: strings.Repeat("x", blockeditor.MaxInsertTextBytes+1)},
 			{ID: "a1", Label: "Btn", Event: "../bad"},
+		} {
+			reject(t, fmt.Sprintf("case %d invalid toolbar action %+v", idx, bad), blockeditor.Document{ID: "doc-val", ToolbarActions: []blockeditor.ToolbarAction{bad}})
 		}
-		for idx, bad := range badActions {
-			d := baseDoc()
-			d.ToolbarActions = []blockeditor.ToolbarAction{bad}
-			if err := blockeditor.Validate(d); err == nil {
-				t.Fatalf("case %d: accepted invalid toolbar action %+v", idx, bad)
+		reject(t, "duplicate toolbarAction id", blockeditor.Document{ID: "doc-val", ToolbarActions: []blockeditor.ToolbarAction{{ID: "dup", Label: "One"}, {ID: "dup", Label: "Two"}}})
+	})
+	t.Run("event bindings strictness", func(t *testing.T) {
+		doc := blockeditor.Document{
+			ID:             "doc-val",
+			Triggers:       []blockeditor.Trigger{{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "cmd_ev"}},
+			ToolbarActions: []blockeditor.ToolbarAction{{ID: "tb1", Label: "Run", Event: "tb_ev"}},
+		}
+		for label, tc := range map[string][2]map[string]string{
+			"unbound trigger":     {nil, {"tb_ev": "do_tb"}},
+			"unbound toolbar":     {{"cmd_ev": "/cmd"}, nil},
+			"overlapping binding": {{"cmd_ev": "/cmd", "tb_ev": "/tb"}, {"tb_ev": "do_tb"}},
+			"unreferenced action": {{"cmd_ev": "/cmd"}, {"tb_ev": "do_tb", "unused_ev": "do_unused"}},
+			"invalid action id":   {{"cmd_ev": "/cmd"}, {"tb_ev": "../bad"}},
+		} {
+			if _, err := blockeditor.BlockWithActions("editor", doc, tc[0], tc[1]); err == nil {
+				t.Fatalf("accepted %s", label)
 			}
 		}
-
-		dupAct := baseDoc()
-		dupAct.ToolbarActions = []blockeditor.ToolbarAction{
-			{ID: "dup", Label: "One"},
-			{ID: "dup", Label: "Two"},
-		}
-		if err := blockeditor.Validate(dupAct); err == nil {
-			t.Fatal("accepted duplicate toolbarAction id")
-		}
-	})
-
-	t.Run("event bindings strictness", func(t *testing.T) {
-		doc := baseDoc()
-		doc.Triggers = []blockeditor.Trigger{
-			{Prefix: ":", Presentation: blockeditor.TriggerPresentationAction, Event: "cmd_ev"},
-		}
-		doc.ToolbarActions = []blockeditor.ToolbarAction{
-			{ID: "tb1", Label: "Run", Event: "tb_ev"},
-		}
-
-		// Unbound trigger event rejected.
-		if _, err := blockeditor.BlockWithActions("editor", doc, nil, map[string]string{"tb_ev": "do_tb"}); err == nil {
-			t.Fatal("accepted unbound trigger event")
-		}
-		// Unbound toolbar action event rejected.
-		if _, err := blockeditor.BlockWithActions("editor", doc, map[string]string{"cmd_ev": "/cmd"}, nil); err == nil {
-			t.Fatal("accepted unbound toolbar action event")
-		}
-		// Overlapping destination and action rejected.
-		if _, err := blockeditor.BlockWithActions("editor", doc,
-			map[string]string{"cmd_ev": "/cmd", "tb_ev": "/tb"},
-			map[string]string{"tb_ev": "do_tb"},
-		); err == nil {
-			t.Fatal("accepted overlapping destination and action key")
-		}
-		// Unreferenced action in component.Actions rejected.
-		if _, err := blockeditor.BlockWithActions("editor", doc,
-			map[string]string{"cmd_ev": "/cmd"},
-			map[string]string{"tb_ev": "do_tb", "unused_ev": "do_unused"},
-		); err == nil {
-			t.Fatal("accepted unreferenced action key in component.Actions")
-		}
-		// Invalid action value token rejected.
-		if _, err := blockeditor.BlockWithActions("editor", doc,
-			map[string]string{"cmd_ev": "/cmd"},
-			map[string]string{"tb_ev": "../bad"},
-		); err == nil {
-			t.Fatal("accepted invalid action ID")
-		}
-		// Valid split across destinations and actions succeeds.
-		if _, err := blockeditor.BlockWithActions("editor", doc,
-			map[string]string{"cmd_ev": "/cmd"},
-			map[string]string{"tb_ev": "do_tb"},
-		); err != nil {
+		if _, err := blockeditor.BlockWithActions("editor", doc, map[string]string{"cmd_ev": "/cmd"}, map[string]string{"tb_ev": "do_tb"}); err != nil {
 			t.Fatalf("valid split bindings rejected: %v", err)
 		}
 	})
@@ -2928,80 +2364,15 @@ func TestWebViewTriggersActionsAndTokens(t *testing.T) {
 	if err != nil {
 		t.Skip("node unavailable")
 	}
-	harness := `'use strict';
-const assert = require('node:assert/strict');
-const vm = require('node:vm');
-
-// The mark of the save handler in Go.
-const ours = new Map([['Gofastr-Block-Editor', 'save']]);
-
-class MockNode {
-  constructor(tag) {
-    this.tagName = tag.toUpperCase();
-    this.children = [];
-    this.attributes = {};
-    this.listeners = {};
-    this.style = { setProperty(k, v) { this[k] = v; } };
-    this.textContent = '';
-    this.value = '';
-    this.checked = false;
-    this.disabled = false;
-    this.hidden = false;
-    this.parent = null;
-    this.selectionStart = 0;
-    this.selectionEnd = 0;
-    this.focused = false;
-  }
-  focus() { this.focused = true; document.activeElement = this; }
-  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
-  setAttribute(k, v) { this.attributes[k] = String(v); if (k === 'hidden') this.hidden = true; }
-  append(...nodes) {
-    for (const n of nodes) {
-      if (n.parent) n.parent.children = n.parent.children.filter(c => c !== n);
-      n.parent = this;
-      this.children.push(n);
-    }
-  }
-  replaceChildren(...nodes) {
-    for (const c of this.children) c.parent = null;
-    this.children = [];
-    this.append(...nodes);
-  }
-  remove() {
-    if (this.parent) {
-      this.parent.children = this.parent.children.filter(c => c !== this);
-      this.parent = null;
-    }
-  }
-  contains(node) { return node === this || this.children.some(c => c.contains(node)); }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  dispatch(type, event) { for (const fn of this.listeners[type] || []) fn(event); }
-  findAll(pred) {
-    const out = [];
-    if (pred(this)) out.push(this);
-    for (const c of this.children) out.push(...c.findAll(pred));
-    return out;
-  }
-}
-
-const document = { activeElement: null, addEventListener() {}, removeEventListener() {}, createElement: tag => new MockNode(tag) };
-const window = {};
+	harness := webViewPrelude + `
 const savedBodies = [];
 const emittedEvents = [];
-const fetch = (url, opts) => {
+nextFetchHandler = async (_url, opts) => {
   const body = JSON.parse(opts.body);
   if (!body.cancel) savedBodies.push(body);
-  return Promise.resolve({ ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) });
+  return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) };
 };
-const context = vm.createContext({
-  window, document, TextEncoder, AbortController, fetch,
-  JSON, Set, Object, Array, Boolean, Number, Error, Promise, setTimeout, clearTimeout,
-});
-window.window = window;
-vm.runInContext(require('node:fs').readFileSync('blockeditor.js', 'utf8'), context);
-
-(async () => {
-const def = window.__gofastr_component_extension_definitions[0];
+const def = defs[0];
 const container = new MockNode('div');
 
 const makeSnapshot = (extraItems = []) => ({

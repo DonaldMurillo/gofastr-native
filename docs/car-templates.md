@@ -180,7 +180,7 @@ Verified automatically:
   FIFO inbox eviction, `CarPlaySessionBridge` connect/disconnect lifecycles,
   reentrant disconnect/pop superseding, concurrent access, cancellation,
   permanent `teardown()` tombstones, and Go `AcceptService` / `DecodeResult`
-  wire round-trip validation (`extension/car/ios_test.go`,
+  wire round-trip validation (`extension/car/car_test.go`,
   `extension/car/testdata/main.swift`).
 - `GofastrCar.swift` and `CarTemplatePolicy.swift` compile cleanly alongside
   the bundled UIKit renderer against the iOS Simulator SDK with
@@ -198,7 +198,7 @@ Verified automatically:
   Go validates the returned snapshot. The test also connects projection during
   startup discovery and checks that Go accepts both the original snapshot and
   a fresh one that advertises all eight operations
-  (`cmd/gofastr-native/android_car_test.go`).
+  (`cmd/gofastr-native/android_extensions_misc_test.go`).
 - `GofastrCar.java` and `CarTemplatePolicy.java` compilation with
   `javac --release 11` against `android.jar` and adapter API 2, plus
   `gofastr-native extension check --pkg ./extension/car --java`.

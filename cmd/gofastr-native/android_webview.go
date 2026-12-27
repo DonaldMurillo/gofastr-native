@@ -21,22 +21,13 @@ var webViewLibraries = []pushLibrary{
 }
 
 func prepareAndroidWebViewSources(r *runner, dir string) ([]string, error) {
-	var sources []string
-	for _, name := range []string{
-		"WebViewServices.java",
-		"AppSettings.java",
-		"Browser.java",
-		"ClipboardText.java",
-		"Contacts.java",
-		"DeviceInfo.java",
-		"DeviceLocale.java",
-		"JSON.java",
-		"NetworkStatus.java",
-		"ReminderReceiver.java",
-		"Reminders.java",
-		"ThermalStatus.java",
-		"WebLinks.java",
-	} {
+	names := []string{
+		"WebViewServices.java", "AppSettings.java", "Browser.java", "ClipboardText.java",
+		"Contacts.java", "DeviceInfo.java", "DeviceLocale.java", "JSON.java",
+		"NetworkStatus.java", "ReminderReceiver.java", "Reminders.java", "ThermalStatus.java", "WebLinks.java",
+	}
+	sources := make([]string, 0, len(names))
+	for _, name := range names {
 		filesystem := renderandroid.Sources
 		if name == "WebViewServices.java" {
 			filesystem = hostandroid.Sources
@@ -85,8 +76,7 @@ func prepareAndroidWebViewLibraries(r *runner, dir string) ([]string, error) {
 }
 
 func compileAndroidWebViewResources(r *runner, sdk androidSDK, dir string) ([]string, error) {
-	root := filepath.Join(dir, "webview-libraries")
-	compiled := filepath.Join(root, "core-res.zip")
-	err := r.run("compile AndroidX Core resources", sdk.tool("aapt2"), "compile", "--dir", filepath.Join(root, "core", "res"), "-o", compiled)
+	compiled := filepath.Join(dir, "webview-libraries", "core-res.zip")
+	err := r.run("compile AndroidX Core resources", sdk.tool("aapt2"), "compile", "--dir", filepath.Join(dir, "webview-libraries", "core", "res"), "-o", compiled)
 	return []string{"-R", compiled}, err
 }

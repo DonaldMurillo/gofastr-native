@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 )
 
 // stamp is what a poll compares. A save by rename changes the set or the
@@ -52,23 +54,17 @@ func (w watchSet) equal(other watchSet) bool {
 	return slices.Equal(w.dirs, other.dirs) && slices.Equal(w.files, other.files) && slices.Equal(w.embeds, other.embeds)
 }
 
-// covers reports whether a poll of w would see path.
-func (w watchSet) covers(path string) bool {
-	if w.isScreenshot(path) {
+func (w watchSet) covers(p string) bool {
+	if w.isScreenshot(p) {
 		return false
 	}
-	if _, found := slices.BinarySearch(w.files, path); found {
+	if _, found := slices.BinarySearch(w.files, p); found {
 		return true
 	}
-	if _, found := slices.BinarySearch(w.dirs, filepath.Dir(path)); found && !watchIgnoredName(filepath.Base(path)) {
+	if _, found := slices.BinarySearch(w.dirs, filepath.Dir(p)); found && !watchIgnoredName(filepath.Base(p)) {
 		return true
 	}
-	for _, tree := range w.embeds {
-		if tree.covers(path, w.exclude) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(w.embeds, func(t embedTree) bool { return t.covers(p, w.exclude) })
 }
 
 func (w watchSet) fingerprint() map[string]stamp {
@@ -76,45 +72,41 @@ func (w watchSet) fingerprint() map[string]stamp {
 	for _, dir := range w.dirs {
 		entries, err := os.ReadDir(dir)
 		if err != nil {
-			continue // a removed directory reads as empty, which is a change
+			continue
 		}
 		for _, entry := range entries {
-			if !entry.Type().IsRegular() || watchIgnoredName(entry.Name()) {
-				continue
-			}
-			if info, err := entry.Info(); err == nil {
-				stamps[filepath.Join(dir, entry.Name())] = stamp{info.Size(), info.ModTime().UnixNano(), info.Mode()}
+			if entry.Type().IsRegular() && !watchIgnoredName(entry.Name()) {
+				if info, err := entry.Info(); err == nil {
+					stamps[filepath.Join(dir, entry.Name())] = stamp{info.Size(), info.ModTime().UnixNano(), info.Mode()}
+				}
 			}
 		}
 	}
-	for _, path := range w.files {
-		if info, err := os.Lstat(path); err == nil && info.Mode().IsRegular() {
-			stamps[path] = stamp{info.Size(), info.ModTime().UnixNano(), info.Mode()}
+	for _, p := range w.files {
+		if info, err := os.Lstat(p); err == nil && info.Mode().IsRegular() {
+			stamps[p] = stamp{info.Size(), info.ModTime().UnixNano(), info.Mode()}
 		}
 	}
 	for _, tree := range w.embeds {
 		tree.walk(tree.dir, 0, false, w.exclude, stamps)
 	}
-	// Apply exclusions after collecting both package and embedded files.
 	if len(w.exclude) != 0 || w.screenshot != "" {
-		maps.DeleteFunc(stamps, func(path string, _ stamp) bool {
-			return watchExcludedPath(path, w.exclude) || w.isScreenshot(path)
+		maps.DeleteFunc(stamps, func(p string, _ stamp) bool {
+			return watchExcludedPath(p, w.exclude) || w.isScreenshot(p)
 		})
 	}
 	return stamps
 }
 
-// A capture replaces the PNG by rename. Compare the name and parent
-// directory on each poll, since either path may use a directory alias.
-func (w watchSet) isScreenshot(path string) bool {
+func (w watchSet) isScreenshot(p string) bool {
 	if w.screenshot == "" {
 		return false
 	}
-	base, name := filepath.Base(path), filepath.Base(w.screenshot)
+	base, name := filepath.Base(p), filepath.Base(w.screenshot)
 	if base != name && (runtime.GOOS != "windows" || !strings.EqualFold(base, name)) {
 		return false
 	}
-	dir, parent := filepath.Dir(path), filepath.Dir(w.screenshot)
+	dir, parent := filepath.Dir(p), filepath.Dir(w.screenshot)
 	if dir == parent {
 		return true
 	}
@@ -123,8 +115,6 @@ func (w watchSet) isScreenshot(path string) bool {
 	if errA == nil && errB == nil {
 		return os.SameFile(a, b)
 	}
-	// A refresh can check coverage before the output directory exists.
-	// Resolve the existing ancestors and preserve the missing suffix.
 	if !errors.Is(errA, os.ErrNotExist) || !errors.Is(errB, os.ErrNotExist) {
 		return false
 	}
@@ -135,39 +125,27 @@ func (w watchSet) isScreenshot(path string) bool {
 
 func (t embedTree) elements() []string { return strings.Split(t.pattern, "/") }
 
-// walk stamps the regular files under dir that t embeds. depth counts the
-// pattern elements already matched. matched means an ancestor directory
-// matched the whole pattern, so everything below it is embedded.
 func (t embedTree) walk(dir string, depth int, matched bool, exclude []string, stamps map[string]stamp) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return // a removed directory reads as empty, which is a change
+		return
 	}
 	elements := t.elements()
 	for _, entry := range entries {
 		name, child := entry.Name(), filepath.Join(dir, entry.Name())
 		switch {
 		case entry.IsDir():
-			below, ok := t.enterDir(elements, depth, matched, name)
-			if !ok || watchExcludedPath(child, exclude) || fileExists(filepath.Join(child, "go.mod")) {
-				continue // go:embed never crosses into another module
+			if below, ok := t.enterDir(elements, depth, matched, name); ok && !watchExcludedPath(child, exclude) && !fileExists(filepath.Join(child, "go.mod")) {
+				t.walk(child, depth+1, below, exclude, stamps)
 			}
-			t.walk(child, depth+1, below, exclude, stamps)
-		case entry.Type().IsRegular():
-			if !t.acceptFile(elements, depth, matched, name) {
-				continue
-			}
+		case entry.Type().IsRegular() && t.acceptFile(elements, depth, matched, name):
 			if info, err := entry.Info(); err == nil {
 				stamps[child] = stamp{info.Size(), info.ModTime().UnixNano(), info.Mode()}
 			}
 		}
-		// Symbolic links and other irregular entries are skipped, so the
-		// walk never leaves the package directory.
 	}
 }
 
-// enterDir reports whether everything below a directory called name at
-// depth is embedded, and whether the walk descends into it at all.
 func (t embedTree) enterDir(elements []string, depth int, matched bool, name string) (below, ok bool) {
 	if watchExcludedDirs[name] {
 		return false, false
@@ -184,9 +162,6 @@ func (t embedTree) enterDir(elements []string, depth int, matched bool, name str
 	return depth+1 == len(elements), true
 }
 
-// acceptFile reports whether a regular file called name at depth is
-// embedded. A file the pattern names directly is embedded even when hidden.
-// Inside a matched directory, hidden names need all:.
 func (t embedTree) acceptFile(elements []string, depth int, matched bool, name string) bool {
 	if watchTemporaryName(name) {
 		return false
@@ -201,8 +176,6 @@ func (t embedTree) acceptFile(elements []string, depth int, matched bool, name s
 	return found
 }
 
-// covers applies the walk's rules to one path, for rebase. It skips the
-// nested-module check, which needs the file system.
 func (t embedTree) covers(file string, exclude []string) bool {
 	if watchExcludedPath(file, exclude) || !pathWithin(t.dir, file) {
 		return false
@@ -211,8 +184,7 @@ func (t embedTree) covers(file string, exclude []string) bool {
 	if err != nil || rel == "." {
 		return false
 	}
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	elements := t.elements()
+	parts, elements := strings.Split(filepath.ToSlash(rel), "/"), t.elements()
 	depth, matched := 0, false
 	for _, name := range parts[:len(parts)-1] {
 		var ok bool
@@ -224,44 +196,26 @@ func (t embedTree) covers(file string, exclude []string) bool {
 	return t.acceptFile(elements, depth, matched, parts[len(parts)-1])
 }
 
-// go:embed leaves out names starting with . or _ inside a directory it
-// embeds, unless the pattern starts with all:.
 func hiddenEmbedName(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
 }
 
-func watchExcludedPath(path string, exclude []string) bool {
-	for _, excluded := range exclude {
-		if excluded != "" && pathWithin(excluded, path) {
-			return true
-		}
-	}
-	return false
+func watchExcludedPath(p string, exclude []string) bool {
+	return slices.ContainsFunc(exclude, func(ex string) bool { return ex != "" && pathWithin(ex, p) })
 }
 
-func sameFingerprint(a, b map[string]stamp) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for path, s := range a {
-		if other, ok := b[path]; !ok || other != s {
-			return false
-		}
-	}
-	return true
-}
+func sameFingerprint(a, b map[string]stamp) bool { return maps.Equal(a, b) }
 
-// changedPaths names up to limit differences, for the change message.
 func changedPaths(before, after map[string]stamp, limit int) []string {
 	var paths []string
-	for path, s := range after {
-		if old, ok := before[path]; !ok || old != s {
-			paths = append(paths, path)
+	for p, s := range after {
+		if old, ok := before[p]; !ok || old != s {
+			paths = append(paths, p)
 		}
 	}
-	for path := range before {
-		if _, ok := after[path]; !ok {
-			paths = append(paths, path+" (removed)")
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			paths = append(paths, p+" (removed)")
 		}
 	}
 	sort.Strings(paths)
@@ -271,48 +225,71 @@ func changedPaths(before, after map[string]stamp, limit int) []string {
 	return paths
 }
 
-// Editor temporaries and hidden files never trigger a rebuild.
 func watchIgnoredName(name string) bool {
 	return strings.HasPrefix(name, ".") || watchTemporaryName(name)
 }
 
-// watchTemporaryName matches editor swap, backup and probe files. Hidden
-// files that an all: embed pattern picks up still count.
 func watchTemporaryName(name string) bool {
-	switch {
-	case strings.HasPrefix(name, "#"), strings.HasPrefix(name, ".#"), name == "4913":
+	if strings.HasPrefix(name, "#") || strings.HasPrefix(name, ".#") || name == "4913" {
 		return true
 	}
-	for _, suffix := range []string{"~", ".swp", ".swx", ".swo", ".tmp", "___jb_tmp___", "___jb_old___"} {
-		if strings.HasSuffix(name, suffix) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc([]string{"~", ".swp", ".swx", ".swo", ".tmp", "___jb_tmp___", "___jb_old___"}, func(s string) bool {
+		return strings.HasSuffix(name, s)
+	})
 }
 
 var watchExcludedDirs = map[string]bool{"dist": true, ".git": true, "node_modules": true, "vendor": true, "testdata": true}
 
 type goListPackage struct {
-	Dir        string
-	ImportPath string
-	Standard   bool
-	Module     *goListModule
-
+	Dir                                                  string
+	ImportPath                                           string
+	Standard                                             bool
+	Module                                               *goListModule
 	EmbedPatterns, TestEmbedPatterns, XTestEmbedPatterns []string
 	EmbedFiles, TestEmbedFiles, XTestEmbedFiles          []string
 }
 
-// watchQuery is one go list over a package pattern, run from dir.
 type watchQuery struct {
 	dir     string
 	pattern string
 	test    bool
 }
 
-// computeWatchSet asks the go tool for every package the app depends on and
-// keeps those in the main module or a local replace, outside the module
-// cache and outside exclude (the build output directory).
+// newWatchLoop computes the initial watch set and builds a devLoop that
+// refreshes it after each iteration.
+func newWatchLoop(r *runner, queries []watchQuery, exclude []string, screenshot string, out io.Writer, poll, settle time.Duration, build func(context.Context) error) (*devLoop, error) {
+	set, err := computeWatchSet(r, queries, exclude, screenshot)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(out, "watching %d directories and %d files\n", len(set.dirs), len(set.files))
+	lastWatchError := ""
+	return &devLoop{
+		poll: poll, settle: settle, maxSettle: devMaxSettle,
+		now: time.Now, sleep: sleepContext, out: out,
+		scan:  func() map[string]stamp { return set.fingerprint() },
+		build: build,
+		refresh: func(base map[string]stamp) map[string]stamp {
+			next, err := computeWatchSet(r, queries, exclude, screenshot)
+			if err != nil {
+				if msg := err.Error(); msg != lastWatchError {
+					fmt.Fprintf(out, "\nkeeping the previous watch set: %v\n", err)
+					lastWatchError = msg
+				}
+				return base
+			}
+			lastWatchError = ""
+			if next.equal(set) {
+				return base
+			}
+			base = rebase(base, set, next)
+			set = next
+			fmt.Fprintf(out, "now watching %d directories and %d files\n", len(set.dirs), len(set.files))
+			return base
+		},
+	}, nil
+}
+
 func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screenshot string) (watchSet, error) {
 	query := *r
 	query.dryRun = false
@@ -339,10 +316,7 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screensh
 			} else if err != nil {
 				return watchSet{}, fmt.Errorf("go list %s: %w", q.pattern, err)
 			}
-			if p.Standard || p.Dir == "" || p.Module == nil || !watchLocalModule(p.Module) || pathWithin(modCache, p.Dir) {
-				continue
-			}
-			if !watchIncludedDir(p.Module.Dir, p.Dir, exclude) {
+			if p.Standard || p.Dir == "" || p.Module == nil || !watchLocalModule(p.Module) || pathWithin(modCache, p.Dir) || !watchIncludedDir(p.Module.Dir, p.Dir, exclude) {
 				continue
 			}
 			dir := filepath.Clean(p.Dir)
@@ -361,7 +335,7 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screensh
 			}
 		}
 	}
-	set := watchSet{exclude: exclude, screenshot: screenshot}
+	set := watchSet{exclude: exclude, screenshot: screenshot, dirs: slices.Sorted(maps.Keys(dirs)), files: slices.Sorted(maps.Keys(files))}
 	for tree := range embeds {
 		set.embeds = append(set.embeds, tree)
 	}
@@ -374,22 +348,12 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screensh
 		}
 		return strings.Compare(fmt.Sprint(a.all), fmt.Sprint(b.all))
 	})
-	for dir := range dirs {
-		set.dirs = append(set.dirs, dir)
-	}
-	for file := range files {
-		set.files = append(set.files, file)
-	}
-	sort.Strings(set.dirs)
-	sort.Strings(set.files)
 	if len(set.dirs) == 0 {
 		return set, errors.New("go list found no local packages to watch")
 	}
 	return set, nil
 }
 
-// newEmbedTree reads one go list EmbedPattern. go:embed rejects patterns
-// with "." or ".." elements, so a tree never leaves dir.
 func newEmbedTree(dir, pattern string) (embedTree, bool) {
 	tree := embedTree{dir: dir, pattern: pattern}
 	if rest, ok := strings.CutPrefix(pattern, "all:"); ok {
@@ -398,11 +362,11 @@ func newEmbedTree(dir, pattern string) (embedTree, bool) {
 	if tree.pattern == "" || path.Clean(tree.pattern) != tree.pattern || strings.HasPrefix(tree.pattern, "/") {
 		return embedTree{}, false
 	}
-	for _, element := range tree.elements() {
-		if element == "." || element == ".." {
+	for _, el := range tree.elements() {
+		if el == "." || el == ".." {
 			return embedTree{}, false
 		}
-		if _, err := path.Match(element, ""); err != nil {
+		if _, err := path.Match(el, ""); err != nil {
 			return embedTree{}, false
 		}
 	}
@@ -414,14 +378,12 @@ func watchLocalModule(m *goListModule) bool {
 }
 
 func watchIncludedDir(moduleDir, dir string, exclude []string) bool {
-	for _, excluded := range exclude {
-		if excluded != "" && pathWithin(excluded, dir) {
-			return false
-		}
+	if watchExcludedPath(dir, exclude) {
+		return false
 	}
 	rel, err := filepath.Rel(moduleDir, dir)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return true // outside the module root (unusual); keep it
+		return true
 	}
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
 		if watchExcludedDirs[part] || part != "." && strings.HasPrefix(part, ".") {
@@ -431,40 +393,34 @@ func watchIncludedDir(moduleDir, dir string, exclude []string) bool {
 	return true
 }
 
-// pathWithin reports whether path is base or inside it. Windows paths
-// compare case-insensitively.
-func pathWithin(base, path string) bool {
+func pathWithin(base, p string) bool {
 	if base == "" {
 		return false
 	}
-	base, path = filepath.Clean(base), filepath.Clean(path)
+	base, p = filepath.Clean(base), filepath.Clean(p)
 	if runtime.GOOS == "windows" {
-		base, path = strings.ToLower(base), strings.ToLower(path)
+		base, p = strings.ToLower(base), strings.ToLower(p)
 	}
-	rel, err := filepath.Rel(base, path)
+	rel, err := filepath.Rel(base, p)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
-// rebase carries a build-start snapshot over to a new watch set. Paths the
-// old set watched keep their build-start stamp, so an edit made during the
-// build still counts. Paths only the new set watches take their current
-// stamp, so a refreshed set alone never triggers a rebuild.
 func rebase(base map[string]stamp, old, next watchSet) map[string]stamp {
 	current := next.fingerprint()
 	adjusted := map[string]stamp{}
-	for path, s := range current {
-		if old.covers(path) {
-			if before, ok := base[path]; ok {
-				adjusted[path] = before
+	for p, s := range current {
+		if old.covers(p) {
+			if before, ok := base[p]; ok {
+				adjusted[p] = before
 			}
-			continue // created during the build: absent, so it reads as a change
+			continue
 		}
-		adjusted[path] = s
+		adjusted[p] = s
 	}
-	for path, before := range base {
-		if _, ok := adjusted[path]; !ok && next.covers(path) {
-			if _, exists := current[path]; !exists {
-				adjusted[path] = before // removed during the build: reads as a change
+	for p, before := range base {
+		if _, ok := adjusted[p]; !ok && next.covers(p) {
+			if _, exists := current[p]; !exists {
+				adjusted[p] = before
 			}
 		}
 	}

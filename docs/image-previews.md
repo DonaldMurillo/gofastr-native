@@ -70,11 +70,11 @@ shuffle into the primary position. Menu callbacks remain registered Go actions.
 
 - `nativeui/image_test.go`: bounded decoding, aspect ratio, real JPEG data,
   dimensions, and registered destinations.
-- `examples/notes/notesnative/photos_test.go`: public Go command boundary,
+- `examples/notes/notesnative/collections_live_test.go`: public Go command boundary,
   persisted photos in the note/detail, byte-identical export, and removal.
-- `render/ios/files_test.go`: executed Swift toolbar ordering and DTO checks;
+- `render/ios/files_bookmarks_test.go`: executed Swift toolbar ordering and DTO checks;
   CLI/UIKit tests also compile the actual renderer sources.
-- `internal/simtest/photos_test.go`: real rendered image loading through the mobile bridge,
+- `internal/simtest/files_media_test.go`: real rendered image loading through the mobile bridge,
   attachment-to-editor Back, tappable detail, dirty-text restoration, 200% text,
   and removal. Android here is Chromium styling, not Android-device validation.
 

@@ -31,47 +31,38 @@ func secureTextForm() nativeui.Screen {
 
 func TestSecureTextDefinitionAndSubmission(t *testing.T) {
 	render := func(context.Context, nativeui.Request) (nativeui.Screen, error) { return secureTextForm(), nil }
-	var request nativeui.Request
+	var req nativeui.Request
 	save := func(_ context.Context, submitted nativeui.Request) (nativeui.Result, error) {
-		request = submitted
+		req = submitted
 		return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items", Values: submitted.Values}}, nil
 	}
 	app := componentApp(t, render, save, nil)
-	screen, err := app.Render(t.Context(), "/items", nil)
-	if err != nil || !slices.Equal(screen.Requires, []nativeui.Requirement{{Capability: nativeui.CapabilitySecureTextField}}) ||
-		!maps.Equal(screen.Values, map[string]string{"note": "Baseline"}) {
+	if screen, err := app.Render(t.Context(), "/items", nil); err != nil || !slices.Equal(screen.Requires, []nativeui.Requirement{{Capability: nativeui.CapabilitySecureTextField}}) || !maps.Equal(screen.Values, map[string]string{"note": "Baseline"}) {
 		t.Fatalf("secure form definition: %v %+v", err, screen)
 	}
-	_, err = app.Render(t.Context(), "/items", map[string]string{"sample": secureTextSample})
+	_, err := app.Render(t.Context(), "/items", map[string]string{"sample": secureTextSample})
 	assertComponentFailure(t, err, "sample")
-	for key, values := range map[string][]string{
-		"sample": {"", " ", "blue\nkite", "blue\x00kite"}, "disabled": {secureTextSample}, "fixed": {secureTextSample},
-	} {
-		for _, value := range values {
-			_, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"sample": "blue kite", key: value})
+	for key, values := range map[string][]string{"sample": {"", " ", "blue\nkite", "blue\x00kite"}, "disabled": {secureTextSample}, "fixed": {secureTextSample}} {
+		for _, v := range values {
+			_, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"sample": "blue kite", key: v})
 			assertComponentFailure(t, err, key)
 		}
 	}
-	if request.Values != nil {
+	if req.Values != nil {
 		t.Fatal("invalid input reached the action")
 	}
-	response, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"sample": " " + secureTextSample + " "})
-	if err != nil || request.Values["sample"] != " "+secureTextSample+" " || !maps.Equal(request.Baseline, map[string]string{"note": "Baseline"}) ||
-		response.Saved == nil || !maps.Equal(response.Saved.Values, map[string]string{"note": "Baseline"}) {
+	if resp, err := app.Dispatch(t.Context(), "/items", "save", map[string]string{"sample": " " + secureTextSample + " "}); err != nil || req.Values["sample"] != " "+secureTextSample+" " || !maps.Equal(req.Baseline, map[string]string{"note": "Baseline"}) || resp.Saved == nil || !maps.Equal(resp.Saved.Values, map[string]string{"note": "Baseline"}) {
 		t.Fatal("the action did not receive the exact input, or the baseline included a secure key")
 	}
 	for name, change := range map[string]func(*nativeui.Screen){
 		"initial value": func(s *nativeui.Screen) { s.Form.Fields[0].Value = secureTextSample },
-		"filter": func(s *nativeui.Screen) {
-			s.List = &nativeui.List{Filters: s.Form.Fields[:1]}
-			s.Form = nil
-		},
+		"filter":        func(s *nativeui.Screen) { s.List = &nativeui.List{Filters: s.Form.Fields[:1]}; s.Form = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
 			app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				screen := secureTextForm()
-				change(&screen)
-				return screen, nil
+				s := secureTextForm()
+				change(&s)
+				return s, nil
 			}, save, nil)
 			if _, err := app.Render(t.Context(), "/items", nil); err == nil || strings.Contains(err.Error(), secureTextSample) {
 				t.Fatal("the invalid secure field was admitted or disclosed")
@@ -83,12 +74,12 @@ func TestSecureTextDefinitionAndSubmission(t *testing.T) {
 func TestSecureTextRuntimeKeepsOnlyOrdinaryDraftValues(t *testing.T) {
 	var calls int
 	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) { return secureTextForm(), nil },
-		func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
 			calls++
-			if request.Values["sample"] != secureTextSample {
+			if req.Values["sample"] != secureTextSample {
 				t.Error("the action did not receive the secure input")
 			}
-			return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items", Values: request.Values}}, nil
+			return nativeui.Result{Saved: &nativeui.SavedState{Route: "/items", Values: req.Values}}, nil
 		}, nil)
 	dir := t.TempDir()
 	store, err := behavior.NewFileDraftStore(dir)
@@ -96,40 +87,36 @@ func TestSecureTextRuntimeKeepsOnlyOrdinaryDraftValues(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []nativeui.TraceEvent
-	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store, Observer: func(event nativeui.TraceEvent) { events = append(events, event) }})
+	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store, Observer: func(e nativeui.TraceEvent) { events = append(events, e) }})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertOmitted := func(data any) {
 		t.Helper()
-		encoded, err := json.Marshal(data)
-		if err != nil || strings.Contains(string(encoded), secureTextSample) {
+		if encoded, err := json.Marshal(data); err != nil || strings.Contains(string(encoded), secureTextSample) {
 			t.Fatal("a reply or diagnostic contained the secure input")
 		}
 	}
 	open := func(support nativeui.Support) (string, nativeui.Reply) {
 		caps := allCapabilities()
 		caps[nativeui.CapabilitySecureTextField] = support
-		connection := wireHello(t, rt, "win32", caps)
-		return connection, wire(t, rt, nativeui.Command{Kind: "open", Connection: connection, Route: "/items"})
+		conn := wireHello(t, rt, "win32", caps)
+		return conn, wire(t, rt, nativeui.Command{Kind: "open", Connection: conn, Route: "/items"})
 	}
 	for _, support := range []nativeui.Support{nativeui.SupportUnavailable, nativeui.SupportFallback} {
-		if _, reply := open(support); reply.Error == nil || reply.Error.Code != "unsupported" || reply.Screen != nil {
-			t.Fatalf("secure form opened with %s: %+v", support, reply)
+		if _, r := open(support); r.Error == nil || r.Error.Code != "unsupported" || r.Screen != nil {
+			t.Fatalf("secure form opened with %s: %+v", support, r)
 		}
 	}
-	connection, first := open(nativeui.SupportAvailable)
+	conn, first := open(nativeui.SupportAvailable)
 	if first.Error != nil || first.Editor == nil {
 		t.Fatalf("open: %+v", first)
 	}
-	command := nativeui.Command{Connection: connection, Instance: first.Instance, Revision: 1,
-		Kind: "checkpoint", Values: map[string]string{"note": "ordinary draft", "sample": secureTextSample}}
+	cmd := nativeui.Command{Connection: conn, Instance: first.Instance, Revision: 1, Kind: "checkpoint", Values: map[string]string{"note": "ordinary draft", "sample": secureTextSample}}
 	assertDraft := func(pending bool) {
 		t.Helper()
-		snapshot, found, err := store.Load(t.Context(), "sample-draft")
-		if err != nil || !found || snapshot.Pending != pending || !maps.Equal(snapshot.Current, map[string]string{"note": "ordinary draft"}) ||
-			!maps.Equal(snapshot.Baseline, map[string]string{"note": "Baseline"}) ||
-			(pending && (snapshot.Submitted == nil || !maps.Equal(snapshot.Submitted.Values, snapshot.Current))) {
+		snap, found, err := store.Load(t.Context(), "sample-draft")
+		if err != nil || !found || snap.Pending != pending || !maps.Equal(snap.Current, map[string]string{"note": "ordinary draft"}) || !maps.Equal(snap.Baseline, map[string]string{"note": "Baseline"}) || (pending && (snap.Submitted == nil || !maps.Equal(snap.Submitted.Values, snap.Current))) {
 			t.Fatal("draft did not contain just the ordinary field")
 		}
 		if err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
@@ -145,43 +132,41 @@ func TestSecureTextRuntimeKeepsOnlyOrdinaryDraftValues(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if reply := wire(t, rt, command); reply.Error != nil || !reply.Editor.DraftStored {
-		t.Fatalf("checkpoint: %+v", reply)
+	if r := wire(t, rt, cmd); r.Error != nil || !r.Editor.DraftStored {
+		t.Fatalf("checkpoint: %+v", r)
 	} else {
-		assertOmitted(reply)
+		assertOmitted(r)
 	}
 	assertDraft(false)
-	command.Kind = "close"
-	wire(t, rt, command)
-	connection, reopened := open(nativeui.SupportAvailable)
-	if reopened.Error != nil || reopened.Editor == nil || !reopened.Editor.Restored ||
-		!maps.Equal(reopened.Editor.Values, map[string]string{"note": "ordinary draft"}) {
+	cmd.Kind = "close"
+	wire(t, rt, cmd)
+	conn, reopened := open(nativeui.SupportAvailable)
+	if reopened.Error != nil || reopened.Editor == nil || !reopened.Editor.Restored || !maps.Equal(reopened.Editor.Values, map[string]string{"note": "ordinary draft"}) {
 		t.Fatal("opening the form did not restore just the ordinary field")
 	}
-	command = nativeui.Command{Kind: "action", Connection: connection, Instance: reopened.Instance,
-		RequestID: "submit", Action: "save", Revision: 1}
-	if reply := wire(t, rt, command); reply.Error == nil || reply.Error.Fields["sample"] == "" || calls != 0 {
+	cmd = nativeui.Command{Kind: "action", Connection: conn, Instance: reopened.Instance, RequestID: "submit", Action: "save", Revision: 1}
+	if r := wire(t, rt, cmd); r.Error == nil || r.Error.Fields["sample"] == "" || calls != 0 {
 		t.Fatal("an empty reopened field passed required validation")
 	}
-	command.Values = map[string]string{"sample": secureTextSample}
+	cmd.Values = map[string]string{"sample": secureTextSample}
 	for range 2 {
-		reply := wire(t, rt, command)
-		if reply.Error != nil || calls != 1 {
-			t.Fatalf("action and duplicate submission: %v, calls %d", reply.Error, calls)
+		r := wire(t, rt, cmd)
+		if r.Error != nil || calls != 1 {
+			t.Fatalf("action and duplicate submission: %v, calls %d", r.Error, calls)
 		}
-		assertOmitted(reply)
+		assertOmitted(r)
 	}
 	assertDraft(true)
-	command.Values = map[string]string{"sample": "other example"}
-	if reply := wire(t, rt, command); reply.Error == nil || reply.Error.Code != "conflict" || calls != 1 {
+	cmd.Values = map[string]string{"sample": "other example"}
+	if r := wire(t, rt, cmd); r.Error == nil || r.Error.Code != "conflict" || calls != 1 {
 		t.Fatal("a changed value reused a submission identity")
 	}
-	command.Kind, command.Values = "complete", map[string]string{"sample": secureTextSample}
-	reply := wire(t, rt, command)
-	if reply.Error != nil || reply.Editor.Dirty || reply.Response.Saved == nil || !maps.Equal(reply.Response.Saved.Values, map[string]string{"note": "ordinary draft"}) {
+	cmd.Kind, cmd.Values = "complete", map[string]string{"sample": secureTextSample}
+	r := wire(t, rt, cmd)
+	if r.Error != nil || r.Editor.Dirty || r.Response.Saved == nil || !maps.Equal(r.Response.Saved.Values, map[string]string{"note": "ordinary draft"}) {
 		t.Fatal("completed save did not settle the ordinary field alone")
 	}
-	assertOmitted(reply)
+	assertOmitted(r)
 	assertOmitted(rt.Inspect())
 	assertOmitted(events)
 	if len(events) == 0 {
@@ -192,15 +177,14 @@ func TestSecureTextRuntimeKeepsOnlyOrdinaryDraftValues(t *testing.T) {
 func TestSecureTextIsOmittedFromPresentationResponse(t *testing.T) {
 	var responded bool
 	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) { return secureTextForm(), nil },
-		func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-			if request.Values["sample"] != secureTextSample {
+		func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+			if req.Values["sample"] != secureTextSample {
 				t.Error("initial action did not receive the sample")
 			}
-			return nativeui.Result{Presentation: &nativeui.Presentation{ID: "confirm", Kind: nativeui.PresentationConfirmation, Title: "Confirm?",
-				Choices: []nativeui.PresentationChoice{{ID: "yes", Label: "Yes"}, {ID: "cancel", Label: "Cancel", Role: "cancel"}}}}, nil
-		}, func(_ context.Context, request nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
+			return nativeui.Result{Presentation: &nativeui.Presentation{ID: "confirm", Kind: nativeui.PresentationConfirmation, Title: "Confirm?", Choices: []nativeui.PresentationChoice{{ID: "yes", Label: "Yes"}, {ID: "cancel", Label: "Cancel", Role: "cancel"}}}}, nil
+		}, func(_ context.Context, req nativeui.Request, _ nativeui.PresentationResult) (nativeui.Result, error) {
 			responded = true
-			if _, exists := request.Values["sample"]; exists || request.Values["note"] != "kept" {
+			if _, exists := req.Values["sample"]; exists || req.Values["note"] != "kept" {
 				t.Error("the presentation response did not receive just the ordinary value")
 			}
 			return nativeui.Result{}, nil
@@ -211,53 +195,50 @@ func TestSecureTextIsOmittedFromPresentationResponse(t *testing.T) {
 	}
 	caps := allCapabilities()
 	caps[nativeui.CapabilitySecureTextField] = nativeui.SupportAvailable
-	connection := wireHello(t, rt, "win32", caps)
-	opened := wire(t, rt, nativeui.Command{Kind: "open", Connection: connection, Route: "/items"})
+	conn := wireHello(t, rt, "win32", caps)
+	opened := wire(t, rt, nativeui.Command{Kind: "open", Connection: conn, Route: "/items"})
 	if opened.Error != nil {
 		t.Fatal(opened.Error)
 	}
-	command := nativeui.Command{Kind: "action", Connection: connection, Instance: opened.Instance,
-		Action: "save", RequestID: "start", Revision: 1, Values: map[string]string{"sample": secureTextSample}}
-	if reply := wire(t, rt, command); reply.Error != nil {
-		t.Fatal(reply.Error)
+	cmd := nativeui.Command{Kind: "action", Connection: conn, Instance: opened.Instance, Action: "save", RequestID: "start", Revision: 1, Values: map[string]string{"sample": secureTextSample}}
+	if r := wire(t, rt, cmd); r.Error != nil {
+		t.Fatal(r.Error)
 	}
-	command.Kind = "complete"
-	presented := wire(t, rt, command)
+	cmd.Kind = "complete"
+	presented := wire(t, rt, cmd)
 	if presented.Error != nil || presented.PresentationID == "" {
 		t.Fatalf("presentation was not admitted: %+v", presented)
 	}
-	command.Kind, command.RequestID, command.PresentationID, command.Choice = "respond", "response", presented.PresentationID, "yes"
-	command.Values["note"] = "kept"
-	if reply := wire(t, rt, command); reply.Error != nil || !responded {
-		t.Fatalf("presentation response: %+v", reply)
+	cmd.Kind, cmd.RequestID, cmd.PresentationID, cmd.Choice, cmd.Values["note"] = "respond", "response", presented.PresentationID, "yes", "kept"
+	if r := wire(t, rt, cmd); r.Error != nil || !responded {
+		t.Fatalf("presentation response: %+v", r)
 	}
 }
 
 func TestSecureTextIsOmittedFromFileAndServiceContinuations(t *testing.T) {
 	for _, kind := range []string{"file", "service", "drop"} {
 		t.Run(kind, func(t *testing.T) {
-			continued := false
-			assertValues := func(request nativeui.Request) {
+			continued, drop := false, kind == "drop"
+			assertValues := func(req nativeui.Request) {
 				continued = true
-				_, hasValue := request.Values["sample"]
-				_, hasAdmittedValue := request.ServiceValues["sample"]
-				if hasValue || hasAdmittedValue || request.Values["note"] != "updated note" {
+				_, hasVal := req.Values["sample"]
+				_, hasSvcVal := req.ServiceValues["sample"]
+				if hasVal || hasSvcVal || req.Values["note"] != "updated note" {
 					t.Error("continuation did not receive just the ordinary editor value")
 				}
 			}
-			drop := kind == "drop"
 			app, err := nativeui.New("/items", nativeui.Route{
 				Path: "/items",
 				Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-					screen := secureTextForm()
-					screen.Actions[0].Commit = false
+					s := secureTextForm()
+					s.Actions[0].Commit = false
 					if drop {
-						screen.FileDropAction = "save"
+						s.FileDropAction = "save"
 					}
-					return screen, nil
+					return s, nil
 				},
-				Actions: map[string]nativeui.Handle{"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
-					input, exists := request.Values["sample"]
+				Actions: map[string]nativeui.Handle{"save": func(_ context.Context, req nativeui.Request) (nativeui.Result, error) {
+					input, exists := req.Values["sample"]
 					if drop && exists || !drop && (!exists || input != secureTextSample) {
 						t.Error("the initial action received the wrong secure input")
 					}
@@ -270,12 +251,12 @@ func TestSecureTextIsOmittedFromFileAndServiceContinuations(t *testing.T) {
 						return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "work", Clipboard: &sharing.Clipboard{Text: "Copy"}}}, nil
 					}
 				}},
-				Files: map[string]nativeui.FileRespond{"work": func(_ context.Context, request nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
-					assertValues(request)
+				Files: map[string]nativeui.FileRespond{"work": func(_ context.Context, r nativeui.Request, _ nativeui.FileResult) (nativeui.Result, error) {
+					assertValues(r)
 					return nativeui.Result{}, nil
 				}},
-				Services: map[string]nativeui.ServiceRespond{"work": func(_ context.Context, request nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
-					assertValues(request)
+				Services: map[string]nativeui.ServiceRespond{"work": func(_ context.Context, r nativeui.Request, _ nativeui.ServiceResult) (nativeui.Result, error) {
+					assertValues(r)
 					return nativeui.Result{}, nil
 				}},
 			})
@@ -293,45 +274,37 @@ func TestSecureTextIsOmittedFromFileAndServiceContinuations(t *testing.T) {
 				hello.Operations = map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileDropOperation}}
 			}
 			connected := wire(t, rt, nativeui.Command{Kind: "hello", Hello: hello})
-			if connected.Error != nil {
-				t.Fatal(connected.Error)
-			}
 			opened := wire(t, rt, nativeui.Command{Kind: "open", Connection: connected.Connection, Route: "/items"})
-			if opened.Error != nil {
-				t.Fatal(opened.Error)
+			if connected.Error != nil || opened.Error != nil {
+				t.Fatalf("open: %v %v", connected.Error, opened.Error)
 			}
-			command := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance,
-				Action: "save", RequestID: "request", Revision: 1, FileDrop: drop, Values: map[string]string{"sample": secureTextSample}}
-			if reply := wire(t, rt, command); reply.Error != nil {
-				t.Fatal(reply.Error)
+			cmd := nativeui.Command{Kind: "action", Connection: connected.Connection, Instance: opened.Instance, Action: "save", RequestID: "request", Revision: 1, FileDrop: drop, Values: map[string]string{"sample": secureTextSample}}
+			if r := wire(t, rt, cmd); r.Error != nil {
+				t.Fatal(r.Error)
 			}
-			command.Kind = "complete"
-			admitted := wire(t, rt, command)
+			cmd.Kind = "complete"
+			admitted := wire(t, rt, cmd)
 			if admitted.Error != nil {
 				t.Fatal(admitted.Error)
 			}
-			command.RequestID = "result"
-			command.Values["note"] = "updated note"
-			switch kind {
-			case "file", "drop":
-				if admitted.FileID == "" {
-					t.Fatal("file effect was not admitted")
-				}
-				command.Kind, command.FileID = "file-result", admitted.FileID
-				command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCompleted,
-					File: &files.Document{Name: "note.txt", MediaType: "text/plain"}}
-				if drop {
-					command.FileResult = &nativeui.FileResult{Status: nativeui.EffectCancelled}
-				}
-			case "service":
+			cmd.RequestID, cmd.Values["note"] = "result", "updated note"
+			if kind == "service" {
 				if admitted.ServiceID == "" {
 					t.Fatal("service effect was not admitted")
 				}
-				command.Kind, command.ServiceID = "service-result", admitted.ServiceID
-				command.ServiceResult = &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+				cmd.Kind, cmd.ServiceID, cmd.ServiceResult = "service-result", admitted.ServiceID, &nativeui.ServiceResult{Status: nativeui.EffectCompleted}
+			} else {
+				if admitted.FileID == "" {
+					t.Fatal("file effect was not admitted")
+				}
+				cmd.Kind, cmd.FileID = "file-result", admitted.FileID
+				cmd.FileResult = &nativeui.FileResult{Status: nativeui.EffectCompleted, File: &files.Document{Name: "note.txt", MediaType: "text/plain"}}
+				if drop {
+					cmd.FileResult = &nativeui.FileResult{Status: nativeui.EffectCancelled}
+				}
 			}
-			if reply := wire(t, rt, command); reply.Error != nil || continued == drop {
-				t.Fatalf("settlement: error=%v continuation=%t", reply.Error, continued)
+			if r := wire(t, rt, cmd); r.Error != nil || continued == drop {
+				t.Fatalf("settlement: error=%v continuation=%t", r.Error, continued)
 			}
 		})
 	}

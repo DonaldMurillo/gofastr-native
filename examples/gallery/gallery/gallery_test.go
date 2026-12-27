@@ -5,17 +5,55 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/contacts"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 type recorder struct {
 	mu    sync.Mutex
@@ -51,8 +89,6 @@ func everything() map[nativeui.Capability]nativeui.Support {
 	return capabilities
 }
 
-// reachable walks rows and tabs from Root with plain Render and returns every
-// concrete destination in discovery order.
 func reachable(t *testing.T, app *nativeui.App) []string {
 	t.Helper()
 	seen := map[string]bool{Root: true}
@@ -100,9 +136,7 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 
 func TestEveryRouteRendersAndIsReachable(t *testing.T) {
 	app, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	patterns := map[string]bool{}
 	for _, destination := range reachable(t, app) {
 		if _, err := app.Render(context.Background(), destination, nil); err != nil {
@@ -138,18 +172,12 @@ func connect(t *testing.T, app *nativeui.App, renderer string, capabilities map[
 func connectOperations(t *testing.T, app *nativeui.App, renderer string, capabilities map[nativeui.Capability]nativeui.Support, operations map[nativeui.Capability][]string) *session {
 	t.Helper()
 	drafts, err := behavior.NewFileDraftStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	runtime, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: drafts})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	s := &session{t: t, runtime: runtime}
 	hello := s.send(nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{Minimum: 1, Maximum: 1, Renderer: renderer, Capabilities: capabilities, Operations: operations}})
-	if hello.Error != nil {
-		t.Fatalf("hello: %+v", hello.Error)
-	}
+	mustErrIf(t, hello.Error != nil, "hello: %+v", hello.Error)
 	s.connection = hello.Connection
 	return s
 }
@@ -174,14 +202,10 @@ func (s *session) send(command nativeui.Command) nativeui.Reply {
 
 func TestGridDemoNegotiatesAnOrdinaryList(t *testing.T) {
 	app, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	const route = "/lists/grid"
 	legacy, err := app.Render(t.Context(), route, nil)
-	if err != nil || legacy.List == nil || legacy.List.Grid != nil {
-		t.Fatalf("legacy grid demo: %+v, %v", legacy, err)
-	}
+	mustErrIf(t, err != nil || legacy.List == nil || legacy.List.Grid != nil, "legacy grid demo: %+v, %v", legacy, err)
 	for _, renderer := range []string{"webview", "win32"} {
 		caps := everything()
 		if renderer == "webview" {
@@ -189,20 +213,16 @@ func TestGridDemoNegotiatesAnOrdinaryList(t *testing.T) {
 		}
 		s := connect(t, app, renderer, caps)
 		reply := s.send(nativeui.Command{Kind: "open", Route: route})
-		if reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil ||
-			(reply.Screen.List.Grid != nil) != (renderer == "win32") ||
-			!slices.EqualFunc(legacy.List.Rows, reply.Screen.List.Rows, func(a, b nativeui.Row) bool { return a.ID == b.ID }) {
-			t.Fatalf("%s grid demo: %+v", renderer, reply)
-		}
+		mustErrIf(t, reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil || (reply.Screen.List.Grid != nil) != (renderer == "win32") ||
+			!slices.EqualFunc(legacy.List.Rows, reply.Screen.List.Rows, func(a, b nativeui.Row) bool { return a.ID == b.ID }),
+			"%s grid demo: %+v", renderer, reply)
 	}
 }
 
 func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 	calls := &recorder{}
 	app, err := newApp(calls.record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	android := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
 		nativeui.CapabilityClipboard:        {sharing.ClipboardRead, sharing.ClipboardWrite},
 		nativeui.CapabilityFiles:            {nativeui.FileStreamOperation, nativeui.FileDocumentScanOperation},
@@ -216,9 +236,7 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			s = gpu
 		}
 		opened := s.send(nativeui.Command{Kind: "open", Route: destination})
-		if opened.Error != nil {
-			t.Fatalf("open %s: %+v", destination, opened.Error)
-		}
+		mustErrIf(t, opened.Error != nil, "open %s: %+v", destination, opened.Error)
 		screen := opened.Screen
 		pattern, _ := app.RoutePattern(destination)
 		type attempt struct {
@@ -256,8 +274,6 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 			}
 		}
 		for index, try := range attempts {
-			// A fresh instance per action, so a pending file, service or
-			// presentation task from one demo cannot block the next.
 			fresh := s.send(nativeui.Command{Kind: "open", Route: destination})
 			revision := uint64(1)
 			request := strings.ReplaceAll(pattern, "/", "-") + "-" + try.id + "-" + string(rune('a'+index))
@@ -298,9 +314,7 @@ func TestValidationReturnsFieldKeys(t *testing.T) {
 	s := connect(t, app, "uikit", everything())
 	opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/fields"})
 	reply := s.send(nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "v", Action: "validate", Values: map[string]string{"name": " "}})
-	if reply.Error == nil || reply.Error.Code != "validation" || reply.Error.Fields["name"] == "" || len(reply.Error.Fields) != 1 {
-		t.Fatalf("validation: %+v", reply.Error)
-	}
+	mustErrIf(t, reply.Error == nil || reply.Error.Code != "validation" || reply.Error.Fields["name"] == "" || len(reply.Error.Fields) != 1, "validation: %+v", reply.Error)
 }
 
 func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
@@ -319,19 +333,15 @@ func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
 	}
 	command.Kind = "complete"
 	first, second := s.send(command), s.send(command)
-	if first.Error != nil || first.PresentationID == "" || first.Response == nil || first.Response.Presentation == nil ||
-		first.Editor == nil || first.Editor.Unknown || first.Editor.Pending || first.Response.Saved != nil {
-		t.Fatalf("simulated loss: %+v", first)
-	}
+	mustErrIf(t, first.Error != nil || first.PresentationID == "" || first.Response == nil || first.Response.Presentation == nil ||
+		first.Editor == nil || first.Editor.Unknown || first.Editor.Pending || first.Response.Saved != nil,
+		"simulated loss: %+v", first)
 	alert := first.Response.Presentation
-	if alert.Dismissible || len(alert.Choices) != 1 || alert.Choices[0].ID != "reset" || alert.Choices[0].Label != "Reset demo" {
-		t.Fatalf("expected a single reset choice: %+v", alert)
-	}
+	mustErrIf(t, alert.Dismissible || len(alert.Choices) != 1 || alert.Choices[0].ID != "reset" || alert.Choices[0].Label != "Reset demo",
+		"expected a single reset choice: %+v", alert)
 	firstJSON, _ := json.Marshal(first)
 	secondJSON, _ := json.Marshal(second)
-	if string(firstJSON) != string(secondJSON) {
-		t.Fatalf("complete is not read-only:\n%s\n%s", firstJSON, secondJSON)
-	}
+	mustErrIf(t, string(firstJSON) != string(secondJSON), "complete is not read-only:\n%s\n%s", firstJSON, secondJSON)
 	reset := nativeui.Command{Kind: "respond", Instance: opened.Instance, Revision: 1, RequestID: "reset", PresentationID: first.PresentationID}
 	if reply := s.send(reset); reply.Error == nil {
 		t.Fatal("dismissed the alert without resetting")
@@ -344,17 +354,14 @@ func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
 		t.Fatal(reply.Error)
 	}
 	reset.Kind = "complete"
-	if reply := s.send(reset); reply.Error != nil || reply.Response == nil || reply.Response.Saved != nil ||
-		reply.Response.Announcement != "Demo reset. Nothing was saved." {
+	if reply := s.send(reset); reply.Error != nil || reply.Response == nil || reply.Response.Saved != nil || reply.Response.Announcement != "Demo reset. Nothing was saved." {
 		t.Fatalf("reset: %+v", reply)
 	}
 	if reply := s.send(command); reply.Error != nil || reply.PresentationID != "" || reply.Response == nil || reply.Response.Presentation != nil {
 		t.Fatalf("replaying the original receipt restored the alert: %+v", reply)
 	}
 	leave := s.send(nativeui.Command{Kind: "leave", Instance: opened.Instance, Revision: 1})
-	if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Unknown {
-		t.Fatalf("cannot leave after reset: %+v", leave)
-	}
+	mustErrIf(t, leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Unknown, "cannot leave after reset: %+v", leave)
 	if got := calls.actions(); !slices.Equal(got, []string{"/gallery/unknown save", "/gallery/unknown reset"}) {
 		t.Fatalf("actions ran %v", got)
 	}
@@ -362,9 +369,7 @@ func TestSimulatedUnknownSaveRequiresExplicitReset(t *testing.T) {
 
 func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 	app, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	s := connect(t, app, "uikit", everything())
 	// Save and Reset consume two receipts each. A single instance runs out after 32 cycles.
 	// Editing the field before Save exercises dirty-draft cleanup on Reset so leaving does not prompt.
@@ -372,14 +377,10 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 	for cycle := 1; cycle <= 45; cycle++ {
 		opened := s.send(nativeui.Command{Kind: "open", Route: "/gallery/unknown"})
 		instance := opened.Instance
-		if opened.Error != nil || instance == "" || instance == previous {
-			t.Fatalf("cycle %d expected fresh instance: %+v", cycle, opened)
-		}
+		mustErrIf(t, opened.Error != nil || instance == "" || instance == previous, "cycle %d expected fresh instance: %+v", cycle, opened)
 		edited := fmt.Sprintf("Edited sample %d", cycle)
 		cp := s.send(nativeui.Command{Kind: "checkpoint", Instance: instance, Revision: 2, Values: map[string]string{"text": edited}})
-		if cp.Error != nil || cp.Editor == nil || !cp.Editor.Dirty {
-			t.Fatalf("cycle %d checkpoint: %+v", cycle, cp)
-		}
+		mustErrIf(t, cp.Error != nil || cp.Editor == nil || !cp.Editor.Dirty, "cycle %d checkpoint: %+v", cycle, cp)
 		save := nativeui.Command{Kind: "action", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("save-%d", cycle),
 			Action: "save", Values: map[string]string{"text": edited}}
 		if reply := s.send(save); reply.Error != nil {
@@ -387,10 +388,9 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 		}
 		save.Kind = "complete"
 		alert := s.send(save)
-		if alert.Error != nil || alert.PresentationID == "" || alert.Response == nil || alert.Response.Presentation == nil ||
-			alert.Editor == nil || alert.Editor.Pending || alert.Editor.Unknown {
-			t.Fatalf("cycle %d alert: %+v", cycle, alert)
-		}
+		mustErrIf(t, alert.Error != nil || alert.PresentationID == "" || alert.Response == nil || alert.Response.Presentation == nil ||
+			alert.Editor == nil || alert.Editor.Pending || alert.Editor.Unknown,
+			"cycle %d alert: %+v", cycle, alert)
 		reset := nativeui.Command{Kind: "respond", Instance: instance, Revision: 2, RequestID: fmt.Sprintf("reset-%d", cycle),
 			PresentationID: alert.PresentationID, Choice: "reset"}
 		if reply := s.send(reset); reply.Error != nil {
@@ -398,17 +398,14 @@ func TestSimulatedUnknownSaveRepeatedResets(t *testing.T) {
 		}
 		reset.Kind = "complete"
 		done := s.send(reset)
-		if done.Error != nil || done.Response == nil || done.PresentationID != "" || done.Editor == nil ||
-			done.Editor.Pending || done.Editor.Unknown || done.Editor.Dirty || !done.Editor.CanNavigate || !done.Editor.CanLeave {
-			t.Fatalf("cycle %d cannot leave cleanly: %+v", cycle, done)
-		}
+		mustErrIf(t, done.Error != nil || done.Response == nil || done.PresentationID != "" || done.Editor == nil ||
+			done.Editor.Pending || done.Editor.Unknown || done.Editor.Dirty || !done.Editor.CanNavigate || !done.Editor.CanLeave,
+			"cycle %d cannot leave cleanly: %+v", cycle, done)
 		if nav := done.Response.Navigation; nav == nil || nav.Kind != "pop" || nav.Route != Root {
 			t.Fatalf("cycle %d expected pop to Controls, got %+v", cycle, nav)
 		}
 		leave := s.send(nativeui.Command{Kind: "leave", Instance: instance, Revision: 2})
-		if leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Dirty {
-			t.Fatalf("cycle %d leave after reset: %+v", cycle, leave)
-		}
+		mustErrIf(t, leave.Error != nil || leave.Editor == nil || !leave.Editor.CanLeave || leave.Editor.Dirty, "cycle %d leave after reset: %+v", cycle, leave)
 		if reply := s.send(nativeui.Command{Kind: "close", Instance: instance}); reply.Error != nil {
 			t.Fatalf("cycle %d close: %+v", cycle, reply.Error)
 		}
@@ -421,12 +418,9 @@ func TestRequirementsAreHonest(t *testing.T) {
 	refusals := 0
 	for _, destination := range reachable(t, app) {
 		screen, err := app.Render(context.Background(), destination, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		for _, requirement := range screen.Requires {
 			if requirement.Capability == nativeui.CapabilityNavigation || requirement.Capability == nativeui.CapabilityEditor {
-				// hello refuses a renderer without these, so no connection lacks them.
 				continue
 			}
 			calls := &recorder{}
@@ -451,25 +445,19 @@ func TestRequirementsAreHonest(t *testing.T) {
 			}
 		}
 	}
-	if refusals < 12 {
-		t.Fatalf("only %d requirement checks ran", refusals)
-	}
-	// Screens with real device effects must declare what they need.
+	mustErrIf(t, refusals < 12, "only %d requirement checks ran", refusals)
 	for destination, capability := range map[string]nativeui.Capability{"/device/files": nativeui.CapabilityFiles, "/device/clipboard": nativeui.CapabilityClipboard,
 		"/device/share-text": nativeui.CapabilitySharing, "/device/protected": nativeui.CapabilityPrivacy, "/lists/live": nativeui.CapabilityLive,
 		"/feedback/present/menu": nativeui.CapabilityPresentation, "/feedback/effects/haptic": nativeui.CapabilityHaptics, "/feedback/sheet": nativeui.CapabilitySheets} {
 		screen, _ := app.Render(context.Background(), destination, nil)
-		if !slices.ContainsFunc(screen.Requires, func(requirement nativeui.Requirement) bool { return requirement.Capability == capability }) {
-			t.Errorf("%s does not require %s", destination, capability)
-		}
+		mustErrLogIf(t, !slices.ContainsFunc(screen.Requires, func(requirement nativeui.Requirement) bool { return requirement.Capability == capability }),
+			"%s does not require %s", destination, capability)
 	}
 }
 
 func TestGalleryNavigationPrompts(t *testing.T) {
 	app, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, path := range []string{Root, "/lists", "/feedback", "/device", "/feedback/effects", "/gallery/fields", "/gallery/document", "/gallery/unknown", "/feedback/present/alert", "/lists/live"} {
 		screen, err := app.Render(t.Context(), path, nil)
 		if err != nil || screen.Title == "" || screen.Prompt != "" {
@@ -486,52 +474,39 @@ func TestFileImportReportsOnlyTypeAndSize(t *testing.T) {
 	s.send(command)
 	command.Kind = "complete"
 	task := s.send(command)
-	if task.FileID == "" {
-		t.Fatalf("file task: %+v", task)
-	}
+	mustErrIf(t, task.FileID == "", "file task: %+v", task)
 	result := s.send(nativeui.Command{Kind: "file-result", Instance: opened.Instance, Revision: 1, RequestID: "picked", FileID: task.FileID,
 		FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted, File: fileDocument("secret-name.txt", "text/plain", "private body")}})
 	if result.Error != nil {
 		t.Fatal(result.Error)
 	}
 	encoded, _ := json.Marshal(result)
-	if strings.Contains(string(encoded), "secret-name") || strings.Contains(string(encoded), "private body") || strings.Contains(string(encoded), "<script>") ||
-		!strings.Contains(string(encoded), "12 bytes of text/plain") {
-		t.Fatalf("import reply: %s", encoded)
-	}
+	mustErrIf(t, strings.Contains(string(encoded), "secret-name") || strings.Contains(string(encoded), "private body") || strings.Contains(string(encoded), "<script>") ||
+		!strings.Contains(string(encoded), "12 bytes of text/plain"),
+		"import reply: %s", encoded)
 }
 
 func TestClipboardReadActionFollowsNegotiatedSupport(t *testing.T) {
 	const path = "/device/clipboard"
 	app, _ := New()
-	writeOnly := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
-		nativeui.CapabilityClipboard: {sharing.ClipboardWrite},
-	})
-	if opened := writeOnly.send(nativeui.Command{Kind: "open", Route: path}); opened.Error != nil ||
-		len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "copy" {
+	writeOnly := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{nativeui.CapabilityClipboard: {sharing.ClipboardWrite}})
+	if opened := writeOnly.send(nativeui.Command{Kind: "open", Route: path}); opened.Error != nil || len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "copy" {
 		t.Fatal("a write-only renderer must expose only Copy text")
 	}
-	reader := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{
-		nativeui.CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite},
-	})
+	reader := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{nativeui.CapabilityClipboard: {sharing.ClipboardRead, sharing.ClipboardWrite}})
 	opened := reader.send(nativeui.Command{Kind: "open", Route: path})
-	if opened.Error != nil || !slices.ContainsFunc(opened.Screen.Actions, func(action nativeui.Action) bool { return action.ID == "read" }) {
-		t.Fatal("Read clipboard is missing")
-	}
+	mustErrIf(t, opened.Error != nil || !slices.ContainsFunc(opened.Screen.Actions, func(action nativeui.Action) bool { return action.ID == "read" }), "Read clipboard is missing")
 	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "read", Action: "read"}
 	if reply := reader.send(command); reply.Error != nil || reply.ServiceID != "" {
 		t.Fatal("read action failed or bypassed admission")
 	}
 	command.Kind = "complete"
 	task := reader.send(command)
-	if task.Error != nil || task.ServiceID == "" || task.Response.Service.Clipboard.Operation != sharing.ClipboardRead {
-		t.Fatal("expected an admitted clipboard read")
-	}
+	mustErrIf(t, task.Error != nil || task.ServiceID == "" || task.Response.Service.Clipboard.Operation != sharing.ClipboardRead, "expected an admitted clipboard read")
 	result := reader.send(nativeui.Command{Kind: "service-result", Instance: opened.Instance, Revision: 1, RequestID: "observed", ServiceID: task.ServiceID,
 		ServiceResult: &nativeui.ServiceResult{Status: nativeui.EffectCompleted, Clipboard: &sharing.ClipboardResult{Text: "café"}}})
-	if result.Error != nil || result.Response.Announcement != "Read 5 bytes of clipboard text." || result.Response.Saved != nil {
-		t.Fatal("gallery must report only the byte count and leave storage alone")
-	}
+	mustErrIf(t, result.Error != nil || result.Response.Announcement != "Read 5 bytes of clipboard text." || result.Response.Saved != nil,
+		"gallery must report only the byte count and leave storage alone")
 }
 
 func TestPresentationResultAnnouncesChoice(t *testing.T) {
@@ -542,14 +517,11 @@ func TestPresentationResultAnnouncesChoice(t *testing.T) {
 	s.send(command)
 	command.Kind = "complete"
 	shown := s.send(command)
-	if shown.PresentationID == "" || shown.Response == nil || shown.Response.Presentation == nil || shown.Response.Presentation.Selection == nil {
-		t.Fatalf("presentation: %+v", shown)
-	}
+	mustErrIf(t, shown.PresentationID == "" || shown.Response == nil || shown.Response.Presentation == nil || shown.Response.Presentation.Selection == nil, "presentation: %+v", shown)
 	reply := s.send(nativeui.Command{Kind: "respond", Instance: opened.Instance, Revision: 1, RequestID: "chose", PresentationID: shown.PresentationID,
 		Choice: "choose", Selected: []string{"red", "green"}})
-	if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "You chose choose. Selected: green, red." {
-		t.Fatalf("respond: %+v %+v", reply.Error, reply.Response)
-	}
+	mustErrIf(t, reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "You chose choose. Selected: green, red.",
+		"respond: %+v %+v", reply.Error, reply.Response)
 	tooMany := s.send(nativeui.Command{Kind: "open", Route: "/feedback/present/multiple"})
 	command = nativeui.Command{Kind: "action", Instance: tooMany.Instance, Revision: 1, RequestID: "show2", Action: "show"}
 	s.send(command)
@@ -564,9 +536,7 @@ func TestPresentationResultAnnouncesChoice(t *testing.T) {
 func TestOCRActionFollowsNegotiatedSupport(t *testing.T) {
 	const path = "/device/ocr"
 	app, err := New()
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	for _, tc := range []struct {
 		name, renderer string
 		operations     map[nativeui.Capability][]string
@@ -580,9 +550,7 @@ func TestOCRActionFollowsNegotiatedSupport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := connectOperations(t, app, tc.renderer, everything(), tc.operations)
 			opened := s.send(nativeui.Command{Kind: "open", Route: path})
-			if opened.Error != nil {
-				t.Fatalf("open %s: %+v", path, opened.Error)
-			}
+			mustErrIf(t, opened.Error != nil, "open %s: %+v", path, opened.Error)
 			hasAction := slices.ContainsFunc(opened.Screen.Actions, func(a nativeui.Action) bool { return a.ID == ocr.Recognize })
 			if hasAction != tc.wantAction {
 				t.Fatalf("hasAction = %t, want %t (actions %+v)", hasAction, tc.wantAction, opened.Screen.Actions)
@@ -593,4 +561,221 @@ func TestOCRActionFollowsNegotiatedSupport(t *testing.T) {
 
 func fileDocument(name, mediaType, body string) *files.Document {
 	return &files.Document{Name: name, MediaType: mediaType, Data: []byte(body)}
+}
+
+func TestContactsDemo(t *testing.T) {
+	demo := &state{saved: map[string]string{}}
+	route := contactsRoute(demo)
+	ctx := context.Background()
+	request := nativeui.Request{}
+	screen, err := route.Screen(ctx, request)
+	mustErrIf(t, err != nil || screen.Actions[0].Label != "Choose contact" || screen.Requires[0].Capability != nativeui.CapabilityContacts, "screen: %+v %v", screen, err)
+	result, err := route.Actions["choose"](ctx, request)
+	mustErrIf(t, err != nil || result.Service == nil || result.Service.ID != "contact" || result.Service.Contacts == nil, "action: %+v %v", result, err)
+	mustErr(t, result.Service.Validate())
+	if got := result.Service.Contacts; got.Multiple || len(got.Fields) != 1 || got.Fields[0] != contacts.Phone {
+		t.Fatalf("request: %+v", got)
+	}
+	respond := route.Services["contact"]
+	if _, err := respond(ctx, request, nativeui.ServiceResult{Status: nativeui.EffectCancelled}); err != nil || demo.saved["contact"] != "" {
+		t.Fatal("cancelled outcome changed selection")
+	}
+	selection := &contacts.Selection{Contacts: []contacts.Contact{{ID: "lookup", GivenName: "Ada", Phones: []contacts.Labeled{{Label: "Mobile", Value: "123"}}}}}
+	if _, err := respond(ctx, request, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Contacts: selection}); err != nil {
+		t.Fatal(err)
+	}
+	screen, err = route.Screen(ctx, request)
+	mustErrIf(t, err != nil || !strings.Contains(screen.Text, "Ada\n123"), "selection not displayed: %+v %v", screen, err)
+	if _, err := respond(ctx, request, nativeui.ServiceResult{Status: nativeui.EffectCancelled}); err != nil || !strings.Contains(demo.saved["contact"], "Ada") {
+		t.Fatal("cancellation dropped the previous selection")
+	}
+}
+
+func TestDocumentScanDemoFollowsNegotiatedSupport(t *testing.T) {
+	const path = "/device/document-scan"
+	app, err := New()
+	mustErr(t, err)
+	legacy, err := app.Render(t.Context(), path, nil)
+	mustErr(t, err)
+	mustErrIf(t, len(legacy.Actions) != 0 || !strings.Contains(legacy.Text, "native Android"), "legacy render unexpectedly exposed scan action: %+v", legacy)
+	streamOnly := connectOperations(t, app, "android", everything(), map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}})
+	opened := streamOnly.send(nativeui.Command{Kind: "open", Route: path})
+	mustErrIf(t, opened.Error != nil || len(opened.Screen.Actions) != 0, "stream-only renderer exposed scan action: %+v", opened)
+	calls := &recorder{}
+	counted, err := newApp(calls.record)
+	mustErr(t, err)
+	scanner := connectOperations(t, counted, "android", everything(), map[nativeui.Capability][]string{
+		nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileDocumentScanOperation},
+	})
+	opened = scanner.send(nativeui.Command{Kind: "open", Route: path})
+	mustErrIf(t, opened.Error != nil || len(opened.Screen.Actions) != 1 || opened.Screen.Actions[0].ID != "scan", "scanner renderer did not expose scan action: %+v", opened)
+	const multiPagePDF = "%PDF-1.4\n% page 1\n% page 2\n%%EOF\n"
+	dir := t.TempDir()
+	command := nativeui.Command{Kind: "action", Instance: opened.Instance, Revision: 1, RequestID: "scan-1", Action: "scan"}
+	if reply := scanner.send(command); reply.Error != nil || reply.FileID != "" {
+		t.Fatalf("scan action failed or bypassed admission: %+v", reply)
+	}
+	command.Kind = "complete"
+	task := scanner.send(command)
+	mustErrIf(t, task.Error != nil || task.FileID == "" || task.Response == nil || task.Response.Files == nil || task.Response.Files.DocumentScan == nil,
+		"expected admitted document scan: %+v", task)
+	if got := task.Response.Files.DocumentScan; got.MaxPages != 4 || got.MaxBytes != files.MaxScanBytes {
+		t.Fatalf("unexpected scan limits: %+v", got)
+	}
+	mustErr(t, filebridge.BeginImport(task.FileID, dir, "scan.pdf", "application/pdf"))
+	mustErr(t, filebridge.WriteImport(task.FileID, []byte(multiPagePDF)))
+	mustErr(t, filebridge.FinishImport(task.FileID))
+	settled := scanner.send(nativeui.Command{
+		Kind: "file-result", Instance: opened.Instance, Revision: 1, RequestID: "scan-done", FileID: task.FileID,
+		FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted},
+	})
+	want := fmt.Sprintf("Scanned PDF received, %d bytes.", len(multiPagePDF))
+	mustErrIf(t, settled.Error != nil || settled.Response == nil || settled.Response.Announcement != want || settled.Response.Saved != nil,
+		"scan completion = %+v, want %q", settled, want)
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 || !errors.Is(filebridge.Check(task.FileID), filebridge.ErrUnavailable) {
+		t.Fatalf("scanned transfer survived completion: %v, %v", entries, err)
+	}
+	if !slices.Contains(calls.actions(), path+" scan-result") {
+		t.Fatalf("scan continuation not recorded: %v", calls.actions())
+	}
+	for _, tc := range []struct {
+		name         string
+		status       nativeui.EffectStatus
+		announcement string
+	}{
+		{"cancelled", nativeui.EffectCancelled, "Scan cancelled"},
+		{"unsupported", nativeui.EffectUnsupported, "No camera app is available for scanning"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			localCalls := &recorder{}
+			localApp, _ := newApp(localCalls.record)
+			s := connectOperations(t, localApp, "android", everything(), map[nativeui.Capability][]string{
+				nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileDocumentScanOperation},
+			})
+			screen := s.send(nativeui.Command{Kind: "open", Route: path})
+			cmd := nativeui.Command{Kind: "action", Instance: screen.Instance, Revision: 1, RequestID: "req", Action: "scan"}
+			s.send(cmd)
+			cmd.Kind = "complete"
+			issued := s.send(cmd)
+			reply := s.send(nativeui.Command{
+				Kind: "file-result", Instance: screen.Instance, Revision: 1, RequestID: "res", FileID: issued.FileID,
+				FileResult: &nativeui.FileResult{Status: tc.status},
+			})
+			if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != tc.announcement {
+				t.Fatalf("%s reply = %+v, want %q", tc.name, reply, tc.announcement)
+			}
+			if slices.Contains(localCalls.actions(), path+" scan-result") {
+				t.Fatalf("continuation ran for %s", tc.name)
+			}
+		})
+	}
+}
+
+func matrixList(t *testing.T, s *session, route string) *nativeui.List {
+	t.Helper()
+	reply := s.send(nativeui.Command{Kind: "open", Route: route})
+	mustErrIf(t, reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil || reply.Screen.Text != "" ||
+		reply.Screen.List.Footer != MatrixFooter || reply.Screen.List.SearchKey != "q",
+		"open %s: %+v, screen %+v", route, reply.Error, reply.Screen)
+	return reply.Screen.List
+}
+
+func TestMatrixNegotiatedSupport(t *testing.T) {
+	app, err := New()
+	mustErr(t, err)
+	caps := map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+		nativeui.CapabilitySectionedList: nativeui.SupportAvailable, nativeui.CapabilityFiles: nativeui.SupportAvailable,
+		nativeui.CapabilityCamera: nativeui.SupportUnavailable, nativeui.CapabilitySheets: nativeui.SupportFallback,
+	}
+	s := connectOperations(t, app, "uikit", caps, map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation}})
+	list := matrixList(t, s, matrixPath)
+	var headers []string
+	for _, section := range list.Sections {
+		headers = append(headers, section.Header)
+	}
+	mustErrIf(t, !slices.Equal(headers, []string{"Renderer & Protocol", "Status Summary", "UI & Controls", "Files & Media", "Device Services"}), "sections: %v", headers)
+	renderer := list.Sections[0].Rows[0]
+	mustErrIf(t, renderer.Title != "uikit" || renderer.Subtitle != "Protocol 1 · Negotiated", "renderer: %+v", renderer)
+	builtins := nativeui.BuiltinCapabilities()
+	summary := list.Sections[1].Rows
+	wantCounts := []string{"4 available", "1 fallback", "1 unavailable", fmt.Sprintf("%d not advertised", len(builtins)-len(caps))}
+	mustErrIf(t, !slices.EqualFunc(summary, wantCounts, func(row nativeui.Row, want string) bool { return row.Title == want }), "counts: %+v", summary)
+	available := matrixList(t, s, summary[0].Destination).OrderedRows()
+	mustErrIf(t, len(available) != 4 || slices.ContainsFunc(available, func(row nativeui.Row) bool { return row.Subtitle != "Available" }), "available filter: %+v", available)
+	var ids []nativeui.Capability
+	for _, section := range list.Sections[2:] {
+		for _, row := range section.Rows {
+			detail := s.send(nativeui.Command{Kind: "open", Route: row.Destination})
+			if detail.Error != nil || detail.Screen == nil || detail.Screen.Title != row.Title || detail.Screen.List == nil || len(detail.Screen.List.Rows) != 1 || detail.Screen.List.Rows[0].Subtitle != row.Subtitle {
+				t.Fatalf("detail for %s: %+v, %+v", row.Title, detail.Error, detail.Screen)
+			}
+			id := detail.Screen.List.Rows[0].Title
+			ids = append(ids, nativeui.Capability(id))
+			if id == string(nativeui.CapabilityFiles) && (row.Icon != nativeui.IconFile || section.ID != "media" || !strings.Contains(detail.Screen.List.Footer, nativeui.FileStreamOperation)) {
+				t.Fatalf("files: %+v, %+v", row, detail.Screen)
+			}
+		}
+	}
+	slices.Sort(ids)
+	mustErrIf(t, !slices.Equal(ids, builtins), "expected every built-in capability once, got %v", ids)
+	for query, want := range map[string]string{"sheets/v1": "Fallback", "Camera": "Unavailable", " PRIVACY ": "Not advertised"} {
+		reply := s.send(nativeui.Command{Kind: "open-collection", Route: matrixPath, Values: map[string]string{"q": query}})
+		mustErrIf(t, reply.Error != nil || reply.Screen == nil || reply.Screen.List == nil, "query %q: %+v", query, reply.Error)
+		if rows := reply.Screen.List.OrderedRows(); len(rows) != 1 || rows[0].Subtitle != want {
+			t.Errorf("query %q: %+v", query, rows)
+		}
+	}
+	empty := matrixList(t, s, matrixPath+"?q=no-such-feature")
+	mustErrIf(t, len(empty.OrderedRows()) != 0 || empty.Empty == "", "empty state: %+v", empty)
+}
+
+func TestMatrixWithoutSectionSupport(t *testing.T) {
+	app, err := New()
+	mustErr(t, err)
+	for _, renderer := range []string{"uikit", "appkit", "android", "win32", "gpu", "gtk", "webview", "tui"} {
+		t.Run(renderer, func(t *testing.T) {
+			caps := map[nativeui.Capability]nativeui.Support{nativeui.CapabilityEditor: nativeui.SupportAvailable, nativeui.CapabilityNavigation: nativeui.SupportAvailable}
+			for _, support := range []nativeui.Support{"", nativeui.SupportFallback, nativeui.SupportUnavailable} {
+				if support != "" {
+					caps[nativeui.CapabilitySectionedList] = support
+				}
+				list := matrixList(t, connect(t, app, renderer, caps), matrixPath)
+				mustErrIf(t, len(list.Sections) != 0 || len(list.Rows) < len(nativeui.BuiltinCapabilities()) || list.Rows[0].Title != renderer, "support %q: %+v", support, list)
+			}
+		})
+	}
+}
+
+func TestLegacyMatrixAndTextReport(t *testing.T) {
+	app, err := New()
+	mustErr(t, err)
+	screen, err := app.Render(t.Context(), matrixPath, nil)
+	mustErrIf(t, err != nil || screen.List == nil || screen.List.Footer != MatrixFooter || screen.Text != "" || len(screen.Requires) != 0, "legacy screen: %+v, %v", screen, err)
+	rows := screen.List.OrderedRows()
+	mustErrIf(t, len(rows) != len(nativeui.BuiltinCapabilities())+2 || rows[0].Subtitle != LegacyRenderPath || rows[1].Title != fmt.Sprintf("%d unknown", len(rows)-2),
+		"legacy summary: %+v", rows)
+	for _, row := range rows[2:] {
+		mustErrIf(t, row.Subtitle != "Unknown", "legacy render guessed support: %+v", row)
+	}
+	legacy := Matrix(t.Context())
+	mustErrIf(t, !strings.HasPrefix(legacy, "Renderer: "+LegacyRenderPath+"\n\n") || !strings.Contains(legacy, "privacy/v1: "+LegacyRenderPath) || !strings.HasSuffix(legacy, MatrixFooter),
+		"legacy report: %s", legacy)
+	report, err := nativeui.New("/", nativeui.Route{Path: "/", Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
+		return nativeui.Screen{Title: "Report", Text: Matrix(ctx)}, nil
+	}})
+	mustErr(t, err)
+	s := connect(t, report, "webview", map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable,
+		nativeui.CapabilitySheets: nativeui.SupportFallback, nativeui.CapabilityCamera: nativeui.SupportUnavailable,
+	})
+	opened := s.send(nativeui.Command{Kind: "open", Route: "/"})
+	if opened.Error != nil {
+		t.Fatal(opened.Error)
+	}
+	for _, want := range []string{"Renderer: webview, protocol 1", "sheets/v1: fallback", "camera/v1: unavailable", "editor/v1: available", "privacy/v1: not advertised", MatrixFooter} {
+		if !strings.Contains(opened.Screen.Text, want) {
+			t.Fatalf("report lacks %q:\n%s", want, opened.Screen.Text)
+		}
+	}
 }

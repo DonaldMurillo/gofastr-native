@@ -13,24 +13,43 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
 
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func wantUnavailable(t *testing.T, err error, label string) {
+	t.Helper()
+	if !errors.Is(err, filebridge.ErrUnavailable) {
+		t.Fatalf("%s err = %v, want %v", label, err, filebridge.ErrUnavailable)
+	}
+}
+
+func assertScratchEmpty(t *testing.T, dir string) {
+	t.Helper()
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatalf("scratch directory retained files: %v, %v", entries, err)
+	}
+}
+
+func importFile(t *testing.T, id, dir, name, data string) {
+	t.Helper()
+	must(t, BeginImport(id, dir, name, "text/plain"))
+	if data != "" {
+		must(t, WriteImport(id, []byte(data)))
+	}
+	must(t, FinishImport(id))
+}
+
 func TestSingleStreamLifecycle(t *testing.T) {
-	id := t.Name() + "/import"
-	dir := t.TempDir()
+	id, dir := t.Name()+"/import", t.TempDir()
 	task := filebridge.ClaimImport(id, 16, func(string, string) error { return nil })
 	defer Release(id)
 
-	if err := Check(id); err != nil {
-		t.Fatalf("Check(active): %v", err)
-	}
-	if err := BeginImport(id, dir, "note.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
+	must(t, Check(id))
+	importFile(t, id, dir, "note.txt", "hello")
 	handle := task.TakeImport()
 	if handle == nil {
 		t.Fatal("single import handle was not published")
@@ -48,9 +67,7 @@ func TestSingleStreamLifecycle(t *testing.T) {
 	var out strings.Builder
 	for {
 		chunk, err := ReadExport(exportID)
-		if err != nil {
-			t.Fatalf("ReadExport: %v", err)
-		}
+		must(t, err)
 		if len(chunk) == 0 {
 			break
 		}
@@ -62,138 +79,65 @@ func TestSingleStreamLifecycle(t *testing.T) {
 }
 
 func TestFinishMultiImportLifecycle(t *testing.T) {
-	if err := FinishMultiImport(""); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("empty id err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-	if err := FinishMultiImport("unclaimed-ios-multi-id"); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("unclaimed id err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
+	wantUnavailable(t, FinishMultiImport(""), "empty id")
+	wantUnavailable(t, FinishMultiImport("unclaimed-ios-multi-id"), "unclaimed id")
 
-	id := t.Name() + "/happy"
-	dir := t.TempDir()
+	id, dir := t.Name()+"/happy", t.TempDir()
 	task := filebridge.ClaimMultiImport(id, 3, 8, 12, func(string, string) error { return nil })
 	defer Release(id)
+	wantUnavailable(t, FinishMultiImport(id), "empty batch")
 
-	// Finishing before any file is imported must fail.
-	if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("empty batch FinishMultiImport err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-
-	if err := BeginImport(id, dir, "second.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("hello")); err != nil {
-		t.Fatal(err)
-	}
-	// Finishing while a file is still open must fail.
-	if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("open file FinishMultiImport err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
-
-	// 0-byte file in the same batch.
-	if err := BeginImport(id, dir, "empty.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := BeginImport(id, dir, "first.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("world")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := FinishMultiImport(id); err != nil {
-		t.Fatalf("FinishMultiImport: %v", err)
-	}
-	// Calling FinishMultiImport twice must fail.
-	if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("second FinishMultiImport err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
+	must(t, BeginImport(id, dir, "second.txt", "text/plain"))
+	must(t, WriteImport(id, []byte("hello")))
+	wantUnavailable(t, FinishMultiImport(id), "open file")
+	must(t, FinishImport(id))
+	importFile(t, id, dir, "empty.txt", "")
+	importFile(t, id, dir, "first.txt", "world")
+	must(t, FinishMultiImport(id))
+	wantUnavailable(t, FinishMultiImport(id), "second FinishMultiImport")
 
 	handles := task.BorrowMultiImport()
-	if len(handles) != 3 {
-		t.Fatalf("borrowed %d handles, want 3", len(handles))
-	}
-	if !task.SettleMultiImport(id) {
-		t.Fatal("SettleMultiImport returned false")
+	if len(handles) != 3 || !task.SettleMultiImport(id) {
+		t.Fatalf("borrowed %d handles / settle failed", len(handles))
 	}
 	defer func() {
 		for _, h := range handles {
 			h.Close()
 		}
 	}()
-
-	want := []struct {
-		name string
-		data string
-	}{
-		{"second.txt", "hello"},
-		{"empty.txt", ""},
-		{"first.txt", "world"},
-	}
-	for i, w := range want {
+	for i, w := range []struct{ name, data string }{{"second.txt", "hello"}, {"empty.txt", ""}, {"first.txt", "world"}} {
 		if got := handles[i].Info().Name; got != w.name {
 			t.Fatalf("handle[%d].Name = %q, want %q", i, got, w.name)
 		}
 		r, err := handles[i].Open()
-		if err != nil {
-			t.Fatalf("handle[%d].Open: %v", i, err)
-		}
+		must(t, err)
 		got, err := io.ReadAll(r)
 		r.Close()
-		if err != nil {
-			t.Fatalf("handle[%d] read: %v", i, err)
-		}
+		must(t, err)
 		if string(got) != w.data {
 			t.Fatalf("handle[%d] data = %q, want %q", i, got, w.data)
 		}
 	}
 
-	// Cancellation rejects FinishMultiImport and Release discards snapshots.
-	cancelledID := t.Name() + "/cancelled"
-	cancelledTask := filebridge.ClaimMultiImport(cancelledID, 2, 8, 12, func(string, string) error { return nil })
-	if err := BeginImport(cancelledID, dir, "one.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(cancelledID, []byte("abc")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(cancelledID); err != nil {
-		t.Fatal(err)
-	}
-	Cancel(cancelledID)
-	if err := FinishMultiImport(cancelledID); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("cancelled FinishMultiImport err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-	if got := cancelledTask.BorrowMultiImport(); got != nil {
-		t.Fatalf("cancelled task borrowed handles: %v", got)
-	}
-	Release(cancelledID)
-
-	// Revocation via Release after FinishImport rejects FinishMultiImport.
-	revokedID := t.Name() + "/revoked"
-	revokedTask := filebridge.ClaimMultiImport(revokedID, 2, 8, 12, func(string, string) error { return nil })
-	if err := BeginImport(revokedID, dir, "one.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(revokedID); err != nil {
-		t.Fatal(err)
-	}
-	Release(revokedID)
-	if err := FinishMultiImport(revokedID); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("revoked FinishMultiImport err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-	if got := revokedTask.BorrowMultiImport(); got != nil {
-		t.Fatalf("revoked task borrowed handles: %v", got)
+	for _, tc := range []struct {
+		suffix, data string
+		cancel       bool
+	}{{"/cancelled", "abc", true}, {"/revoked", "", false}} {
+		cid := t.Name() + tc.suffix
+		ctask := filebridge.ClaimMultiImport(cid, 2, 8, 12, func(string, string) error { return nil })
+		importFile(t, cid, dir, "one.txt", tc.data)
+		if tc.cancel {
+			Cancel(cid)
+		} else {
+			Release(cid)
+		}
+		wantUnavailable(t, FinishMultiImport(cid), tc.suffix)
+		if got := ctask.BorrowMultiImport(); got != nil {
+			t.Fatalf("%s borrowed handles: %v", tc.suffix, got)
+		}
+		if tc.cancel {
+			Release(cid)
+		}
 	}
 }
 
@@ -206,187 +150,100 @@ func TestFinishMultiImportRejectsUnfinishedFileAndCleansScratch(t *testing.T) {
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Files", Text: "Files", Actions: []nativeui.Action{{ID: "multi", Label: "Import"}}}, nil
 		},
-		Actions: map[string]nativeui.Handle{
-			"multi": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				return nativeui.Result{Files: &nativeui.FileRequest{ID: "multi", MultiPick: &pick}}, nil
-			},
-		},
-		Files: map[string]nativeui.FileRespond{
-			"multi": func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
-				calls++
-				return nativeui.Result{Announcement: "Imported"}, nil
-			},
-		},
+		Actions: map[string]nativeui.Handle{"multi": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Files: &nativeui.FileRequest{ID: "multi", MultiPick: &pick}}, nil
+		}},
+		Files: map[string]nativeui.FileRespond{"multi": func(context.Context, nativeui.Request, nativeui.FileResult) (nativeui.Result, error) {
+			calls++
+			return nativeui.Result{Announcement: "Imported"}, nil
+		}},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	rt, err := nativeui.NewRuntime(app, nativeui.RuntimeOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	hello := rt.Handle(t.Context(), nativeui.Command{
 		Version: nativeui.ProtocolVersion, Kind: "hello",
 		Hello: &nativeui.Hello{
 			Minimum: 1, Maximum: 1, Renderer: "uikit",
-			Capabilities: map[nativeui.Capability]nativeui.Support{
-				nativeui.CapabilityNavigation: nativeui.SupportAvailable,
-				nativeui.CapabilityEditor:     nativeui.SupportAvailable,
-				nativeui.CapabilityFiles:      nativeui.SupportAvailable,
-			},
-			Operations: map[nativeui.Capability][]string{
-				nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation},
-			},
+			Capabilities: map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable, nativeui.CapabilityFiles: nativeui.SupportAvailable},
+			Operations:   map[nativeui.Capability][]string{nativeui.CapabilityFiles: {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation}},
 		},
 	})
 	if hello.Error != nil {
 		t.Fatalf("hello failed: %+v", hello.Error)
 	}
-	opened := rt.Handle(t.Context(), nativeui.Command{
-		Version: nativeui.ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/",
-	})
+	opened := rt.Handle(t.Context(), nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "open", Connection: hello.Connection, Route: "/"})
 	if opened.Error != nil {
 		t.Fatalf("open failed: %+v", opened.Error)
 	}
-	if reply := rt.Handle(t.Context(), nativeui.Command{
-		Version: nativeui.ProtocolVersion, Kind: "action", Connection: hello.Connection,
-		Instance: opened.Instance, RequestID: "act-1", Action: "multi",
-	}); reply.Error != nil {
-		t.Fatalf("action failed: %+v", reply.Error)
+	if r := rt.Handle(t.Context(), nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "action", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-1", Action: "multi"}); r.Error != nil {
+		t.Fatalf("action failed: %+v", r.Error)
 	}
-	issued := rt.Handle(t.Context(), nativeui.Command{
-		Version: nativeui.ProtocolVersion, Kind: "complete", Connection: hello.Connection,
-		Instance: opened.Instance, RequestID: "act-1",
-	})
+	issued := rt.Handle(t.Context(), nativeui.Command{Version: nativeui.ProtocolVersion, Kind: "complete", Connection: hello.Connection, Instance: opened.Instance, RequestID: "act-1"})
 	if issued.Error != nil || issued.FileID == "" {
 		t.Fatalf("complete did not issue fileId: %+v", issued)
 	}
 	id := issued.FileID
 	defer Release(id)
 
-	// Finish one file, then leave a second file open without calling FinishImport.
-	if err := BeginImport(id, dir, "first.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("ok")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishImport(id); err != nil {
-		t.Fatal(err)
-	}
-	if err := BeginImport(id, dir, "open.txt", "text/plain"); err != nil {
-		t.Fatal(err)
-	}
-	if err := WriteImport(id, []byte("part")); err != nil {
-		t.Fatal(err)
-	}
-	if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-		t.Fatalf("FinishMultiImport while file open err = %v, want %v", err, filebridge.ErrUnavailable)
-	}
-	// Attempting settlement must fail with validation and invoke zero continuation calls.
+	importFile(t, id, dir, "first.txt", "ok")
+	must(t, BeginImport(id, dir, "open.txt", "text/plain"))
+	must(t, WriteImport(id, []byte("part")))
+	wantUnavailable(t, FinishMultiImport(id), "FinishMultiImport while file open")
+
 	settled := rt.Handle(t.Context(), nativeui.Command{
-		Version: nativeui.ProtocolVersion, Kind: "file-result", Connection: hello.Connection,
-		Instance: opened.Instance, RequestID: "res-1", FileID: id,
-		FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted},
+		Version: nativeui.ProtocolVersion, Kind: "file-result", Connection: hello.Connection, Instance: opened.Instance,
+		RequestID: "res-1", FileID: id, FileResult: &nativeui.FileResult{Status: nativeui.EffectCompleted},
 	})
-	if settled.Error == nil || settled.Error.Code != "validation" {
-		t.Fatalf("unfinished settlement = %+v, want validation error", settled)
+	if settled.Error == nil || settled.Error.Code != "validation" || calls != 0 {
+		t.Fatalf("unfinished settlement = %+v, calls = %d", settled, calls)
 	}
-	if calls != 0 {
-		t.Fatalf("continuation calls = %d, want 0", calls)
-	}
-	// Release cleans up the transfer and leaves no scratch files behind.
 	Release(id)
 	if Check(id) == nil {
 		t.Fatal("transfer survived Release")
 	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-		t.Fatalf("scratch directory retained files: %v, %v", entries, err)
-	}
+	assertScratchEmpty(t, dir)
 }
 
 func TestMultiImportRejectsLimitsAndCounts(t *testing.T) {
-	t.Run("per-file byte limit", func(t *testing.T) {
-		dir := t.TempDir()
-		id := t.Name()
-		task := filebridge.ClaimMultiImport(id, 2, 4, 8, func(string, string) error { return nil })
-		defer Release(id)
-
-		if err := BeginImport(id, dir, "big.txt", "text/plain"); err != nil {
-			t.Fatal(err)
-		}
-		if err := WriteImport(id, []byte("12345")); err == nil {
-			t.Fatal("WriteImport accepted chunk exceeding per-file limit")
-		}
-		if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-			t.Fatalf("FinishMultiImport after per-file limit err = %v, want %v", err, filebridge.ErrUnavailable)
-		}
-		if task.BorrowMultiImport() != nil {
-			t.Fatal("failed transfer yielded handles")
-		}
-		Release(id)
-		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-			t.Fatalf("scratch directory retained files: %v, %v", entries, err)
-		}
-	})
-
-	t.Run("combined byte limit", func(t *testing.T) {
-		dir := t.TempDir()
-		id := t.Name()
-		task := filebridge.ClaimMultiImport(id, 3, 5, 6, func(string, string) error { return nil })
-		defer Release(id)
-
-		if err := BeginImport(id, dir, "a.txt", "text/plain"); err != nil {
-			t.Fatal(err)
-		}
-		if err := WriteImport(id, []byte("1234")); err != nil {
-			t.Fatal(err)
-		}
-		if err := FinishImport(id); err != nil {
-			t.Fatal(err)
-		}
-		if err := BeginImport(id, dir, "b.txt", "text/plain"); err != nil {
-			t.Fatal(err)
-		}
-		if err := WriteImport(id, []byte("567")); err == nil {
-			t.Fatal("WriteImport accepted bytes exceeding combined limit")
-		}
-		if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-			t.Fatalf("FinishMultiImport after combined limit err = %v, want %v", err, filebridge.ErrUnavailable)
-		}
-		if task.BorrowMultiImport() != nil {
-			t.Fatal("failed transfer yielded handles")
-		}
-		Release(id)
-		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-			t.Fatalf("scratch directory retained files: %v, %v", entries, err)
-		}
-	})
-
-	t.Run("file count limit", func(t *testing.T) {
-		dir := t.TempDir()
-		id := t.Name()
-		task := filebridge.ClaimMultiImport(id, 1, 8, 16, func(string, string) error { return nil })
-		defer Release(id)
-
-		if err := BeginImport(id, dir, "one.txt", "text/plain"); err != nil {
-			t.Fatal(err)
-		}
-		if err := FinishImport(id); err != nil {
-			t.Fatal(err)
-		}
-		if err := BeginImport(id, dir, "two.txt", "text/plain"); err == nil {
-			t.Fatal("BeginImport accepted file beyond MaxFiles")
-		}
-		if err := FinishMultiImport(id); !errors.Is(err, filebridge.ErrUnavailable) {
-			t.Fatalf("FinishMultiImport after over-count err = %v, want %v", err, filebridge.ErrUnavailable)
-		}
-		if task.BorrowMultiImport() != nil {
-			t.Fatal("over-count transfer yielded handles")
-		}
-		Release(id)
-		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-			t.Fatalf("scratch directory retained files: %v, %v", entries, err)
-		}
-	})
+	cases := []struct {
+		name               string
+		maxFiles           int
+		maxBytes, maxTotal int64
+		run                func(t *testing.T, id, dir string)
+	}{
+		{"per-file byte limit", 2, 4, 8, func(t *testing.T, id, dir string) {
+			must(t, BeginImport(id, dir, "big.txt", "text/plain"))
+			if WriteImport(id, []byte("12345")) == nil {
+				t.Fatal("WriteImport accepted chunk exceeding per-file limit")
+			}
+		}},
+		{"combined byte limit", 3, 5, 6, func(t *testing.T, id, dir string) {
+			importFile(t, id, dir, "a.txt", "1234")
+			must(t, BeginImport(id, dir, "b.txt", "text/plain"))
+			if WriteImport(id, []byte("567")) == nil {
+				t.Fatal("WriteImport accepted bytes exceeding combined limit")
+			}
+		}},
+		{"file count limit", 1, 8, 16, func(t *testing.T, id, dir string) {
+			importFile(t, id, dir, "one.txt", "")
+			if BeginImport(id, dir, "two.txt", "text/plain") == nil {
+				t.Fatal("BeginImport accepted file beyond MaxFiles")
+			}
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, id := t.TempDir(), t.Name()
+			task := filebridge.ClaimMultiImport(id, tc.maxFiles, tc.maxBytes, tc.maxTotal, func(string, string) error { return nil })
+			defer Release(id)
+			tc.run(t, id, dir)
+			wantUnavailable(t, FinishMultiImport(id), tc.name)
+			if task.BorrowMultiImport() != nil {
+				t.Fatal("failed transfer yielded handles")
+			}
+			Release(id)
+			assertScratchEmpty(t, dir)
+		})
+	}
 }

@@ -54,15 +54,13 @@ func doctorWithOptions(r *runner, o doctorOptions) int {
 	warn := func(name, got, fix string) { add(check{name: name, got: got, fix: fix, level: levelWarn}) }
 
 	inModule := doctorGo(r, add, info, warn)
-
 	if o.platform == "" || o.platform == "ios-sim" {
 		onMac := o.goos == "darwin"
 		add(check{name: "macOS (the iOS SDK only exists there)", ok: onMac, got: o.goos, fix: "iOS builds need a Mac"})
 		if onMac {
 			dev, err := r.query("xcode-select", "-p")
 			dev = strings.TrimSpace(dev)
-			full := err == nil && strings.Contains(dev, ".app/")
-			add(check{name: "Xcode selected (not just the Command Line Tools)", ok: full, got: dev,
+			add(check{name: "Xcode selected (not just the Command Line Tools)", ok: err == nil && strings.Contains(dev, ".app/"), got: dev,
 				fix: "install Xcode from the App Store, then: sudo xcode-select -s /Applications/Xcode.app && xcodebuild -runFirstLaunch"})
 			if v, err := r.query("xcodebuild", "-version"); err == nil {
 				info("Xcode version", strings.Join(strings.Fields(v), " "))
@@ -81,7 +79,6 @@ func doctorWithOptions(r *runner, o doctorOptions) int {
 			add(check{name: "codesign", ok: err == nil, fix: "comes with Xcode"})
 		}
 	}
-
 	if o.platform == "" || o.platform == "android-emu" {
 		doctorAndroid(r, o, add, info, warn)
 	}
@@ -98,11 +95,11 @@ func doctorWithOptions(r *runner, o doctorOptions) int {
 			mark = "MISS"
 			failed++
 		}
-		line := fmt.Sprintf("[%s] %s", mark, c.name)
 		if c.got != "" {
-			line += ": " + c.got
+			fmt.Fprintf(r.out, "[%s] %s: %s\n", mark, c.name, c.got)
+		} else {
+			fmt.Fprintf(r.out, "[%s] %s\n", mark, c.name)
 		}
-		fmt.Fprintln(r.out, line)
 		if (c.level == levelWarn || c.level == levelCheck && !c.ok) && c.fix != "" {
 			fmt.Fprintf(r.out, "       fix: %s\n", c.fix)
 		}
@@ -127,15 +124,15 @@ func doctorGo(r *runner, add func(check), info func(string, string), warn func(s
 		return false
 	}
 	envOut, err := r.query("go", "env", "GOVERSION", "GOTOOLCHAIN", "GOWORK", "GOMOD")
+	if err != nil {
+		warn("go env", err.Error(), "")
+		return false
+	}
 	lines := strings.Split(strings.ReplaceAll(envOut, "\r\n", "\n"), "\n")
 	for len(lines) < 4 {
 		lines = append(lines, "")
 	}
 	goVersion, toolchain, work, gomod := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2]), strings.TrimSpace(lines[3])
-	if err != nil {
-		warn("go env", err.Error(), "")
-		return false
-	}
 	info("Go environment", fmt.Sprintf("GOVERSION=%s GOTOOLCHAIN=%s GOWORK=%s GOMOD=%s", goVersion, toolchain, firstNonEmpty(work, "(none)"), firstNonEmpty(gomod, "(none)")))
 	if gomod == "" || gomod == os.DevNull || strings.EqualFold(gomod, "NUL") {
 		warn("Go module", "not inside a Go module", "run gofastr-native init, or cd into your app")
@@ -196,10 +193,9 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	fix := androidFixFor(o.goos, o.phone)
 	home, sdkRoot := r.envValue("ANDROID_HOME"), r.envValue("ANDROID_SDK_ROOT")
 	source := "auto-detected"
-	switch {
-	case home != "":
+	if home != "" {
 		source = "ANDROID_HOME"
-	case sdkRoot != "":
+	} else if sdkRoot != "" {
 		source = "ANDROID_SDK_ROOT"
 	}
 	if home != "" && sdkRoot != "" && filepath.Clean(home) != filepath.Clean(sdkRoot) {
@@ -216,8 +212,7 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 		info("Android SDK root", sdk.root+" (from "+source+")")
 	}
 	if ndkHome := r.envValue("ANDROID_NDK_HOME"); ndkHome != "" {
-		ok := isDir(ndkHome)
-		add(check{name: "ANDROID_NDK_HOME points at an existing directory", ok: ok, got: ndkHome,
+		add(check{name: "ANDROID_NDK_HOME points at an existing directory", ok: isDir(ndkHome), got: ndkHome,
 			fix: "unset ANDROID_NDK_HOME to use the newest NDK under the SDK, or point it at an installed NDK"})
 	} else if isDir(sdk.ndk) {
 		info("NDK", filepath.Base(sdk.ndk)+" ("+sdk.ndk+")")
@@ -231,34 +226,31 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	add(check{name: "adb", ok: fileExists(sdk.adb), got: sdk.adb, fix: "sdkmanager \"platform-tools\""})
 	hasEmu := fileExists(sdk.emulator)
 	if o.phone {
-		// A phone needs no emulator; report it without failing doctor.
 		info("emulator", map[bool]string{true: sdk.emulator, false: "not installed (not needed for --platform android-device)"}[hasEmu])
 	} else {
 		add(check{name: "emulator", ok: hasEmu, got: sdk.emulator, fix: "sdkmanager \"emulator\", or connect a phone and use --platform android-device"})
-	}
-	if hasEmu && !o.phone {
-		avds, err := r.query(sdk.emulator, "-list-avds")
-		names := strings.Fields(avds)
-		add(check{name: "an Android virtual device (AVD)", ok: err == nil && len(names) > 0, got: strings.Join(names, ", "),
-			fix: "Android Studio > Device Manager > Create device, or: avdmanager create avd -n gofastr -k \"system-images;android-35;google_apis;" + avdABI() + "\"; or connect a phone and use --platform android-device"})
-		accel, err := r.query(sdk.emulator, "-accel-check")
-		summary := accelSummary(accel)
-		if err == nil {
-			info("emulator acceleration", summary)
-		} else {
-			warn("emulator acceleration", firstNonEmpty(summary, err.Error()),
-				"enable hardware virtualization; on Windows turn on Windows Hypervisor Platform. The emulator runs without it, very slowly")
+		if hasEmu {
+			avds, err := r.query(sdk.emulator, "-list-avds")
+			names := strings.Fields(avds)
+			add(check{name: "an Android virtual device (AVD)", ok: err == nil && len(names) > 0, got: strings.Join(names, ", "),
+				fix: "Android Studio > Device Manager > Create device, or: avdmanager create avd -n gofastr -k \"system-images;android-35;google_apis;" + avdABI() + "\"; or connect a phone and use --platform android-device"})
+			accel, err := r.query(sdk.emulator, "-accel-check")
+			summary := accelSummary(accel)
+			if err == nil {
+				info("emulator acceleration", summary)
+			} else {
+				warn("emulator acceleration", firstNonEmpty(summary, err.Error()),
+					"enable hardware virtualization; on Windows turn on Windows Hypervisor Platform. The emulator runs without it, very slowly")
+			}
 		}
 	}
 	jv, err := r.query(sdk.javac, "-version")
 	jv = strings.TrimSpace(jv)
-	major := javacMajor(jv)
 	from := "PATH"
 	if jh := r.envValue("JAVA_HOME"); jh != "" && pathWithin(jh, sdk.javac) {
 		from = "JAVA_HOME"
 	}
-	jdkFix := "install JDK 17+ and point JAVA_HOME at it"
-	add(check{name: "javac 17 or newer", ok: err == nil && major >= 17, got: firstNonEmpty(jv, "version unknown") + " (" + sdk.javac + ", from " + from + ")", fix: jdkFix})
+	add(check{name: "javac 17 or newer", ok: err == nil && javacMajor(jv) >= 17, got: firstNonEmpty(jv, "version unknown") + " (" + sdk.javac + ", from " + from + ")", fix: "install JDK 17+ and point JAVA_HOME at it"})
 	doctorAndroidRelease(r, sdk, add, info, warn)
 	if o.phone {
 		doctorPhones(r, sdk, add, info, warn)
@@ -269,9 +261,6 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	}
 }
 
-// doctorAndroidRelease reports the tools only release builds use. Debug
-// builds and dev need none of them, so a missing tool is a warning, except
-// a GOFASTR_BUNDLETOOL that names no file.
 func doctorAndroidRelease(r *runner, sdk androidSDK, add func(check), info func(string, string), warn func(string, string, string)) {
 	if jarsigner := jdkTool("jarsigner"); jarsigner != "" {
 		info("jarsigner (release App Bundles)", jarsigner)
@@ -293,10 +282,7 @@ func accelSummary(out string) string {
 	var kept []string
 	for _, line := range strings.Split(strings.ReplaceAll(out, "\r\n", "\n"), "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || line == "accel:" || line == "accel" {
-			continue
-		}
-		if _, err := strconv.Atoi(line); err == nil {
+		if _, err := strconv.Atoi(line); line == "" || line == "accel:" || line == "accel" || err == nil {
 			continue
 		}
 		kept = append(kept, line)
@@ -319,7 +305,6 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 	for _, d := range devices {
 		if !d.ready() {
 			if d.emulator() {
-				// A booting emulator is listed as offline.
 				info("device "+d.serial, "booting ("+d.state+")")
 			} else {
 				warn("device "+d.serial, d.state, androidStateFix(d))
@@ -337,9 +322,6 @@ func doctorDevices(r *runner, sdk androidSDK, info func(string, string), warn fu
 	}
 }
 
-// doctorPhones is the device check for --platform android-device: it
-// lists devices (starting the adb server) and fails unless a phone is
-// attached and authorized. Emulators are listed but do not count.
 func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, string), warn func(string, string, string)) {
 	listing, err := r.adbProbe(sdk.adb, "devices")
 	if err != nil {
@@ -367,8 +349,6 @@ func doctorPhones(r *runner, sdk androidSDK, add func(check), info func(string, 
 	add(check{name: "an attached phone with USB debugging allowed", ok: ready > 0, got: got, fix: androidPhoneSetup})
 }
 
-// androidFixFor is the SDK install advice, with environment syntax for
-// the host's shell. It is text only; doctor never changes settings.
 func androidFixFor(goos string, phone bool) string {
 	tools := "Build-Tools, NDK (Side by side), Command-line Tools, Platform-Tools"
 	packages := `"platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "platform-tools"`

@@ -8,21 +8,30 @@ import (
 	"strconv"
 )
 
-// checkIcon checks that path is a square PNG at least 512 pixels wide and
-// returns its absolute path.
-func checkIcon(path string) (string, error) {
+func openIconFile(path string) (string, *os.File, error) {
 	resolved, err := filepath.Abs(path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	f, err := os.Open(resolved)
 	if err != nil {
-		return "", fmt.Errorf("--icon: %w", err)
+		return "", nil, fmt.Errorf("--icon: %w", err)
+	}
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
+		f.Close()
+		return "", nil, fmt.Errorf("--icon must be a regular file under 16 MB")
+	}
+	return resolved, f, nil
+}
+
+// checkIcon checks that path is a square PNG at least 512 pixels wide and
+// returns its absolute path.
+func checkIcon(path string) (string, error) {
+	resolved, f, err := openIconFile(path)
+	if err != nil {
+		return "", err
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
-		return "", fmt.Errorf("--icon must be a regular file under 16 MB")
-	}
 	config, err := png.DecodeConfig(f)
 	if err != nil {
 		return "", fmt.Errorf("--icon %s: not a PNG: %v", path, err)
@@ -39,8 +48,7 @@ func addMacIcon(r *runner, a app, contents, work string) error {
 	if a.Icon == "" {
 		return nil
 	}
-	set := filepath.Join(work, "AppIcon.iconset")
-	resources := filepath.Join(contents, "Resources")
+	set, resources := filepath.Join(work, "AppIcon.iconset"), filepath.Join(contents, "Resources")
 	if err := r.do("create "+set, func() error {
 		if err := os.RemoveAll(set); err != nil {
 			return err

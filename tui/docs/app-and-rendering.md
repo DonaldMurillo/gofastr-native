@@ -35,7 +35,7 @@ The app registers cursor hiding with `term`, so suspend and close restore the
 shell cursor. A full renderer repaint restores the requested cursor visibility,
 including after resume or another program changes it.
 
-The subprocess tests in `app/process_test.go` cover `term.Suspend` and kernel
+The subprocess tests in `app/app_test.go` cover `term.Suspend` and kernel
 SIGWINCH delivery on macOS and Linux. Each child has its own session, process
 group, and controlling pty (`Setsid`/`Setctty`); the parent alone sends SIGTSTP
 and SIGCONT and inspects the stopped child's termios and emulated modes.

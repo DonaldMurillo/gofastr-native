@@ -6,7 +6,6 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -17,7 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,15 +79,12 @@ build tag.
   --dry-run      print the plan; build and run nothing
 `
 
-const inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
+const (
+	inspectProfileNames = "uikit, android, webview, android-webview, minimal, appkit, win32, gtk, gpu, windows-gpu, linux-gpu-portal or all"
+	inspectTag          = "gofastr_inspect"
+	nativeuiImportPath  = "github.com/DonaldMurillo/gofastr-native/nativeui"
+)
 
-// inspectTag is passed to go list and go build so an app can keep its
-// InspectApp export out of gomobile and release builds.
-const inspectTag = "gofastr_inspect"
-
-const nativeuiImportPath = "github.com/DonaldMurillo/gofastr-native/nativeui"
-
-// inspectProfile records the renderer facts used in a synthetic Hello.
 type inspectProfile struct {
 	Name       string              `json:"name"`
 	Renderer   string              `json:"renderer"`
@@ -107,29 +103,28 @@ func inspectProfiles() []inspectProfile {
 		setSupport(caps, "available", names...)
 		return caps
 	}
-	// UIKit on iOS 16+, with no opt-ins, camera or extensions.
-	uikit := available("navigation", "editor", "drafts", "number-field", "secure-text-field", "slider", "progress", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
-		"table", "grid", "rich-text", "view", "view-patch", "sectioned-list", "list-reorder", "photos",
-		"browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review", "viewport")
+	controls := []string{"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "sectioned-list", "list-reorder"}
+	viewCaps := []string{"view", "view-patch", "viewport"}
+	clipAll := []string{sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles}
+	notifOps := []string{"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"}
+
+	uikit := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "live", "privacy", "lifecycle",
+		"photos", "browser", "open-url", "contacts", "notifications", "notification-actions", "sharing", "clipboard", "iap", "oauth-web-login", "network", "deviceinfo", "audio", "text-to-speech", "ar", "print", "store-review"}, controls, viewCaps)...)
 	setSupport(uikit, "unavailable", "background-refresh", "calendar", "incoming-shares", "location", "passkeys", "push", "scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "system-handoff", "widgets")
-	// Android without opt-ins, optional providers or compiled extensions.
-	android := available("navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live", "notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "number-field", "secure-text-field", "slider", "progress", "rich-text", "grid", "table", "view", "view-patch", "viewport")
-	setSupport(android, "available", "screen-orientation", "sectioned-list", "list-reorder")
-	android[string(nativeui.CapabilityStatusBar)] = "available"
-	android[string(nativeui.CapabilityVideo)] = "available"
-	for _, caps := range []map[string]string{android, uikit} {
-		caps[string(nativeui.CapabilitySpeechPolicy)] = "available"
-	}
+
+	android := available(slices.Concat([]string{"navigation", "editor", "drafts", "share", "haptics", "sheets", "announcement", "presentation", "files", "pdf-preview", "print", "photos", "sharing", "clipboard", "live",
+		"notifications", "repeating-notifications", "notification-actions", "privacy", "lifecycle", "calendar", "deviceinfo", "audio", "open-url", "keep-awake", "window-brightness", "app-settings", "screen-orientation"}, controls, viewCaps)...)
+	android[string(nativeui.CapabilityStatusBar)], android[string(nativeui.CapabilityVideo)] = "available", "available"
+	uikit[string(nativeui.CapabilitySpeechPolicy)], android[string(nativeui.CapabilitySpeechPolicy)] = "available", "available"
 	setSupport(android, "unavailable", "ar", "background-jobs", "background-refresh", "bluetooth-le", "browser", "contacts", "iap", "incoming-shares", "location", "nfc", "media-controls", "oauth-web-login", "passkeys", "push",
 		"scanner", "secure-storage", "sign-in-with-apple", "speech-recognition", "store-review", "text-to-speech", "widgets", "widget-actions")
-	// WebView with the bundled file adapter and no host or optional browser APIs.
-	webview := available("navigation", "editor", "drafts", "announcement", "presentation", "live",
-		"number-field", "secure-text-field", "slider", "progress", "rich-text", "table", "grid", "view", "view-patch", "sectioned-list", "list-reorder", "viewport")
+
+	webview := available(slices.Concat([]string{"navigation", "editor", "drafts", "announcement", "presentation", "live"}, controls, viewCaps)...)
 	setSupport(webview, "fallback", "files", "share", "sheets")
 	setSupport(webview, "unavailable", "audio", "browser", "calendar", "camera", "clipboard", "contacts", "haptics", "iap", "notifications", "photos", "sharing")
-	// Trusted Android WebView on API 29+ with handlers and network status enabled.
+
 	androidWebView := maps.Clone(webview)
-	androidWebViewOperations := map[string][]string{
+	androidWebViewOps := map[string][]string{
 		string(nativeui.CapabilityNetwork):       {network.Status},
 		string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), string(deviceinfo.ReadThermal)},
 		string(nativeui.CapabilityContacts):      {"single-phone"},
@@ -140,28 +135,28 @@ func inspectProfiles() []inspectProfile {
 		string(nativeui.CapabilityBrowser):       {"open"},
 		string(nativeui.CapabilityAppSettings):   {settings.OpenApp},
 	}
-	for capability := range androidWebViewOperations {
-		androidWebView[capability] = "available"
+	for c := range androidWebViewOps {
+		androidWebView[c] = "available"
 	}
 	profiles := []inspectProfile{
 		{Name: "uikit", Renderer: "uikit", Caps: uikit, Operations: map[string][]string{
 			string(nativeui.CapabilityAR):            {string(ar.Check)},
 			string(nativeui.CapabilityAudio):         {audio.SelectRoute},
-			string(nativeui.CapabilityClipboard):     {sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
+			string(nativeui.CapabilityClipboard):     clipAll[1:],
 			string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileBookmarkOperation, nativeui.FileFolderImportOperation},
 			string(nativeui.CapabilityPhotos):        {photos.PickMedia},
 			string(nativeui.CapabilityNetwork):       {network.Status},
-			string(nativeui.CapabilityNotifications): {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
+			string(nativeui.CapabilityNotifications): notifOps,
 			string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery)},
 			string(nativeui.CapabilityPrint):         {nativeui.PrintPDFOperation},
 			string(nativeui.CapabilityTextToSpeech):  {string(speech.Speak)},
 			string(nativeui.CapabilityStoreReview):   {storereview.RequestReview},
 		}},
 		{Name: "android", Renderer: "android", Caps: android, Operations: map[string][]string{
-			string(nativeui.CapabilityNotifications):     {"status", "schedule", "cancel", "inline-reply", "badge-count", "attachment"},
+			string(nativeui.CapabilityNotifications):     notifOps,
 			string(nativeui.CapabilityAudio):             {audio.ObserveRoute, audio.ObserveInterruptions, audio.SelectRoute},
 			string(nativeui.CapabilityCalendar):          {string(calendar.Edit)},
-			string(nativeui.CapabilityClipboard):         {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
+			string(nativeui.CapabilityClipboard):         clipAll,
 			string(nativeui.CapabilityDeviceInfo):        {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale), deviceinfo.ObserveBattery, deviceinfo.ObserveLocale},
 			string(nativeui.CapabilityFiles):             {nativeui.FileStreamOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
 			string(nativeui.CapabilityPrint):             {nativeui.PrintPDFOperation},
@@ -175,7 +170,7 @@ func inspectProfiles() []inspectProfile {
 			string(nativeui.CapabilityAppSettings):       {settings.OpenApp},
 		}},
 		{Name: "webview", Renderer: "webview", Caps: webview},
-		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOperations},
+		{Name: "android-webview", Renderer: "webview", Caps: androidWebView, Operations: androidWebViewOps},
 		{Name: "minimal", Renderer: "webview", Caps: available("navigation", "editor")},
 	}
 	for _, name := range []string{"appkit", "win32", "gtk", "gpu", "windows-gpu", "linux-gpu-portal"} {
@@ -184,59 +179,46 @@ func inspectProfiles() []inspectProfile {
 			renderer = "gpu"
 		}
 		caps := available("navigation", "editor", "drafts", "announcement", "presentation", "sheets")
-		if renderer == "appkit" {
-			setSupport(caps, "available", "files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows", "sectioned-list", "list-reorder", "grid", "rich-text", "number-field", "secure-text-field", "slider", "progress", "table")
-		} else {
+		if renderer != "appkit" {
 			setSupport(caps, "available", "live")
 		}
 		if renderer == "gpu" {
-			setSupport(caps, "available", "view", "view-patch", "viewport")
+			setSupport(caps, "available", viewCaps...)
 		}
 		profile := inspectProfile{Name: name, Renderer: renderer, Caps: caps}
-		if renderer == "appkit" {
+		switch {
+		case renderer == "appkit":
+			setSupport(caps, "available", slices.Concat([]string{"files", "pdf-preview", "clipboard", "open-url", "sharing", "print", "secondary-windows"}, controls)...)
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileBookmarkOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
-				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
+				string(nativeui.CapabilityClipboard): clipAll,
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilitySharing):   {sharing.ShareText, sharing.ShareFiles},
 				string(nativeui.CapabilityPrint):     {nativeui.PrintPDFOperation},
 			}
-		}
-		if renderer == "gtk" {
-			// This synthetic profile represents GTK on Wayland.
-			setSupport(caps, "available", "clipboard", "open-url", "files", "secondary-windows")
-			setSupport(caps, "available", "number-field", "progress", "slider", "secure-text-field")
-			setSupport(caps, "available", "rich-text", "grid", "table")
-			setSupport(caps, "available", "sectioned-list", "list-reorder")
+		case renderer == "gtk":
+			setSupport(caps, "available", slices.Concat([]string{"clipboard", "open-url", "files", "secondary-windows"}, controls)...)
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityClipboard): {sharing.ClipboardRead, sharing.ClipboardWrite},
 				string(nativeui.CapabilityOpenURL):   {links.OpenOperation},
 				string(nativeui.CapabilityFiles):     {nativeui.FileStreamOperation, nativeui.FileDropOperation},
 			}
-		}
-		if renderer == "win32" || name == "windows-gpu" {
-			setSupport(caps, "available", "files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "number-field", "progress", "slider", "sectioned-list", "secure-text-field", "list-reorder", "rich-text", "grid", "table")
+		case renderer == "win32" || name == "windows-gpu":
+			setSupport(caps, "available", slices.Concat([]string{"files", "secondary-windows", "clipboard", "deviceinfo", "keep-awake", "open-url", "sharing", "print", "text-to-speech", "network", "media-controls", "ocr"}, controls)...)
 			profile.Operations = map[string][]string{
-				string(nativeui.CapabilityFiles):      {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
-				string(nativeui.CapabilityClipboard):  {sharing.ClipboardRead, sharing.ClipboardWrite, sharing.ClipboardReadImage, sharing.ClipboardWriteImage, sharing.ClipboardReadFiles, sharing.ClipboardWriteFiles},
-				string(nativeui.CapabilityOpenURL):    {links.OpenOperation},
-				string(nativeui.CapabilitySharing):    {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
-				string(nativeui.CapabilityKeepAwake):  {keepawake.Set},
-				string(nativeui.CapabilityDeviceInfo): {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
+				string(nativeui.CapabilityFiles):         {nativeui.FileStreamOperation, nativeui.FileDropOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation, nativeui.FileBookmarkOperation},
+				string(nativeui.CapabilityClipboard):     clipAll,
+				string(nativeui.CapabilityOpenURL):       {links.OpenOperation},
+				string(nativeui.CapabilitySharing):       {sharing.ShareText, sharing.ShareFiles, sharing.ShareStreamFiles},
+				string(nativeui.CapabilityKeepAwake):     {keepawake.Set},
+				string(nativeui.CapabilityDeviceInfo):    {string(deviceinfo.ReadInfo), string(deviceinfo.ReadBattery), string(deviceinfo.ReadLocale)},
+				string(nativeui.CapabilityPrint):         {nativeui.PrintPDFOperation},
+				string(nativeui.CapabilityTextToSpeech):  {string(speech.Speak)},
+				string(nativeui.CapabilityNetwork):       {network.Status},
+				string(nativeui.CapabilityMediaControls): {string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls},
+				string(nativeui.CapabilityOCR):           {ocr.Recognize},
 			}
-			setSupport(caps, "available", "print")
-			profile.Operations[string(nativeui.CapabilityPrint)] = []string{nativeui.PrintPDFOperation}
-			setSupport(caps, "available", "text-to-speech")
-			profile.Operations[string(nativeui.CapabilityTextToSpeech)] = []string{string(speech.Speak)}
-			setSupport(caps, "available", "network")
-			profile.Operations[string(nativeui.CapabilityNetwork)] = []string{network.Status}
-			setSupport(caps, "available", "media-controls")
-			profile.Operations[string(nativeui.CapabilityMediaControls)] = []string{string(mediacontrols.Publish), string(mediacontrols.Clear), mediacontrols.ObserveControls}
-			// Assume a Windows OCR recognizer is installed for this profile.
-			setSupport(caps, "available", "ocr")
-			profile.Operations[string(nativeui.CapabilityOCR)] = []string{ocr.Recognize}
-		}
-		if name == "linux-gpu-portal" {
+		case name == "linux-gpu-portal":
 			setSupport(caps, "available", "files")
 			profile.Operations = map[string][]string{
 				string(nativeui.CapabilityFiles): {nativeui.FileStreamOperation, nativeui.FileMultiImportOperation, nativeui.FileFolderImportOperation},
@@ -254,8 +236,8 @@ func inspectProfiles() []inspectProfile {
 var (
 	inspectCapabilities = func() []string {
 		var names []string
-		for _, capability := range nativeui.BuiltinCapabilities() {
-			names = append(names, string(capability))
+		for _, c := range nativeui.BuiltinCapabilities() {
+			names = append(names, string(c))
 		}
 		return names
 	}()
@@ -275,11 +257,6 @@ type inspectComponent struct {
 	Count int    `json:"count"`
 }
 
-// inspectOutline is a screen's structure: kinds, counts, flags and opaque
-// screen IDs. Without InspectApp it holds no author strings at all. With it,
-// ActionIDs, RowActionIDs, ComponentNames and Destinations hold only names
-// and patterns the app registered, as nativeui.Outline reports them. Field
-// and list keys are never included; they are not registered anywhere.
 type inspectOutline struct {
 	Content        string               `json:"content"`
 	Protected      bool                 `json:"protected,omitempty"`
@@ -330,9 +307,6 @@ type inspectResult struct {
 	Unvisited int             `json:"unvisited"`
 }
 
-// inspectFailure says where the harness stopped. Cause is "panic", a fixed
-// harness word, or up to four Go type names from the error's unwrap chain.
-// It never holds an error message or a panic value.
 type inspectFailure struct {
 	Phase   string `json:"phase"`
 	Profile string `json:"profile,omitempty"`
@@ -351,15 +325,10 @@ type inspectReport struct {
 	DryRun        bool             `json:"dryRun,omitempty"`
 }
 
-const inspectSyntheticNote = "Capability profiles are assumptions taken from renderer source, not measurements from a device."
-
 const (
-	inspectOpaqueNote   = "Screens are opaque IDs shared by every profile in this report. Route patterns need an InspectApp() *nativeui.App export (docs/debugging.md)."
-	inspectRegistryNote = "Screens are opaque IDs shared by every profile in this report. Route patterns and action IDs come from the app's InspectApp registry."
-)
-
-// Limits on what inspect reads back from the toolchain and the harness.
-const (
+	inspectSyntheticNote  = "Capability profiles are assumptions taken from renderer source, not measurements from a device."
+	inspectOpaqueNote     = "Screens are opaque IDs shared by every profile in this report. Route patterns need an InspectApp() *nativeui.App export (docs/debugging.md)."
+	inspectRegistryNote   = "Screens are opaque IDs shared by every profile in this report. Route patterns and action IDs come from the app's InspectApp registry."
 	inspectMaxDiagnostics = 64 << 10
 	inspectMaxResult      = 32 << 20
 	inspectMaxLinks       = 64
@@ -367,8 +336,6 @@ const (
 
 var importPathRe = regexp.MustCompile(`^(\./)?[A-Za-z0-9][A-Za-z0-9._~/-]*$`)
 
-// inspectListError is a go list package error. Its text comes from the
-// toolchain, not from app code.
 type inspectListError struct{ Err string }
 
 type inspectPackage struct {
@@ -386,9 +353,7 @@ type inspectPackage struct {
 }
 
 func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() { fmt.Fprint(stderr, inspectUsage) }
+	fs := newCmdFlagSet("inspect", inspectUsage, stderr)
 	pkg := fs.String("pkg", "", "")
 	profileName := fs.String("profile", "all", "")
 	route := fs.String("route", "", "")
@@ -397,29 +362,20 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	timeout := fs.Duration("timeout", 3*time.Minute, "")
 	asJSON := fs.Bool("json", false, "")
 	dryRun := fs.Bool("dry-run", false, "")
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
+	if code, done := parseCmdFlags(fs, args, stderr, false); done {
+		return code
 	}
-	usageErr := func(format string, a ...any) int {
-		fmt.Fprintf(stderr, "inspect: "+format+"\n", a...)
-		return 2
-	}
-	if fs.NArg() != 0 {
+	usageErr := func(format string, a ...any) int { fmt.Fprintf(stderr, "inspect: "+format+"\n", a...); return 2 }
+	switch {
+	case fs.NArg() != 0:
 		return usageErr("unexpected arguments %q", fs.Args())
-	}
-	if *pkg == "" {
+	case *pkg == "":
 		return usageErr("--pkg is required")
-	}
-	if !importPathRe.MatchString(*pkg) || strings.Contains(*pkg, "..") {
+	case !importPathRe.MatchString(*pkg) || strings.Contains(*pkg, ".."):
 		return usageErr("--pkg %q: want an import path such as ./examples/gallery/gallerynative or example.com/app/mobile", *pkg)
-	}
-	if *depth < 0 || *maxScreens < 1 || *timeout <= 0 {
+	case *depth < 0 || *maxScreens < 1 || *timeout <= 0:
 		return usageErr("--depth must be >= 0, --max-screens >= 1 and --timeout positive")
-	}
-	if *route != "" && !strings.HasPrefix(*route, "/") {
+	case *route != "" && !strings.HasPrefix(*route, "/"):
 		return usageErr("--route must start with /")
 	}
 	var profiles []inspectProfile
@@ -433,7 +389,6 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
-
 	target, code := inspectResolve(ctx, *pkg, stderr)
 	if code != 0 {
 		return code
@@ -467,54 +422,88 @@ func inspectCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 	return 0
 }
 
-func (failure *inspectFailure) describe() string {
-	text := "phase " + failure.Phase
-	if failure.Profile != "" {
-		text += ", profile " + failure.Profile
+func (f *inspectFailure) describe() string {
+	text := "phase " + f.Phase
+	if f.Profile != "" {
+		text += ", profile " + f.Profile
 	}
-	if failure.Screen != "" {
-		text += ", screen " + failure.Screen
+	if f.Screen != "" {
+		text += ", screen " + f.Screen
 	}
-	return text + ", cause " + failure.Cause
+	return text + ", cause " + f.Cause
 }
 
 type inspectTarget struct {
-	info inspectPackage
-	// mod is -mod=readonly or -mod=vendor. Every go command inspect runs
-	// passes it, so a GOFLAGS=-mod=mod setting cannot rewrite go.mod or go.sum.
-	mod string
-	// registry reports an InspectApp() *nativeui.App export.
+	info     inspectPackage
+	mod      string
 	registry bool
 }
 
-// inspectModFlag picks a module mode that never writes go.mod or go.sum:
-// vendor when the main module vendors, readonly otherwise. go env itself
-// reads no module graph.
-func inspectModFlag(ctx context.Context) string {
-	return readOnlyModuleFlag(ctx, "")
-}
+func inspectModFlag(ctx context.Context) string { return readOnlyModuleFlag(ctx, "") }
 
-// inspectResolve asks go list where the package lives and checks its
-// exports from source, so a missing export is a usage error, not a build log.
-// go list loads packages without running or compiling app code.
-func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectTarget, int) {
-	target := inspectTarget{mod: inspectModFlag(ctx)}
-	list := exec.CommandContext(ctx, "go", "list", target.mod, "-tags", inspectTag, "-json", pkg)
+// listInspectPackage runs `go list -mod=... -tags gofastr_inspect -json <pkg>`
+// and decodes the resulting package metadata.
+func listInspectPackage(ctx context.Context, dir, pkg string, diagLimit int) (inspectPackage, string, string, error) {
+	mod := readOnlyModuleFlag(ctx, dir)
+	list := exec.CommandContext(ctx, "go", "list", mod, "-tags", inspectTag, "-json", pkg)
+	list.Dir = dir
 	var out bytes.Buffer
-	errs := &boundedBuffer{limit: inspectMaxDiagnostics}
+	errs := &boundedBuffer{limit: diagLimit}
 	list.Stdout, list.Stderr = &out, errs
 	if err := list.Run(); err != nil {
-		fmt.Fprintf(stderr, "inspect: go list %s %s failed: %v\n%s", target.mod, pkg, err, errs.String())
+		return inspectPackage{}, mod, errs.String(), err
+	}
+	var info inspectPackage
+	if err := json.Unmarshal(out.Bytes(), &info); err != nil {
+		return inspectPackage{}, mod, "", fmt.Errorf("decode go list output: %w", err)
+	}
+	return info, mod, "", nil
+}
+
+// scanPackageExports parses goFiles in dir and returns top-level function names
+// (optionally exported only) plus InspectApp validity ("", "ok", or "invalid").
+func scanPackageExports(dir string, goFiles []string, exportedOnly bool) (map[string]bool, string, error) {
+	exports, inspectApp := map[string]bool{}, ""
+	files := token.NewFileSet()
+	for _, name := range goFiles {
+		if name == "" {
+			continue
+		}
+		parsed, err := parser.ParseFile(files, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, decl := range parsed.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || (exportedOnly && !fn.Name.IsExported()) {
+				continue
+			}
+			exports[fn.Name.Name] = true
+			if fn.Name.Name == "InspectApp" {
+				inspectApp = "invalid"
+				if returnsNativeApp(parsed, fn) {
+					inspectApp = "ok"
+				}
+			}
+		}
+	}
+	return exports, inspectApp, nil
+}
+
+func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectTarget, int) {
+	info, mod, diag, err := listInspectPackage(ctx, "", pkg, inspectMaxDiagnostics)
+	target := inspectTarget{info: info, mod: mod}
+	if err != nil {
+		if diag != "" || !strings.HasPrefix(err.Error(), "decode go list output:") {
+			fmt.Fprintf(stderr, "inspect: go list %s %s failed: %v\n%s", mod, pkg, err, diag)
+		} else {
+			fmt.Fprintln(stderr, "inspect:", err)
+		}
 		return target, 1
 	}
-	info := &target.info
-	if err := json.Unmarshal(out.Bytes(), info); err != nil {
-		fmt.Fprintln(stderr, "inspect: decode go list output:", err)
-		return target, 1
-	}
-	if problems := append([]*inspectListError{info.Error}, info.DepsErrors...); info.Error != nil || len(info.DepsErrors) > 0 {
-		fmt.Fprintf(stderr, "inspect: go list %s %s reported errors; inspect never updates go.mod or go.sum, so fix the module first:\n", target.mod, pkg)
-		for _, problem := range problems {
+	if info.Error != nil || len(info.DepsErrors) > 0 {
+		fmt.Fprintf(stderr, "inspect: go list %s %s reported errors; inspect never updates go.mod or go.sum, so fix the module first:\n", mod, pkg)
+		for _, problem := range append([]*inspectListError{info.Error}, info.DepsErrors...) {
 			if problem != nil {
 				fmt.Fprintf(stderr, "  %s\n", strings.TrimSpace(problem.Err))
 			}
@@ -529,28 +518,10 @@ func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectT
 		fmt.Fprintf(stderr, "inspect: %s is not in the current module or workspace; run inspect from the module that contains it\n", info.ImportPath)
 		return target, 2
 	}
-	exports := map[string]bool{}
-	inspectApp := ""
-	files := token.NewFileSet()
-	for _, name := range info.GoFiles {
-		parsed, err := parser.ParseFile(files, filepath.Join(info.Dir, name), nil, parser.SkipObjectResolution)
-		if err != nil {
-			fmt.Fprintln(stderr, "inspect:", err)
-			return target, 1
-		}
-		for _, declaration := range parsed.Decls {
-			function, ok := declaration.(*ast.FuncDecl)
-			if !ok || function.Recv != nil {
-				continue
-			}
-			exports[function.Name.Name] = true
-			if function.Name.Name == "InspectApp" {
-				inspectApp = "invalid"
-				if returnsNativeApp(parsed, function) {
-					inspectApp = "ok"
-				}
-			}
-		}
+	exports, inspectApp, err := scanPackageExports(info.Dir, info.GoFiles, false)
+	if err != nil {
+		fmt.Fprintln(stderr, "inspect:", err)
+		return target, 1
 	}
 	if !exports["Command"] {
 		fmt.Fprintf(stderr, "inspect: %s does not export Command; inspect needs the versioned Command export (see docs/native-presentation.md)\n", info.ImportPath)
@@ -574,23 +545,21 @@ func inspectResolve(ctx context.Context, pkg string, stderr io.Writer) (inspectT
 	return target, 0
 }
 
-// returnsNativeApp reports whether function is func InspectApp() *X.App
-// with X the file's import of nativeui.
 func returnsNativeApp(file *ast.File, function *ast.FuncDecl) bool {
-	signature := function.Type
-	if signature.TypeParams != nil && len(signature.TypeParams.List) != 0 || len(signature.Params.List) != 0 ||
-		signature.Results == nil || len(signature.Results.List) != 1 || len(signature.Results.List[0].Names) > 1 {
+	sig := function.Type
+	if sig.TypeParams != nil && len(sig.TypeParams.List) != 0 || len(sig.Params.List) != 0 ||
+		sig.Results == nil || len(sig.Results.List) != 1 || len(sig.Results.List[0].Names) > 1 {
 		return false
 	}
-	star, ok := signature.Results.List[0].Type.(*ast.StarExpr)
+	star, ok := sig.Results.List[0].Type.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	selector, ok := star.X.(*ast.SelectorExpr)
-	if !ok || selector.Sel.Name != "App" {
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "App" {
 		return false
 	}
-	qualifier, ok := selector.X.(*ast.Ident)
+	qual, ok := sel.X.(*ast.Ident)
 	if !ok {
 		return false
 	}
@@ -603,22 +572,17 @@ func returnsNativeApp(file *ast.File, function *ast.FuncDecl) bool {
 		if spec.Name != nil {
 			name = spec.Name.Name
 		}
-		if name == qualifier.Name {
+		if name == qual.Name {
 			return true
 		}
 	}
 	return false
 }
 
-// inspectBuildError carries go build's own diagnostics. The build runs no
-// app code, so this output cannot hold runtime content. Temporary paths
-// are replaced with <harness>.
 type inspectBuildError struct{ diagnostics string }
 
 func (err *inspectBuildError) Error() string { return "harness build failed" }
 
-// boundedBuffer keeps the first limit bytes written to it and counts the
-// rest, so a chatty toolchain cannot exhaust memory.
 type boundedBuffer struct {
 	limit   int
 	buf     bytes.Buffer
@@ -665,8 +629,6 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	if err := os.WriteFile(sourcePath, source.Bytes(), 0o600); err != nil {
 		return nil, nil, err
 	}
-	// The harness directory exists only in the overlay. A random name keeps
-	// two inspections apart; the module never sees a real file.
 	virtual := filepath.Join(info.Module.Dir, ".gofastr-inspect-"+filepath.Base(work))
 	if _, err := os.Stat(virtual); !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, errors.New("refusing to shadow an existing .gofastr-inspect- path in the module")
@@ -679,10 +641,7 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	if err := os.WriteFile(overlayPath, overlay, 0o600); err != nil {
 		return nil, nil, err
 	}
-	binary := filepath.Join(work, "harness")
-	if runtime.GOOS == "windows" {
-		binary += ".exe"
-	}
+	binary := filepath.Join(work, executableName("harness"))
 	build := exec.CommandContext(ctx, "go", "build", target.mod, "-tags", inspectTag, "-overlay", overlayPath, "-o", binary, "."+string(filepath.Separator)+filepath.Base(virtual))
 	build.Dir = info.Module.Dir
 	diagnostics := &boundedBuffer{limit: inspectMaxDiagnostics}
@@ -692,8 +651,8 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 			return nil, nil, fmt.Errorf("stopped: %w", ctx.Err())
 		}
 		text := diagnostics.String()
-		for _, path := range []string{virtual, work, filepath.ToSlash(virtual), filepath.ToSlash(work)} {
-			text = strings.ReplaceAll(text, path, "<harness>")
+		for _, p := range []string{virtual, work, filepath.ToSlash(virtual), filepath.ToSlash(work)} {
+			text = strings.ReplaceAll(text, p, "<harness>")
 		}
 		return nil, nil, &inspectBuildError{diagnostics: text}
 	}
@@ -717,9 +676,7 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	}{DataDir: dataDir, ResultPath: resultPath, Start: route, Depth: depth, MaxScreens: maxScreens, MaxLinks: inspectMaxLinks,
 		Capabilities: inspectCapabilities, Codes: inspectCodes, FieldKinds: inspectFieldKinds}
 	for _, profile := range profiles {
-		hello := map[string]any{
-			"minimum": 1, "maximum": 1, "renderer": profile.Renderer, "capabilities": profile.Caps,
-		}
+		hello := map[string]any{"minimum": 1, "maximum": 1, "renderer": profile.Renderer, "capabilities": profile.Caps}
 		if len(profile.Operations) != 0 {
 			hello["operations"] = profile.Operations
 		}
@@ -729,13 +686,8 @@ func inspectRun(ctx context.Context, target inspectTarget, profiles []inspectPro
 	if err != nil {
 		return nil, nil, err
 	}
-	// The plan, including the data directory and result path, travels on
-	// stdin, never in argv or the environment. Stdout and stderr go to the
-	// null device: inspect never relays app output, and nothing buffers it.
 	run := exec.CommandContext(ctx, binary)
-	run.Dir = work
-	run.Stdin = bytes.NewReader(input)
-	run.WaitDelay = 5 * time.Second
+	run.Dir, run.Stdin, run.WaitDelay = work, bytes.NewReader(input), 5*time.Second
 	_ = run.Run()
 	if ctx.Err() != nil {
 		return nil, nil, fmt.Errorf("stopped: %w", ctx.Err())
@@ -774,6 +726,8 @@ var (
 	inspectScreenID = regexp.MustCompile(`^s[1-9][0-9]{0,6}$`)
 	inspectToken    = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
 	inspectTypeName = regexp.MustCompile(`^[A-Za-z0-9_.*\[\]/,()-]{1,200}$`)
+	capabilityLike  = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}/v[0-9]{1,4}$`)
+	inspectContents = []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "video", "none"}
 )
 
 func inspectPattern(pattern string) bool {
@@ -781,53 +735,28 @@ func inspectPattern(pattern string) bool {
 }
 
 func validInspectOutput(results []inspectResult, failure *inspectFailure, profiles []inspectProfile, registry bool) bool {
-	in := func(value string, values []string) bool {
-		for _, candidate := range values {
-			if value == candidate {
-				return true
-			}
-		}
-		return false
-	}
-	code := func(value string) bool { return value == "" || value == "other" || in(value, inspectCodes) }
-	id := func(value string, optional bool) bool {
-		return optional && value == "" || inspectScreenID.MatchString(value)
-	}
+	code := func(v string) bool { return v == "" || v == "other" || slices.Contains(inspectCodes, v) }
+	id := func(v string, opt bool) bool { return opt && v == "" || inspectScreenID.MatchString(v) }
 	tokens := func(values []string, check func(string) bool) bool {
-		if len(values) != 0 && !registry {
-			return false
-		}
-		for _, value := range values {
-			if !check(value) {
-				return false
-			}
-		}
-		return true
+		return (len(values) == 0 || registry) && !slices.ContainsFunc(values, func(v string) bool { return !check(v) })
 	}
 	if failure != nil {
-		knownProfile := failure.Profile == ""
-		for _, profile := range profiles {
-			knownProfile = knownProfile || failure.Profile == profile.Name
-		}
-		if !in(failure.Phase, inspectPhases) || !knownProfile || !id(failure.Screen, true) {
+		known := failure.Profile == "" || slices.ContainsFunc(profiles, func(p inspectProfile) bool { return failure.Profile == p.Name })
+		if !slices.Contains(inspectPhases, failure.Phase) || !known || !id(failure.Screen, true) ||
+			slices.ContainsFunc(strings.Split(failure.Cause, ">"), func(p string) bool { return !inspectTypeName.MatchString(p) }) {
 			return false
-		}
-		for _, part := range strings.Split(failure.Cause, ">") {
-			if !inspectTypeName.MatchString(part) {
-				return false
-			}
 		}
 	}
 	if len(results) > len(profiles) {
 		return false
 	}
-	for index, result := range results {
-		if result.Profile != profiles[index].Name || result.Renderer != profiles[index].Renderer || !code(result.Code) || result.Unvisited < 0 {
+	for i, res := range results {
+		if res.Profile != profiles[i].Name || res.Renderer != profiles[i].Renderer || !code(res.Code) || res.Unvisited < 0 {
 			return false
 		}
-		for _, screen := range result.Screens {
+		for _, screen := range res.Screens {
 			if !id(screen.ID, false) || !id(screen.Parent, true) || screen.Depth < 0 || !code(screen.Code) ||
-				screen.Capability != "" && !in(screen.Capability, inspectCapabilities) ||
+				screen.Capability != "" && !slices.Contains(inspectCapabilities, screen.Capability) ||
 				screen.Pattern != "" && (!registry || !inspectPattern(screen.Pattern)) {
 				return false
 			}
@@ -843,47 +772,35 @@ func validInspectOutput(results []inspectResult, failure *inspectFailure, profil
 			default:
 				return false
 			}
-			outline := screen.Outline
-			if outline == nil {
+			o := screen.Outline
+			if o == nil {
 				continue
 			}
-			if !in(outline.Content, []string{"list", "form", "file-preview", "text", "rich-text", "components", "progress", "video", "none"}) ||
-				!tokens(outline.ActionIDs, inspectToken.MatchString) || !tokens(outline.RowActionIDs, inspectToken.MatchString) ||
-				!tokens(outline.Destinations, inspectPattern) || len(outline.ComponentNames) != 0 && !registry {
+			if !slices.Contains(inspectContents, o.Content) ||
+				!tokens(o.ActionIDs, inspectToken.MatchString) || !tokens(o.RowActionIDs, inspectToken.MatchString) ||
+				!tokens(o.Destinations, inspectPattern) || len(o.ComponentNames) != 0 && !registry {
 				return false
 			}
-			for kind := range outline.Fields {
-				if kind != "other" && !in(kind, inspectFieldKinds) {
+			for kind := range o.Fields {
+				if kind != "other" && !slices.Contains(inspectFieldKinds, kind) {
 					return false
 				}
 			}
-			for _, need := range outline.Requires {
-				if !in(need.Capability, inspectCapabilities) {
-					return false
-				}
-			}
-			for _, named := range outline.ComponentNames {
-				if !capabilityLike.MatchString(named.Name) {
-					return false
-				}
-			}
-			for _, link := range outline.Links {
-				if !id(link, false) {
-					return false
-				}
+			if slices.ContainsFunc(o.Requires, func(r inspectRequirement) bool { return !slices.Contains(inspectCapabilities, r.Capability) }) ||
+				slices.ContainsFunc(o.ComponentNames, func(c inspectComponent) bool { return !capabilityLike.MatchString(c.Name) }) ||
+				slices.ContainsFunc(o.Links, func(l string) bool { return !id(l, false) }) {
+				return false
 			}
 		}
 	}
 	return true
 }
 
-var capabilityLike = regexp.MustCompile(`^[a-z][a-z0-9.-]{0,63}/v[0-9]{1,4}$`)
-
 func inspectPrint(report inspectReport, asJSON bool, stdout, stderr io.Writer) int {
 	if asJSON {
-		encoder := json.NewEncoder(stdout)
-		encoder.SetIndent("", "  ")
-		if err := encoder.Encode(report); err != nil {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(report); err != nil {
 			fmt.Fprintln(stderr, "inspect:", err)
 			return 1
 		}
@@ -892,51 +809,49 @@ func inspectPrint(report inspectReport, asJSON bool, stdout, stderr io.Writer) i
 	fmt.Fprintf(stdout, "package %s\n%s\n%s\n", report.Package, report.Synthetic, report.Redaction)
 	if report.DryRun {
 		fmt.Fprintln(stdout, "dry run: nothing built, started or written")
-		for _, profile := range report.Profiles {
-			names := make([]string, 0, len(profile.Caps))
-			for name, support := range profile.Caps {
-				names = append(names, name+"="+support)
+		for _, p := range report.Profiles {
+			names := make([]string, 0, len(p.Caps))
+			for k, v := range p.Caps {
+				names = append(names, k+"="+v)
 			}
 			sort.Strings(names)
-			fmt.Fprintf(stdout, "profile %s (renderer %s): %s\n", profile.Name, profile.Renderer, strings.Join(names, " "))
-			inspectPrintOperations(stdout, profile.Operations)
+			fmt.Fprintf(stdout, "profile %s (renderer %s): %s\n", p.Name, p.Renderer, strings.Join(names, " "))
+			inspectPrintOperations(stdout, p.Operations)
 		}
 		return 0
 	}
-	for i, result := range report.Results {
-		fmt.Fprintf(stdout, "\nprofile %s (renderer %s, assumed)\n", result.Profile, result.Renderer)
+	for i, res := range report.Results {
+		fmt.Fprintf(stdout, "\nprofile %s (renderer %s, assumed)\n", res.Profile, res.Renderer)
 		inspectPrintOperations(stdout, report.Profiles[i].Operations)
-		if !result.Connected {
-			fmt.Fprintf(stdout, "  hello refused: %s\n", result.Code)
+		if !res.Connected {
+			fmt.Fprintf(stdout, "  hello refused: %s\n", res.Code)
 			continue
 		}
 		opened, refused := 0, 0
-		for _, screen := range result.Screens {
-			name := screen.ID
-			if screen.Pattern != "" {
-				name += " " + screen.Pattern
+		for _, s := range res.Screens {
+			name, where, detail := s.ID, fmt.Sprintf("depth %d", s.Depth), ""
+			if s.Pattern != "" {
+				name += " " + s.Pattern
 			}
-			where := fmt.Sprintf("depth %d", screen.Depth)
-			if screen.Parent != "" {
-				where += " from " + screen.Parent
+			if s.Parent != "" {
+				where += " from " + s.Parent
 			}
-			detail := ""
-			switch screen.Status {
+			switch s.Status {
 			case "refused":
 				refused++
-				detail = screen.Code
-				if screen.Capability != "" {
-					detail += ", needs " + screen.Capability
+				detail = s.Code
+				if s.Capability != "" {
+					detail += ", needs " + s.Capability
 				}
 			case "ok":
 				opened++
-				detail = screen.Outline.summary()
+				detail = s.Outline.summary()
 			}
-			fmt.Fprintf(stdout, "  %-8s %s  %s  %s\n", screen.Status, name, where, detail)
+			fmt.Fprintf(stdout, "  %-8s %s  %s  %s\n", s.Status, name, where, detail)
 		}
 		fmt.Fprintf(stdout, "  %d opened, %d refused", opened, refused)
-		if result.Unvisited > 0 {
-			fmt.Fprintf(stdout, ", %d not visited (--max-screens)", result.Unvisited)
+		if res.Unvisited > 0 {
+			fmt.Fprintf(stdout, ", %d not visited (--max-screens)", res.Unvisited)
 		}
 		fmt.Fprintln(stdout)
 	}
@@ -958,12 +873,11 @@ func inspectPrintOperations(out io.Writer, operations map[string][]string) {
 	fmt.Fprintf(out, "  operations %s\n", strings.Join(names, " "))
 }
 
-// summary prints an outline as one line of words and counts.
-func (outline *inspectOutline) summary() string {
-	parts := []string{outline.Content}
-	count := func(name string, value int) {
-		if value > 0 {
-			parts = append(parts, name+"="+strconv.Itoa(value))
+func (o *inspectOutline) summary() string {
+	parts := []string{o.Content}
+	count := func(name string, v int) {
+		if v > 0 {
+			parts = append(parts, name+"="+strconv.Itoa(v))
 		}
 	}
 	flag := func(name string, on bool) {
@@ -976,11 +890,11 @@ func (outline *inspectOutline) summary() string {
 			parts = append(parts, name+"="+strings.Join(values, ","))
 		}
 	}
-	count("rows", outline.Rows)
-	count("disabled", outline.DisabledRows)
+	count("rows", o.Rows)
+	count("disabled", o.DisabledRows)
 	fields := 0
-	kinds := make([]string, 0, len(outline.Fields))
-	for kind, n := range outline.Fields {
+	kinds := make([]string, 0, len(o.Fields))
+	for kind, n := range o.Fields {
 		fields += n
 		kinds = append(kinds, kind+":"+strconv.Itoa(n))
 	}
@@ -988,23 +902,20 @@ func (outline *inspectOutline) summary() string {
 	if fields > 0 {
 		parts = append(parts, "fields="+strings.Join(kinds, ","))
 	}
-	count("required", outline.RequiredFields)
-	count("filters", outline.Filters)
-	count("actions", outline.Actions)
-	count("tabs", outline.Tabs)
-	count("components", outline.Components)
-	count("images", outline.Images)
-	count("attachments", outline.Attachments)
-	flag("progress", outline.Progress && outline.Content != "progress")
-	flag("protected", outline.Protected)
-	flag("live", outline.Live)
-	flag("draft", outline.Draft)
-	flag("search", outline.Search)
-	flag("selection", outline.Selection)
-	flag("paging", outline.Paging)
-	flag("refreshable", outline.Refreshable)
+	for _, c := range []struct {
+		k string
+		v int
+	}{{"required", o.RequiredFields}, {"filters", o.Filters}, {"actions", o.Actions}, {"tabs", o.Tabs}, {"components", o.Components}, {"images", o.Images}, {"attachments", o.Attachments}} {
+		count(c.k, c.v)
+	}
+	for _, f := range []struct {
+		k  string
+		on bool
+	}{{"progress", o.Progress && o.Content != "progress"}, {"protected", o.Protected}, {"live", o.Live}, {"draft", o.Draft}, {"search", o.Search}, {"selection", o.Selection}, {"paging", o.Paging}, {"refreshable", o.Refreshable}} {
+		flag(f.k, f.on)
+	}
 	var needs []string
-	for _, need := range outline.Requires {
+	for _, need := range o.Requires {
 		text := need.Capability
 		if need.AllowFallback {
 			text += "~fallback"
@@ -1012,10 +923,10 @@ func (outline *inspectOutline) summary() string {
 		needs = append(needs, text)
 	}
 	list("requires", needs)
-	list("action-ids", outline.ActionIDs)
-	list("row-actions", outline.RowActionIDs)
-	list("destinations", outline.Destinations)
-	list("links", outline.Links)
-	count("links-omitted", outline.LinksOmitted)
+	list("action-ids", o.ActionIDs)
+	list("row-actions", o.RowActionIDs)
+	list("destinations", o.Destinations)
+	list("links", o.Links)
+	count("links-omitted", o.LinksOmitted)
 	return strings.Join(parts, " ")
 }

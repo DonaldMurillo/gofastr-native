@@ -1,8 +1,14 @@
 package transfers_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -10,9 +16,48 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/extension/transfers"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
+	"github.com/DonaldMurillo/gofastr-native/internal/swiftcheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
+	renderios "github.com/DonaldMurillo/gofastr-native/render/ios"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 const (
 	validID  = "xfer-0123456789abcdef0123456789abcdef"
@@ -24,38 +69,27 @@ const (
 func TestDefinitionContractAndLint(t *testing.T) {
 	def := transfers.Definition()
 	extensiontest.Check(t, def)
-
-	problems := extensionlint.Static(def.Manifest, def.Assets)
-	if errs := extensionlint.Errors(problems); len(errs) != 0 {
+	if errs := extensionlint.Errors(extensionlint.Static(def.Manifest, def.Assets)); len(errs) != 0 {
 		t.Fatalf("unexpected static lint errors: %v", errs)
 	}
-	if def.Manifest.Name != transfers.Name || def.Manifest.Kind != extension.ServiceKind || def.Manifest.APIVersion() != 2 {
+	if def.Manifest.Name != transfers.Name || def.Manifest.Kind != extension.ServiceKind || def.Manifest.APIVersion() != 2 ||
+		def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrTransfers" {
 		t.Fatalf("unexpected manifest metadata: %+v", def.Manifest)
-	}
-	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrTransfers" {
-		t.Fatalf("unexpected android manifest: %+v", def.Manifest.Android)
 	}
 }
 
 func TestRequestValidationSecurityAndBounds(t *testing.T) {
 	baseEnqueue := func() transfers.Request {
 		return transfers.Request{
-			Operation:      transfers.Enqueue,
-			Direction:      transfers.Download,
-			URL:            "https://files.example.com/archive/report.bin",
-			LocalPath:      "reports/2026/report.bin",
-			MaxBytes:       4 << 20,
-			ExpectedSHA256: validSHA,
-			Headers:        map[string]string{"Authorization": "Bearer opaque-token", "X-Client": "gofastr"},
-			AllowMetered:   false,
+			Operation: transfers.Enqueue, Direction: transfers.Download, URL: "https://files.example.com/archive/report.bin",
+			LocalPath: "reports/2026/report.bin", MaxBytes: 4 << 20, ExpectedSHA256: validSHA,
+			Headers: map[string]string{"Authorization": "Bearer opaque-token", "X-Client": "gofastr"},
 		}
 	}
-
 	if _, err := transfers.Service(baseEnqueue()); err != nil {
 		t.Fatalf("valid enqueue rejected: %v", err)
 	}
-
-	invalidCases := []struct {
+	for _, tc := range []struct {
 		name   string
 		mutate func(*transfers.Request)
 	}{
@@ -129,9 +163,7 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 		{"empty localPath rejected", func(r *transfers.Request) { r.LocalPath = "" }},
 		{"dot localPath rejected", func(r *transfers.Request) { r.LocalPath = "." }},
 		{"leading space segment rejected", func(r *transfers.Request) { r.LocalPath = "reports/ a.bin" }},
-	}
-
-	for _, tc := range invalidCases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := baseEnqueue()
 			tc.mutate(&req)
@@ -140,42 +172,29 @@ func TestRequestValidationSecurityAndBounds(t *testing.T) {
 			}
 		})
 	}
-
-	// Valid explicit port should be accepted.
 	withPort := baseEnqueue()
 	withPort.URL = "https://files.example.com:8443/archive/report.bin"
 	if _, err := transfers.Service(withPort); err != nil {
 		t.Fatalf("valid explicit port rejected: %v", err)
 	}
-
-	// Malformed URL parse error must NOT leak query-string secrets into the returned error.
 	secretReq := baseEnqueue()
 	secretReq.URL = "https://host:abc/?token=SUPER_SECRET_TOKEN_999"
-	_, err := transfers.Service(secretReq)
-	if err == nil {
-		t.Fatal("expected error for malformed URL with invalid port")
-	}
-	if strings.Contains(err.Error(), "SUPER_SECRET_TOKEN_999") {
-		t.Fatalf("validateURL leaked query secret into error: %v", err)
+	if _, err := transfers.Service(secretReq); err == nil || strings.Contains(err.Error(), "SUPER_SECRET_TOKEN_999") {
+		t.Fatalf("malformed URL error missing or leaked secret: %v", err)
 	}
 }
 
 func TestOperationSpecificRequestValidation(t *testing.T) {
-	validReqs := []transfers.Request{
-		{Operation: transfers.Status},
-		{Operation: transfers.Status, TransferID: validID},
-		{Operation: transfers.Pause, TransferID: validID},
-		{Operation: transfers.Resume, TransferID: validID},
-		{Operation: transfers.Cancel, TransferID: validID},
-		{Operation: transfers.Cleanup},
-	}
-	for _, req := range validReqs {
+	for _, req := range []transfers.Request{
+		{Operation: transfers.Status}, {Operation: transfers.Status, TransferID: validID},
+		{Operation: transfers.Pause, TransferID: validID}, {Operation: transfers.Resume, TransferID: validID},
+		{Operation: transfers.Cancel, TransferID: validID}, {Operation: transfers.Cleanup},
+	} {
 		if _, err := transfers.Service(req); err != nil {
 			t.Fatalf("valid %s request rejected: %v", req.Operation, err)
 		}
 	}
-
-	invalidReqs := []struct {
+	for _, tc := range []struct {
 		name string
 		req  transfers.Request
 	}{
@@ -189,8 +208,7 @@ func TestOperationSpecificRequestValidation(t *testing.T) {
 		{"cancel with localPath", transfers.Request{Operation: transfers.Cancel, TransferID: validID, LocalPath: "a.bin"}},
 		{"cleanup with transferId", transfers.Request{Operation: transfers.Cleanup, TransferID: validID}},
 		{"cleanup with headers", transfers.Request{Operation: transfers.Cleanup, Headers: map[string]string{"X-A": "1"}}},
-	}
-	for _, tc := range invalidReqs {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := transfers.Service(tc.req); err == nil {
 				t.Fatalf("expected error for %s", tc.name)
@@ -201,105 +219,39 @@ func TestOperationSpecificRequestValidation(t *testing.T) {
 
 func TestRegistryAndResultAcceptance(t *testing.T) {
 	registry, err := extension.New(transfers.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Reject unknown fields and trailing JSON in payloads.
-	for _, badPayload := range []string{
-		`{"operation":"cleanup","extra":true}`,
-		`{"operation":"cleanup"} {}`,
-		`[]`,
-	} {
+	mustErr(t, err)
+	for _, badPayload := range []string{`{"operation":"cleanup","extra":true}`, `{"operation":"cleanup"} {}`, `[]`} {
 		if err := registry.ValidateService(extension.ServiceOperation{Name: transfers.Name, Payload: badPayload}); err == nil {
 			t.Fatalf("accepted invalid payload: %s", badPayload)
 		}
 	}
-
-	enqueueReq := transfers.Request{
-		Operation:      transfers.Enqueue,
-		Direction:      transfers.Download,
-		URL:            "https://files.example.com/a.bin",
-		LocalPath:      "downloads/a.bin",
-		MaxBytes:       1024,
-		ExpectedSHA256: validSHA,
-	}
-	enqueueOp, err := transfers.Service(enqueueReq)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	validEnqueueRes := mustJSON(t, transfers.Result{
-		Operation: transfers.Enqueue,
-		Transfer: &transfers.Transfer{
-			ID:               validID,
-			Direction:        transfers.Download,
-			LocalPath:        "downloads/a.bin",
-			State:            transfers.StateQueued,
-			BytesTransferred: 0,
-			TotalBytes:       1024,
-			Resumable:        true,
-		},
+	enqueueOp, err := transfers.Service(transfers.Request{
+		Operation: transfers.Enqueue, Direction: transfers.Download, URL: "https://files.example.com/a.bin",
+		LocalPath: "downloads/a.bin", MaxBytes: 1024, ExpectedSHA256: validSHA,
 	})
-	if err := registry.AcceptService(*enqueueOp, validEnqueueRes); err != nil {
-		t.Fatalf("valid enqueue result rejected: %v", err)
+	mustErr(t, err)
+	tr := func(local string, state transfers.State, sha, errMsg string, got, total int64, resumable bool) string {
+		return mustJSON(t, transfers.Result{Operation: transfers.Enqueue, Transfer: &transfers.Transfer{
+			ID: validID, Direction: transfers.Download, LocalPath: local, State: state, BytesTransferred: got, TotalBytes: total, Resumable: resumable, SHA256: sha, Error: errMsg,
+		}})
 	}
-
-	// Reject tampered/invalid results.
-	badEnqueueResults := []string{
+	mustErrf(t, registry.AcceptService(*enqueueOp, tr("downloads/a.bin", transfers.StateQueued, "", "", 0, 1024, true)), "valid enqueue result rejected")
+	for i, bad := range []string{
 		`{"operation":"enqueue","transfer":{"id":"` + validID + `","direction":"download","localPath":"downloads/a.bin","state":"queued","bytesTransferred":0,"totalBytes":1024,"resumable":true},"unknown":1}`,
-		mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "/data/user/0/app/a.bin",
-				State: transfers.StateQueued, BytesTransferred: 0, TotalBytes: 1024, Resumable: true,
-			},
-		}),
-		mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/a.bin",
-				State: transfers.StateCompleted, BytesTransferred: 1024, TotalBytes: 1024, Resumable: false,
-				SHA256: otherSHA,
-			},
-		}),
-		mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/a.bin",
-				State: transfers.StateFailed, BytesTransferred: 0, TotalBytes: 0, Resumable: false,
-				Error: "failed to write /data/user/0/com.example/files/a.bin",
-			},
-		}),
-		mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/a.bin",
-				State: transfers.StateQueued, BytesTransferred: 2048, TotalBytes: 2048, Resumable: true,
-			},
-		}),
-		mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/a.bin",
-				State: transfers.StateCompleted, BytesTransferred: 512, TotalBytes: 512, Resumable: true,
-			},
-		}),
-	}
-	for i, bad := range badEnqueueResults {
+		tr("/data/user/0/app/a.bin", transfers.StateQueued, "", "", 0, 1024, true),
+		tr("downloads/a.bin", transfers.StateCompleted, otherSHA, "", 1024, 1024, false),
+		tr("downloads/a.bin", transfers.StateFailed, "", "failed to write /data/user/0/com.example/files/a.bin", 0, 0, false),
+		tr("downloads/a.bin", transfers.StateQueued, "", "", 2048, 2048, true),
+		tr("downloads/a.bin", transfers.StateCompleted, "", "", 512, 512, true),
+	} {
 		if err := registry.AcceptService(*enqueueOp, bad); err == nil {
 			t.Fatalf("case %d: accepted invalid enqueue result: %s", i, bad)
 		}
 	}
-
-	// List status rejects > MaxActiveTransfers and duplicate IDs.
 	listOp, _ := transfers.Service(transfers.Request{Operation: transfers.Status})
-	var tooMany []transfers.Transfer
-	for i := 0; i < transfers.MaxActiveTransfers+1; i++ {
-		id := "xfer-0000000000000000000000000000000" + string(rune('0'+i))
-		tooMany = append(tooMany, transfers.Transfer{
-			ID: id, Direction: transfers.Download, LocalPath: "a.bin", State: transfers.StatePaused, Resumable: true,
-		})
+	tooMany := make([]transfers.Transfer, transfers.MaxActiveTransfers+1)
+	for i := range tooMany {
+		tooMany[i] = transfers.Transfer{ID: "xfer-0000000000000000000000000000000" + string(rune('0'+i)), Direction: transfers.Download, LocalPath: "a.bin", State: transfers.StatePaused, Resumable: true}
 	}
 	if err := registry.AcceptService(*listOp, mustJSON(t, transfers.Result{Operation: transfers.Status, Transfers: tooMany})); err == nil {
 		t.Fatal("accepted status list exceeding MaxActiveTransfers")
@@ -316,76 +268,33 @@ func TestRegistryAndResultAcceptance(t *testing.T) {
 func TestNativeUIEndToEndAdmissionAndSettlement(t *testing.T) {
 	var lastResult transfers.Result
 	var lastStatus nativeui.EffectStatus
-
+	opHandle := func(req transfers.Request) nativeui.Handle {
+		return func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			op, err := transfers.Service(req)
+			if err != nil {
+				return nativeui.Result{}, err
+			}
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
+		}
+	}
 	route := nativeui.Route{
 		Path: "/transfers",
-		Screen: func(ctx context.Context, req nativeui.Request) (nativeui.Screen, error) {
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{
-				Title: "Transfers",
-				Text:  "Resumable background transfers",
-				Actions: []nativeui.Action{
-					{ID: "enqueue", Label: "Enqueue"},
-					{ID: "status", Label: "Status"},
-					{ID: "pause", Label: "Pause"},
-					{ID: "resume", Label: "Resume"},
-					{ID: "cancel", Label: "Cancel"},
-					{ID: "cleanup", Label: "Cleanup"},
-				},
+				Title: "Transfers", Text: "Resumable background transfers",
+				Actions: []nativeui.Action{{ID: "enqueue", Label: "Enqueue"}, {ID: "status", Label: "Status"}, {ID: "pause", Label: "Pause"}, {ID: "resume", Label: "Resume"}, {ID: "cancel", Label: "Cancel"}, {ID: "cleanup", Label: "Cleanup"}},
 			}, nil
 		},
 		Actions: map[string]nativeui.Handle{
-			"enqueue": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{
-					Operation:      transfers.Enqueue,
-					Direction:      transfers.Download,
-					URL:            "https://files.example.com/pkg.bin",
-					LocalPath:      "downloads/pkg.bin",
-					MaxBytes:       4096,
-					ExpectedSHA256: validSHA,
-				})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
-			"status": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{Operation: transfers.Status, TransferID: validID})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
-			"pause": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{Operation: transfers.Pause, TransferID: validID})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
-			"resume": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{Operation: transfers.Resume, TransferID: validID})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
-			"cancel": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{Operation: transfers.Cancel, TransferID: validID})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
-			"cleanup": func(ctx context.Context, req nativeui.Request) (nativeui.Result, error) {
-				op, err := transfers.Service(transfers.Request{Operation: transfers.Cleanup})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "xfer", Extension: op}}, nil
-			},
+			"enqueue": opHandle(transfers.Request{Operation: transfers.Enqueue, Direction: transfers.Download, URL: "https://files.example.com/pkg.bin", LocalPath: "downloads/pkg.bin", MaxBytes: 4096, ExpectedSHA256: validSHA}),
+			"status":  opHandle(transfers.Request{Operation: transfers.Status, TransferID: validID}),
+			"pause":   opHandle(transfers.Request{Operation: transfers.Pause, TransferID: validID}),
+			"resume":  opHandle(transfers.Request{Operation: transfers.Resume, TransferID: validID}),
+			"cancel":  opHandle(transfers.Request{Operation: transfers.Cancel, TransferID: validID}),
+			"cleanup": opHandle(transfers.Request{Operation: transfers.Cleanup}),
 		},
 		Services: map[string]nativeui.ServiceRespond{
-			"xfer": func(ctx context.Context, req nativeui.Request, res nativeui.ServiceResult) (nativeui.Result, error) {
+			"xfer": func(_ context.Context, _ nativeui.Request, res nativeui.ServiceResult) (nativeui.Result, error) {
 				lastStatus = res.Status
 				if res.Status == nativeui.EffectCompleted {
 					decoded, err := transfers.DecodeResult(res.Extension)
@@ -398,170 +307,56 @@ func TestNativeUIEndToEndAdmissionAndSettlement(t *testing.T) {
 			},
 		},
 	}
-
 	app, err := nativeui.NewWithExtensions("/transfers", []extension.Definition{transfers.Definition()}, route)
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	mustErr(t, err)
 	session := nativeuitest.Open(t, app, "/transfers", "android", transfers.Name)
-
-	// 1. Enqueue
-	issued := session.Action("enqueue", nil)
-	if issued.Error != nil || issued.Response == nil || issued.Response.Service == nil || issued.Response.Service.Extension == nil {
-		t.Fatalf("enqueue did not issue extension service request: %+v", issued)
+	settle := func(issued nativeui.Reply, res transfers.Result) nativeui.Reply {
+		return session.ServiceResult(issued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: mustJSON(t, res)})
 	}
-	done := session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Enqueue,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StateQueued, BytesTransferred: 0, TotalBytes: 4096, Resumable: true,
-			},
-		}),
-	})
-	if done.Error != nil || lastStatus != nativeui.EffectCompleted || lastResult.Transfer == nil || lastResult.Transfer.ID != validID {
+	mkTr := func(id string, state transfers.State, got int64, res bool, sha string) *transfers.Transfer {
+		return &transfers.Transfer{ID: id, Direction: transfers.Download, LocalPath: "downloads/pkg.bin", State: state, BytesTransferred: got, TotalBytes: 4096, Resumable: res, SHA256: sha}
+	}
+	issued := session.Action("enqueue", nil)
+	mustErrIf(t, issued.Error != nil || issued.Response == nil || issued.Response.Service == nil || issued.Response.Service.Extension == nil,
+		"enqueue did not issue extension service request: %+v", issued)
+	if done := settle(issued, transfers.Result{Operation: transfers.Enqueue, Transfer: mkTr(validID, transfers.StateQueued, 0, true, "")}); done.Error != nil || lastStatus != nativeui.EffectCompleted || lastResult.Transfer == nil || lastResult.Transfer.ID != validID {
 		t.Fatalf("enqueue settlement failed: %+v", done)
 	}
-
-	// 2. Status
-	issued = session.Action("status", nil)
-	done = session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Status,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StateRunning, BytesTransferred: 2048, TotalBytes: 4096, Resumable: true,
-			},
-		}),
-	})
-	if done.Error != nil || lastResult.Transfer.BytesTransferred != 2048 {
+	if done := settle(session.Action("status", nil), transfers.Result{Operation: transfers.Status, Transfer: mkTr(validID, transfers.StateRunning, 2048, true, "")}); done.Error != nil || lastResult.Transfer.BytesTransferred != 2048 {
 		t.Fatalf("status settlement failed: %+v", done)
 	}
-
-	// 3. Pause
-	issued = session.Action("pause", nil)
-	done = session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Pause,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StatePaused, BytesTransferred: 2048, TotalBytes: 4096, Resumable: true,
-			},
-		}),
-	})
-	if done.Error != nil || lastResult.Transfer.State != transfers.StatePaused {
+	if done := settle(session.Action("pause", nil), transfers.Result{Operation: transfers.Pause, Transfer: mkTr(validID, transfers.StatePaused, 2048, true, "")}); done.Error != nil || lastResult.Transfer.State != transfers.StatePaused {
 		t.Fatalf("pause settlement failed: %+v", done)
 	}
-
-	// 4. Resume
-	issued = session.Action("resume", nil)
-	done = session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Resume,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StateCompleted, BytesTransferred: 4096, TotalBytes: 4096, Resumable: false, SHA256: validSHA,
-			},
-		}),
-	})
-	if done.Error != nil || lastResult.Transfer.State != transfers.StateCompleted {
+	if done := settle(session.Action("resume", nil), transfers.Result{Operation: transfers.Resume, Transfer: mkTr(validID, transfers.StateCompleted, 4096, false, validSHA)}); done.Error != nil || lastResult.Transfer.State != transfers.StateCompleted {
 		t.Fatalf("resume settlement failed: %+v", done)
 	}
-
-	// 5. Cancel (also verify tampered cancel with resumable=true is rejected by runtime)
 	issued = session.Action("cancel", nil)
-	rejected := session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Cancel,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StateCancelled, BytesTransferred: 0, TotalBytes: 4096, Resumable: true,
-			},
-		}),
-	})
-	if rejected.Error == nil || rejected.Error.Code != "validation" {
-		t.Fatalf("expected validation error for resumable cancelled result, got %+v", rejected)
+	if rej := settle(issued, transfers.Result{Operation: transfers.Cancel, Transfer: mkTr(validID, transfers.StateCancelled, 0, true, "")}); rej.Error == nil || rej.Error.Code != "validation" {
+		t.Fatalf("expected validation error for resumable cancelled result, got %+v", rej)
 	}
-	done = session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Cancel,
-			Transfer: &transfers.Transfer{
-				ID: validID, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StateCancelled, BytesTransferred: 0, TotalBytes: 4096, Resumable: false,
-			},
-		}),
-	})
-	if done.Error != nil || lastResult.Transfer.State != transfers.StateCancelled {
+	if done := settle(issued, transfers.Result{Operation: transfers.Cancel, Transfer: mkTr(validID, transfers.StateCancelled, 0, false, "")}); done.Error != nil || lastResult.Transfer.State != transfers.StateCancelled {
 		t.Fatalf("cancel settlement failed: %+v", done)
 	}
-
-	// 6. Cleanup
-	issued = session.Action("cleanup", nil)
-	done = session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation:        transfers.Cleanup,
-			RemovedEntries:   2,
-			RemovedPartFiles: 1,
-		}),
-	})
-	if done.Error != nil || lastResult.RemovedEntries != 2 || lastResult.RemovedPartFiles != 1 {
+	if done := settle(session.Action("cleanup", nil), transfers.Result{Operation: transfers.Cleanup, RemovedEntries: 2, RemovedPartFiles: 1}); done.Error != nil || lastResult.RemovedEntries != 2 || lastResult.RemovedPartFiles != 1 {
 		t.Fatalf("cleanup settlement failed: %+v", done)
 	}
-
-	// Verify mismatched transferId is rejected by AcceptService through nativeui runtime.
-	issued = session.Action("status", nil)
-	mismatch := session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: mustJSON(t, transfers.Result{
-			Operation: transfers.Status,
-			Transfer: &transfers.Transfer{
-				ID: validID2, Direction: transfers.Download, LocalPath: "downloads/pkg.bin",
-				State: transfers.StatePaused, BytesTransferred: 0, TotalBytes: 4096, Resumable: true,
-			},
-		}),
-	})
-	if mismatch.Error == nil || mismatch.Error.Code != "validation" {
+	if mismatch := settle(session.Action("status", nil), transfers.Result{Operation: transfers.Status, Transfer: mkTr(validID2, transfers.StatePaused, 0, true, "")}); mismatch.Error == nil || mismatch.Error.Code != "validation" {
 		t.Fatalf("expected validation error for mismatched transferId, got %+v", mismatch)
 	}
 }
 
 func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 	validTr := func() transfers.Transfer {
-		return transfers.Transfer{
-			ID:               validID,
-			Direction:        transfers.Download,
-			LocalPath:        "downloads/a.bin",
-			State:            transfers.StatePaused,
-			BytesTransferred: 512,
-			TotalBytes:       1024,
-			Resumable:        true,
-		}
+		return transfers.Transfer{ID: validID, Direction: transfers.Download, LocalPath: "downloads/a.bin", State: transfers.StatePaused, BytesTransferred: 512, TotalBytes: 1024, Resumable: true}
 	}
-
-	// Extension identity check in decodeRequest via Definition callbacks.
+	modTr := func(fn func(*transfers.Transfer)) *transfers.Transfer { x := validTr(); fn(&x); return &x }
 	def := transfers.Definition()
 	cleanupOp, err := transfers.Service(transfers.Request{Operation: transfers.Cleanup})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	wrongIdentity := extension.ServiceOperation{Name: "other.extension/v1", Payload: cleanupOp.Payload}
-	if err := def.ValidateService(wrongIdentity); err == nil {
-		t.Fatal("ValidateService accepted wrong extension identity")
-	}
-	validCleanupJSON := mustJSON(t, transfers.Result{Operation: transfers.Cleanup})
-	if err := def.AcceptService(wrongIdentity, validCleanupJSON); err == nil {
-		t.Fatal("AcceptService accepted wrong extension identity")
-	}
-
-	// rejectEnqueueFields: every enqueue field must be rejected on non-enqueue ops.
+	mustErrIf(t, def.ValidateService(wrongIdentity) == nil || def.AcceptService(wrongIdentity, mustJSON(t, transfers.Result{Operation: transfers.Cleanup})) == nil,
+		"accepted wrong extension identity")
 	for _, tc := range []struct {
 		name string
 		req  transfers.Request
@@ -580,14 +375,9 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 			}
 		})
 	}
-
-	// Invalid request passed directly to Accept must fail.
-	badReq := transfers.Request{Operation: "bogus"}
-	if err := badReq.Accept(transfers.Result{Operation: transfers.Cleanup}); err == nil {
+	if err := (transfers.Request{Operation: "bogus"}).Accept(transfers.Result{Operation: transfers.Cleanup}); err == nil {
 		t.Fatal("Accept accepted invalid request")
 	}
-
-	// Invalid result shapes passed directly to DecodeResult / Accept.
 	for _, tc := range []struct {
 		name string
 		res  transfers.Result
@@ -602,23 +392,9 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 			}
 		})
 	}
-
-	// Operation mismatch in Accept.
-	enqueueReq := transfers.Request{
-		Operation:      transfers.Enqueue,
-		Direction:      transfers.Download,
-		URL:            "https://files.example.com/a.bin",
-		LocalPath:      "downloads/a.bin",
-		MaxBytes:       1024,
-		ExpectedSHA256: validSHA,
-	}
-	statusOneReq := transfers.Request{Operation: transfers.Status, TransferID: validID}
-	statusListReq := transfers.Request{Operation: transfers.Status}
-	pauseReq := transfers.Request{Operation: transfers.Pause, TransferID: validID}
-	resumeReq := transfers.Request{Operation: transfers.Resume, TransferID: validID}
-	cancelReq := transfers.Request{Operation: transfers.Cancel, TransferID: validID}
-	cleanupReq := transfers.Request{Operation: transfers.Cleanup}
-
+	enqueueReq := transfers.Request{Operation: transfers.Enqueue, Direction: transfers.Download, URL: "https://files.example.com/a.bin", LocalPath: "downloads/a.bin", MaxBytes: 1024, ExpectedSHA256: validSHA}
+	statusOneReq, statusListReq := transfers.Request{Operation: transfers.Status, TransferID: validID}, transfers.Request{Operation: transfers.Status}
+	pauseReq, resumeReq, cancelReq, cleanupReq := transfers.Request{Operation: transfers.Pause, TransferID: validID}, transfers.Request{Operation: transfers.Resume, TransferID: validID}, transfers.Request{Operation: transfers.Cancel, TransferID: validID}, transfers.Request{Operation: transfers.Cleanup}
 	tr := validTr()
 	for _, tc := range []struct {
 		name string
@@ -628,73 +404,40 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 		{"op mismatch enqueue vs status", enqueueReq, transfers.Result{Operation: transfers.Status, Transfer: &tr}},
 		{"op mismatch pause vs resume", pauseReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr}},
 		{"op mismatch cleanup vs status", cleanupReq, transfers.Result{Operation: transfers.Status}},
-
-		// Enqueue result shape & matching guards
 		{"enqueue nil transfer", enqueueReq, transfers.Result{Operation: transfers.Enqueue}},
 		{"enqueue with transfers slice", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
 		{"enqueue with removedEntries", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, RemovedEntries: 1}},
 		{"enqueue with removedPartFiles", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: &tr, RemovedPartFiles: 1}},
-		{"enqueue direction mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.Direction = transfers.Upload; return &t }()}},
-		{"enqueue localPath mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.LocalPath = "other.bin"; return &t }()}},
-		{"enqueue bytesTransferred > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.BytesTransferred = 1025; t.TotalBytes = 0; return &t }()}},
-		{"enqueue totalBytes > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: func() *transfers.Transfer { t := validTr(); t.BytesTransferred = 0; t.TotalBytes = 1025; return &t }()}},
-
-		// Status result shape & matching guards
+		{"enqueue direction mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: modTr(func(x *transfers.Transfer) { x.Direction = transfers.Upload })}},
+		{"enqueue localPath mismatch", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: modTr(func(x *transfers.Transfer) { x.LocalPath = "other.bin" })}},
+		{"enqueue bytesTransferred > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: modTr(func(x *transfers.Transfer) { x.BytesTransferred, x.TotalBytes = 1025, 0 })}},
+		{"enqueue totalBytes > req.MaxBytes", enqueueReq, transfers.Result{Operation: transfers.Enqueue, Transfer: modTr(func(x *transfers.Transfer) { x.BytesTransferred, x.TotalBytes = 0, 1025 })}},
 		{"status with removedEntries", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, RemovedEntries: 1}},
 		{"status with removedPartFiles", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, RemovedPartFiles: 1}},
 		{"status single nil transfer", statusOneReq, transfers.Result{Operation: transfers.Status}},
 		{"status single with list", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
-		{"status single id mismatch", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
+		{"status single id mismatch", statusOneReq, transfers.Result{Operation: transfers.Status, Transfer: modTr(func(x *transfers.Transfer) { x.ID = validID2 })}},
 		{"status list sets transfer", statusListReq, transfers.Result{Operation: transfers.Status, Transfer: &tr}},
-
-		// Pause result shape & state guards
 		{"pause nil transfer", pauseReq, transfers.Result{Operation: transfers.Pause}},
 		{"pause with list", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
 		{"pause with removedEntries", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, RemovedEntries: 1}},
 		{"pause with removedPartFiles", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: &tr, RemovedPartFiles: 1}},
-		{"pause id mismatch", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
-		{"pause still queued", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.State = transfers.StateQueued; return &t }()}},
-		{"pause still running", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: func() *transfers.Transfer { t := validTr(); t.State = transfers.StateRunning; return &t }()}},
-
-		// Resume result shape & state guards
+		{"pause id mismatch", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: modTr(func(x *transfers.Transfer) { x.ID = validID2 })}},
+		{"pause still queued", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: modTr(func(x *transfers.Transfer) { x.State = transfers.StateQueued })}},
+		{"pause still running", pauseReq, transfers.Result{Operation: transfers.Pause, Transfer: modTr(func(x *transfers.Transfer) { x.State = transfers.StateRunning })}},
 		{"resume nil transfer", resumeReq, transfers.Result{Operation: transfers.Resume}},
 		{"resume with list", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
 		{"resume with removedEntries", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, RemovedEntries: 1}},
 		{"resume with removedPartFiles", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: &tr, RemovedPartFiles: 1}},
-		{"resume id mismatch", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: func() *transfers.Transfer { t := validTr(); t.ID = validID2; return &t }()}},
-		{"resume cancelled state", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: func() *transfers.Transfer {
-			t := validTr()
-			t.State = transfers.StateCancelled
-			t.Resumable = false
-			return &t
-		}()}},
-
-		// Cancel result shape & state guards
+		{"resume id mismatch", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: modTr(func(x *transfers.Transfer) { x.ID = validID2 })}},
+		{"resume cancelled state", resumeReq, transfers.Result{Operation: transfers.Resume, Transfer: modTr(func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StateCancelled, false })}},
 		{"cancel nil transfer", cancelReq, transfers.Result{Operation: transfers.Cancel}},
 		{"cancel with list", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, Transfers: []transfers.Transfer{tr}}},
 		{"cancel with removedEntries", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, RemovedEntries: 1}},
 		{"cancel with removedPartFiles", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: &tr, RemovedPartFiles: 1}},
-		{"cancel id mismatch", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
-			t := validTr()
-			t.ID = validID2
-			t.State = transfers.StateCancelled
-			t.Resumable = false
-			return &t
-		}()}},
-		{"cancel not cancelled state", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
-			t := validTr()
-			t.State = transfers.StatePaused
-			t.Resumable = false
-			return &t
-		}()}},
-		{"cancel resumable true", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: func() *transfers.Transfer {
-			t := validTr()
-			t.State = transfers.StateCancelled
-			t.Resumable = true
-			return &t
-		}()}},
-
-		// Cleanup result shape & count bounds
+		{"cancel id mismatch", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: modTr(func(x *transfers.Transfer) { x.ID, x.State, x.Resumable = validID2, transfers.StateCancelled, false })}},
+		{"cancel not cancelled state", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: modTr(func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StatePaused, false })}},
+		{"cancel resumable true", cancelReq, transfers.Result{Operation: transfers.Cancel, Transfer: modTr(func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StateCancelled, true })}},
 		{"cleanup with transfer", cleanupReq, transfers.Result{Operation: transfers.Cleanup, Transfer: &tr}},
 		{"cleanup with transfers slice", cleanupReq, transfers.Result{Operation: transfers.Cleanup, Transfers: []transfers.Transfer{tr}}},
 		{"cleanup removedEntries > max", cleanupReq, transfers.Result{Operation: transfers.Cleanup, RemovedEntries: transfers.MaxActiveTransfers + 1}},
@@ -706,24 +449,9 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 			}
 		})
 	}
-
-	// Valid boundary acceptances.
-	if err := cleanupReq.Accept(transfers.Result{
-		Operation:        transfers.Cleanup,
-		RemovedEntries:   transfers.MaxActiveTransfers,
-		RemovedPartFiles: transfers.MaxCleanedPartFiles,
-	}); err != nil {
-		t.Fatalf("valid cleanup boundary rejected: %v", err)
-	}
-	if err := statusListReq.Accept(transfers.Result{
-		Operation: transfers.Status,
-		Transfers: []transfers.Transfer{tr},
-	}); err != nil {
-		t.Fatalf("valid list status rejected: %v", err)
-	}
-
-	// Transfer.validate exhaustive checks (both as single Transfer and inside Transfers slice).
-	badTransfers := []struct {
+	mustErrf(t, cleanupReq.Accept(transfers.Result{Operation: transfers.Cleanup, RemovedEntries: transfers.MaxActiveTransfers, RemovedPartFiles: transfers.MaxCleanedPartFiles}), "valid cleanup boundary rejected")
+	mustErrf(t, statusListReq.Accept(transfers.Result{Operation: transfers.Status, Transfers: []transfers.Transfer{tr}}), "valid list status rejected")
+	for _, tc := range []struct {
 		name   string
 		mutate func(*transfers.Transfer)
 	}{
@@ -732,50 +460,35 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 		{"invalid localPath", func(x *transfers.Transfer) { x.LocalPath = "../escape.bin" }},
 		{"invalid state", func(x *transfers.Transfer) { x.State = "stalled" }},
 		{"negative bytesTransferred", func(x *transfers.Transfer) { x.BytesTransferred = -1 }},
-		{"bytesTransferred > MaxBytes", func(x *transfers.Transfer) { x.BytesTransferred = transfers.MaxBytes + 1; x.TotalBytes = 0 }},
+		{"bytesTransferred > MaxBytes", func(x *transfers.Transfer) { x.BytesTransferred, x.TotalBytes = transfers.MaxBytes+1, 0 }},
 		{"negative totalBytes", func(x *transfers.Transfer) { x.TotalBytes = -1 }},
 		{"totalBytes > MaxBytes", func(x *transfers.Transfer) { x.TotalBytes = transfers.MaxBytes + 1 }},
-		{"bytesTransferred > totalBytes", func(x *transfers.Transfer) { x.TotalBytes = 500; x.BytesTransferred = 501 }},
-		{"failed resumable true", func(x *transfers.Transfer) { x.State = transfers.StateFailed; x.Resumable = true }},
-		{"cancelled resumable true", func(x *transfers.Transfer) { x.State = transfers.StateCancelled; x.Resumable = true }},
-		{"completed resumable true", func(x *transfers.Transfer) { x.State = transfers.StateCompleted; x.Resumable = true }},
+		{"bytesTransferred > totalBytes", func(x *transfers.Transfer) { x.TotalBytes, x.BytesTransferred = 500, 501 }},
+		{"failed resumable true", func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StateFailed, true }},
+		{"cancelled resumable true", func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StateCancelled, true }},
+		{"completed resumable true", func(x *transfers.Transfer) { x.State, x.Resumable = transfers.StateCompleted, true }},
 		{"invalid sha256", func(x *transfers.Transfer) { x.SHA256 = "not-a-sha" }},
-		{"error on non-failed state", func(x *transfers.Transfer) { x.State = transfers.StatePaused; x.Error = "transient" }},
+		{"error on non-failed state", func(x *transfers.Transfer) { x.State, x.Error = transfers.StatePaused, "transient" }},
 		{"error too long", func(x *transfers.Transfer) {
-			x.State = transfers.StateFailed
-			x.Resumable = false
-			x.Error = strings.Repeat("e", transfers.MaxErrorLength+1)
+			x.State, x.Resumable, x.Error = transfers.StateFailed, false, strings.Repeat("e", transfers.MaxErrorLength+1)
 		}},
 		{"error with control char", func(x *transfers.Transfer) {
-			x.State = transfers.StateFailed
-			x.Resumable = false
-			x.Error = "line1\nline2"
+			x.State, x.Resumable, x.Error = transfers.StateFailed, false, "line1\nline2"
 		}},
 		{"error with windows path", func(x *transfers.Transfer) {
-			x.State = transfers.StateFailed
-			x.Resumable = false
-			x.Error = `cannot open C:\Users\you\file.bin`
+			x.State, x.Resumable, x.Error = transfers.StateFailed, false, `cannot open C:\Users\you\file.bin`
 		}},
 		{"error with storage path", func(x *transfers.Transfer) {
-			x.State = transfers.StateFailed
-			x.Resumable = false
-			x.Error = "failed at /storage/emulated/0/foo"
+			x.State, x.Resumable, x.Error = transfers.StateFailed, false, "failed at /storage/emulated/0/foo"
 		}},
-	}
-	for _, tc := range badTransfers {
+	} {
 		t.Run("transfer/single/"+tc.name, func(t *testing.T) {
-			bad := validTr()
-			tc.mutate(&bad)
-			res := transfers.Result{Operation: transfers.Status, Transfer: &bad}
-			if _, err := transfers.DecodeResult(mustJSON(t, res)); err == nil {
+			if _, err := transfers.DecodeResult(mustJSON(t, transfers.Result{Operation: transfers.Status, Transfer: modTr(tc.mutate)})); err == nil {
 				t.Fatalf("DecodeResult accepted invalid single transfer: %s", tc.name)
 			}
 		})
 		t.Run("transfer/list/"+tc.name, func(t *testing.T) {
-			bad := validTr()
-			tc.mutate(&bad)
-			res := transfers.Result{Operation: transfers.Status, Transfers: []transfers.Transfer{bad}}
-			if _, err := transfers.DecodeResult(mustJSON(t, res)); err == nil {
+			if _, err := transfers.DecodeResult(mustJSON(t, transfers.Result{Operation: transfers.Status, Transfers: []transfers.Transfer{*modTr(tc.mutate)}})); err == nil {
 				t.Fatalf("DecodeResult accepted invalid list element transfer: %s", tc.name)
 			}
 		})
@@ -785,8 +498,384 @@ func TestAcceptAndTransferValidationExhaustive(t *testing.T) {
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	b, err := json.Marshal(v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	return string(b)
+}
+
+func TestAndroidTransferPolicyJVM(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	classes := t.TempDir()
+	workRoot := t.TempDir()
+	compile := exec.Command(
+		javac, "--release", "11", "-encoding", "UTF-8", "-d", classes,
+		"TransferPolicy.java",
+		filepath.Join("testdata", "TestFileMoves.java"),
+		filepath.Join("testdata", "TransferPolicyTest.java"),
+	)
+	if output, err := compile.CombinedOutput(); err != nil {
+		t.Fatalf("compile TransferPolicy and JVM test: %v\n%s", err, output)
+	}
+	checkAndroid24FileAPIs(t, classes)
+	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.TransferPolicyTest", workRoot)
+	output, err := run.CombinedOutput()
+	mustErrIf(t, err != nil, "run TransferPolicyTest: %v\n%s", err, output)
+	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+func TestAndroidGofastrTransfersAdapterJVM(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	work := t.TempDir()
+	stubsDir := filepath.Join(work, "stubs")
+	rendererDir := filepath.Join(work, "renderer")
+	classes := filepath.Join(work, "classes")
+	workRoot := t.TempDir()
+	for _, dir := range []string{stubsDir, rendererDir, classes} {
+		mustErr(t, os.MkdirAll(dir, 0o755))
+	}
+	var sources []string
+	for rel, src := range androidAdapterStubs {
+		dst := filepath.Join(stubsDir, filepath.FromSlash(rel))
+		mustErr(t, os.MkdirAll(filepath.Dir(dst), 0o755))
+		mustErr(t, os.WriteFile(dst, []byte(src), 0o600))
+		sources = append(sources, dst)
+	}
+	for _, name := range []string{"ExtensionHost.java", "Extensions.java"} {
+		content, err := renderandroid.Sources.ReadFile(name)
+		mustErr(t, err)
+		dst := filepath.Join(rendererDir, name)
+		mustErr(t, os.WriteFile(dst, content, 0o600))
+		sources = append(sources, dst)
+	}
+	sources = append(sources, "TransferPolicy.java", "GofastrTransfers.java", filepath.Join("testdata", "TestFileMoves.java"),
+		filepath.Join("testdata", "GofastrTransfersAdapterTest.java"),
+	)
+	args := append([]string{"--release", "11", "-encoding", "UTF-8", "-d", classes}, sources...)
+	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
+		t.Fatalf("compile unmodified GofastrTransfers + TransferPolicy against JVM stubs: %v\n%s", err, output)
+	}
+	checkAndroid24FileAPIs(t, classes)
+	run := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.GofastrTransfersAdapterTest", workRoot)
+	output, err := run.CombinedOutput()
+	mustErrIf(t, err != nil, "run GofastrTransfersAdapterTest: %v\n%s", err, output)
+	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+func checkAndroid24FileAPIs(t *testing.T, classes string) {
+	t.Helper()
+	pkg := filepath.Join(classes, "dev", "gofastr", "nativeui")
+	entries, err := os.ReadDir(pkg)
+	mustErr(t, err)
+	for _, entry := range entries {
+		name := entry.Name()
+		if name != "TransferPolicy.class" && !strings.HasPrefix(name, "TransferPolicy$") && name != "GofastrTransfers.class" && !strings.HasPrefix(name, "GofastrTransfers$") {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(pkg, name))
+		mustErr(t, err)
+		mustErrLogIf(t, bytes.Contains(data, []byte("java/nio/file/")), "%s references API 26 file APIs. The transfer extension supports API 24.", name)
+	}
+}
+
+func TestAndroidTransfersCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
+	pre := javacheck.RequireRenderer(t.Context(), t, 0)
+	pre.CompileExtras(t.Context(), t, nil, "GofastrTransfers.java", "TransferPolicy.java")
+	t.Logf("compiled against android-%d", pre.API)
+}
+
+var androidAdapterStubs = map[string]string{
+	"android/system/ErrnoException.java": `package android.system;
+public class ErrnoException extends Exception {
+    public final int errno;
+    public ErrnoException(String functionName, int errno) {
+        super(functionName + ": " + errno);
+        this.errno = errno;
+    }
+}`,
+	"android/system/StructStat.java": `package android.system;
+public class StructStat {
+    public final int st_mode;
+    public StructStat(int mode) { st_mode = mode; }
+}`,
+	"android/system/OsConstants.java": `package android.system;
+public class OsConstants {
+    public static final int ENOENT = 2;
+    public static boolean S_ISLNK(int mode) { return mode == 0120000; }
+}`,
+	"android/system/Os.java": `package android.system;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import dev.gofastr.nativeui.TestFileMoves;
+public class Os {
+    public static StructStat lstat(String path) throws ErrnoException {
+        Path file = Paths.get(path);
+        if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) throw new ErrnoException("lstat", OsConstants.ENOENT);
+        return new StructStat(Files.isSymbolicLink(file) ? 0120000 : 0);
+    }
+
+    public static void rename(String oldPath, String newPath) throws ErrnoException {
+        try {
+            TestFileMoves.replace(Paths.get(oldPath), Paths.get(newPath));
+        } catch (IOException e) {
+            throw new ErrnoException("rename", 5);
+        }
+    }
+}`,
+	"android/os/Bundle.java": `package android.os;
+public class Bundle {}`,
+	"android/content/Context.java": `package android.content;
+import java.io.File;
+public abstract class Context {
+    public static final String CONNECTIVITY_SERVICE = "connectivity";
+    public abstract File getFilesDir();
+    public abstract Object getSystemService(String name);
+    public abstract Context getApplicationContext();
+}`,
+	"android/content/Intent.java": `package android.content;
+public class Intent {}`,
+	"android/net/Uri.java": `package android.net;
+public class Uri {}`,
+	"android/net/Network.java": `package android.net;
+public class Network {}`,
+	"android/net/NetworkCapabilities.java": `package android.net;
+public class NetworkCapabilities {
+    public static final int NET_CAPABILITY_INTERNET = 12;
+    public static final int NET_CAPABILITY_NOT_METERED = 11;
+    private final boolean internet;
+    private final boolean notMetered;
+    public NetworkCapabilities(boolean internet, boolean notMetered) {
+        this.internet = internet;
+        this.notMetered = notMetered;
+    }
+    public boolean hasCapability(int capability) {
+        if (capability == NET_CAPABILITY_INTERNET) return internet;
+        if (capability == NET_CAPABILITY_NOT_METERED) return notMetered;
+        return false;
+    }
+}`,
+	"android/net/ConnectivityManager.java": `package android.net;
+public class ConnectivityManager {
+    private final Network active;
+    private final NetworkCapabilities caps;
+    public ConnectivityManager(Network active, NetworkCapabilities caps) {
+        this.active = active;
+        this.caps = caps;
+    }
+    public Network getActiveNetwork() { return active; }
+    public NetworkCapabilities getNetworkCapabilities(Network network) {
+        return network == active ? caps : null;
+    }
+}`,
+	"android/view/View.java": `package android.view;
+public class View {}`,
+	"android/widget/TextView.java": `package android.widget;
+import android.view.View;
+public class TextView extends View {}`,
+	"android/app/Application.java": `package android.app;
+import android.os.Bundle;
+import java.util.ArrayList;
+import java.util.List;
+public class Application {
+    public interface ActivityLifecycleCallbacks {
+        void onActivityCreated(Activity a, Bundle savedInstanceState);
+        void onActivityStarted(Activity a);
+        void onActivityResumed(Activity a);
+        void onActivityPaused(Activity a);
+        void onActivityStopped(Activity a);
+        void onActivitySaveInstanceState(Activity a, Bundle outState);
+        void onActivityDestroyed(Activity a);
+    }
+    private final List<ActivityLifecycleCallbacks> callbacks = new ArrayList<>();
+    public synchronized void registerActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        if (cb != null && !callbacks.contains(cb)) callbacks.add(cb);
+    }
+    public synchronized void unregisterActivityLifecycleCallbacks(ActivityLifecycleCallbacks cb) {
+        callbacks.remove(cb);
+    }
+    public synchronized int registeredCallbackCount() {
+        return callbacks.size();
+    }
+    public void dispatchActivityDestroyed(Activity a) {
+        List<ActivityLifecycleCallbacks> copy;
+        synchronized (this) { copy = new ArrayList<>(callbacks); }
+        for (ActivityLifecycleCallbacks cb : copy) {
+            cb.onActivityDestroyed(a);
+        }
+    }
+}`,
+	"android/app/Activity.java": `package android.app;
+import android.content.Context;
+import android.net.ConnectivityManager;
+import java.io.File;
+public class Activity extends Context {
+    private final Application app;
+    private final File filesDir;
+    private final ConnectivityManager cm;
+    private boolean finishing;
+    public Activity(Application app, File filesDir, ConnectivityManager cm) {
+        this.app = app;
+        this.filesDir = filesDir;
+        this.cm = cm;
+    }
+    public Application getApplication() { return app; }
+    public boolean isFinishing() { return finishing; }
+    public void setFinishing(boolean finishing) { this.finishing = finishing; }
+    @Override public File getFilesDir() { return filesDir; }
+    @Override public Object getSystemService(String name) {
+        if (CONNECTIVITY_SERVICE.equals(name)) return cm;
+        return null;
+    }
+    @Override public Context getApplicationContext() { return this; }
+}`,
+	"org/json/JSONException.java": `package org.json;
+public class JSONException extends Exception {
+    public JSONException(String message) { super(message); }
+}`,
+	"org/json/JSONArray.java": `package org.json;
+import java.util.ArrayList;
+import java.util.List;
+public class JSONArray {
+    private final List<Object> items = new ArrayList<>();
+    public JSONArray put(Object value) { items.add(value); return this; }
+    public int length() { return items.size(); }
+    public Object opt(int index) { return (index >= 0 && index < items.size()) ? items.get(index) : null; }
+    public JSONObject optJSONObject(int index) {
+        Object v = opt(index);
+        return v instanceof JSONObject ? (JSONObject) v : null;
+    }
+    @Override public String toString() { return items.toString(); }
+}`,
+	"org/json/JSONObject.java": `package org.json;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.Map;
+public class JSONObject {
+    private final Map<String, Object> fields = new LinkedHashMap<>();
+    public JSONObject put(String name, Object value) throws JSONException {
+        if (name == null) throw new JSONException("null key");
+        fields.put(name, value);
+        return this;
+    }
+    public JSONObject put(String name, long value) throws JSONException {
+        return put(name, Long.valueOf(value));
+    }
+    public JSONObject put(String name, int value) throws JSONException {
+        return put(name, Integer.valueOf(value));
+    }
+    public JSONObject put(String name, boolean value) throws JSONException {
+        return put(name, Boolean.valueOf(value));
+    }
+    public boolean has(String name) { return fields.containsKey(name); }
+    public Object opt(String name) { return fields.get(name); }
+    public Iterator<String> keys() { return fields.keySet().iterator(); }
+    public String optString(String name, String fallback) {
+        Object v = fields.get(name);
+        if (v == null) return fallback;
+        return v instanceof String ? (String) v : String.valueOf(v);
+    }
+    public long optLong(String name, long fallback) {
+        Object v = fields.get(name);
+        if (v instanceof Number) return ((Number) v).longValue();
+        return fallback;
+    }
+    public boolean optBoolean(String name, boolean fallback) {
+        Object v = fields.get(name);
+        if (v instanceof Boolean) return ((Boolean) v).booleanValue();
+        return fallback;
+    }
+    public JSONObject optJSONObject(String name) {
+        Object v = fields.get(name);
+        return v instanceof JSONObject ? (JSONObject) v : null;
+    }
+    public JSONArray optJSONArray(String name) {
+        Object v = fields.get(name);
+        return v instanceof JSONArray ? (JSONArray) v : null;
+    }
+    @Override public String toString() { return fields.toString(); }
+}`,
+}
+
+func TestIOSManifestAndEmbeddedSource(t *testing.T) {
+	t.Parallel()
+	def := transfers.Definition()
+	ios := def.Manifest.IOS
+	if ios.Factory != "GofastrTransfers" || !slices.Equal(ios.Sources, []string{"GofastrTransfers.swift"}) || !slices.Equal(def.Manifest.Capabilities, []string{transfers.Name}) {
+		t.Fatalf("unexpected iOS manifest: %+v", def.Manifest)
+	}
+	source, err := def.Assets.ReadFile(ios.Sources[0])
+	mustErr(t, err)
+	mustErrIf(t, !bytes.Contains(source, []byte(ios.Factory+": MobileServiceExtensionFactory")) || !bytes.Contains(source, []byte(`static let name = "`+transfers.Name+`"`)),
+		"embedded service factory does not match the manifest")
+}
+
+func TestIOSTransfersCompileAgainstSDK(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "darwin" {
+		t.Skip("iOS compilation requires macOS and Xcode")
+	}
+	if _, err := swiftcheck.SDKPath("iphoneos"); err != nil {
+		t.Skipf("no iOS SDK: %v", err)
+	}
+	dir := t.TempDir()
+	var extras []string
+	write := func(name string, src []byte) {
+		path := filepath.Join(dir, name)
+		mustErr(t, os.WriteFile(path, src, 0o600))
+		extras = append(extras, path)
+	}
+	def := transfers.Definition()
+	for _, name := range def.Manifest.IOS.Sources {
+		source, err := def.Assets.ReadFile(name)
+		mustErr(t, err)
+		write(name, source)
+	}
+	write("Registration.swift", []byte("func registerTransfers() { MobileServiceExtensions.install(["+def.Manifest.IOS.Factory+".self]) }"))
+	pre, err := swiftcheck.Prepare(t.Context(), t, swiftcheck.IOSDeviceSpec(swiftcheck.SourcesFromFS(t, renderios.Sources)))
+	mustErrf(t, err, "compile transfer extension with UIKit host")
+	if _, err := pre.CompileExtras(t.Context(), dir, true, nil, extras...); err != nil {
+		t.Fatalf("compile transfer extension with UIKit host: %v", err)
+	}
+}
+
+func TestIOSTransfersSwiftPolicy(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "darwin" {
+		t.Skip("executable Foundation checks require macOS")
+	}
+	if _, err := exec.LookPath("xcrun"); err != nil {
+		t.Skip("Swift toolchain unavailable")
+	}
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "checks")
+	if out, err := exec.Command("xcrun", "--sdk", "macosx", "swiftc", "-parse-as-library", "-o", binary,
+		"GofastrTransfers.swift", filepath.Join("testdata", "TransfersChecks.swift")).CombinedOutput(); err != nil {
+		t.Fatalf("compile Swift policy checks: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(binary, dir).CombinedOutput(); err != nil {
+		t.Fatalf("run Swift policy checks: %v\n%s", err, out)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "status.json"))
+	mustErr(t, err)
+	result, err := transfers.DecodeResult(string(raw))
+	mustErrf(t, err, "decode restored Swift status")
+	mustErrf(t, (transfers.Request{Operation: transfers.Status}).Accept(result), "accept restored Swift status")
 }

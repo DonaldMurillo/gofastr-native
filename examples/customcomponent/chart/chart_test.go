@@ -3,6 +3,9 @@ package chart_test
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,6 +14,41 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 func sample() chart.Series {
 	return chart.Series{Unit: "km", Points: []chart.Point{
@@ -21,16 +59,10 @@ func sample() chart.Series {
 func TestContract(t *testing.T) {
 	extensiontest.Check(t, chart.Definition())
 	registry, err := extension.New(chart.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	block, err := sample().Block("rides", "/week/1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.ValidateComponent(block); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
+	mustErr(t, registry.ValidateComponent(block))
 	if strings.Contains(block.Payload, "/week") || block.Destinations["flat"] != "/week/1/flat" {
 		t.Fatal(block)
 	}
@@ -89,9 +121,7 @@ func TestBounds(t *testing.T) {
 func TestIndependentInstancesAndTypedSelection(t *testing.T) {
 	s := sample()
 	a, err := s.Block("a", "/one")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	calls := 0
 	callback := s.OnSelect(func(_ context.Context, p chart.Point) (nativeui.Screen, error) {
 		calls++
@@ -102,9 +132,7 @@ func TestIndependentInstancesAndTypedSelection(t *testing.T) {
 	})
 	s.Points[0].Value = 75
 	b, err := s.Block("b", "/two")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if a.Payload == b.Payload || a.Destinations["flat"] != "/one/flat" {
 		t.Fatal(a, b)
 	}
@@ -116,9 +144,7 @@ func TestIndependentInstancesAndTypedSelection(t *testing.T) {
 		nativeui.Route{Path: "/two/{point}", Screen: s.OnSelect(func(_ context.Context, p chart.Point) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: fmt.Sprint(p.Value), Text: "Second ride"}, nil
 		})})
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	if _, err := app.Render(t.Context(), "/", nil); err != nil || calls != 0 {
 		t.Fatal(err, calls)
 	}
@@ -140,9 +166,7 @@ func TestIndependentInstancesAndTypedSelection(t *testing.T) {
 
 func BenchmarkFullChart(b *testing.B) {
 	registry, err := extension.New(chart.Definition())
-	if err != nil {
-		b.Fatal(err)
-	}
+	mustErr(b, err)
 	s := chart.Series{Unit: "km"}
 	for i := range 24 {
 		s.Points = append(s.Points, chart.Point{ID: fmt.Sprint(i), Label: strings.Repeat("a", 128), Value: i})
@@ -150,11 +174,32 @@ func BenchmarkFullChart(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		block, err := s.Block("rides", "/week")
-		if err != nil {
-			b.Fatal(err)
+		mustErr(b, err)
+		mustErr(b, registry.ValidateComponent(block))
+	}
+}
+
+func TestAndroidAdapter(t *testing.T) {
+	for _, tool := range []string{"java", "javac"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skip("JDK unavailable")
 		}
-		if err := registry.ValidateComponent(block); err != nil {
-			b.Fatal(err)
-		}
+	}
+	classes := t.TempDir()
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-d", classes, "TrailChartFactory.java", "testdata/ChartTest.java"}
+	files, err := os.ReadFile("testdata/android-stubs.txt")
+	mustErr(t, err)
+	for _, stub := range strings.Split(strings.ReplaceAll(string(files), "\r\n", "\n"), "\n--- ")[1:] {
+		name, source, ok := strings.Cut(stub, "\n")
+		mustErrIf(t, !ok || !filepath.IsLocal(name), "invalid stub %q", name)
+		path := filepath.Join(classes, name)
+		mustErr(t, os.WriteFile(path, []byte(source), 0600))
+		args = append(args, path)
+	}
+	if out, err := exec.CommandContext(t.Context(), "javac", args...).CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if out, err := exec.CommandContext(t.Context(), "java", "-ea", "-cp", classes, "ChartTest").CombinedOutput(); err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

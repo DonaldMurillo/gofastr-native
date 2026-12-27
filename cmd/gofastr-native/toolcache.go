@@ -138,12 +138,7 @@ func bootstrapGomobile(r *runner, bin string) error {
 		if root != "" {
 			fmt.Fprintf(r.out, "    (gomobile and gobind are not cached: %s)\n", reason)
 		}
-		for _, tool := range gomobileTools {
-			if err := buildGoTool(r, "build "+tool+" at the version go.mod pins", filepath.Join(bin, executableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
-				return gomobileHint(err)
-			}
-		}
-		return nil
+		return buildGomobileTools(r, bin, "")
 	}
 	cached := filepath.Join(root, key)
 	if !toolsPresent(cached) {
@@ -165,6 +160,15 @@ func bootstrapGomobile(r *runner, bin string) error {
 	})
 }
 
+func buildGomobileTools(r *runner, dir, suffix string) error {
+	for _, tool := range gomobileTools {
+		if err := buildGoTool(r, "build "+tool+" at the version go.mod pins"+suffix, filepath.Join(dir, executableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
+			return gomobileHint(err)
+		}
+	}
+	return nil
+}
+
 // fillToolCache builds both tools into a private temporary directory and
 // renames it into place, so a concurrent build never sees half a cache
 // entry. If another build won the rename, its entry is used.
@@ -177,10 +181,8 @@ func fillToolCache(r *runner, root, key string) error {
 		return err
 	}
 	defer os.RemoveAll(staging)
-	for _, tool := range gomobileTools {
-		if err := buildGoTool(r, "build "+tool+" at the version go.mod pins (cached for later builds)", filepath.Join(staging, executableName(tool)), "golang.org/x/mobile/cmd/"+tool); err != nil {
-			return gomobileHint(err)
-		}
+	if err := buildGomobileTools(r, staging, " (cached for later builds)"); err != nil {
+		return err
 	}
 	if err := os.Rename(staging, filepath.Join(root, key)); err != nil {
 		if toolsPresent(filepath.Join(root, key)) {

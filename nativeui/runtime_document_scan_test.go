@@ -11,30 +11,39 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
 
+func stageScanPDF(t *testing.T, transfer, dir string, data []byte, finish bool) {
+	t.Helper()
+	if err := filebridge.BeginImport(transfer, dir, "scan.pdf", "application/pdf"); err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > 0 {
+		if err := filebridge.WriteImport(transfer, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if finish {
+		if err := filebridge.FinishImport(transfer); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestDocumentScanAdmission(t *testing.T) {
 	scan := &files.DocumentScan{MaxPages: 2, MaxBytes: 128}
-	request := FileRequest{ID: "scan", DocumentScan: scan}
-	if _, reply := openStreamFixture(t, false, request, nil); reply.Error == nil || reply.Error.Code != "unsupported" || reply.FileID != "" {
+	req := FileRequest{ID: "scan", DocumentScan: scan}
+	if _, reply := openStreamFixture(t, false, req, nil); reply.Error == nil || reply.Error.Code != "unsupported" || reply.FileID != "" {
 		t.Fatalf("stream-only renderer admitted document scanning: %+v", reply)
 	}
-	if _, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
-		Operations:   map[Capability][]string{CapabilityFiles: {FileDocumentScanOperation}},
-	}); err == nil {
+	if _, err := Negotiate(*multiFileHello("android", FileDocumentScanOperation)); err == nil {
 		t.Fatal("document scanning negotiated without streams")
 	}
-	if _, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportUnavailable},
-		Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileDocumentScanOperation}},
-	}); err == nil {
+	unavail := *multiFileHello("android", FileStreamOperation, FileDocumentScanOperation)
+	unavail.Capabilities[CapabilityFiles] = SupportUnavailable
+	if _, err := Negotiate(unavail); err == nil {
 		t.Fatal("document scanning negotiated with files unavailable")
 	}
-	contract, err := Negotiate(Hello{Minimum: 1, Maximum: 1, Renderer: "android",
-		Capabilities: map[Capability]Support{CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityFiles: SupportAvailable},
-		Operations:   map[Capability][]string{CapabilityFiles: {FileStreamOperation, FileDocumentScanOperation}},
-	})
-	if err != nil || contract.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
-		t.Fatalf("valid document scan negotiation failed: %+v, %v", contract, err)
+	if c, err := Negotiate(*multiFileHello("android", FileStreamOperation, FileDocumentScanOperation)); err != nil || c.OperationSupport(CapabilityFiles, FileDocumentScanOperation) != SupportAvailable {
+		t.Fatalf("valid document scan negotiation failed: %+v, %v", c, err)
 	}
 	for _, invalid := range []FileRequest{
 		{DocumentScan: scan, StreamPick: &files.StreamPick{Title: "Open file", MaxBytes: 128}},
@@ -53,41 +62,34 @@ func TestDocumentScanAdmission(t *testing.T) {
 	}
 	app := &App{}
 	route := Route{Files: map[string]FileRespond{"scan": func(context.Context, Request, FileResult) (Result, error) { return Result{}, nil }}}
-	if _, err := app.result(t.Context(), route, Result{Files: &request}, nil, false); err == nil {
-		t.Fatal("scan issued by a continuation instead of an explicit action")
-	}
-	if _, err := app.result(t.Context(), route, Result{Files: &request, Saved: &SavedState{Route: "/"}}, nil, true); err == nil {
-		t.Fatal("scan issued by an action that saves the screen")
-	}
-	if _, err := app.result(t.Context(), route, Result{Files: &request, ClearDraft: true}, nil, true); err == nil {
-		t.Fatal("scan issued by an action that clears the draft")
-	}
-	if _, err := app.result(t.Context(), route, Result{Files: &request, Navigation: &Navigation{Kind: "pop"}}, nil, true); err == nil {
-		t.Fatal("scan issued alongside navigation")
-	}
-	if _, err := app.result(t.Context(), route, Result{Files: &request, Share: "text"}, nil, true); err == nil {
-		t.Fatal("scan issued alongside share")
-	}
-	if _, err := app.result(t.Context(), Route{}, Result{Files: &request}, nil, true); err == nil {
-		t.Fatal("scan issued without a registered continuation")
+	for _, bad := range []struct {
+		r        Route
+		res      Result
+		explicit bool
+	}{
+		{route, Result{Files: &req}, false},
+		{route, Result{Files: &req, Saved: &SavedState{Route: "/"}}, true},
+		{route, Result{Files: &req, ClearDraft: true}, true},
+		{route, Result{Files: &req, Navigation: &Navigation{Kind: "pop"}}, true},
+		{route, Result{Files: &req, Share: "text"}, true},
+		{Route{}, Result{Files: &req}, true},
+	} {
+		if _, err := app.result(t.Context(), bad.r, bad.res, nil, bad.explicit); err == nil {
+			t.Fatalf("invalid scan result accepted: %+v", bad.res)
+		}
 	}
 }
 
 func TestDocumentScanSettlement(t *testing.T) {
 	const pdf = "%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n"
 	wantAnnouncement := map[EffectStatus]string{
-		EffectCompleted:   "Scan received",
-		EffectCancelled:   "Scan cancelled",
-		EffectDenied:      "Camera access was denied",
-		EffectUnsupported: "No camera app is available for scanning",
-		EffectFailed:      "Could not create the scanned PDF",
+		EffectCompleted: "Scan received", EffectCancelled: "Scan cancelled", EffectDenied: "Camera access was denied",
+		EffectUnsupported: "No camera app is available for scanning", EffectFailed: "Could not create the scanned PDF",
 	}
 	for _, status := range []EffectStatus{EffectCompleted, EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed} {
 		t.Run(string(status), func(t *testing.T) {
-			dir := t.TempDir()
-			calls := 0
-			request := FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}
-			f, issued := openStreamFixture(t, false, request, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+			dir, calls := t.TempDir(), 0
+			f, issued := openStreamFixture(t, false, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
 				calls++
 				if result.Status != EffectCompleted || result.Handle == nil || result.File != nil || result.Handles != nil {
 					t.Fatalf("incorrect scan outcome: %+v", result)
@@ -109,37 +111,19 @@ func TestDocumentScanSettlement(t *testing.T) {
 			if issued.Error != nil || f.transfer == "" {
 				t.Fatalf("scan was not issued: %+v", issued)
 			}
-			if err := filebridge.BeginImport(f.transfer, dir, "other.pdf", "application/pdf"); err == nil {
-				t.Fatal("non-canonical scan filename accepted")
-			}
-			if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "image/jpeg"); err == nil {
-				t.Fatal("non-PDF media type accepted")
+			if filebridge.BeginImport(f.transfer, dir, "other.pdf", "application/pdf") == nil || filebridge.BeginImport(f.transfer, dir, "scan.pdf", "image/jpeg") == nil {
+				t.Fatal("non-canonical scan filename or media type accepted")
 			}
 			finished := f.result("finished", FileResult{Status: EffectCompleted})
-			if reply := f.send(finished); reply.Error == nil || reply.Error.Code != "validation" {
-				t.Fatalf("empty transfer settled as a completed scan: %+v", reply)
-			}
-			if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "application/pdf"); err != nil {
-				t.Fatal(err)
-			}
-			if err := filebridge.WriteImport(f.transfer, []byte(pdf)); err != nil {
-				t.Fatal(err)
-			}
-			if status == EffectCompleted {
-				if err := filebridge.FinishImport(f.transfer); err != nil {
-					t.Fatal(err)
+			assertAudioErrCode(t, f.send(finished), "validation", "empty transfer")
+			stageScanPDF(t, f.transfer, dir, []byte(pdf), status == EffectCompleted)
+			settled := f.result("settled", FileResult{Status: status})
+			for range 2 {
+				if r := f.send(settled); r.Error != nil || r.Response == nil || r.Response.Announcement != wantAnnouncement[status] {
+					t.Fatalf("scan settlement = %+v, want %q", r, wantAnnouncement[status])
 				}
 			}
-			settled := f.result("settled", FileResult{Status: status})
-			if reply := f.send(settled); reply.Error != nil || reply.Response == nil || reply.Response.Announcement != wantAnnouncement[status] {
-				t.Fatalf("scan settlement = %+v, want announcement %q", reply, wantAnnouncement[status])
-			}
-			if replay := f.send(settled); replay.Error != nil || replay.Response == nil || replay.Response.Announcement != wantAnnouncement[status] {
-				t.Fatalf("replay did not return the settled outcome: %+v", replay)
-			}
-			if late := f.send(finished); late.Error == nil || late.Error.Code != "invalid_request" {
-				t.Fatalf("scan accepted a late callback: %+v", late)
-			}
+			assertAudioErrCode(t, f.send(finished), "invalid_request", "late callback")
 			if calls > 1 || (calls == 1) != (status == EffectCompleted) {
 				t.Fatalf("continuation ran %d times for %s", calls, status)
 			}
@@ -154,44 +138,26 @@ func TestDocumentScanRejectsInvalidPDFPayloadAndEnforcesLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		payload []byte
-	}{
-		{"empty", nil},
-		{"not pdf", []byte("plain text, not a pdf")},
-		{"short header", []byte("%PDF")},
-	} {
+	}{{"empty", nil}, {"not pdf", []byte("plain text, not a pdf")}, {"short header", []byte("%PDF")}} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			calls := 0
-			f, issued := openStreamFixture(t, false, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+			dir, calls := t.TempDir(), 0
+			f, issued := openStreamFixture(t, false, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, r FileResult) (Result, error) {
 				calls++
-				if result.Handle != nil {
-					result.Handle.Close()
+				if r.Handle != nil {
+					r.Handle.Close()
 				}
 				return Result{}, nil
 			}, FileDocumentScanOperation)
 			if issued.Error != nil || f.transfer == "" {
 				t.Fatalf("scan was not issued: %+v", issued)
 			}
-			if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "application/pdf"); err != nil {
-				t.Fatal(err)
-			}
-			if len(tc.payload) > 0 {
-				if err := filebridge.WriteImport(f.transfer, tc.payload); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if err := filebridge.FinishImport(f.transfer); err != nil {
-				t.Fatal(err)
-			}
-			if reply := f.send(f.result("bad", FileResult{Status: EffectCompleted})); reply.Error == nil || reply.Error.Code != "validation" {
-				t.Fatalf("invalid PDF settled as completed: %+v", reply)
-			}
+			stageScanPDF(t, f.transfer, dir, tc.payload, true)
+			assertAudioErrCode(t, f.send(f.result("bad", FileResult{Status: EffectCompleted})), "validation", "invalid PDF")
 			if calls != 0 {
 				t.Fatalf("continuation ran %d times for invalid PDF", calls)
 			}
-			// Renderer settles the rejected upload as failed.
-			if reply := f.send(f.result("failed", FileResult{Status: EffectFailed})); reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "Could not create the scanned PDF" {
-				t.Fatalf("failed fallback settlement: %+v", reply)
+			if r := f.send(f.result("failed", FileResult{Status: EffectFailed})); r.Error != nil || r.Response == nil || r.Response.Announcement != "Could not create the scanned PDF" {
+				t.Fatalf("failed fallback settlement: %+v", r)
 			}
 			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 || !errors.Is(filebridge.Check(f.transfer), filebridge.ErrUnavailable) {
 				t.Fatalf("private transfer survived failure: %v, %v", entries, err)
@@ -208,14 +174,11 @@ func TestDocumentScanRejectsInvalidPDFPayloadAndEnforcesLimit(t *testing.T) {
 		if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "application/pdf"); err != nil {
 			t.Fatal(err)
 		}
-		if err := filebridge.WriteImport(f.transfer, []byte("%PDF-1.4\n0123456789abcdef")); err == nil {
-			t.Fatal("oversized PDF write succeeded past MaxBytes")
+		if filebridge.WriteImport(f.transfer, []byte("%PDF-1.4\n0123456789abcdef")) == nil || filebridge.FinishImport(f.transfer) == nil {
+			t.Fatal("oversized PDF write or FinishImport succeeded")
 		}
-		if err := filebridge.FinishImport(f.transfer); err == nil {
-			t.Fatal("FinishImport succeeded after failed oversized write")
-		}
-		if reply := f.send(f.result("failed", FileResult{Status: EffectFailed})); reply.Error != nil {
-			t.Fatalf("failed settlement: %+v", reply)
+		if r := f.send(f.result("failed", FileResult{Status: EffectFailed})); r.Error != nil {
+			t.Fatalf("failed settlement: %+v", r)
 		}
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
 			t.Fatalf("scratch file survived oversized write: %v, %v", entries, err)
@@ -225,25 +188,15 @@ func TestDocumentScanRejectsInvalidPDFPayloadAndEnforcesLimit(t *testing.T) {
 	t.Run("continuation failure closes handle", func(t *testing.T) {
 		dir := t.TempDir()
 		var leaked *files.Handle
-		f, issued := openStreamFixture(t, false, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
-			leaked = result.Handle
+		f, issued := openStreamFixture(t, false, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, r FileResult) (Result, error) {
+			leaked = r.Handle
 			return Result{}, &ActionError{Code: "validation", Message: "Rejected in app"}
 		}, FileDocumentScanOperation)
 		if issued.Error != nil || f.transfer == "" {
 			t.Fatalf("scan was not issued: %+v", issued)
 		}
-		if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "application/pdf"); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.WriteImport(f.transfer, []byte("%PDF-1.4\n%%EOF\n")); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.FinishImport(f.transfer); err != nil {
-			t.Fatal(err)
-		}
-		if reply := f.send(f.result("settled", FileResult{Status: EffectCompleted})); reply.Error == nil || reply.Error.Code != "validation" {
-			t.Fatalf("expected validation error: %+v", reply)
-		}
+		stageScanPDF(t, f.transfer, dir, []byte("%PDF-1.4\n%%EOF\n"), true)
+		assertAudioErrCode(t, f.send(f.result("settled", FileResult{Status: EffectCompleted})), "validation", "rejected continuation")
 		if leaked == nil {
 			t.Fatal("handle was not passed to continuation")
 		}
@@ -256,35 +209,23 @@ func TestDocumentScanRejectsInvalidPDFPayloadAndEnforcesLimit(t *testing.T) {
 	})
 
 	t.Run("protected screen lock revokes transfer", func(t *testing.T) {
-		dir := t.TempDir()
-		calls := 0
-		f, issued := openStreamFixture(t, true, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, result FileResult) (Result, error) {
+		dir, calls := t.TempDir(), 0
+		f, issued := openStreamFixture(t, true, FileRequest{DocumentScan: &files.DocumentScan{MaxPages: 2, MaxBytes: 128}}, func(_ context.Context, _ Request, r FileResult) (Result, error) {
 			calls++
-			if result.Handle != nil {
-				result.Handle.Close()
+			if r.Handle != nil {
+				r.Handle.Close()
 			}
 			return Result{}, nil
 		}, FileDocumentScanOperation)
 		if issued.Error != nil || f.transfer == "" {
 			t.Fatalf("scan was not issued: %+v", issued)
 		}
-		if err := filebridge.BeginImport(f.transfer, dir, "scan.pdf", "application/pdf"); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.WriteImport(f.transfer, []byte("%PDF-1.4\n%%EOF\n")); err != nil {
-			t.Fatal(err)
-		}
-		if err := filebridge.FinishImport(f.transfer); err != nil {
-			t.Fatal(err)
-		}
+		stageScanPDF(t, f.transfer, dir, []byte("%PDF-1.4\n%%EOF\n"), true)
 		if locked := f.send(Command{Kind: "lock", Connection: f.connection}); locked.Error != nil {
 			t.Fatalf("lock failed: %+v", locked)
 		}
-		if reply := f.send(f.result("after-lock", FileResult{Status: EffectCompleted})); reply.Error == nil {
-			t.Fatalf("locked session accepted scan result: %+v", reply)
-		}
-		if calls != 0 {
-			t.Fatalf("continuation ran %d times after lock", calls)
+		if r := f.send(f.result("after-lock", FileResult{Status: EffectCompleted})); r.Error == nil || calls != 0 {
+			t.Fatalf("locked session accepted scan result: %+v (calls=%d)", r, calls)
 		}
 		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 || !errors.Is(filebridge.Check(f.transfer), filebridge.ErrUnavailable) {
 			t.Fatalf("transfer survived privacy lock: %v, %v", entries, err)

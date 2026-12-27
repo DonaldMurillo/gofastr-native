@@ -11,19 +11,28 @@ func parseAndroidPasskeysRPIDs(value string) ([]string, error) {
 	if value == "" {
 		return nil, nil
 	}
-	if strings.ContainsFunc(value, unicode.IsControl) {
-		return nil, fmt.Errorf("--android-passkeys-rp-id expects one or more lowercase registrable domains, got %q", value)
+	return parsePasskeysRPIDValues("--android-passkeys-rp-id", []string{value}, false)
+}
+
+func parsePasskeysRPIDValues(flagName string, values []string, rejectBlank bool) ([]string, error) {
+	if len(values) == 0 {
+		return nil, nil
 	}
 	var ids []string
 	seen := make(map[string]bool)
-	for _, raw := range strings.Split(value, ",") {
-		rpID := strings.Trim(raw, " ")
-		if !validAndroidPasskeyRPID(rpID) {
-			return nil, fmt.Errorf("--android-passkeys-rp-id expects one or more lowercase registrable domains, got %q", rpID)
+	for _, value := range values {
+		if (rejectBlank && strings.TrimSpace(value) == "") || strings.ContainsFunc(value, unicode.IsControl) {
+			return nil, fmt.Errorf("%s expects one or more lowercase registrable domains, got %q", flagName, value)
 		}
-		if !seen[rpID] {
-			seen[rpID] = true
-			ids = append(ids, rpID)
+		for _, raw := range strings.Split(value, ",") {
+			rpID := strings.Trim(raw, " ")
+			if !validAndroidPasskeyRPID(rpID) {
+				return nil, fmt.Errorf("%s expects one or more lowercase registrable domains, got %q", flagName, rpID)
+			}
+			if !seen[rpID] {
+				seen[rpID] = true
+				ids = append(ids, rpID)
+			}
 		}
 	}
 	return ids, nil

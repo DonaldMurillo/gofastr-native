@@ -2,6 +2,8 @@ package cell_test
 
 import (
 	"bytes"
+	"image"
+	"image/color"
 	"math/rand/v2"
 	"strconv"
 	"testing"
@@ -10,6 +12,41 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/tui/uni"
 	"github.com/DonaldMurillo/gofastr-native/tui/vt"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 var graphemes = []struct {
 	text  string
@@ -56,8 +93,6 @@ func erasable(s cell.Style) bool {
 	return s.Attrs&(cell.Reverse|cell.Strike|cell.Overline) == 0 && s.Underline == cell.UnderlineNone && s.Link == ""
 }
 
-// equivalent compares what a user sees. Erase operations paint only the
-// background, so an erasable blank matches any blank with the same background.
 func equivalent(got, want cell.Cell) bool {
 	if got.Text != want.Text || got.Width != want.Width {
 		return false
@@ -70,12 +105,8 @@ func equivalent(got, want cell.Cell) bool {
 
 func check(t *testing.T, screen *vt.Screen, back *cell.Buffer, cursor cell.Cursor, context string) {
 	t.Helper()
-	if len(screen.Errors) > 0 {
-		t.Fatalf("%s: emulator errors: %q", context, screen.Errors)
-	}
-	if screen.Scrolls > 0 {
-		t.Fatalf("%s: output scrolled the screen %d times", context, screen.Scrolls)
-	}
+	mustErrIf(t, len(screen.Errors) > 0, "%s: emulator errors: %q", context, screen.Errors)
+	mustErrIf(t, screen.Scrolls > 0, "%s: output scrolled the screen %d times", context, screen.Scrolls)
 	for y := 0; y < back.Height(); y++ {
 		for x := 0; x < back.Width(); x++ {
 			if got, want := screen.Cell(x, y), back.At(x, y); !equivalent(got, want) {
@@ -83,17 +114,12 @@ func check(t *testing.T, screen *vt.Screen, back *cell.Buffer, cursor cell.Curso
 			}
 		}
 	}
-	if screen.CursorVisible != cursor.Visible {
-		t.Fatalf("%s: cursor visible %v, want %v", context, screen.CursorVisible, cursor.Visible)
-	}
+	mustErrIf(t, screen.CursorVisible != cursor.Visible, "%s: cursor visible %v, want %v", context, screen.CursorVisible, cursor.Visible)
 	if cursor.Visible && (screen.X != cursor.X || screen.Y != cursor.Y) {
 		t.Fatalf("%s: cursor at %d,%d, want %d,%d", context, screen.X, screen.Y, cursor.X, cursor.Y)
 	}
 }
 
-// TestRendererMatchesEmulator is the renderer's main correctness check: for
-// random frame sequences, applying the renderer's output to a terminal
-// emulator must reproduce every frame exactly.
 func TestRendererMatchesEmulator(t *testing.T) {
 	trials := 400
 	if testing.Short() {
@@ -105,7 +131,7 @@ func TestRendererMatchesEmulator(t *testing.T) {
 		options := cell.Options{Colors: cell.ColorTrue, SyncOutput: rng.IntN(2) == 0, StyledUnderline: true, Hyperlinks: true}
 		renderer := cell.NewRenderer(w, h, options)
 		screen := vt.New(w, h)
-		screen.Write([]byte("\x1b[?7l\x1b[?2027h")) // grapheme-capable terminal, autowrap off
+		screen.Write([]byte("\x1b[?7l\x1b[?2027h"))
 		back := cell.NewBuffer(w, h)
 		for frame := range 30 {
 			if rng.IntN(20) == 0 {
@@ -228,9 +254,7 @@ func TestSmallChangeWritesLittle(t *testing.T) {
 	renderer.Render(back, cell.Cursor{})
 	back.Set(120, 40, "b", 1, cell.Style{Fg: cell.Red})
 	out := renderer.Render(back, cell.Cursor{})
-	if len(out) > 20 {
-		t.Fatalf("one changed cell wrote %d bytes: %q", len(out), out)
-	}
+	mustErrIf(t, len(out) > 20, "one changed cell wrote %d bytes: %q", len(out), out)
 }
 
 func TestBlankRunsUseErase(t *testing.T) {
@@ -242,9 +266,7 @@ func TestBlankRunsUseErase(t *testing.T) {
 	renderer.Render(back, cell.Cursor{})
 	back.Clear()
 	out := renderer.Render(back, cell.Cursor{})
-	if !bytes.Contains(out, []byte("\x1b[K")) || len(out) > 16 {
-		t.Fatalf("clearing a row wrote %q", out)
-	}
+	mustErrIf(t, !bytes.Contains(out, []byte("\x1b[K")) || len(out) > 16, "clearing a row wrote %q", out)
 }
 
 func TestNoColorKeepsAttributes(t *testing.T) {
@@ -254,9 +276,7 @@ func TestNoColorKeepsAttributes(t *testing.T) {
 	screen := vt.New(4, 1)
 	screen.Write(renderer.Render(back, cell.Cursor{}))
 	got := screen.Cell(0, 0).Style
-	if got.Fg != cell.Default || got.Bg != cell.Default || got.Attrs != cell.Bold {
-		t.Fatalf("NO_COLOR style = %#v", got)
-	}
+	mustErrIf(t, got.Fg != cell.Default || got.Bg != cell.Default || got.Attrs != cell.Bold, "NO_COLOR style = %#v", got)
 }
 
 func TestDowngrade(t *testing.T) {
@@ -288,18 +308,13 @@ func TestControlTextNeverReachesTheTerminal(t *testing.T) {
 	back.Set(3, 0, "ok", 1, cell.Style{Link: "https://x.example/\x1b]8;;evil\x07"})
 	renderer := cell.NewRenderer(10, 1, cell.Options{Hyperlinks: true})
 	out := renderer.Render(back, cell.Cursor{})
-	// The only clear is the renderer's own repaint; no raw controls appear.
-	if bytes.Count(out, []byte("\x1b[2J")) != 1 || bytes.ContainsAny(out, "\n\x07") || bytes.Contains(out, []byte{0x9b}) {
-		t.Fatalf("control text reached output: %q", out)
-	}
+	mustErrIf(t, bytes.Count(out, []byte("\x1b[2J")) != 1 || bytes.ContainsAny(out, "\n\x07") || bytes.Contains(out, []byte{0x9b}), "control text reached output: %q", out)
 	for x, want := range []string{cell.Replacement, cell.Replacement, cell.Replacement, "ok"} {
 		if got := back.At(x, 0).Text; got != want {
 			t.Fatalf("cell %d = %q, want %q", x, got, want)
 		}
 	}
-	if !bytes.Contains(out, []byte("\x1b]8;;https://x.example/]8;;evil\x1b\\")) {
-		t.Fatalf("link was not sanitized: %q", out)
-	}
+	mustErrIf(t, !bytes.Contains(out, []byte("\x1b]8;;https://x.example/]8;;evil\x1b\\")), "link was not sanitized: %q", out)
 }
 
 func TestWideCellRepair(t *testing.T) {
@@ -362,5 +377,284 @@ func TestRendererWritesNonASCIIRowsWithoutExtraMoves(t *testing.T) {
 	}
 	if n := bytes.Count([]byte(out), []byte("H")); n > 2 {
 		t.Fatalf("%d cursor positions for one row of box drawing:\n%q", n, out)
+	}
+}
+
+func testImage() *cell.Image {
+	pixels := image.NewNRGBA(image.Rect(0, 0, 40, 80))
+	for row := 0; row < 80; row++ {
+		for col := 0; col < 40; col++ {
+			pixels.SetNRGBA(col, row, color.NRGBA{R: uint8(col * 6), G: uint8(row * 3), B: 127, A: 255})
+		}
+	}
+	return cell.NewImage(pixels)
+}
+
+func assertImageScreen(t *testing.T, screen *vt.Screen, buffer *cell.Buffer, protocol cell.ImageProtocol) {
+	t.Helper()
+	mustErrIf(t, len(screen.Errors) != 0, "VT errors: %v", screen.Errors)
+	if len(screen.Placements) != len(buffer.Images()) {
+		t.Fatalf("placements: got %+v want %+v", screen.Placements, buffer.Images())
+	}
+	for _, wanted := range buffer.Images() {
+		found := false
+		for _, actual := range screen.Placements {
+			if actual.Rect == wanted.Rect && actual.Protocol == protocol {
+				if protocol == cell.ImageKitty && (actual.ImageID != wanted.Image.ID || actual.ID != wanted.ID || actual.Crop != wanted.Crop.Sub(wanted.Image.Pixels.Bounds().Min)) {
+					continue
+				}
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("missing %+v in %+v", wanted, screen.Placements)
+		}
+	}
+	for row := 0; row < buffer.Height(); row++ {
+		for col := 0; col < buffer.Width(); col++ {
+			wanted := buffer.At(col, row)
+			if !wanted.Reserved && screen.Cell(col, row) != wanted {
+				t.Fatalf("cell %d,%d: got %+v want %+v", col, row, screen.Cell(col, row), wanted)
+			}
+		}
+	}
+}
+
+func TestImageKittyLifecycle(t *testing.T) {
+	buffer := cell.NewBuffer(12, 6)
+	renderer := cell.NewRenderer(12, 6, cell.Options{Images: cell.ImageKitty, Colors: cell.ColorTrue})
+	screen := vt.New(12, 6)
+	screen.Autowrap = false
+	source := testImage()
+	buffer.PlaceImage(source, image.Rect(1, 1, 5, 4), image.Rect(0, 0, 40, 60))
+	first := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(first)
+	mustErrIf(t, bytes.Count(first, []byte("a=t,")) != 1 || bytes.Count(first, []byte("a=p,")) != 1, "initial output %q", first)
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+	if output := renderer.Render(buffer, cell.Cursor{}); len(output) != 0 {
+		t.Fatalf("unchanged output %q", output)
+	}
+	buffer.Clear()
+	buffer.PlaceImage(source, image.Rect(3, 0, 7, 3), image.Rect(5, 10, 35, 70))
+	moved := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(moved)
+	mustErrIf(t, bytes.Contains(moved, []byte("a=t,")) || bytes.Count(moved, []byte("a=p,")) != 1 || !bytes.Contains(moved, []byte("a=d,d=i,")), "move %q", moved)
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+	renderer.Invalidate()
+	repaint := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(repaint)
+	mustErrIf(t, !bytes.Contains(repaint, []byte("a=p,")), "Invalidate did not place")
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+	buffer.Clear()
+	removed := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(removed)
+	mustErrIf(t, !bytes.Contains(removed, []byte("a=d,d=i,")), "missing placement delete")
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+	for frame := 0; frame < 3; frame++ {
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+	}
+	mustErrIf(t, len(screen.Images) != 0, "unused data was not freed")
+}
+
+func TestImageKittyVersionAndChunks(t *testing.T) {
+	buffer := cell.NewBuffer(12, 6)
+	renderer := cell.NewRenderer(12, 6, cell.Options{Images: cell.ImageKitty})
+	screen := vt.New(12, 6)
+	screen.Autowrap = false
+	source := testImage()
+	pixels := image.NewNRGBA(image.Rect(0, 0, 120, 120))
+	random := rand.New(rand.NewPCG(2, 3))
+	for index := range pixels.Pix {
+		pixels.Pix[index] = uint8(random.IntN(256))
+	}
+	source.SetPixels(pixels)
+	buffer.PlaceImage(source, image.Rect(0, 0, 3, 2), image.Rectangle{})
+	buffer.PlaceImage(source, image.Rect(5, 1, 8, 3), image.Rectangle{})
+	output := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(output)
+	mustErrIf(t, bytes.Count(output, []byte("\x1b_Gq=2,m=")) < 1 || bytes.Count(output, []byte("a=t,")) != 1, "did not chunk/transmit once")
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+	source.SetPixels(testImage().Pixels)
+	buffer.Clear()
+	buffer.PlaceImage(source, image.Rect(0, 0, 3, 2), image.Rectangle{})
+	output = bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(output)
+	mustErrIf(t, !bytes.Contains(output, []byte("a=t,")), "version change reused stale pixels")
+	assertImageScreen(t, screen, buffer, cell.ImageKitty)
+}
+
+func TestImageInlineProtocols(t *testing.T) {
+	for _, protocol := range []cell.ImageProtocol{cell.ImageSixel, cell.ImageITerm} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			buffer := cell.NewBuffer(12, 6)
+			renderer := cell.NewRenderer(12, 6, cell.Options{Images: protocol, Colors: cell.ColorTrue, CellWidth: 2, CellHeight: 4})
+			screen := vt.New(12, 6)
+			screen.Autowrap = false
+			screen.CellWidth, screen.CellHeight = 2, 4
+			source := testImage()
+			for frame := 0; frame < 5; frame++ {
+				buffer.Clear()
+				if frame != 4 {
+					buffer.PlaceImage(source, image.Rect(2+frame, 1, 5+frame, 3), image.Rect(4, 8, 16, 40))
+				}
+				buffer.Set(0, 0, "a", 1, cell.Style{})
+				screen.Write(renderer.Render(buffer, cell.Cursor{}))
+				assertImageScreen(t, screen, buffer, protocol)
+				if frame == 0 {
+					if output := renderer.Render(buffer, cell.Cursor{}); len(output) != 0 {
+						t.Fatalf("steady output %q", output)
+					}
+					buffer.Set(11, 0, "b", 1, cell.Style{})
+					output := bytes.Clone(renderer.Render(buffer, cell.Cursor{}))
+					screen.Write(output)
+					mustErrIf(t, bytes.Contains(output, []byte("\x1bP")) || bytes.Contains(output, []byte("1337;File=")), "unrelated text retransmitted image")
+				}
+				if frame == 2 {
+					renderer.Invalidate()
+					screen.Write(renderer.Render(buffer, cell.Cursor{}))
+					assertImageScreen(t, screen, buffer, protocol)
+				}
+			}
+		})
+	}
+}
+
+func TestImageRandomFrames(t *testing.T) {
+	for _, protocol := range []cell.ImageProtocol{cell.ImageKitty, cell.ImageSixel, cell.ImageITerm} {
+		t.Run(protocol.String(), func(t *testing.T) {
+			buffer := cell.NewBuffer(18, 8)
+			source := testImage()
+			renderer := cell.NewRenderer(18, 8, cell.Options{Images: protocol, Colors: cell.ColorTrue, CellWidth: 2, CellHeight: 2})
+			screen := vt.New(18, 8)
+			screen.Autowrap = false
+			screen.CellWidth, screen.CellHeight = 2, 2
+			random := rand.New(rand.NewPCG(41, 87))
+			for frame := 0; frame < 150; frame++ {
+				buffer.Clear()
+				if frame%5 != 4 {
+					buffer.PlaceImage(source, image.Rect(16, 0, 18, 1), image.Rect(0, 0, 40, 40))
+				}
+				for index := 0; index < 3; index++ {
+					if random.IntN(3) == 0 {
+						continue
+					}
+					left, top := random.IntN(15)-2, random.IntN(7)-1
+					buffer.PlaceImage(source, image.Rect(left, top, left+4, top+3), image.Rect(2, 4, 38, 76))
+				}
+				buffer.Set(random.IntN(18), random.IntN(8), "X", 1, cell.Style{})
+				if frame%11 == 0 {
+					renderer.Invalidate()
+				}
+				screen.Write(renderer.Render(buffer, cell.Cursor{}))
+				assertImageScreen(t, screen, buffer, protocol)
+			}
+		})
+	}
+}
+
+func TestImageInlineRetainedPlacement(t *testing.T) {
+	for _, protocol := range []cell.ImageProtocol{cell.ImageSixel, cell.ImageITerm} {
+		buffer := cell.NewBuffer(12, 6)
+		source := testImage()
+		renderer := cell.NewRenderer(12, 6, cell.Options{Images: protocol})
+		screen := vt.New(12, 6)
+		screen.Autowrap = false
+		buffer.PlaceImage(source, image.Rect(1, 1, 4, 3), image.Rectangle{})
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+		buffer.Clear()
+		buffer.PlaceImage(source, image.Rect(1, 1, 4, 3), image.Rectangle{})
+		buffer.PlaceImage(source, image.Rect(6, 1, 9, 3), image.Rectangle{})
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+		assertImageScreen(t, screen, buffer, protocol)
+	}
+}
+
+func TestImageRasterAreaAverage(t *testing.T) {
+	pixels := image.NewNRGBA(image.Rect(7, 9, 9, 11))
+	pixels.SetNRGBA(7, 9, color.NRGBA{R: 255, A: 255})
+	pixels.SetNRGBA(8, 9, color.NRGBA{G: 255, A: 255})
+	pixels.SetNRGBA(7, 10, color.NRGBA{B: 255, A: 255})
+	pixels.SetNRGBA(8, 10, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	got := cell.NewImage(pixels).Raster(pixels.Bounds(), 1, 1).NRGBAAt(0, 0)
+	mustErrIf(t, got != (color.NRGBA{R: 128, G: 128, B: 128, A: 255}), "average %v", got)
+}
+
+func TestImageBufferReservationsAndOverlays(t *testing.T) {
+	buffer := cell.NewBuffer(8, 4)
+	source := testImage()
+	buffer.Set(0, 1, "界", 2, cell.Style{})
+	buffer.PlaceImage(source, image.Rect(1, 0, 7, 4), image.Rectangle{})
+	mustErrIf(t, buffer.At(0, 1).Text != " " || buffer.At(0, 1).Width != 1, "image did not repair wide edge")
+	for row := 0; row < 4; row++ {
+		for col := 1; col < 7; col++ {
+			mustErrIf(t, !buffer.At(col, row).Reserved, "unreserved image cell")
+		}
+	}
+	buffer.Set(3, 1, "界", 2, cell.Style{})
+	mustErrIf(t, buffer.At(3, 1).Reserved || buffer.At(4, 1).Reserved, "text did not release image cells")
+	for _, placement := range buffer.Images() {
+		mustErrIf(t, placement.Rect.Overlaps(image.Rect(3, 1, 5, 2)), "image overlays text: %+v", placement)
+	}
+	for _, protocol := range []cell.ImageProtocol{cell.ImageKitty, cell.ImageSixel, cell.ImageITerm} {
+		screen := vt.New(8, 4)
+		screen.Autowrap = false
+		renderer := cell.NewRenderer(8, 4, cell.Options{Images: protocol})
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+		assertImageScreen(t, screen, buffer, protocol)
+	}
+	buffer.Clear()
+	mustErrIf(t, len(buffer.Images()) != 0 || buffer.At(1, 1).Reserved, "Clear did not release image cells")
+}
+
+func TestImageResetFreesKitty(t *testing.T) {
+	buffer := cell.NewBuffer(8, 4)
+	buffer.PlaceImage(testImage(), image.Rect(0, 0, 4, 2), image.Rectangle{})
+	renderer := cell.NewRenderer(8, 4, cell.Options{Images: cell.ImageKitty})
+	screen := vt.New(8, 4)
+	screen.Write(renderer.Render(buffer, cell.Cursor{}))
+	screen.Write(renderer.Reset())
+	mustErrIf(t, len(screen.Images) != 0 || len(screen.Placements) != 0 || len(screen.Errors) != 0,
+		"reset retained graphics: %+v %+v %v", screen.Images, screen.Placements, screen.Errors)
+}
+
+func TestImageReservedErasesStaleText(t *testing.T) {
+	for _, protocol := range []cell.ImageProtocol{cell.ImageKitty, cell.ImageSixel, cell.ImageITerm} {
+		buffer := cell.NewBuffer(8, 4)
+		renderer := cell.NewRenderer(8, 4, cell.Options{Images: protocol})
+		screen := vt.New(8, 4)
+		screen.Autowrap = false
+		buffer.Set(2, 1, "X", 1, cell.Style{})
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+		buffer.Clear()
+		buffer.PlaceImage(testImage(), image.Rect(1, 0, 5, 3), image.Rectangle{})
+		screen.Write(renderer.Render(buffer, cell.Cursor{}))
+		mustErrIf(t, screen.Cell(2, 1).Text != " ", "%v left stale text behind reserved image cells", protocol)
+	}
+}
+
+func BenchmarkImageSteadyFrame(benchmark *testing.B) {
+	buffer := cell.NewBuffer(120, 40)
+	source := testImage()
+	renderer := cell.NewRenderer(120, 40, cell.Options{Images: cell.ImageKitty})
+	buffer.PlaceImage(source, image.Rect(4, 2, 50, 25), image.Rectangle{})
+	renderer.Render(buffer, cell.Cursor{})
+	benchmark.ReportAllocs()
+	benchmark.ResetTimer()
+	for index := 0; index < benchmark.N; index++ {
+		renderer.Render(buffer, cell.Cursor{})
+	}
+}
+
+func TestImageSteadyAllocations(t *testing.T) {
+	for _, protocol := range []cell.ImageProtocol{cell.ImageNone, cell.ImageKitty, cell.ImageSixel, cell.ImageITerm} {
+		buffer := cell.NewBuffer(20, 8)
+		if protocol != cell.ImageNone {
+			buffer.PlaceImage(testImage(), image.Rect(2, 1, 6, 5), image.Rectangle{})
+		}
+		renderer := cell.NewRenderer(20, 8, cell.Options{Images: protocol})
+		renderer.Render(buffer, cell.Cursor{})
+		if allocations := testing.AllocsPerRun(50, func() { renderer.Render(buffer, cell.Cursor{}) }); allocations != 0 {
+			t.Fatalf("protocol %v steady allocations %v", protocol, allocations)
+		}
 	}
 }

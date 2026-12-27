@@ -6,15 +6,50 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
+
 const rate = 44100
 
-// wavFile builds a RIFF WAVE file. extra chunks go between fmt and data.
 func wavFile(format, channels, bits int, samples []int16, extra ...[]byte) []byte {
 	var fmtChunk bytes.Buffer
 	le := binary.LittleEndian
@@ -58,22 +93,15 @@ func wavFile(format, channels, bits int, samples []int16, extra ...[]byte) []byt
 func TestReadWAV(t *testing.T) {
 	samples := []int16{1, -1, 2, -2, 3, -3}
 	for _, format := range []int{formatPCM, formatExtensible} {
-		// An odd-sized LIST chunk before the data must be skipped with its pad byte.
 		file := wavFile(format, 2, 16, samples, []byte("LISTabc"))
 		track, err := ReadWAV(bytes.NewReader(file))
-		if err != nil {
-			t.Fatalf("format %d: %v", format, err)
-		}
-		if track.Channels != 2 || track.SampleRate != rate || track.Frames() != 3 || track.Samples[5] != -3 {
-			t.Fatalf("format %d: got %+v", format, track)
-		}
+		mustErrf(t, err, "format %d", format)
+		mustErrIf(t, track.Channels != 2 || track.SampleRate != rate || track.Frames() != 3 || track.Samples[5] != -3, "format %d: got %+v", format, track)
 	}
 	truncated := wavFile(formatPCM, 2, 16, samples)
-	truncated = truncated[:len(truncated)-3] // half a frame plus one byte lost
+	truncated = truncated[:len(truncated)-3]
 	track, err := ReadWAV(bytes.NewReader(truncated))
-	if err != nil || track.Frames() != 2 {
-		t.Fatalf("truncated file: %v, %v frames", err, track)
-	}
+	mustErrIf(t, err != nil || track.Frames() != 2, "truncated file: %v, %v frames", err, track)
 	bad := map[string][]byte{
 		"not RIFF":      []byte("RIFX0000WAVEfmt "),
 		"24-bit":        wavFile(formatPCM, 2, 24, samples),
@@ -94,17 +122,11 @@ func TestReadWAV(t *testing.T) {
 
 func TestLoadWAVNamesTrack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "lead vocal.wav")
-	if err := os.WriteFile(path, wavFile(formatPCM, 1, 16, []int16{5, 6}), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, os.WriteFile(path, wavFile(formatPCM, 1, 16, []int16{5, 6}), 0o600))
 	track, err := LoadWAV(path)
-	if err != nil || track.Name != "lead vocal" || track.Channels != 1 {
-		t.Fatalf("%v %+v", err, track)
-	}
+	mustErrIf(t, err != nil || track.Name != "lead vocal" || track.Channels != 1, "%v %+v", err, track)
 }
 
-// coded returns a track whose frame i holds a distinct value derived from i,
-// so the output identifies which frame was mixed.
 func coded(frames int, channels int, sign int16) *Track {
 	t := &Track{SampleRate: rate, Channels: channels, Samples: make([]int16, frames*channels)}
 	for i := range frames {
@@ -131,13 +153,9 @@ func render(m *Mixer, frames int) []float32 {
 }
 
 func TestTracksStaySampleAccurateAcrossSeeksAndPauses(t *testing.T) {
-	// Track B is track A negated, in a different channel layout. In sync,
-	// the mix is exactly zero; one frame of drift makes it nonzero.
 	a, b := coded(rate*3, 2, 1), coded(rate*3, 1, -1)
 	m, err := New(a, b)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	m.Play()
 	steps := []func(){
 		func() { m.SetPosition(12345) },
@@ -150,16 +168,12 @@ func TestTracksStaySampleAccurateAcrossSeeksAndPauses(t *testing.T) {
 	for i, step := range steps {
 		step()
 		for j, s := range render(m, 997+i*311) {
-			if s != 0 {
-				t.Fatalf("step %d sample %d: tracks drifted (%v)", i, j, s)
-			}
+			mustErrIf(t, s != 0, "step %d sample %d: tracks drifted (%v)", i, j, s)
 		}
 	}
-	// With B muted, the output after the fade is A's frames, starting
-	// exactly at the seek target.
 	m.SetMute(1, true)
 	m.SetPosition(5000)
-	render(m, rate/50) // fade out, jump, fade in, mute ramp
+	render(m, rate/50)
 	position := m.Position()
 	out := render(m, 100)
 	for k := range 100 {
@@ -183,12 +197,7 @@ func TestChangesRampWithoutClicks(t *testing.T) {
 	// transport change, which must be spread over the ramp.
 	const level = 16384 // 0.5
 	m, err := New(constant(rate*2, level), constant(rate*2, level))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Each track's level is 0.5 × gain × fade. Per frame a gain moves at
-	// most gainStep and the fade at most fadeStep, so with gains up to
-	// MaxGain on one track and 1 on the other the output moves at most:
+	mustErr(t, err)
 	bound := 0.5*float64(2*m.gainStep+(MaxGain+1)*m.fadeStep) + 1e-6
 	var out []float32
 	m.Play()
@@ -221,20 +230,14 @@ func TestMuteAndSoloRules(t *testing.T) {
 	m.SetSolo(2, true)
 	m.SetMute(2, true)
 	got := []bool{m.Audible(0), m.Audible(1), m.Audible(2)}
-	if got[0] || !got[1] || got[2] {
-		t.Fatalf("audible = %v, want [false true false]", got)
-	}
+	mustErrIf(t, got[0] || !got[1] || got[2], "audible = %v, want [false true false]", got)
 	m.SetSolo(1, false)
 	m.SetSolo(2, false)
-	if !m.Audible(0) || m.Audible(2) {
-		t.Fatal("without solo, unmuted tracks play and muted ones do not")
-	}
+	mustErrIf(t, !m.Audible(0) || m.Audible(2), "without solo, unmuted tracks play and muted ones do not")
 	m.SetGain(0, 99)
 	m.SetGain(1, -1)
 	m.SetGain(2, math.NaN())
-	if m.Gain(0) != MaxGain || m.Gain(1) != 0 || m.Gain(2) != 0 {
-		t.Fatal("gain not clamped")
-	}
+	mustErrIf(t, m.Gain(0) != MaxGain || m.Gain(1) != 0 || m.Gain(2) != 0, "gain not clamped")
 }
 
 func TestNewChecksTracksAndPadsShortOnes(t *testing.T) {
@@ -253,7 +256,7 @@ func TestNewChecksTracksAndPadsShortOnes(t *testing.T) {
 	if err != nil || m.Frames() != rate {
 		t.Fatalf("%v, frames %d", err, m.Frames())
 	}
-	m.SetPosition(rate * 3 / 4) // past the end of the short track
+	m.SetPosition(rate * 3 / 4)
 	m.Play()
 	out := render(m, rate/10)
 	if last := out[len(out)-2]; last != 100.0/32768 {
@@ -293,7 +296,7 @@ func TestPositionFollowsTheOutputClock(t *testing.T) {
 	if got := m.Position(); got != 30000 {
 		t.Fatalf("pending seek: %d", got)
 	}
-	render(m, 4096) // fades out, then jumps within this block
+	render(m, 4096)
 	clock.played = 3000
 	if got := m.Position(); got != 30000 {
 		t.Fatalf("before the jump is heard: %d, want the seek target", got)
@@ -318,9 +321,7 @@ func TestReadStreamsFloat32Frames(t *testing.T) {
 	m.Play()
 	p := make([]byte, 8*100+5)
 	n, err := m.Read(p)
-	if err != nil || n != 800 {
-		t.Fatalf("read %d, %v", n, err)
-	}
+	mustErrIf(t, err != nil || n != 800, "read %d, %v", n, err)
 	m.Pause()
 	if n, _ := m.Read(p[:7]); n != 0 {
 		t.Fatalf("partial frame read %d bytes", n)
@@ -329,8 +330,8 @@ func TestReadStreamsFloat32Frames(t *testing.T) {
 
 func TestPeaksFoldToAnyWidth(t *testing.T) {
 	track := &Track{SampleRate: rate, Channels: 2, Samples: make([]int16, 2*1000)}
-	track.Samples[2*10] = 16384     // bucket 0, left
-	track.Samples[2*900+1] = -32768 // bucket 3, right
+	track.Samples[2*10] = 16384
+	track.Samples[2*900+1] = -32768
 	p := NewPeaks(track, 256)
 	if p.Len() != 4 {
 		t.Fatalf("buckets %d", p.Len())
@@ -383,9 +384,6 @@ func TestControlsAreSafeDuringRender(t *testing.T) {
 	wg.Wait()
 }
 
-// TestLocalRecordings loads real stems when GOFASTR_MULTITRACK_WAVS lists
-// them, separated by the OS path-list separator. Recordings are not part of
-// the repository.
 func TestLocalRecordings(t *testing.T) {
 	list := os.Getenv("GOFASTR_MULTITRACK_WAVS")
 	if list == "" {
@@ -395,16 +393,12 @@ func TestLocalRecordings(t *testing.T) {
 	start := time.Now()
 	for _, path := range strings.Split(list, string(os.PathListSeparator)) {
 		track, err := LoadWAV(path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustErr(t, err)
 		tracks = append(tracks, track)
 	}
 	loaded := time.Since(start)
 	m, err := New(tracks...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	start = time.Now()
 	for _, track := range tracks {
 		NewPeaks(track, 0)
@@ -421,4 +415,241 @@ func TestLocalRecordings(t *testing.T) {
 		t.Logf("%d Hz, %d ch, %d frames (%.1f s), longest %d", track.SampleRate, track.Channels, track.Frames(), float64(track.Frames())/float64(track.SampleRate), m.Frames())
 	}
 	t.Logf("load %v, peaks %v, mix 10 s of %d tracks in %v", loaded, peaks, len(tracks), mixed)
+}
+
+const fmtOffset = 12 + 8
+
+func TestReadWAVReservesOnlyWhatItReads(t *testing.T) {
+	file := wavFile(formatPCM, 2, 16, []int16{1, 2, 3, 4})
+	binary.LittleEndian.PutUint32(file[len(file)-12:], 0x7ffffff8)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	track, err := ReadWAV(bytes.NewReader(file))
+	runtime.ReadMemStats(&after)
+	mustErrIf(t, err != nil || track.Frames() != 2, "%v, %v", err, track)
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 16<<20 {
+		t.Fatalf("reading 2 frames allocated %d MiB", grew>>20)
+	}
+}
+
+func TestReadWAVStopsAtMaxSamples(t *testing.T) {
+	defer func(limit int64) { maxSamples = limit }(maxSamples)
+	maxSamples = 4
+	track, err := ReadWAV(bytes.NewReader(wavFile(formatPCM, 2, 16, []int16{1, 2, 3, 4, 5, 6, 7, 8})))
+	mustErrIf(t, err != nil || len(track.Samples) != 4, "%v, %v", err, track)
+}
+
+func TestReadWAVKeepsWholeFrames(t *testing.T) {
+	file := wavFile(formatPCM, 2, 16, []int16{1, -1, 2, -2, 3, -3})
+	track, err := ReadWAV(bytes.NewReader(file[:len(file)-2]))
+	mustErrIf(t, err != nil || len(track.Samples) != 4, "%v, %v", err, track)
+}
+
+func TestReadWAVRejectsMalformedHeaders(t *testing.T) {
+	valid := func() []byte { return wavFile(formatPCM, 2, 16, []int16{1, 2, 3, 4}) }
+	patch := func(at int, value uint32) []byte {
+		file := valid()
+		binary.LittleEndian.PutUint32(file[at:], value)
+		return file
+	}
+	notRIFF := valid()
+	copy(notRIFF, "RIFX")
+	notWAVE := valid()
+	copy(notWAVE[8:], "AVI ")
+	bigFmt := append([]byte(nil), valid()[:fmtOffset-4]...)
+	bigFmt = binary.LittleEndian.AppendUint32(bigFmt, 2000)
+	bigFmt = append(bigFmt, valid()[fmtOffset:fmtOffset+16]...)
+	bigFmt = append(bigFmt, make([]byte, 2000-16)...)
+	bigFmt = append(bigFmt, valid()[fmtOffset+16:]...)
+	shortExtensible := valid()
+	binary.LittleEndian.PutUint16(shortExtensible[fmtOffset:], formatExtensible)
+	bad := map[string][]byte{
+		"RIFX header":            notRIFF,
+		"not WAVE":               notWAVE,
+		"14-byte fmt chunk":      patch(fmtOffset-4, 14),
+		"2000-byte fmt chunk":    bigFmt,
+		"short extensible chunk": shortExtensible,
+		"4 kHz":                  patch(fmtOffset+4, 4000),
+		"384 kHz":                patch(fmtOffset+4, 384000),
+	}
+	for name, file := range bad {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic %v", name, r)
+				}
+			}()
+			if _, err := ReadWAV(bytes.NewReader(file)); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}()
+	}
+	if _, err := ReadWAV(bytes.NewReader(valid())); err != nil {
+		t.Fatalf("the unpatched file: %v", err)
+	}
+}
+
+func TestTrackAndPeaksEdges(t *testing.T) {
+	if f := (&Track{Samples: []int16{1, 2}}).Frames(); f != 0 {
+		t.Fatalf("a track without channels has %d frames", f)
+	}
+	track := constant(1000, 1)
+	if p := NewPeaks(track, 0); p.Bucket != DefaultBucket || p.Len() != 4 {
+		t.Fatalf("default bucket: %d, %d buckets", p.Bucket, p.Len())
+	}
+	p := NewPeaks(track, 256)
+	if lo, hi := p.Range(-3, 1); lo != 1.0/32768 || hi != 1.0/32768 {
+		t.Fatalf("negative from: %v %v", lo, hi)
+	}
+}
+
+func TestNewRejectsBadTracks(t *testing.T) {
+	bad := map[string]*Track{
+		"nil":        nil,
+		"3 channels": {SampleRate: rate, Channels: 3, Samples: make([]int16, 9)},
+		"0 Hz":       {SampleRate: 0, Channels: 2, Samples: make([]int16, 4)},
+	}
+	for name, track := range bad {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic %v", name, r)
+				}
+			}()
+			if _, err := New(track); err == nil {
+				t.Errorf("%s: accepted", name)
+			}
+		}()
+	}
+}
+
+func TestSetPositionClampsToTheTracks(t *testing.T) {
+	m, _ := New(constant(rate, 100))
+	m.Play()
+	render(m, 2000)
+	m.SetPosition(-5)
+	if got := m.Position(); got != 0 {
+		t.Fatalf("seek to -5 reports %d", got)
+	}
+	render(m, 1000)
+	if got := m.Position(); got >= 1000 {
+		t.Fatalf("seek to -5 was ignored: at %d", got)
+	}
+	m.SetPosition(m.Frames() + 100)
+	if got := m.Position(); got != m.Frames() {
+		t.Fatalf("seek past the end reports %d of %d", got, m.Frames())
+	}
+}
+
+func TestSeekToTheEndThenPlayRestarts(t *testing.T) {
+	m, _ := New(constant(rate/10, 100))
+	m.SetPosition(m.Frames())
+	render(m, 10)
+	m.Play()
+	render(m, 100)
+	if !m.Playing() || m.Position() != 100 {
+		t.Fatalf("playing %v at %d, want a restart from 0", m.Playing(), m.Position())
+	}
+}
+
+func TestRenderOddLengthAndClipping(t *testing.T) {
+	m, _ := New(constant(rate, 32767), constant(rate, 32767), constant(rate, 32767), constant(rate, 32767))
+	for i := range m.Tracks() {
+		m.SetGain(i, MaxGain)
+	}
+	m.Play()
+	render(m, rate/10)
+	out := make([]float32, 2*100+1)
+	for i := range out {
+		out[i] = 7
+	}
+	m.Render(out)
+	if out[len(out)-1] != 0 {
+		t.Fatalf("odd trailing sample = %v", out[len(out)-1])
+	}
+	for i, s := range out[:len(out)-1] {
+		mustErrIf(t, s != 1, "sample %d = %v, want clipped to 1", i, s)
+	}
+	if got := m.Position(); got != rate/10+100 {
+		t.Fatalf("an odd buffer advanced to %d", got)
+	}
+}
+
+func TestSoloSelectsWhatIsHeard(t *testing.T) {
+	m, _ := New(constant(rate, 1000), constant(rate, 3000))
+	m.SetSolo(1, true)
+	m.Play()
+	render(m, rate/20)
+	if got, want := render(m, 1)[0], float32(3000)/32768; got != want {
+		t.Fatalf("soloed mix = %v, want only track 1 (%v)", got, want)
+	}
+}
+
+func TestGainsTakeTheirTargetsWhilePaused(t *testing.T) {
+	m, _ := New(constant(rate, 16384))
+	m.SetMute(0, true)
+	render(m, 10)
+	m.Play()
+	for i, s := range render(m, 1000) {
+		mustErrIf(t, s != 0, "sample %d = %v: the muted track ramped down after resuming", i, s)
+	}
+}
+
+func TestPositionNeverPassesTheEnd(t *testing.T) {
+	m, _ := New(constant(1000, 1))
+	clock := &fakeClock{}
+	m.SetClock(clock)
+	m.Play()
+	render(m, 500)
+	clock.played = 1_000_000
+	if got := m.Position(); got > m.Frames() {
+		t.Fatalf("position %d past %d frames", got, m.Frames())
+	}
+}
+
+func TestClockSetAfterMixingCountsFromThen(t *testing.T) {
+	m, _ := New(constant(rate*4, 100))
+	first := &fakeClock{}
+	m.SetClock(first)
+	m.Play()
+	for range 20 {
+		render(m, 4096)
+	}
+	m.SetClock(nil)
+	second := &fakeClock{}
+	m.SetClock(second)
+	render(m, 4096)
+	second.played = 1000
+	if got, want := m.Position(), int64(20*4096+1000); got != want {
+		t.Fatalf("position %d, want %d", got, want)
+	}
+}
+
+func TestConcurrentReadsDoNotShareABuffer(t *testing.T) {
+	m, _ := New(coded(rate*4, 2, 1))
+	m.Play()
+	render(m, rate/50)
+	done := make(chan struct{})
+	for range 4 {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			p := make([]byte, 8*256)
+			for range 150 {
+				m.Read(p)
+				previous := -1
+				for i := 0; i < len(p); i += 8 {
+					v := int(math.Round(float64(math.Float32frombits(binary.LittleEndian.Uint32(p[i:]))) * 32768))
+					if previous >= 0 && v != previous+1 && !(previous == 20000 && v == 1) {
+						t.Errorf("%d after %d: a Read returned frames from two places", v, previous)
+						return
+					}
+					previous = v
+				}
+			}
+		}()
+	}
+	for range 4 {
+		<-done
+	}
 }

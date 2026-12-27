@@ -8,20 +8,17 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
-
-// Provisioning profiles and signing identities for ios-device builds.
-// The doctor's read-only parser (signatureTeam, provisioningNode,
-// inspectProvisioning) moved here unchanged; the build reuses it.
 
 func signatureTeam(signature string) string {
 	for _, line := range strings.Split(signature, "\n") {
@@ -39,44 +36,53 @@ type provisioningNode struct {
 }
 
 func (node provisioningNode) field(name string) provisioningNode {
-	for index := 0; index+1 < len(node.Children); index += 2 {
-		if node.Children[index].XMLName.Local == "key" && node.Children[index].Text == name {
-			return node.Children[index+1]
+	for i := 0; i+1 < len(node.Children); i += 2 {
+		if node.Children[i].XMLName.Local == "key" && node.Children[i].Text == name {
+			return node.Children[i+1]
 		}
 	}
 	return provisioningNode{}
 }
+
+func (node provisioningNode) strings() []string {
+	var out []string
+	for _, c := range node.Children {
+		if c.XMLName.Local == "string" {
+			out = append(out, strings.TrimSpace(c.Text))
+		}
+	}
+	return out
+}
+
+func (node provisioningNode) boolean() bool { return node.XMLName.Local == "true" }
 
 func inspectProvisioning(content []byte, bundleID, team string, devices []devicekit.Device, now time.Time) (string, error) {
 	return inspectProvisioningMode(content, bundleID, team, devices, now, false)
 }
 
 func inspectProvisioningMode(content []byte, bundleID, team string, devices []devicekit.Device, now time.Time, allowAppStore bool) (string, error) {
-	if len(content) > 4<<20 {
-		return "oversized decoded profile", errors.New("profile exceeds 4 MiB")
-	}
-	var plist provisioningNode
-	if err := xml.NewDecoder(bytes.NewReader(content)).Decode(&plist); err != nil {
+	profile, err := plistRoot(content)
+	if err != nil {
+		if len(content) > 4<<20 {
+			return "oversized decoded profile", err
+		}
+		if strings.Contains(err.Error(), "top-level dictionary") {
+			return "invalid profile dictionary", errors.New("profile dictionary missing")
+		}
 		return "invalid profile XML", err
 	}
-	if plist.XMLName.Local != "plist" || len(plist.Children) != 1 || plist.Children[0].XMLName.Local != "dict" {
-		return "invalid profile dictionary", errors.New("profile dictionary missing")
-	}
-	profile := plist.Children[0]
 	expiry, err := time.Parse(time.RFC3339, profile.field("ExpirationDate").Text)
 	if err != nil || !expiry.After(now) {
 		return "expired or missing profile expiration", errors.New("profile expiration invalid")
 	}
 	entitlements := profile.field("Entitlements")
-	application := entitlements.field("application-identifier").Text
-	pattern := team + "." + bundleID
+	application, pattern := entitlements.field("application-identifier").Text, team+"."+bundleID
 	matches := application == pattern || strings.HasSuffix(application, ".*") && strings.HasPrefix(pattern, strings.TrimSuffix(application, "*"))
 	if team == "" || !matches || entitlements.field("com.apple.developer.team-identifier").Text != team {
 		return "profile app/team mismatch", errors.New("profile identity mismatch")
 	}
 	provisionedDevices := profile.field("ProvisionedDevices").Children
-	allDevices := profile.field("ProvisionsAllDevices").boolean()
-	getTaskAllow := entitlements.field("get-task-allow").boolean()
+	allDevices, getTaskAllow := profile.field("ProvisionsAllDevices").boolean(), entitlements.field("get-task-allow").boolean()
 	if len(provisionedDevices) == 0 && !allDevices {
 		if allowAppStore && !getTaskAllow && application == pattern {
 			return "unexpired until " + expiry.UTC().Format(time.RFC3339) + "; app/team match; App Store distribution profile", nil
@@ -93,8 +99,6 @@ func inspectProvisioningMode(content []byte, bundleID, team string, devices []de
 	return "no selected usable device in profile allowlist", errors.New("device provisioning not established")
 }
 
-// Profile kinds the CLI recognises. Development, ad-hoc and App Store
-// builds are produced; enterprise is refused.
 const (
 	profileDevelopment = "development"
 	profileAdHoc       = "ad-hoc"
@@ -102,26 +106,12 @@ const (
 	profileEnterprise  = "enterprise"
 )
 
-// provisioningProfile is the part of a decoded .mobileprovision the build
-// checks. It never holds the profile's raw contents.
 type provisioningProfile struct {
-	APSEnvironment    string
-	Name, UUID        string
-	TeamIDs           []string
-	Prefix            string
-	AppIdentifier     string
-	TeamEntitled      string
-	Expiry            time.Time
-	Devices           []string
-	AllDevices        bool
-	GetTaskAllow      bool
-	BetaReportsActive bool
-	KeychainGroups    []string
-	AppGroups         []string
-	SignInWithApple   []string
-	CertSHA1s         []string
-
-	AssociatedDomains []string
+	APSEnvironment, Name, UUID, Prefix, AppIdentifier, TeamEntitled string
+	TeamIDs, Devices, KeychainGroups, AppGroups                     []string
+	SignInWithApple, CertSHA1s, AssociatedDomains                   []string
+	Expiry                                                          time.Time
+	AllDevices, GetTaskAllow, BetaReportsActive                     bool
 }
 
 func plistRoot(content []byte) (provisioningNode, error) {
@@ -138,19 +128,6 @@ func plistRoot(content []byte) (provisioningNode, error) {
 	return plist.Children[0], nil
 }
 
-func (node provisioningNode) strings() []string {
-	var out []string
-	for _, child := range node.Children {
-		if child.XMLName.Local == "string" {
-			out = append(out, strings.TrimSpace(child.Text))
-		}
-	}
-	return out
-}
-
-func (node provisioningNode) boolean() bool { return node.XMLName.Local == "true" }
-
-// parseProvisioningProfile reads a decoded profile (security cms -D).
 func parseProvisioningProfile(content []byte) (provisioningProfile, error) {
 	root, err := plistRoot(content)
 	if err != nil {
@@ -169,16 +146,13 @@ func parseProvisioningProfile(content []byte) (provisioningProfile, error) {
 	if p.Expiry, err = time.Parse(time.RFC3339, strings.TrimSpace(root.field("ExpirationDate").Text)); err != nil {
 		return p, errors.New("profile has no valid ExpirationDate")
 	}
-	entitlements := root.field("Entitlements")
-	p.APSEnvironment = strings.TrimSpace(entitlements.field("aps-environment").Text)
-	p.AppIdentifier = strings.TrimSpace(entitlements.field("application-identifier").Text)
-	p.TeamEntitled = strings.TrimSpace(entitlements.field("com.apple.developer.team-identifier").Text)
-	p.GetTaskAllow = entitlements.field("get-task-allow").boolean()
-	p.BetaReportsActive = entitlements.field(entBetaReportsActive).boolean()
-	p.KeychainGroups = entitlements.field("keychain-access-groups").strings()
-	p.AppGroups = entitlements.field("com.apple.security.application-groups").strings()
-	p.SignInWithApple = entitlements.field(entSignInWithApple).strings()
-	p.AssociatedDomains = entitlements.field(entAssociatedDomains).strings()
+	ent := root.field("Entitlements")
+	p.APSEnvironment = strings.TrimSpace(ent.field("aps-environment").Text)
+	p.AppIdentifier = strings.TrimSpace(ent.field("application-identifier").Text)
+	p.TeamEntitled = strings.TrimSpace(ent.field("com.apple.developer.team-identifier").Text)
+	p.GetTaskAllow, p.BetaReportsActive = ent.field("get-task-allow").boolean(), ent.field(entBetaReportsActive).boolean()
+	p.KeychainGroups, p.AppGroups = ent.field("keychain-access-groups").strings(), ent.field("com.apple.security.application-groups").strings()
+	p.SignInWithApple, p.AssociatedDomains = ent.field(entSignInWithApple).strings(), ent.field(entAssociatedDomains).strings()
 	for _, cert := range root.field("DeveloperCertificates").Children {
 		if cert.XMLName.Local != "data" {
 			continue
@@ -196,7 +170,6 @@ func parseProvisioningProfile(content []byte) (provisioningProfile, error) {
 	return p, nil
 }
 
-// kind classifies the profile the way Xcode's distribution methods do.
 func (p provisioningProfile) kind() string {
 	switch {
 	case p.AllDevices:
@@ -210,25 +183,18 @@ func (p provisioningProfile) kind() string {
 	}
 }
 
-// profileRequirement is what one bundle needs from its profile.
 type profileRequirement struct {
-	bundleID, teamID, appGroup string
-	wantKind                   string // development for debug, ad-hoc for release
-	exact                      bool   // the bundle needs an explicit App ID
-	keychain                   bool   // the bundle gets a private Keychain group
-	identitySHA1               string // "" when not resolved (dry run)
+	bundleID, teamID, appGroup, wantKind, identitySHA1 string
+	exact, keychain                                    bool
 }
 
-// patternMatches applies the profile wildcard rule: "ABC.*" covers
-// "ABC.anything", anything else must match exactly.
 func patternMatches(pattern, value string) bool {
-	if strings.HasSuffix(pattern, "*") {
-		return strings.HasPrefix(value, strings.TrimSuffix(pattern, "*"))
+	if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+		return strings.HasPrefix(value, prefix)
 	}
 	return pattern == value
 }
 
-// check lists every way the profile fails the requirement.
 func (p provisioningProfile) check(req profileRequirement, now time.Time) error {
 	var problems []string
 	switch kind := p.kind(); {
@@ -248,7 +214,7 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 		}
 		problems = append(problems, fmt.Sprintf("this is a %s profile; %s", kind, want))
 	}
-	if !contains(p.TeamIDs, req.teamID) || p.TeamEntitled != req.teamID {
+	if !slices.Contains(p.TeamIDs, req.teamID) || p.TeamEntitled != req.teamID {
 		problems = append(problems, fmt.Sprintf("profile team %v does not match --team-id %s", p.TeamIDs, req.teamID))
 	}
 	if !now.Before(p.Expiry) {
@@ -266,19 +232,13 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 	case !patternMatches(p.AppIdentifier, wantApp):
 		problems = append(problems, fmt.Sprintf("profile App ID %s does not cover %s", p.AppIdentifier, wantApp))
 	}
-	if req.appGroup != "" && !contains(p.AppGroups, req.appGroup) {
+	if req.appGroup != "" && !slices.Contains(p.AppGroups, req.appGroup) {
 		problems = append(problems, fmt.Sprintf("profile does not allow app group %s", req.appGroup))
 	}
-	if req.keychain {
-		covered := false
-		for _, pattern := range p.KeychainGroups {
-			covered = covered || patternMatches(pattern, wantApp)
-		}
-		if !covered {
-			problems = append(problems, "profile keychain-access-groups do not cover "+wantApp)
-		}
+	if req.keychain && !slices.ContainsFunc(p.KeychainGroups, func(pat string) bool { return patternMatches(pat, wantApp) }) {
+		problems = append(problems, "profile keychain-access-groups do not cover "+wantApp)
 	}
-	if req.identitySHA1 != "" && !contains(p.CertSHA1s, req.identitySHA1) {
+	if req.identitySHA1 != "" && !slices.Contains(p.CertSHA1s, req.identitySHA1) {
 		problems = append(problems, "--sign-identity "+req.identitySHA1+" is not one of the profile's certificates")
 	}
 	if len(problems) > 0 {
@@ -287,8 +247,6 @@ func (p provisioningProfile) check(req profileRequirement, now time.Time) error 
 	return nil
 }
 
-// entitlementSet is one bundle's signing entitlements. Values are
-// string, bool or []string.
 type entitlementSet map[string]any
 
 const (
@@ -299,7 +257,6 @@ const (
 	entKeychainGroups    = "keychain-access-groups"
 	entAppGroups         = "com.apple.security.application-groups"
 	entSignInWithApple   = "com.apple.developer.applesignin"
-
 	entAssociatedDomains = "com.apple.developer.associated-domains"
 )
 
@@ -308,11 +265,7 @@ const (
 // Keychain group is its own identifier, so it cannot read the app's
 // private items.
 func deviceEntitlements(p provisioningProfile, bundleID, teamID, appGroup string, keychain bool) entitlementSet {
-	e := entitlementSet{
-		entApplicationID: p.Prefix + "." + bundleID,
-		entTeamID:        teamID,
-		entGetTaskAllow:  p.GetTaskAllow,
-	}
+	e := entitlementSet{entApplicationID: p.Prefix + "." + bundleID, entTeamID: teamID, entGetTaskAllow: p.GetTaskAllow}
 	if p.kind() == profileAppStore && p.BetaReportsActive {
 		e[entBetaReportsActive] = true
 	}
@@ -325,57 +278,44 @@ func deviceEntitlements(p provisioningProfile, bundleID, teamID, appGroup string
 	return e
 }
 
-// allowedBy checks that the profile grants every entitlement.
 func (e entitlementSet) allowedBy(p provisioningProfile) error {
 	var problems []string
 	for _, key := range e.keys() {
 		switch v := e[key].(type) {
 		case string:
+			ok := false
 			switch key {
 			case "aps-environment":
-				if v != p.APSEnvironment || v != "development" && v != "production" {
-					problems = append(problems, key+" "+v+" not granted")
-				}
+				ok = v == p.APSEnvironment && (v == "development" || v == "production")
 			case entApplicationID:
-				if !patternMatches(p.AppIdentifier, v) {
-					problems = append(problems, key+" "+v+" not granted")
-				}
+				ok = patternMatches(p.AppIdentifier, v)
 			case entTeamID:
-				if p.TeamEntitled != v {
-					problems = append(problems, key+" "+v+" not granted")
-				}
+				ok = p.TeamEntitled == v
 			default:
 				problems = append(problems, key+" is not a known entitlement")
+				continue
+			}
+			if !ok {
+				problems = append(problems, key+" "+v+" not granted")
 			}
 		case bool:
-			switch key {
-			case entGetTaskAllow:
-				if v != p.GetTaskAllow {
+			if key != entGetTaskAllow || v != p.GetTaskAllow {
+				if key != entBetaReportsActive || v != p.BetaReportsActive {
 					problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
 				}
-			case entBetaReportsActive:
-				if v != p.BetaReportsActive {
-					problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
-				}
-			default:
-				problems = append(problems, fmt.Sprintf("%s=%t not granted", key, v))
 			}
 		case []string:
 			for _, item := range v {
 				granted := false
 				switch key {
 				case entKeychainGroups:
-					for _, pattern := range p.KeychainGroups {
-						granted = granted || patternMatches(pattern, item)
-					}
+					granted = slices.ContainsFunc(p.KeychainGroups, func(pat string) bool { return patternMatches(pat, item) })
 				case entAppGroups:
-					granted = contains(p.AppGroups, item)
+					granted = slices.Contains(p.AppGroups, item)
 				case entSignInWithApple:
-					granted = contains(p.SignInWithApple, item)
+					granted = slices.Contains(p.SignInWithApple, item)
 				case entAssociatedDomains:
-					for _, pattern := range p.AssociatedDomains {
-						granted = granted || patternMatches(pattern, item)
-					}
+					granted = slices.ContainsFunc(p.AssociatedDomains, func(pat string) bool { return patternMatches(pat, item) })
 				}
 				if !granted {
 					problems = append(problems, key+" "+item+" not granted")
@@ -389,39 +329,22 @@ func (e entitlementSet) allowedBy(p provisioningProfile) error {
 	return nil
 }
 
-func (e entitlementSet) keys() []string {
-	keys := make([]string, 0, len(e))
-	for key := range e {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
-	return keys
-}
+func (e entitlementSet) keys() []string { return slices.Sorted(maps.Keys(e)) }
 
-// plist renders the entitlements as a deterministic XML plist.
 func (e entitlementSet) plist() []byte {
 	var b bytes.Buffer
-	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-`)
-	esc := func(s string) string {
-		var out bytes.Buffer
-		_ = xml.EscapeText(&out, []byte(s))
-		return out.String()
-	}
+	b.WriteString("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n")
 	for _, key := range e.keys() {
-		fmt.Fprintf(&b, "\t<key>%s</key>\n", esc(key))
+		fmt.Fprintf(&b, "\t<key>%s</key>\n", xmlEscapeString(key))
 		switch v := e[key].(type) {
 		case string:
-			fmt.Fprintf(&b, "\t<string>%s</string>\n", esc(v))
+			fmt.Fprintf(&b, "\t<string>%s</string>\n", xmlEscapeString(v))
 		case bool:
 			fmt.Fprintf(&b, "\t<%t/>\n", v)
 		case []string:
 			b.WriteString("\t<array>\n")
 			for _, item := range v {
-				fmt.Fprintf(&b, "\t\t<string>%s</string>\n", esc(item))
+				fmt.Fprintf(&b, "\t\t<string>%s</string>\n", xmlEscapeString(item))
 			}
 			b.WriteString("\t</array>\n")
 		}
@@ -430,8 +353,6 @@ func (e entitlementSet) plist() []byte {
 	return b.Bytes()
 }
 
-// parseEntitlements reads a plist dictionary of entitlements, such as
-// codesign -d --entitlements - --xml prints.
 func parseEntitlements(content []byte) (entitlementSet, error) {
 	start := bytes.Index(content, []byte("<?xml"))
 	if start < 0 {
@@ -449,22 +370,21 @@ func parseEntitlements(content []byte) (entitlementSet, error) {
 		if root.Children[i].XMLName.Local != "key" {
 			return nil, errors.New("malformed entitlements dictionary")
 		}
-		key, value := root.Children[i].Text, root.Children[i+1]
-		switch value.XMLName.Local {
+		key, val := root.Children[i].Text, root.Children[i+1]
+		switch val.XMLName.Local {
 		case "string":
-			e[key] = value.Text
+			e[key] = val.Text
 		case "true", "false":
-			e[key] = value.boolean()
+			e[key] = val.boolean()
 		case "array":
-			e[key] = value.strings()
+			e[key] = val.strings()
 		default:
-			return nil, fmt.Errorf("entitlement %s has an unsupported %s value", key, value.XMLName.Local)
+			return nil, fmt.Errorf("entitlement %s has an unsupported %s value", key, val.XMLName.Local)
 		}
 	}
 	return e, nil
 }
 
-// equal compares two entitlement sets exactly.
 func (e entitlementSet) equal(other entitlementSet) bool {
 	if len(e) != len(other) {
 		return false
@@ -474,32 +394,26 @@ func (e entitlementSet) equal(other entitlementSet) bool {
 		if !ok {
 			return false
 		}
-		switch v := v.(type) {
-		case []string:
-			ws, ok := w.([]string)
-			if !ok || strings.Join(v, "\x00") != strings.Join(ws, "\x00") {
+		if vs, ok := v.([]string); ok {
+			if ws, ok := w.([]string); !ok || !slices.Equal(vs, ws) {
 				return false
 			}
-		default:
-			if v != w {
-				return false
-			}
+		} else if v != w {
+			return false
 		}
 	}
 	return true
 }
 
-// findIdentityLine is one row of security find-identity -v -p codesigning.
 var findIdentityLine = regexp.MustCompile(`^\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"(.*)"\s*$`)
 
-// parseFindIdentity resolves an identity name to its SHA-1. The name must
-// match exactly one identity.
 func parseFindIdentity(listing, name string) (string, error) {
 	var matches []string
 	for _, line := range strings.Split(listing, "\n") {
-		m := findIdentityLine.FindStringSubmatch(strings.TrimRight(line, "\r"))
-		if m != nil && m[2] == name && !contains(matches, strings.ToUpper(m[1])) {
-			matches = append(matches, strings.ToUpper(m[1]))
+		if m := findIdentityLine.FindStringSubmatch(strings.TrimRight(line, "\r")); m != nil && m[2] == name {
+			if sha := strings.ToUpper(m[1]); !slices.Contains(matches, sha) {
+				matches = append(matches, sha)
+			}
 		}
 	}
 	switch len(matches) {
@@ -511,9 +425,6 @@ func parseFindIdentity(listing, name string) (string, error) {
 	return "", fmt.Errorf("%d identities are named %q; pass --sign-identity <SHA-1> instead", len(matches), name)
 }
 
-// decodeProvisioningProfile decodes a .mobileprovision with
-// security cms -D into a private temporary file that is removed
-// afterwards. Tests replace it.
 var decodeProvisioningProfile = func(r *runner, profile string) ([]byte, error) {
 	if runtime.GOOS != "darwin" {
 		return nil, errors.New("decoding a provisioning profile needs macOS (security cms)")
@@ -530,6 +441,4 @@ var decodeProvisioningProfile = func(r *runner, profile string) ([]byte, error) 
 	return os.ReadFile(decoded)
 }
 
-// profileDecoderInjected lets a dry run use a test decoder; a real dry
-// run never decodes.
 var profileDecoderInjected = false

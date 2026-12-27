@@ -3,7 +3,6 @@ package linux
 import (
 	"runtime"
 	"slices"
-	"strconv"
 
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
@@ -689,22 +688,7 @@ func (w *window) gridQueryEvent(p *pane, event, index int) {
 			w.focusGrid(p)
 		}
 	case queryFilter:
-		if index >= len(g.filters) {
-			return
-		}
-		f := g.filters[index]
-		var value string
-		if f.spec.Kind == "toggle" {
-			value = strconv.FormatBool(gtkToggleButtonGetActive(f.control))
-		} else {
-			i := gtkDropDownGetSelected(f.control)
-			if i == invalidListPosition || int(i) >= len(f.options) {
-				return
-			}
-			value = f.options[i].Value
-			w.setFilterOptions(f, value)
-		}
-		w.controller.Query(level, f.spec.Key, value)
+		w.applyFilterEvent(level, g.filters, index)
 	case queryMore:
 		g.loadingMore = true
 		w.controller.LoadMore(level)

@@ -337,29 +337,32 @@ func (w *window) gridMessage(p *pane, msg uint32, wparam, lparam uintptr) bool {
 		if grid.columns == 0 {
 			return true
 		}
-		offset := grid.offset
-		switch uint16(wparam) {
-		case 0: // SB_LINEUP
-			offset -= w.px(24)
-		case 1: // SB_LINEDOWN
-			offset += w.px(24)
-		case 2: // SB_PAGEUP
-			offset -= grid.height
-		case 3: // SB_PAGEDOWN
-			offset += grid.height
-		case 4, 5: // SB_THUMBPOSITION, SB_THUMBTRACK
-			info := scrollInfo{mask: 0x10}
-			info.size = uint32(unsafe.Sizeof(info))
-			getScrollInfo.Call(grid.hwnd, 1, uintptr(unsafe.Pointer(&info)))
-			offset = int(info.trackPos)
-		case 6: // SB_TOP
-			offset = 0
-		case 7: // SB_BOTTOM
-			offset = grid.extent
-		}
-		w.scrollGrid(grid, offset)
+		w.scrollGrid(grid, w.vscrollPos(grid.hwnd, wparam, grid.offset, grid.height, grid.extent))
 	default:
 		return false
 	}
 	return true
+}
+
+func (w *window) vscrollPos(hwnd, wparam uintptr, offset, page, max int) int {
+	switch uint16(wparam) {
+	case 0: // SB_LINEUP
+		return offset - w.px(24)
+	case 1: // SB_LINEDOWN
+		return offset + w.px(24)
+	case 2: // SB_PAGEUP
+		return offset - page
+	case 3: // SB_PAGEDOWN
+		return offset + page
+	case 4, 5: // SB_THUMBPOSITION, SB_THUMBTRACK
+		info := scrollInfo{mask: 0x10} // SIF_TRACKPOS
+		info.size = uint32(unsafe.Sizeof(info))
+		getScrollInfo.Call(hwnd, 1, uintptr(unsafe.Pointer(&info)))
+		return int(info.trackPos)
+	case 6: // SB_TOP
+		return 0
+	case 7: // SB_BOTTOM
+		return max
+	}
+	return offset
 }

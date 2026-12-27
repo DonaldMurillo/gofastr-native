@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -11,9 +14,46 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extensionlint"
 	"github.com/DonaldMurillo/gofastr-native/extension/extensiontest"
 	"github.com/DonaldMurillo/gofastr-native/extension/nearby"
+	"github.com/DonaldMurillo/gofastr-native/internal/javacheck"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
 	"github.com/DonaldMurillo/gofastr-native/nativeui/nativeuitest"
+	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
+
+func mustErr(tb testing.TB, err error) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatal(err)
+	}
+}
+
+func mustErrf(tb testing.TB, err error, format string, args ...any) {
+	tb.Helper()
+	if err != nil {
+		tb.Fatalf(format+": %v", append(args, err)...)
+	}
+}
+
+func mustErrIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Fatal(format)
+		}
+		tb.Fatalf(format, args...)
+	}
+}
+
+func mustErrLogIf(tb testing.TB, bad bool, format string, args ...any) {
+	tb.Helper()
+	if bad {
+		if len(args) == 0 {
+			tb.Error(format)
+		} else {
+			tb.Errorf(format, args...)
+		}
+	}
+}
 
 const (
 	validPeerID1 = "peer-0123456789abcdef0123456789abcdef"
@@ -22,29 +62,25 @@ const (
 	validAdvID2  = "adv-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
+func mustRegistry(t *testing.T) *extension.Registry {
+	t.Helper()
+	r, err := extension.New(nearby.Definition())
+	mustErr(t, err)
+	return r
+}
+
 func TestLibraryContract(t *testing.T) {
 	def := nearby.Definition()
 	extensiontest.Check(t, def)
-
-	problems := extensionlint.Errors(extensionlint.Static(def.Manifest, def.Assets))
-	if len(problems) != 0 {
+	if problems := extensionlint.Errors(extensionlint.Static(def.Manifest, def.Assets)); len(problems) != 0 {
 		t.Fatalf("extensionlint errors: %v", problems)
 	}
-	if def.Manifest.Name != nearby.Name {
-		t.Fatalf("manifest name = %q, want %q", def.Manifest.Name, nearby.Name)
+	if def.Manifest.Name != nearby.Name || def.Manifest.Kind != extension.ServiceKind || def.Manifest.API != extension.APIVersion || def.Manifest.HasWebView() {
+		t.Fatalf("unexpected manifest: %+v", def.Manifest)
 	}
-	if def.Manifest.Kind != extension.ServiceKind || def.Manifest.API != extension.APIVersion {
-		t.Fatalf("manifest kind=%q api=%d", def.Manifest.Kind, def.Manifest.API)
-	}
-	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrNearby" {
-		t.Fatalf("unexpected android manifest: %+v", def.Manifest.Android)
-	}
-	if !def.Manifest.HasIOS() || def.Manifest.IOS.Factory != "GofastrNearbyService" ||
+	if def.Manifest.Android == nil || def.Manifest.Android.Factory != "GofastrNearby" || !def.Manifest.HasIOS() || def.Manifest.IOS.Factory != "GofastrNearbyService" ||
 		len(def.Manifest.IOS.Sources) != 1 || def.Manifest.IOS.Sources[0] != "GofastrNearby.swift" {
-		t.Fatalf("unexpected ios manifest: %+v", def.Manifest.IOS)
-	}
-	if def.Manifest.HasWebView() {
-		t.Fatalf("nearby has no WebView adapter, got %+v", def.Manifest.WebView)
+		t.Fatalf("unexpected adapters: ios=%+v android=%+v", def.Manifest.IOS, def.Manifest.Android)
 	}
 	for _, source := range append(append([]string{}, def.Manifest.IOS.Sources...), def.Manifest.Android.Sources...) {
 		if content, err := def.Assets.ReadFile(source); err != nil || len(content) == 0 {
@@ -53,13 +89,9 @@ func TestLibraryContract(t *testing.T) {
 	}
 }
 
-// TestIOSAdapterMirrorsPolicy checks that the Swift adapter carries the same
-// bounds, ID formats and Info.plist keys as the Go validators.
 func TestIOSAdapterMirrorsPolicy(t *testing.T) {
 	content, err := nearby.Definition().Assets.ReadFile("GofastrNearby.swift")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustErr(t, err)
 	swift := string(content)
 	for _, want := range []string{
 		`static let name = "gofastr.nearby/v1"`,
@@ -75,40 +107,21 @@ func TestIOSAdapterMirrorsPolicy(t *testing.T) {
 		`#"^_[a-z0-9][a-z0-9-]{0,14}\._(tcp|udp)\.$"#`,
 		`#"^adv-[0-9a-f]{32}$"#`,
 		`"peer-" + hex(Array(code).prefix(16))`,
-		`"NSBonjourServices"`,
-		`"NSLocalNetworkUsageDescription"`,
-		"NetServiceBrowser()",
-		"guard context.canPresent else",
+		`"NSBonjourServices"`, `"NSLocalNetworkUsageDescription"`,
+		"NetServiceBrowser()", "guard context.canPresent else",
 		`case "discover":`, `case "advertise":`, `case "stop-advertise":`,
 	} {
-		if !strings.Contains(swift, want) {
-			t.Errorf("GofastrNearby.swift is missing %q", want)
-		}
+		mustErrLogIf(t, !strings.Contains(swift, want), "GofastrNearby.swift is missing %q", want)
 	}
 }
 
 func TestServiceDefaultsAndValidRequests(t *testing.T) {
-	// Discover defaults when DurationMillis and MaxPeers are zero.
-	op, err := nearby.Service(nearby.Request{
-		Operation:   nearby.Discover,
-		ServiceType: "_gofastr._tcp.",
-	})
-	if err != nil {
-		t.Fatalf("discover default: %v", err)
-	}
-	if op.Name != nearby.Name {
-		t.Fatalf("op.Name = %q, want %q", op.Name, nearby.Name)
-	}
+	op, err := nearby.Service(nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp."})
+	mustErrIf(t, err != nil || op.Name != nearby.Name, "discover default: op=%+v err=%v", op, err)
 	var decoded nearby.Request
-	if err := json.Unmarshal([]byte(op.Payload), &decoded); err != nil {
-		t.Fatalf("decode payload: %v", err)
+	if err := json.Unmarshal([]byte(op.Payload), &decoded); err != nil || decoded.DurationMillis != nearby.DefaultDurationMillis || decoded.MaxPeers != nearby.DefaultMaxPeers {
+		t.Fatalf("defaults = (%+v, %v)", decoded, err)
 	}
-	if decoded.DurationMillis != nearby.DefaultDurationMillis || decoded.MaxPeers != nearby.DefaultMaxPeers {
-		t.Fatalf("defaults = (%d, %d), want (%d, %d)",
-			decoded.DurationMillis, decoded.MaxPeers, nearby.DefaultDurationMillis, nearby.DefaultMaxPeers)
-	}
-
-	// Explicit discover bounds (max and min).
 	for _, req := range []nearby.Request{
 		{Operation: nearby.Discover, ServiceType: "_a._udp.", DurationMillis: 1, MaxPeers: 1},
 		{Operation: nearby.Discover, ServiceType: "_my-app-1234567._tcp.", DurationMillis: nearby.MaxDurationMillis, MaxPeers: nearby.MaxPeers},
@@ -117,49 +130,24 @@ func TestServiceDefaultsAndValidRequests(t *testing.T) {
 			t.Fatalf("valid discover %+v rejected: %v", req, err)
 		}
 	}
-
-	// Valid advertise with bounded UTF-8 name and 8 TXT attributes.
-	attrs := map[string]string{
-		"v": "1", "role": "host", "flag": "", "k4": "a",
-		"k5": "b", "k6": "c", "k7": "d", strings.Repeat("k", nearby.MaxAttributeKeyBytes): strings.Repeat("v", nearby.MaxAttributeValueBytes),
-	}
+	registry := mustRegistry(t)
 	advOp, err := nearby.Service(nearby.Request{
-		Operation:   nearby.Advertise,
-		ServiceType: "_gofastr._tcp.",
-		Name:        strings.Repeat("a", nearby.MaxNameBytes),
-		Port:        nearby.MaxPort,
-		Attributes:  attrs,
+		Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: strings.Repeat("a", nearby.MaxNameBytes), Port: nearby.MaxPort,
+		Attributes: map[string]string{
+			"v": "1", "role": "host", "flag": "", "k4": "a", "k5": "b", "k6": "c", "k7": "d",
+			strings.Repeat("k", nearby.MaxAttributeKeyBytes): strings.Repeat("v", nearby.MaxAttributeValueBytes),
+		},
 	})
-	if err != nil {
-		t.Fatalf("valid advertise rejected: %v", err)
-	}
-	registry, err := extension.New(nearby.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := registry.ValidateService(*advOp); err != nil {
-		t.Fatalf("registry rejected valid advertise: %v", err)
-	}
-
-	// Valid stop-advertise with and without RegistrationID.
+	mustErrIf(t, err != nil || registry.ValidateService(*advOp) != nil, "valid advertise rejected: %v", err)
 	for _, id := range []string{"", validAdvID1} {
 		stopOp, err := nearby.Service(nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: id})
-		if err != nil {
-			t.Fatalf("valid stop-advertise (%q) rejected: %v", id, err)
-		}
-		if err := registry.ValidateService(*stopOp); err != nil {
-			t.Fatalf("registry rejected valid stop-advertise (%q): %v", id, err)
-		}
+		mustErrIf(t, err != nil || registry.ValidateService(*stopOp) != nil, "valid stop-advertise (%q) rejected: %v", id, err)
 	}
 }
 
 func TestInvalidRequestsRejected(t *testing.T) {
-	registry, err := extension.New(nearby.Definition())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	cases := []struct {
+	registry := mustRegistry(t)
+	for _, tc := range []struct {
 		name string
 		req  nearby.Request
 	}{
@@ -179,19 +167,16 @@ func TestInvalidRequestsRejected(t *testing.T) {
 		{"discover-forbidden-port", nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp.", DurationMillis: 1000, MaxPeers: 4, Port: 8080}},
 		{"discover-forbidden-attrs", nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp.", DurationMillis: 1000, MaxPeers: 4, Attributes: map[string]string{"k": "v"}}},
 		{"discover-forbidden-reg-id", nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp.", DurationMillis: 1000, MaxPeers: 4, RegistrationID: validAdvID1}},
-
 		{"advertise-invalid-service-type", nearby.Request{Operation: nearby.Advertise, ServiceType: "http._tcp.", Name: "Studio", Port: 8080}},
-		{"advertise-empty-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "", Port: 8080}},
+		{"advertise-empty-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Port: 8080}},
 		{"advertise-blank-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "   ", Port: 8080}},
 		{"advertise-control-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio\nOne", Port: 8080}},
 		{"advertise-oversized-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: strings.Repeat("a", nearby.MaxNameBytes+1), Port: 8080}},
 		{"advertise-oversized-utf8-name", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: strings.Repeat("é", 32), Port: 8080}},
-		{"advertise-port-zero", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 0}},
+		{"advertise-port-zero", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio"}},
 		{"advertise-port-negative", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: -5}},
 		{"advertise-port-too-high", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 65536}},
-		{"advertise-too-many-attrs", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, Attributes: map[string]string{
-			"k1": "1", "k2": "2", "k3": "3", "k4": "4", "k5": "5", "k6": "6", "k7": "7", "k8": "8", "k9": "9",
-		}}},
+		{"advertise-too-many-attrs", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, Attributes: map[string]string{"k1": "1", "k2": "2", "k3": "3", "k4": "4", "k5": "5", "k6": "6", "k7": "7", "k8": "8", "k9": "9"}}},
 		{"advertise-empty-attr-key", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, Attributes: map[string]string{"": "v"}}},
 		{"advertise-equals-attr-key", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, Attributes: map[string]string{"a=b": "v"}}},
 		{"advertise-space-attr-key", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, Attributes: map[string]string{"a b": "v"}}},
@@ -201,7 +186,6 @@ func TestInvalidRequestsRejected(t *testing.T) {
 		{"advertise-forbidden-duration", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, DurationMillis: 1000}},
 		{"advertise-forbidden-max-peers", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, MaxPeers: 4}},
 		{"advertise-forbidden-reg-id", nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Studio", Port: 8080, RegistrationID: validAdvID1}},
-
 		{"stop-bad-reg-id-prefix", nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: validPeerID1}},
 		{"stop-bad-reg-id-len", nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: "adv-1234"}},
 		{"stop-bad-reg-id-upper", nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: "adv-0123456789ABCDEF0123456789ABCDEF"}},
@@ -211,9 +195,7 @@ func TestInvalidRequestsRejected(t *testing.T) {
 		{"stop-forbidden-duration", nearby.Request{Operation: nearby.StopAdvertise, DurationMillis: 100}},
 		{"stop-forbidden-max-peers", nearby.Request{Operation: nearby.StopAdvertise, MaxPeers: 2}},
 		{"stop-forbidden-attrs", nearby.Request{Operation: nearby.StopAdvertise, Attributes: map[string]string{"k": "v"}}},
-	}
-
-	for _, tc := range cases {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := nearby.Service(tc.req); err == nil {
 				t.Fatalf("Service accepted invalid request %+v", tc.req)
@@ -224,9 +206,7 @@ func TestInvalidRequestsRejected(t *testing.T) {
 			}
 		})
 	}
-
-	// Raw wire JSON checks: unknown fields, trailing JSON, zero discover limits, empty attributes map on discover.
-	rawInvalid := []string{
+	for _, payload := range []string{
 		`{"operation":"discover","serviceType":"_gofastr._tcp.","durationMillis":1000,"maxPeers":4,"extra":true}`,
 		`{"operation":"discover","serviceType":"_gofastr._tcp.","durationMillis":1000,"maxPeers":4} {}`,
 		`{"operation":"discover","serviceType":"_gofastr._tcp."}`,
@@ -234,8 +214,7 @@ func TestInvalidRequestsRejected(t *testing.T) {
 		`{"operation":"discover","serviceType":"_gofastr._tcp.","durationMillis":1000,"maxPeers":0}`,
 		`{"operation":"discover","serviceType":"_gofastr._tcp.","durationMillis":1000,"maxPeers":4,"attributes":{}}`,
 		`{"operation":"stop-advertise","attributes":{}}`,
-	}
-	for _, payload := range rawInvalid {
+	} {
 		if err := registry.ValidateService(extension.ServiceOperation{Name: nearby.Name, Payload: payload}); err == nil {
 			t.Fatalf("ValidateService accepted invalid raw payload: %s", payload)
 		}
@@ -246,79 +225,36 @@ func TestInvalidRequestsRejected(t *testing.T) {
 }
 
 func TestResultValidationAndAcceptance(t *testing.T) {
-	registry, err := extension.New(nearby.Definition())
-	if err != nil {
-		t.Fatal(err)
+	registry := mustRegistry(t)
+	mustOp := func(req nearby.Request) *extension.ServiceOperation {
+		t.Helper()
+		op, err := nearby.Service(req)
+		mustErr(t, err)
+		return op
 	}
-
-	discoverOp, err := nearby.Service(nearby.Request{
-		Operation:      nearby.Discover,
-		ServiceType:    "_gofastr._tcp.",
-		DurationMillis: 3000,
-		MaxPeers:       2,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	advertiseOp, err := nearby.Service(nearby.Request{
-		Operation:   nearby.Advertise,
-		ServiceType: "_gofastr._tcp.",
-		Name:        "Desk",
-		Port:        4242,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	stopOp, err := nearby.Service(nearby.Request{
-		Operation:      nearby.StopAdvertise,
-		RegistrationID: validAdvID1,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Valid zero-peer discover result.
+	discoverOp := mustOp(nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp.", DurationMillis: 3000, MaxPeers: 2})
+	advertiseOp := mustOp(nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "Desk", Port: 4242})
+	stopOp := mustOp(nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: validAdvID1})
 	emptyDiscover := `{"operation":"discover","peers":[]}`
-	if err := registry.AcceptService(*discoverOp, emptyDiscover); err != nil {
-		t.Fatalf("empty discover result rejected: %v", err)
+	mustErrf(t, registry.AcceptService(*discoverOp, emptyDiscover), "empty discover rejected")
+	if d, err := nearby.DecodeResult(emptyDiscover); err != nil || d.Operation != nearby.Discover || len(d.Peers) != 0 {
+		t.Fatalf("DecodeResult empty discover = (%+v, %v)", d, err)
 	}
-	decoded, err := nearby.DecodeResult(emptyDiscover)
-	if err != nil || decoded.Operation != nearby.Discover || len(decoded.Peers) != 0 {
-		t.Fatalf("DecodeResult empty discover = (%+v, %v)", decoded, err)
+	twoPeers := fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"Desk","serviceType":"_gofastr._tcp.","port":0},{"id":%q,"name":"Synth","serviceType":"_gofastr._tcp.","port":8080,"attributes":{"v":"2","role":"peer"}}]}`, validPeerID1, validPeerID2)
+	mustErrf(t, registry.AcceptService(*discoverOp, twoPeers), "two-peer discover rejected")
+	if d, err := nearby.DecodeResult(twoPeers); err != nil || len(d.Peers) != 2 || d.Peers[1].Attributes["role"] != "peer" {
+		t.Fatalf("DecodeResult two peers = (%+v, %v)", d, err)
 	}
-
-	// Valid discover result with 2 peers (port 0 permitted on discovered peers, bounded TXT).
-	twoPeers := fmt.Sprintf(
-		`{"operation":"discover","peers":[{"id":%q,"name":"Desk","serviceType":"_gofastr._tcp.","port":0},{"id":%q,"name":"Synth","serviceType":"_gofastr._tcp.","port":8080,"attributes":{"v":"2","role":"peer"}}]}`,
-		validPeerID1, validPeerID2,
-	)
-	if err := registry.AcceptService(*discoverOp, twoPeers); err != nil {
-		t.Fatalf("two-peer discover result rejected: %v", err)
-	}
-	decoded, err = nearby.DecodeResult(twoPeers)
-	if err != nil || len(decoded.Peers) != 2 || decoded.Peers[1].Attributes["role"] != "peer" {
-		t.Fatalf("DecodeResult two peers = (%+v, %v)", decoded, err)
-	}
-
-	// Valid advertise result (OS-deduplicated name).
 	validAdv := fmt.Sprintf(`{"operation":"advertise","registrationId":%q,"name":"Desk (2)"}`, validAdvID1)
-	if err := registry.AcceptService(*advertiseOp, validAdv); err != nil {
-		t.Fatalf("valid advertise result rejected: %v", err)
-	}
-
-	// Valid stop-advertise results (stopped true and false).
+	mustErrf(t, registry.AcceptService(*advertiseOp, validAdv), "valid advertise rejected")
 	for _, raw := range []string{
 		fmt.Sprintf(`{"operation":"stop-advertise","stopped":true,"registrationId":%q}`, validAdvID1),
 		fmt.Sprintf(`{"operation":"stop-advertise","stopped":false,"registrationId":%q}`, validAdvID1),
 		`{"operation":"stop-advertise","stopped":false}`,
 	} {
-		if err := registry.AcceptService(*stopOp, raw); err != nil {
-			t.Fatalf("valid stop-advertise result %s rejected: %v", raw, err)
-		}
+		mustErrf(t, registry.AcceptService(*stopOp, raw), "valid stop-advertise %s rejected", raw)
 	}
-
-	// Invalid results must be rejected.
-	invalidResults := []struct {
+	for _, tc := range []struct {
 		name string
 		op   *extension.ServiceOperation
 		raw  string
@@ -328,35 +264,14 @@ func TestResultValidationAndAcceptance(t *testing.T) {
 		{"missing-peers-array", discoverOp, `{"operation":"discover"}`},
 		{"null-peers-array", discoverOp, `{"operation":"discover","peers":null}`},
 		{"wrong-operation", discoverOp, validAdv},
-		{"exceeds-request-max-peers", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1},{"id":%q,"name":"B","serviceType":"_gofastr._tcp.","port":2},{"id":"peer-11111111111111111111111111111111","name":"C","serviceType":"_gofastr._tcp.","port":3}]}`,
-			validPeerID1, validPeerID2,
-		)},
-		{"duplicate-peer-id", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1},{"id":%q,"name":"B","serviceType":"_gofastr._tcp.","port":2}]}`,
-			validPeerID1, validPeerID1,
-		)},
+		{"exceeds-request-max-peers", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1},{"id":%q,"name":"B","serviceType":"_gofastr._tcp.","port":2},{"id":"peer-11111111111111111111111111111111","name":"C","serviceType":"_gofastr._tcp.","port":3}]}`, validPeerID1, validPeerID2)},
+		{"duplicate-peer-id", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1},{"id":%q,"name":"B","serviceType":"_gofastr._tcp.","port":2}]}`, validPeerID1, validPeerID1)},
 		{"raw-mac-peer-id", discoverOp, `{"operation":"discover","peers":[{"id":"aa:bb:cc:dd:ee:ff","name":"A","serviceType":"_gofastr._tcp.","port":1}]}`},
-		{"mismatched-peer-service-type", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_other._tcp.","port":1}]}`,
-			validPeerID1,
-		)},
-		{"peer-negative-port", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":-1}]}`,
-			validPeerID1,
-		)},
-		{"peer-port-too-high", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":65536}]}`,
-			validPeerID1,
-		)},
-		{"peer-control-char-name", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"Bad\r\nName","serviceType":"_gofastr._tcp.","port":1}]}`,
-			validPeerID1,
-		)},
-		{"peer-oversized-txt-value", discoverOp, fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1,"attributes":{"k":%q}}]}`,
-			validPeerID1, strings.Repeat("x", nearby.MaxAttributeValueBytes+1),
-		)},
+		{"mismatched-peer-service-type", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_other._tcp.","port":1}]}`, validPeerID1)},
+		{"peer-negative-port", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":-1}]}`, validPeerID1)},
+		{"peer-port-too-high", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":65536}]}`, validPeerID1)},
+		{"peer-control-char-name", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"Bad\r\nName","serviceType":"_gofastr._tcp.","port":1}]}`, validPeerID1)},
+		{"peer-oversized-txt-value", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"A","serviceType":"_gofastr._tcp.","port":1,"attributes":{"k":%q}}]}`, validPeerID1, strings.Repeat("x", nearby.MaxAttributeValueBytes+1))},
 		{"discover-with-adv-fields", discoverOp, fmt.Sprintf(`{"operation":"discover","peers":[],"registrationId":%q}`, validAdvID1)},
 		{"advertise-missing-id", advertiseOp, `{"operation":"advertise","name":"Desk"}`},
 		{"advertise-bad-id", advertiseOp, fmt.Sprintf(`{"operation":"advertise","registrationId":%q,"name":"Desk"}`, validPeerID1)},
@@ -367,9 +282,7 @@ func TestResultValidationAndAcceptance(t *testing.T) {
 		{"stop-bad-id", stopOp, `{"operation":"stop-advertise","stopped":true,"registrationId":"bad"}`},
 		{"stop-with-name", stopOp, fmt.Sprintf(`{"operation":"stop-advertise","stopped":true,"registrationId":%q,"name":"Desk"}`, validAdvID1)},
 		{"stop-with-peers", stopOp, `{"operation":"stop-advertise","stopped":false,"peers":[]}`},
-	}
-
-	for _, tc := range invalidResults {
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := registry.AcceptService(*tc.op, tc.raw); err == nil {
 				t.Fatalf("AcceptService accepted invalid result %s", tc.raw)
@@ -381,234 +294,194 @@ func TestResultValidationAndAcceptance(t *testing.T) {
 func TestNativeUIServiceExtensionAdmission(t *testing.T) {
 	var lastOutcome nativeui.ServiceResult
 	var lastDecoded nearby.Result
-
-	app, err := nativeui.NewWithExtensions(
-		"/peers",
-		[]extension.Definition{nearby.Definition()},
-		nativeui.Route{
-			Path: "/peers",
-			Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-				return nativeui.Screen{
-					Title: "Nearby peers",
-					Text:  "Discover or share local-network peers.",
-					Actions: []nativeui.Action{
-						{ID: "discover", Label: "Find peers"},
-						{ID: "advertise", Label: "Share session"},
-						{ID: "stop", Label: "Stop sharing"},
-					},
-				}, nil
-			},
-			Actions: map[string]nativeui.Handle{
-				"discover": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-					op, err := nearby.Service(nearby.Request{
-						Operation:      nearby.Discover,
-						ServiceType:    "_gofastr._tcp.",
-						DurationMillis: 4000,
-						MaxPeers:       4,
-					})
-					if err != nil {
-						return nativeui.Result{}, err
-					}
-					return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "nearby", Extension: op}}, nil
-				},
-				"advertise": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-					op, err := nearby.Service(nearby.Request{
-						Operation:   nearby.Advertise,
-						ServiceType: "_gofastr._tcp.",
-						Name:        "ChordHarp Studio",
-						Port:        5150,
-						Attributes:  map[string]string{"v": "1"},
-					})
-					if err != nil {
-						return nativeui.Result{}, err
-					}
-					return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "nearby", Extension: op}}, nil
-				},
-				"stop": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-					op, err := nearby.Service(nearby.Request{
-						Operation:      nearby.StopAdvertise,
-						RegistrationID: validAdvID1,
-					})
-					if err != nil {
-						return nativeui.Result{}, err
-					}
-					return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "nearby", Extension: op}}, nil
-				},
-			},
-			Services: map[string]nativeui.ServiceRespond{
-				"nearby": func(_ context.Context, _ nativeui.Request, res nativeui.ServiceResult) (nativeui.Result, error) {
-					lastOutcome = res
-					if res.Status == nativeui.EffectCompleted {
-						decoded, err := nearby.DecodeResult(res.Extension)
-						if err != nil {
-							return nativeui.Result{}, err
-						}
-						lastDecoded = decoded
-						return nativeui.Result{Announcement: fmt.Sprintf("completed %s", decoded.Operation)}, nil
-					}
-					return nativeui.Result{Announcement: string(res.Status)}, nil
-				},
-			},
+	handleReq := func(req nearby.Request) nativeui.Handle {
+		return func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			op, err := nearby.Service(req)
+			if err != nil {
+				return nativeui.Result{}, err
+			}
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "nearby", Extension: op}}, nil
+		}
+	}
+	app, err := nativeui.NewWithExtensions("/peers", []extension.Definition{nearby.Definition()}, nativeui.Route{
+		Path: "/peers",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Nearby peers", Text: "Discover or share local-network peers.", Actions: []nativeui.Action{
+				{ID: "discover", Label: "Find peers"}, {ID: "advertise", Label: "Share session"}, {ID: "stop", Label: "Stop sharing"},
+			}}, nil
 		},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Connected Android renderer advertising gofastr.nearby/v1.
+		Actions: map[string]nativeui.Handle{
+			"discover":  handleReq(nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp.", DurationMillis: 4000, MaxPeers: 4}),
+			"advertise": handleReq(nearby.Request{Operation: nearby.Advertise, ServiceType: "_gofastr._tcp.", Name: "ChordHarp Studio", Port: 5150, Attributes: map[string]string{"v": "1"}}),
+			"stop":      handleReq(nearby.Request{Operation: nearby.StopAdvertise, RegistrationID: validAdvID1}),
+		},
+		Services: map[string]nativeui.ServiceRespond{"nearby": func(_ context.Context, _ nativeui.Request, res nativeui.ServiceResult) (nativeui.Result, error) {
+			lastOutcome = res
+			if res.Status == nativeui.EffectCompleted {
+				decoded, err := nearby.DecodeResult(res.Extension)
+				if err != nil {
+					return nativeui.Result{}, err
+				}
+				lastDecoded = decoded
+				return nativeui.Result{Announcement: fmt.Sprintf("completed %s", decoded.Operation)}, nil
+			}
+			return nativeui.Result{Announcement: string(res.Status)}, nil
+		}},
+	})
+	mustErr(t, err)
 	session := nativeuitest.Open(t, app, "/peers", "android", nearby.Name)
-
-	// 1. Discover flow: invalid peer payload rejected, then valid peer payload accepted.
 	issued := session.Action("discover", nil)
-	if issued.Error != nil || issued.ServiceID == "" || issued.Response == nil || issued.Response.Service == nil || issued.Response.Service.Extension == nil {
-		t.Fatalf("discover did not issue service extension request: %+v", issued)
+	mustErrIf(t, issued.Error != nil || issued.ServiceID == "" || issued.Response == nil || issued.Response.Service == nil || issued.Response.Service.Extension == nil,
+		"discover did not issue service extension request: %+v", issued)
+	if r := session.ServiceResult(issued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: `{"operation":"discover","peers":[{"id":"aa:bb:cc:dd:ee:ff","name":"Leak","serviceType":"_gofastr._tcp.","port":8080}]}`}); r.Error == nil || r.Error.Code != "validation" {
+		t.Fatalf("expected validation error for raw MAC peer ID, got %+v", r)
 	}
-	rejected := session.ServiceResult(issued, nativeui.ServiceResult{
-		Status:    nativeui.EffectCompleted,
-		Extension: `{"operation":"discover","peers":[{"id":"aa:bb:cc:dd:ee:ff","name":"Leak","serviceType":"_gofastr._tcp.","port":8080}]}`,
-	})
-	if rejected.Error == nil || rejected.Error.Code != "validation" {
-		t.Fatalf("expected validation error for raw MAC peer ID, got %+v", rejected)
+	if done := session.ServiceResult(issued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"operation":"discover","peers":[{"id":%q,"name":"Desk","serviceType":"_gofastr._tcp.","port":5150,"attributes":{"v":"1"}}]}`, validPeerID1)}); done.Error != nil || done.Response == nil || done.Response.Announcement != "completed discover" || len(lastDecoded.Peers) != 1 || lastDecoded.Peers[0].ID != validPeerID1 {
+		t.Fatalf("discover completion failed: %+v %+v", done, lastDecoded)
 	}
-	done := session.ServiceResult(issued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(
-			`{"operation":"discover","peers":[{"id":%q,"name":"Desk","serviceType":"_gofastr._tcp.","port":5150,"attributes":{"v":"1"}}]}`,
-			validPeerID1,
-		),
-	})
-	if done.Error != nil || done.Response == nil || done.Response.Announcement != "completed discover" {
-		t.Fatalf("discover completion failed: %+v", done)
-	}
-	if len(lastDecoded.Peers) != 1 || lastDecoded.Peers[0].ID != validPeerID1 {
-		t.Fatalf("unexpected decoded discover result: %+v", lastDecoded)
-	}
-
-	// 2. Advertise flow.
 	advIssued := session.Action("advertise", nil)
-	if advIssued.Error != nil || advIssued.ServiceID == "" {
-		t.Fatalf("advertise did not issue service request: %+v", advIssued)
+	mustErrIf(t, advIssued.Error != nil || advIssued.ServiceID == "", "advertise failed: %+v", advIssued)
+	if r := session.ServiceResult(advIssued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"operation":"advertise","registrationId":%q,"name":"ChordHarp Studio (2)"}`, validAdvID1)}); r.Error != nil || lastDecoded.RegistrationID != validAdvID1 || lastDecoded.Name != "ChordHarp Studio (2)" {
+		t.Fatalf("advertise completion failed: %+v %+v", r, lastDecoded)
 	}
-	advDone := session.ServiceResult(advIssued, nativeui.ServiceResult{
-		Status:    nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(`{"operation":"advertise","registrationId":%q,"name":"ChordHarp Studio (2)"}`, validAdvID1),
-	})
-	if advDone.Error != nil || lastDecoded.RegistrationID != validAdvID1 || lastDecoded.Name != "ChordHarp Studio (2)" {
-		t.Fatalf("advertise completion failed: %+v decoded=%+v", advDone, lastDecoded)
-	}
-
-	// 3. Stop-advertise flow.
 	stopIssued := session.Action("stop", nil)
-	if stopIssued.Error != nil || stopIssued.ServiceID == "" {
-		t.Fatalf("stop did not issue service request: %+v", stopIssued)
+	mustErrIf(t, stopIssued.Error != nil || stopIssued.ServiceID == "", "stop failed: %+v", stopIssued)
+	if r := session.ServiceResult(stopIssued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"operation":"stop-advertise","stopped":true,"registrationId":%q}`, validAdvID1)}); r.Error != nil || !lastDecoded.Stopped || lastDecoded.RegistrationID != validAdvID1 {
+		t.Fatalf("stop completion failed: %+v %+v", r, lastDecoded)
 	}
-	stopDone := session.ServiceResult(stopIssued, nativeui.ServiceResult{
-		Status:    nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(`{"operation":"stop-advertise","stopped":true,"registrationId":%q}`, validAdvID1),
-	})
-	if stopDone.Error != nil || !lastDecoded.Stopped || lastDecoded.RegistrationID != validAdvID1 {
-		t.Fatalf("stop completion failed: %+v decoded=%+v", stopDone, lastDecoded)
-	}
-
-	// 4. Non-completed status (cancelled) must not carry extension payload and reaches continuation.
 	cancelIssued := session.Action("discover", nil)
-	badCancel := session.ServiceResult(cancelIssued, nativeui.ServiceResult{
-		Status:    nativeui.EffectCancelled,
-		Extension: `{"operation":"discover","peers":[]}`,
-	})
-	if badCancel.Error == nil || badCancel.Error.Code != "validation" {
-		t.Fatalf("expected validation error for cancelled result with payload, got %+v", badCancel)
+	if r := session.ServiceResult(cancelIssued, nativeui.ServiceResult{Status: nativeui.EffectCancelled, Extension: `{"operation":"discover","peers":[]}`}); r.Error == nil || r.Error.Code != "validation" {
+		t.Fatalf("expected validation error for cancelled with payload: %+v", r)
 	}
-	cancelDone := session.ServiceResult(cancelIssued, nativeui.ServiceResult{
-		Status:  nativeui.EffectCancelled,
-		Message: "Nearby discovery cancelled.",
-	})
-	if cancelDone.Error != nil || lastOutcome.Status != nativeui.EffectCancelled {
-		t.Fatalf("cancelled settlement failed: %+v outcome=%+v", cancelDone, lastOutcome)
+	if r := session.ServiceResult(cancelIssued, nativeui.ServiceResult{Status: nativeui.EffectCancelled, Message: "Nearby discovery cancelled."}); r.Error != nil || lastOutcome.Status != nativeui.EffectCancelled {
+		t.Fatalf("cancelled settlement failed: %+v %+v", r, lastOutcome)
 	}
-
-	// 5. A UIKit renderer that reports gofastr.nearby/v1 runs the same flow.
 	iosSession := nativeuitest.Open(t, app, "/peers", "uikit", nearby.Name)
 	iosIssued := iosSession.Action("discover", nil)
-	if iosIssued.Error != nil || iosIssued.ServiceID == "" || iosIssued.Response == nil || iosIssued.Response.Service == nil ||
-		iosIssued.Response.Service.Extension == nil || iosIssued.Response.Service.Extension.Name != nearby.Name {
-		t.Fatalf("uikit discover did not issue service extension request: %+v", iosIssued)
+	mustErrIf(t, iosIssued.Error != nil || iosIssued.ServiceID == "" || iosIssued.Response == nil || iosIssued.Response.Service == nil || iosIssued.Response.Service.Extension == nil || iosIssued.Response.Service.Extension.Name != nearby.Name,
+		"uikit discover failed: %+v", iosIssued)
+	if r := iosSession.ServiceResult(iosIssued, nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"operation":"discover","peers":[{"attributes":{"v":"1"},"id":%q,"name":"Pixel Studio","port":5150,"serviceType":"_gofastr._tcp."}]}`, validPeerID2)}); r.Error != nil || len(lastDecoded.Peers) != 1 || lastDecoded.Peers[0].ID != validPeerID2 {
+		t.Fatalf("uikit discover completion failed: %+v %+v", r, lastDecoded)
 	}
-	iosDone := iosSession.ServiceResult(iosIssued, nativeui.ServiceResult{
-		Status: nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(
-			`{"operation":"discover","peers":[{"attributes":{"v":"1"},"id":%q,"name":"Pixel Studio","port":5150,"serviceType":"_gofastr._tcp."}]}`,
-			validPeerID2,
-		),
-	})
-	if iosDone.Error != nil || len(lastDecoded.Peers) != 1 || lastDecoded.Peers[0].ID != validPeerID2 {
-		t.Fatalf("uikit discover completion failed: %+v decoded=%+v", iosDone, lastDecoded)
+	if r := iosSession.ServiceResult(iosSession.Action("advertise", nil), nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"name":"ChordHarp Studio","operation":"advertise","registrationId":%q}`, validAdvID2)}); r.Error != nil || lastDecoded.RegistrationID != validAdvID2 {
+		t.Fatalf("uikit advertise completion failed: %+v %+v", r, lastDecoded)
 	}
-	iosAdv := iosSession.Action("advertise", nil)
-	iosAdvDone := iosSession.ServiceResult(iosAdv, nativeui.ServiceResult{
-		Status:    nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(`{"name":"ChordHarp Studio","operation":"advertise","registrationId":%q}`, validAdvID2),
-	})
-	if iosAdvDone.Error != nil || lastDecoded.RegistrationID != validAdvID2 {
-		t.Fatalf("uikit advertise completion failed: %+v decoded=%+v", iosAdvDone, lastDecoded)
+	if r := iosSession.ServiceResult(iosSession.Action("stop", nil), nativeui.ServiceResult{Status: nativeui.EffectCompleted, Extension: fmt.Sprintf(`{"operation":"stop-advertise","registrationId":%q,"stopped":false}`, validAdvID1)}); r.Error != nil || lastDecoded.Stopped {
+		t.Fatalf("uikit stop completion failed: %+v %+v", r, lastDecoded)
 	}
-	iosStop := iosSession.Action("stop", nil)
-	iosStopDone := iosSession.ServiceResult(iosStop, nativeui.ServiceResult{
-		Status:    nativeui.EffectCompleted,
-		Extension: fmt.Sprintf(`{"operation":"stop-advertise","registrationId":%q,"stopped":false}`, validAdvID1),
-	})
-	if iosStopDone.Error != nil || lastDecoded.Stopped {
-		t.Fatalf("uikit stop completion failed: %+v decoded=%+v", iosStopDone, lastDecoded)
-	}
-
-	// 6. Renderer without gofastr.nearby/v1 settles as unsupported without payload.
 	unsupportedSession := nativeuitest.Open(t, app, "/peers", "uikit")
 	unsupportedIssued := unsupportedSession.Action("discover", nil)
-	if unsupportedIssued.Error != nil || unsupportedIssued.ServiceID == "" {
-		t.Fatalf("expected service task for renderer-side unsupported settlement: %+v", unsupportedIssued)
+	mustErrIf(t, unsupportedIssued.Error != nil || unsupportedIssued.ServiceID == "", "expected service task for renderer-side unsupported settlement: %+v", unsupportedIssued)
+	if r := unsupportedSession.ServiceResult(unsupportedIssued, nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Extension: `{"operation":"discover","peers":[]}`}); r.Error == nil || r.Error.Code != "validation" {
+		t.Fatalf("expected validation error for unsupported with payload: %+v", r)
 	}
-	badUnsupported := unsupportedSession.ServiceResult(unsupportedIssued, nativeui.ServiceResult{
-		Status:    nativeui.EffectUnsupported,
-		Extension: `{"operation":"discover","peers":[]}`,
-	})
-	if badUnsupported.Error == nil || badUnsupported.Error.Code != "validation" {
-		t.Fatalf("expected validation error for unsupported result with payload, got %+v", badUnsupported)
+	if r := unsupportedSession.ServiceResult(unsupportedIssued, nativeui.ServiceResult{Status: nativeui.EffectUnsupported, Message: "Nearby peer discovery is unavailable on this device."}); r.Error != nil || lastOutcome.Status != nativeui.EffectUnsupported {
+		t.Fatalf("unsupported settlement failed: %+v %+v", r, lastOutcome)
 	}
-	unsupportedDone := unsupportedSession.ServiceResult(unsupportedIssued, nativeui.ServiceResult{
-		Status:  nativeui.EffectUnsupported,
-		Message: "Nearby peer discovery is unavailable on this device.",
-	})
-	if unsupportedDone.Error != nil || lastOutcome.Status != nativeui.EffectUnsupported {
-		t.Fatalf("unsupported settlement failed: %+v outcome=%+v", unsupportedDone, lastOutcome)
-	}
-
-	// 7. An app that did not register nearby.Definition() rejects nearby service operations.
 	unregisteredApp, err := nativeui.New("/peers", nativeui.Route{
 		Path: "/peers",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 			return nativeui.Screen{Title: "Peers", Text: "Peers", Actions: []nativeui.Action{{ID: "discover", Label: "Find"}}}, nil
 		},
-		Actions: map[string]nativeui.Handle{
-			"discover": func(context.Context, nativeui.Request) (nativeui.Result, error) {
-				op, err := nearby.Service(nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp."})
-				if err != nil {
-					return nativeui.Result{}, err
-				}
-				return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "nearby", Extension: op}}, nil
-			},
-		},
-		Services: map[string]nativeui.ServiceRespond{
-			"nearby": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
-				return nativeui.Result{}, nil
-			},
-		},
+		Actions: map[string]nativeui.Handle{"discover": handleReq(nearby.Request{Operation: nearby.Discover, ServiceType: "_gofastr._tcp."})},
+		Services: map[string]nativeui.ServiceRespond{"nearby": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+			return nativeui.Result{}, nil
+		}},
 	})
-	if err != nil {
-		t.Fatal(err)
+	mustErr(t, err)
+	if r := nativeuitest.Open(t, unregisteredApp, "/peers", "android").Action("discover", nil); r.Error == nil {
+		t.Fatalf("expected unregistered extension request to fail, got %+v", r)
 	}
-	unregisteredSession := nativeuitest.Open(t, unregisteredApp, "/peers", "android")
-	unregisteredReply := unregisteredSession.Action("discover", nil)
-	if unregisteredReply.Error == nil {
-		t.Fatalf("expected unregistered extension request to fail, got %+v", unregisteredReply)
+}
+
+func TestAndroidNearbyPolicyJVM(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	classes := t.TempDir()
+	if output, err := exec.Command(javac, "--release", "11", "-encoding", "UTF-8", "-d", classes, "NearbyPolicy.java", filepath.Join("testdata", "NearbyPolicyTest.java")).CombinedOutput(); err != nil {
+		t.Fatalf("compile NearbyPolicy.java and JVM fixture: %v\n%s", err, output)
+	}
+	output, err := exec.Command(java, "-cp", classes, "dev.gofastr.nativeui.NearbyPolicyTest").CombinedOutput()
+	mustErrIf(t, err != nil, "run NearbyPolicyTest: %v\n%s", err, output)
+	t.Logf("%s", strings.TrimSpace(string(output)))
+}
+
+func TestAndroidNearbyAdapterJVM(t *testing.T) {
+	t.Parallel()
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("JDK javac unavailable")
+	}
+	java, err := exec.LookPath("java")
+	if err != nil {
+		t.Skip("JDK java unavailable")
+	}
+	classes := t.TempDir()
+	extensions, err := renderandroid.Sources.ReadFile("Extensions.java")
+	mustErr(t, err)
+	extensionsFile := filepath.Join(classes, "Extensions.java")
+	mustErr(t, os.WriteFile(extensionsFile, extensions, 0o600))
+	stubs, err := filepath.Glob(filepath.Join("testdata", "android", "*.java"))
+	mustErr(t, err)
+	args := []string{"--release", "11", "-encoding", "UTF-8", "-d", classes,
+		"GofastrNearby.java", "NearbyPolicy.java", extensionsFile, filepath.Join("testdata", "GofastrNearbyTest.java")}
+	if output, err := exec.Command(javac, append(args, stubs...)...).CombinedOutput(); err != nil {
+		t.Fatalf("compile nearby adapter JVM fixture: %v\n%s", err, output)
+	}
+	for _, name := range []string{"queued-cancel", "stop-confirmation", "async-stop-failure", "discovery-stop-failure", "late-registration",
+		"lost-service", "subscription-retry", "expired-action", "screen-departure"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			if output, err := exec.Command(java, javacheck.JavaArgs("-cp", classes, "dev.gofastr.nativeui.GofastrNearbyTest", name)...).CombinedOutput(); err != nil {
+				t.Fatalf("run nearby adapter JVM fixture: %v\n%s", err, output)
+			}
+		})
+	}
+}
+
+func TestAndroidNearbyForegroundScopeWiring(t *testing.T) {
+	t.Parallel()
+	for source, checks := range map[string][]string{
+		"Services.java": {
+			"boolean admitted = admittedAction && foreground && !disposed;",
+			"admitted ? host.foregroundExtensionScope(owner) : null",
+			`((Extensions.ScopedServiceFactory)factory).perform(host, payload, extensionScope, completion);`,
+		},
+		"GofastrActivity.java": {
+			"owner != current || current.retired || !orientationForeground(current)",
+			"if(current != frame) endForegroundScreen();",
+			"if (!topResumed) endForegroundScreen();",
+			"foreground=false;\n        main.removeCallbacks(geofenceMaintenance);\n        endForegroundScreen();",
+			"destroyed=true; stopWatch();\n        statusBar.clearOverride();\n        endExtensionScope();",
+			"foregroundGeneration++;\n        statusBar.clearOverride();\n        endExtensionScope();",
+			"if (previous != null) previous.end();",
+			"apply(frame,response,reply,-1,WindowBrightness.INELIGIBLE",
+			"boolean admittedAction = f==current && actionGeneration==foregroundGeneration;",
+		},
+	} {
+		body, err := renderandroid.Sources.ReadFile(source)
+		mustErr(t, err)
+		for _, check := range checks {
+			mustErrLogIf(t, !strings.Contains(strings.ReplaceAll(string(body), "\r\n", "\n"), check), "%s missing foreground scope wiring %q", source, check)
+		}
+	}
+}
+
+func TestAndroidNearbyCompilesAgainstSDK(t *testing.T) {
+	t.Parallel()
+	pre := javacheck.RequireRenderer(t.Context(), t, 33)
+	classes := pre.CompileExtras(t.Context(), t, nil, "NearbyPolicy.java", "GofastrNearby.java")
+	for _, class := range []string{"GofastrNearby", "NearbyPolicy", "NearbyPolicy$Controller", "NearbyPolicy$IdGenerator"} {
+		classFile := filepath.Join(classes, "dev", "gofastr", "nativeui", class+".class")
+		if _, err := os.Stat(classFile); err != nil {
+			t.Fatalf("expected compiled class %s: %v", class, err)
+		}
 	}
 }
