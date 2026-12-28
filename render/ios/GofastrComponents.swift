@@ -1266,6 +1266,10 @@ struct MobileViewDragSource: Decodable, Equatable {
     let snapshotSource: Bool?
     let holdDelayMs: Int?
     let extractFromId: String?
+    let edgeScroll: Bool?
+    let moveLabel: String?
+    let cancelLabel: String?
+    let moveHint: String?
 }
 
 struct MobileViewDropZone: Decodable, Equatable {
@@ -1273,6 +1277,31 @@ struct MobileViewDropZone: Decodable, Equatable {
     let values: [String: String]?
     let highlightTintHex: String?
     let banner: String?
+    let positions: MobileViewDropPositions?
+}
+
+/// A drop target that takes a drop at a place among its items.
+struct MobileViewDropPositions: Decodable, Equatable {
+    let containerId: String?
+    let axis: String?
+    let indicatorHex: String?
+    let beforeLabel: String?
+    let afterLabel: String?
+}
+
+/// Opens a screen at one row or node; the same value on a refresh moves nothing.
+struct MobileScrollTo: Decodable, Equatable {
+    let id: String
+    let position: String?
+    let highlight: Bool?
+    let token: String?
+}
+
+/// Runs an action once for each page while the reader is near the top.
+struct MobileLoadEarlier: Decodable, Equatable {
+    let action: String
+    let values: [String: String]?
+    let page: String?
 }
 
 struct MobileMotionSnap: Decodable, Equatable {

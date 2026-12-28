@@ -104,6 +104,27 @@ final class DragBoard {
         return itemTop;
     }
 
+    /**
+     * Which item anchors the reading place: the topmost one that starts
+     * inside the viewport, and of several starting together the shortest,
+     * since a container's own top does not move when rows are added inside
+     * it. Without one, the lowest item that reaches into the viewport from
+     * above. tops are relative to the viewport's top. -1 when none fits.
+     */
+    static int anchorIndex(int[] tops, int[] heights, int viewportHeight) {
+        int best = -1;
+        int fallback = -1;
+        for (int i = 0; i < tops.length && i < heights.length; i++) {
+            if (heights[i] <= 0 || tops[i] >= viewportHeight || tops[i] + heights[i] <= 0) continue;
+            if (tops[i] >= -1) {
+                if (best < 0 || tops[i] < tops[best] - 1 || (Math.abs(tops[i] - tops[best]) <= 1 && heights[i] < heights[best])) best = i;
+            } else if (fallback < 0 || tops[i] > tops[fallback] || (tops[i] == tops[fallback] && heights[i] < heights[fallback])) {
+                fallback = i;
+            }
+        }
+        return best >= 0 ? best : fallback;
+    }
+
     /** The identity of a ScrollTo request; a refresh with the same key moves nothing. */
     static String scrollKey(String id, String position, boolean highlight, String token) {
         if (id == null || id.isEmpty()) return "";

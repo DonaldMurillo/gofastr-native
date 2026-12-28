@@ -473,8 +473,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
-        // A rotation or resize moves everything under a held drag: end it without a drop.
-        if (current != null && current.viewTree != null) current.viewTree.cancelDrag();
         deviceLocale.configurationChanged();
         setTheme(dark() ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         shell.setBackgroundColor(background());
@@ -769,8 +767,6 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
 
     @Override protected void onPause() {
-        // A call, the home gesture or another app ends a held drag without a drop.
-        if (current != null && current.viewTree != null) current.viewTree.cancelDrag();
         clipboardGeneration++;
         keepAwake.pause();
         leftSinceAction=true;
@@ -2241,11 +2237,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                         put(f.screen, "components", nextComps != null ? nextComps : new JSONArray());
                         f.reconcileComponents();
                     }
+                    Frame.ReadingPlace readingPlace = f.captureReadingPlace();
                     if (f.viewTree.applyPatch(patch)) {
                         f.viewRevision = nextRevision;
                         JSONObject patchedTree = f.viewTree.currentTree();
                         if (patchedTree != null) put(f.screen, "view", patchedTree);
                         if (f.shouldAutoScrollOnRefresh(f.screen.optJSONObject("composer"))) f.scrollContentToBottom();
+                        f.settleReadingPlace(readingPlace);
                         if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
                         stopWatch();
                         if (foreground && !f.busy) watch(f);
@@ -3240,6 +3238,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             };
         }
         private void renderList(JSONObject list) {
+            rowViews.clear();
             SectionedLists.RenderResult rendered=listRenderer.render(rows,list,values,new SectionedLists.Host() {
                 @Override public boolean canAct(){return GofastrActivity.this.canAct(Frame.this);}
                 @Override public boolean selectionMode(){return selectionMode;}
@@ -3302,6 +3301,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     } else if(moveUp==null && moveDown==null) {
                         TextView chevron=text("",16);chevron.setCompoundDrawables(appearance.icon("chevron",muted(),18),null,null,null);chevron.setPadding(dp(8),0,dp(12),0);chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);line.addView(chevron);
                     }
+                    rowViews.put(id,rowView);
                     return rowView;
                 }
                 @Override public void onSelectionChanged(String key,String encodedJson){values.put(key,encodedJson);revision++;}
@@ -3316,7 +3316,145 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(rendered.restoredFocus!=null)retainedFocus=rendered.restoredFocus;
             else if(rendered.hadFocusInsideList)retainedFocus=null;
         }
+        // --- Opening at an item, keeping the reading place, loading earlier content ---
+
+        final Map<String,View> rowViews=new HashMap<>();
+        String appliedScrollKey="", firedEarlierPage="";
+        long earlierRetryAt=0L;
+        android.view.ViewTreeObserver.OnScrollChangedListener earlierListener;
+
+        /** The first visible row or node of the main scroll area, and how far it is from the top of the area. */
+        final class ReadingPlace {
+            final String key; final int top;
+            ReadingPlace(String key,int top){this.key=key;this.top=top;}
+        }
+        Map<String,View> readingItems() {
+            Map<String,View> items=new HashMap<>(rowViews);
+            if(viewTree!=null) viewTree.collectNodeViews(items);
+            return items;
+        }
+        int topIn(ScrollView area,View item) {
+            int[] a=new int[2], b=new int[2];
+            area.getLocationOnScreen(a); item.getLocationOnScreen(b);
+            return b[1]-a[1]-area.getPaddingTop();
+        }
+        boolean inside(View item,View area) {
+            for(android.view.ViewParent up=item.getParent(); up instanceof View; up=up.getParent()) if(up==area) return true;
+            return false;
+        }
+        /** Null when there is no place to keep: at the very top, or at the end of an AutoScroll screen. */
+        ReadingPlace captureReadingPlace() {
+            ScrollView area=activeComposerScrollView();
+            if(this!=current || retired || area==null || !area.isLaidOut() || screen==null) return null;
+            JSONObject composer=screen.optJSONObject("composer");
+            if(composer!=null && composer.optBoolean("autoScroll",false) && isScrollNearBottom()) return null;
+            // At the very top new rows above should show, unless they are an earlier page.
+            if(area.getScrollY()<=0 && !screen.has("loadEarlier")) return null;
+            ArrayList<String> keys=new ArrayList<>(); ArrayList<View> views=new ArrayList<>();
+            for(Map.Entry<String,View> entry:readingItems().entrySet()) {
+                View item=entry.getValue();
+                if(item==null || item==area || item.getHeight()<=0 || !item.isShown() || !inside(item,area)) continue;
+                keys.add(entry.getKey()); views.add(item);
+            }
+            int[] tops=new int[views.size()], heights=new int[views.size()];
+            for(int i=0;i<views.size();i++){tops[i]=topIn(area,views.get(i));heights[i]=views.get(i).getHeight();}
+            int anchor=DragBoard.anchorIndex(tops,heights,area.getHeight()-area.getPaddingTop()-area.getPaddingBottom());
+            return anchor<0?null:new ReadingPlace(keys.get(anchor),tops[anchor]);
+        }
+        void restoreReadingPlace(ReadingPlace place) {
+            ScrollView area=activeComposerScrollView();
+            View item=place==null || area==null?null:readingItems().get(place.key);
+            if(item==null || item.getHeight()<=0 || !inside(item,area)) return;
+            int delta=topIn(area,item)-place.top;
+            if(delta!=0) area.scrollBy(0,delta);
+        }
+        String scrollToKey() {
+            JSONObject target=screen==null?null:screen.optJSONObject("scrollTo");
+            return target==null?"":DragBoard.scrollKey(target.optString("id",""),target.optString("position",""),target.optBoolean("highlight",false),target.optString("token",""));
+        }
+        /** Scrolls the ScrollTo item to the top or the center of its scroll area. An ID that is not on the screen moves nothing. */
+        boolean revealScrollTarget(JSONObject target) {
+            View item=readingItems().get(target.optString("id",""));
+            if(item==null || item.getHeight()<=0) return false;
+            ScrollView area=null;
+            for(android.view.ViewParent up=item.getParent(); up instanceof View && area==null; up=up.getParent()) if(up instanceof ScrollView) area=(ScrollView)up;
+            if(area==null) return false;
+            // Outer and sideways areas first, far enough to show it; then its own area exactly.
+            item.requestRectangleOnScreen(new android.graphics.Rect(0,0,item.getWidth(),item.getHeight()),true);
+            int viewport=area.getHeight()-area.getPaddingTop()-area.getPaddingBottom();
+            area.scrollBy(0,DragBoard.revealDelta(target.optString("position",""),topIn(area,item),item.getHeight(),viewport));
+            if(target.optBoolean("highlight",false)) highlightScrollTarget(item);
+            return true;
+        }
+        void highlightScrollTarget(View item) {
+            ColorDrawable tint=new ColorDrawable((accent()&0x00FFFFFF)|0x3D000000);
+            tint.setBounds(0,0,item.getWidth(),item.getHeight());
+            item.getOverlay().add(tint);
+            // With system animations off the tint appears and leaves without a fade.
+            if(android.os.Build.VERSION.SDK_INT>=26 && !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                item.postDelayed(()->item.getOverlay().remove(tint),1500);
+                return;
+            }
+            android.animation.ValueAnimator fade=android.animation.ValueAnimator.ofInt(0x3D,0);
+            fade.setStartDelay(800); fade.setDuration(700);
+            fade.addUpdateListener(a->{tint.setAlpha((Integer)a.getAnimatedValue());item.invalidate();});
+            fade.addListener(new android.animation.AnimatorListenerAdapter(){@Override public void onAnimationEnd(android.animation.Animator a){item.getOverlay().remove(tint);}});
+            fade.start();
+        }
+        /** True when ScrollTo holds a value this screen has not scrolled to yet. */
+        boolean hasNewScrollTo() { return !scrollToKey().equals(appliedScrollKey) && !scrollToKey().isEmpty(); }
+        /**
+         * After the content changed: before the next frame is drawn, put the reading place back,
+         * honor a new ScrollTo and ask for an earlier page when the reader is near the top.
+         */
+        void settleReadingPlace(ReadingPlace place) {
+            String key=scrollToKey();
+            JSONObject target=key.equals(appliedScrollKey) || key.isEmpty()?null:screen.optJSONObject("scrollTo");
+            appliedScrollKey=key;
+            watchEarlier();
+            if(this!=current || !scroll.isAttachedToWindow()) return;
+            android.view.ViewTreeObserver observer=scroll.getViewTreeObserver();
+            observer.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
+                @Override public boolean onPreDraw(){
+                    android.view.ViewTreeObserver live=scroll.getViewTreeObserver();
+                    if(live.isAlive()) live.removeOnPreDrawListener(this);
+                    if(retired) return true;
+                    restoreReadingPlace(place);
+                    if(target!=null) revealScrollTarget(target);
+                    checkLoadEarlier();
+                    return true;
+                }
+            });
+            scroll.invalidate();
+        }
+        void watchEarlier() {
+            if(earlierListener!=null || screen==null || !screen.has("loadEarlier")) return;
+            earlierListener=()->{ if(!retired && this==current) checkLoadEarlier(); };
+            scroll.getViewTreeObserver().addOnScrollChangedListener(earlierListener);
+        }
+        void unwatchEarlier() {
+            if(earlierListener==null) return;
+            android.view.ViewTreeObserver observer=scroll.getViewTreeObserver();
+            if(observer.isAlive()) observer.removeOnScrollChangedListener(earlierListener);
+            earlierListener=null;
+        }
+        /** Runs LoadEarlier once for each page while the reader is near the top; a refused run may try again after a pause. */
+        void checkLoadEarlier() {
+            JSONObject hook=screen==null?null:screen.optJSONObject("loadEarlier");
+            String page=hook==null?"":hook.optString("page","");
+            if(page.isEmpty() || hook.optString("action","").isEmpty() || this!=current || retired) return;
+            long now=android.os.SystemClock.uptimeMillis();
+            if(page.equals(firedEarlierPage) && (earlierRetryAt==0L || now<earlierRetryAt)) return;
+            ScrollView area=activeComposerScrollView();
+            if(area==null || !area.isLaidOut() || area.getScrollY()>dp((int)DragBoard.EARLIER_THRESHOLD_DP) || !GofastrActivity.this.canAct(this)) return;
+            firedEarlierPage=page; earlierRetryAt=0L;
+            Map<String,String> extra=JSON.values(hook.optJSONObject("values"));
+            extra.put("earlierPage",page);
+            action(this,hook.optString("action",""),extra,()->earlierRetryAt=android.os.SystemClock.uptimeMillis()+2000L);
+        }
+
         void update() {
+            ReadingPlace readingPlace=captureReadingPlace();
             if (pipIsolated) restorePictureInPictureHiddenViews();
             revealedRow=null;
             if(progressControl!=null) progressControl.update(screen.optJSONObject("progress"));
@@ -3417,6 +3555,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 scrollContentToBottom();
             }
             if(editor!=null && editor.optBoolean("restored")) { JSONObject form=screen.optJSONObject("form"),draft=form==null?null:form.optJSONObject("draft");if(draft!=null)status(draft.optString("restored")); }
+            settleReadingPlace(readingPlace);
         }
         boolean consumeInitialComposerAutoScroll() {
             JSONObject composer = screen == null ? null : screen.optJSONObject("composer");
@@ -3482,6 +3621,13 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 return false;
             }
             if (this != current && !didInitialAutoScroll) return false;
+            if (hasNewScrollTo()) {
+                // The screen names an item to open at: that wins over opening at the newest content.
+                didInitialAutoScroll = true;
+                composerAutoScrollPending = false;
+                releaseComposerSettle();
+                return false;
+            }
             boolean pending = composerAutoScrollPending;
             boolean should = composerShouldAutoScrollOnRefresh(composer, didInitialAutoScroll, pending, isScrollNearBottom());
             if (should) {
@@ -4500,7 +4646,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void suspend() { suspend(shouldPreserveVideoForPictureInPicture(this)); }
         void suspend(boolean keepVideoForPip) { componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.remask();if(revealedRow!=null)revealedRow.close();if(legacy!=null)legacy.suspend();if(video!=null && !keepVideoForPip)video.suspend();for(ComponentSlot s:components.values())s.component.suspend(); }
-        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
+        void dispose() { detachComposerScrollListener(); releaseComposerSettle(); dismissComposerTriggerUI(false); unwatchEarlier(); if(composerHeaderTree!=null){composerHeaderTree.clear();composerHeaderTree=null;} queuedViewActions.clear(); gridState.clear();keepAwake.release(this);services.ownerLost(this);componentsVisible=false;for(FormControls.SecureTextControl secure:secureControls.values())secure.clear();secureValues.clear();secureRevisions.clear();if(composerInput!=null)composerInput.setText("");composerSending=false;composerAutoScrollPending=false;composerCardMode=false;composerMultilineMode=false;composerActionModels.clear();composerActionViews.clear();composerActionsSignature="";composerHost=null;composerBar=null;composerCard=null;composerHeaderContainer=null;composerTriggerTray=null;composerTriggerList=null;composerTriggerHeader=null;composerAccessoryRow=null;composerLeadingRow=null;composerTrailingRow=null;composerDivider=null;composerInput=null;composerSend=null;main.removeCallbacks(checkpointTask);if(searchTask!=null)main.removeCallbacks(searchTask);if(routeDialog!=null){routeDialog.dismiss();routeDialog=null;}if(comboboxDialog!=null){comboboxDialog.dismiss();comboboxDialog=null;}if(viewTree!=null){viewTree.clear();viewTree=null;}if(legacy!=null)legacy.dispose();if(video!=null){video.release();video=null;}if(pipIsolated)exitPictureInPictureLayout(null);for(ComponentSlot s:components.values())s.component.dispose();components.clear(); }
     }
     private static final class ComposerTokenSpan extends android.text.style.ReplacementSpan {
         final String label;

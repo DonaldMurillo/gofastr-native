@@ -320,6 +320,13 @@ final class ViewTree {
         return root;
     }
 
+    /** Adds every mounted node's view by ID, for the reading place and ScrollTo. */
+    void collectNodeViews(Map<String, View> out) {
+        for (Map.Entry<String, MountedNode> entry : mountedById.entrySet()) {
+            out.put(entry.getKey(), entry.getValue().view);
+        }
+    }
+
     ScrollView primaryVerticalScrollView() {
         return findPrimaryVerticalScrollView(rootMounted);
     }
@@ -3287,6 +3294,9 @@ final class ViewTree {
     private Runnable boardEdgeTick = null;
     private Runnable boardRetrack = null;
     private float boardX = 0f, boardY = 0f;
+    private int boardRootWidth = 0;
+    /** While a drag is held: a call, the home gesture, a dialog or another app takes the window's focus. */
+    private android.view.ViewTreeObserver.OnWindowFocusChangeListener boardFocusWatch = null;
     /** The node picked up with its Move action, waiting for a Drop before or Drop after. */
     private MountedNode pickedUp = null;
 
@@ -3428,6 +3438,11 @@ final class ViewTree {
     private void boardBegin(JSONObject drag, Runnable retrack) {
         restorePendingPlacement(false);
         boardRetrack = retrack;
+        boardRootWidth = root.getWidth();
+        if (boardFocusWatch == null) {
+            boardFocusWatch = hasFocus -> { if (!hasFocus) cancelDrag(); };
+            root.getViewTreeObserver().addOnWindowFocusChangeListener(boardFocusWatch);
+        }
         if (drag.optBoolean("edgeScroll", false)) startEdgeScroll();
     }
 
@@ -3435,6 +3450,11 @@ final class ViewTree {
     private void boardTrack(View source, DropEntry hit, float rawX, float rawY) {
         boardX = rawX;
         boardY = rawY;
+        if (root.getWidth() != boardRootWidth) {
+            // A rotation or a resize moved everything under the finger.
+            cancelDrag();
+            return;
+        }
         DragBoard.Slot slot = hit == null ? null : slotFor(hit, source, rawX, rawY, -1, true);
         showDropLine(hit, slot, hit == null ? "" : hit.zone.optString("highlightTintHex", ""));
     }
@@ -3450,6 +3470,11 @@ final class ViewTree {
     private void boardEnd() {
         stopEdgeScroll();
         hideDropLine();
+        if (boardFocusWatch != null) {
+            android.view.ViewTreeObserver observer = root.getViewTreeObserver();
+            if (observer.isAlive()) observer.removeOnWindowFocusChangeListener(boardFocusWatch);
+            boardFocusWatch = null;
+        }
         boardRetrack = null;
     }
 

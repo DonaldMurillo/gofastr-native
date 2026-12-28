@@ -1381,7 +1381,11 @@ class ViewBoardFixture {
     static class GradientDrawable { void setColor(int c) {} void setCornerRadius(float r) {} }
     static class android {
         static class os { static class SystemClock { static long now = 1000L; static long uptimeMillis() { return now; } } }
-        static class view { interface ViewParent { ViewParent getParent(); } static class accessibility { static class AccessibilityEvent { static final int TYPE_WINDOW_CONTENT_CHANGED = 2048; } } }
+        static class view { interface ViewParent { ViewParent getParent(); }
+            static class ViewTreeObserver { interface OnWindowFocusChangeListener { void onWindowFocusChanged(boolean hasFocus); }
+                final List<OnWindowFocusChangeListener> focus = new ArrayList<>(); boolean isAlive() { return true; }
+                void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.add(l); } void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { focus.remove(l); } }
+            static class accessibility { static class AccessibilityEvent { static final int TYPE_WINDOW_CONTENT_CHANGED = 2048; } } }
     }
     static class Animator { float alpha = -1f; Animator alpha(float a) { alpha = a; return this; } Animator setDuration(long d) { return this; } void start() {} }
     static class View implements android.view.ViewParent {
@@ -1400,6 +1404,7 @@ class ViewBoardFixture {
         void sendAccessibilityEvent(int e) { events++; } void announceForAccessibility(String s) { announced.add(s); }
         boolean postOnAnimation(Runnable r) { frames.add(r); return true; } boolean removeCallbacks(Runnable r) { frames.remove(r); return true; }
         boolean canScrollVertically(int d) { return false; } boolean canScrollHorizontally(int d) { return false; } void scrollBy(int dx, int dy) {}
+        final android.view.ViewTreeObserver observer = new android.view.ViewTreeObserver(); android.view.ViewTreeObserver getViewTreeObserver() { return observer; }
     }
     static class ViewGroup extends View {
         static class LayoutParams { int width, height; LayoutParams(int w, int h) { width = w; height = h; } }
@@ -1455,6 +1460,7 @@ class ViewBoardFixture {
         View a = f.mountedById.get("card-a").view, b = f.mountedById.get("card-b").view, c = f.mountedById.get("card-c").view;
 
         // Under the finger: between b and c is before the middle of c.
+        f.boardBegin(new JSONObject("{\"payload\":\"a\"}"), () -> {});
         f.boardTrack(a, todoZone, 50, 150);
         check(f.dropLineView != null && f.dropLineView.parent == f.root, "the insertion line shows while a place is hovered");
         check(f.boardDrop(a, todoZone, "a", false, 50, 150), "a positional target takes the drop");
@@ -1469,7 +1475,7 @@ class ViewBoardFixture {
         // Its own place, from either side, sends nothing and moves nothing.
         f.layout(todo);
         check(f.boardDrop(b, todoZone, "b", false, 50, 95) && f.boardDrop(b, todoZone, "b", false, 50, 125) && f.boardDrop(c, todoZone, "c", false, 50, 399), "handled");
-        f.boardTrack(b, todoZone, 50, 95);
+        f.boardBegin(new JSONObject("{\"payload\":\"b\"}"), () -> {}); f.boardTrack(b, todoZone, 50, 95); f.boardEnd();
         check(f.sent.size() == 1 && todoStack.order().equals("a b c") && f.dropLineView == null, "a drop in place: " + f.sent.size());
 
         // An empty column takes the node with no neighbors; a refused action puts it back.
@@ -1547,6 +1553,113 @@ class ViewBoardFixture {
         check(f.root.frames.size() == 1, "a frame is requested");
         f.boardEnd(); check(f.root.frames.isEmpty() && f.boardEdgeTick == null, "and cancelled when the drag ends");
         f.boardBegin(new JSONObject("{\"payload\":\"a\"}"), () -> {}); check(f.root.frames.isEmpty(), "no edge scrolling unless the source asks"); f.boardEnd();
+        // While a drag is held, losing the window's focus (a call, the home gesture, another app) cancels it; a rotation does too.
+        int[] cancels = {0}; f.activeDrag = new ActiveDrag(false, false, 1, null, null); f.activeDrag.onCancel = () -> { cancels[0]++; f.activeDrag = null; };
+        f.boardBegin(new JSONObject("{\"payload\":\"a\"}"), () -> {}); check(f.root.observer.focus.size() == 1, "focus is watched during a drag");
+        f.root.observer.focus.get(0).onWindowFocusChanged(true); check(cancels[0] == 0, "gaining focus changes nothing");
+        f.root.observer.focus.get(0).onWindowFocusChanged(false); check(cancels[0] == 1 && f.root.observer.focus.isEmpty(), "losing focus cancels and stops watching");
+        f.activeDrag = new ActiveDrag(false, false, 1, null, null); f.activeDrag.onCancel = () -> { cancels[0]++; f.activeDrag = null; };
+        f.boardBegin(new JSONObject("{\"payload\":\"a\"}"), () -> {}); f.root.width = 800; f.boardTrack(new Named("x"), null, 10, 10);
+        check(cancels[0] == 2, "a new width under a held drag cancels it");
     }
 `+strings.Join(sections, "\n")+"\n}")
+}
+
+// The activity's reading-place code runs here against stand-ins: which row
+// anchors the place, how a refresh puts it back, when a ScrollTo is new, and
+// that LoadEarlier runs once for each page near the top.
+func TestAndroidReadingPlaceAndLoadEarlier(t *testing.T) {
+	t.Parallel()
+	activity := readAndroidSource(t, "GofastrActivity.java")
+	board := readAndroidSource(t, "DragBoard.java")
+	frame := strings.ReplaceAll(strings.Join([]string{
+		androidJavaSection(t, activity, "        /** The first visible row or node of the main scroll area", "        /** Scrolls the ScrollTo item"),
+		androidJavaSection(t, activity, "        /** True when ScrollTo holds a value", "        /**\n         * After the content changed"),
+		androidJavaSection(t, activity, "        /** Runs LoadEarlier once", "        void update() {"),
+	}, "\n"), "GofastrActivity.this", "ReadingPlaceFixture.this")
+	runAndroidJavaFixture(t, "ReadingPlaceFixture", `import java.util.*; import java.util.function.*;
+class ReadingPlaceFixture {
+`+androidJSONFixtureStubs+`    static class android { static class os { static class SystemClock { static long now = 5000L; static long uptimeMillis() { return now; } } } static class view { interface ViewParent { ViewParent getParent(); } } }
+    static class View implements android.view.ViewParent {
+        View parent; int top, height = 80; boolean shown = true;
+        public android.view.ViewParent getParent() { return parent; } int getHeight() { return height; } boolean isShown() { return shown; }
+        void getLocationOnScreen(int[] o) { o[0] = 0; o[1] = screenTop(); } int screenTop() { return parent == null ? top : parent.screenTop() + top - (parent instanceof ScrollView ? ((ScrollView) parent).scrollY : 0); }
+    }
+    static class ScrollView extends View {
+        int scrollY, paddingTop, paddingBottom; boolean laidOut = true;
+        int getScrollY() { return scrollY; } void scrollBy(int dx, int dy) { scrollY += dy; } int getPaddingTop() { return paddingTop; } int getPaddingBottom() { return paddingBottom; } boolean isLaidOut() { return laidOut; }
+    }
+    static class JSON { static Map<String, String> values(JSONObject o) { Map<String, String> r = new HashMap<>(); if (o != null) o.map.forEach((k, v) -> r.put(k, String.valueOf(v))); return r; } }
+    static class Tree { final Map<String, View> nodes = new LinkedHashMap<>(); void collectNodeViews(Map<String, View> out) { out.putAll(nodes); } }
+    Frame current; boolean canAct = true; final List<String> sent = new ArrayList<>(); final List<Map<String, String>> sentValues = new ArrayList<>(); Runnable lastRejected;
+    boolean canAct(Frame f) { return canAct && f == current; }
+    void action(Frame f, String a, Map<String, String> extra, Runnable rejected) { sent.add(a); sentValues.add(extra); lastRejected = rejected; }
+    int dp(int v) { return v; }
+    class Frame {
+        JSONObject screen = new JSONObject(); Tree viewTree; final ScrollView scroll = new ScrollView(); boolean retired, nearBottom;
+        final Map<String, View> rowViews = new LinkedHashMap<>(); String appliedScrollKey = "", firedEarlierPage = ""; long earlierRetryAt;
+        ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; }
+`+frame+`
+    }
+    Frame rows(int count) {
+        Frame f = new Frame(); current = f; f.scroll.height = 600;
+        View content = new View(); content.parent = f.scroll; content.height = count * 80;
+        for (int i = 0; i < count; i++) { View row = new View(); row.parent = content; row.top = i * 80; f.rowViews.put("r" + i, row); }
+        return f;
+    }
+    public static void main(String[] args) {
+        ReadingPlaceFixture h = new ReadingPlaceFixture();
+        Frame f = h.rows(30);
+        check(f.captureReadingPlace() == null, "at the very top there is no place to keep");
+        f.scroll.scrollY = 430;
+        Frame.ReadingPlace place = f.captureReadingPlace();
+        check(place != null && place.key.equals("r6") && place.top == 50, "the first row that starts in view: " + (place == null ? "none" : place.key + "@" + place.top));
+        // Five earlier rows arrive above: every row moves down 400 and the area scrolls by as much.
+        for (View row : f.rowViews.values()) row.top += 400;
+        f.restoreReadingPlace(place);
+        check(f.scroll.scrollY == 830 && f.topIn(f.scroll, f.rowViews.get("r6")) == 50, "rows added above leave the row where it was: " + f.scroll.scrollY);
+        // A row above grows by 37: the anchor is put back to the pixel.
+        for (int i = 6; i < 30; i++) f.rowViews.get("r" + i).top += 37;
+        f.restoreReadingPlace(place);
+        check(f.scroll.scrollY == 867, "a row above that changes height: " + f.scroll.scrollY);
+        // The anchor row is gone: nothing moves.
+        f.rowViews.remove("r6"); f.restoreReadingPlace(place); check(f.scroll.scrollY == 867, "a missing anchor moves nothing");
+        f.restoreReadingPlace(null); check(f.scroll.scrollY == 867, "no saved place");
+        // At the end of an AutoScroll screen the reader follows new content instead.
+        f.screen.put("composer", new JSONObject("{\"autoScroll\":true}")); f.nearBottom = true;
+        check(f.captureReadingPlace() == null, "following the end keeps no place");
+        f.nearBottom = false; check(f.captureReadingPlace() != null, "a reader in history keeps the place");
+        // A hidden frame, or one that is not current, keeps none.
+        h.current = null; check(f.captureReadingPlace() == null, "not the current screen"); h.current = f;
+        // With LoadEarlier the top is a place too: earlier rows land above it.
+        Frame top = h.rows(10); top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p2\",\"values\":{\"thread\":\"7\"}}"));
+        check(top.captureReadingPlace() != null && top.captureReadingPlace().key.equals("r0"), "the top row anchors when an earlier page can load");
+        // View nodes anchor the same way; a container that starts with its first child loses to the child.
+        Frame nodes = h.rows(0); nodes.viewTree = new Tree(); nodes.scroll.scrollY = 100;
+        View list = new View(); list.parent = nodes.scroll; list.top = 100; list.height = 800; nodes.viewTree.nodes.put("list", list);
+        for (int i = 0; i < 5; i++) { View n = new View(); n.parent = list; n.top = i * 160; n.height = 160; nodes.viewTree.nodes.put("m" + i, n); }
+        check(nodes.captureReadingPlace().key.equals("m0"), "innermost node: " + nodes.captureReadingPlace().key);
+
+        // ScrollTo: a value is new once.
+        check(!f.hasNewScrollTo(), "no ScrollTo");
+        f.screen.put("scrollTo", new JSONObject("{\"id\":\"r9\",\"position\":\"center\"}"));
+        check(f.hasNewScrollTo(), "a first value is new"); f.appliedScrollKey = f.scrollToKey(); check(!f.hasNewScrollTo(), "the same value on a refresh is not");
+        f.screen.put("scrollTo", new JSONObject("{\"id\":\"r9\",\"position\":\"center\",\"token\":\"2\"}")); check(f.hasNewScrollTo(), "a new token is new");
+
+        // LoadEarlier: once for each page, near the top, when the screen can act.
+        h.current = top; top.scroll.scrollY = 900; top.checkLoadEarlier(); check(h.sent.isEmpty(), "nothing away from the top");
+        top.scroll.scrollY = 120; h.canAct = false; top.checkLoadEarlier(); check(h.sent.isEmpty(), "nothing while the screen is busy");
+        h.canAct = true; top.checkLoadEarlier();
+        check(h.sent.equals(List.of("earlier")) && h.sentValues.get(0).equals(Map.of("thread", "7", "earlierPage", "p2")), "the page is asked for: " + h.sentValues);
+        top.checkLoadEarlier(); top.scroll.scrollY = 0; top.checkLoadEarlier(); check(h.sent.size() == 1, "once for each page");
+        // A refused run may try again after a pause, not at once.
+        h.lastRejected.run(); top.checkLoadEarlier(); check(h.sent.size() == 1, "no retry at once");
+        android.os.SystemClock.now += 2500; top.checkLoadEarlier(); check(h.sent.size() == 2, "one retry after the pause");
+        top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p3\"}")); top.checkLoadEarlier();
+        check(h.sent.size() == 3 && h.sentValues.get(2).equals(Map.of("earlierPage", "p3")), "the next page runs once more");
+        top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"\"}")); top.checkLoadEarlier(); check(h.sent.size() == 3, "an empty page turns the hook off");
+        top.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p4\"}")); top.retired = true; top.checkLoadEarlier(); check(h.sent.size() == 3, "a retired screen asks for nothing");
+    }
+    static `+board[strings.Index(board, "final class DragBoard"):]+`
+}`)
 }

@@ -402,6 +402,8 @@ struct MobileScreen: Decodable {
     let requires: [MobileRequirement]?
     let live: MobileLive?
     let protection: MobileScreenProtection?
+    var scrollTo: MobileScrollTo?
+    var loadEarlier: MobileLoadEarlier?
 }
 
 struct MobileScreenProtection: Decodable {
