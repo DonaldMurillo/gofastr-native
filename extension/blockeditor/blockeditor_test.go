@@ -2942,6 +2942,8 @@ func javaEscape(r rune) string {
 	return utf16Escape(r)
 }
 
+func swiftEscape(r rune) string { return fmt.Sprintf(`\u{%x}`, r) }
+
 func utf16Escape(r rune) string {
 	if r > 0xffff {
 		r -= 0x10000
