@@ -55,6 +55,20 @@
   const storageKey = (state) => state.config.draft ? 'gofastr:webview:draft:' + state.config.draft.key : '';
   const dirty = (state) => !equal(values(state.form, true), state.baseline);
   const formResult = (state, ok) => state.form.dispatchEvent(new CustomEvent('gofastr:formresult', { bubbles: true, detail: { ok } }));
+  // The runtime's leave guard compares a field with its rendered value or its
+  // value at the last formresult it saw. Ours is the baseline Go keeps, so a
+  // form that differs from it must not count as clean. While a save's outcome
+  // is unknown the baseline is too, and no form does.
+  const holdGuard = state => {
+    if (state.uncertain || dirty(state)) formResult(state, false);
+  };
+  // Components and secure fields hold input the baseline leaves out, so a form
+  // that equals it is clean only without them.
+  const releaseGuard = state => {
+    if (state.uncertain || state.root.querySelector?.('[data-gfw-component]') ||
+        Array.from(state.form.querySelectorAll('[data-gfw-field]')).some(field => components.isSecureField(field) && field.value)) return;
+    formResult(state, true);
+  };
   const removeDraft = (state) => {
     if (!storageKey(state)) return true;
     try {
@@ -69,10 +83,11 @@
     const changed = dirty(state);
     if (!changed) {
       const removed = removeDraft(state);
-      formResult(state, true);
+      releaseGuard(state);
       status(root, removed ? state.initialStatus : 'Fields restored, but the old local draft could not be removed.');
       return;
     }
+    holdGuard(state);
     if (!storageKey(state)) {
       status(root, 'Unsaved changes · save before leaving this screen');
       return;
@@ -420,7 +435,6 @@
         }
         if (dirty(state)) {
           remember(root, state);
-          formResult(state, false);
           status(root, state.config.draft?.restored || 'Unsaved draft restored.');
         }
       }
@@ -2476,7 +2490,6 @@
       }
       if (dirty(state)) {
         remember(root, state);
-        formResult(state, false);
       } else if (config.committed) {
         if (!removeDraft(state)) status(root, 'Saved, but the old local draft could not be removed.', true);
       } else if (storageKey(state) && form.dataset.gfwError !== 'true' && !state.composing.size) {
@@ -2853,6 +2866,16 @@
       if (event.target.type === 'checkbox') event.target.dataset.gfwOptionalEmpty = 'false';
       void updateQuery(root, state);
     }
+  });
+
+  // Registered after the listeners above, which return early for controls that
+  // are not part of the baseline, such as secure fields and combobox searches.
+  for (const type of ['input', 'change']) document.addEventListener(type, event => {
+    const root = event.target.closest?.('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (!state) return;
+    holdGuard(state);
+    if (components.isSecureField(event.target) && !dirty(state)) releaseGuard(state);
   });
 
   document.addEventListener('keydown', async (event) => {
@@ -3250,6 +3273,10 @@
           status(root, reply.error?.message || 'The draft changed or has a pending save. Your text is still here.', true);
           return;
         }
+        // Go allowed the leave, so no outcome is open and its baseline is the
+        // saved form, also when the reply to a save was lost.
+        state.uncertain = false;
+        state.baseline = reply.editor.baseline;
         for (const field of state.form.querySelectorAll('[data-gfw-field]')) {
           if ((field.type !== 'hidden' || components.isComboboxValueField(field)) && !components.isSecureField(field)) components.setField(field, state.baseline[field.dataset.gfwField] ?? '');
         }
@@ -3636,7 +3663,7 @@
       const removed = removeDraft(state);
       formResult(state, true);
       if (!removed) messages.push('Saved, but the old local draft could not be removed.');
-    }
+    } else if (reply.editor && !dirty(state)) releaseGuard(state);
     if (result.share) {
       const outcome = await share(root, result.share);
       messages.push(outcome.message);

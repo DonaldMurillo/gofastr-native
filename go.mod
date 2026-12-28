@@ -11,8 +11,8 @@ module github.com/DonaldMurillo/gofastr-native
 go 1.27.5
 
 require (
-	github.com/DonaldMurillo/gofastr v0.101.0
-	github.com/DonaldMurillo/gofastr-native/tui v0.7.0
+	github.com/DonaldMurillo/gofastr v0.103.0
+	github.com/DonaldMurillo/gofastr-native/tui v0.16.0
 	github.com/chromedp/cdproto v0.162.7
 	github.com/chromedp/chromedp v0.24.9
 	github.com/ebitengine/purego v0.11.3
@@ -65,7 +65,7 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

@@ -5,6 +5,44 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Upgrading
+
+- **BREAKING:** `go.mod` requires gofastr v0.103.0. A module that imports this
+  one builds with gofastr v0.103.0, whose breaking changes since v0.101.0 are
+  a new `FileManager()` method on `desktop.Shell`, for apps with their own
+  implementation, and entity event subscribers that no longer inherit the
+  writer's context marks, such as `crud.WithServerWrites`. A `BeforeCreate`,
+  `BeforeUpdate` or `BeforeDelete` hook's own HTTP status is now answered
+  instead of 400 (see gofastr's CHANGELOG and run `gofastr upgrade`). Nothing in
+  this repository implements `desktop.Shell`, subscribes to entity events or
+  registers these hooks.
+- `render/tui` requires `github.com/DonaldMurillo/gofastr-native/tui` v0.16.0.
+  Since v0.7.0 only `widget.TextArea` changed: Up on the first line moves the
+  cursor to its start and Down on the last line to its end.
+- `go.mod` requires cdproto v0.162.7, which removes
+  `page.PermissionsPolicyFeatureTools`. A module that imports `browsersim`
+  builds with that version, so its own chromedp code must stop using that name.
+  Nothing in this repository used it.
+- With gofastr v0.103.0, the open tabs of one viewer share one event stream. In
+  an app with live data, a live channel's `Join` must decide from the user, the
+  tenant and the sign-in session alone, because its answer holds for every tab
+  that shares.
+
+### Changed
+
+- WebView: a form whose edits are all undone no longer asks before a reload. It
+  can still ask on a screen with components, or while a secure field is filled.
+
+### Fixed
+
+- WebView: a reload no longer asks about a form that was just saved when the
+  action did not set `ClearDraft`, except on a screen with components. A reload
+  does ask after someone picks another combobox option.
+- WebView: when the reply to a save was lost but Go has recorded its result,
+  Discard Changes restores what was saved, and the screen's actions work again.
+
 ## v0.16.0 (2026-12-23)
 
 Calls you answer or join second now connect. Starting, answering, declining and
