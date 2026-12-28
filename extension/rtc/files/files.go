@@ -118,6 +118,9 @@ type Limits struct {
 	// AckWait is how long a sent file waits for the other side's answer
 	// after its last byte left. It defaults to two minutes.
 	AckWait time.Duration
+	// FreeSpace says how many bytes the folder's disk has free, and whether
+	// that is known. It defaults to asking the system.
+	FreeSpace func() (free int64, known bool)
 }
 
 // Phase is where the connection to the room's server stands.
@@ -401,6 +404,9 @@ func Join(cfg Config) (*Room, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.Limits.FreeSpace != nil {
+		store.free = cfg.Limits.FreeSpace
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &Room{
 		cfg:    cfg,
@@ -478,7 +484,7 @@ func (r *Room) Resume() {
 	r.mu.Lock()
 	r.paused = false
 	r.mu.Unlock()
-	r.do(func() { r.refresh(false) })
+	r.do(r.refresh)
 	r.touch()
 }
 
@@ -487,7 +493,7 @@ func (r *Room) Resume() {
 // looks for new paths to the other devices. Running transfers go on when a
 // path is found before Limits.LinkGrace is over.
 func (r *Room) NetworkChanged() {
-	r.do(func() { r.refresh(true) })
+	r.do(r.refresh)
 }
 
 func (r *Room) do(task func()) {

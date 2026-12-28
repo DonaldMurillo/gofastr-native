@@ -23,12 +23,15 @@ const (
 	offerFallback   = 3 * time.Second
 	tickEvery       = 500 * time.Millisecond
 	slowAfter       = 10 * time.Second
-	staleOffer      = 10 * time.Second
+	staleOffer      = 5 * time.Second
 	awayGrace       = 10 * time.Second
 	// frozenGap is a pause in the room's own clock that only a stopped
 	// process explains.
 	frozenGap = 5 * time.Second
 	maxBars   = 256
+	// readersPerLink is how many files are read at once for one peer. Each
+	// holds one frame in memory.
+	readersPerLink = 8
 )
 
 type peer struct {
@@ -53,27 +56,31 @@ type link struct {
 	peerID string
 	pc     *webrtc.PeerConnection
 	dc     *webrtc.DataChannel
-	wake   chan struct{}
+	slots  chan struct{}
 	gone   chan struct{}
 	once   sync.Once
+
+	wakeMu sync.Mutex
+	wake   chan struct{}
 
 	// Guarded by Room.mu.
 	state   Link
 	reason  string
 	relayed bool
 	open    bool
-	out     []*transfer
 	in      map[uint32]*transfer
-	next    int
 	strays  int
 	dropped map[uint32]bool
 
 	// Owned by the run goroutine.
-	since     time.Time
-	downSince time.Time
-	offeredAt time.Time
-	connected bool
-	everOpen  bool
+	since         time.Time
+	downSince     time.Time
+	offeredAt     time.Time
+	connected     bool
+	everOpen      bool
+	remoteOfferAt time.Time
+	// owesOffer is an offer that waits for the server to come back.
+	owesOffer, owesRestart bool
 }
 
 func (l *link) wasOpen() bool { return l.everOpen }
@@ -83,11 +90,19 @@ func (l *link) close() {
 	_ = l.pc.Close()
 }
 
+// low is closed the next time the channel has room again, or something
+// else changed for the link's senders.
+func (l *link) low() <-chan struct{} {
+	l.wakeMu.Lock()
+	defer l.wakeMu.Unlock()
+	return l.wake
+}
+
 func (l *link) poke() {
-	select {
-	case l.wake <- struct{}{}:
-	default:
-	}
+	l.wakeMu.Lock()
+	close(l.wake)
+	l.wake = make(chan struct{})
+	l.wakeMu.Unlock()
 }
 
 type signalingConn struct {
@@ -193,6 +208,11 @@ func (r *Room) connect() {
 				text, closed, readErr := conn.ReadText()
 				if readErr != nil {
 					code, err = closed, readErr
+					if code >= 4100 && code < 5000 {
+						err = fmt.Errorf("the server answered with status %d", code-4000)
+					} else if code != 1006 {
+						err = fmt.Errorf("the server closed the connection with code %d", code)
+					}
 					break
 				}
 				if message := rtcroom.Decode(text); message != nil {
@@ -284,7 +304,9 @@ func (r *Room) receive(message *rtcroom.Message) {
 		r.mu.Unlock()
 		r.roster(p.Peers)
 		for _, known := range r.peersNow() {
-			if !known.link.connected {
+			if l := known.link; l.owesOffer {
+				r.offer(known, l.owesRestart)
+			} else if !l.connected && l.everOpen {
 				r.recoverLink(known, false)
 			}
 		}
@@ -368,7 +390,11 @@ func (r *Room) add(info rtcroom.PeerInfo) {
 			// The peer joined again. A new ICE round tells whether it kept
 			// its side of the connection: an answer from another one has
 			// another fingerprint, and then this side starts over too.
-			r.offer(known, true)
+			if known.link.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer {
+				r.resend(known)
+			} else {
+				r.offer(known, true)
+			}
 		}
 		return
 	}
@@ -378,7 +404,7 @@ func (r *Room) add(info rtcroom.PeerInfo) {
 		if len(r.rejoins) >= maxBars {
 			clear(r.rejoins)
 		}
-		churn = &bucket{burst: 6, perSecond: 0.1}
+		churn = &bucket{burst: 10, perSecond: 0.2}
 		r.rejoins[info.ID] = churn
 	}
 	if !churn.take(now) {
@@ -393,7 +419,9 @@ func (r *Room) add(info rtcroom.PeerInfo) {
 	if full {
 		return
 	}
-	p := &peer{info: info, signals: bucket{burst: 256, perSecond: 32}}
+	// A negotiation is an offer or answer and a few dozen candidates. The
+	// room's server lets a socket send far more before it cuts it off.
+	p := &peer{info: info, signals: bucket{burst: 128, perSecond: 16}}
 	l, err := r.open(p)
 	if err != nil {
 		return
@@ -426,20 +454,29 @@ func (r *Room) leave(id string) {
 	if p == nil {
 		return
 	}
-	r.mu.Lock()
-	busy := false
-	for _, t := range r.order {
-		busy = busy || t.live() && t.link == p.link && t.status == Active
-	}
-	if busy && p.link.connected {
-		// Only the peer's connection to the server is gone. The files
-		// between the two devices go on.
+	if r.busy(p.link) {
+		// Maybe only the peer's connection to the server is gone. The files
+		// between the two devices go on, and tick ends them if the path
+		// between the devices is gone too.
+		r.mu.Lock()
 		p.away = true
 		r.mu.Unlock()
+		r.touch()
 		return
 	}
-	r.mu.Unlock()
 	r.drop(p, "the device left the room")
+}
+
+// busy reports whether a file is on its way over l.
+func (r *Room) busy(l *link) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, t := range r.order {
+		if t.status == Active && t.link == l {
+			return true
+		}
+	}
+	return false
 }
 
 // drop forgets a peer and ends its transfers.
@@ -498,7 +535,7 @@ func (r *Room) open(p *peer) (*link, error) {
 	}
 	l := &link{
 		peerID: p.info.ID, pc: pc, dc: dc,
-		wake: make(chan struct{}, 1), gone: make(chan struct{}),
+		wake: make(chan struct{}), gone: make(chan struct{}), slots: make(chan struct{}, readersPerLink),
 		state: LinkOpening, in: map[uint32]*transfer{}, dropped: map[uint32]bool{},
 		since: time.Now(),
 	}
@@ -558,7 +595,6 @@ func (r *Room) opened(p *peer, l *link) {
 	l.open, l.state, l.reason = true, LinkReady, ""
 	r.mu.Unlock()
 	r.path(l)
-	r.senders.Go(func() { r.sender(l) })
 	r.pump(l)
 	r.touch()
 }
@@ -616,8 +652,8 @@ func (r *Room) connection(p *peer, l *link, state webrtc.PeerConnectionState) {
 				r.drop(p, "the connection to the device was lost")
 				return
 			}
-			r.recoverLink(p, false)
 		}
+		r.recoverLink(p, false)
 	}
 	r.touch()
 }
@@ -660,30 +696,54 @@ func (r *Room) path(l *link) {
 // on it goes on. The polite side first gives the other a moment to offer.
 func (r *Room) recoverLink(p *peer, now bool) {
 	l := p.link
-	again := func() {
-		if r.peer(p.info.ID) != p || p.link != l || l.connected {
-			return
+	if !r.yields(p.info) || now {
+		if !l.connected {
+			r.offer(p, true)
 		}
-		r.offer(p, true)
-	}
-	if r.yields(p.info) && !now {
-		time.AfterFunc(offerFallback, func() { r.do(again) })
 		return
 	}
-	again()
+	time.AfterFunc(offerFallback, func() {
+		r.do(func() {
+			// A peer that offers by itself is left to it.
+			if r.peer(p.info.ID) == p && p.link == l && !l.connected && time.Since(l.remoteOfferAt) > 4*offerFallback {
+				r.offer(p, true)
+			}
+		})
+	})
 }
 
 func (r *Room) offer(p *peer, restartICE bool) {
 	l := p.link
+	if r.conn == nil {
+		// Nobody can carry the offer now, and an offer with new ICE
+		// credentials that never arrives would cut the working path. It is
+		// made when the server is back.
+		l.owesOffer, l.owesRestart = true, l.owesRestart || restartICE
+		return
+	}
 	if l.pc.SignalingState() != webrtc.SignalingStateStable {
 		return
 	}
+	l.owesOffer, l.owesRestart = false, false
 	offer, err := l.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: restartICE})
 	if err != nil || l.pc.SetLocalDescription(offer) != nil {
 		return
 	}
 	l.offeredAt = time.Now()
 	r.signal(p.info.ID, "offer", map[string]any{"sdp": l.pc.LocalDescription()})
+}
+
+// resend sends an offer again that has no answer yet. The stack cannot take
+// an offer back, and the first one may have gone to a socket the peer had
+// already left.
+func (r *Room) resend(p *peer) {
+	l := p.link
+	pending := l.pc.PendingLocalDescription()
+	if pending == nil || l.pc.SignalingState() != webrtc.SignalingStateHaveLocalOffer || r.conn == nil {
+		return
+	}
+	l.offeredAt = time.Now()
+	r.signal(p.info.ID, "offer", map[string]any{"sdp": pending})
 }
 
 func (r *Room) relayed(from, kind string, data json.RawMessage) {
@@ -757,21 +817,21 @@ func (r *Room) answer(p *peer, offer webrtc.SessionDescription) {
 	// old one here cannot take.
 	remote := l.pc.RemoteDescription()
 	restarted := remote != nil && rtcroom.Fingerprint(remote.SDP) != rtcroom.Fingerprint(offer.SDP)
-	switch {
-	case restarted, busy && remote == nil:
+	if restarted || busy {
+		// The stack cannot take an offer back, so a polite side that offered
+		// at the same moment starts over with a new connection.
+		reason := "the other device started over"
+		if !restarted && remote != nil {
+			reason = "both devices repaired the connection at the same moment"
+		}
 		pending := p.pending
-		if !r.replace(p, "the other device started over") {
+		if !r.replace(p, reason) {
 			return
 		}
 		p.pending, p.sawRemote = pending, true
 		l = p.link
-	case busy:
-		// Both offered a new path at once. This side gives way and keeps
-		// the connection, with the transfers on it.
-		if l.pc.SetLocalDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeRollback}) != nil {
-			return
-		}
 	}
+	l.remoteOfferAt = time.Now()
 	if l.pc.SetRemoteDescription(offer) != nil {
 		return
 	}
@@ -783,8 +843,11 @@ func (r *Room) answer(p *peer, offer webrtc.SessionDescription) {
 	r.signal(p.info.ID, "answer", map[string]any{"sdp": l.pc.LocalDescription()})
 }
 
-// refresh runs after the app came back or the network changed.
-func (r *Room) refresh(everyLink bool) {
+// refresh runs after the app came back or the network changed. It joins the
+// room anew. The devices that stayed see that and look for a new path to
+// this one, on the connection they have, so what runs on it goes on. Only
+// one side may do that: two offers at once would cost the connection.
+func (r *Room) refresh() {
 	if r.conn != nil {
 		// The socket may be dead without a sign. A new one tells.
 		go r.conn.socket.CloseImmediate()
@@ -793,14 +856,6 @@ func (r *Room) refresh(everyLink bool) {
 	select {
 	case r.kick <- struct{}{}:
 	default:
-	}
-	for _, p := range r.peersNow() {
-		if everyLink || !p.link.connected {
-			if p.link.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer {
-				_ = p.link.pc.SetLocalDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeRollback})
-			}
-			r.offer(p, true)
-		}
 	}
 }
 
@@ -811,7 +866,7 @@ func (r *Room) tick() {
 	frozen := now.Round(0).Sub(r.lastTick.Round(0))
 	r.lastTick = now
 	if frozen > frozenGap {
-		r.refresh(false)
+		r.refresh()
 	}
 	for _, p := range r.peersNow() {
 		l := p.link
@@ -832,6 +887,14 @@ func (r *Room) tick() {
 			}
 			continue
 		default:
+		}
+		if now.Sub(l.offeredAt) > staleOffer {
+			r.resend(p)
+		}
+		if p.away && !r.busy(l) {
+			// The last file with a peer that left the room is through.
+			r.drop(p, "the device left the room")
+			continue
 		}
 		if l.connected {
 			r.path(l)
@@ -866,11 +929,7 @@ func (r *Room) tick() {
 			}
 		}
 		// An offer whose answer was lost would hold every later one back.
-		if l.pc.SignalingState() == webrtc.SignalingStateHaveLocalOffer && now.Sub(l.offeredAt) > staleOffer && r.conn != nil {
-			if l.pc.SetLocalDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeRollback}) == nil {
-				r.offer(p, l.pc.RemoteDescription() != nil)
-			}
-		}
+
 	}
 	r.progress(now)
 }
