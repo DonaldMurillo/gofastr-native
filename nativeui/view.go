@@ -534,7 +534,7 @@ const (
 // send a plain drop.
 type DropPositions struct {
 	// ContainerID names the descendant of the target whose children are the
-	// items. Empty means the target itself.
+	// items. Empty means the target itself, which then needs an ID.
 	ContainerID string `json:"containerId,omitempty"`
 	// Axis is the direction the items run in: "" or "vertical", or
 	// "horizontal".
@@ -975,6 +975,10 @@ func validateViewTreeWithCount(root View, actions map[string]Handle, componentID
 		if node.Gestures != nil {
 			if err := validateViewGestures(*node.Gestures, actions); err != nil {
 				return err
+			}
+			// Native renderers find the items through a node ID.
+			if drop := node.Gestures.DropTarget; drop != nil && drop.Positions != nil && drop.Positions.ContainerID == "" && node.ID == "" {
+				return errors.New("nativeui: dropTarget positions need an id on the target or a containerId")
 			}
 			if err := validateGestureLocalMutations(*node.Gestures, scopes); err != nil {
 				return err
