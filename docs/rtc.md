@@ -64,6 +64,7 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `StartVideo` / `CanEndAll` / `OfflineMode` | `startVideo` / `canEndAll` / `offlineMode` | Boolean flags. |
 | `Outgoing` | `outgoing` | The viewer started this call. While it rings, the stage offers **Join** instead of **Answer** and **Decline**. |
 | `JoinToken` | `joinToken` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
+| `ScreenShare` | `screenShare` | Boolean, off by default. Adds the share control. See [Screen sharing](#screen-sharing). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
 
@@ -164,6 +165,139 @@ a different screen once the call is over. The room closes the connection with co
 stage then says so. It releases the microphone and camera whenever signaling
 closes for good, also when reconnecting gave up.
 
+## Screen sharing
+
+Set `Session.ScreenShare` to let the person share their screen. Without it no
+adapter shows a control, so existing apps do not change.
+
+```go
+session.ScreenShare = true
+```
+
+| Adapter | What is shared | What the build needs |
+| --- | --- | --- |
+| Native Android | The whole screen, through MediaProjection. | `--android-screen-share` |
+| UIKit | This app only, through ReplayKit. The control reads **Share this app**. | Nothing more |
+| WebView | What the browser's `getDisplayMedia` offers. | A browser that has it |
+
+Where sharing is not possible the control is not shown: an Android app built
+without the flag, a simulator without ReplayKit capture, and the WebView of an
+Android or iOS app, which has no `getDisplayMedia`.
+
+The rooms are those of GoFastr's `battery/rtc`, and phones behave like its
+browser client:
+
+- One video track is on the wire: the screen while sharing, else the camera,
+  else none. The screen takes the camera's place with `replaceTrack`, and with
+  remove and add where that fails.
+- The status is exactly `{"muted":bool,"video":bool,"sharing":bool}`. `video`
+  means the camera is on and `sharing` means the screen is shared. Earlier
+  versions also sent `screen` and `speaking`, which nobody read.
+- The camera rests while the screen is shared and comes back after a stop if it
+  was on. Its button is disabled meanwhile.
+
+While sharing, the dock reads **Stop sharing** and a banner says that others see
+the screen. Sharing also stops when the system's own control stops it, when the
+call ends or closes, when the app turns `ScreenShare` off, and when the stage is
+removed.
+
+### Android
+
+`--android-screen-share` adds to the manifest, and only then:
+`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION` and
+`FOREGROUND_SERVICE_MICROPHONE`, the service
+`dev.gofastr.rtc.GofastrRTCScreen$CaptureService` with type
+`mediaProjection|microphone`, and the translucent
+`GofastrRTCScreen$ConsentActivity`. The service and activity are declared only
+when the app also compiles `gofastr.rtc/v1`.
+
+- The system asks for consent each time. On Android 14 and later the request is
+  for the whole display, the foreground service starts before the projection,
+  and its callback is registered before the virtual display. A projection is
+  used once.
+- The service shows a notification with **Stop sharing** for as long as it runs.
+  The microphone type is added when the app holds `RECORD_AUDIO`, so the others
+  still hear the person behind another app.
+- The media engine is a hidden WebView without `getDisplayMedia`. The service
+  draws the screen into an `ImageReader`, encodes JPEG on its own thread and
+  keeps one frame for the engine. The engine page takes it through its script
+  bridge, draws it on a canvas and sends the canvas as the video track (a
+  `MediaStreamTrackGenerator` where the WebView has one, else
+  `canvas.captureStream`).
+- Limits: at most 1280 pixels on the longest side (`MaxScreenShareEdge`), 8
+  frames a second (`MaxScreenShareFPS`) and 512 KiB a frame
+  (`MaxScreenShareFrameBytes`), tried at JPEG quality 60 and then 35. There is no
+  queue: a frame that comes early, or while the engine still has the one
+  before, is dropped, and a newer frame replaces a waiting one. Memory is two
+  bitmaps of the frame size, one encoded frame and one base64 copy.
+- Turning the phone, or a resize of the captured content on Android 14, resizes
+  the virtual display.
+- A running share keeps the call when the app is paused, because sharing is for
+  showing another app. So does the consent dialog, which also pauses the app,
+  for at most a minute. Every other pause still ends the call. When a share
+  ends while the app is behind another one, the call ends as it would have.
+  A join token is still not used in the background.
+
+### iOS
+
+ReplayKit's in-app capture gives the frames of this app while it is in front.
+They take the same path as on Android, with the same limits, and the share ends
+when the app goes to the background, as the call does.
+
+Sharing the whole screen is not built. It needs a broadcast upload extension,
+which runs in its own process with about 50 MB of memory and can reach the app
+only through an App Group. The stage's media engine is a `WKWebView` in the
+app, so the app would have to stay running behind other apps, take each frame
+from the App Group and hand it to the page. Today the stage releases the engine
+when the app enters the background, and whether WebKit keeps a page running,
+capturing the microphone and encoding video there is not something a build or
+a simulator can show. It needs a run on a phone before it can be offered.
+
+### Watching
+
+When someone else shares (`sharing` in their status), all three adapters show
+their picture whole (`object-fit: contain`), never mirrored, in the largest
+tile, with a caption such as "Sam is sharing their screen". The stage says so
+once in its notice, which is a live region. Pinch to zoom up to four times, drag
+to move, double tap to zoom in and out. The WebView adapter also has **Zoom in**
+and **Zoom out** buttons. The picture follows the stage when the phone is turned.
+In the native adapters the shared screen replaces the other camera tiles while
+it is shown.
+
+## Choosing the microphone
+
+The stage lists the microphones by name, marks the one in use and switches
+during a call. The call stays up and someone who is muted stays muted. With one
+microphone there is no control. The choice is kept on the phone for the next
+call. If the chosen microphone is gone, the call uses the default one and says
+"The microphone you chose is not available. Using the default microphone."
+Listing never opens a microphone.
+
+- **WebView**: `enumerateDevices` and a `deviceId` constraint; the new track
+  replaces the old one on every connection. A browser gives names only after
+  the person has allowed the microphone once, so before that there is nothing
+  to choose until they join. The choice is in `localStorage`.
+- **Android**: from Android 12 the communication devices
+  (`getAvailableCommunicationDevices`, `setCommunicationDevice`); before that
+  the inputs, with Bluetooth through `startBluetoothSco`. Before Android 12 a
+  plugged headset always takes the call, so the phone is not offered beside it.
+  The speaker belongs to the phone: turning it on uses the phone's microphone,
+  and choosing a headset turns it off. The choice is in the app's preferences.
+- **iOS**: `AVAudioSession.availableInputs` and `setPreferredInput`. iOS lists
+  inputs only while the audio session has a recording category. The stage sets
+  that when the person joins and not before, because the app's other sound
+  would move to the earpiece. So the control shows before joining only if the
+  session already records, as after an earlier call. The choice is in
+  `UserDefaults` and is applied when the call starts.
+
+## Older and newer sides
+
+`Block` and the Go validation reject unknown payload fields. The adapters do
+not: an adapter from before `screenShare` ignores it and shows no control, and
+a new adapter with an older Go side gets no `screenShare` and shows none. A
+phone on the earlier status still works with a new one: it reads `sharing`, and
+a new phone reads both `sharing` and the earlier `screen`.
+
 ## Runtime bounds
 
 All three adapters and the Go signaling client enforce fixed upper bounds:
@@ -180,6 +314,9 @@ All three adapters and the Go signaling client enforce fixed upper bounds:
 
 ## OS permissions and build flags
 
+- **Screen sharing on Android** needs `--android-screen-share`; see
+  [Screen sharing](#android). An app built without it declares none of its
+  permissions, service or activity.
 - **Android (`gofastr-native.extension.json`)**: declares
   `android.permission.RECORD_AUDIO`, `android.permission.CAMERA`,
   `android.permission.MODIFY_AUDIO_SETTINGS`, and `android.permission.INTERNET`.
@@ -213,8 +350,14 @@ All three adapters and the Go signaling client enforce fixed upper bounds:
   intentionally omits the Speaker/Earpiece button because standard browser
   WebViews do not expose native earpiece/speaker audio routing controls.
 
+The share control, its banner and the microphone control have labels on all
+three adapters, announce their changes, and follow the font size setting (the
+two UIKit controls use Dynamic Type; the WebView ones use `rem`; the Android
+ones use `sp`).
+
 Live iOS Simulator, Android emulator, physical device, camera/microphone prompt,
-live WebRTC media, VoiceOver, and TalkBack runs have not yet been executed; see
+live WebRTC media on a phone, screen capture, VoiceOver, and TalkBack runs have
+not yet been executed; see
 [project status](design/status.md).
 
 ## Unsupported renderers
