@@ -273,6 +273,7 @@ func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
 		return `(() => { const f = ` + field(key) + `; f.focus(); f.value = ` + strconv.Quote(text) + `; for (const type of ['input', 'change']) f.dispatchEvent(new Event(type, { bubbles: true })); })()`
 	}
 	unsaved := asks + ` && document.querySelector('[data-gfw-status]').textContent.startsWith('Unsaved changes')`
+	const clean = `!document.querySelector('[data-gfw-status]').textContent.startsWith('Unsaved changes')`
 	tap := field("alerts") + `.click()`
 	save := `document.querySelector('button[form="gfw-form"][value="save"]').click()`
 	option := func(label string) string {
@@ -290,9 +291,10 @@ func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
 			{"cleared secure field", [][2]string{{typed("pin", "1"), asks}, {tap, unsaved}, {tap, unsaved}, {typed("pin", ""), unsaved}}},
 			{"picked combobox option", [][2]string{{`document.querySelector('[data-gfw-combobox-input]').click()`, option("UTC")}, {option("UTC") + `.click()`, unsaved},
 				{`document.querySelector('[data-gfw-combobox-input]').click()`, option("None")}, {option("None") + `.click()`, `!(` + asks + `)`}}},
+			{"undone edit beside a secure field", [][2]string{{typed("pin", "1"), asks}, {typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}}},
 			{"component edit", [][2]string{{`(() => { const c = document.createElement('div'); c.dataset.gfwComponent = 'note'; c.contentEditable = 'true';
 				document.querySelector('[data-gfw-form]').append(c); c.dispatchEvent(new Event('input', { bubbles: true })); })()`, asks},
-				{typed("title", "B"), unsaved}, {save, stored + ` && ` + asks}}},
+				{typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}, {typed("title", "B"), unsaved}, {save, stored + ` && ` + asks}}},
 			{"undone edit", [][2]string{{typed("title", "B"), unsaved}, {typed("title", "A"), `!(` + asks + `)`}}},
 			{"undone edit after a save", [][2]string{{typed("title", "B"), unsaved}, {save, saved}, {typed("title", "C"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
 		} {
