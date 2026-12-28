@@ -24,7 +24,10 @@ const (
 	tickEvery       = 500 * time.Millisecond
 	slowAfter       = 10 * time.Second
 	staleOffer      = 5 * time.Second
-	awayGrace       = 10 * time.Second
+	// politeWait is longer than staleOffer, so an offer of the other side
+	// that was lost arrives again before the polite side makes its own.
+	politeWait = 8 * time.Second
+	awayGrace  = 10 * time.Second
 	// frozenGap is a pause in the room's own clock that only a stopped
 	// process explains.
 	frozenGap = 5 * time.Second
@@ -80,10 +83,8 @@ type link struct {
 	everOpen      bool
 	remoteOfferAt time.Time
 	// owesOffer is an offer that waits for the server to come back.
-	owesOffer, owesRestart bool
+	owesOffer bool
 }
-
-func (l *link) wasOpen() bool { return l.everOpen }
 
 func (l *link) close() {
 	l.once.Do(func() { close(l.gone) })
@@ -304,10 +305,17 @@ func (r *Room) receive(message *rtcroom.Message) {
 		r.mu.Unlock()
 		r.roster(p.Peers)
 		for _, known := range r.peersNow() {
-			if l := known.link; l.owesOffer {
-				r.offer(known, l.owesRestart)
-			} else if !l.connected && l.everOpen {
-				r.recoverLink(known, false)
+			l := known.link
+			owed := l.owesOffer
+			l.owesOffer = false
+			switch {
+			case l.connected && !owed:
+			case l.pc.RemoteDescription() == nil:
+				r.start(known)
+			default:
+				// This side just joined anew, so it sorts last and waits:
+				// the devices that stayed look for the new path.
+				r.recoverLink(known)
 			}
 		}
 	case "roster":
@@ -642,7 +650,7 @@ func (r *Room) connection(p *peer, l *link, state webrtc.PeerConnectionState) {
 		}
 		r.mu.Unlock()
 		if state == webrtc.PeerConnectionStateFailed {
-			if !l.wasOpen() {
+			if !l.everOpen {
 				// Never connected: there is no path, and the search goes on.
 				r.mu.Lock()
 				l.state, l.reason = LinkBlocked, r.noPath()
@@ -653,7 +661,7 @@ func (r *Room) connection(p *peer, l *link, state webrtc.PeerConnectionState) {
 				return
 			}
 		}
-		r.recoverLink(p, false)
+		r.recoverLink(p)
 	}
 	r.touch()
 }
@@ -693,19 +701,21 @@ func (r *Room) path(l *link) {
 }
 
 // recoverLink looks for a new path on the same connection, so that what runs
-// on it goes on. The polite side first gives the other a moment to offer.
-func (r *Room) recoverLink(p *peer, now bool) {
+// on it goes on. The stack cannot take an offer back, so two offers at once
+// would cost the connection. Only the side that sorts first acts at once.
+// The polite side waits longer than a lost offer takes to be sent again, and
+// offers only when the other side stayed silent.
+func (r *Room) recoverLink(p *peer) {
 	l := p.link
-	if !r.yields(p.info) || now {
+	if !r.yields(p.info) {
 		if !l.connected {
 			r.offer(p, true)
 		}
 		return
 	}
-	time.AfterFunc(offerFallback, func() {
+	time.AfterFunc(politeWait, func() {
 		r.do(func() {
-			// A peer that offers by itself is left to it.
-			if r.peer(p.info.ID) == p && p.link == l && !l.connected && time.Since(l.remoteOfferAt) > 4*offerFallback {
+			if r.peer(p.info.ID) == p && p.link == l && !l.connected && time.Since(l.remoteOfferAt) > politeWait {
 				r.offer(p, true)
 			}
 		})
@@ -716,15 +726,15 @@ func (r *Room) offer(p *peer, restartICE bool) {
 	l := p.link
 	if r.conn == nil {
 		// Nobody can carry the offer now, and an offer with new ICE
-		// credentials that never arrives would cut the working path. It is
-		// made when the server is back.
-		l.owesOffer, l.owesRestart = true, l.owesRestart || restartICE
+		// credentials that never arrives would cut the working path. The
+		// next snapshot decides who offers.
+		l.owesOffer = true
 		return
 	}
 	if l.pc.SignalingState() != webrtc.SignalingStateStable {
 		return
 	}
-	l.owesOffer, l.owesRestart = false, false
+	l.owesOffer = false
 	offer, err := l.pc.CreateOffer(&webrtc.OfferOptions{ICERestart: restartICE})
 	if err != nil || l.pc.SetLocalDescription(offer) != nil {
 		return
@@ -866,6 +876,7 @@ func (r *Room) tick() {
 	frozen := now.Round(0).Sub(r.lastTick.Round(0))
 	r.lastTick = now
 	if frozen > frozenGap {
+		r.wokeAt = now
 		r.refresh()
 	}
 	for _, p := range r.peersNow() {
@@ -888,6 +899,7 @@ func (r *Room) tick() {
 			continue
 		default:
 		}
+		// An offer whose answer was lost would hold every later one back.
 		if now.Sub(l.offeredAt) > staleOffer {
 			r.resend(p)
 		}
@@ -914,13 +926,16 @@ func (r *Room) tick() {
 		}
 		if lost > r.cfg.Limits.LinkGrace {
 			reason := "the connection to the device was lost"
-			if frozen > frozenGap {
+			if !r.wokeAt.IsZero() && now.Sub(r.wokeAt) < 2*r.cfg.Limits.LinkGrace {
 				reason = "the app was stopped in the background and the connection was lost"
 			}
 			r.mu.Lock()
 			ended := r.endLinkLocked(l, reason, endRunning)
 			if l.state != LinkBlocked {
 				l.state, l.reason = LinkBlocked, r.noPath()
+				if l.everOpen {
+					l.reason = "the connection to the device was lost and has not come back yet"
+				}
 				r.touch()
 			}
 			r.mu.Unlock()
@@ -928,8 +943,6 @@ func (r *Room) tick() {
 				t.release(r.store)
 			}
 		}
-		// An offer whose answer was lost would hold every later one back.
-
 	}
 	r.progress(now)
 }

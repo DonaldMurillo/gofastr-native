@@ -22,7 +22,9 @@ import (
 	"github.com/pion/logging"
 	"github.com/pion/webrtc/v4"
 
+	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc/files"
+	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr/battery/rtc"
 	"github.com/DonaldMurillo/gofastr/core/router"
 )
@@ -40,7 +42,7 @@ type server struct {
 func newServer(t *testing.T, ice ...rtc.ICEServer) *server {
 	t.Helper()
 	s := &server{ice: ice}
-	signaler := rtc.New(rtc.Config{Path: "/rtc/signal", MaxPeers: 6, ICEServers: ice, Authorize: func(q *http.Request) (rtc.Join, error) {
+	signaler := rtc.New(rtc.Config{Path: "/rtc/signal", MaxPeers: 24, ICEServers: ice, Authorize: func(q *http.Request) (rtc.Join, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.status != 0 {
@@ -475,7 +477,7 @@ func TestManyFilesAndSeveralDevicesAtOnce(t *testing.T) {
 	ada, bo, cy := s.join(t, "ada"), s.join(t, "bo"), s.join(t, "cy")
 	ready(t, ada, bo, cy)
 	sizes := []int{0, 1, files.ChunkBytes - 1, files.ChunkBytes, files.ChunkBytes + 1, 3*files.ChunkBytes + 17, 0, 500_000}
-	for len(sizes) < files.MaxOpenOffers+4 {
+	for len(sizes) < 100 {
 		sizes = append(sizes, 1000+len(sizes))
 	}
 	var sources []files.Source
@@ -1056,7 +1058,7 @@ func TestLeftoversOfAKilledAppAreCleaned(t *testing.T) {
 	offer := accept(t, bo, 1)
 	moving(t, bo, offer.ID)
 	running := listDir(t, dir)
-	dead := []string{".run-0123456789abcdef.lock", ".part-0123456789abcdef-aaaa", ".part-0123456789abcdef-bbbb"}
+	dead := []string{".run-0123456789abcdef.lock", ".part-0123456789abcdef-aaaa", ".part-0123456789abcdef-bbbb", ".part-ffffffffffffffff-cccc"}
 	for _, name := range append(dead, "kept.txt") {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
@@ -1181,4 +1183,154 @@ func TestASlowReceiverHoldsTheSenderBack(t *testing.T) {
 // quiet keeps the test's own packet switch from logging the cuts it makes.
 func quiet() logging.LeveledLogger {
 	return (&logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: logging.LogLevelDisabled}).NewLogger("")
+}
+
+// TestAPickedFileIsSentAndAReceivedOneIsExported moves a file the way a
+// phone app does: the picker's bytes come in through the file bridge in
+// pieces, the handle is sent, and the received file leaves through the
+// bridge again, as StreamExport does. RTCFILES_BIG sets the size in MiB.
+func TestAPickedFileIsSentAndAReceivedOneIsExported(t *testing.T) {
+	t.Parallel()
+	size := int64(3<<20 + 5)
+	if asked := os.Getenv("RTCFILES_BIG"); asked != "" && asked != "1" {
+		var mib int64
+		if _, err := fmt.Sscan(asked, &mib); err != nil || mib < 1 {
+			t.Fatal("RTCFILES_BIG is 1 or a size in MiB")
+		}
+		size = mib<<20 + 5
+	}
+	const pick, export = "test-pick", "test-export"
+	claim := filebridge.ClaimImport(pick, size, func(string, string) error { return nil })
+	defer filebridge.Release(pick)
+	if err := filebridge.BeginImport(pick, t.TempDir(), "holiday.mov", "video/quicktime"); err != nil {
+		t.Fatal(err)
+	}
+	source, chunk := &stream{left: size, state: 11}, make([]byte, filebridge.ChunkSize)
+	for {
+		n, err := source.Read(chunk)
+		if n > 0 {
+			if err := filebridge.WriteImport(pick, chunk[:n]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err != nil {
+			break
+		}
+	}
+	if err := filebridge.FinishImport(pick); err != nil {
+		t.Fatal(err)
+	}
+	handle := claim.TakeImport()
+	if handle == nil || handle.Info().Size != size {
+		t.Fatalf("the picked file: %+v", handle)
+	}
+	defer handle.Close()
+
+	s := newServer(t)
+	ada, bo := s.join(t, "ada", func(c *files.Config) { c.MaxFileBytes = size }), s.join(t, "bo", func(c *files.Config) { c.MaxFileBytes = size })
+	ready(t, ada, bo)
+	if _, err := ada.Send("p-bo", files.FromHandle(handle)); err != nil {
+		t.Fatal(err)
+	}
+	offer := accept(t, bo, 1)
+	for transferOf(bo, offer.ID).Live() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	got := transferOf(bo, offer.ID)
+	if got.Status != files.Done || !got.Verified || got.Name != "holiday.mov" || got.MediaType != "video/quicktime" {
+		t.Fatalf("%+v", got)
+	}
+
+	request := got.File.Export()
+	if err := request.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	filebridge.ClaimExport(export, request.Open)
+	defer filebridge.Release(export)
+	digest, total := sha256.New(), int64(0)
+	for {
+		n, err := filebridge.ReadExport(export, chunk)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 0 {
+			break
+		}
+		digest.Write(chunk[:n])
+		total += int64(n)
+	}
+	if total != size || hex.EncodeToString(digest.Sum(nil)) != generatedSum(size, 11) {
+		t.Fatalf("exported %d of %d bytes, or other bytes", total, size)
+	}
+
+	shared, err := got.File.Handle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	share := sharing.Request{StreamFiles: []sharing.StreamFile{sharing.StreamFileFromHandle(shared)}}
+	if err := share.Validate(); (err == nil) != (size <= sharing.MaxStreamBytes) {
+		t.Fatalf("sharing %d bytes: %v", size, err)
+	}
+	onward, _ := bo.Send("p-ada", files.FromHandle(shared))
+	back := accept(t, ada, 2)
+	for transferOf(ada, back.ID).Live() {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if again := transferOf(ada, back.ID); again.Status != files.Done || fileSum(t, again.File) != generatedSum(size, 11) || transferOf(bo, onward[0]).Status != files.Done {
+		t.Fatalf("sending a received file on: %+v", again)
+	}
+	if err := shared.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := got.File.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := got.File.Open(); err == nil {
+		t.Fatal("a removed file still opens")
+	}
+	if err := got.File.Remove(); err != nil {
+		t.Fatalf("removing twice: %v", err)
+	}
+}
+
+func TestReceivedNamesAreMadeSafe(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("ä", 200)
+	for name, want := range map[string]string{
+		"notes.txt":                     "notes.txt",
+		"../../etc/passwd":              "_.._etc_passwd",
+		`..\..\Windows\win.ini`:         "_.._Windows_win.ini",
+		"/abs/path.txt":                 "_abs_path.txt",
+		`C:\data\a.txt`:                 "C__data_a.txt",
+		"a\x00b\nc\td.txt":              "abcd.txt",
+		"invoice\u202Etxt.exe":          "invoicetxt.exe",
+		"a\u200Fb\u2066c\u2069.txt":     "abc.txt",
+		"a\u2028b.txt":                  "ab.txt",
+		"CON":                           "_CON",
+		"con.txt":                       "_con.txt",
+		"nul.tar.gz":                    "_nul.tar.gz",
+		"COM1.log":                      "_COM1.log",
+		"lpt9":                          "_lpt9",
+		"COM¹.txt":                      "_COM¹.txt",
+		"console.txt":                   "console.txt",
+		".hidden":                       "hidden",
+		"...":                           "file",
+		"":                              "file",
+		"   ":                           "file",
+		"trailing. . .":                 "trailing",
+		"a<b>c:d\"e|f?g*h.txt":          "a_b_c_d_e_f_g_h.txt",
+		"\xff\xfebad.txt":               "bad.txt",
+		".part-0123456789abcdef-aaaa":   "part-0123456789abcdef-aaaa",
+		".run-0123456789abcdef.lock":    "run-0123456789abcdef.lock",
+		long + ".jpeg":                  strings.Repeat("ä", 57) + ".jpeg",
+		"x." + strings.Repeat("y", 300): "x." + strings.Repeat("y", 118),
+	} {
+		got := files.SafeName(name)
+		if got != want {
+			t.Errorf("SafeName(%q) = %q, want %q", name, got, want)
+		}
+		if len(got) > 120 || got == "" || strings.ContainsAny(got, "/\\\x00") || strings.HasPrefix(got, ".") || files.SafeName(got) != got {
+			t.Errorf("SafeName(%q) = %q is not a safe name", name, got)
+		}
+	}
 }

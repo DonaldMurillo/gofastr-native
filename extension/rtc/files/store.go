@@ -42,6 +42,7 @@ type store struct {
 	mu sync.Mutex
 	// reserved is what accepted files still have to write.
 	reserved int64
+	closed   bool
 }
 
 func openStore(dir string) (*store, error) {
@@ -125,9 +126,25 @@ func (s *store) sweep() {
 		}
 		lock.Close()
 	}
+	// A file without a lock beside it belongs to nobody: a process makes
+	// its lock before its first file. The lock is looked up again here,
+	// as the listing above may be older than a process that just started.
+	for _, part := range entries {
+		rest, ok := strings.CutPrefix(part.Name(), partPrefix)
+		id, _, _ := strings.Cut(rest, "-")
+		if !ok || id == s.id {
+			continue
+		}
+		if _, err := s.root.Lstat(lockPrefix + id + lockSuffix); errors.Is(err, fs.ErrNotExist) {
+			_ = s.root.Remove(part.Name())
+		}
+	}
 }
 
 func (s *store) close() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
 	if entries, err := fs.ReadDir(s.root.FS(), "."); err == nil {
 		for _, part := range entries {
 			if strings.HasPrefix(part.Name(), partPrefix+s.id+"-") {
@@ -180,6 +197,12 @@ func bytesText(n int64) string {
 
 // create opens a new unfinished file under a name no peer chose.
 func (s *store) create() (*os.File, string, error) {
+	// Under the lock, so no file appears after close removed them all.
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, "", ErrClosed
+	}
 	var raw [12]byte
 	if _, err := rand.Read(raw[:]); err != nil {
 		return nil, "", err

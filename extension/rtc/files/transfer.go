@@ -637,8 +637,10 @@ func (r *Room) control(p *peer, l *link, data []byte) {
 	now := time.Now()
 	r.mu.Lock()
 	if p.guard.frames.burst == 0 {
-		p.guard.frames = bucket{burst: 256, perSecond: 64}
-		p.guard.offers = bucket{burst: 64, perSecond: 8}
+		// A device may offer as many files in one go as State holds, each
+		// with a few frames. More than that is a flood.
+		p.guard.frames = bucket{burst: 4 * MaxTransfers, perSecond: 256}
+		p.guard.offers = bucket{burst: MaxTransfers, perSecond: 32}
 	}
 	allowed := p.guard.frames.take(now)
 	r.mu.Unlock()

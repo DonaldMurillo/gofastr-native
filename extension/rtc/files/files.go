@@ -339,6 +339,7 @@ type Room struct {
 	self     rtcroom.PeerInfo
 	ice      []webrtc.ICEServer
 	lastTick time.Time
+	wokeAt   time.Time
 	joins    bucket
 	rejoins  map[string]*bucket
 }
