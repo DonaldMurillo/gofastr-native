@@ -99,6 +99,9 @@ func (g gate) stackUpTo(m merge) ([]string, error) {
 			}
 		}
 	}
+	if m.layered {
+		return nil, fmt.Errorf("%s#%s: GitHub lists no stack for it, so the layers below it cannot be checked; merge it without the stack option", m.repo, m.number)
+	}
 	return []string{m.number}, nil
 }
 

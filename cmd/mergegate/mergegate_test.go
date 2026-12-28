@@ -164,6 +164,10 @@ func ready5() fake {
 }
 
 func (f fake) check(command string) string {
+	return f.call("Bash", map[string]any{"command": command})
+}
+
+func (f fake) call(tool string, in map[string]any) string {
 	g := gate{
 		gh: func(args ...string) ([]byte, error) {
 			out, ok := f[args[1]]
@@ -174,8 +178,45 @@ func (f fake) check(command string) string {
 		},
 		origin: func(string) string { return here },
 	}
-	payload, _ := json.Marshal(map[string]any{"cwd": ".", "tool_name": "Bash", "tool_input": map[string]string{"command": command}})
+	payload, _ := json.Marshal(map[string]any{"cwd": ".", "tool_name": tool, "tool_input": in})
 	return strings.Join(g.check(payload), "\n")
+}
+
+func TestTheGateChecksT3Merges(t *testing.T) {
+	const tool = "mcp__t3-code__pull_request_merge"
+	stacks := "repos/" + here + "/stacks?pull_request=5"
+	in := func(more ...any) map[string]any {
+		m := map[string]any{"repository": here, "expectedHeadSha": "abc"}
+		for i := 0; i < len(more); i += 2 {
+			m[more[i].(string)] = more[i+1]
+		}
+		return m
+	}
+	for _, c := range []struct {
+		name  string
+		in    map[string]any
+		stack string
+		want  string
+	}{
+		{"ready", in("number", 5), "", ""},
+		{"not ready", in("number", 4), "", "#4: it has the agent-working label"},
+		{"no number", in(), "", "pull request number"},
+		{"no repository", map[string]any{"number": 5}, "", "write the repository"},
+		{"layer not ready", in("number", 5, "stack", true),
+			`[{"pull_requests":[{"number":4,"state":"open"},{"number":5,"state":"open"}]}]`, "#4: it has the agent-working label"},
+		{"layers unknown", in("number", 5, "stack", true), `[]`, "lists no stack"},
+		{"stack of one", in("number", 5, "stack", true), `[{"pull_requests":[{"number":5,"state":"open"}]}]`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := ready5()
+			f["repos/"+here+"/pulls/4"] = `{"labels":[{"name":"agent-working"}],"head":{"sha":"abc","ref":"a/b","repo":{"full_name":"someone/fork"}}}`
+			f[stacks] = c.stack
+			got := f.call(tool, c.in)
+			if (got == "") != (c.want == "") || !strings.Contains(got, c.want) {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
 }
 
 func TestPullRequestState(t *testing.T) {
@@ -398,7 +439,7 @@ func main() {
 }
 
 func TestEveryHarnessRunsTheGate(t *testing.T) {
-	const shellAndTools = "Bash|mcp__.*(merge_pull_request|enable_(pr_)?auto_merge)"
+	const shellAndTools = "Bash|mcp__.*(merge_pull_request|pull_request_merge|enable_(pr_)?auto_merge)"
 	const top = `top=$(git rev-parse --show-toplevel) && "$top/scripts/merge-gate.sh"`
 	root := filepath.Join("..", "..")
 	for _, c := range []struct{ path, key, matcher, command string }{
