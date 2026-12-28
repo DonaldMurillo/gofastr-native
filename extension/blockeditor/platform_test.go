@@ -1488,6 +1488,81 @@ let expanded = GofastrBlockTokenCodec.expandedRange(in: attr, intersecting: NSRa
 expect(expanded == NSRange(location: 3, length: 8), "backspacing last char of token expands to full token")
 let mInsideToken = GofastrBlockTriggerEngine.detect(in: attr.string as NSString, tokenRanges: tRanges, cursorLocation: 9, triggers: trigs)
 expect(mInsideToken == nil, "trigger detection ignores ranges overlapping tokens")
+
+// Pictures and tables: the same vectors as the Go codec.
+func describe(_ markdown: String) -> String {
+    let U = "\u{1f}", R = "\u{1e}", C = "\u{1d}", W = "\u{1c}"
+    var out = ""
+    let blocks = GofastrBlockMarkdown.parse(markdown, maxBlocks: 0)
+    for b in blocks {
+        out += "B" + U + b.kind.rawValue + U + b.text + R
+        if b.kind == .picture, let p = GofastrBlockPicture.parse(b.text) {
+            out += "P" + U + p.alt + U + p.address + U + p.title + U + p.markdown + R
+        }
+        if b.kind == .table, let t = GofastrBlockTable.parse(b.text) {
+            out += "T" + U + t.header.joined(separator: C) + U + t.align.joined(separator: C) + U
+                + t.rows.map { $0.joined(separator: C) }.joined(separator: W) + U + t.markdown + R
+        }
+    }
+    return out + "R" + U + GofastrBlockMarkdown.render(blocks)
+}
+let vectors: [(String, String)] = [
+` + vectorLiterals("    (", ", ", "),", swiftEscape) + `]
+for (markdown, want) in vectors {
+    expect(describe(markdown) == want, "codec differs from Go for \(markdown.debugDescription)")
+}
+
+let stored = "![a \\[b\\]](<x y.png>   'T')\n\na|b\n-|:-:\n1 \\| one|2|3\nlast\n\n- ![in](list.png)"
+let storedBlocks = GofastrBlockMarkdown.parse(stored)
+expect(GofastrBlockMarkdown.render(storedBlocks) == stored, "untouched pictures and tables are stored byte for byte")
+expect(storedBlocks.map { $0.kind } == [.picture, .table, .bullet], "kinds of pictures and tables")
+expect(!GofastrBlockKind.picture.takesText && !GofastrBlockKind.table.takesText && GofastrBlockKind.quote.takesText, "takesText")
+var grid = GofastrBlockTable.parse(storedBlocks[1].text)!
+expect(grid.columns == 3 && grid.rows.count == 2 && grid.cell(1, 0) == "1 | one" && grid.cell(2, 0) == "last", "table cells")
+expect(grid.cellLabel(0, 1) == "Column 2 header" && grid.cellLabel(1, 1) == "Row 2, column 2, b" && grid.cellLabel(2, 2) == "Row 3, column 3", "cell labels")
+grid.setCell(0, 2, "c | d")
+expect(grid.addRow(at: 2) && grid.addColumn(at: 1) && grid.columns == 4 && grid.rows.count == 3, "add row and column")
+grid.setCell(3, 0, "new")
+grid.align[1] = "right"
+expect(grid.deleteRow(2) && !grid.deleteRow(0) && !grid.deleteRow(9), "delete row keeps the header")
+expect(grid.markdown == "| a |  | b | c \\| d |\n| --- | ---: | :---: | --- |\n| 1 \\| one |  | 2 | 3 |\n| new |  |  |  |", "clean table: \(grid.markdown)")
+expect(grid.deleteColumn(1) && grid.deleteColumn(0) && grid.deleteColumn(0) && !grid.deleteColumn(0) && grid.columns == 1, "the last column stays")
+var full = GofastrBlockTable.parse(GofastrBlockTable.empty)!
+expect(full.columns == 3 && full.rows.count == 2, "new table is 3 by 3")
+while full.addColumn(at: 0) {}
+while full.addRow(at: 0) {}
+expect(full.columns == GofastrBlockTable.maximumColumns && full.rows.count + 1 == GofastrBlockTable.maximumRows, "table bounds")
+expect(GofastrBlockTable.parse(full.markdown) != nil, "a full table is still a table")
+var shot = GofastrBlockPicture.parse(storedBlocks[0].text)!
+expect(shot.alt == "a [b]" && shot.address == "x y.png" && shot.title == "T", "picture parts")
+shot.alt = "new ]"
+expect(shot.markdown == "![new \\]](<x y.png> \"T\")", "edited alt: \(shot.markdown)")
+
+let withUploader = try GofastrBlockEditorDocument.decode("{\"id\":\"doc-1\",\"pictureSession\":\"blu-0123\"}")
+expect(withUploader.canAddPictures, "a session with an uploader takes pictures")
+func takesPictures(_ json: String) -> Bool { (try? GofastrBlockEditorDocument.decode(json))?.canAddPictures ?? false }
+expect(!takesPictures("{\"id\":\"doc-1\",\"pictureSession\":\"blu-0123\",\"readOnly\":true}"), "read-only takes none")
+expect(!takesPictures("{\"id\":\"doc-1\",\"pictureSession\":\"blp-0123\"}"), "a session without uploader takes none")
+expect(!takesPictures("{\"id\":\"doc-1\"}"), "no session takes none")
+expect((try? GofastrBlockEditorDocument.decode("{\"id\":\"doc-1\",\"pictureSession\":\"https://example.test/x\"}")) == nil, "a URL is no picture session")
+
+expect(GofastrBlockPictureRules.fit(width: 4000, height: 3000, within: 2048) == (2048, 1536), "fit within")
+expect(GofastrBlockPictureRules.fit(width: 10, height: 20, within: 2048) == (10, 20), "small pictures keep their size")
+expect(GofastrBlockPictureRules.name("IMG 0042.HEIC") == "IMG 0042.jpg" && GofastrBlockPictureRules.name("../") == "picture.jpg"
+    && GofastrBlockPictureRules.name("a/b:c.png") == "a b c.jpg" && GofastrBlockPictureRules.name(nil) == "picture.jpg", "picture name")
+expect(GofastrBlockPictureRules.uploaded("{\"ok\":true,\"address\":\"/f/1.jpg\",\"alt\":\"A\"}").map { $0.address + $0.alt } == "/f/1.jpgA", "upload answer")
+expect(GofastrBlockPictureRules.uploaded("{\"ok\":false,\"address\":\"/f/1.jpg\"}") == nil && GofastrBlockPictureRules.uploaded("{\"ok\":true,\"address\":\" \"}") == nil
+    && GofastrBlockPictureRules.uploaded("") == nil, "refused upload answers")
+
+var remembered = GofastrPictureMemory<String>(maxCount: 3, maxBytes: 100)
+let seen: Set<String> = ["a"]
+expect(remembered.put("a", "A", bytes: 10, onScreen: seen).isEmpty && remembered.put("b", "B", bytes: 10, onScreen: seen).isEmpty
+    && remembered.put("c", "C", bytes: 10, onScreen: seen).isEmpty, "room for three")
+expect(remembered.get("b") == "B", "get")
+expect(remembered.put("d", "D", bytes: 10, onScreen: seen) == ["c"] && remembered.count == 3, "the one used longest ago goes, not the one on screen")
+expect(remembered.put("e", "E", bytes: 85, onScreen: seen) == ["b", "d"] && remembered.bytes == 95, "bytes are bounded too")
+remembered.clear()
+expect(remembered.count == 0 && remembered.bytes == 0 && remembered.peek("a") == nil, "clear")
 `
 	mustErr(t, os.WriteFile(mainFile, []byte(harness), 0o600))
 	bin := filepath.Join(dir, "fixture")
@@ -1716,6 +1791,158 @@ func runChecks(_ editor: EditorDriver) {
 }
 `
 	runBlockEditorCatalyst(t, program, "PASS: block editor revisions")
+}
+
+func TestUIKitEditorPicturesAndTables(t *testing.T) {
+	t.Parallel()
+	const program = `
+func runChecks(_ e: EditorDriver) {
+    let lock = NSLock()
+    var asked: [String] = []
+    var sent: [(name: String, data: Data)] = []
+    var cancelled = 0
+    var holds = false
+    let gate = DispatchSemaphore(value: 0)
+    func locked<T>(_ read: () -> T) -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return read()
+    }
+    func png(_ width: Int, _ height: Int) -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: width, height: height), format: format).pngData { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
+    }
+    let wide = png(400, 200)
+    GofastrBlockEditorComponent.bridge?.loadPicture = { _, _, address in
+        locked { asked.append(address) }
+        if address == "/files/a.png" { return (wide, false) }
+        return (nil, address != "/files/down.png")
+    }
+    GofastrBlockEditorComponent.bridge?.uploadPicture = { _, _, name, data in
+        let wait = locked { () -> Bool in
+            sent.append((name, data))
+            return holds
+        }
+        if wait { gate.wait() }
+        return "{\"ok\":true,\"address\":\"/files/new 1.jpg\",\"alt\":\"A photo\"}"
+    }
+    GofastrBlockEditorComponent.bridge?.cancelPicture = { _, _ in locked { cancelled += 1 } }
+    func pictures() -> [UIView] { e.identified("gofastr.blockeditor.picture").filter { $0.accessibilityIdentifier == "gofastr.blockeditor.picture" } }
+    func labels() -> [String] { pictures().map { $0.accessibilityLabel ?? "" } }
+    func shown(_ identifier: String) -> [UIControl] { e.identified(identifier).filter { !$0.isHidden }.compactMap { $0 as? UIControl } }
+    func cell(_ row: Int, _ column: Int) -> UITextField? { e.identified("gofastr.blockeditor.table.cell.\(row).\(column)").first as? UITextField }
+    func write(_ text: String, _ row: Int, _ column: Int) {
+        guard let field = cell(row, column) else { return check(false, "no cell \(row) \(column)") }
+        check(field.becomeFirstResponder(), "cell \(row) \(column) must take focus")
+        field.text = text
+        field.sendActions(for: .editingChanged)
+    }
+    let table = "a|b\n-|:-:\n1 \\| one|2|3\nlast"
+    let source = "![First \\[one\\]](</files/a.png>   'T')\n\nText\n\n![Down](/files/down.png)\n\n![Elsewhere](https://other.example/x.png)\n\n" + table
+
+    // Without a picture session nothing is asked for and the alt text shows.
+    e.open("plain", source)
+    e.settle(0.3)
+    check(labels() == ["Picture: First [one]", "Picture: Down", "Picture: Elsewhere"], "alt text without a session, got \(labels())")
+    check(locked { asked.isEmpty }, "nothing is loaded without a session")
+    check(e.texts == ["Text"], "pictures and tables are not text blocks, got \(e.texts)")
+    check(shown("gofastr.blockeditor.picture.replace").isEmpty, "no replace without an uploader")
+    // Untouched pictures and tables are saved byte for byte.
+    e.type("!", in: 0)
+    e.save(answer: "{\"ok\":true}")
+    check(e.saves.last?.markdown == source.replacingOccurrences(of: "Text", with: "Text!"), "untouched blocks changed: \(String(describing: e.saves.last?.markdown))")
+
+    // With a session the pictures on screen load through Go, once.
+    let extra: [String: Any] = ["pictureSession": "blu-0123456789abcdef"]
+    e.open("pics", source, extra: extra)
+    e.wait("pictures must load, got \(labels())") {
+        labels() == ["First [one]", "Picture: Down, picture could not be loaded", "Picture: Elsewhere"]
+    }
+    check(locked { asked.sorted() } == ["/files/a.png", "/files/down.png", "https://other.example/x.png"], "asked Go for \(locked { asked })")
+    check(pictures()[0].accessibilityTraits.contains(.button) && !pictures()[2].accessibilityTraits.contains(.button), "only a loaded picture opens")
+    let first = pictures()[0]
+    e.show(source + "\n\nAdded elsewhere.", revision: "v2", id: "pics", extra: extra)
+    e.settle(0.3)
+    check(pictures().first === first && locked { asked.count } == 3, "a refresh must not reload pictures, asked \(locked { asked })")
+    check(shown("gofastr.blockeditor.picture.retry").count == 1, "one picture offers Try again")
+    shown("gofastr.blockeditor.picture.retry").first?.sendActions(for: .touchUpInside)
+    e.wait("Try again asks once more") { locked { asked.count } == 4 }
+
+    // A tap opens the picture large, with a way to zoom and to close.
+    (first as? UIControl)?.sendActions(for: .touchUpInside)
+    let page = e.window.rootViewController!
+    e.wait("the picture must open") { page.presentedViewController?.viewIfLoaded?.window != nil && page.transitionCoordinator == nil }
+    let viewer = page.presentedViewController
+    let large = viewer.map { e.all($0.view) } ?? []
+    check(large.contains { $0.accessibilityIdentifier == "gofastr.blockeditor.viewer.picture" && $0.accessibilityLabel == "First [one]" }, "the large picture has the alt text")
+    check(large.contains { $0.accessibilityLabel == "Zoom in" } && large.contains { $0.accessibilityLabel == "Close picture" }, "zoom and close buttons")
+    viewer?.dismiss(animated: false)
+    e.wait("the picture must close") { page.presentedViewController == nil }
+
+    // Table cells are edited in place, and Next after the last cell adds a row.
+    check(cell(1, 0)?.text == "1 | one" && cell(2, 0)?.text == "last" && cell(1, 1)?.textAlignment == .center, "table cells")
+    check(cell(0, 1)?.accessibilityLabel == "Column 2 header" && cell(1, 1)?.accessibilityLabel == "Row 2, column 2, b", "cell labels")
+    write("c | d", 0, 2)
+    check(cell(2, 2)?.accessibilityLabel == "Row 3, column 3, c | d", "a header names its cells, got \(String(describing: cell(2, 2)?.accessibilityLabel))")
+    if let last = cell(2, 2) {
+        check(last.becomeFirstResponder(), "the last cell must take focus")
+        _ = last.delegate?.textFieldShouldReturn?(last)
+    }
+    e.settle()
+    check(cell(3, 0)?.isFirstResponder == true && cell(3, 2) != nil, "Next after the last cell adds a row")
+    write("new", 3, 0)
+    check(cell(1, 1)?.becomeFirstResponder() == true, "a middle cell must take focus")
+    e.tap("gofastr.blockeditor.table.add_column")
+    e.settle()
+    check(cell(1, 2)?.isFirstResponder == true && cell(0, 3)?.text == "c | d", "a column is added after the active one")
+    e.tap("gofastr.blockeditor.table.delete_row")
+    e.settle()
+    e.window.endEditing(true)
+    e.save(answer: "{\"ok\":true}")
+    let clean = "| a | b |  | c \\| d |\n| --- | :---: | --- | --- |\n| last |  |  |  |\n| new |  |  |  |"
+    check(e.saves.last?.markdown == source.replacingOccurrences(of: table, with: clean) + "\n\nAdded elsewhere.", "edited table: \(String(describing: e.saves.last?.markdown))")
+
+    // A pasted picture is sent as a JPEG of at most 2048 pixels, and written only once it has an address.
+    locked { holds = true }
+    UIPasteboard.general.image = UIImage(data: png(3000, 1500))
+    e.focus(0, cursor: 0)
+    e.areas[0].paste(nil)
+    e.wait("the pasted picture must be sent") { locked { sent.count } == 1 }
+    check(labels().count == 4 && labels()[1].hasPrefix("Picture: no description"), "the new block stands below the text, got \(labels())")
+    e.type("?", in: 0)
+    e.save(answer: "{\"ok\":true}")
+    check(e.saves.last?.markdown.contains("new 1") == false && e.saves.last?.markdown.contains("Text?\n\n![Down]") == true, "a save during the upload: \(String(describing: e.saves.last?.markdown))")
+    gate.signal()
+    e.wait("the picture must be added, got \(labels())") { labels().count == 4 && labels()[1] == "A photo" }
+    let upload = locked { sent[0] }
+    let size = UIImage(data: upload.data)?.size
+    check(upload.name == "picture.jpg" && size == CGSize(width: 2048, height: 1024), "sent \(upload.name) \(String(describing: size))")
+    check(upload.data.prefix(3) == Data([0xff, 0xd8, 0xff]), "the picture is sent as a JPEG")
+    check(!locked { asked.contains("/files/new 1.jpg") }, "the picture that was sent is not loaded again")
+    check(e.status == "Unsaved changes", "an added picture is a change, status \(e.status)")
+    e.save(answer: "{\"ok\":true}")
+    check(e.saves.last?.markdown.contains("Text?\n\n![A photo](</files/new 1.jpg>)\n\n![Down]") == true, "saved picture: \(String(describing: e.saves.last?.markdown))")
+
+    // Leaving the document ends an upload that still runs. Its picture is not added.
+    e.areas[0].paste(nil)
+    e.wait("the second picture must be sent") { locked { sent.count } == 2 }
+    let before = locked { cancelled }
+    e.open("ro", source, extra: ["pictureSession": "blu-0123456789abcdef", "readOnly": true])
+    e.wait("leaving must cancel the upload") { locked { cancelled } > before }
+    gate.signal()
+    e.settle(0.3)
+    check(pictures().count == 3, "the unfinished picture is gone, got \(labels())")
+    // A read-only document shows pictures and tables without ways to change them.
+    check(cell(1, 0)?.isUserInteractionEnabled == false && cell(1, 0)?.text == "1 | one", "read-only cells")
+    check(shown("gofastr.blockeditor.picture.alt").isEmpty && shown("gofastr.blockeditor.picture.delete").isEmpty, "read-only pictures have no edit buttons")
+    print("PASS: block editor pictures and tables")
+}
+`
+	runBlockEditorCatalyst(t, program, "PASS: block editor pictures and tables")
 }
 
 func TestUIKitEditorKeepsTypingAcrossRevisions(t *testing.T) {
