@@ -23,6 +23,8 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Application lifecycle](mobile-lifecycle.md)
 - [Presentation and selection behaviors](presentation-behaviors.md)
 - [Inline text composer](composer.md): `Screen.Composer` for chat-style send bars.
+- [Dragging to a place among items](board-drag.md): `DropZone.Positions`, hold to lift, edge scrolling and moves without dragging.
+- [Opening at an item and keeping the reading place](reading-place.md): `Screen.ScrollTo`, `Screen.LoadEarlier` and stable scrolling on refresh.
 - [Block rich-text editor](blockeditor.md): `gofastr.blockeditor/v1` across UIKit, native Android and WebView with Go-owned saves.
 - [WebRTC call and huddle stage](rtc.md): `gofastr.rtc/v1` across UIKit, native Android and WebView with explicit join and Go-owned signaling, and voice calls from Go programs such as terminal apps.
 - [Editor behavior](editor-behavior.md): checkpoints and drafts with the `behavior` package.

@@ -92,6 +92,10 @@ The root has four tabs.
 | `/lists/select` | Multi-select, at most 3 | none |
 | `/lists/reorder` | Move steps up and down by stable ID. Open a step to edit a draft, then move it in a wide window. | list-reorder (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |
 | `/lists/reorder/{id}` | Step detail with a recoverable notes draft | editor |
+| `/lists/board` | A card board: hold a card to lift it, drag it to a place in any column, tap it to open it. A switch refuses the next move to show the card going back. | view (UIKit, native Android and WebView for the places; other view renderers drop on the column) |
+| `/lists/board/cards/{id}` | Card detail with its column and place | none |
+| `/lists/history` | Opens at entry 100 of 120 with a tint, loads twenty earlier entries near the top, and Go to entry 110 scrolls again | none |
+| `/lists/thread` | A composer screen that opens at its newest message, follows sent messages, loads older ones near the top and finds message 45 | view |
 | `/lists/empty` | Empty list state | none |
 | `/lists/live` | A live list; Add bumps a version counter | live |
 | `/lists/sections` | Select tasks, reverse their sections, and move a task with Mark done | sectioned-list (native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView) |

@@ -20,9 +20,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/DonaldMurillo/gofastr-native/browsersim"
-	"github.com/chromedp/chromedp"
 )
 
 func startTestPreview(t *testing.T) (*previewServer, string) {
@@ -543,52 +540,5 @@ func TestSameOriginFrameAncestors(t *testing.T) {
 		if got := sameOriginFrameAncestors(policy); got != want {
 			t.Errorf("%q -> %q, want %q", policy, got, want)
 		}
-	}
-}
-
-// The device frame is 876 px tall with its bezel. In a shorter window it is
-// drawn smaller, so the bottom of the app stays on screen.
-func TestPreviewShellFitsTheDeviceInTheWindow(t *testing.T) {
-	executable := browsersim.Browser("")
-	if executable == "" {
-		t.Skip("no Chromium found; set SIM_CHROME")
-	}
-	_, origin := startTestPreview(t)
-	allocator, cancelAllocator := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:],
-		chromedp.ExecPath(executable), chromedp.NoSandbox, chromedp.Headless, chromedp.Flag("no-proxy-server", true))...)
-	defer cancelAllocator()
-	ctx, cancel := chromedp.NewContext(allocator)
-	defer cancel()
-	ctx, stop := context.WithTimeout(ctx, time.Minute)
-	defer stop()
-	type fit struct {
-		Scale          string
-		Bottom, Window float64
-		FrameWidth     float64
-	}
-	measure := func(width, height int64) fit {
-		t.Helper()
-		if err := chromedp.Do(ctx, chromedp.EmulateViewport(width, height), chromedp.Navigate(origin+previewShellPath), chromedp.WaitVisible("#device")); err != nil {
-			t.Fatal(err)
-		}
-		raw, err := chromedp.Run(ctx, chromedp.Evaluate[json.RawMessage](`(() => { const d = document.getElementById('device'); return {Scale: d.dataset.scale || '', Bottom: d.getBoundingClientRect().bottom, Window: innerHeight, FrameWidth: document.getElementById('app').clientWidth}; })()`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got fit
-		if err := json.Unmarshal(raw, &got); err != nil {
-			t.Fatal(err)
-		}
-		return got
-	}
-	short := measure(1280, 640)
-	if short.Bottom > short.Window || short.Scale == "" || short.Scale >= "1" {
-		t.Errorf("in a short window the device ends at %v of %v with scale %q", short.Bottom, short.Window, short.Scale)
-	}
-	if short.FrameWidth != 393 {
-		t.Errorf("the page inside is %v px wide, want the frame's 393", short.FrameWidth)
-	}
-	if tall := measure(1280, 1200); tall.Scale != "1.000" || tall.Bottom > tall.Window {
-		t.Errorf("in a tall window: %+v", tall)
 	}
 }

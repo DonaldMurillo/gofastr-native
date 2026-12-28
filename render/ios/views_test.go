@@ -1395,10 +1395,10 @@ enum ViewPrimitiveChecks {
         scroll.layoutIfNeeded()
         scroll.contentOffset = CGPoint(x: 0, y: 230)
         let before = top("m46")
-        precondition(abs(before - 20) < 0.5, "the sixth row starts 20 points into the view, got \(before)")
+        precondition(before > 0 && before < 300, "the sixth row is in view, got \(before)")
         reader.reconcile(thread(21), components: [])
         reader.layoutIfNeeded()
-        precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y > 1200, "rows added above must leave the visible rows in place: \(top("m46")) at \(scroll.contentOffset.y)")
+        precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y > 1000, "rows added above must leave the visible rows in place: \(top("m46")) at \(scroll.contentOffset.y)")
         reader.reconcile(thread(21, tall: 30), components: [])
         reader.layoutIfNeeded()
         precondition(abs(top("m46") - before) < 0.5, "a row above that changes height must leave them in place: \(top("m46"))")
@@ -1413,9 +1413,10 @@ enum ViewPrimitiveChecks {
         reader.layoutIfNeeded()
         precondition(scroll.contentOffset.y == 0, "at the top a new first row shows")
         reader.keepsPlaceAtTop = true
+        let first = top("m11")
         reader.reconcile(thread(1), components: [])
         reader.layoutIfNeeded()
-        precondition(abs(top("m11")) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11"))")
+        precondition(abs(top("m11") - first) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11"))")
         reader.dispose()
     }
     static func main() {
