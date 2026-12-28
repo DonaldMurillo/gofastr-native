@@ -32,12 +32,13 @@ This repository holds two Go modules, tagged separately:
 
 ### Changed
 
-- WebView: a form whose edits are all undone no longer asks before a reload.
+- WebView: a form whose edits are all undone no longer asks before a reload. It
+  can still ask on a screen with components, or while a secure field is filled.
 
 ### Fixed
 
 - WebView: a reload no longer asks about a form that was just saved when the
-  action did not set `ClearDraft`. A screen with components still asks. A reload
+  action did not set `ClearDraft`, except on a screen with components. A reload
   does ask after someone picks another combobox option.
 
 ## v0.16.0 (2026-12-23)

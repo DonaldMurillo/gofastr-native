@@ -61,6 +61,13 @@
   const holdGuard = state => {
     if (dirty(state) && !state.form.hasAttribute('data-hui-dirty')) formResult(state, false);
   };
+  // Components and secure fields hold input the baseline leaves out, so a form
+  // that equals it is clean only without them.
+  const releaseGuard = state => {
+    if (state.root.querySelector?.('[data-gfw-component]') ||
+        Array.from(state.form.querySelectorAll('[data-gfw-field]')).some(field => components.isSecureField(field) && field.value)) return;
+    formResult(state, true);
+  };
   const removeDraft = (state) => {
     if (!storageKey(state)) return true;
     try {
@@ -75,7 +82,7 @@
     const changed = dirty(state);
     if (!changed) {
       const removed = removeDraft(state);
-      formResult(state, true);
+      releaseGuard(state);
       status(root, removed ? state.initialStatus : 'Fields restored, but the old local draft could not be removed.');
       return;
     }
@@ -3649,10 +3656,7 @@
       const removed = removeDraft(state);
       formResult(state, true);
       if (!removed) messages.push('Saved, but the old local draft could not be removed.');
-    } else if (reply.editor && reply.revision === state.revision && !dirty(state) && !root.querySelector?.('[data-gfw-component]')) {
-      // A component keeps edits of its own that this baseline does not hold.
-      formResult(state, true);
-    }
+    } else if (reply.editor && reply.revision === state.revision && !dirty(state)) releaseGuard(state);
     if (result.share) {
       const outcome = await share(root, result.share);
       messages.push(outcome.message);
