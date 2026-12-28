@@ -275,6 +275,12 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 				}
 			}
 		}
+		if hook := screen.LoadEarlier; hook != nil {
+			attempts = append(attempts, attempt{id: hook.Action, form: map[string]string{nativeui.LoadEarlierPageKey: hook.Page}})
+		}
+		if screen.Composer != nil {
+			attempts = append(attempts, attempt{id: screen.Composer.Action, form: map[string]string{"body": "Hello"}})
+		}
 		if screen.View != nil {
 			// One of each action a view node can send, with the values its renderer adds.
 			tried := map[string]bool{}

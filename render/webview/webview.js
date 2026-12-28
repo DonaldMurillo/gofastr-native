@@ -117,7 +117,10 @@
     }
     const proceed = () => {
       if (!root.isConnected || !current(state)) return;
-      if (options.replace) captureViewScrolls(root, state.config.route);
+      if (options.replace) {
+        captureViewScrolls(root, state.config.route);
+        pendingReadingPlace = captureReadingPlace(root, state);
+      }
       state.navigationEpoch = (state.navigationEpoch || 0) + 1;
       state.live?.suspend();
       services?.releasePlayback(root);
@@ -409,6 +412,8 @@
         root.dataset.gfwConfig = JSON.stringify(state.config);
         state.source = root.dataset.gfwConfig;
         syncSelection(state);
+        // The rows are new elements: a ScrollTo tint in progress moves onto them.
+        refreshReadingHighlight(root, state);
       }
     }
     if (live && reply.screen?.table && !state.hasEditor) {
@@ -486,6 +491,7 @@
         const focused = root.contains(document.activeElement) && document.activeElement !== root ? focusKey(document.activeElement) : '';
         const scroll = { x: window.scrollX, y: window.scrollY };
         captureViewScrolls(root, state.config.route);
+        const readingPlace = captureReadingPlace(root, state);
         const group = root.querySelector('[data-gfw-components]');
         const placeholder = next.querySelector('[data-gfw-components]');
         if (group && placeholder) placeholder.replaceWith(group);
@@ -526,6 +532,8 @@
         }
         window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
         if (!existingView) restoreViewScrolls(root, state);
+        // scan() starts the refreshed screen next and settles the reading place there.
+        pendingReadingPlace = readingPlace;
         return state.dataVersion;
       },
     });
@@ -596,6 +604,9 @@
           if (!collection || !reply.instance) throw new Error('The collection display is unavailable.');
           const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
           const autoScroll = shouldAutoScrollComposer(root, state, screen.composer);
+          // Another page or query is other content: it starts at its top.
+          const otherContent = !!options.route && screen.route !== state.config.route;
+          const readingPlace = autoScroll || otherContent ? null : captureReadingPlace(root, state);
           const active = document.activeElement;
           const focusedRow = active?.closest?.('[data-gfw-row]')?.dataset.gfwRow;
           const oldInstance = state.instance;
@@ -606,6 +617,8 @@
           state.config.list = screen.list;
           state.config.route = screen.route;
           state.config.live = screen.live;
+          state.config.scrollTo = screen.scrollTo;
+          state.config.loadEarlier = screen.loadEarlier;
           state.config.components = screen.components || [];
           state.screenShell = screenShell(screen);
           state.dataVersion = screen.live?.version || reply.dataVersion || '';
@@ -632,8 +645,9 @@
             const row = Array.from(root.querySelectorAll('[data-gfw-row]')).find(item => item.dataset.gfwRow === focusedRow);
             (row?.querySelector(active.hasAttribute?.('data-gfw-select') ? '[data-gfw-select]' : 'a') || root).focus?.({ preventScroll: true });
           }
-          if (autoScroll) scrollComposerToBottom(root);
-          else window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+          if (otherContent) window.scrollTo?.({ left: 0, top: 0, behavior: 'instant' });
+          else if (!autoScroll) window.scrollTo?.({ left: scroll.x, top: scroll.y, behavior: 'instant' });
+          settleReadingPlace(root, state, readingPlace, autoScroll);
           state.instance = reply.instance;
           root.dataset.gfwInstance = reply.instance;
           void request(root, { kind: 'close', connection: hello.connection, instance: oldInstance, values: {} }).catch(() => {});
@@ -829,6 +843,193 @@
     if (typeof window?.scrollTo === 'function' && typeof document?.documentElement?.scrollHeight === 'number') {
       window.scrollTo(0, document.documentElement.scrollHeight);
     }
+  };
+
+  // --- Opening at an item, keeping the reading place, loading earlier content ---
+  //
+  // Before a screen's content is replaced or patched, the first visible row
+  // or node of each scroll area is remembered with its distance from the top
+  // of the area; afterwards the area scrolls so it is at that distance again.
+  // Rows added above the reader, or rows above that change height, then leave
+  // what is on screen where it was.
+
+  let pendingReadingPlace = null;
+  let appliedScrollTo = { route: '', key: '' };
+  let firedLoadEarlier = { route: '', page: '' };
+  const pageScroller = () => document.scrollingElement || document.documentElement;
+  const fixedEdge = (root, selector, edge) => {
+    const el = root?.querySelector?.(selector);
+    if (!el || typeof window.getComputedStyle !== 'function' || typeof el.getBoundingClientRect !== 'function') return null;
+    const position = window.getComputedStyle(el)?.position;
+    return position === 'sticky' || position === 'fixed' ? el.getBoundingClientRect()[edge] : null;
+  };
+  // The visible band of a scroll area, in viewport coordinates.
+  const scrollBand = (root, scroller) => {
+    if (scroller !== pageScroller()) {
+      const rect = scroller.getBoundingClientRect();
+      return { top: rect.top, bottom: rect.bottom };
+    }
+    const height = window.visualViewport?.height || window.innerHeight || 0;
+    return { top: Math.max(0, fixedEdge(root, '.gfm-nav', 'bottom') ?? 0), bottom: Math.min(height, fixedEdge(root, '[data-gfw-composer]', 'top') ?? height) };
+  };
+  const scrollsVertically = (el) => {
+    if (typeof window.getComputedStyle !== 'function') return false;
+    return /auto|scroll/.test(window.getComputedStyle(el)?.overflowY || '') && el.scrollHeight > el.clientHeight + 1;
+  };
+  const scrollParentOf = (el) => {
+    for (let up = el.parentElement; up && up !== document.body; up = up.parentElement) {
+      if (scrollsVertically(up)) return up;
+    }
+    return pageScroller();
+  };
+  const readingKey = (el) => (el.hasAttribute?.('data-gfw-row') ? 'row:' + el.getAttribute('data-gfw-row') : 'node:' + viewNodeKey(el));
+  const readingItems = (root) => Array.from(root.querySelectorAll?.('[data-gfw-row], [data-gfw-vid]') || []);
+
+  const captureReadingPlace = (root, state) => {
+    if (!root || !state || typeof root.querySelectorAll !== 'function') return null;
+    const route = state.config.route.split('?')[0];
+    // A reader at the end of an AutoScroll screen follows new content instead.
+    if (state.config.composer?.autoScroll && isComposerNearBottom(root)) return { route, places: [], followEnd: true };
+    const places = [];
+    const items = readingItems(root);
+    const scrollers = new Set([pageScroller(), ...Array.from(root.querySelectorAll('[data-gfw-scroll-id]')).filter(scrollsVertically)]);
+    for (const scroller of scrollers) {
+      if (!scroller || typeof scroller.scrollTop !== 'number') continue;
+      // At the very top new rows above should show, unless they are an earlier page.
+      if (scroller.scrollTop <= 0 && !state.config.loadEarlier) continue;
+      const band = scrollBand(root, scroller);
+      let anchor = null;
+      let fallback = null;
+      for (const el of items) {
+        if (scroller !== pageScroller() && !scroller.contains(el)) continue;
+        if (scroller === pageScroller() && scrollParentOf(el) !== scroller) continue;
+        const rect = el.getBoundingClientRect?.();
+        if (!rect || (rect.width <= 0 && rect.height <= 0) || rect.bottom <= band.top) continue;
+        if (anchor && !anchor.el.contains(el)) break;
+        if (rect.top >= band.bottom) {
+          if (anchor) continue;
+          break;
+        }
+        // The first item that starts inside the band, then the innermost item
+        // inside it that does: a container's own top does not move when rows
+        // are added inside it. One that only reaches into the band is the fallback.
+        if (rect.top >= band.top - 1) anchor = { el, rect };
+        else if (!anchor) fallback = { el, rect };
+      }
+      const found = anchor || fallback;
+      if (found) {
+        places.push({ page: scroller === pageScroller(), id: scroller.getAttribute?.('data-gfw-scroll-id') || '', key: readingKey(found.el), top: found.rect.top - band.top });
+      }
+    }
+    return places.length ? { route, places, followEnd: false } : null;
+  };
+
+  const restoreReadingPlace = (root, state, saved) => {
+    if (!saved || !root || saved.route !== state.config.route.split('?')[0]) return false;
+    const items = readingItems(root);
+    let moved = false;
+    for (const place of saved.places) {
+      const scroller = place.page ? pageScroller()
+        : Array.from(root.querySelectorAll('[data-gfw-scroll-id]')).find(el => (el.getAttribute('data-gfw-scroll-id') || '') === place.id);
+      const el = scroller && items.find(item => readingKey(item) === place.key && (place.page || scroller.contains(item)));
+      if (!el) continue;
+      const delta = el.getBoundingClientRect().top - scrollBand(root, scroller).top - place.top;
+      if (Math.abs(delta) >= 0.5) {
+        scroller.scrollTop += delta;
+        moved = true;
+      }
+    }
+    return moved;
+  };
+
+  // Scrolls el to the top or the center of its scroll area, and outer areas
+  // far enough to show it.
+  const revealReadingItem = (root, el, position) => {
+    el.scrollIntoView?.({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const scroller = scrollParentOf(el);
+    const band = scrollBand(root, scroller);
+    const rect = el.getBoundingClientRect();
+    const delta = position === 'center' ? (rect.top + rect.height / 2) - (band.top + band.bottom) / 2 : rect.top - band.top;
+    scroller.scrollTop += delta;
+  };
+
+  // The tint follows the item's ID, so it survives the item being re-rendered.
+  let readingHighlight = null;
+  const findReadingItem = (root, id) => readingItems(root).find(item => item.getAttribute('data-gfw-row') === id || viewNodeKey(item) === id) || null;
+  const refreshReadingHighlight = (root, state) => {
+    if (!readingHighlight || readingHighlight.route !== state.config.route.split('?')[0]) return;
+    findReadingItem(root, readingHighlight.id)?.setAttribute('data-gfw-scroll-highlight', '');
+  };
+  const highlightReadingItem = (root, state, id) => {
+    const mark = readingHighlight = { route: state.config.route.split('?')[0], id };
+    refreshReadingHighlight(root, state);
+    setTimeout(() => {
+      if (readingHighlight === mark) readingHighlight = null;
+      for (const el of Array.from(document.querySelectorAll?.('[data-gfw-scroll-highlight]') || [])) el.removeAttribute('data-gfw-scroll-highlight');
+    }, 1600);
+  };
+
+  // Applies Screen.ScrollTo when its value is new for this screen. The same
+  // value on a refresh, and an ID that is not on the screen, move nothing.
+  const applyScrollTo = (root, state) => {
+    const route = state.config.route.split('?')[0];
+    const target = state.config.scrollTo;
+    const key = target?.id ? JSON.stringify([target.id, target.position || '', !!target.highlight, target.token || '']) : '';
+    const entry = history.state?.gfwScrollTo;
+    if (appliedScrollTo.route !== route) {
+      appliedScrollTo = { route, key: entry?.route === route ? entry.key : '' };
+    }
+    if (key === appliedScrollTo.key) return false;
+    appliedScrollTo.key = key;
+    try { history.replaceState({ ...history.state, gfwScrollTo: { route, key } }, ''); } catch (_) {}
+    if (!key) return false;
+    const el = findReadingItem(root, target.id);
+    if (!el) return false;
+    revealReadingItem(root, el, target.position);
+    if (target.highlight) highlightReadingItem(root, state, target.id);
+    return true;
+  };
+
+  // Runs LoadEarlier once for each page while the reader is near the top.
+  const loadEarlierThreshold = 160;
+  const checkLoadEarlier = (root, state) => {
+    const hook = state?.config?.loadEarlier;
+    if (!hook?.action || !hook.page || !current(state) || !root.isConnected) return;
+    const route = state.config.route.split('?')[0];
+    // Once for each page; a failed run may try again after a pause.
+    if (firedLoadEarlier.route === route && firedLoadEarlier.page === hook.page &&
+        !(firedLoadEarlier.retryAt && Date.now() >= firedLoadEarlier.retryAt)) return;
+    // The view's own scroll area when it scrolls; otherwise the page does.
+    const inner = composerScroller(root);
+    const scroller = inner && inner !== pageScroller() && scrollsVertically(inner) ? inner : pageScroller();
+    if (!scroller || (scroller.scrollTop || 0) > loadEarlierThreshold) return;
+    if (modalOpen() || state.busy || state.leaving || state.queryPending || state.uncertain || state.composing.size) return;
+    const fired = firedLoadEarlier = { route, page: hook.page, retryAt: 0 };
+    state.quietAction = true;
+    void dispatchViewAction(root, state, hook.action, { ...(hook.values || {}), earlierPage: hook.page }, null).then((outcome) => {
+      if (outcome !== 'done') fired.retryAt = Date.now() + 2000;
+    }).finally(() => { state.quietAction = false; });
+  };
+  let loadEarlierQueued = false;
+  document.addEventListener('scroll', () => {
+    if (loadEarlierQueued) return;
+    loadEarlierQueued = true;
+    const run = () => {
+      loadEarlierQueued = false;
+      for (const state of activeScreens) checkLoadEarlier(state.root, state);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 16);
+  }, true);
+
+  // After a screen's content is shown or changed: keep the place, then honor
+  // a new ScrollTo, then follow the end of an AutoScroll screen.
+  const settleReadingPlace = (root, state, saved, followEnd) => {
+    restoreReadingPlace(root, state, saved);
+    const jumped = applyScrollTo(root, state);
+    refreshReadingHighlight(root, state);
+    if (followEnd && !jumped) scrollComposerToBottom(root);
+    checkLoadEarlier(root, state);
   };
 
   const resizeComposerInput = (root, state, input) => {
@@ -1908,6 +2109,7 @@
       return;
     }
     const autoScroll = shouldAutoScrollComposer(root, state, reply.screen.composer);
+    const readingPlace = autoScroll ? null : captureReadingPlace(root, state);
     showText(root, reply.screen.text);
     showProgress(root, state, reply.screen.progress);
     showRichText(root, state, reply.screen.richText);
@@ -1915,7 +2117,7 @@
     showAttachments(root, state, reply.screen.attachments || []);
     showComponents(root, state, reply.screen.components || []);
     showComposer(root, state, reply.screen.composer);
-    if (autoScroll) scrollComposerToBottom(root);
+    settleReadingPlace(root, state, readingPlace, autoScroll);
     root.dataset.gfwConfig = JSON.stringify(state.config);
     state.source = root.dataset.gfwConfig;
   };
@@ -2484,10 +2686,11 @@
       const composerForm = config.composer?.edit && root.querySelector('[data-gfw-composer]');
       if (composerForm) syncComposerEdit(root, state, composerForm, config.composer.edit, true);
       syncComposerSend(root, state);
-      if (config.composer?.autoScroll) {
-        state.didInitialAutoScroll = true;
-        scrollComposerToBottom(root);
-      }
+      const readingPlace = pendingReadingPlace;
+      pendingReadingPlace = null;
+      // A refreshed screen keeps its place; a newly opened AutoScroll screen starts at the end.
+      const followEnd = !!config.composer?.autoScroll && (!readingPlace || readingPlace.followEnd || readingPlace.route !== config.route.split('?')[0]);
+      if (config.composer?.autoScroll) state.didInitialAutoScroll = true;
       if (dirty(state)) {
         remember(root, state);
       } else if (config.committed) {
@@ -2526,6 +2729,7 @@
       syncSelection(state);
       restoreReorderFocus(root, state);
       restoreViewScrolls(root, state);
+      settleReadingPlace(root, state, readingPlace, followEnd);
       restoreViewFocus(root, state, committed === true);
       initializeTabs(state);
     }
@@ -3686,7 +3890,8 @@
     if (result.navigation?.kind === 'sheet') messages.push('Opened as a full page in this WebView, not a native sheet.');
     const message = messages.join(' ') || (result.service ? 'Choose a device service in the open dialog.' : result.files ? 'Choose a file task in the open dialog.' :
       result.presentation ? 'Choose an action in the open presentation.' : result.clearDraft ? 'Saved.' : 'Action completed.');
-    status(root, message);
+    // An action the screen ran by itself reports only what Go announced.
+    if (!state.quietAction || messages.length) status(root, message);
     if (result.presentation) {
       if (!reply.presentationId) throw new Error('The presentation has no issued identity. Your text is still here.');
       presentations.open({ root, presentation: result.presentation, presentationId: reply.presentationId, opener,
@@ -5511,6 +5716,7 @@
     const nextModel = applyViewPatch(state.viewModel, reply.viewPatch);
     if (!nextModel) return false;
     const autoScroll = shouldAutoScrollComposer(root, state, state.config.composer);
+    const readingPlace = autoScroll ? null : captureReadingPlace(root, state);
     const comps = reply.componentsUpdated ? (reply.components || []) : (state.config.components || []);
     const compsById = Object.fromEntries(comps.map(c => [c.id, c]));
     const nextEl = buildLocalViewElement(state.localStore ||= { scopes: new Map() }, nextModel, compsById);
@@ -5526,7 +5732,7 @@
     }
     hydrateLocalView(root, state, viewRoot);
     state.viewRevision = reply.viewRevision;
-    if (autoScroll) scrollComposerToBottom(root);
+    settleReadingPlace(root, state, readingPlace, autoScroll);
     return true;
   };
 
@@ -5849,6 +6055,8 @@
   const hydrateViewAccessibility = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
     reviewDragAfterUpdate();
+    // A reconcile drops attributes the tree does not carry: put the ScrollTo tint back.
+    if (readingHighlight) for (const state of activeScreens) refreshReadingHighlight(state.root, state);
     for (const bar of Array.from(scope.querySelectorAll('[data-gfw-a11y]'))) {
       if (!bar.parentElement?.hasAttribute?.('data-gfw-a11y-host')) bar.remove();
     }
@@ -6032,7 +6240,7 @@
     state.pendingViewFocus = captureViewFocus(root, state.config.route, opener);
     const requestId = crypto.randomUUID();
     const finish = beginResponse(state);
-    status(root, 'Working…');
+    if (!state.quietAction) status(root, 'Working…');
     try {
       await state.ready;
       if (!current(state) || !root.isConnected) return 'skipped';

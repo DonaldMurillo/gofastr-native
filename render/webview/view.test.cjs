@@ -3040,3 +3040,77 @@ test('the JS view builder emits the board drag attributes the Go markup emits', 
   assert.equal(byId('plain').hasAttribute('data-gfw-drop-positions'), false);
   fixture.depart();
 });
+
+test('LoadEarlier runs once for each page near the top, quietly, and tries again after a failed run', async () => {
+  const actions = [];
+  let fail = false;
+  let clock = 1000;
+  const page = { scrollTop: 900, scrollHeight: 4000, clientHeight: 800 };
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...cmd.values } });
+      if (fail) return { error: { code: 'internal', message: 'Could not load earlier rows.' } };
+    }
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return { version: 1, revision: cmd.revision, response: { version: 1 } };
+    return {};
+  }, {
+    config: { route: '/log', routes: [{ path: '/log', actions: ['earlier'] }], loadEarlier: { action: 'earlier', values: { thread: '7' }, page: 'p2' } },
+    beforeRuntime: (fx) => {
+      fx.document.scrollingElement = page;
+      fx.context.Date = { now: () => clock };
+    },
+  });
+  const scroll = async () => {
+    fixture.document.dispatchEvent({ type: 'scroll', target: fixture.document });
+    fixture.tick(16);
+    await flush();
+    await flush();
+  };
+  await scroll();
+  assert.equal(actions.length, 0, 'nothing loads away from the top');
+  page.scrollTop = 120;
+  fixture.status.textContent = 'Ready';
+  await scroll();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'earlier');
+  assert.equal(actions[0].values.earlierPage, 'p2');
+  assert.equal(actions[0].values.thread, '7');
+  assert.equal(fixture.status.textContent, 'Ready', 'a run the screen started itself reports nothing');
+  await scroll();
+  page.scrollTop = 0;
+  await scroll();
+  assert.equal(actions.length, 1, 'the same page is asked for once');
+  fixture.depart();
+
+  // A failed run shows its error and may run again after a pause, not on every scroll.
+  fail = true;
+  const failing = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...cmd.values } });
+      return { error: { code: 'internal', message: 'Could not load earlier rows.' } };
+    }
+    return {};
+  }, {
+    config: { route: '/other', routes: [{ path: '/other', actions: ['earlier'] }], loadEarlier: { action: 'earlier', page: 'p9' } },
+    beforeRuntime: (fx) => {
+      fx.document.scrollingElement = { scrollTop: 0, scrollHeight: 4000, clientHeight: 800 };
+      fx.context.Date = { now: () => clock };
+    },
+  });
+  const again = async () => {
+    failing.document.dispatchEvent({ type: 'scroll', target: failing.document });
+    failing.tick(16);
+    await flush();
+    await flush();
+  };
+  await again();
+  const afterFirst = actions.length;
+  assert.ok(afterFirst >= 2, 'the hook ran on the new screen');
+  assert.match(failing.status.textContent, /Could not load earlier rows\./);
+  await again();
+  assert.equal(actions.length, afterFirst, 'no retry on the next scroll');
+  clock += 2500;
+  await again();
+  assert.equal(actions.length, afterFirst + 1, 'one retry after the pause');
+  failing.depart();
+});

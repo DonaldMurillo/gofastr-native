@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -684,7 +685,18 @@ func (touch boardTouch) move(fromX, fromY, x, y float64) {
 	}
 }
 
-func TestGalleryBoardWebView(t *testing.T) {
+// galleryPhone opens the gallery in a phone-sized Chromium with touch input
+// and returns helpers that read the page.
+type galleryPhone struct {
+	t        *testing.T
+	ctx      context.Context
+	session  *browsersim.Session
+	recorder *devtrace.Recorder
+	shots    string
+}
+
+func openGalleryPhone(t *testing.T) *galleryPhone {
+	t.Helper()
 	if browsersim.Browser("") == "" {
 		t.Skip("no Chromium found; set SIM_CHROME")
 	}
@@ -702,37 +714,64 @@ func TestGalleryBoardWebView(t *testing.T) {
 	})
 	session, err := browsersim.Open(context.Background(), host, browsersim.Options{Platform: mobileui.IOS, Headless: true, Timeout: 3 * time.Minute})
 	mustErr(t, err)
-	defer session.Close()
-	ctx := session.Context()
-	shots := shotsDir(t)
-	shot := func(name string) {
-		t.Helper()
-		mustErr(t, session.Screenshot(filepath.Join(shots, "board-"+name+".png")))
+	t.Cleanup(session.Close)
+	return &galleryPhone{t: t, ctx: session.Context(), session: session, recorder: recorder, shots: shotsDir(t)}
+}
+
+func (phone *galleryPhone) shot(name string) {
+	phone.t.Helper()
+	mustErr(phone.t, phone.session.Screenshot(filepath.Join(phone.shots, name+".png")))
+}
+
+func (phone *galleryPhone) eval(expression string, out any) {
+	phone.t.Helper()
+	raw, err := chromedp.Run(phone.ctx, chromedp.Evaluate[json.RawMessage](expression))
+	mustErrf(phone.t, err, "evaluate %s", expression)
+	if out != nil {
+		mustErrf(phone.t, json.Unmarshal(raw, out), "decode %s from %s", expression, raw)
 	}
-	eval := func(expression string, out any) {
-		t.Helper()
-		raw, err := chromedp.Run(ctx, chromedp.Evaluate[json.RawMessage](expression))
-		mustErrf(t, err, "evaluate %s", expression)
-		if out != nil {
-			mustErrf(t, json.Unmarshal(raw, out), "decode %s from %s", expression, raw)
+}
+
+func (phone *galleryPhone) poll(what, expression string) {
+	phone.t.Helper()
+	if err := chromedp.Do(phone.ctx, chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(8*time.Second))); err != nil {
+		var body string
+		_ = chromedp.Do(phone.ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
+		phone.shot("failed")
+		phone.t.Fatalf("%s: %v\nerrors: %v\n%s", what, err, phone.session.Errors(), body[:min(len(body), 600)])
+	}
+}
+
+func (phone *galleryPhone) open(path, ready string) {
+	phone.t.Helper()
+	mustErr(phone.t, chromedp.Do(phone.ctx, chromedp.Navigate(origin+path), waitForPath(path, 10*time.Second), chromedp.WaitVisible(chromedp.CSS(ready))))
+}
+
+// calls counts the runs of one action on one route.
+func (phone *galleryPhone) calls(route, action string) int {
+	count := 0
+	for _, event := range phone.recorder.Events() {
+		if event.Kind == "action" && event.Route == route && event.Action == action {
+			count++
 		}
 	}
-	poll := func(what, expression string) {
-		t.Helper()
-		if err := chromedp.Do(ctx, chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(8*time.Second))); err != nil {
-			var body string
-			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
-			shot("failed")
-			t.Fatalf("%s: %v\nerrors: %v\n%s", what, err, session.Errors(), body)
-		}
-	}
-	type box struct{ X, Y, W, H float64 }
-	rect := func(selector string) box {
-		t.Helper()
-		var found box
-		eval(fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return {X: r.left, Y: r.top, W: r.width, H: r.height}; })()`, mustJSON(selector)), &found)
-		return found
-	}
+	return count
+}
+
+type pageBox struct{ X, Y, W, H float64 }
+
+func (phone *galleryPhone) rect(selector string) pageBox {
+	phone.t.Helper()
+	var found pageBox
+	phone.eval(fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return {X: r.left, Y: r.top, W: r.width, H: r.height}; })()`, mustJSON(selector)), &found)
+	return found
+}
+
+func TestGalleryBoardWebView(t *testing.T) {
+	phone := openGalleryPhone(t)
+	ctx, session := phone.ctx, phone.session
+	shot := func(name string) { t.Helper(); phone.shot("board-" + name) }
+	eval, poll, rect := phone.eval, phone.poll, phone.rect
 	card := func(id string) string { return `[data-gfw-vid="card-` + id + `"]` }
 	order := func(column string) string {
 		t.Helper()
@@ -740,15 +779,7 @@ func TestGalleryBoardWebView(t *testing.T) {
 		eval(fmt.Sprintf(`Array.from(document.querySelectorAll('[data-gfw-vid="cards-%s"] > [data-gfw-draggable]')).map(el => el.dataset.gfwDraggable).join(' ')`, column), &ids)
 		return ids
 	}
-	moves := func() int {
-		count := 0
-		for _, event := range recorder.Events() {
-			if strings.Contains(devtrace.Format(event), "move") && strings.Contains(devtrace.Format(event), "action") {
-				count++
-			}
-		}
-		return count
-	}
+	moves := func() int { return phone.calls("/lists/board", "move") }
 	finger := boardTouch{t: t, ctx: ctx}
 	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
 	shot("open")
@@ -891,4 +922,80 @@ func TestGalleryBoardWebView(t *testing.T) {
 	}
 	shot("refused")
 	mustErrIf(t, len(session.Errors()) != 0, "browser errors: %v", session.Errors())
+}
+
+func TestGalleryReadingPlaceWebView(t *testing.T) {
+	phone := openGalleryPhone(t)
+	eval, poll, rect := phone.eval, phone.poll, phone.rect
+	row := func(number int) string { return fmt.Sprintf(`[data-gfw-row="entry-%d"]`, number) }
+	top := func(selector string) float64 { t.Helper(); return rect(selector).Y }
+	scrollTop := `document.scrollingElement.scrollTop`
+	idle := func() {
+		t.Helper()
+		poll("screen idle", `!!document.querySelector('[data-gfw-screen]') && !/Working/.test(document.querySelector('[data-gfw-status]')?.textContent || '')`)
+	}
+
+	// The list opens with entry 100 in the middle, tinted, and loads nothing yet.
+	phone.open("/lists/history", row(100))
+	poll("entry 100 centered", fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - (60 + innerHeight) / 2) < 40; })()`, mustJSON(row(100))))
+	poll("entry 100 highlighted", fmt.Sprintf(`document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight')`, mustJSON(row(100))))
+	phone.shot("history-open")
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 0, "opening away from the top loaded an earlier page")
+
+	// Near the top the earlier page loads once, and the rows on screen stay put.
+	eval(`(document.scrollingElement.scrollTop = 40, true)`, nil)
+	before := top(row(82))
+	poll("earlier page loaded", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(row(61))))
+	idle()
+	after := top(row(82))
+	mustErrIf(t, before != after, "rows moved when earlier rows arrived: %v then %v", before, after)
+	var offset float64
+	eval(scrollTop, &offset)
+	mustErrIf(t, offset < 500, "the page did not keep its place: scrollTop %v", offset)
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 1, "earlier ran %d times for one page", phone.calls("/lists/history", "earlier"))
+	// The same ScrollTo on that refresh did not pull the reader back to entry 100.
+	mustErrIf(t, top(row(100)) < 844, "the refresh scrolled back to entry 100")
+	// Scrolling around away from the top asks for nothing more.
+	eval(`(document.scrollingElement.scrollTop += 300, true)`, nil)
+	time.Sleep(300 * time.Millisecond)
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 1, "earlier ran again away from the top")
+	phone.shot("history-earlier")
+
+	// A new ScrollTo value scrolls again: entry 110 lands under the bar.
+	mustErr(t, chromedp.Do(phone.ctx, clickMobileAction("Go to entry 110")))
+	poll("entry 110 at the top", fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); const bar = document.querySelector('.gfm-nav').getBoundingClientRect().bottom; return Math.abs(r.top - bar) < 3 && document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight'); })()`, mustJSON(row(110)), mustJSON(row(110))))
+	phone.shot("history-jump")
+
+	// The thread opens at its newest message and follows a sent one.
+	message := func(number int) string { return fmt.Sprintf(`[data-gfw-vid="message-%d"]`, number) }
+	atEnd := `(() => { const s = document.querySelector('[data-gfw-vid="thread-messages"]'); const page = document.scrollingElement; return (s.scrollHeight - s.clientHeight - s.scrollTop < 4) && (page.scrollHeight - innerHeight - page.scrollTop < 4); })()`
+	phone.open("/lists/thread", message(60))
+	poll("thread opens at the end", atEnd)
+	mustErrIf(t, phone.calls("/lists/thread", "earlier") != 0, "the thread loaded older messages at the end")
+	mustErr(t, chromedp.Do(phone.ctx, setMobileField(`[data-gfw-composer-input]`, "Hello"), chromedp.Click(chromedp.CSS(`[data-gfw-composer] [type="submit"]`))))
+	poll("sent message shown", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(message(61))))
+	poll("thread follows the new message", atEnd)
+	phone.shot("thread-end")
+
+	// Scrolled to the top, older messages load and the visible ones stay put.
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="thread-messages"]').scrollTop = 0, true)`, nil)
+	before = top(message(41))
+	poll("older messages loaded", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(message(21))))
+	idle()
+	after = top(message(41))
+	// Chromium rounds a scroll offset to a whole pixel and these rows have fractional heights.
+	mustErrIf(t, math.Abs(before-after) >= 1, "messages moved when older ones arrived: %v then %v", before, after)
+	mustErrIf(t, phone.calls("/lists/thread", "earlier") != 1, "earlier ran %d times for one page", phone.calls("/lists/thread", "earlier"))
+	phone.shot("thread-earlier")
+
+	// A reader in history stays there when a message is sent; Find scrolls to a message.
+	mustErr(t, chromedp.Do(phone.ctx, clickMobileAction("Find message 45")))
+	poll("message 45 centered", fmt.Sprintf(`(() => { const el = document.querySelector(%s); const r = el.getBoundingClientRect(); return el.hasAttribute('data-gfw-scroll-highlight') && r.top > 200 && r.bottom < 700; })()`, mustJSON(message(45))))
+	time.Sleep(250 * time.Millisecond)
+	var tinted bool
+	eval(fmt.Sprintf(`document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight')`, mustJSON(message(45))), &tinted)
+	mustErrIf(t, !tinted, "the tint was lost when the view was reconciled")
+	phone.shot("thread-find")
+	poll("the tint ends", `!document.querySelector('[data-gfw-scroll-highlight]')`)
+	mustErrIf(t, len(phone.session.Errors()) != 0, "browser errors: %v", phone.session.Errors())
 }
