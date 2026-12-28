@@ -5,6 +5,23 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
+## Unreleased
+
+### Upgrading
+
+- **BREAKING:** `go.mod` requires gofastr v0.103.0. A module that imports this
+  one builds with gofastr v0.103.0, whose breaking changes since v0.101.0 are
+  a new `FileManager()` method on `desktop.Shell`, for apps with their own
+  implementation, and entity event subscribers that no longer inherit the
+  writer's context marks, such as `crud.WithServerWrites`. A `BeforeCreate`,
+  `BeforeUpdate` or `BeforeDelete` hook's own HTTP status is now answered
+  instead of 400 (see gofastr's CHANGELOG and run `gofastr upgrade`). Nothing in
+  this repository implements `desktop.Shell`, subscribes to entity events or
+  registers these hooks.
+- `render/tui` requires `github.com/DonaldMurillo/gofastr-native/tui` v0.16.0.
+  Since v0.7.0 only `widget.TextArea` changed: Up on the first line moves the
+  cursor to its start and Down on the last line to its end.
+
 ## v0.16.0 (2026-12-23)
 
 Calls you answer or join second now connect. Starting, answering, declining and
