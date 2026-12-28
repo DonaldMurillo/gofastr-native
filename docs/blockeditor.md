@@ -47,6 +47,7 @@ app.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
 | `ReadOnly` | `readOnly` | Disables editing, hides the insert toolbar and save button, and shows `"Read only"`. |
 | `Placeholder` | `placeholder` | Plain single-line UTF-8, no control characters, at most 256 bytes. |
 | `SaveSession` | `saveSession` | Optional opaque Go save session token (`blk-...`, validated as `behavior.SafeToken`). |
+| `PictureSession` | `pictureSession` | Optional opaque token of `RegisterPictures` (`blp-...`, or `blu-...` when the session has an uploader). See [pictures](#pictures). |
 | `Triggers` | `triggers` | Optional slice of up to 8 (`MaxTriggers`) app-defined `Trigger` entries activated as the user types a 1–2 byte printable ASCII prefix (such as `"@"`, `"#"`, `"[["`, `":"`, or `">"`). |
 | `ToolbarActions` | `toolbarActions` | Optional slice of up to 8 (`MaxToolbarActions`) custom `ToolbarAction` buttons rendered on the editor's formatting toolbar strip. |
 
@@ -117,7 +118,7 @@ so a later change to `Tokens` alone does not redraw what is on screen.
 ## Markdown codec
 
 `ParseMarkdown` and `RenderMarkdown` (and the matching Swift, Java, and
-JavaScript codecs) round-trip eleven block kinds:
+JavaScript codecs) round-trip thirteen block kinds:
 
 - `heading1`, `heading2`, `heading3` (including empty markers `#`, `##`, `###`)
 - `paragraph` (preserves soft line breaks across consecutive plain lines)
@@ -128,11 +129,237 @@ JavaScript codecs) round-trip eleven block kinds:
 - `callout` (`> [!NOTE]`, `[!CALLOUT]`, `[!TIP]`, `[!INFO]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`)
 - `code` (fenced code blocks with dynamic backtick fence length >= 3 so nested triple backticks round-trip)
 - `divider` (`---`, `***`, `___`)
+- `picture` (a picture alone in its paragraph, see [pictures](#pictures))
+- `table` (a pipe table, see [tables](#tables))
+
+The text is Markdown that other editors also write, so a save never changes
+what nobody touched. A `picture` or `table` block holds its Markdown as its
+`Text`, exactly as written. It is stored as the paragraph it was in earlier
+versions, and only a block someone edits is written in its clean form. An
+adapter built before these kinds existed reads the same Markdown as paragraphs
+and stores them unchanged.
+
+The four codecs share one list of Markdown vectors (`codecVectors` in
+`blockeditor_test.go`). The Java, JavaScript and Swift suites compare what they
+make of each entry with the Go codec, and `FuzzMarkdownKeepsText` checks on
+random input that an unedited document is stored as earlier versions stored it
+and that no picture or table is lost.
 
 On all three adapters, pressing Enter in a non-code block splits at the caret
 without splitting pre-existing soft line breaks, and pressing Enter inside a
 code block inserts a literal newline. At `MaxBlocks` (2000), Enter never drops
 trailing text or the links in it.
+
+## Pictures
+
+A paragraph that is one picture and nothing else is a `picture` block:
+
+```markdown
+![A chart of sales](/files/chart.png)
+![A chart of sales](</files/my chart (1).png> "Sales in March")
+```
+
+`ParsePicture` reads the alt text (with escaped or paired brackets), the
+address (plain or in angle brackets) and an optional title in double quotes,
+single quotes or parentheses. `RenderPicture` writes the clean form for an
+edited block. A picture inside a line of text stays part of that text, where
+`Document.Tokens` can show it as a label. A picture in a list, a quote or a
+table cell is text of that block and is stored unchanged. A picture with an
+empty address, or over `MaxPictureAddressBytes` (2048), `MaxPictureAltBytes`
+(1024) or `MaxPictureTitleBytes` (1024), stays a paragraph.
+
+### Loading pictures through Go
+
+Addresses are often private. The bytes then need the app's sign-in, which only
+Go has. Register a loader next to the save session:
+
+```go
+pictures, closePictures, err := blockeditor.RegisterPictures("doc-1", blockeditor.Pictures{
+	Load: func(ctx context.Context, req blockeditor.PictureRequest) (blockeditor.PictureData, error) {
+		if !strings.HasPrefix(req.Address, "/files/") {
+			return blockeditor.PictureData{}, blockeditor.ErrNoPicture
+		}
+		data, err := store.ReadFile(ctx, req.DocumentID, req.Address)
+		return blockeditor.PictureData{Data: data}, err
+	},
+})
+defer closePictures()
+doc.PictureSession = pictures
+```
+
+For WebView apps, also mount the picture route:
+
+```go
+app.Router().Post(blockeditor.WebViewPicturePath, blockeditor.WebViewPictureHandler())
+```
+
+- Components and pages carry only the opaque token. Addresses are resolved in
+  Go, and tokens, headers and credentials never reach JavaScript, Java or Swift.
+- **No session, no request.** Without `PictureSession` a picture shows as its
+  alt text and nothing is fetched. A document can never make the phone call an
+  outside server by itself: an editor asks Go only, and the loader decides. An
+  address the loader answers with `ErrNoPicture` shows its alt text and offers
+  no retry. `req.Address` comes from the document, so check it like any other
+  input before fetching anything.
+- `LoadPicture` accepts PNG, JPEG, GIF and WebP by their bytes, never by a name
+  or a declared type, within `MaxPictureBytes` (8 MiB) and `MaxPicturePixels`
+  (40 million, width times height). Anything else, SVG included, is refused.
+  A loader's own error text never reaches the renderer.
+- At most `MaxPictureLoads` (6) loads of a session run at once in Go, and at
+  most `MaxActivePictureSessions` (64) sessions are open.
+- Native UIKit and Android call `blockeditorbind.LoadPicture`, `UploadPicture`
+  and `CancelPicture`. `cmd/gofastr-native` wires them into
+  `IOSBlockEditorBridge` on iOS.
+- `WebViewPictureHandler` accepts only `POST`. A JSON body
+  `{session, request, address}` is answered with the bytes of the picture. It
+  refuses requests a browser marks as coming from another site, caps bodies,
+  and sets `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and the
+  `Gofastr-Block-Editor` header on every answer. Like `WebViewHandler` it does
+  not check who is signed in: whoever has the token can load what the loader
+  returns. Register one session per signed-in person and document, do not log
+  the token, and close the session when access ends.
+
+### What an editor shows
+
+- The picture, fitted to the width of the block, keeping its shape, never
+  enlarged beyond its own size and at most four fifths of the screen high. Its
+  alt text is its accessible name.
+- A placeholder of 16 to 9 while it loads the first time, and of the picture's
+  own shape after that, so the text below does not jump.
+- `Picture could not be loaded` with **Try again** when Go or the loader fails.
+- A tap opens the picture large. Two fingers zoom it up to five times, a double
+  tap enlarges it, and **Zoom in**, **Zoom out** and **Close picture** do the
+  same without a gesture.
+- Read-only documents show pictures the same way, without the edit buttons.
+
+Everything is bounded:
+
+| What | Bound |
+| --- | --- |
+| Pictures that load | Only those within about one screen of what shows. |
+| Loads at once | 4 per editor. |
+| Decoded size | UIKit and Android decode at most 2048 pixels on either edge. A WebView decodes what the browser decodes, within `MaxPicturePixels`. |
+| Kept in memory | The pictures near the screen, plus at most 24 others, and at most 48 MiB decoded on UIKit and Android or 32 MiB of files on WebView. The ones used longest ago are freed first and load again when they come back on screen. |
+| On dispose or another document | Loads are cancelled and every picture is freed. |
+
+A refresh of the same document keeps its pictures: nothing is loaded again and
+the views stay in place.
+
+### Adding a picture
+
+When `Pictures.Upload` is set, the session token starts with `blu-` and the
+editor offers **Picture** in the block menu and, on Android and WebView, on the
+insert toolbar. Without an uploader there is no such entry.
+
+```go
+pictures, closePictures, err := blockeditor.RegisterPictures("doc-1", blockeditor.Pictures{
+	Load: load,
+	Upload: func(ctx context.Context, up blockeditor.PictureUpload) (blockeditor.UploadedPicture, error) {
+		address, err := store.AddFile(ctx, up.DocumentID, up.Name, up.Data)
+		return blockeditor.UploadedPicture{Address: address}, err
+	},
+})
+```
+
+| Platform | Sources |
+| --- | --- |
+| UIKit | The system photo picker, the camera when the app was built with a camera purpose text (`--camera-usage`) and the device has one, and paste. |
+| Android | The system photo picker, or the document chooser before Android 13, and paste on Android 12 and later. No camera, see [known limits](#known-limits-of-pictures-and-tables). |
+| WebView | A file field for pictures, which on a phone offers the library and the camera, and paste. |
+
+None of these needs a permission of its own. The pickers run outside the app,
+the camera asks through the system when it is first used, and an app that does
+not register an uploader gets no new permission and no new entry.
+
+Before a picture is sent the editor turns it the right way up, shrinks it to at
+most `MaxPictureUploadDimension` (2048 pixels on either edge), draws see-through
+parts on white and writes a JPEG of at most `MaxPictureUploadBytes` (4 MiB).
+HEIC photos become JPEG where the platform can read them: UIKit, Android 9 and
+later, and Safari. A file over 40 MiB is not read. Go then checks that the
+bytes are a complete JPEG within those bounds and drops its Exif, XMP, IPTC and
+comment segments, which removes location data whatever the adapter did. The
+uploader gets the bytes, a plain file name ending in `.jpg` and `image/jpeg`,
+and returns the address to write into the Markdown and optionally the alt text.
+
+While an upload runs:
+
+- The block shows the picture with its progress and **Cancel**. WebView shows
+  how far the upload is, UIKit and Android show that it is running.
+- The Markdown never holds a local path or a placeholder. A save during an
+  upload stores the text without the new picture, the block keeps its place in
+  the editor, and the picture is written, and saved by `AutoSave`, once Go
+  returned its address.
+- A refresh with newer text keeps the block where it was.
+- A failure keeps the picture with **Try again** and **Remove**.
+- **Leaving the document ends the upload.** Closing the editor, showing another
+  document, turning read-only or changing `PictureSession` cancels the
+  uploader's context, and the picture is not added. An uploader that already
+  stored the file sees the cancelled context and can remove it.
+
+A picture block has **Alt text** and **Replace**, and moves and deletes like
+other blocks. Replacing keeps the old picture in the text until the new one has
+its address.
+
+## Tables
+
+A paragraph that starts with a header row and an alignment row of as many cells
+is a `table` block, in the GitHub style:
+
+```markdown
+| Item | Qty | Price |
+| :--- | :---: | ---: |
+| Apples \| pears | 2 | 3.50 |
+```
+
+`ParseTable` reads tables with and without outer pipes, alignment marks, pipes
+escaped with a backslash (also inside inline code) and rows with too few or too
+many cells: short rows are filled with empty cells and a longer row widens the
+table with empty header cells, so no cell is hidden. The lines below the header
+belong to the table up to the next blank line, as in GitHub. A table that
+follows a line of text without a blank line stays part of that paragraph.
+
+An untouched table is stored byte for byte. An edited one is written by
+`RenderTable` in its clean form: outer pipes, one space around every cell, an
+alignment row of `---`, `:---`, `:---:` or `---:`, pipes escaped, and every
+cell's inline Markdown as typed.
+
+A table over `MaxTableRows` (200, the header included), `MaxTableColumns` (20)
+or `MaxTableCellBytes` (2048 per cell) stays a paragraph. The editor shows its
+Markdown as text, which can be edited as text and is never cut.
+
+In the editor:
+
+- The table is a real grid that scrolls sideways inside its block. The page
+  does not scroll sideways.
+- Cells are edited in place. The keyboard's Next, Enter and Tab go to the next
+  cell, Shift+Tab goes back, and Next after the last cell adds a row.
+- **Add row**, **Add column**, **Delete row**, **Delete column** and the column
+  alignment act on the cell that has the focus. The header row stays, and so
+  does the last column. Deleting the block deletes the table. Nothing needs
+  dragging.
+- **Table** in the block menu inserts a table of three columns with a header
+  and two rows. Android and WebView also have it on the insert toolbar.
+- A cell holds its inline Markdown as text. `Document.Tokens` labels and
+  triggers work in the other blocks, not in cells.
+- Read-only documents show the table without fields or buttons.
+
+### Known limits of pictures and tables
+
+- **Camera on Android.** The Android adapter adds pictures from the photo
+  picker and from paste. The renderer's camera capture belongs to its file
+  tasks, which a component cannot start, so the camera is not offered there.
+- **Progress on UIKit and Android.** Go gets a picture in one call, so these
+  adapters show that an upload runs, not how far it is.
+- **Undo.** Adding, replacing or deleting a picture or a table row is not on a
+  field's undo history, like the editor's other block actions. Undo inside a
+  cell is the field's own.
+- **Focus in a changed table.** When newer text changes the table someone is
+  typing in, the focus leaves the cell. An unchanged table keeps the focus and
+  the cursor.
+- **Typed Markdown.** A picture or table typed as Markdown into a paragraph
+  becomes a block the next time the document opens.
+- **WebView decoding.** A browser decodes a picture at its full size. The
+  bounds on bytes, pixels and pictures kept still hold.
 
 ## Go-owned save contract
 
@@ -353,6 +580,23 @@ blockeditor.CloseAfterLeaving(session, 30*time.Second)
   block inputs, toolbar, slash menu, and action buttons; sets `role="status"`
   and `aria-live="polite"` on the save status badge; sets `role="heading"` and
   `aria-level` (`1`, `2`, `3`) on heading rows.
+
+Pictures and tables on all three adapters:
+
+- A picture's alt text is its accessible name. A picture that can be opened is
+  a button named `Open picture: <alt>` on Android and WebView, and an image
+  with the button trait on UIKit. Other states say what they are, such as
+  `Picture: <alt>, picture could not be loaded`. An upload has a progress
+  indicator named `Adding picture`. The large view is a dialog named after the
+  picture, with named zoom and close buttons, and Escape closes it.
+- Every cell says its place and the name of its column, such as
+  `Row 2, column 3, Price`, and header cells say `Column 3 header`. WebView
+  uses a real `table` with `th scope="col"`, Android reports the grid and its
+  cells as a collection, and UIKit labels each field.
+- Adding and deleting rows and columns, changing an alignment, and adding or
+  failing to add a picture are announced.
+- Text sizes follow the blocks next to them: the WebView inherits the page's
+  font size, Android uses scaled pixels, and UIKit uses the editor's body font.
 
 Live VoiceOver, TalkBack, keyboard/IME composition, simulator, emulator, and
 physical device runs have not yet been executed; see

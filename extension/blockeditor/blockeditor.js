@@ -2003,6 +2003,12 @@
         showPicture(entry);
         return;
       }
+      // A page that cannot tell what is on screen loads no more than it may keep.
+      if (!observer && [...pictures.values()].filter(e => e.state === 'ready' || e.state === 'loading').length >= MAX_PICTURES_KEPT) {
+        entry.state = 'none';
+        showPicture(entry);
+        return;
+      }
       entry.state = 'loading';
       pictureQueue.push(entry);
       showPicture(entry);
@@ -2141,6 +2147,7 @@
       const before = blocks.length;
       for (const block of blocks) endUpload(block);
       blocks = blocks.filter(block => block.kind !== 'picture' || block.text);
+      if (!blocks.length && !doc.readOnly) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
       return blocks.length !== before;
     };
 
