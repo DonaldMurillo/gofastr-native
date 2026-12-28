@@ -14,7 +14,8 @@
   pages against a `battery/rtc` server, where picture and sound arrived.
   NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
   foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
-- **Choosing the microphone** (`extension/rtc`): the stage lists microphones by
+- **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
+  the stage lists microphones by
   name, switches during a call without dropping it or unmuting, remembers the
   choice and falls back to the default when it disappears. See
   [Choosing the microphone](../rtc.md#choosing-the-microphone). Checked in
