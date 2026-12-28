@@ -233,7 +233,6 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
                 pendingControlSeq = seq;
                 sendEngineControl(seq, "startScreen(" + seq + ")");
                 core.setNoticeText("");
-                root.announceForAccessibility("You are sharing your screen");
                 updateChrome();
             }
 
@@ -574,6 +573,8 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
 
             micButton = makeDockButton(activity, "Microphone");
             micButton.setContentDescription("Choose microphone");
+            // Its description names the microphone in use, so a change is read out.
+            micButton.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             micButton.setVisibility(View.GONE);
             host.identifyView(micButton, "gofastr.rtc.microphone");
             micButton.setOnClickListener(v -> showMicPicker());
@@ -1111,7 +1112,6 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
             if (core.isJoined()) {
                 configureAudioRouting(core.isSpeakerOn());
             }
-            root.announceForAccessibility("Microphone: " + mic.label);
             updateChrome();
         }
 
