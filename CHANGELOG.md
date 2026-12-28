@@ -40,8 +40,8 @@ This repository holds two Go modules, tagged separately:
 - WebView: a reload no longer asks about a form that was just saved when the
   action did not set `ClearDraft`, except on a screen with components. A reload
   does ask after someone picks another combobox option.
-- WebView: Discard Changes works after the reply to a save was lost. It restores
-  what was saved, and the screen's actions work again.
+- WebView: when the reply to a save was lost but Go has recorded its result,
+  Discard Changes restores what was saved, and the screen's actions work again.
 
 ## v0.16.0 (2026-12-23)
 
