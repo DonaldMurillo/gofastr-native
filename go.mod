@@ -13,8 +13,8 @@ go 1.27.5
 require (
 	github.com/DonaldMurillo/gofastr v0.101.0
 	github.com/DonaldMurillo/gofastr-native/tui v0.7.0
-	github.com/chromedp/cdproto v0.162.1
-	github.com/chromedp/chromedp v0.24.8
+	github.com/chromedp/cdproto v0.162.7
+	github.com/chromedp/chromedp v0.24.9
 	github.com/ebitengine/purego v0.11.3
 	github.com/fabiomarini/zxinggo v0.2.2
 	github.com/go-text/typesetting v0.3.5
