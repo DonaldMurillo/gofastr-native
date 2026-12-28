@@ -235,8 +235,7 @@ func (s *previewServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "this preview answers only "+s.origin, http.StatusForbidden)
 		return
 	}
-	if r.URL.Path == "/__gofastr" || strings.HasPrefix(r.URL.Path, "/__gofastr/") {
-		s.control(w, r)
+	if s.control(w, r) {
 		return
 	}
 	if origin := r.Header.Get("Origin"); origin != "" && !s.ownOrigin(origin) && !safeMethod(r.Method) {
@@ -264,7 +263,19 @@ func safeMethod(method string) bool {
 	return method == http.MethodGet || method == http.MethodHead || method == http.MethodOptions
 }
 
-func (s *previewServer) control(w http.ResponseWriter, r *http.Request) {
+// previewControlPaths are the preview's own endpoints. Everything else
+// under /__gofastr/ belongs to the app: its runtime scripts, component
+// styles and action endpoints live there too.
+var previewControlPaths = map[string]bool{
+	"/__gofastr": true, "/__gofastr/": true, previewShellPath: true, "/__gofastr/preview.js": true, "/__gofastr/preview.css": true,
+	"/__gofastr/events": true, "/__gofastr/status": true, previewBridgePath: true,
+}
+
+// control answers the preview's own endpoints and reports whether it did.
+func (s *previewServer) control(w http.ResponseWriter, r *http.Request) bool {
+	if !previewControlPaths[r.URL.Path] {
+		return false
+	}
 	setPreviewHeaders(w.Header())
 	switch r.URL.Path {
 	case "/__gofastr", "/__gofastr/":
@@ -288,14 +299,13 @@ func (s *previewServer) control(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
-			return
+			return true
 		}
 		if s.controlAllowed(w, r, true) {
 			s.relayBridge(w, r)
 		}
-	default:
-		http.NotFound(w, r)
 	}
+	return true
 }
 
 func (s *previewServer) controlAllowed(w http.ResponseWriter, r *http.Request, requireOrigin bool) bool {

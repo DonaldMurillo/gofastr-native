@@ -604,8 +604,12 @@
           if (!collection || !reply.instance) throw new Error('The collection display is unavailable.');
           const scroll = { x: window.scrollX || 0, y: window.scrollY || 0 };
           const autoScroll = shouldAutoScrollComposer(root, state, screen.composer);
-          // Another page or query is other content: it starts at its top.
-          const otherContent = !!options.route && screen.route !== state.config.route;
+          // Another page or query that keeps none of the rows on screen is
+          // other content and starts at its top. A page that adds to the
+          // rows keeps the reader where they are.
+          const shownRows = new Set(Array.from(root.querySelectorAll('[data-gfw-row]')).map(row => row.dataset.gfwRow));
+          const otherContent = !!options.route && screen.route !== state.config.route && shownRows.size > 0 &&
+            !components.listRows(screen.list).some(row => shownRows.has(row.id));
           const readingPlace = autoScroll || otherContent ? null : captureReadingPlace(root, state);
           const active = document.activeElement;
           const focusedRow = active?.closest?.('[data-gfw-row]')?.dataset.gfwRow;
@@ -6055,6 +6059,7 @@
   const hydrateViewAccessibility = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
     reviewDragAfterUpdate();
+    settleViewImages(scope);
     // A reconcile drops attributes the tree does not carry: put the ScrollTo tint back.
     if (readingHighlight) for (const state of activeScreens) refreshReadingHighlight(state.root, state);
     for (const bar of Array.from(scope.querySelectorAll('[data-gfw-a11y]'))) {
@@ -7399,6 +7404,14 @@
     const img = event.target;
     if (img?.tagName !== 'IMG' || !img.hasAttribute?.('data-gfw-image')) return;
     img.parentElement?.setAttribute?.('data-gfw-image-state', state);
+  };
+  // A picture from the cache, or a data URI, can finish before this script
+  // listens for its load event. Read the state such pictures are already in.
+  const settleViewImages = (scope) => {
+    for (const img of Array.from(scope?.querySelectorAll?.('img[data-gfw-image]') || [])) {
+      if (!img.complete || !img.getAttribute?.('src') || img.parentElement?.getAttribute?.('data-gfw-image-state') !== 'loading') continue;
+      img.parentElement?.setAttribute?.('data-gfw-image-state', img.naturalWidth > 0 ? 'loaded' : 'error');
+    }
   };
   document.addEventListener('load', (event) => viewLoadState(event, 'loaded'), true);
   document.addEventListener('error', (event) => viewLoadState(event, 'error'), true);
