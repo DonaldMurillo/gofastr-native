@@ -22,8 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -34,6 +32,7 @@ import (
 	"github.com/pion/webrtc/v4"
 	"github.com/pion/webrtc/v4/pkg/media"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/rtcroom"
 	"github.com/DonaldMurillo/gofastr-native/internal/wsclient"
 )
 
@@ -140,17 +139,9 @@ type Call struct {
 	last    State
 }
 
-type peerInfo struct {
-	ID     string `json:"id"`
-	User   string `json:"user"`
-	Name   string `json:"name"`
-	Order  int64  `json:"order"`
-	Status *struct {
-		Muted bool `json:"muted"`
-	} `json:"status"`
-}
+type peerInfo = rtcroom.PeerInfo
 
-func (p peerInfo) muted() bool { return p.Status != nil && p.Status.Muted }
+func muted(p peerInfo) bool { return p.Status != nil && p.Status.Muted }
 
 type peer struct {
 	info       peerInfo
@@ -175,7 +166,7 @@ func Join(cfg Config) (*Call, error) {
 	if err := checkURL(cfg.URL); err != nil {
 		return nil, err
 	}
-	if strings.ContainsFunc(cfg.AuthToken, func(r rune) bool { return r <= ' ' || r > '~' }) {
+	if !rtcroom.ValidToken(cfg.AuthToken) {
 		return nil, errors.New("voice: invalid auth token")
 	}
 	if cfg.Audio == nil {
@@ -224,22 +215,15 @@ func Join(cfg Config) (*Call, error) {
 }
 
 func checkURL(raw string) error {
-	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
+	switch rtcroom.CheckURL(raw) {
+	case rtcroom.URLInvalid:
 		return errors.New("voice: invalid signaling address")
+	case rtcroom.URLCredential:
+		return errors.New("voice: the signaling address must not carry a credential")
+	case rtcroom.URLInsecure:
+		return errors.New("voice: a call needs wss, or ws to this computer")
 	}
-	for key := range u.Query() {
-		switch strings.ToLower(key) {
-		case "token", "access_token", "auth_token", "auth", "key", "apikey", "api_key", "secret", "password", "jwt", "session", "bearer":
-			return errors.New("voice: the signaling address must not carry a credential")
-		}
-	}
-	host := u.Hostname()
-	ip := net.ParseIP(host)
-	if u.Scheme == "wss" || u.Scheme == "ws" && (host == "localhost" || ip != nil && ip.IsLoopback()) {
-		return nil
-	}
-	return errors.New("voice: a call needs wss, or ws to this computer")
+	return nil
 }
 
 // State returns the current state.
@@ -518,15 +502,14 @@ func (c *Call) connect() {
 }
 
 func finalReason(code int) error {
-	switch code {
-	case 1000:
+	switch rtcroom.CloseReason(code) {
+	case rtcroom.EndElsewhere:
 		return ErrElsewhere
-	case 4409:
+	case rtcroom.EndFull:
 		return ErrFull
-	case 4404, 4410:
+	case rtcroom.EndOver:
 		return ErrOver
-	}
-	if code >= 4400 && code < 4500 {
+	case rtcroom.EndSignedOut, rtcroom.EndRefused:
 		return ErrRefused
 	}
 	return nil
@@ -564,43 +547,9 @@ func (c *Call) sendStatus() {
 	c.send(map[string]any{"kind": "status", "data": map[string]bool{"muted": s.Muted || !c.micOpen, "video": false, "sharing": false}})
 }
 
-type signalMessage struct {
-	Type    string `json:"type"`
-	Payload *struct {
-		peerInfo
-		Self       *peerInfo          `json:"self"`
-		Peers      []peerInfo         `json:"peers"`
-		ICEServers []webrtc.ICEServer `json:"iceServers"`
-		From       string             `json:"from"`
-		Type       string             `json:"type"`
-		Data       json.RawMessage    `json:"data"`
-	} `json:"payload"`
-}
+type signalMessage = rtcroom.Message
 
-func decodeSignal(text string) *signalMessage {
-	var message signalMessage
-	if json.Unmarshal([]byte(text), &message) != nil || message.Payload == nil {
-		return nil
-	}
-	switch message.Type {
-	case "snapshot":
-		if message.Payload.Self == nil || message.Payload.Self.ID == "" {
-			return nil
-		}
-	case "join", "leave", "status":
-		if message.Payload.ID == "" {
-			return nil
-		}
-	case "signal":
-		if message.Payload.From == "" || message.Payload.Type == "" {
-			return nil
-		}
-	case "roster", "iceServers":
-	default:
-		return nil
-	}
-	return &message
-}
+func decodeSignal(text string) *signalMessage { return rtcroom.Decode(text) }
 
 func (c *Call) receive(message *signalMessage) {
 	p := message.Payload
@@ -618,7 +567,7 @@ func (c *Call) receive(message *signalMessage) {
 	case "roster":
 		c.roster(p.Peers)
 	case "join":
-		c.add(p.peerInfo)
+		c.add(p.PeerInfo)
 	case "leave":
 		c.remove(p.ID)
 	case "status":
@@ -649,7 +598,7 @@ func (c *Call) publish() {
 	})
 	out := make([]Peer, len(list))
 	for i, p := range list {
-		out[i] = Peer{ID: p.info.ID, User: p.info.User, Name: p.info.Name, Connected: p.connected, Muted: p.info.muted()}
+		out[i] = Peer{ID: p.info.ID, User: p.info.User, Name: p.info.Name, Connected: p.connected, Muted: muted(p.info)}
 	}
 	c.update(func(s *State) { s.Peers = out })
 }
@@ -670,7 +619,7 @@ func (c *Call) roster(infos []peerInfo) {
 // yields reports whether this side gives way when both offer at once. The
 // newcomer gives way, and whoever was there first makes the first offer.
 func (c *Call) yields(info peerInfo) bool {
-	return info.Order < c.self.Order || info.Order == c.self.Order && info.ID < c.self.ID
+	return rtcroom.Before(info, c.self)
 }
 
 func (c *Call) add(info peerInfo) {
@@ -911,8 +860,4 @@ func refuseVideo(pc *webrtc.PeerConnection) {
 	}
 }
 
-func fingerprint(sdp string) string {
-	_, rest, _ := strings.Cut(sdp, "a=fingerprint:")
-	line, _, _ := strings.Cut(rest, "\n")
-	return strings.TrimSpace(line)
-}
+func fingerprint(sdp string) string { return rtcroom.Fingerprint(sdp) }
