@@ -21,6 +21,10 @@ This repository holds two Go modules, tagged separately:
 - `render/tui` requires `github.com/DonaldMurillo/gofastr-native/tui` v0.16.0.
   Since v0.7.0 only `widget.TextArea` changed: Up on the first line moves the
   cursor to its start and Down on the last line to its end.
+- `go.mod` requires cdproto v0.162.7, which removes
+  `page.PermissionsPolicyFeatureTools`. A module that imports `browsersim`
+  builds with that version, so its own chromedp code must stop using that name.
+  Nothing in this repository used it.
 
 ## v0.16.0 (2026-12-23)
 
