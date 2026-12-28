@@ -184,26 +184,43 @@ func (a app) androidRuntimeBindPackages() []string {
 	return packages
 }
 
+// AndroidRTCScreenShare reports whether the manifest declares the screen
+// capture service and consent activity of gofastr.rtc/v1: the app was built
+// with --android-screen-share and compiles that extension's Android adapter.
+func (a app) AndroidRTCScreenShare() bool {
+	if !a.AndroidScreenShare {
+		return false
+	}
+	for _, d := range a.Extensions {
+		if d.manifest.Name == "gofastr.rtc/v1" && d.manifest.Android != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // AndroidExtensionPermissions lists extension permissions the manifest template does not already declare, in a stable order.
 func (a app) AndroidExtensionPermissions() []string {
 	seen := map[string]bool{
-		"android.permission.ACCESS_COARSE_LOCATION":            a.Location || a.AndroidBackgroundLocation,
-		"android.permission.ACCESS_FINE_LOCATION":              a.Location || a.AndroidBackgroundLocation,
-		"android.permission.ACCESS_BACKGROUND_LOCATION":        a.AndroidBackgroundLocation,
-		"android.permission.INTERNET":                          true,
-		"android.permission.POST_NOTIFICATIONS":                true,
-		"android.permission.RECEIVE_BOOT_COMPLETED":            true,
-		"android.permission.RECORD_AUDIO":                      a.MicrophoneUsage != "",
-		"android.permission.USE_BIOMETRIC":                     a.SecureStorage && a.BiometricUsage != "",
-		"android.permission.ACCESS_NETWORK_STATE":              a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
-		"android.permission.CAMERA":                            a.ARCoreAAR != "",
-		"android.permission.BLUETOOTH_SCAN":                    a.BluetoothLE,
-		"android.permission.BLUETOOTH_CONNECT":                 a.BluetoothLE,
-		"android.permission.NFC":                               a.AndroidNFC,
-		"android.permission.ACTIVITY_RECOGNITION":              a.AndroidSteps,
-		"android.permission.FOREGROUND_SERVICE":                a.AndroidBackgroundAudio || a.AndroidBackgroundLocation,
-		"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK": a.AndroidBackgroundAudio,
-		"android.permission.FOREGROUND_SERVICE_LOCATION":       a.AndroidBackgroundLocation,
+		"android.permission.ACCESS_COARSE_LOCATION":              a.Location || a.AndroidBackgroundLocation,
+		"android.permission.ACCESS_FINE_LOCATION":                a.Location || a.AndroidBackgroundLocation,
+		"android.permission.ACCESS_BACKGROUND_LOCATION":          a.AndroidBackgroundLocation,
+		"android.permission.INTERNET":                            true,
+		"android.permission.POST_NOTIFICATIONS":                  true,
+		"android.permission.RECEIVE_BOOT_COMPLETED":              true,
+		"android.permission.RECORD_AUDIO":                        a.MicrophoneUsage != "",
+		"android.permission.USE_BIOMETRIC":                       a.SecureStorage && a.BiometricUsage != "",
+		"android.permission.ACCESS_NETWORK_STATE":                a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
+		"android.permission.CAMERA":                              a.ARCoreAAR != "",
+		"android.permission.BLUETOOTH_SCAN":                      a.BluetoothLE,
+		"android.permission.BLUETOOTH_CONNECT":                   a.BluetoothLE,
+		"android.permission.NFC":                                 a.AndroidNFC,
+		"android.permission.ACTIVITY_RECOGNITION":                a.AndroidSteps,
+		"android.permission.FOREGROUND_SERVICE":                  a.AndroidBackgroundAudio || a.AndroidBackgroundLocation || a.AndroidScreenShare,
+		"android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION": a.AndroidScreenShare,
+		"android.permission.FOREGROUND_SERVICE_MICROPHONE":       a.AndroidScreenShare,
+		"android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK":   a.AndroidBackgroundAudio,
+		"android.permission.FOREGROUND_SERVICE_LOCATION":         a.AndroidBackgroundLocation,
 	}
 	var permissions []string
 	for _, d := range a.Extensions {
