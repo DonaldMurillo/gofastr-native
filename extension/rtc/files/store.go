@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -215,6 +216,13 @@ func (s *store) create() (*os.File, string, error) {
 	return file, name, nil
 }
 
+var (
+	errNoLinks = errors.New("no hard links")
+	// noHardLinks makes publish take the way of storage without hard
+	// links. Tests set it.
+	noHardLinks atomic.Bool
+)
+
 // publish gives a finished file its name. A name that is taken, also by a
 // symbolic link, gets a number, so nothing is replaced or followed.
 func (s *store) publish(part, wanted string) (string, error) {
@@ -227,7 +235,10 @@ func (s *store) publish(part, wanted string) (string, error) {
 		if n > 1 {
 			name = fmt.Sprintf("%s (%d)%s", stem, n, ext)
 		}
-		err := s.root.Link(part, name)
+		err := errNoLinks
+		if !noHardLinks.Load() {
+			err = s.root.Link(part, name)
+		}
 		if err == nil {
 			_ = s.root.Remove(part)
 			return name, nil
@@ -235,15 +246,21 @@ func (s *store) publish(part, wanted string) (string, error) {
 		if errors.Is(err, fs.ErrExist) {
 			continue
 		}
-		// No hard links here, as on some phone storage. Only this process
-		// writes names in a folder it holds the lock of.
-		if _, statErr := s.root.Lstat(name); statErr == nil {
+		// No hard links here, as on some phone storage. A rename would
+		// replace a file of that name, so the name is taken first with an
+		// empty file that only this call can have made, and the rename
+		// replaces that one.
+		holder, err := s.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		if errors.Is(err, fs.ErrExist) {
 			continue
-		} else if !errors.Is(statErr, fs.ErrNotExist) {
-			last = statErr
+		}
+		if err != nil {
+			last = err
 			break
 		}
+		_ = holder.Close()
 		if err := s.root.Rename(part, name); err != nil {
+			_ = s.root.Remove(name)
 			last = err
 			break
 		}

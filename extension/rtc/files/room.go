@@ -27,7 +27,9 @@ const (
 	// politeWait is longer than staleOffer, so an offer of the other side
 	// that was lost arrives again before the polite side makes its own.
 	politeWait = 8 * time.Second
-	awayGrace  = 10 * time.Second
+	// pingWait is how long the server has to answer a ping.
+	pingWait  = 3 * time.Second
+	awayGrace = 10 * time.Second
 	// frozenGap is a pause in the room's own clock that only a stopped
 	// process explains.
 	frozenGap = 5 * time.Second
@@ -270,6 +272,39 @@ func (r *Room) connect() {
 			retry = 0
 		case <-time.After(min(500*time.Millisecond<<min(retry, 5), 15*time.Second)):
 		}
+		// Joining anew tells the room that this device left and came back.
+		// While files run on healthy links and no link needs the server,
+		// that waits.
+		for r.holding() {
+			select {
+			case <-r.ctx.Done():
+				return
+			case <-time.After(tickEvery):
+			}
+		}
+	}
+}
+
+// holding asks the run goroutine whether a lost server connection should
+// stay lost for now: files run on healthy links and no link is down.
+func (r *Room) holding() bool {
+	answer := make(chan bool, 1)
+	r.do(func() {
+		busy, down := false, false
+		for _, p := range r.peersNow() {
+			if l := p.link; l.connected {
+				busy = busy || r.busy(l)
+			} else if l.everOpen && !p.away {
+				down = true
+			}
+		}
+		answer <- busy && !down
+	})
+	select {
+	case hold := <-answer:
+		return hold
+	case <-r.ctx.Done():
+		return false
 	}
 }
 
@@ -853,19 +888,34 @@ func (r *Room) answer(p *peer, offer webrtc.SessionDescription) {
 	r.signal(p.info.ID, "answer", map[string]any{"sdp": l.pc.LocalDescription()})
 }
 
-// refresh runs after the app came back or the network changed. It joins the
-// room anew. The devices that stayed see that and look for a new path to
-// this one, on the connection they have, so what runs on it goes on. Only
-// one side may do that: two offers at once would cost the connection.
+// refresh runs after the app came back or the network changed. It does not
+// join the room anew while the server still answers: the server would tell
+// everyone that this device left, and clients that close a connection on
+// that would end the files running with it. A socket that does not answer a
+// ping in time is dropped, and connect replaces it.
 func (r *Room) refresh() {
-	if r.conn != nil {
-		// The socket may be dead without a sign. A new one tells.
-		go r.conn.socket.CloseImmediate()
-		r.conn = nil
-	}
 	select {
 	case r.kick <- struct{}{}:
 	default:
+	}
+	if conn := r.conn; conn != nil {
+		before := conn.socket.Pongs()
+		// A write to a dead network can wait, so not on this goroutine.
+		go func() {
+			if conn.socket.Ping() != nil {
+				conn.socket.CloseImmediate()
+			}
+		}()
+		time.AfterFunc(pingWait, func() {
+			if conn.socket.Pongs() == before {
+				conn.socket.CloseImmediate()
+			}
+		})
+	}
+	for _, p := range r.peersNow() {
+		if l := p.link; l.everOpen && !l.connected {
+			r.recoverLink(p)
+		}
 	}
 }
 

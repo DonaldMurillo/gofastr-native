@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -85,7 +86,14 @@ type Conn struct {
 	wmu           sync.Mutex
 	closedMu      sync.Mutex
 	closed        bool
+	pongs         atomic.Int64
 }
+
+// Ping asks the server for a pong. Pongs tells whether one came.
+func (c *Conn) Ping() error { return c.writeFrame(wsOpPing, nil) }
+
+// Pongs is how many pongs the reader has seen.
+func (c *Conn) Pongs() int64 { return c.pongs.Load() }
 
 func computeWSAcceptKey(secKey string) string {
 	sum := sha1.Sum([]byte(secKey + wsGUID))
@@ -369,7 +377,7 @@ func (c *Conn) ReadText() (string, int, error) {
 			case wsOpPing:
 				_ = c.writeFrame(wsOpPong, ctrl)
 			case wsOpPong:
-				// Ignore server pongs.
+				c.pongs.Add(1)
 			case wsOpClose:
 				code := 1000
 				if len(ctrl) >= 2 {

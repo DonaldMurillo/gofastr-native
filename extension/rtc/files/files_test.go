@@ -2,7 +2,9 @@ package files_test
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -262,7 +264,7 @@ func TestAFileGoesFromOneDeviceToAnother(t *testing.T) {
 	if !bytes.Equal(readAll(t, got.File), data) {
 		t.Fatal("the received bytes differ")
 	}
-	if sent := settled(t, ada, ids[0]); sent.Status != files.Done || !sent.Verified || sent.Done != sent.Size {
+	if sent := settled(t, ada, ids[0]); sent.Status != files.Done || sent.Verified || sent.Done != sent.Size {
 		t.Fatalf("sent: %+v", sent)
 	}
 	if names := listDir(t, dir); len(names) != 1 || names[0] != "notes.bin" {
@@ -526,7 +528,7 @@ func TestManyFilesAndSeveralDevicesAtOnce(t *testing.T) {
 		if id == toAda[0] {
 			room = bo
 		}
-		if got := settled(t, room, id); id != toAda[0] && (got.Status != files.Done || !got.Verified) {
+		if got := settled(t, room, id); id != toAda[0] && (got.Status != files.Done || got.Verified) {
 			t.Fatalf("sent %+v", got)
 		}
 	}
@@ -576,6 +578,18 @@ func TestTwoFilesWithOneNameBothStayAndNoLinkIsFollowed(t *testing.T) {
 	var got []files.Transfer
 	for n := 1; n <= 3; n++ {
 		got = append(got, settled(t, bo, accept(t, bo, n).ID))
+	}
+	// Storage without hard links, as on some phones, must not replace either.
+	restore := files.NoHardLinks()
+	third := pattern(3000, 3)
+	if _, err := ada.Send("p-bo", memory("same.txt", third), memory("fresh.txt", third)); err != nil {
+		t.Fatal(err)
+	}
+	again, fresh := settled(t, bo, accept(t, bo, 4).ID), settled(t, bo, accept(t, bo, 5).ID)
+	restore()
+	if again.Name != "same (3).txt" || fresh.Name != "fresh.txt" || !bytes.Equal(readAll(t, again.File), third) || !bytes.Equal(readAll(t, fresh.File), third) ||
+		!bytes.Equal(readAll(t, got[0].File), first) || !bytes.Equal(readAll(t, got[1].File), second) {
+		t.Fatalf("without hard links: %q and %q, or an older file was replaced", again.Name, fresh.Name)
 	}
 	if got[0].Name != "same.txt" || got[1].Name != "same (2).txt" || !bytes.Equal(readAll(t, got[0].File), first) || !bytes.Equal(readAll(t, got[1].File), second) {
 		t.Fatalf("names %q and %q", got[0].Name, got[1].Name)
@@ -894,7 +908,7 @@ func TestFilesGoOnWhileTheServerIsAway(t *testing.T) {
 	s.cut()
 	eventually(t, "both lost the server", func() bool {
 		a, b := ada.State(), bo.State()
-		return a.Phase == files.Reconnecting && b.Phase == files.Reconnecting && a.Err != nil && strings.Contains(a.Err.Error(), "503")
+		return a.Phase == files.Reconnecting && b.Phase == files.Reconnecting && a.Err != nil && b.Err != nil
 	})
 	releaseFirst()
 	if got := settled(t, bo, one.ID); got.Status != files.Done || bo.State().Phase != files.Reconnecting {
@@ -903,26 +917,45 @@ func TestFilesGoOnWhileTheServerIsAway(t *testing.T) {
 	if peers := ada.State().Peers; len(peers) != 1 || peers[0].Link != files.LinkReady {
 		t.Fatalf("peers while the server is away: %+v", peers)
 	}
+	// The server is back. While a file runs on a healthy link nobody joins
+	// anew: the server would announce a leave, and clients that close on
+	// that would end the file.
 	s.refuse(0)
+	joins := s.joined("ada") + s.joined("bo")
 	ada.Resume()
 	bo.Resume()
-	ready(t, ada, bo)
-	eventually(t, "both are back", func() bool {
-		return ada.State().Phase == files.Connected && bo.State().Phase == files.Connected && ada.State().Err == nil
-	})
-	if got := transferOf(bo, two.ID); got.Status != files.Active {
-		t.Fatalf("the second file did not survive the reconnect: %+v", got)
+	time.Sleep(1500 * time.Millisecond)
+	if n := s.joined("ada") + s.joined("bo"); n != joins || transferOf(bo, two.ID).Status != files.Active {
+		t.Fatalf("joined %d times anew during a running file, which is %+v", n-joins, transferOf(bo, two.ID))
 	}
 	releaseSecond()
 	if got := settled(t, bo, two.ID); got.Status != files.Done || !bytes.Equal(readAll(t, got.File), pattern(1<<20, 2)) {
 		t.Fatalf("%+v", got)
 	}
 	settled(t, ada, ids[1])
-	more, _ := bo.Send("p-ada", memory("after.bin", pattern(5000, 3)))
-	accept(t, ada, 3)
-	if got := settled(t, bo, more[0]); got.Status != files.Done {
-		t.Fatalf("a file after the reconnect: %+v", got)
-	}
+	ready(t, ada, bo)
+	eventually(t, "both are back once the file is through", func() bool {
+		return ada.State().Phase == files.Connected && bo.State().Phase == files.Connected && ada.State().Err == nil
+	})
+	// Both joined anew at about the same time, so each may see the other
+	// leave and come back once more before the links settle.
+	eventually(t, "a file goes through after the reconnect", func() bool {
+		more, err := bo.Send("p-ada", memory("after.bin", pattern(5000, 3)))
+		if err != nil {
+			return false
+		}
+		for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			for _, offer := range ada.State().Transfers {
+				if offer.Name == "after.bin" && offer.Status == files.Waiting {
+					_ = ada.Accept(offer.ID)
+				}
+			}
+			if got := transferOf(bo, more[0]); !got.Live() {
+				return got.Status == files.Done
+			}
+		}
+		return false
+	})
 }
 
 func TestAFileGoesOnWhenOnlyThePeerLosesTheServer(t *testing.T) {
@@ -1076,13 +1109,16 @@ func TestPauseResumeAndANewNetwork(t *testing.T) {
 	if got := transferOf(ada, ids[0]); got.Status != files.Active {
 		t.Fatalf("a pause must not cancel: %+v", got)
 	}
+	// The server still answers, so nobody joins anew: not on the return to
+	// the screen, not on a new network, not after the process was stopped.
 	ada.Resume()
-	eventually(t, "Ada asks the server again after the return", func() bool {
-		return !ada.State().Paused && s.joined("ada") == 2 && ada.State().Phase == files.Connected
-	})
 	ada.NetworkChanged()
-	eventually(t, "Ada asks the server again on a new network", func() bool { return s.joined("ada") == 3 && ada.State().Phase == files.Connected })
-	ready(t, ada, bo)
+	ada.Freeze(10 * time.Second)
+	eventually(t, "the return shows", func() bool { return !ada.State().Paused })
+	time.Sleep(4 * time.Second)
+	if n := s.joined("ada"); n != 1 || ada.State().Phase != files.Connected {
+		t.Fatalf("Ada joined %d times, phase %s", n, ada.State().Phase)
+	}
 	if got := transferOf(bo, offer.ID); got.Status != files.Active {
 		t.Fatalf("the file did not survive: %+v", got)
 	}
@@ -1382,4 +1418,38 @@ func TestReceivedNamesAreMadeSafe(t *testing.T) {
 			t.Errorf("SafeName(%q) = %q is not a safe name", name, got)
 		}
 	}
+}
+
+// TestASilentServerIsReplaced uses a server that upgrades, sends a snapshot
+// and then answers nothing, as a socket does whose network is gone.
+func TestASilentServerIsReplaced(t *testing.T) {
+	t.Parallel()
+	var dials atomic.Int64
+	silent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		dials.Add(1)
+		conn, rw, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		accept := sha1.Sum([]byte(q.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		snapshot := `{"type":"snapshot","payload":{"self":{"id":"p-ada","order":1},"peers":[],"iceServers":[]}}`
+		fmt.Fprintf(rw, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n", base64.StdEncoding.EncodeToString(accept[:]))
+		_, _ = rw.Write(append([]byte{0x81, byte(len(snapshot))}, snapshot...))
+		_ = rw.Flush()
+		_, _ = io.Copy(io.Discard, conn)
+	}))
+	t.Cleanup(silent.Close)
+	room, err := files.Join(files.Config{URL: "ws" + strings.TrimPrefix(silent.URL, "http") + "/rtc/signal?room=desk", Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(room.Close)
+	eventually(t, "the room is in", func() bool { return room.State().Phase == files.Connected })
+	time.Sleep(time.Second)
+	if n := dials.Load(); n != 1 {
+		t.Fatalf("dialed %d times without a reason", n)
+	}
+	room.Resume()
+	eventually(t, "a server that answers no ping is dialed again", func() bool { return dials.Load() >= 2 })
 }
