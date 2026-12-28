@@ -161,7 +161,7 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 		ID: "call-7", Room: "huddle-7", Title: "Design Review", Mode: rtc.ModeHuddle, Kind: rtc.KindVideo, State: rtc.StateActive,
 		StartedAt: 1730000000, AnsweredAt: 1730000005, ViewerID: "u-1", ViewerName: "Alex Rivera", CanEndAll: true,
 		ConnectionLabel: "Live", ServerURL: "https://rtc.example.com", WSURL: wsURL, SignalingSession: sigSession,
-		StartVideo: true, LeaveEvent: "leave_call", EndAllEvent: "end_all_call",
+		StartVideo: true, ScreenShare: true, LeaveEvent: "leave_call", EndAllEvent: "end_all_call",
 		Participants: []rtc.Participant{{ID: "u-1", Name: "Alex Rivera", JoinedAt: 1730000000}, {ID: "u-2", Name: "Sam Chen", JoinedAt: 1730000004}},
 	}
 	destinations := map[string]string{"leave_call": "/calls/7/leave", "end_all_call": "/calls/7/end"}
@@ -232,9 +232,14 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	if err := rtc.Definition().ValidateComponent(renamed); err == nil {
 		t.Fatal("foreign component name accepted")
 	}
-	if _, err := rtc.Block("stage", rtc.Session{ID: "offline-1", OfflineMode: true}, nil); err != nil {
-		t.Fatalf("minimal Block: %v", err)
-	}
+	plain, err := rtc.Block("stage", rtc.Session{ID: "offline-1", OfflineMode: true}, nil)
+	mustErrf(t, err, "minimal Block")
+	mustErrIf(t, strings.Contains(plain.Payload, "screenShare"), "screen sharing must be off unless the app asks: %s", plain.Payload)
+	mustErrIf(t, !strings.Contains(component.Payload, `"screenShare":true`), "payload lacks screenShare: %s", component.Payload)
+	notBool := component
+	notBool.Payload = strings.Replace(component.Payload, `"screenShare":true`, `"screenShare":"yes"`, 1)
+	mustErrIf(t, registry.ValidateComponent(notBool) == nil, "a screenShare that is not a boolean was accepted")
+	mustErrIf(t, rtc.MaxScreenShareEdge != 1280 || rtc.MaxScreenShareFPS != 8 || rtc.MaxScreenShareFrameBytes != 512<<10, "screen share limits changed without the adapters")
 }
 
 func TestBlockWithActionsValidationAndBackwardsCompatibility(t *testing.T) {
@@ -1269,6 +1274,10 @@ class MockNode {
     this.parent = null;
     this.srcObject = null;
     this.readyState = 0;
+    this.style = {};
+    this.value = '';
+    this.clientWidth = 300;
+    this.clientHeight = 200;
   }
   play() { return Promise.resolve(); }
   setAttribute(k, v) {
@@ -1315,7 +1324,8 @@ class MockTrack {
     this.stopped = false;
   }
   stop() { this.stopped = true; this.readyState = 'ended'; }
-  addEventListener() {}
+  addEventListener(type, fn) { (this.listeners ||= {})[type] = fn; }
+  end() { this.readyState = 'ended'; this.listeners?.ended?.(); }
 }
 
 class MockMediaStream {
@@ -1395,8 +1405,13 @@ const navigator = {
       if (constraints.video) { const t = new MockTrack('video'); createdTracks.push(t); tracks.push(t); }
       return new MockMediaStream(tracks);
     },
+    async enumerateDevices() { return microphones; },
+    addEventListener(type, fn) { deviceListeners.push(fn); },
+    removeEventListener(type, fn) { deviceListeners = deviceListeners.filter(x => x !== fn); },
   },
 };
+let microphones = [];
+let deviceListeners = [];
 
 const fetchCalls = [];
 let pollMessagesQueue = [];
@@ -1425,7 +1440,7 @@ const document = {
 const page = type => { for (const fn of pageListeners[type] || []) fn(); };
 const window = {};
 const kept = new Map();
-const localStorage = { getItem: k => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)) };
+const localStorage = { getItem: k => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)), removeItem: k => kept.delete(k) };
 const context = vm.createContext({
   window, document, navigator, fetch, TextEncoder, URL, localStorage,
   WebSocket: MockWebSocket,
@@ -2250,6 +2265,205 @@ await over('camera', {}, async () => {
 });
 auto.dispose();
 
+// ---- Screen sharing and the microphone choice ----
+{
+  const box = new MockNode('div');
+  const at = name => box.findAll(n => name in n.attributes)[0];
+  const call = extra => ({ id: 'share', name: 'gofastr.rtc/v1', destinations: {}, payload: JSON.stringify({
+    id: 'call-share', state: 'active', mode: 'huddle', kind: 'video', viewerName: 'Alex',
+    wsUrl: 'wss://rtc.example.com/rtc/signal?room=share', ...extra }) });
+  const mic = (id, label) => ({ kind: 'audioinput', deviceId: id, label });
+  microphones = [mic('default', 'Default'), mic('a', 'Built-in microphone'), { kind: 'videoinput', deviceId: 'v', label: 'Camera' }];
+  const asked = gumCalls.length, listening = deviceListeners.length;
+  const stage = defs[0].mount(box, call({}), { open: () => {} });
+  await settle();
+  assert.equal(gumCalls.length, asked, 'listing microphones must not open one');
+  assert.equal(at('data-gfw-rtc-mic-wrap').hidden, true, 'one microphone leaves nothing to choose');
+  microphones = [mic('a', ''), mic('b', '')];
+  deviceListeners.forEach(fn => fn());
+  await settle();
+  assert.equal(at('data-gfw-rtc-mic-wrap').hidden, true, 'microphones without a name are not offered');
+  microphones = [mic('a', 'Built-in microphone'), mic('b', 'Headset')];
+  deviceListeners.forEach(fn => fn());
+  await settle();
+  const select = at('data-gfw-rtc-mic');
+  assert.equal(at('data-gfw-rtc-mic-wrap').hidden, false, 'two microphones can be chosen before joining');
+  assert.deepEqual(select.children.map(o => o.textContent), ['System default', 'Built-in microphone', 'Headset']);
+  assert.deepEqual(select.children.filter(o => 'selected' in o.attributes).map(o => o.textContent), ['System default'], 'the current one is marked');
+  assert.equal(select.attributes['aria-label'], 'Microphone');
+  select.value = 'b';
+  select.dispatch('change');
+  await settle();
+  assert.equal(gumCalls.length, asked, 'choosing before the call opens nothing');
+  assert.equal(kept.get('gofastr.rtc.microphone'), 'b', 'the choice is remembered on this device');
+  assert.deepEqual(select.children.filter(o => 'selected' in o.attributes).map(o => o.textContent), ['Headset']);
+  assert.equal(at('data-gfw-rtc-share').hidden, true, 'no share control before joining');
+
+  at('data-gfw-rtc-join').dispatch('click');
+  await settle();
+  const lastAsk = () => JSON.stringify(gumCalls[gumCalls.length - 1]);
+  assert.equal(JSON.stringify(gumCalls[gumCalls.length - 1].audio), '{"deviceId":{"exact":"b"}}', 'the call opens the chosen microphone');
+  const ws = createdWS[createdWS.length - 1];
+  ws.onmessage({ data: JSON.stringify({ type: 'snapshot', payload: { self: { id: 'me', order: 1 },
+    peers: [{ id: 'p-2', name: 'Sam Chen', order: 2, status: { muted: false, video: false } }] } }) });
+  await settle();
+  const pc = createdPCs[createdPCs.length - 1];
+  const pcs = createdPCs.length;
+  const sent = () => ws.sent.filter(m => m.kind === 'status').pop().data;
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false }, 'the status has exactly the fields a browser sends');
+  assert.equal(at('data-gfw-rtc-share').hidden, true, 'an app that did not ask for sharing has no control');
+
+  // Sharing takes the camera's place on the wire.
+  stage.update(call({ screenShare: true }));
+  await settle();
+  assert.equal(at('data-gfw-rtc-share').hidden, true, 'a browser without getDisplayMedia has no control');
+  const screens = [];
+  let refuseShare = null;
+  navigator.mediaDevices.getDisplayMedia = async constraints => {
+    if (refuseShare) throw Object.assign(new Error('no'), { name: refuseShare });
+    assert.equal(constraints.audio, false);
+    assert.equal(JSON.stringify(constraints.video), '{"frameRate":{"max":8},"width":{"max":1280},"height":{"max":1280}}');
+    const t = new MockTrack('video');
+    screens.push(t);
+    createdTracks.push(t);
+    return new MockMediaStream([t]);
+  };
+  stage.update(call({ screenShare: true }));
+  await settle();
+  const share = at('data-gfw-rtc-share');
+  assert.equal(share.hidden, false);
+  assert.equal(share.textContent, 'Share screen');
+  assert.equal(share.attributes['aria-label'], 'Share your screen');
+  assert.equal(at('data-gfw-rtc-sharing').hidden, true);
+  refuseShare = 'NotAllowedError';
+  share.dispatch('click');
+  await settle();
+  assert.equal(at('data-gfw-rtc-notice').textContent, 'Screen sharing was not allowed');
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false }, 'a refused share changes nothing');
+  refuseShare = null;
+  const camera = pc.senders.find(x => x.track && x.track.kind === 'video');
+  const cameraTrack = camera.track;
+  share.dispatch('click');
+  await settle();
+  assert.equal(camera.replacedWith, screens[0], 'the screen replaces the camera on the same sender');
+  assert.equal(pc.senders.filter(x => x.track && x.track.kind === 'video').length, 1, 'one video track on the wire');
+  assert.equal(cameraTrack.stopped, true, 'the camera rests while sharing');
+  assert.deepEqual(sent(), { muted: false, video: false, sharing: true });
+  assert.equal(share.textContent, 'Stop sharing');
+  assert.equal(share.attributes['aria-pressed'], 'true');
+  assert.equal(share.attributes['aria-label'], 'Stop sharing your screen');
+  assert.equal(at('data-gfw-rtc-sharing').hidden, false, 'a clear mark that others see the screen');
+  assert.equal(at('data-gfw-rtc-sharing').attributes['aria-live'], 'polite');
+  assert.equal(at('data-gfw-rtc-camera').disabled, true);
+
+  // Stop brings the camera back.
+  share.dispatch('click');
+  await settle();
+  assert.equal(screens[0].stopped, true);
+  const back = pc.senders.filter(x => x.track && x.track.kind === 'video');
+  assert.equal(back.length, 1, 'the camera comes back after a stop');
+  assert.notEqual(back[0].track, screens[0]);
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false });
+  assert.equal(at('data-gfw-rtc-sharing').hidden, true);
+
+  // The browser's own Stop control, and a replaceTrack that fails.
+  back[0].replaceTrack = async () => { throw new Error('refused'); };
+  share.dispatch('click');
+  await settle();
+  assert.deepEqual(pc.senders.filter(x => x.track && x.track.kind === 'video').map(x => x.track), [screens[1]], 'falls back to remove and add');
+  screens[1].end();
+  await settle();
+  assert.equal(at('data-gfw-rtc-notice').textContent, 'Screen sharing stopped');
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false });
+
+  // Switching the microphone keeps the call and the mute.
+  at('data-gfw-rtc-mute').dispatch('click');
+  const audio = pc.senders.find(x => x.track && x.track.kind === 'audio');
+  const firstMic = audio.track;
+  select.value = 'a';
+  select.dispatch('change');
+  await settle();
+  assert.equal(lastAsk(), '{"audio":{"deviceId":{"exact":"a"}},"video":false}');
+  assert.notEqual(audio.replacedWith, null, 'the new microphone goes on the same sender');
+  assert.equal(audio.replacedWith.enabled, false, 'switching must not unmute');
+  assert.equal(firstMic.stopped, true);
+  assert.equal(createdPCs.length, pcs, 'the call is not dropped');
+  assert.equal(ws.closed, false);
+  assert.equal(kept.get('gofastr.rtc.microphone'), 'a');
+
+  // The chosen microphone disappears.
+  microphones = [mic('b', 'Headset'), mic('c', 'Speakerphone')];
+  deviceListeners.forEach(fn => fn());
+  await settle();
+  await settle();
+  assert.equal(lastAsk(), '{"audio":true,"video":false}', 'the default microphone takes over');
+  assert.equal(at('data-gfw-rtc-notice').textContent, 'The microphone you chose is not available. Using the default microphone.');
+  assert.equal(audio.replacedWith.enabled, false, 'still muted');
+  assert.deepEqual(select.children.filter(o => 'selected' in o.attributes).map(o => o.textContent), ['System default']);
+
+  // Someone else shares: whole picture, large, named, with zoom.
+  const remote = new MockTrack('video');
+  pc.ontrack({ track: remote });
+  ws.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: { muted: false, video: false, sharing: true } } }) });
+  await settle();
+  const tile = box.findAll(n => n.attributes['data-peer-id'] === 'p-2')[0];
+  assert.equal(tile.attributes['data-sharing'], 'true');
+  assert.equal(tile.findAll(n => n.attributes.class === 'gfw-rtc-caption')[0].textContent, 'Sam Chen is sharing their screen');
+  assert.match(at('data-gfw-rtc-notice').textContent, /^Sam Chen is sharing their screen\. /);
+  const video = tile.findAll(n => n.tagName === 'VIDEO')[0];
+  at('data-gfw-rtc-zoom-in').dispatch('click');
+  assert.equal(video.style.transform, 'translate(0px, 0px) scale(1.5)');
+  const point = (id, x, y) => ({ pointerId: id, clientX: x, clientY: y });
+  tile.dispatch('pointerdown', point(1, 100, 100));
+  tile.dispatch('pointermove', point(1, 500, 100));
+  assert.equal(video.style.transform, 'translate(75px, 0px) scale(1.5)', 'a pan never moves the picture out of its tile');
+  tile.dispatch('pointerdown', point(2, 200, 100));
+  tile.dispatch('pointermove', point(2, 9000, 100));
+  assert.match(video.style.transform, /scale\(4\)$/, 'a pinch zooms, up to four times');
+  tile.dispatch('pointerup', point(1, 0, 0));
+  tile.dispatch('pointerup', point(2, 0, 0));
+  assert.equal(at('data-gfw-rtc-zoom-out').attributes['aria-label'], 'Zoom out');
+  ws.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: { muted: false, video: true, sharing: false } } }) });
+  await settle();
+  assert.equal(tile.attributes['data-sharing'], 'false', 'a camera is not shown as a screen');
+  assert.equal(video.style.transform, '', 'the zoom ends with the share');
+  assert.equal(at('data-gfw-rtc-notice').textContent, '');
+
+  // The share ends with the call, and with the component.
+  share.dispatch('click');
+  await settle();
+  ws.onclose({ code: 4410 });
+  await settle();
+  assert.equal(screens[2].stopped, true, 'a call that ends stops the share');
+  assert.equal(at('data-gfw-rtc-sharing').hidden, true);
+  assert.equal(share.hidden, true);
+  stage.update(call({ screenShare: true, id: 'call-share-2' }));
+  await settle();
+  // The saved microphone is gone when the next call starts.
+  kept.set('gofastr.rtc.microphone', 'gone');
+  stage.dispose();
+  const next = defs[0].mount(box, call({ screenShare: true, kind: 'audio' }), { open: () => {} });
+  await settle();
+  gumOverride = async constraints => {
+    if (constraints.audio !== true) throw Object.assign(new Error('gone'), { name: 'OverconstrainedError' });
+    const t = new MockTrack('audio');
+    createdTracks.push(t);
+    return new MockMediaStream([t]);
+  };
+  at('data-gfw-rtc-join').dispatch('click');
+  await settle();
+  gumOverride = null;
+  assert.equal(at('data-gfw-rtc-notice').textContent, 'The microphone you chose is not available. Using the default microphone.');
+  at('data-gfw-rtc-share').dispatch('click');
+  await settle();
+  next.dispose();
+  assert.equal(screens[3].stopped, true, 'a disposed stage stops the share');
+  assert.equal(deviceListeners.length, listening, 'a disposed stage stops listening for devices');
+  assert.throws(() => defs[0].mount(new MockNode('div'), call({ screenShare: 'yes' }), { open: () => {} }), /screenShare/);
+  defs[0].mount(new MockNode('div'), call({ addedLater: true }), { open: () => {} }).dispose();
+  kept.delete('gofastr.rtc.microphone');
+}
+
 for (const bad of badPayloads) {
   assert.throws(() => defs[0].mount(new MockNode('div'), {
     id: 'bad', name: 'gofastr.rtc/v1', payload: JSON.stringify(bad), destinations: {},
@@ -2347,8 +2561,83 @@ async function readyMessages(code, testConfig, close, notice) {
   }
   return [before, ready];
 }
+// Sharing puts the screen on the camera's sender, says so in the status a
+// browser understands, drops frames outside the limits, and ends with the call.
+async function shareRun(code) {
+  const posted = [], sent = [], asked = [], tracks = [], pcs = [];
+  let acks = 0, drawn = 0, pending = [];
+  const track = kind => { const t = { kind, enabled: true, readyState: 'live', stopped: false, stop() { t.stopped = true; }, addEventListener() {}, requestFrame() { t.frames = (t.frames || 0) + 1; } }; tracks.push(t); return t; };
+  const stream = list => ({ getTracks: () => list, getAudioTracks: () => list.filter(t => t.kind === 'audio'), getVideoTracks: () => list.filter(t => t.kind === 'video') });
+  const element = () => ({ style: {}, listeners: {}, className: '', append() {}, remove() {}, replaceChildren(...kids) { this.kids = kids; }, play: () => Promise.resolve(),
+    addEventListener(type, fn) { this.listeners[type] = fn; }, getContext: () => ({ drawImage() { drawn++; } }), captureStream: () => stream([track('video')]) });
+  const grid = element();
+  const note = m => { if (m.screenFrameDone) acks++; posted.push(m); };
+  const context = {
+    testConfig: { wsUrl: 'wss://rtc.example.com', startVideo: true, mode: 'huddle' }, console, clearTimeout() {}, setTimeout() {}, setInterval: () => 0, clearInterval() {}, Uint8Array,
+    atob, Blob, createImageBitmap: async () => ({ width: pending.shift(), height: 720, close() {} }),
+    MediaStream: class { constructor(list = []) { this.t = [...list]; } getTracks() { return [...this.t]; } getVideoTracks() { return this.t.filter(x => x.kind === 'video'); }
+      getAudioTracks() { return this.t.filter(x => x.kind === 'audio'); } addTrack(x) { this.t.push(x); } removeTrack(x) { this.t = this.t.filter(y => y !== x); } },
+    RTCPeerConnection: class { constructor() { this.senders = []; this.connectionState = 'new'; this.signalingState = 'stable'; pcs.push(this); }
+      addTrack(t) { this.senders.push({ track: t, replaceTrack(next) { this.track = next; return Promise.resolve(); } }); } removeTrack(sd) { this.senders = this.senders.filter(x => x !== sd); }
+      getSenders() { return this.senders; } setConfiguration() {} close() {} setLocalDescription() { return Promise.resolve(); } },
+    document: { getElementById: id => id === 'grid' ? grid : element(), createElement: element },
+    navigator: { mediaDevices: { getUserMedia: async c => { asked.push(c); return stream([...(c.audio ? [track('audio')] : []), ...(c.video ? [track('video')] : [])]); } } },
+    webkit: { messageHandlers: { gofastrRTC: { postMessage: note }, gofastrRTCSignal: { postMessage() {} } } },
+    WebSocket: class { constructor() { context.socket = this; this.readyState = 1; } close() {} send(raw) { sent.push(JSON.parse(raw)); } },
+    GofastrRTCBridge: { postState: raw => note(JSON.parse(raw)), sendSignal() {}, takeScreenFrame: () => 'AAAA', screenFrameDone() { acks++; } },
+  };
+  context.WebSocket.OPEN = 1;
+  context.window = context;
+  vm.runInNewContext(code, context);
+  await settle();
+  const rtc = context.__gofastrRTC, status = () => JSON.stringify(sent.filter(m => m.kind === 'status').pop().data), state = () => posted.filter(m => m.phase).pop();
+  const peer = sharing => ({ id: 'p-2', name: 'Sam', order: 2, status: { muted: false, video: !sharing, sharing } });
+  context.socket.onmessage({ data: JSON.stringify({ type: 'snapshot', payload: { self: { id: 'me', order: 1 }, peers: [peer(false)] } }) });
+  await settle();
+  const want = (ok, what) => { if (!ok) throw new Error(what + ': ' + status() + ' ' + JSON.stringify(state())); };
+  want(status() === '{"muted":false,"video":true,"sharing":false}', 'status before sharing');
+  const sender = pcs[0].senders.find(x => x.track.kind === 'video'), camera = sender.track;
+  rtc.startScreen(1);
+  await settle();
+  const screen = sender.track;
+  want(screen !== camera && camera.stopped && pcs[0].senders.filter(x => x.track && x.track.kind === 'video').length === 1, 'the screen replaces the camera on its sender');
+  want(status() === '{"muted":false,"video":false,"sharing":true}' && state().sharing === true && state().localCamera === false, 'status while sharing');
+  void rtc.setCamera(true, 2);
+  await settle();
+  want(asked.filter(c => c.video).length === 1 && sender.track === screen, 'the camera stays off while sharing');
+  await rtc.screenFrame('A'.repeat(699061));
+  want(acks === 1 && drawn === 0, 'a frame over the byte limit is dropped');
+  pending = [1281, 1280];
+  await rtc.screenFrame('AAAA');
+  want(acks === 2 && drawn === 0, 'a frame over the size limit is dropped');
+  await rtc.screenFrame('AAAA');
+  want(acks === 3 && drawn === 1 && screen.frames === 1, 'a frame within the limits is drawn and sent');
+  // Someone else shares: their tile is shown alone, whole and named.
+  pcs[0].ontrack({ track: track('video') });
+  context.socket.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: peer(true).status } }) });
+  await settle();
+  want(state().sharingPeer === 'Sam' && grid.kids.length === 1 && grid.kids[0].className === 'tile share' && /^Sam is sharing their screen\. /.test(state().notice), 'watching a shared screen');
+  grid.kids[0].listeners.pointerdown({ pointerId: 1, clientX: 5, clientY: 5 });
+  grid.kids[0].listeners.pointerdown({ pointerId: 2, clientX: 15, clientY: 5 });
+  grid.kids[0].listeners.pointermove({ pointerId: 2, clientX: 25, clientY: 5 });
+  context.socket.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: peer(false).status } }) });
+  await settle();
+  want(state().sharingPeer === '' && grid.kids[0].className === 'tile' && state().notice === '', 'a camera is not shown as a screen');
+  rtc.stopScreen(3);
+  await settle();
+  want(screen.stopped && asked.filter(c => c.video).length === 2 && status() === '{"muted":false,"video":true,"sharing":false}' && state().sharing === false, 'the camera comes back after a stop');
+  rtc.startScreen(4);
+  await settle();
+  const second = tracks.filter(t => t.frames !== undefined || t.requestFrame).filter(t => t.kind === 'video').pop();
+  context.socket.onclose({ code: 4410 });
+  await settle();
+  want(second.stopped && state().sharing === false && state().phase === 'disconnected', 'a call that ends stops the share');
+  rtc.startScreen(5);
+  want(state().sharing === false, 'no share after the call');
+}
 (async () => {
   for (const [name, code] of [['Swift', process.env.SWIFT_JS], ['Java', process.env.JAVA_JS]]) {
+    try { await shareRun(code); } catch (err) { throw new Error(name + ' engine, sharing: ' + err.message); }
     for (const [how, config, close, notice] of [
       ['Go, room closed', { useGoSignaling: true }, rtc => rtc.onGoSignalState({ state: 'closed', closeCode: 4410 }), /^This call has ended$/],
       ['Go, gave up', { useGoSignaling: true }, rtc => rtc.onGoSignalState({ state: 'closed', closeCode: 1006, error: 'Gave up' }), /^Gave up$/],

@@ -46,6 +46,7 @@ public abstract class Rtcbind {
 		filepath.Join(renderer, "ExtensionHost.java"),
 		filepath.Join(renderer, "Extensions.java"),
 		"RTCCore.java",
+		"GofastrRTCScreen.java",
 		"GofastrRTC.java"}
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac against %s: %v\n%s", filepath.Base(filepath.Dir(jar)), err, output)
@@ -78,6 +79,7 @@ public final class RTCCoreTest {
         testValidationAndHelpers();
         testOpaqueOriginAndPermissions();
         testExplicitJoinSuspendAndBridge();
+        testShareAndMicrophone();
         System.out.println("RTCCoreTest OK");
     }
 
@@ -274,6 +276,101 @@ public final class RTCCoreTest {
         check("ready".equals(stage.phase()) && stage.requestJoin(false), "a call the person started is not incoming");
         stage.suspend(mockBridge);
         check("ready".equals(stage.phase()), "nor after a pause while it rings");
+    }
+
+    private static RTCCore.SessionData sharing(String id, boolean screenShare) {
+        return new RTCCore.SessionData(
+                id, "room-2", "Call", "direct", "audio", "active", 1730000000L, 0L, "u1", "Alex", false, false, "Live",
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, false, "", "leave", "", Collections.emptyList(), screenShare);
+    }
+
+    static void testShareAndMicrophone() {
+        final List<String> closed = new ArrayList<>();
+        RTCCore.Bridge bridge = new RTCCore.Bridge() {
+            public String connect(String s) { return ""; }
+            public String send(String s, String m) { return ""; }
+            public String poll(String s) { return ""; }
+            public void close(String s) { closed.add(s); }
+        };
+        RTCCore.StageState stage = new RTCCore.StageState();
+        stage.applySession(call("share-0", "active", ""), bridge);
+        check(stage.requestJoin(false) && !stage.canShare(true) && !stage.beginShare(true), "sharing is off unless the app turns it on");
+        stage.applySession(sharing("share-1", true), bridge);
+        check(!stage.canShare(true) && !stage.beginShare(true), "no share before joining");
+        check(stage.requestJoin(false) && !stage.canShare(false) && !stage.beginShare(false), "no share in a build without the capture service");
+        check(stage.canShare(true) && !stage.deferSuspend(), "a call without a share is paused as before");
+        closed.clear();
+        check(stage.beginShare(true) && !stage.beginShare(true) && stage.isSharePending(), "one consent question at a time");
+        check(stage.deferSuspend() && stage.isJoined() && closed.isEmpty(), "the consent dialog pauses the app but keeps the call");
+        stage.resume();
+        check(stage.shareStarted() && stage.isSharing() && !stage.isSuspendOwed(), "consent starts the share");
+        check(stage.deferSuspend() && stage.isJoined() && !stage.isSuspended() && closed.isEmpty(), "a running share keeps the call in the background");
+        check(stage.shareEnded() && stage.isSuspendOwed() && !stage.isSharing(), "when the share ends there, the pause is owed");
+        check(!stage.deferSuspend(), "and nothing holds it back any more");
+        stage.suspend(bridge);
+        check(!stage.isJoined() && closed.size() == 1 && !stage.isSuspendOwed(), "the owed pause ends the call like any other");
+        stage.resume();
+        check(stage.requestJoin(false) && stage.beginShare(true) && stage.deferSuspend(), "asked again in the next call");
+        stage.resume();
+        check(!stage.shareEnded() && !stage.isSharePending(), "a refused share owes nothing once the person is back");
+        check(stage.beginShare(true) && stage.shareStarted(), "sharing again");
+        stage.markEnded(bridge);
+        check(!stage.isSharing() && !stage.shareEnded() && !stage.canShare(true), "the share ends with the call");
+        stage.applySession(sharing("share-2", true), bridge);
+        check(stage.requestJoin(false) && stage.beginShare(true) && stage.shareStarted(), "sharing in a second call");
+        stage.dispose(bridge);
+        check(!stage.isSharing() && !stage.deferSuspend() && !stage.shareStarted(), "and with the component");
+
+        int[] big = RTCCore.screenFrameSize(1440, 3120);
+        check(big[0] == 590 && big[1] == 1280, "a tall screen is scaled to the limit: " + big[0] + "x" + big[1]);
+        int[] wide = RTCCore.screenFrameSize(2560, 1600);
+        check(wide[0] == 1280 && wide[1] == 800, "a wide screen too");
+        int[] small = RTCCore.screenFrameSize(721, 1281);
+        check(small[0] == 720 && small[1] == 1280, "sides are even: " + small[0] + "x" + small[1]);
+        check(RTCCore.screenFrameSize(480, 800)[1] == 800 && RTCCore.screenFrameSize(0, -5)[0] == 2, "never scaled up, never empty");
+
+        RTCCore.FrameGate gate = new RTCCore.FrameGate();
+        check(gate.offer(1000) && !gate.offer(1300), "a frame waits for the engine, the next is dropped");
+        gate.done();
+        check(!gate.offer(1100), "at most eight frames a second");
+        check(gate.offer(1125) && !gate.offer(3124) && gate.offer(3125), "a frame the engine never took is given up after two seconds");
+        check(gate.dropped() == 3, "dropped, not queued: " + gate.dropped());
+
+        RTCCore.Mic phone = new RTCCore.Mic(RTCCore.Mic.PHONE, "");
+        RTCCore.Mic wired = new RTCCore.Mic(RTCCore.Mic.WIRED, "");
+        RTCCore.Mic buds = new RTCCore.Mic(RTCCore.Mic.BLUETOOTH, "Buds");
+        check("Phone".equals(phone.label) && "Wired headset".equals(wired.label) && "Buds".equals(buds.label)
+                && "Bluetooth headset".equals(new RTCCore.Mic(RTCCore.Mic.BLUETOOTH, "bad\nname").label), "plain names");
+        RTCCore.MicChoice mics = new RTCCore.MicChoice("", false);
+        check(!mics.visible() && mics.active() == null, "nothing to choose before the phone reports");
+        check(!mics.setMics(Collections.singletonList(phone)) && !mics.visible() && mics.active() == phone, "one microphone is not offered");
+        List<RTCCore.Mic> both = new ArrayList<>();
+        both.add(phone);
+        both.add(buds);
+        both.add(buds);
+        check(!mics.setMics(both) && mics.visible() && mics.mics().size() == 2 && mics.active() == phone, "Bluetooth is used only when chosen");
+        check(!mics.choose("usb:none") && mics.choose(buds.key) && mics.active() == buds && "bluetooth:Buds".equals(mics.chosenKey()), "the person picks the headset");
+        mics.setSpeakerOn(true);
+        check(mics.active() == phone && mics.chosenKey().equals(buds.key), "the speaker uses the phone's microphone");
+        mics.setSpeakerOn(false);
+        check(mics.active() == buds, "and the headset is back with the earpiece");
+        check(mics.setMics(Collections.singletonList(phone)) && mics.active() == phone && mics.chosenMissing(), "a chosen microphone that disappears falls back and says so");
+        check(!mics.setMics(Collections.singletonList(phone)), "said once");
+        check(!mics.setMics(both) && mics.active() == buds, "it is used again when it returns");
+        mics.setSpeakerOn(true);
+        check(mics.choose(buds.key) && !mics.speakerOn() && mics.active() == buds, "choosing a headset turns the speaker off");
+        RTCCore.MicChoice remembered = new RTCCore.MicChoice(buds.key, true);
+        remembered.setMics(both);
+        check(remembered.active() == phone, "a video call starts on the speaker");
+        remembered.callStarts();
+        check(remembered.active() == buds && !remembered.speakerOn(), "unless a remembered headset is connected");
+        List<RTCCore.Mic> plugged = new ArrayList<>();
+        plugged.add(phone);
+        plugged.add(wired);
+        RTCCore.MicChoice fresh = new RTCCore.MicChoice("bad\nkey", false);
+        fresh.setMics(plugged);
+        check(fresh.chosenKey().isEmpty() && fresh.active() == wired && fresh.hasHeadset(), "a plugged headset is the default");
+        check(fresh.choose("phone") && fresh.active() == phone, "and the phone can be chosen instead");
     }
 
     private static RTCCore.SessionData call(String id, String state, String joinToken) {
@@ -584,8 +681,54 @@ expect(stage.phase == "ready" && join(stage), "a call the person started is not 
 stage.suspend(bridge: bridge)
 expect(stage.phase == "ready", "nor after a pause while it rings")
 
+// Screen sharing and the microphone choice.
+func shared(_ id: String, _ extra: String = ",\"screenShare\":true") throws -> GofastrRTCSession {
+    try GofastrRTCSession.decode("{\"id\":\"\(id)\",\"state\":\"active\",\"signalingSession\":\"rtc-0123456789abcdef\"\(extra)}")
+}
+stage = newStage(try shared("share-0", ""))
+expect(join(stage) && !stage.canShare(deviceCanShare: true) && !stage.beginShare(deviceCanShare: true), "sharing is off unless the app turns it on")
+expect(try shared("share-0", ",\"addedLater\":7").screenShare == nil, "a field from a newer Go side is ignored")
+stage.applySession(try shared("share-1"), bridge: bridge)
+expect(!stage.beginShare(deviceCanShare: true), "no share before joining")
+expect(join(stage) && !stage.beginShare(deviceCanShare: false), "no share where the system cannot capture")
+expect(stage.beginShare(deviceCanShare: true) && !stage.beginShare(deviceCanShare: true) && stage.sharePending, "one consent question at a time")
+expect(stage.shareStarted() && stage.isSharing && !stage.sharePending, "consent starts the share")
+stage.shareEnded()
+expect(!stage.isSharing && stage.userJoined && stage.beginShare(deviceCanShare: true), "a stop keeps the call")
+stage.shareEnded()
+expect(!stage.shareStarted(), "a refused share never starts")
+expect(stage.beginShare(deviceCanShare: true) && stage.shareStarted(), "sharing again")
+stage.suspend(bridge: bridge)
+expect(!stage.isSharing && !stage.userJoined, "the background ends the share with the call")
+stage.resume()
+expect(join(stage) && stage.beginShare(deviceCanShare: true) && stage.shareStarted(), "sharing in the next call")
+stage.markEnded(bridge: bridge)
+expect(!stage.isSharing && !stage.canShare(deviceCanShare: true), "the share ends with the call")
+stage.dispose(bridge: bridge)
+
+expect(GofastrRTCFrameGate.frameSize(width: 1170, height: 2532) == (590, 1280), "a tall screen is scaled to the limit")
+expect(GofastrRTCFrameGate.frameSize(width: 721, height: 1281) == (720, 1280), "sides are even")
+expect(GofastrRTCFrameGate.frameSize(width: 480, height: 800) == (480, 800), "never scaled up")
+var gate = GofastrRTCFrameGate()
+expect(gate.offer(nowMilliseconds: 1000) && !gate.offer(nowMilliseconds: 1300), "a frame waits for the engine, the next is dropped")
+gate.done()
+expect(!gate.offer(nowMilliseconds: 1100) && gate.offer(nowMilliseconds: 1125), "at most eight frames a second")
+expect(!gate.offer(nowMilliseconds: 3124) && gate.offer(nowMilliseconds: 3125) && gate.dropped == 3, "a frame the engine never took is given up after two seconds")
+
+let phoneMic = GofastrRTCMicrophone(id: "builtin", name: "iPhone Microphone", isBuiltIn: true)
+let budsMic = GofastrRTCMicrophone(id: "bt-1", name: "Buds", isBuiltIn: false)
+let mics = GofastrRTCMicrophoneChoice(rememberedID: "bt-1")
+expect(!mics.isVisible && mics.chosenMissing, "the remembered microphone is not connected")
+expect(!mics.setMicrophones([phoneMic]) && !mics.isVisible, "one microphone is not offered")
+expect(!mics.setMicrophones([phoneMic, budsMic, budsMic]) && mics.isVisible && mics.microphones.count == 2 && mics.chosen == budsMic, "the remembered one is used when it is there")
+expect(mics.setMicrophones([phoneMic]) && mics.chosen == nil && mics.chosenID == "bt-1", "a chosen microphone that disappears is reported and kept for later")
+expect(!mics.setMicrophones([phoneMic]), "reported once")
+expect(!mics.choose("nope") && mics.choose("builtin") && mics.chosen == phoneMic, "only a listed microphone can be chosen")
+expect(GofastrRTCMicrophoneChoice(rememberedID: "bad\nid").chosenID.isEmpty, "a stored id is checked")
+
 // 4. Security & bounds rejections.
 let invalidPayloads = [
+    "{\"id\":\"c1\",\"screenShare\":\"yes\"}",
     "{\"id\":\"\"}",
     "{\"id\":\"../bad\"}",
     "{\"id\":\"c1\",\"startedAt\":-1}",
