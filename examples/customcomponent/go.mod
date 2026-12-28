@@ -5,7 +5,7 @@ go 1.27.5
 require github.com/DonaldMurillo/gofastr-native v0.0.0
 
 require (
-	github.com/DonaldMurillo/gofastr v0.101.0 // indirect
+	github.com/DonaldMurillo/gofastr v0.103.0 // indirect
 	github.com/makiuchi-d/gozxing v0.1.1 // indirect
 	golang.org/x/image v0.49.0 // indirect
 	golang.org/x/mobile v0.0.0-20261011034528-197770444867 // indirect

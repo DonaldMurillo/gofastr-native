@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"image"
 	"image/png"
@@ -260,6 +261,107 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 	}
 	if len(session.Errors()) != 0 {
 		t.Fatalf("unexpected browser errors: %v", session.Errors())
+	}
+}
+
+func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	const asks = `!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))`
+	field := func(key string) string { return `document.querySelector('[data-gfw-field="` + key + `"]')` }
+	typed := func(key, text string) string {
+		return `(() => { const f = ` + field(key) + `; f.focus(); f.value = ` + strconv.Quote(text) + `; for (const type of ['input', 'change']) f.dispatchEvent(new Event(type, { bubbles: true })); })()`
+	}
+	unsaved := asks + ` && document.querySelector('[data-gfw-status]').textContent.startsWith('Unsaved changes')`
+	const clean = `!document.querySelector('[data-gfw-status]').textContent.startsWith('Unsaved changes')`
+	tap := field("alerts") + `.click()`
+	save := `document.querySelector('button[form="gfw-form"][value="save"]').click()`
+	option := func(label string) string {
+		return `Array.from(document.querySelectorAll('[data-gfw-combobox-option]')).find(option => option.textContent.trim() === '` + label + `')`
+	}
+	const stored = `document.body.innerText.includes('Stored B')`
+	saved := `!(` + asks + `) && ` + stored
+	const unknown = asks + ` && document.querySelector('[data-gfw-status]').textContent.includes('outcome is unknown')`
+	combobox := `document.querySelector('[data-gfw-combobox-input]').click()`
+	composing := `(() => { document.querySelector('button[form="gfw-form"][value="save"]').click(); const f = ` + field("title") + `;
+		f.focus(); f.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); })()`
+	during := func(edit string) string {
+		return `(() => { const port = window.__simPort, receive = port.onmessage; port.onmessage = event => { const body = JSON.parse(event.data).body;
+			if (body && JSON.parse(atob(body)).kind === 'action') ` + edit + `; receive.call(port, event); }; ` + save + ` })()`
+	}
+	const loseReply = `(() => { const port = window.__simPort, receive = port.onmessage, post = port.postMessage, lost = new Set(); window.confirm = () => true;
+		port.onmessage = event => { const message = JSON.parse(event.data);
+			if (message.body && JSON.parse(atob(message.body)).kind === 'complete') lost.add(message.id); receive.call(port, event); };
+		port.postMessage = raw => { const id = JSON.parse(raw).id; post.call(port, lost.has(id) ? JSON.stringify({ id, error: 'lost' }) : raw); }; })()`
+	for _, draft := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			steps [][2]string
+			draft bool // needs a draft, for its Discard button
+		}{
+			{name: "rendered value after a save", steps: [][2]string{{typed("title", "B"), unsaved}, {save, stored}, {typed("title", "A"), unsaved}}},
+			{name: "unset toggle tapped twice", steps: [][2]string{{tap, unsaved}, {tap, `!` + field("alerts") + `.checked && ` + unsaved}}},
+			{name: "cleared secure field", steps: [][2]string{{typed("pin", "1"), asks}, {tap, unsaved}, {tap, unsaved}, {typed("pin", ""), unsaved}}},
+			{name: "picked combobox option", steps: [][2]string{{combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved},
+				{combobox, option("None")}, {option("None") + `.click()`, `!(` + asks + `)`}}},
+			{name: "undone edit beside a secure field", steps: [][2]string{{typed("pin", "1"), asks}, {typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}}},
+			{name: "unknown save outcome", steps: [][2]string{{typed("title", "lost"), unsaved}, {save, unknown}, {typed("title", "A"), clean + ` && ` + asks},
+				{combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved}, {combobox, option("None")}, {option("None") + `.click()`, clean + ` && ` + asks}}},
+			{name: "edit during a save", steps: [][2]string{{typed("title", "B"), unsaved}, {during(typed("title", "A")), stored + ` && ` + asks}, {typed("title", "B"), clean + ` && !(` + asks + `)`}}},
+			{name: "secure field cleared last", steps: [][2]string{{typed("pin", "1"), asks}, {combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved}, {typed("pin", ""), unsaved},
+				{typed("pin", "2"), unsaved}, {combobox, option("None")}, {option("None") + `.click()`, clean + ` && ` + asks}, {typed("pin", ""), `!(` + asks + `)`}}},
+			{name: "refused discard", draft: true, steps: [][2]string{{typed("title", "lost"), unsaved}, {save, unknown},
+				{`window.confirm = () => true; document.querySelector('[data-gfw-discard]').click()`,
+					`document.querySelector('[data-gfw-status]').textContent.includes('has a pending save') && ` + field("title") + `.value === 'lost' && ` + asks},
+				{typed("title", "A"), clean + ` && ` + asks}}},
+			{name: "discarded after a lost reply", draft: true, steps: [][2]string{{typed("title", "B"), unsaved}, {loseReply, `true`},
+				{save, asks + ` && document.querySelector('[data-gfw-status]').textContent.includes('lost')`}, {typed("title", "A"), clean + ` && ` + asks},
+				{`document.querySelector('[data-gfw-discard]').click()`, field("title") + `.value === 'B' && !(` + asks + `)`},
+				{typed("title", "A"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
+			{name: "text composed during a save", steps: [][2]string{{typed("title", " B"), unsaved}, {composing, stored + ` && ` + asks}}},
+			{name: "component edit", steps: [][2]string{{`(() => { const c = document.createElement('div'); c.dataset.gfwComponent = 'note'; c.contentEditable = 'true';
+				document.querySelector('[data-gfw-form]').append(c); c.dispatchEvent(new Event('input', { bubbles: true })); })()`, asks},
+				{typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}, {typed("title", "B"), unsaved}, {save, stored + ` && ` + asks}}},
+			{name: "undone edit", steps: [][2]string{{typed("title", "B"), unsaved}, {typed("title", "A"), `!(` + asks + `)`}}},
+			{name: "undone edit after a save", steps: [][2]string{{typed("title", "B"), unsaved}, {save, saved}, {typed("title", "C"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
+		} {
+			if tc.draft && !draft {
+				continue
+			}
+			t.Run(tc.name+"/draft="+strconv.FormatBool(draft), func(t *testing.T) {
+				screen := func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					form := &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text", Value: "A"},
+						{Key: "alerts", Label: "Alerts", Kind: "toggle"}, {Key: "pin", Label: "PIN", Kind: nativeui.FieldSecureText},
+						{Key: "zone", Label: "Zone", Kind: nativeui.FieldCombobox, Options: []nativeui.Option{{Value: "", Label: "None"}, {Value: "utc", Label: "UTC"}}}}}
+					if draft {
+						form.Draft = &nativeui.Draft{Key: "settings", Message: "Keep the draft?", Discard: "Discard", Changed: "Unsaved changes"}
+					}
+					return nativeui.Screen{Title: "Settings", Form: form, Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}}}, nil
+				}
+				app, err := nativeui.New("/settings", nativeui.Route{Path: "/settings", Screen: screen, Actions: map[string]nativeui.Handle{
+					"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+						if request.Values["title"] == "lost" {
+							return nativeui.Result{}, errors.New("connection lost")
+						}
+						return nativeui.Result{Saved: &nativeui.SavedState{Route: "/settings", Values: map[string]string{
+							"title": strings.TrimSpace(request.Values["title"]), "alerts": request.Values["alerts"]}}, Announcement: "Stored " + strings.TrimSpace(request.Values["title"])}, nil
+					},
+				}})
+				mustErr(t, err)
+				renderer, err := New(app, mobileui.IOS)
+				mustErr(t, err)
+				session := openWebViewBrowser(t, renderer, mobileui.IOS)
+				mustErr(t, session.Navigate("/settings"))
+				steps := append([][2]string{{`0`, `document.querySelector('[data-gfw-instance]') && !!window.__gofastr._leaveGuard && !(` + asks + `)`}}, tc.steps...)
+				for index, step := range steps {
+					if err := chromedp.Do(session.Context(), chromedp.Evaluate[chromedp.Void](step[0]),
+						chromedp.Poll[chromedp.Void](step[1], chromedp.WithPollingTimeout(5*time.Second))); err != nil {
+						t.Fatalf("step %d: %v, browser errors %v, requests %v", index, err, session.Errors(), session.Requests())
+					}
+				}
+			})
+		}
 	}
 }
 
