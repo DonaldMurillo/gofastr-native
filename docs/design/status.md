@@ -1,5 +1,30 @@
 # Status
 
+## Unreleased
+
+- **Files straight between devices** (`extension/rtc/files`): a Go library that
+  sends files between the devices of a `battery/rtc` room over WebRTC data
+  channels, in the format browsers already speak. Files of up to 4 GiB by
+  default, many at once and to several devices, with constant memory, a
+  SHA-256 check on both sides, safe names in a private folder, limits against
+  flooding peers, a relay when no direct path exists, and calls for an app that
+  goes to the background or changes its network. See
+  [sending files straight between devices](../rtc-files.md).
+- **`files.NewHandle`** (`device/files`): a handle for a file the app already
+  has, so a received file can be shared or sent on without a second copy.
+- **Verification of `extension/rtc/files`**: on Linux with the race detector,
+  two and three rooms against a `battery/rtc` server in the process, a hostile
+  peer written by hand, a TURN relay in the process, and Chromium speaking the
+  format in plain JavaScript in both directions with mDNS addresses. 1 GiB over
+  loopback took 10.0 s (102 MiB/s) with 20.6 MiB of heap in use at most. A 2 GiB
+  file went in through the file bridge as a picked file, over the channel, and
+  out as an export. The package compiles for darwin, windows, linux, android
+  and ios with CGO off.
+- **NOT RUN** for `extension/rtc/files`: an iOS simulator, an Android emulator
+  and physical phones, so also not the system stopping an app in the
+  background, a real move between Wi-Fi and mobile data, the iOS local network
+  prompt, Android 17, the system pickers and the share sheet.
+
 ## v0.16.0
 
 - **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
