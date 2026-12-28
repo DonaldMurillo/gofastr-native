@@ -25,6 +25,20 @@ This repository holds two Go modules, tagged separately:
   `page.PermissionsPolicyFeatureTools`. A module that imports `browsersim`
   builds with that version, so its own chromedp code must stop using that name.
   Nothing in this repository used it.
+- With gofastr v0.103.0, the open tabs of one viewer share one event stream. In
+  an app with live data, a live channel's `Join` must decide from the user, the
+  tenant and the sign-in session alone, because its answer holds for every tab
+  that shares.
+
+### Changed
+
+- WebView: a form whose edits are all undone no longer asks before a reload.
+
+### Fixed
+
+- WebView: a reload no longer asks about a form that was just saved when the
+  action did not set `ClearDraft`. A screen with components still asks. A reload
+  does ask after someone picks another combobox option.
 
 ## v0.16.0 (2026-12-23)
 

@@ -263,6 +263,72 @@ func TestWebViewComposerBrowserEdit(t *testing.T) {
 	}
 }
 
+func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	const asks = `!window.dispatchEvent(new Event('beforeunload', { cancelable: true }))`
+	field := func(key string) string { return `document.querySelector('[data-gfw-field="` + key + `"]')` }
+	typed := func(key, text string) string {
+		return `(() => { const f = ` + field(key) + `; f.focus(); f.value = ` + strconv.Quote(text) + `; for (const type of ['input', 'change']) f.dispatchEvent(new Event(type, { bubbles: true })); })()`
+	}
+	unsaved := asks + ` && document.querySelector('[data-gfw-status]').textContent.startsWith('Unsaved changes')`
+	tap := field("alerts") + `.click()`
+	save := `document.querySelector('button[form="gfw-form"][value="save"]').click()`
+	option := func(label string) string {
+		return `Array.from(document.querySelectorAll('[data-gfw-combobox-option]')).find(option => option.textContent.trim() === '` + label + `')`
+	}
+	const stored = `document.body.innerText.includes('Stored B')`
+	saved := `!(` + asks + `) && ` + stored
+	for _, draft := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			steps [][2]string
+		}{
+			{"rendered value after a save", [][2]string{{typed("title", "B"), unsaved}, {save, stored}, {typed("title", "A"), unsaved}}},
+			{"unset toggle tapped twice", [][2]string{{tap, unsaved}, {tap, `!` + field("alerts") + `.checked && ` + unsaved}}},
+			{"cleared secure field", [][2]string{{typed("pin", "1"), asks}, {tap, unsaved}, {tap, unsaved}, {typed("pin", ""), unsaved}}},
+			{"picked combobox option", [][2]string{{`document.querySelector('[data-gfw-combobox-input]').click()`, option("UTC")}, {option("UTC") + `.click()`, unsaved},
+				{`document.querySelector('[data-gfw-combobox-input]').click()`, option("None")}, {option("None") + `.click()`, `!(` + asks + `)`}}},
+			{"component edit", [][2]string{{`(() => { const c = document.createElement('div'); c.dataset.gfwComponent = 'note'; c.contentEditable = 'true';
+				document.querySelector('[data-gfw-form]').append(c); c.dispatchEvent(new Event('input', { bubbles: true })); })()`, asks},
+				{typed("title", "B"), unsaved}, {save, stored + ` && ` + asks}}},
+			{"undone edit", [][2]string{{typed("title", "B"), unsaved}, {typed("title", "A"), `!(` + asks + `)`}}},
+			{"undone edit after a save", [][2]string{{typed("title", "B"), unsaved}, {save, saved}, {typed("title", "C"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
+		} {
+			t.Run(tc.name+"/draft="+strconv.FormatBool(draft), func(t *testing.T) {
+				screen := func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+					form := &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text", Value: "A"},
+						{Key: "alerts", Label: "Alerts", Kind: "toggle"}, {Key: "pin", Label: "PIN", Kind: nativeui.FieldSecureText},
+						{Key: "zone", Label: "Zone", Kind: nativeui.FieldCombobox, Options: []nativeui.Option{{Value: "", Label: "None"}, {Value: "utc", Label: "UTC"}}}}}
+					if draft {
+						form.Draft = &nativeui.Draft{Key: "settings", Message: "Keep the draft?", Discard: "Discard", Changed: "Unsaved changes"}
+					}
+					return nativeui.Screen{Title: "Settings", Form: form, Actions: []nativeui.Action{{ID: "save", Label: "Save", Primary: true, Commit: true}}}, nil
+				}
+				app, err := nativeui.New("/settings", nativeui.Route{Path: "/settings", Screen: screen, Actions: map[string]nativeui.Handle{
+					"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+						return nativeui.Result{Saved: &nativeui.SavedState{Route: "/settings", Values: map[string]string{
+							"title": request.Values["title"], "alerts": request.Values["alerts"]}}, Announcement: "Stored " + request.Values["title"]}, nil
+					},
+				}})
+				mustErr(t, err)
+				renderer, err := New(app, mobileui.IOS)
+				mustErr(t, err)
+				session := openWebViewBrowser(t, renderer, mobileui.IOS)
+				mustErr(t, session.Navigate("/settings"))
+				steps := append([][2]string{{`0`, `document.querySelector('[data-gfw-instance]') && !!window.__gofastr._leaveGuard && !(` + asks + `)`}}, tc.steps...)
+				for index, step := range steps {
+					if err := chromedp.Do(session.Context(), chromedp.Evaluate[chromedp.Void](step[0]),
+						chromedp.Poll[chromedp.Void](step[1], chromedp.WithPollingTimeout(5*time.Second))); err != nil {
+						t.Fatalf("step %d: %v, browser errors %v, requests %v", index, err, session.Errors(), session.Requests())
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestGalleryWebViewMapHeadless(t *testing.T) {
 	if browsersim.Browser("") == "" {
 		t.Skip("no Chromium found; set SIM_CHROME")
