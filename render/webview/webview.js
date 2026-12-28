@@ -55,6 +55,12 @@
   const storageKey = (state) => state.config.draft ? 'gofastr:webview:draft:' + state.config.draft.key : '';
   const dirty = (state) => !equal(values(state.form, true), state.baseline);
   const formResult = (state, ok) => state.form.dispatchEvent(new CustomEvent('gofastr:formresult', { bubbles: true, detail: { ok } }));
+  // The runtime's leave guard compares a field with its rendered value or its
+  // value at the last formresult it saw. Ours is the baseline Go keeps, so a
+  // form that differs from it must not count as clean.
+  const holdGuard = state => {
+    if (dirty(state) && !state.form.hasAttribute('data-hui-dirty')) formResult(state, false);
+  };
   const removeDraft = (state) => {
     if (!storageKey(state)) return true;
     try {
@@ -73,6 +79,7 @@
       status(root, removed ? state.initialStatus : 'Fields restored, but the old local draft could not be removed.');
       return;
     }
+    holdGuard(state);
     if (!storageKey(state)) {
       status(root, 'Unsaved changes · save before leaving this screen');
       return;
@@ -420,7 +427,6 @@
         }
         if (dirty(state)) {
           remember(root, state);
-          formResult(state, false);
           status(root, state.config.draft?.restored || 'Unsaved draft restored.');
         }
       }
@@ -2476,7 +2482,6 @@
       }
       if (dirty(state)) {
         remember(root, state);
-        formResult(state, false);
       } else if (config.committed) {
         if (!removeDraft(state)) status(root, 'Saved, but the old local draft could not be removed.', true);
       } else if (storageKey(state) && form.dataset.gfwError !== 'true' && !state.composing.size) {
@@ -2853,6 +2858,14 @@
       if (event.target.type === 'checkbox') event.target.dataset.gfwOptionalEmpty = 'false';
       void updateQuery(root, state);
     }
+  });
+
+  // Registered after the listeners above, which return early for controls that
+  // are not part of the baseline, such as secure fields and combobox searches.
+  for (const type of ['input', 'change']) document.addEventListener(type, event => {
+    const root = event.target.closest?.('[data-gfw-screen]');
+    const state = root && initialized.get(root);
+    if (state?.form) holdGuard(state);
   });
 
   document.addEventListener('keydown', async (event) => {
@@ -3636,6 +3649,9 @@
       const removed = removeDraft(state);
       formResult(state, true);
       if (!removed) messages.push('Saved, but the old local draft could not be removed.');
+    } else if (reply.editor && reply.revision === state.revision && !dirty(state) && !root.querySelector?.('[data-gfw-component]')) {
+      // A component keeps edits of its own that this baseline does not hold.
+      formResult(state, true);
     }
     if (result.share) {
       const outcome = await share(root, result.share);
