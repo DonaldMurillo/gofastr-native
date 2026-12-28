@@ -107,6 +107,9 @@ type app struct {
 	ARCoreComponents                                           string
 	AppGroup                                                   string
 	AndroidBackgroundAudio, PictureInPicture                   bool
+	// AndroidScreenShare declares the capture service, consent activity and
+	// permissions that gofastr.rtc/v1 needs to share the whole screen.
+	AndroidScreenShare bool
 	// BackgroundRefresh registers a BGAppRefreshTask on iOS, or a JobScheduler
 	// service on Android, that calls the bound package's
 	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
