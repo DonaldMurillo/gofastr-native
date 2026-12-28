@@ -335,6 +335,65 @@ final class RTCCore {
         }
     }
 
+    /**
+     * Keeps the newest frame the gate refused, so the last picture of a screen
+     * that then stops changing still goes out. Capture thread only.
+     */
+    static final class LatestFrame<T> {
+        /** Lets go of a frame that will not be sent. */
+        interface Release<T> {
+            void release(T frame);
+        }
+
+        private final FrameGate gate;
+        private final Release<T> release;
+        private T waiting;
+
+        LatestFrame(FrameGate gate, Release<T> release) {
+            this.gate = gate;
+            this.release = release;
+        }
+
+        /**
+         * A new frame. Returns it if it should be sent now. Otherwise it waits
+         * in place of an older waiting frame, and null is returned.
+         */
+        T offer(T frame, long nowMs) {
+            T old = waiting;
+            waiting = null;
+            if (old != null) {
+                release.release(old);
+            }
+            if (gate.offer(nowMs)) {
+                return frame;
+            }
+            waiting = frame;
+            return null;
+        }
+
+        /** The waiting frame if the gate takes it now, else null. */
+        T retry(long nowMs) {
+            if (waiting == null || !gate.offer(nowMs)) {
+                return null;
+            }
+            T frame = waiting;
+            waiting = null;
+            return frame;
+        }
+
+        boolean hasWaiting() {
+            return waiting != null;
+        }
+
+        void clear() {
+            T old = waiting;
+            waiting = null;
+            if (old != null) {
+                release.release(old);
+            }
+        }
+    }
+
     /** One microphone the person can choose. */
     static final class Mic {
         static final int PHONE = 0;
@@ -557,6 +616,8 @@ final class RTCCore {
         final List<ParticipantData> participants;
         /** The app lets the person share their screen. */
         final boolean screenShare;
+        /** The app lets the person choose the microphone. */
+        final boolean microphoneChoice;
 
         SessionData(
                 String id, String room, String title, String mode, String kind, String state,
@@ -567,7 +628,7 @@ final class RTCCore {
                 List<ParticipantData> participants) {
             this(id, room, title, mode, kind, state, startedAt, answeredAt, viewerId, viewerName, canEndAll, offlineMode,
                     connectionLabel, serverUrl, wsUrl, signalingSession, startVideo, outgoing, joinToken, leaveEvent, endAllEvent,
-                    participants, false);
+                    participants, false, false);
         }
 
         SessionData(
@@ -576,7 +637,7 @@ final class RTCCore {
                 boolean canEndAll, boolean offlineMode, String connectionLabel,
                 String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean outgoing, String joinToken,
                 String leaveEvent, String endAllEvent,
-                List<ParticipantData> participants, boolean screenShare) {
+                List<ParticipantData> participants, boolean screenShare, boolean microphoneChoice) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("rtc: invalid session id");
             }
@@ -680,6 +741,7 @@ final class RTCCore {
             this.endAllEvent = endAll;
             this.participants = Collections.unmodifiableList(list);
             this.screenShare = screenShare;
+            this.microphoneChoice = microphoneChoice;
         }
 
         boolean isHuddle() {
@@ -717,6 +779,11 @@ final class RTCCore {
         private boolean sharePending;
         private boolean shareActive;
         private boolean suspendOwed;
+        // The camera was on before a share that ended while the app was paused.
+        private boolean cameraOwed;
+        // What the stage itself has to say. The engine page reports its own
+        // notice with every state, mostly an empty one, which must not erase it.
+        private String stageNotice = "";
         // Calls the person joined, left or paused here. A later update must not
         // bring one back by itself, even after another call.
         private static final int MAX_JOIN_TOKENS = 64;
@@ -760,7 +827,9 @@ final class RTCCore {
 
         /** The system gave consent and frames are coming. */
         boolean shareStarted() {
-            if (!sharePending || disposed || !joined) {
+            // Consent may come after the room closed the call.
+            if (!sharePending || disposed || !joined || suspended
+                    || "ended".equals(phase) || "disconnected".equals(phase)) {
                 return false;
             }
             sharePending = false;
@@ -797,6 +866,36 @@ final class RTCCore {
         void setSpeakerOn(boolean value) { this.speakerOn = value; }
         void setPhase(String value) { this.phase = value; }
         void setNoticeText(String value) { this.noticeText = value; }
+
+        /** A notice of the stage itself. It stays until the stage replaces it or the engine has one. */
+        void setStageNotice(String value) {
+            stageNotice = value == null ? "" : value;
+            noticeText = stageNotice;
+        }
+
+        /** The notice of the engine page. An empty one leaves the stage's notice. */
+        void setEngineNotice(String value) {
+            noticeText = value == null || value.isEmpty() ? stageNotice : value;
+        }
+
+        String stageNotice() { return stageNotice; }
+
+        /** The person used a control, so the stage's last notice has been read. */
+        void clearStageNotice() {
+            if (!stageNotice.isEmpty() && noticeText.equals(stageNotice)) {
+                noticeText = "";
+            }
+            stageNotice = "";
+        }
+
+        /** The camera has to come back once the person returns to the app. */
+        void setCameraOwed(boolean value) { cameraOwed = value && joined; }
+
+        boolean takeCameraOwed() {
+            boolean owed = cameraOwed && joined && !suspended && !disposed;
+            cameraOwed = false;
+            return owed;
+        }
 
         /**
          * Applies a session snapshot. Returns {@code true} when a new session
@@ -960,6 +1059,8 @@ final class RTCCore {
             signalingStarted = false;
             sharePending = false;
             shareActive = false;
+            cameraOwed = false;
+            stageNotice = "";
             if (!activeRelaySession.isEmpty()) {
                 String toClose = activeRelaySession;
                 activeRelaySession = "";

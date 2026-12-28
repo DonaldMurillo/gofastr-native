@@ -165,10 +165,19 @@ type Session struct {
 	// uses the browser's getDisplayMedia. Where sharing is not possible the
 	// control is not shown. Frames stay within [MaxScreenShareEdge],
 	// [MaxScreenShareFPS] and [MaxScreenShareFrameBytes].
-	ScreenShare  bool          `json:"screenShare,omitempty"`
-	LeaveEvent   string        `json:"leaveEvent,omitempty"`
-	EndAllEvent  string        `json:"endAllEvent,omitempty"`
-	Participants []Participant `json:"participants,omitempty"`
+	ScreenShare bool `json:"screenShare,omitempty"`
+	// MicrophoneChoice adds a control that lists the microphones by name and
+	// switches between them, before joining and during a call. It is off by
+	// default. The choice is kept on the phone for the next call, and a call
+	// falls back to the default microphone when the chosen one is gone. With
+	// one microphone the control is not shown.
+	//
+	// With it off the stage has no such control and uses the system's own
+	// routing: on Android the speaker switch alone, as in earlier versions.
+	MicrophoneChoice bool          `json:"microphoneChoice,omitempty"`
+	LeaveEvent       string        `json:"leaveEvent,omitempty"`
+	EndAllEvent      string        `json:"endAllEvent,omitempty"`
+	Participants     []Participant `json:"participants,omitempty"`
 }
 
 //go:embed gofastr-native.extension.json GofastrRTC.swift RTCCore.java GofastrRTCScreen.java GofastrRTC.java rtc.js

@@ -111,6 +111,14 @@ final class GofastrRTCMicrophoneChoice {
         return had && chosen == nil
     }
 
+    /// Whether a call that would start on the speaker still does. A remembered
+    /// headset that is connected beats the speaker, which uses the phone's own
+    /// microphone.
+    func speakerAtCallStart(_ speakerOn: Bool) -> Bool {
+        if let microphone = chosen, !microphone.isBuiltIn { return false }
+        return speakerOn
+    }
+
     /// The person picks a microphone. False if it is not in the list.
     @discardableResult
     func choose(_ id: String) -> Bool {
@@ -209,6 +217,8 @@ struct GofastrRTCSession: Decodable, Equatable {
     let participants: [GofastrRTCParticipant]?
     /// The app lets the person share their screen.
     let screenShare: Bool?
+    /// The app lets the person choose the microphone.
+    let microphoneChoice: Bool?
 
     var isHuddle: Bool { (mode ?? "direct").lowercased() == "huddle" }
     var isVideo: Bool { (startVideo == true) || (kind ?? "audio").lowercased() == "video" }
@@ -503,6 +513,30 @@ final class GofastrRTCStageCoordinator {
     /// The person asked to share and the system is asking for consent.
     private(set) var sharePending = false
     private(set) var isSharing = false
+    /// What the stage itself has to say. The engine page reports its own
+    /// notice with every state, mostly an empty one, which must not erase it.
+    private(set) var stageNotice = ""
+
+    /// The system is asking the person something, which makes the app
+    /// inactive for a moment. The stage must not be removed meanwhile.
+    var waitsForSystemQuestion: Bool { awaitingSystemPermission || sharePending }
+
+    /// A notice of the stage itself. It stays until the stage replaces it or the engine has one.
+    func setStageNotice(_ value: String) {
+        stageNotice = value
+        noticeText = value
+    }
+
+    /// The notice of the engine page. An empty one leaves the stage's notice.
+    func setEngineNotice(_ value: String) {
+        noticeText = value.isEmpty ? stageNotice : value
+    }
+
+    /// The person used a control, so the stage's last notice has been read.
+    func clearStageNotice() {
+        if !stageNotice.isEmpty && noticeText == stageNotice { noticeText = "" }
+        stageNotice = ""
+    }
     /// Join tokens this app has seen, oldest first. It outlives the stage, so
     /// opening a call again never joins it again. Main thread only.
     private static var seenJoinTokens: [String] = []
@@ -545,7 +579,8 @@ final class GofastrRTCStageCoordinator {
 
     /// The system gave consent and frames are coming.
     func shareStarted() -> Bool {
-        guard sharePending, !disposed, userJoined else { return false }
+        // Consent may come after the room closed the call.
+        guard sharePending, !disposed, userJoined, !isSuspended, phase != "ended", phase != "disconnected" else { return false }
         sharePending = false
         isSharing = true
         return true
@@ -711,6 +746,7 @@ final class GofastrRTCStageCoordinator {
         awaitingSystemPermission = false
         sharePending = false
         isSharing = false
+        stageNotice = ""
         if !activeRelaySession.isEmpty {
             let closing = activeRelaySession
             activeRelaySession = ""
@@ -815,6 +851,9 @@ private final class GofastrRTCScreenCapture {
     private var gate = GofastrRTCFrameGate()
     private var running = false
     private var generation = 0
+    private var waiting: CMSampleBuffer?
+    private var retryScheduled = false
+    private let retryQueue = DispatchQueue(label: "gofastr.rtc.screen")
 
     static var isAvailable: Bool { RPScreenRecorder.shared().isAvailable }
 
@@ -826,6 +865,9 @@ private final class GofastrRTCScreenCapture {
         let mine = generation
         lock.unlock()
         recorder.isMicrophoneEnabled = false
+        // Held strongly: an answer that comes after the stage is gone must
+        // still stop the capture it started.
+        let recorder = self.recorder
         recorder.startCapture(handler: { [weak self] sample, type, error in
             guard let self else { return }
             if error != nil {
@@ -837,7 +879,10 @@ private final class GofastrRTCScreenCapture {
             }
         }, completionHandler: { [weak self] error in
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self else {
+                    if error == nil { recorder.stopCapture { _ in } }
+                    return
+                }
                 self.lock.lock()
                 let current = self.generation == mine
                 if current { self.running = error == nil }
@@ -857,8 +902,12 @@ private final class GofastrRTCScreenCapture {
         generation += 1
         let wasRunning = running
         running = false
+        waiting = nil
+        retryScheduled = false
         lock.unlock()
-        if wasRunning || recorder.isRecording {
+        // Only a capture this stage started. One that is still being asked
+        // for is stopped when its answer arrives.
+        if wasRunning {
             recorder.stopCapture { _ in }
         }
     }
@@ -882,9 +931,46 @@ private final class GofastrRTCScreenCapture {
     private func handle(_ sample: CMSampleBuffer, generation mine: Int) {
         let now = Int64(ProcessInfo.processInfo.systemUptime * 1000)
         lock.lock()
-        let take = generation == mine && running && gate.offer(nowMilliseconds: now)
+        let live = generation == mine && running
+        let take = live && gate.offer(nowMilliseconds: now)
+        // A frame the gate refuses waits, so the last picture of a screen
+        // that then stops changing still goes out.
+        waiting = (live && !take) ? sample : nil
+        let schedule = live && !take && !retryScheduled
+        if schedule { retryScheduled = true }
         lock.unlock()
-        guard take else { return }
+        if take {
+            send(sample, generation: mine)
+        } else if schedule {
+            scheduleRetry(generation: mine)
+        }
+    }
+
+    private func scheduleRetry(generation mine: Int) {
+        retryQueue.asyncAfter(deadline: .now() + .milliseconds(1000 / GofastrRTCFrameGate.maximumFPS)) { [weak self] in
+            guard let self else { return }
+            let now = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+            self.lock.lock()
+            let live = self.generation == mine && self.running
+            var frame: CMSampleBuffer?
+            if live, self.waiting != nil, self.gate.offer(nowMilliseconds: now) {
+                frame = self.waiting
+                self.waiting = nil
+            }
+            let again = live && self.waiting != nil
+            self.retryScheduled = again
+            if !live { self.waiting = nil }
+            self.lock.unlock()
+            if let frame {
+                self.send(frame, generation: mine)
+            } else if again {
+                self.scheduleRetry(generation: mine)
+            }
+        }
+    }
+
+    // The gate has taken this frame.
+    private func send(_ sample: CMSampleBuffer, generation mine: Int) {
         guard let jpeg = encode(sample) else {
             frameDone()
             return
@@ -1150,7 +1236,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     private var lastAnnouncedPhase = ""
     private var lastAnnouncedNotice = ""
 
-    var awaitingSystemPermission: Bool { core.awaitingSystemPermission }
+    // The engine page clears the permission flag with its next state, so the
+    // pending share is counted too while ReplayKit asks.
+    var awaitingSystemPermission: Bool { core.waitsForSystemQuestion }
 
     private weak var hostViewController: UIViewController?
     private var previousNavBarHidden = false
@@ -1362,6 +1450,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             if next.screenShare != true {
                 stopShare(notice: "")
             }
+            refreshMicrophones()
             updateChrome()
             syncGrid()
             joinWithToken()
@@ -1500,7 +1589,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 self?.updateTimerLabel()
             }
         }
-        configureAudioSession()
+        configureAudioSession(callStarts: true)
         startWebRTCEngine()
         seedInitialPeers()
         updateChrome()
@@ -1599,7 +1688,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         peers = list
     }
 
-    private func configureAudioSession() {
+    private func configureAudioSession(callStarts: Bool = false) {
         let av = AVAudioSession.sharedInstance()
         do {
             try av.setCategory(
@@ -1609,19 +1698,32 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             )
             try av.setActive(true)
             audioSessionActive = true
+            refreshMicrophones()
+            if callStarts && microphoneChoiceOn {
+                // A remembered headset that is connected beats the speaker.
+                core.setSpeakerOn(micChoice.speakerAtCallStart(core.isSpeakerOn))
+            }
             try av.overrideOutputAudioPort(core.isSpeakerOn ? .speaker : .none)
         } catch {
             // Simulator or restricted audio route: proceed gracefully.
         }
-        applyChosenMicrophone()
+        applyChosenMicrophone(callStarts: callStarts)
     }
 
     // MARK: - Microphone choice
+
+    /// Choosing the microphone is the app's decision. Without it the stage
+    /// has no control and leaves the input to iOS as it always did.
+    private var microphoneChoiceOn: Bool { core.session.microphoneChoice == true }
 
     /// Lists the inputs iOS offers. It opens none of them. iOS lists inputs
     /// only while the audio session has a recording category, which the stage
     /// sets when the person joins.
     private func refreshMicrophones() {
+        guard microphoneChoiceOn else {
+            micChoice.setMicrophones([])
+            return
+        }
         let av = AVAudioSession.sharedInstance()
         let inputs = (av.availableInputs ?? []).map {
             GofastrRTCMicrophone(id: $0.uid, name: $0.portName, isBuiltIn: $0.portType == .builtInMic)
@@ -1629,19 +1731,18 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         let gone = micChoice.setMicrophones(inputs)
         if gone && core.userJoined {
             try? av.setPreferredInput(nil)
-            core.setNoticeText(GofastrRTCMicrophoneChoice.goneNotice)
+            core.setStageNotice(GofastrRTCMicrophoneChoice.goneNotice)
         }
     }
 
     /// Uses the remembered microphone for this call, or says that it is gone.
-    private func applyChosenMicrophone() {
-        refreshMicrophones()
-        guard core.userJoined, !micChoice.chosenID.isEmpty else { return }
+    private func applyChosenMicrophone(callStarts: Bool) {
+        guard microphoneChoiceOn, core.userJoined, !micChoice.chosenID.isEmpty else { return }
         let av = AVAudioSession.sharedInstance()
         guard let chosen = micChoice.chosen,
               let port = av.availableInputs?.first(where: { $0.uid == chosen.id }) else {
-            if core.noticeText.isEmpty {
-                core.setNoticeText(GofastrRTCMicrophoneChoice.goneNotice)
+            if callStarts {
+                core.setStageNotice(GofastrRTCMicrophoneChoice.goneNotice)
             }
             return
         }
@@ -1652,7 +1753,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
 
     // Changes the route only. The call and its mute stay as they are.
     private func chooseMicrophone(_ microphone: GofastrRTCMicrophone) {
-        guard !core.disposed, micChoice.choose(microphone.id) else { return }
+        guard !core.disposed, microphoneChoiceOn, micChoice.choose(microphone.id) else { return }
         UserDefaults.standard.set(microphone.id, forKey: Self.microphoneDefaultsKey)
         let av = AVAudioSession.sharedInstance()
         if let port = av.availableInputs?.first(where: { $0.uid == microphone.id }) {
@@ -1663,9 +1764,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             }
             try? av.setPreferredInput(port)
         }
-        if core.noticeText == GofastrRTCMicrophoneChoice.goneNotice {
-            core.setNoticeText("")
-        }
+        core.clearStageNotice()
         UIAccessibility.post(notification: .announcement, argument: "Microphone: \(microphone.name)")
         updateChrome()
     }
@@ -1687,6 +1786,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             return
         }
         guard core.beginShare(deviceCanShare: GofastrRTCScreenCapture.isAvailable) else { return }
+        core.clearStageNotice()
         // The system's question makes the app inactive for a moment.
         core.setAwaitingSystemPermission(true)
         updateChrome()
@@ -1698,7 +1798,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 self.screenCapture.stop()
                 self.core.shareEnded()
                 if refused {
-                    self.core.setNoticeText("Screen sharing was not allowed")
+                    self.core.setStageNotice("Screen sharing was not allowed")
                 }
                 self.updateChrome()
                 return
@@ -1707,7 +1807,6 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             let seq = self.controlSeq
             self.pendingControlSeq = seq
             self.sendEngineControl(seq: seq, call: "startScreen(\(seq))")
-            self.core.setNoticeText("")
             UIAccessibility.post(notification: .announcement, argument: "You are sharing this app")
             self.updateChrome()
         }
@@ -1726,7 +1825,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             sendEngineControl(seq: seq, call: "stopScreen(\(seq))")
         }
         if !notice.isEmpty {
-            core.setNoticeText(notice)
+            core.setStageNotice(notice)
         }
         updateChrome()
     }
@@ -2235,6 +2334,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func toggleMute() {
+        core.clearStageNotice()
         let nextMuted = !core.isMuted
         core.setMuted(nextMuted)
         for i in peers.indices where peers[i].isSelf {
@@ -2253,6 +2353,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func toggleSpeaker() {
+        core.clearStageNotice()
         let nextSpeaker = !core.isSpeakerOn
         core.setSpeakerOn(nextSpeaker)
         if core.userJoined {
@@ -2264,6 +2365,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
 
     private func toggleCamera() {
         guard !isFlippingCamera, !core.isSharing, !core.sharePending, (core.userJoined || core.session.isOffline) else { return }
+        core.clearStageNotice()
         let nextCam = !core.isCameraOn
         if nextCam && !core.session.isOffline && !GofastrRTCSession.hasPurpose("NSCameraUsageDescription") {
             core.setNoticeText("Camera permission requires NSCameraUsageDescription in Info.plist")
@@ -2476,7 +2578,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         shareButton.isEnabled = !sharePending
         sharingBanner.isHidden = !sharing
 
-        let showMic = micChoice.isVisible && phase != "ended" && !session.isOffline
+        let showMic = microphoneChoiceOn && micChoice.isVisible && phase != "ended" && !session.isOffline
         micButton.isHidden = !showMic
         let route = AVAudioSession.sharedInstance()
         let currentMic = route.currentRoute.inputs.first?.uid ?? route.preferredInput?.uid ?? ""
@@ -2770,7 +2872,11 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             core.setPhase(nextPhase)
         }
         if let notice = body["notice"] as? String {
-            core.setNoticeText(notice)
+            core.setEngineNotice(notice)
+        }
+        // The room closed the call while the system was still asking.
+        if (core.phase == "disconnected" || core.phase == "ended") && (core.isSharing || core.sharePending) {
+            stopShare(notice: "")
         }
         if let liveVideo = body["hasVideo"] as? Bool {
             hasAnyLiveWebVideo = liveVideo
@@ -3652,7 +3758,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             },
             startScreen(seq) {
               ackControl(seq);
-              if (S.dead || S.suspended || S.screen) { syncLayoutAndNotify(); return; }
+              // A call that is over shares nothing, and says so.
+              if (S.dead || S.suspended) { postNative({ screenFailed: true }); return; }
+              if (S.screen) { syncLayoutAndNotify(); return; }
               let k;
               try { k = makeSink(); } catch (_) {
                 S.notice = 'Screen sharing is not available here';
@@ -3676,14 +3784,14 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             screenFrame(b64) {
               return drawFrame(b64);
             },
-            stopScreen(seq) {
+            stopScreen(seq, restore) {
               ackControl(seq);
               const k = S.screen;
               if (!k) { syncLayoutAndNotify(); return; }
               S.screen = null;
               swapVideo(k.track, null);
               k.close();
-              const back = S.camBeforeShare && !S.suspended && !S.dead;
+              const back = restore !== false && S.camBeforeShare && !S.suspended && !S.dead;
               S.camBeforeShare = false;
               broadcastStatus();
               syncLayoutAndNotify();

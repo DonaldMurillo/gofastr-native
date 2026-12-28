@@ -215,6 +215,9 @@ public final class GofastrRTCScreen {
         private int width;
         private int height;
         private boolean finished;
+        // Capture thread. The newest frame the gate refused waits here.
+        private RTCCore.LatestFrame<Image> latest;
+        private final Runnable retry = this::sendWaiting;
 
         private final MediaProjection.Callback callback = new MediaProjection.Callback() {
             @Override
@@ -243,17 +246,39 @@ public final class GofastrRTCScreen {
                 finish("user");
                 return START_NOT_STICKY;
             }
-            if (!ACTION_START.equals(action) || running != null || sink == null) {
-                // Android restarted the service, or nothing waits for it.
+            if (!ACTION_START.equals(action)) {
+                // Android restarted the service.
                 if (running == null) {
                     stopSelf();
                 }
                 return START_NOT_STICKY;
             }
+            if (running == this) {
+                return START_NOT_STICKY;
+            }
+            // A service started with startForegroundService must go to the
+            // foreground before anything else, or the system ends the app.
+            // Android 14 also wants it there before the projection.
+            try {
+                enterForeground();
+            } catch (RuntimeException e) {
+                if (running == null) {
+                    settle("failed");
+                }
+                finish("failed");
+                return START_NOT_STICKY;
+            }
+            if (running != null || sink == null) {
+                // The call ended between the consent and this start.
+                try {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                } catch (RuntimeException ignored) {
+                }
+                stopSelf();
+                return START_NOT_STICKY;
+            }
             running = this;
             try {
-                // Android 14 wants the foreground service before the projection.
-                enterForeground();
                 start(intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED), projectionData(intent));
             } catch (RuntimeException e) {
                 finish("failed");
@@ -323,6 +348,7 @@ public final class GofastrRTCScreen {
                 throw new IllegalStateException("no consent");
             }
             gate = new RTCCore.FrameGate();
+            latest = new RTCCore.LatestFrame<>(gate, Image::close);
             LATEST.set(null);
             MediaProjectionManager manager = (MediaProjectionManager) getSystemService(Context.MEDIA_PROJECTION_SERVICE);
             projection = manager.getMediaProjection(resultCode, data);
@@ -348,7 +374,8 @@ public final class GofastrRTCScreen {
         }
 
         private ImageReader newReader(int w, int h) {
-            ImageReader next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2);
+            // One image may wait for the gate while the next is read.
+            ImageReader next = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 3);
             next.setOnImageAvailableListener(this::onImage, worker);
             return next;
         }
@@ -386,6 +413,8 @@ public final class GofastrRTCScreen {
                 return;
             }
             ImageReader old = reader;
+            // A waiting frame has the old size and belongs to the old reader.
+            latest.clear();
             try {
                 width = size[0];
                 height = size[1];
@@ -412,17 +441,48 @@ public final class GofastrRTCScreen {
             if (image == null) {
                 return;
             }
-            boolean offered = false;
+            if (source != reader || image.getWidth() != width || image.getHeight() != height) {
+                image.close();
+                return;
+            }
+            Image now = latest.offer(image, SystemClock.elapsedRealtime());
+            if (now != null) {
+                send(now);
+                return;
+            }
+            // A screen sends frames only while it changes, so the last one may
+            // be this one. It goes out as soon as the gate opens.
+            scheduleRetry();
+        }
+
+        // Capture thread.
+        private void scheduleRetry() {
+            Handler target = worker;
+            if (target != null) {
+                target.removeCallbacks(retry);
+                target.postDelayed(retry, 1000L / RTCCore.MAX_SCREEN_FPS);
+            }
+        }
+
+        // Capture thread.
+        private void sendWaiting() {
+            RTCCore.LatestFrame<Image> frames = latest;
+            if (frames == null || !frames.hasWaiting()) {
+                return;
+            }
+            Image image = frames.retry(SystemClock.elapsedRealtime());
+            if (image != null) {
+                send(image);
+            } else {
+                scheduleRetry();
+            }
+        }
+
+        // Capture thread. The gate has taken this frame. Closes it.
+        private void send(Image image) {
             boolean sent = false;
             try {
-                if (source != reader || image.getWidth() != width || image.getHeight() != height) {
-                    return;
-                }
-                offered = gate.offer(SystemClock.elapsedRealtime());
-                if (!offered) {
-                    return;
-                }
-                String jpeg = encode(image);
+                String jpeg = image.getWidth() == width && image.getHeight() == height ? encode(image) : null;
                 if (jpeg != null) {
                     LATEST.set(jpeg);
                     sent = true;
@@ -437,7 +497,7 @@ public final class GofastrRTCScreen {
                 // This frame is dropped. The next one is tried again.
             } finally {
                 image.close();
-                if (offered && !sent) {
+                if (!sent) {
                     gate.done();
                 }
             }
@@ -509,6 +569,9 @@ public final class GofastrRTCScreen {
             }
             // The reader and its bitmaps belong to the capture thread.
             Runnable release = () -> {
+                if (latest != null) {
+                    latest.clear();
+                }
                 if (endingReader != null) {
                     endingReader.close();
                 }
@@ -518,6 +581,7 @@ public final class GofastrRTCScreen {
                 frame = null;
             };
             if (endingWorker != null && endingThread != null) {
+                endingWorker.removeCallbacks(retry);
                 endingWorker.post(release);
                 endingThread.quitSafely();
             } else {
