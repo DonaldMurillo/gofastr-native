@@ -161,7 +161,7 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 		ID: "call-7", Room: "huddle-7", Title: "Design Review", Mode: rtc.ModeHuddle, Kind: rtc.KindVideo, State: rtc.StateActive,
 		StartedAt: 1730000000, AnsweredAt: 1730000005, ViewerID: "u-1", ViewerName: "Alex Rivera", CanEndAll: true,
 		ConnectionLabel: "Live", ServerURL: "https://rtc.example.com", WSURL: wsURL, SignalingSession: sigSession,
-		StartVideo: true, ScreenShare: true, LeaveEvent: "leave_call", EndAllEvent: "end_all_call",
+		StartVideo: true, ScreenShare: true, MicrophoneChoice: true, LeaveEvent: "leave_call", EndAllEvent: "end_all_call",
 		Participants: []rtc.Participant{{ID: "u-1", Name: "Alex Rivera", JoinedAt: 1730000000}, {ID: "u-2", Name: "Sam Chen", JoinedAt: 1730000004}},
 	}
 	destinations := map[string]string{"leave_call": "/calls/7/leave", "end_all_call": "/calls/7/end"}
@@ -234,7 +234,7 @@ func TestBlockRoundTripAndDestinations(t *testing.T) {
 	}
 	plain, err := rtc.Block("stage", rtc.Session{ID: "offline-1", OfflineMode: true}, nil)
 	mustErrf(t, err, "minimal Block")
-	mustErrIf(t, strings.Contains(plain.Payload, "screenShare"), "screen sharing must be off unless the app asks: %s", plain.Payload)
+	mustErrIf(t, strings.Contains(plain.Payload, "screenShare") || strings.Contains(plain.Payload, "microphoneChoice"), "sharing and the microphone choice must be off unless the app asks: %s", plain.Payload)
 	mustErrIf(t, !strings.Contains(component.Payload, `"screenShare":true`), "payload lacks screenShare: %s", component.Payload)
 	notBool := component
 	notBool.Payload = strings.Replace(component.Payload, `"screenShare":true`, `"screenShare":"yes"`, 1)
@@ -2270,7 +2270,7 @@ auto.dispose();
   const box = new MockNode('div');
   const at = name => box.findAll(n => name in n.attributes)[0];
   const call = extra => ({ id: 'share', name: 'gofastr.rtc/v1', destinations: {}, payload: JSON.stringify({
-    id: 'call-share', state: 'active', mode: 'huddle', kind: 'video', viewerName: 'Alex',
+    id: 'call-share', state: 'active', mode: 'huddle', kind: 'video', viewerName: 'Alex', microphoneChoice: true,
     wsUrl: 'wss://rtc.example.com/rtc/signal?room=share', ...extra }) });
   const mic = (id, label) => ({ kind: 'audioinput', deviceId: id, label });
   microphones = [mic('default', 'Default'), mic('a', 'Built-in microphone'), { kind: 'videoinput', deviceId: 'v', label: 'Camera' }];
@@ -2299,8 +2299,24 @@ auto.dispose();
   assert.deepEqual(select.children.filter(o => 'selected' in o.attributes).map(o => o.textContent), ['Headset']);
   assert.equal(at('data-gfw-rtc-share').hidden, true, 'no share control before joining');
 
+  // While the call opens its first microphone nothing else may open one or
+  // start a share: a second track would keep sending after Mute.
+  let firstOpen;
+  gumOverride = () => new Promise(resolve => { firstOpen = () => resolve(new MockMediaStream([new MockTrack('audio'), new MockTrack('video')])); });
   at('data-gfw-rtc-join').dispatch('click');
   await settle();
+  const opening = gumCalls.length;
+  assert.equal(select.disabled, true, 'the microphone control waits for the first microphone');
+  select.value = 'a';
+  select.dispatch('change');
+  await settle();
+  assert.equal(gumCalls.length, opening, 'a change during the first open opens nothing');
+  assert.equal(kept.get('gofastr.rtc.microphone'), 'b');
+  gumOverride = null;
+  firstOpen();
+  await settle();
+  assert.equal(select.disabled, false);
+  assert.equal(select.value, 'b');
   const lastAsk = () => JSON.stringify(gumCalls[gumCalls.length - 1]);
   assert.equal(JSON.stringify(gumCalls[gumCalls.length - 1].audio), '{"deviceId":{"exact":"b"}}', 'the call opens the chosen microphone');
   const ws = createdWS[createdWS.length - 1];
@@ -2443,8 +2459,13 @@ auto.dispose();
   assert.equal(tile.findAll(n => n.attributes.class === 'gfw-rtc-caption')[0].textContent, 'Sam Chen is sharing their screen');
   assert.match(at('data-gfw-rtc-notice').textContent, /^Sam Chen is sharing their screen\. /);
   const video = tile.findAll(n => n.tagName === 'VIDEO')[0];
+  const onButton = { pointerId: 9, clientX: 1, clientY: 1, target: { closest: sel => sel === '.gfw-rtc-zoom' } };
+  tile.dispatch('pointerdown', onButton);
+  tile.dispatch('pointerup', onButton);
   at('data-gfw-rtc-zoom-in').dispatch('click');
-  assert.equal(video.style.transform, 'translate(0px, 0px) scale(1.5)');
+  tile.dispatch('pointerdown', onButton);
+  tile.dispatch('pointerup', onButton);
+  assert.equal(video.style.transform, 'translate(0px, 0px) scale(1.5)', 'two quick taps on a zoom button are not a double tap');
   const point = (id, x, y) => ({ pointerId: id, clientX: x, clientY: y });
   tile.dispatch('pointerdown', point(1, 100, 100));
   tile.dispatch('pointermove', point(1, 500, 100));
@@ -2476,13 +2497,21 @@ auto.dispose();
   stage.dispose();
   const next = defs[0].mount(box, call({ screenShare: true, kind: 'audio' }), { open: () => {} });
   await settle();
+  let defaultOpens;
   gumOverride = async constraints => {
     if (constraints.audio !== true) throw Object.assign(new Error('gone'), { name: 'OverconstrainedError' });
+    await new Promise(resolve => { defaultOpens = resolve; });
     const t = new MockTrack('audio');
     createdTracks.push(t);
     return new MockMediaStream([t]);
   };
   at('data-gfw-rtc-join').dispatch('click');
+  await settle();
+  at('data-gfw-rtc-share').dispatch('click');
+  await settle();
+  assert.equal(screens.length, 3, 'no share while the first microphone is opened');
+  assert.equal(at('data-gfw-rtc-share').disabled, true);
+  defaultOpens();
   await settle();
   gumOverride = null;
   assert.equal(at('data-gfw-rtc-notice').textContent, 'The microphone you chose is not available. Using the default microphone.');
@@ -2492,6 +2521,17 @@ auto.dispose();
   assert.equal(screens[3].stopped, true, 'a disposed stage stops the share');
   assert.equal(deviceListeners.length, listening, 'a disposed stage stops listening for devices');
   assert.throws(() => defs[0].mount(new MockNode('div'), call({ screenShare: 'yes' }), { open: () => {} }), /screenShare/);
+  assert.throws(() => defs[0].mount(new MockNode('div'), call({ microphoneChoice: 1 }), { open: () => {} }), /microphoneChoice/);
+  // An app that did not ask for the microphone choice gets none of it.
+  kept.set('gofastr.rtc.microphone', 'b');
+  const plainBox = new MockNode('div');
+  const plain = defs[0].mount(plainBox, call({ microphoneChoice: false, kind: 'audio' }), { open: () => {} });
+  await settle();
+  plainBox.findAll(n => 'data-gfw-rtc-join' in n.attributes)[0].dispatch('click');
+  await settle();
+  assert.equal(plainBox.findAll(n => 'data-gfw-rtc-mic-wrap' in n.attributes)[0].hidden, true, 'no control without the option');
+  assert.equal(lastAsk(), '{"audio":true,"video":false}', 'and the default microphone, whatever was remembered');
+  plain.dispose();
   defs[0].mount(new MockNode('div'), call({ addedLater: true }), { open: () => {} }).dispose();
   kept.delete('gofastr.rtc.microphone');
 }
@@ -2655,17 +2695,25 @@ async function shareRun(code) {
   context.socket.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: peer(false).status } }) });
   await settle();
   want(state().sharingPeer === '' && grid.kids[0].className === 'tile' && state().notice === '', 'a camera is not shown as a screen');
+  rtc.stopScreen(3, false);
+  await settle();
+  want(screen.stopped && asked.filter(c => c.video).length === 1 && status() === '{"muted":false,"video":false,"sharing":false}', 'a stop behind another app does not open the camera');
+  await rtc.setCamera(true, 3);
+  rtc.startScreen(3);
+  await settle();
+  const again = sender.track;
   rtc.stopScreen(3);
   await settle();
-  want(screen.stopped && asked.filter(c => c.video).length === 2 && status() === '{"muted":false,"video":true,"sharing":false}' && state().sharing === false, 'the camera comes back after a stop');
+  want(again.stopped && asked.filter(c => c.video).length === 3 && status() === '{"muted":false,"video":true,"sharing":false}' && state().sharing === false, 'the camera comes back after a stop');
   rtc.startScreen(4);
   await settle();
   const second = tracks.filter(t => t.frames !== undefined || t.requestFrame).filter(t => t.kind === 'video').pop();
   context.socket.onclose({ code: 4410 });
   await settle();
   want(second.stopped && state().sharing === false && state().phase === 'disconnected', 'a call that ends stops the share');
+  const failures = () => posted.filter(m => m.screenFailed).length, refused = failures();
   rtc.startScreen(5);
-  want(state().sharing === false, 'no share after the call');
+  want(state().sharing === false && failures() === refused + 1, 'a share after the call is refused, and the stage hears of it');
 }
 (async () => {
   for (const [name, code] of [['Swift', process.env.SWIFT_JS], ['Java', process.env.JAVA_JS]]) {
@@ -2718,6 +2766,16 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 		{activity, "Long orientationReceipt,Runnable settledAccepted) {", `if("action".equals(kind))leftSinceAction=!foreground;`, "the next tap starts over"},
 		{swift, "private func joinWithToken() {", "core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction)", "joins only if the app stayed open since the tap"},
 		{swift, "if !res.ok {", `postSignalState(["state": "closed", "error": res.error ?? ""], to: wv)`, "a lost connection releases the microphone"},
+		{"GofastrRTCScreen.java", "if (running == this) {", "enterForeground();\n} catch (RuntimeException e) {", "a started capture service goes to the foreground before it can return"},
+		{"GofastrRTCScreen.java", "if (running != null || sink == null) {", "stopForeground(STOP_FOREGROUND_REMOVE);", "and leaves it when the call ended meanwhile"},
+		{java, "if (headset && mic.kind == RTCCore.Mic.BLUETOOTH) {", "if (!scoStarted) {\nscoStarted = true;\naudio.startBluetoothSco();", "Bluetooth is started once for its one stop"},
+		{java, "core.setCameraOwed(!resumed && cameraBeforeShare);", `sendEngineControl(seq, "stopScreen(" + seq + "," + (resumed ? "true" : "false") + ")");`, "no camera behind another app"},
+		{java, "core.resume();", "if (core.takeCameraOwed() && !core.isCameraOn() && !core.isSharing() && !core.isSharePending()) {\ntoggleCamera();", "the camera returns with the person"},
+		{java, "} else if (!next.microphoneChoice && micChoice != null) {", "stopMicChoice();\nmicChoice = null;", "no microphone choice unless the app asks"},
+		{swift, "}, completionHandler: { [weak self] error in", "guard let self else {\nif error == nil { recorder.stopCapture { _ in } }\nreturn\n}", "an answer after the stage is gone stops the capture"},
+		{swift, "let wasRunning = running", "if wasRunning {\nrecorder.stopCapture { _ in }\n}", "only a capture the stage started is stopped"},
+		{swift, "pending share is counted too while ReplayKit asks.", "var awaitingSystemPermission: Bool { core.waitsForSystemQuestion }", "the stage stays while ReplayKit asks"},
+		{swift, "private func joinCall(wantVideo: Bool) {", "configureAudioSession(callStarts: true)", "a remembered headset is weighed against the speaker when the call starts"},
 		{app, "UIApplication.didEnterBackgroundNotification", "MobileComponentExtensions.leftSinceAction = true", "the background is remembered"},
 		{app, "guard !navigationBlocked, !listLoading, !modalBlocking else", "MobileComponentExtensions.leftSinceAction = false", "the next tap starts over"},
 	} {

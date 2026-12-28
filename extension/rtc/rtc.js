@@ -258,6 +258,7 @@
     const joinToken = typeof raw.joinToken === 'string' ? raw.joinToken : '';
     if (joinToken && !isSafeToken(joinToken)) throw new Error('Invalid rtc joinToken');
     if (raw.screenShare !== undefined && typeof raw.screenShare !== 'boolean') throw new Error('Invalid rtc screenShare');
+    if (raw.microphoneChoice !== undefined && typeof raw.microphoneChoice !== 'boolean') throw new Error('Invalid rtc microphoneChoice');
 
     const room = typeof raw.room === 'string' ? raw.room : '';
     if (!isPlainLine(room, MAX_ROOM_BYTES)) throw new Error('Invalid rtc room');
@@ -314,6 +315,7 @@
       incoming: state === 'ringing' && !raw.outgoing,
       joinToken,
       screenShare: raw.screenShare === true,
+      microphoneChoice: raw.microphoneChoice === true,
       leaveEvent,
       endAllEvent,
       participants,
@@ -356,6 +358,9 @@
     };
     tile.addEventListener('pointerdown', ev => {
       if (!z.on || points.size >= 2) return;
+      // The zoom buttons are not part of the picture: two quick taps on one
+      // are two steps, not a double tap.
+      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.gfw-rtc-zoom')) return;
       points.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (points.size === 2) {
         pinch = { spread: spread(), scale: z.scale };
@@ -572,7 +577,9 @@
       // Microphones by name, the chosen one ('' is the system default), and
       // whether the chosen one was missing when the call opened it.
       mics: [],
-      micId: savedMic(),
+      micId: session.microphoneChoice ? savedMic() : '',
+      // The first microphone of a call is still being opened.
+      acquiring: false,
       micOpSeq: 0,
       micMissing: false,
     };
@@ -589,7 +596,8 @@
     const refreshMics = async () => {
       const md = mediaDevices();
       let list = [];
-      if (md && typeof md.enumerateDevices === 'function') {
+      // Choosing the microphone is the app's decision.
+      if (session.microphoneChoice && md && typeof md.enumerateDevices === 'function') {
         try { list = await md.enumerateDevices(); } catch {}
       }
       if (disposed) return;
@@ -1018,7 +1026,7 @@
       cameraBtn.disabled = S.isFlipping || sharing || S.isSharingBusy;
       if (sharing) cameraBtn.setAttribute('aria-label', 'Camera is off while you share your screen');
       shareBtn.hidden = !(S.joined && !S.over && canShareScreen());
-      shareBtn.disabled = S.isSharingBusy || S.isFlipping;
+      shareBtn.disabled = S.isSharingBusy || S.isFlipping || S.acquiring;
       shareBtn.textContent = sharing ? 'Stop sharing' : 'Share screen';
       shareBtn.setAttribute('aria-pressed', sharing ? 'true' : 'false');
       shareBtn.setAttribute('aria-label', sharing ? 'Stop sharing your screen' : 'Share your screen');
@@ -1026,7 +1034,7 @@
       root.setAttribute('data-sharing', sharing ? 'true' : 'false');
 
       // One microphone leaves nothing to choose.
-      const showMics = S.mics.length > 1 && S.phase !== 'ended' && !S.over && !session.offlineMode;
+      const showMics = session.microphoneChoice && S.mics.length > 1 && S.phase !== 'ended' && !S.over && !session.offlineMode;
       micWrap.hidden = !showMics;
       const currentMic = S.mics.some(m => m.id === S.micId) ? S.micId : '';
       const micKey = currentMic + '\n' + S.mics.map(m => m.id + '\n' + m.label).join('\n');
@@ -1036,7 +1044,7 @@
         micSelect.replaceChildren(option('System default', ''), ...S.mics.map(m => option(m.label, m.id)));
       }
       micSelect.value = currentMic;
-      micSelect.disabled = S.isSwitchingMic === true;
+      micSelect.disabled = S.isSwitchingMic === true || S.acquiring;
       flipBtn.hidden = !S.cameraOn || (!S.joined && !session.offlineMode);
       flipBtn.disabled = !S.cameraOn || S.isFlipping || S.isTogglingCamera;
 
@@ -1452,6 +1460,7 @@
       S.sharingPeerNotice = '';
       S.micOpSeq++;
       S.isSwitchingMic = false;
+      S.acquiring = false;
       S.localLevel = null;
       S.speaking = false;
       S.hasRemoteVideo = false;
@@ -1635,6 +1644,7 @@
       }
       const gen = S.generation;
       S.joined = true;
+      S.acquiring = true;
       S.cameraOn = Boolean(wantVideo);
       S.startedEpoch = resolveStartEpoch(session);
       S.reconnectAttempt = 0;
@@ -1666,7 +1676,10 @@
       }, 220);
 
       void acquireMedia(S.cameraOn, gen).finally(() => {
-        if (!disposed && gen === S.generation) connectWS(gen);
+        if (disposed || gen !== S.generation) return;
+        S.acquiring = false;
+        syncUI();
+        connectWS(gen);
       });
     };
 
@@ -1770,7 +1783,7 @@
 
     const startShare = async () => {
       // A camera that is being flipped settles first.
-      if (disposed || !S.joined || S.over || S.screenTrack || S.isSharingBusy || S.isFlipping || !canShareScreen()) return;
+      if (disposed || !S.joined || S.over || S.screenTrack || S.isSharingBusy || S.isFlipping || S.acquiring || !canShareScreen()) return;
       const gen = S.generation;
       S.isSharingBusy = true;
       syncUI();
@@ -1828,7 +1841,7 @@
     const watchMicTrack = track => {
       if (!track || typeof track.addEventListener !== 'function') return;
       track.addEventListener('ended', () => {
-        if (disposed || S.micTrack !== track || !S.joined || S.over) return;
+        if (disposed || S.micTrack !== track || !S.joined || S.over || !session.microphoneChoice) return;
         void switchMic('', true);
       });
     };
@@ -1903,7 +1916,7 @@
     const onDeviceChange = () => {
       if (disposed) return;
       void refreshMics().then(() => {
-        if (disposed || !S.joined || S.over || !S.micId || S.isSwitchingMic) return;
+        if (disposed || !S.joined || S.over || !S.micId || S.isSwitchingMic || S.acquiring) return;
         if (S.mics.length > 0 && !S.mics.some(m => m.id === S.micId)) void switchMic('', true);
       });
     };
@@ -1915,7 +1928,12 @@
     micSelect.addEventListener('change', () => {
       if (disposed) return;
       const id = typeof micSelect.value === 'string' ? micSelect.value : '';
-      if (id !== '' && !S.mics.some(m => m.id === id)) return;
+      // While the call opens its first microphone a second one would be
+      // added beside it, and Mute would reach only one of them.
+      if (!session.microphoneChoice || S.acquiring || (id !== '' && !S.mics.some(m => m.id === id))) {
+        syncUI();
+        return;
+      }
       if (id !== S.micId) void switchMic(id, false);
     });
 
@@ -2166,6 +2184,12 @@
           && !(S.phase === 'ended' && parsed.state !== 'ended');
         session = parsed;
         root.setAttribute('data-session-id', session.id);
+        if (!session.microphoneChoice) {
+          S.micId = '';
+          S.mics = [];
+        } else if (!S.micId && !S.joined) {
+          S.micId = savedMic();
+        }
 
         if (sameSession) {
           if (parsed.answeredAt > 0) S.startedEpoch = parsed.answeredAt;
@@ -2179,6 +2203,7 @@
           }
           if (!S.hasLiveRoster) seedInitialPeers();
           syncUI();
+          void refreshMics();
           joinWithToken();
           return;
         }

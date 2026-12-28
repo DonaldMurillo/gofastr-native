@@ -281,7 +281,7 @@ public final class RTCCoreTest {
     private static RTCCore.SessionData sharing(String id, boolean screenShare) {
         return new RTCCore.SessionData(
                 id, "room-2", "Call", "direct", "audio", "active", 1730000000L, 0L, "u1", "Alex", false, false, "Live",
-                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, false, "", "leave", "", Collections.emptyList(), screenShare);
+                "https://rtc.example.com", "", "rtc-0123456789abcdef", false, false, "", "leave", "", Collections.emptyList(), screenShare, false);
     }
 
     static void testShareAndMicrophone() {
@@ -320,6 +320,50 @@ public final class RTCCoreTest {
         check(stage.requestJoin(false) && stage.beginShare(true) && stage.shareStarted(), "sharing in a second call");
         stage.dispose(bridge);
         check(!stage.isSharing() && !stage.deferSuspend() && !stage.shareStarted(), "and with the component");
+
+        // Consent that comes after the room closed the call starts nothing.
+        RTCCore.StageState late = new RTCCore.StageState();
+        late.applySession(sharing("share-3", true), bridge);
+        check(late.requestJoin(false) && late.beginShare(true), "asking while the call is up");
+        late.setPhase("disconnected");
+        check(!late.shareStarted() && !late.isSharing() && !late.canShare(true), "consent after the call closed is refused");
+        late.shareEnded();
+        late.setPhase("connected");
+        check(late.beginShare(true) && late.shareStarted(), "a call that is up can share");
+        // The engine reports an empty notice with every state. It must not
+        // erase what the stage itself said.
+        late.setStageNotice("Screen sharing stopped");
+        late.setEngineNotice("");
+        check("Screen sharing stopped".equals(late.noticeText()), "the stage's notice stays through engine states");
+        late.setEngineNotice("Camera unavailable");
+        check("Camera unavailable".equals(late.noticeText()), "the engine's own notice is shown");
+        late.setEngineNotice("");
+        check("Screen sharing stopped".equals(late.noticeText()), "and the stage's notice returns after it");
+        late.clearStageNotice();
+        late.setEngineNotice("");
+        check(late.noticeText().isEmpty(), "until the person uses a control");
+        // A share that stops behind another app owes the camera until the person is back.
+        late.setCameraOwed(true);
+        check(late.takeCameraOwed() && !late.takeCameraOwed(), "the camera comes back once");
+        late.setCameraOwed(true);
+        late.markEnded(bridge);
+        check(!late.takeCameraOwed() && late.stageNotice().isEmpty(), "not after the call");
+        check(!sharing("share-4", true).microphoneChoice, "the microphone choice is off unless the app turns it on");
+
+        // The newest refused frame waits and goes out when the gate opens.
+        final List<String> released = new ArrayList<>();
+        RTCCore.FrameGate slow = new RTCCore.FrameGate();
+        RTCCore.LatestFrame<String> frames = new RTCCore.LatestFrame<>(slow, released::add);
+        check("f1".equals(frames.offer("f1", 1000)) && frames.offer("f2", 1010) == null && frames.offer("f3", 1020) == null, "one frame goes, the next two wait in turn");
+        check(released.size() == 1 && "f2".equals(released.get(0)) && frames.hasWaiting(), "the older waiting frame is let go");
+        check(frames.retry(1050) == null && frames.hasWaiting(), "the engine still has the first frame");
+        slow.done();
+        check(frames.retry(1100) == null, "not before the frame interval");
+        check("f3".equals(frames.retry(1125)) && !frames.hasWaiting() && frames.retry(1300) == null, "the last frame of a screen that stopped changing arrives");
+        slow.done();
+        check("f4".equals(frames.offer("f4", 2000)) && frames.offer("f5", 2001) == null, "more frames");
+        frames.clear();
+        check(released.size() == 2 && "f5".equals(released.get(1)) && !frames.hasWaiting(), "a stop lets go of the waiting frame");
 
         int[] big = RTCCore.screenFrameSize(1440, 3120);
         check(big[0] == 590 && big[1] == 1280, "a tall screen is scaled to the limit: " + big[0] + "x" + big[1]);
@@ -706,6 +750,31 @@ stage.markEnded(bridge: bridge)
 expect(!stage.isSharing && !stage.canShare(deviceCanShare: true), "the share ends with the call")
 stage.dispose(bridge: bridge)
 
+// Consent that comes after the room closed the call starts nothing.
+stage = newStage(try shared("share-3"))
+expect(join(stage) && stage.beginShare(deviceCanShare: true) && stage.waitsForSystemQuestion, "the stage stays while the system asks about the capture")
+stage.setAwaitingSystemPermission(false)
+expect(stage.waitsForSystemQuestion, "also after the engine page reports no prompt of its own")
+stage.setPhase("disconnected")
+expect(!stage.shareStarted() && !stage.isSharing, "consent after the call closed is refused")
+stage.shareEnded()
+expect(!stage.waitsForSystemQuestion, "an answered question holds nothing")
+stage.setPhase("connected")
+// The engine reports an empty notice with every state.
+stage.setStageNotice("Screen sharing stopped")
+stage.setEngineNotice("")
+expect(stage.noticeText == "Screen sharing stopped", "the stage's notice stays through engine states")
+stage.setEngineNotice("Camera unavailable")
+stage.setEngineNotice("")
+expect(stage.noticeText == "Screen sharing stopped", "and returns after an engine notice")
+stage.clearStageNotice()
+expect(stage.noticeText.isEmpty && stage.stageNotice.isEmpty, "until the person uses a control")
+stage.setStageNotice("Screen sharing stopped")
+stage.markEnded(bridge: bridge)
+expect(stage.stageNotice.isEmpty, "not after the call")
+stage.dispose(bridge: bridge)
+expect(try shared("share-4").microphoneChoice == nil, "the microphone choice is off unless the app turns it on")
+
 expect(GofastrRTCFrameGate.frameSize(width: 1170, height: 2532) == (590, 1280), "a tall screen is scaled to the limit")
 expect(GofastrRTCFrameGate.frameSize(width: 721, height: 1281) == (720, 1280), "sides are even")
 expect(GofastrRTCFrameGate.frameSize(width: 480, height: 800) == (480, 800), "never scaled up")
@@ -725,10 +794,16 @@ expect(mics.setMicrophones([phoneMic]) && mics.chosen == nil && mics.chosenID ==
 expect(!mics.setMicrophones([phoneMic]), "reported once")
 expect(!mics.choose("nope") && mics.choose("builtin") && mics.chosen == phoneMic, "only a listed microphone can be chosen")
 expect(GofastrRTCMicrophoneChoice(rememberedID: "bad\nid").chosenID.isEmpty, "a stored id is checked")
+expect(mics.speakerAtCallStart(true) && !mics.speakerAtCallStart(false), "the phone's own microphone keeps the speaker as the call wants it")
+mics.setMicrophones([phoneMic, budsMic])
+expect(mics.choose("bt-1") && !mics.speakerAtCallStart(true), "a remembered headset that is connected beats the speaker")
+mics.setMicrophones([phoneMic])
+expect(mics.speakerAtCallStart(true), "not when it is gone")
 
 // 4. Security & bounds rejections.
 let invalidPayloads = [
     "{\"id\":\"c1\",\"screenShare\":\"yes\"}",
+    "{\"id\":\"c1\",\"microphoneChoice\":1}",
     "{\"id\":\"\"}",
     "{\"id\":\"../bad\"}",
     "{\"id\":\"c1\",\"startedAt\":-1}",
