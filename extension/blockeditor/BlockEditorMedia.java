@@ -30,6 +30,7 @@ import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -95,10 +96,37 @@ final class BlockEditorMedia {
         BitmapFactory.Options options = new BitmapFactory.Options();
         options.inSampleSize = BlockEditorCore.sampleSize(bounds.outWidth, bounds.outHeight, limit);
         try {
-            return BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            Bitmap bitmap = BitmapFactory.decodeByteArray(data, 0, data.length, options);
+            if (bitmap == null) return null;
+            // A camera may store a photo on its side and say so in its Exif data.
+            int orientation = ExifInterface.ORIENTATION_NORMAL;
+            try (InputStream in = new ByteArrayInputStream(data)) {
+                orientation = new ExifInterface(in).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
+            } catch (IOException | RuntimeException unknown) {
+                orientation = ExifInterface.ORIENTATION_NORMAL;
+            }
+            return upright(bitmap, orientation);
         } catch (OutOfMemoryError tooLarge) {
             return null;
         }
+    }
+
+    /** Turns a bitmap the way its Exif orientation says. */
+    private static Bitmap upright(Bitmap bitmap, int orientation) {
+        Matrix turn = new Matrix();
+        switch (orientation) {
+            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: turn.setScale(-1, 1); break;
+            case ExifInterface.ORIENTATION_ROTATE_180: turn.setRotate(180); break;
+            case ExifInterface.ORIENTATION_FLIP_VERTICAL: turn.setScale(1, -1); break;
+            case ExifInterface.ORIENTATION_TRANSPOSE: turn.setRotate(90); turn.postScale(-1, 1); break;
+            case ExifInterface.ORIENTATION_ROTATE_90: turn.setRotate(90); break;
+            case ExifInterface.ORIENTATION_TRANSVERSE: turn.setRotate(270); turn.postScale(-1, 1); break;
+            case ExifInterface.ORIENTATION_ROTATE_270: turn.setRotate(270); break;
+            default: return bitmap;
+        }
+        Bitmap turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), turn, true);
+        if (turned != bitmap) bitmap.recycle();
+        return turned;
     }
 
     /**
@@ -181,20 +209,7 @@ final class BlockEditorMedia {
         } catch (IOException | RuntimeException unknown) {
             orientation = ExifInterface.ORIENTATION_NORMAL;
         }
-        Matrix turn = new Matrix();
-        switch (orientation) {
-            case ExifInterface.ORIENTATION_FLIP_HORIZONTAL: turn.setScale(-1, 1); break;
-            case ExifInterface.ORIENTATION_ROTATE_180: turn.setRotate(180); break;
-            case ExifInterface.ORIENTATION_FLIP_VERTICAL: turn.setScale(1, -1); break;
-            case ExifInterface.ORIENTATION_TRANSPOSE: turn.setRotate(90); turn.postScale(-1, 1); break;
-            case ExifInterface.ORIENTATION_ROTATE_90: turn.setRotate(90); break;
-            case ExifInterface.ORIENTATION_TRANSVERSE: turn.setRotate(270); turn.postScale(-1, 1); break;
-            case ExifInterface.ORIENTATION_ROTATE_270: turn.setRotate(270); break;
-            default: return bitmap;
-        }
-        Bitmap turned = Bitmap.createBitmap(bitmap, 0, 0, bitmap.getWidth(), bitmap.getHeight(), turn, true);
-        if (turned != bitmap) bitmap.recycle();
-        return turned;
+        return upright(bitmap, orientation);
     }
 
     /** A box with the shape of its picture, so the text below does not jump when the picture arrives. */
@@ -405,6 +420,10 @@ final class BlockEditorMedia {
         static void install(EditText input, java.util.function.BiPredicate<Uri, Object> onPicture) {
             input.setOnReceiveContentListener(new String[] {"image/*"}, (view, payload) -> {
                 ClipData clip = payload.getClip();
+                // Text that came with a picture wins, as on the other platforms: it is pasted as usual.
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    if (clip.getItemAt(i).getText() != null) return payload;
+                }
                 for (int i = 0; i < clip.getItemCount(); i++) {
                     Uri uri = clip.getItemAt(i).getUri();
                     if (uri != null && onPicture.test(uri, payload)) return null;

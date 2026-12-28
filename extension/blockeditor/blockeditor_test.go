@@ -624,6 +624,9 @@ class MockNode {
     this.attributes[k] = String(v);
     if (k === 'hidden') this.hidden = true;
   }
+  removeAttribute(k) {
+    delete this.attributes[k];
+  }
   append(...nodes) {
     for (const n of nodes) {
       if (n.parent) n.parent.children = n.parent.children.filter(c => c !== n);
@@ -3278,15 +3281,16 @@ func TestPictureSessions(t *testing.T) {
 		data []byte
 		want string
 	}{
-		"png":         {"a.jpg", small, "not a JPEG"},
-		"text":        {"a.jpg", []byte("<html>"), "not a PNG, JPEG"},
-		"cut short":   {"a.jpg", photo[:len(photo)/2], "not a JPEG"},
-		"too wide":    {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 4), "too large"},
-		"too heavy":   {"a.jpg", append(slices.Clone(photo), make([]byte, blockeditor.MaxPictureUploadBytes)...), "too large"},
-		"path":        {"../a.jpg", photo, "invalid picture name"},
-		"other type":  {"a.html", photo, "invalid picture name"},
-		"app refuses": {"refused.jpg", photo, "could not be added"},
-		"bad address": {"broken.jpg", photo, "no usable address"},
+		"png":           {"a.jpg", small, "not a JPEG"},
+		"text":          {"a.jpg", []byte("<html>"), "not a PNG, JPEG"},
+		"cut short":     {"a.jpg", photo[:len(photo)/2], "not a JPEG"},
+		"too wide":      {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 4), "too large"},
+		"too wide, cut": {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 64)[:700], "too large"},
+		"too heavy":     {"a.jpg", append(slices.Clone(photo), make([]byte, blockeditor.MaxPictureUploadBytes)...), "too large"},
+		"path":          {"../a.jpg", photo, "invalid picture name"},
+		"other type":    {"a.html", photo, "invalid picture name"},
+		"app refuses":   {"refused.jpg", photo, "could not be added"},
+		"bad address":   {"broken.jpg", photo, "no usable address"},
 	} {
 		upload("u2", c.file, c.data)
 		if res.OK || !strings.Contains(res.Error, c.want) || strings.Contains(res.Error, "user 7") {
@@ -3897,6 +3901,89 @@ const saveOf = async host => {
   assert.equal(shownOnly(find(loadOnly.host, 'data-insert-kind').filter(n => n.attributes['data-insert-kind'] === 'picture')).length, 0);
   assert.equal(shownOnly(find(loadOnly.host, 'data-slash-insert').filter(n => n.attributes['data-slash-insert'] === 'picture')).length, 0);
   assert.throws(() => mountDoc({ id: 'doc-x', markdown: 'x', pictureSession: 'https://example.test/' }));
+}
+// 8. A file picked for one document is not added to the one shown since.
+{
+  const doc = { id: 'doc-a', markdown: 'A', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef' };
+  const { host, editor, update, kinds } = mountDoc(doc);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  const add = () => find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture').dispatch('click');
+  const file = { name: 'late.png', type: 'image/png', size: 9, width: 4, height: 4 };
+  const before = sent.length;
+  add();
+  update({ ...doc, id: 'doc-b', markdown: 'B' });
+  picker.files = [file];
+  picker.dispatch('change');
+  await settle();
+  assert.deepEqual(kinds(), ['paragraph'], 'added a picture that was picked for another document');
+  add();
+  update({ ...doc, id: 'doc-b', markdown: 'B', pictureSession: 'blu-fedcba9876543210' });
+  picker.files = [file];
+  picker.dispatch('change');
+  await settle();
+  assert.deepEqual(kinds(), ['paragraph'], 'added a picture that was picked for another session');
+  assert.equal(sent.length, before);
+  editor.dispose();
+}
+
+// 9. In a native shell every request goes over its channel, which keeps the body.
+{
+  const carried = [];
+  let release = () => {};
+  window.__gofastr_transport = async (url, opts) => {
+    const call = { url, opts, json: typeof opts.body === 'string' ? JSON.parse(opts.body) : null };
+    carried.push(call);
+    if (url === '/_blockeditor/save') return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) };
+    if (call.json && call.json.cancel) return { ok: true, status: 200, headers: pictureMark, text: async () => '{"ok":true}' };
+    if (call.json) return { ok: true, status: 200, headers: pictureMark, blob: async () => ({ size: 100 }) };
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, status: 200, headers: pictureMark, text: async () => JSON.stringify({ ok: true, address: '/files/sent.jpg' }) };
+  };
+  const stock = context.XMLHttpRequest;
+  context.XMLHttpRequest = function () { throw new Error('the shell loses the body of this request'); };
+  fetchCalls = [];
+  const { host, editor, kinds } = mountDoc({ id: 'doc-n', markdown: '![a](/files/a.png)\n\nText', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef' });
+  observers[observers.length - 1].show(find(host, 'data-gfw-be-picture'));
+  await settle();
+  assert.equal(find(host, 'data-gfw-be-picture')[0].attributes['data-state'], 'ready');
+  assert.deepEqual([carried[0].url, carried[0].json.address], ['/_blockeditor/picture', '/files/a.png']);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  const pick = () => {
+    find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture').dispatch('click');
+    picker.files = [{ name: 'n.png', type: 'image/png', size: 9, width: 4, height: 4 }];
+    picker.dispatch('change');
+  };
+  pick();
+  await settle();
+  const upload = carried[carried.length - 1];
+  assert.deepEqual([upload.url, upload.opts.method, upload.opts.body.type, upload.opts.headers['Gofastr-Picture-Session']],
+    ['/_blockeditor/picture', 'POST', 'image/jpeg', 'blu-0123456789abcdef']);
+  // The channel does not tell how far an upload is, so the bar shows no number.
+  const bar = find(host, 'data-gfw-be-picture')[1].findAll(n => n.attributes.role === 'progressbar')[0];
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.attributes['data-progress'], 'unknown');
+  assert.equal(bar.attributes['aria-valuenow'], undefined);
+  assert.equal(bar.attributes['aria-valuetext'], 'Sending');
+  release();
+  await settle();
+  assert.deepEqual(kinds(), ['picture', 'paragraph', 'picture']);
+  assert.equal(find(host, 'data-gfw-be-picture')[1].attributes['data-state'], 'ready');
+  // Cancel tells Go, since closing a request over the channel does not.
+  pick();
+  await settle();
+  const request = carried[carried.length - 1].opts.headers['Gofastr-Picture-Request'];
+  shownOnly(find(host, 'data-gfw-be-picture-cancel'))[0].dispatch('click');
+  const cancel = carried[carried.length - 1];
+  assert.deepEqual([cancel.url, cancel.json.cancel, cancel.json.request, cancel.json.session], ['/_blockeditor/picture', true, request, 'blu-0123456789abcdef']);
+  // Saves and their cancellation take the same way.
+  find(host, 'data-gfw-be-save')[0].dispatch('click');
+  await settle();
+  const save = carried.find(c => c.url === '/_blockeditor/save');
+  assert.equal(save.json.markdown, '![a](/files/a.png)\n\nText\n\n![](/files/sent.jpg)');
+  assert.equal(fetchCalls.length, 0, 'a request went past the shell');
+  editor.dispose();
+  delete window.__gofastr_transport;
+  context.XMLHttpRequest = stock;
 }
 console.log('WebView pictures and tables OK');
 })().catch(err => { console.error(err); process.exit(1); });

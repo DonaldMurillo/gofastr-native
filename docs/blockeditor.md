@@ -206,7 +206,16 @@ app.Router().Post(blockeditor.WebViewPicturePath, blockeditor.WebViewPictureHand
   (40 million, width times height). Anything else, SVG included, is refused.
   A loader's own error text never reaches the renderer.
 - At most `MaxPictureLoads` (6) loads of a session run at once in Go, and at
-  most `MaxActivePictureSessions` (64) sessions are open.
+  most `MaxActivePictureSessions` (64) sessions are open. A loader's context is
+  cancelled after `MaxPictureLoadTime` (one minute) and an uploader's after
+  `MaxPictureUploadTime` (five minutes).
+- On Android, picture loads and uploads run on threads of their own, apart
+  from the renderer's workers, and cancellation on a thread apart from both. A
+  slow loader therefore never holds up a save.
+- In the native shells the WebView adapter sends its saves and picture requests
+  through `window.__gofastr_transport`, the shell's channel to Go, because a
+  WebView's request interception loses request bodies. Elsewhere it uses the
+  page's own requests.
 - Native UIKit and Android call `blockeditorbind.LoadPicture`, `UploadPicture`
   and `CancelPicture`. `cmd/gofastr-native` wires them into
   `IOSBlockEditorBridge` on iOS.
@@ -283,8 +292,9 @@ and returns the address to write into the Markdown and optionally the alt text.
 
 While an upload runs:
 
-- The block shows the picture with its progress and **Cancel**. WebView shows
-  how far the upload is, UIKit and Android show that it is running.
+- The block shows the picture with its progress and **Cancel**. A WebView page
+  served over HTTP shows how far the upload is. UIKit, Android and a WebView
+  inside a native shell show that it is running.
 - The Markdown never holds a local path or a placeholder. A save during an
   upload stores the text without the new picture, the block keeps its place in
   the editor, and the picture is written, and saved by `AutoSave`, once Go
@@ -348,8 +358,10 @@ In the editor:
 - **Camera on Android.** The Android adapter adds pictures from the photo
   picker and from paste. The renderer's camera capture belongs to its file
   tasks, which a component cannot start, so the camera is not offered there.
-- **Progress on UIKit and Android.** Go gets a picture in one call, so these
-  adapters show that an upload runs, not how far it is.
+- **Progress on UIKit, Android and in native shells.** Go gets a picture in one
+  call there, so the editor shows that an upload runs, not how far it is.
+- **A picker that outlives its document.** A picture picked after the editor
+  moved on to another document or picture session is dropped.
 - **Undo.** Adding, replacing or deleting a picture or a table row is not on a
   field's undo history, like the editor's other block actions. Undo inside a
   cell is the field's own.

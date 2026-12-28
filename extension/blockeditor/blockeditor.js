@@ -120,6 +120,9 @@
     [data-gfw-blockeditor] .gfw-be-picture[data-state="failed"] .gfw-be-picture-note { background: var(--color-surface, #fff); color: var(--color-text, inherit); border-radius: .5rem; }
     [data-gfw-blockeditor] .gfw-be-picture-progress { width: 100%; height: .35rem; border-radius: 999px; overflow: hidden; background: var(--color-surface-soft, rgba(127,127,127,.2)); }
     [data-gfw-blockeditor] .gfw-be-picture-progress > span { display: block; height: 100%; background: var(--color-primary, #2563eb); transition: width .15s; }
+    [data-gfw-blockeditor] .gfw-be-picture-progress[data-progress="unknown"] > span { animation: gfw-be-sending 1.2s ease-in-out infinite alternate; }
+    @keyframes gfw-be-sending { from { opacity: .35; } to { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { [data-gfw-blockeditor] .gfw-be-picture-progress[data-progress="unknown"] > span { animation: none; } }
     [data-gfw-blockeditor] .gfw-be-picture-actions, [data-gfw-blockeditor] .gfw-be-table-actions { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
     [data-gfw-blockeditor] .gfw-be-picture-alt { width: 100%; box-sizing: border-box; padding: .4rem .6rem; border-radius: .5rem; border: 1px solid var(--color-border, rgba(127,127,127,.35)); background: transparent; color: inherit; font: 400 .9rem/1.3 inherit; }
     [data-gfw-blockeditor] .gfw-be-viewer { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(0,0,0,.92); }
@@ -148,6 +151,13 @@
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
     return node;
   };
+
+  // The native shells carry requests to Go over their own channel, because a
+  // WebView's request interception loses bodies: Android has none at all and
+  // WebKit drops Blob and File bodies. Elsewhere this is the page's fetch.
+  const hasTransport = () => typeof window.__gofastr_transport === 'function';
+  const canSend = () => hasTransport() || typeof fetch === 'function';
+  const send = (input, init) => (hasTransport() ? window.__gofastr_transport : fetch)(input, init);
 
   const isSafeToken = token => {
     if (typeof token !== 'string' || !token || token.length > 128 || token === '.' || token === '..') return false;
@@ -1214,7 +1224,7 @@
     // Resolves with Go's answer, or null when there is none.
     const postSave = async (body, options = {}) => {
       const json = JSON.stringify(body);
-      const resp = await fetch(SAVE_PATH, {
+      const resp = await send(SAVE_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: json,
@@ -1805,9 +1815,9 @@
       saving = false;
       autoSaveText = null;
       saveBtn.disabled = !canSave();
-      if (sessionToCancel && typeof fetch === 'function') {
+      if (sessionToCancel && canSend()) {
         try {
-          const req = fetch(SAVE_PATH, {
+          const req = send(SAVE_PATH, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session: sessionToCancel, cancel: true }),
@@ -1953,10 +1963,11 @@
       let blob = null;
       try {
         // Go resolves the address. The page never asks another server for it.
-        const resp = await fetch(PICTURE_PATH, {
+        entry.request = newID();
+        const resp = await send(PICTURE_PATH, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ session: doc.pictureSession, request: newID(), address: entry.address }),
+          body: JSON.stringify({ session: doc.pictureSession, request: entry.request, address: entry.address }),
           credentials: 'same-origin',
           redirect: 'manual',
           ...(abort ? { signal: abort.signal } : {}),
@@ -1998,7 +2009,7 @@
     const wantPicture = entry => {
       entry.used = ++pictureClock;
       if (entry.state !== 'idle') return;
-      if (!doc.pictureSession || typeof fetch !== 'function') {
+      if (!doc.pictureSession || !canSend()) {
         entry.state = 'none';
         showPicture(entry);
         return;
@@ -2014,11 +2025,33 @@
       showPicture(entry);
       pumpPictures();
     };
+    // Tells Go to stop a load or an upload. Closing the request is not enough
+    // where the shell carries it, since Go then never learns of it.
+    const cancelRequest = (session, request) => {
+      if (!session || !request || !canSend()) return;
+      try {
+        const sent = send(PICTURE_PATH, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session, request, cancel: true }),
+          credentials: 'same-origin',
+          redirect: 'manual',
+          keepalive: true,
+        });
+        if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+      } catch {
+        // Go ends the request with its session at the latest.
+      }
+    };
+
     // Forgets every picture, for another document or another session.
-    const dropPictures = () => {
+    const dropPictures = (session = doc.pictureSession) => {
       closeViewer();
       for (const entry of pictures.values()) {
-        if (entry.abort) entry.abort.abort();
+        if (entry.abort) {
+          entry.abort.abort();
+          cancelRequest(session, entry.request);
+        }
         revokeURL(entry.url);
       }
       pictures.clear();
@@ -2214,13 +2247,15 @@
         'Gofastr-Picture-Request': newID(),
         'Gofastr-Picture-Name': upload.name,
       };
+      const session = doc.pictureSession;
+      const stopped = () => cancelRequest(session, headers['Gofastr-Picture-Request']);
       const done = (status, mark, text) => {
         let result = null;
         try { result = JSON.parse(text); } catch { result = null; }
         if (mark && status === 200 && result && result.ok === true && typeof result.address === 'string') resolve(result);
         else reject(new Error('refused'));
       };
-      if (typeof XMLHttpRequest === 'function') {
+      if (!hasTransport() && typeof XMLHttpRequest === 'function') {
         const xhr = new XMLHttpRequest();
         xhr.open('POST', PICTURE_PATH);
         for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
@@ -2234,10 +2269,15 @@
         xhr.onabort = () => reject(new Error('aborted'));
         upload.abort = () => xhr.abort();
         xhr.send(upload.blob);
-      } else if (typeof fetch === 'function') {
+      } else if (canSend()) {
+        // The shell's channel tells nothing about how far an upload is.
+        onProgress(null);
         const abort = typeof AbortController === 'function' ? new AbortController() : null;
-        upload.abort = () => { if (abort) abort.abort(); };
-        fetch(PICTURE_PATH, {
+        upload.abort = () => {
+          if (abort) abort.abort();
+          stopped();
+        };
+        send(PICTURE_PATH, {
           method: 'POST', headers, body: upload.blob, credentials: 'same-origin', redirect: 'manual',
           ...(abort ? { signal: abort.signal } : {}),
         }).then(async resp => done(resp.status, resp.headers && resp.headers.get('Gofastr-Block-Editor'), await resp.text()), reject);
@@ -2307,12 +2347,13 @@
       const use = picked;
       picked = null;
       filePicker.value = '';
-      if (file && use && !disposed && canAddPictures()) use(file);
+      // A file picked for another document, or another session, is not added here.
+      if (file && use && !disposed && canAddPictures() && use.id === doc.id && use.session === doc.pictureSession) use.take(file);
     });
     root.append(filePicker);
     const pickPicture = use => {
       if (!canAddPictures()) return;
-      picked = use;
+      picked = { take: use, id: doc.id, session: doc.pictureSession };
       if (typeof filePicker.click === 'function') filePicker.click();
     };
 
@@ -2400,8 +2441,13 @@
         frame.setAttribute('aria-label', !frame.disabled ? `Open picture: ${described}`
           : `Picture: ${described}${text && text !== alt ? `, ${text.replace('\u2026', '').toLowerCase()}` : ''}`);
         progress.hidden = state !== 'uploading';
-        progress.setAttribute('aria-valuenow', String(upload ? upload.progress : 0));
-        bar.style.width = `${upload ? upload.progress : 0}%`;
+        // Without a number the bar only shows that the upload runs.
+        const known = upload && typeof upload.progress === 'number';
+        if (known) progress.setAttribute('aria-valuenow', String(upload.progress));
+        else if (typeof progress.removeAttribute === 'function') progress.removeAttribute('aria-valuenow');
+        progress.setAttribute('aria-valuetext', known ? `${upload.progress} percent` : 'Sending');
+        progress.setAttribute('data-progress', known ? 'known' : 'unknown');
+        bar.style.width = known ? `${upload.progress}%` : '100%';
         retry.hidden = state !== 'failed';
         cancel.hidden = state !== 'uploading';
         remove.hidden = !(upload && state === 'failed');
@@ -3566,9 +3612,13 @@
         // Leaving a document, or losing the right to add to it, ends what is being sent.
         const picturesChanged = parsed.pictureSession !== doc.pictureSession;
         const stopUploads = !sameDoc || modeChanged || picturesChanged;
+        const oldPictures = doc.pictureSession;
         doc = parsed;
         const fewer = stopUploads && cancelUploads();
-        if (!sameDoc || picturesChanged) dropPictures();
+        if (!sameDoc || picturesChanged) {
+          dropPictures(oldPictures);
+          picked = null;
+        }
         if (sessionChanged && saving) {
           cancelInFlightSave();
         }

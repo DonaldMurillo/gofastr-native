@@ -468,8 +468,23 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             announcer.setSingleLine(true);
             announcer.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
             root.addView(announcer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, host.dp(1))));
-            root.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
-            root.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+            // The listeners live on the window's observer, which a view has only
+            // while it is attached. They go when the view leaves the window, so a
+            // closed editor is not kept by a window that lives on.
+            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(View view) {
+                    view.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
+                    view.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+                    scheduleVisibleCheck();
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(View view) {
+                    view.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
+                    view.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+                }
+            });
         }
 
         @Override
@@ -659,7 +674,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             cancelUploads(pictureSession);
             dropPictures(pictureSession);
             pictureRows.clear();
-            if (root.getViewTreeObserver().isAlive()) {
+            if (root.isAttachedToWindow()) {
                 root.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
                 root.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
             }
@@ -1902,8 +1917,12 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void pickPicture(java.util.function.BiConsumer<Uri, Object> use) {
             if (disposed || doc == null || !doc.canAddPictures()) return;
+            final String id = doc.id;
+            final String session = doc.pictureSession;
             BlockEditorMedia.pick(host.activity(), uri -> {
-                if (!disposed && doc != null && doc.canAddPictures()) use.accept(uri, null);
+                // A picture picked for another document, or another session, is not added here.
+                if (disposed || doc == null || !doc.canAddPictures() || !doc.id.equals(id) || !doc.pictureSession.equals(session)) return;
+                use.accept(uri, null);
             });
         }
 
