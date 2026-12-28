@@ -340,6 +340,16 @@ func TestExtendedViewFieldBounds(t *testing.T) {
 		{"hold delay negative", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: -1}}), "invalid draggable holdDelayMs"},
 		{"hold delay too large", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", HoldDelayMs: 4000}}), "invalid draggable holdDelayMs"},
 		{"extract target invalid", Box().WithGestures(ViewGestures{Draggable: &DragSource{Payload: "item", ExtractFromID: "bad id"}}), "invalid draggable extractFromId"},
+		{"move label blank", Box().Draggable("item", DragMoveLabels(" ", "", "")), "invalid draggable moveLabel"},
+		{"cancel label long", Box().Draggable("item", DragMoveLabels("", strings.Repeat("a", 121), "")), "invalid draggable cancelLabel"},
+		{"move hint long", Box().Draggable("item", DragMoveLabels("", "", strings.Repeat("a", 257))), "invalid draggable moveHint"},
+		{"positions container", Box().DropTarget("hit", DropAtPositions(DropPositions{ContainerID: "bad id"})), "positions containerId"},
+		{"positions axis", Box().DropTarget("hit", DropAtPositions(DropPositions{Axis: "diagonal"})), "positions axis"},
+		{"positions color", Box().DropTarget("hit", DropAtPositions(DropPositions{IndicatorHex: "blue"})), "positions indicatorHex"},
+		{"positions before label", Box().DropTarget("hit", DropAtPositions(DropPositions{BeforeLabel: strings.Repeat("a", 121)})), "positions beforeLabel"},
+		{"positions after label", Box().DropTarget("hit", DropAtPositions(DropPositions{AfterLabel: "\x00"})), "positions afterLabel"},
+		{"positions reserved before", Box().DropTarget("hit", DropAtPositions(DropPositions{}), DropParam(DropBeforeKey, "x")), `cannot set "dropBefore"`},
+		{"positions reserved after", Box().DropTarget("hit", DropAtPositions(DropPositions{}), DropParam(DropAfterKey, "x")), `cannot set "dropAfter"`},
 		{"negative animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: -1}), "animation delayMs"},
 		{"oversized animation delay", Box().WithAnimation(ViewAnimation{Kind: "fade-out", DelayMs: 30001}), "animation delayMs"},
 	})
@@ -364,6 +374,83 @@ func TestDragHoldDelayAndExtractBoundsAndWire(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "holdDelayMs") || strings.Contains(string(raw), "extractFromId") {
 		t.Errorf("unset fields must be omitted: %s", raw)
+	}
+}
+
+func TestDropPositionsWirePatchAndPlacement(t *testing.T) {
+	actions := map[string]Handle{"move": func(context.Context, Request) (Result, error) { return Result{}, nil }}
+	column := func(positions *DropPositions) View {
+		target := VStack(8, Box().Named("card-a").Draggable("a", DragEdgeScroll(), DragMoveLabels("Move card", "Put card back", "Card picked up.")))
+		if positions == nil {
+			return target.Named("todo").DropTarget("move")
+		}
+		return target.Named("todo").DropTarget("move", DropAtPositions(*positions))
+	}
+	full := DropPositions{ContainerID: "todo", Axis: "horizontal", IndicatorHex: "#3366FF", BeforeLabel: "Put before", AfterLabel: "Put after"}
+	for name, view := range map[string]View{"plain": column(nil), "default positions": column(&DropPositions{}), "full positions": column(&full)} {
+		if err := validateViewTree(view, actions, nil); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	raw, err := json.Marshal(column(nil).Gestures.DropTarget)
+	if err != nil || strings.Contains(string(raw), "positions") {
+		t.Errorf("a plain target must not mention positions: %s %v", raw, err)
+	}
+	raw, err = json.Marshal(DragSource{Payload: "a"})
+	if err != nil || string(raw) != `{"payload":"a"}` {
+		t.Errorf("unset drag fields must be omitted: %s %v", raw, err)
+	}
+	raw, _ = json.Marshal(column(&full).Gestures.DropTarget)
+	if want := `{"action":"move","positions":{"containerId":"todo","axis":"horizontal","indicatorHex":"#3366FF","beforeLabel":"Put before","afterLabel":"Put after"}}`; string(raw) != want {
+		t.Errorf("wire = %s, want %s", raw, want)
+	}
+	raw, _ = json.Marshal(column(nil).Children[0].Gestures.Draggable)
+	if want := `{"payload":"a","edgeScroll":true,"moveLabel":"Move card","cancelLabel":"Put card back","moveHint":"Card picked up."}`; string(raw) != want {
+		t.Errorf("wire = %s, want %s", raw, want)
+	}
+
+	applied := assertViewPatchRoundTrip(t, column(nil), column(&full))
+	if applied.Gestures.DropTarget.Positions == nil || *applied.Gestures.DropTarget.Positions != full {
+		t.Errorf("patched positions = %+v", applied.Gestures.DropTarget.Positions)
+	}
+	next := column(&full)
+	copied := cloneView(next)
+	copied.Gestures.DropTarget.Positions.Axis = "vertical"
+	if next.Gestures.DropTarget.Positions.Axis != "horizontal" {
+		t.Error("cloneView shared the positions pointer")
+	}
+
+	ids := []string{"a", "b", "c", "d"}
+	for _, tc := range []struct {
+		name   string
+		values map[string]string
+		id     string
+		want   string
+		pos    bool
+	}{
+		{"between", map[string]string{DropBeforeKey: "b", DropAfterKey: "a"}, "d", "a d b c", true},
+		{"end", map[string]string{DropBeforeKey: "", DropAfterKey: "d"}, "a", "b c d a", true},
+		{"start", map[string]string{DropBeforeKey: "a", DropAfterKey: ""}, "c", "c a b d", true},
+		{"new id", map[string]string{DropBeforeKey: "c", DropAfterKey: "b"}, "x", "a b x c d", true},
+		{"stale before falls back to after", map[string]string{DropBeforeKey: "gone", DropAfterKey: "b"}, "d", "a b d c", true},
+		{"both stale goes to the end", map[string]string{DropBeforeKey: "gone", DropAfterKey: "lost"}, "a", "b c d a", true},
+		{"self as neighbor is ignored", map[string]string{DropBeforeKey: "b", DropAfterKey: "c"}, "b", "a c b d", true},
+		{"empty target", map[string]string{DropBeforeKey: "", DropAfterKey: ""}, "b", "a c d b", true},
+		{"renderer without positions", map[string]string{"dragPayload": "b"}, "b", "a c d b", false},
+	} {
+		placement := DropPlacementFrom(tc.values)
+		if got := strings.Join(placement.Insert(ids, tc.id), " "); got != tc.want || placement.Positional != tc.pos {
+			t.Errorf("%s: got %q positional=%v, want %q positional=%v", tc.name, got, placement.Positional, tc.want, tc.pos)
+		}
+	}
+	if strings.Join(ids, " ") != "a b c d" {
+		t.Errorf("Insert changed its input: %v", ids)
+	}
+	if got := DropPlacementFrom(map[string]string{"dragPayload": "p", "dropTarget": "todo"}); got.Payload != "p" || got.Target != "todo" {
+		t.Errorf("placement = %+v", got)
+	}
+	if got := (DropPlacement{}).Insert(nil, "a"); len(got) != 1 || got[0] != "a" {
+		t.Errorf("Insert into nil = %v", got)
 	}
 }
 
