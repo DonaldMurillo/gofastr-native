@@ -1,8 +1,13 @@
 package gallery
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +25,23 @@ type boardColumn struct {
 // boardCardNode is the node ID of a card. The renderer names a drop's
 // neighbors by node ID, so the handler turns them back into card IDs.
 func boardCardNode(id string) string { return "card-" + id }
+
+// boardMark is a small generated picture: three bars, like columns.
+func boardMark() string {
+	picture := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	for x := 0; x < 24; x++ {
+		for y := 0; y < 24; y++ {
+			if x%8 < 6 && y >= 4+x/8*4 && y < 20 {
+				picture.Set(x, y, color.RGBA{R: 0x2F, G: 0x6F, B: 0xED, A: 0xFF})
+			}
+		}
+	}
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, picture); err != nil {
+		panic(err)
+	}
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(encoded.Bytes())
+}
 
 func newBoard() []boardColumn {
 	columns := []boardColumn{{ID: "todo", Title: "To do"}, {ID: "doing", Title: "Doing"}, {ID: "review", Title: "Review"}, {ID: "done", Title: "Done"}}
@@ -41,6 +63,7 @@ func boardRoutes(called func(string)) []nativeui.Route {
 	columns := newBoard()
 	failNext := false
 	tk := nativeui.LightTokens()
+	mark := boardMark()
 	find := func(id string) (column, index int) {
 		for column := range columns {
 			if index := slices.IndexFunc(columns[column].Cards, func(card boardCard) bool { return card.ID == id }); index >= 0 {
@@ -75,7 +98,9 @@ func boardRoutes(called func(string)) []nativeui.Route {
 			mu.Lock()
 			defer mu.Unlock()
 			root := nativeui.ScrollView("vertical", nativeui.VStack(tk.SpaceMD,
-				tk.Muted("Hold a card to lift it, then drag it to a place in any column. Tap a card to open it."),
+				nativeui.HStack(tk.SpaceMD,
+					nativeui.ImageView(mark).Named("board-mark").Size(32, 32).PlaceholderColor(tk.Border),
+					tk.Muted("Hold a card to lift it, then drag it to a place in any column. Tap a card to open it.").Flex(1)).AlignItems("center"),
 				nativeui.Switch("Refuse the next move", failNext, "refuse-next"),
 				nativeui.ScrollView("horizontal", nativeui.HStack(tk.SpaceMD,
 					nativeui.MapViews(columns, func(_ int, each boardColumn) nativeui.View { return column(each) })...).AlignItems("top")).Named("board-columns"),

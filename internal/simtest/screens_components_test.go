@@ -783,6 +783,12 @@ func TestGalleryBoardWebView(t *testing.T) {
 	finger := boardTouch{t: t, ctx: ctx}
 	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
 	shot("open")
+	// A picture that finished loading before the page's scripts ran is shown, not left as its placeholder.
+	poll("the picture is shown after a full page load", `(() => { const box = document.querySelector('[data-gfw-vid="board-mark"]'); const img = box?.querySelector('img'); return !!img && img.complete && box.getAttribute('data-gfw-image-state') === 'loaded' && getComputedStyle(img).opacity === '1'; })()`)
+	// A sideways scroll keeps its columns at their own width and scrolls.
+	var columns struct{ Width, Scroll, Client float64 }
+	eval(`(() => { const row = document.querySelector('[data-gfw-vid="board-columns"]'); return {Width: document.querySelector('[data-gfw-vid="column-doing"]').getBoundingClientRect().width, Scroll: row.scrollWidth, Client: row.clientWidth}; })()`, &columns)
+	mustErrIf(t, columns.Width != 232 || columns.Scroll < 4*232 || columns.Scroll <= columns.Client, "columns were squeezed instead of scrolling: %+v", columns)
 	scroll := func() (page, columns float64) {
 		t.Helper()
 		var got struct{ Page, Columns float64 }
