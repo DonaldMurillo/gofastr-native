@@ -2,11 +2,15 @@ package dev.gofastr.blockeditor;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.Dialog;
+import android.content.ContentResolver;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.text.Editable;
 import android.text.InputType;
@@ -20,22 +24,33 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.ViewTreeObserver;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.TableLayout;
+import android.widget.TableRow;
 import android.widget.TextView;
 import dev.gofastr.nativeui.ExtensionHost;
 import dev.gofastr.nativeui.Extensions;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Consumer;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -72,6 +87,21 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         public void cancel(String session) {
             blockeditorbind.Blockeditorbind.cancel(session);
         }
+
+        @Override
+        public byte[] loadPicture(String session, String request, String address) throws Exception {
+            return blockeditorbind.Blockeditorbind.loadPicture(session, request, address);
+        }
+
+        @Override
+        public String uploadPicture(String session, String request, String name, byte[] data) {
+            return blockeditorbind.Blockeditorbind.uploadPicture(session, request, name, data);
+        }
+
+        @Override
+        public void cancelPicture(String session, String request) {
+            blockeditorbind.Blockeditorbind.cancelPicture(session, request);
+        }
     };
 
     private static volatile BlockEditorCore.Bridge bridge = DEFAULT_BRIDGE;
@@ -106,7 +136,8 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 draft == null ? null : new BlockEditorCore.Draft(optStr(draft, "title"), optStr(draft, "markdown")),
                 parseTokens(json.optJSONArray("tokens")),
                 triggers,
-                toolbarActions
+                toolbarActions,
+                optStr(json, "pictureSession")
             );
         } catch (IllegalArgumentException error) {
             throw new JSONException(error.getMessage());
@@ -251,8 +282,32 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private String lastActionTriggerKey = "";
         private Runnable refreshTriggerSheet;
 
+        private final BlockEditorCore.Bridge bridge;
+        private final BlockEditorCore.PictureMemory<Bitmap> pictureMemory =
+            new BlockEditorCore.PictureMemory<>(BlockEditorCore.MAX_PICTURES_KEPT, BlockEditorCore.MAX_PICTURE_BYTES_KEPT);
+        /** Addresses that are loading, failed or have no picture. A loaded one is in pictureMemory. */
+        private final Map<String, String> pictureStates = new HashMap<>();
+        private final Map<String, String> pictureRequests = new HashMap<>();
+        private final Map<String, int[]> pictureSizes = new HashMap<>();
+        private final ArrayDeque<String> pictureQueue = new ArrayDeque<>();
+        private final Set<String> nearAddresses = new HashSet<>();
+        private int pictureLoads;
+        private long pictureGeneration;
+        private long requestCounter;
+        private final Map<BlockEditorCore.Block, Upload> uploads = new IdentityHashMap<>();
+        private final Map<BlockEditorCore.Block, PictureRow> pictureRows = new IdentityHashMap<>();
+        private final Map<BlockEditorCore.Block, int[]> tableActive = new IdentityHashMap<>();
+        private CellRef pendingCell;
+        private Dialog pictureDialog;
+        private Button pictureToolbarButton;
+        private final TextView announcer;
+        private boolean visibleCheckPosted;
+        private final ViewTreeObserver.OnScrollChangedListener scrollListener = this::scheduleVisibleCheck;
+        private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::scheduleVisibleCheck;
+
         EditorView(ExtensionHost host, BlockEditorCore.Bridge saveBridge) {
             this.host = host;
+            this.bridge = saveBridge;
             this.saveCoordinator = new BlockEditorCore.SaveCoordinator(saveBridge, host::execute, host::post);
             Activity activity = host.activity();
 
@@ -320,7 +375,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                     && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
                     && event.getAction() == KeyEvent.ACTION_DOWN;
                 if (actionId == EditorInfo.IME_ACTION_NEXT || actionId == EditorInfo.IME_ACTION_DONE || isEnter) {
-                    if (blocks.isEmpty() || "divider".equals(blocks.get(0).kind)) {
+                    if (blocks.isEmpty() || !BlockEditorCore.takesText(blocks.get(0).kind)) {
                         if (blocks.size() < BlockEditorCore.MAX_BLOCKS) {
                             blocks.add(0, new BlockEditorCore.Block("paragraph", "", false, ""));
                             rebuildBlocks(0, 0);
@@ -406,6 +461,30 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tbLp.topMargin = host.dp(10);
             root.addView(toolbarScroll, tbLp);
+            // One line of see-through text that changes when something is announced.
+            announcer = new TextView(activity);
+            announcer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 1);
+            announcer.setTextColor(0x00000000);
+            announcer.setSingleLine(true);
+            announcer.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            root.addView(announcer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, host.dp(1))));
+            // The listeners live on the window's observer, which a view has only
+            // while it is attached. They go when the view leaves the window, so a
+            // closed editor is not kept by a window that lives on.
+            root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+                @Override
+                public void onViewAttachedToWindow(View view) {
+                    view.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
+                    view.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
+                    scheduleVisibleCheck();
+                }
+
+                @Override
+                public void onViewDetachedFromWindow(View view) {
+                    view.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
+                    view.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+                }
+            });
         }
 
         @Override
@@ -430,7 +509,12 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 owesSave = true;
             }
             autoSave.retry();
+            // Leaving a document, or losing the right to add to it, ends what is being sent.
+            BlockEditorCore.DocumentData previous = doc;
+            boolean picturesChanged = previous != null && !previous.pictureSession.equals(next.pictureSession);
             doc = next;
+            boolean fewer = previous != null && (!sameDocument || modeChanged || picturesChanged) && cancelUploads(previous.pictureSession);
+            if (previous != null && (!sameDocument || picturesChanged)) dropPictures(previous.pictureSession);
             saveCoordinator.remember(memory);
             if (sessionChanged && saveCoordinator.isSaving()) {
                 cancelInFlightSave();
@@ -438,6 +522,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             applyChrome();
 
             showText(!sameDocument || modeChanged);
+            if (sameDocument && !modeChanged && (picturesChanged || fewer)) rebuildBlocks(-1, -1);
         }
 
         private boolean savesItself() {
@@ -509,7 +594,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             }
             boolean typing = !replacing && !next.readOnly && activeBlockInput != null && root.findFocus() == activeBlockInput;
             int typed = typing ? blocks.indexOf(activeBlock) : -1;
-            List<BlockEditorCore.Block> shown = replacing ? parsed : BlockEditorCore.TextBase.keep(blocks, parsed, typed);
+            List<BlockEditorCore.Block> shown = replacing ? parsed : withUploads(BlockEditorCore.TextBase.keep(blocks, parsed, typed));
             int focus = -1;
             int start = -1;
             int end = -1;
@@ -584,6 +669,15 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         @Override
         public void dispose() {
             leaveText();
+            // An upload that still runs ends here: its picture is not added.
+            String pictureSession = doc == null ? "" : doc.pictureSession;
+            cancelUploads(pictureSession);
+            dropPictures(pictureSession);
+            pictureRows.clear();
+            if (root.isAttachedToWindow()) {
+                root.getViewTreeObserver().removeOnScrollChangedListener(scrollListener);
+                root.getViewTreeObserver().removeOnGlobalLayoutListener(layoutListener);
+            }
             disposed = true;
             emit = null;
             saveCoordinator.dispose();
@@ -650,6 +744,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             saveButton.setVisibility(canSave ? View.VISIBLE : View.GONE);
             saveButton.setEnabled(canSave && !saveCoordinator.isSaving());
             toolbarScroll.setVisibility(doc.readOnly ? View.GONE : View.VISIBLE);
+            if (pictureToolbarButton != null) pictureToolbarButton.setVisibility(doc.canAddPictures() ? View.VISIBLE : View.GONE);
             rebuildCustomToolbarActions();
             if (doc.readOnly) {
                 dismissTriggerUI(false);
@@ -778,7 +873,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 {"Quote", "quote", "Add quote"},
                 {"Callout", "callout", "Add callout"},
                 {"Code", "code", "Add code block"},
-                {"Divider", "divider", "Add divider"}
+                {"Divider", "divider", "Add divider"},
+                {"Table", "table", "Add table"},
+                {"Picture", "picture", "Add picture"}
             };
 
             for (String[] spec : actions) {
@@ -794,6 +891,11 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 host.identifyView(btn, "gofastr.blockeditor.insert." + spec[1]);
                 final String kind = spec[1];
                 btn.setOnClickListener(v -> appendBlock(kind));
+                if ("picture".equals(kind)) {
+                    // Shown only when the app registered an uploader.
+                    pictureToolbarButton = btn;
+                    btn.setVisibility(View.GONE);
+                }
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 lp.setMarginEnd(host.dp(6));
@@ -805,6 +907,14 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void appendBlock(String kind) {
             if (doc == null || doc.readOnly || blocks.size() >= BlockEditorCore.MAX_BLOCKS) return;
+            if ("table".equals(kind)) {
+                addTable(null);
+                return;
+            }
+            if ("picture".equals(kind)) {
+                pickPicture((uri, hold) -> addPicture(uri, hold, blocks.size(), null, -1, -1));
+                return;
+            }
             blocks.add(new BlockEditorCore.Block(kind, "", false, ""));
             if ("divider".equals(kind) && blocks.size() < BlockEditorCore.MAX_BLOCKS) {
                 blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
@@ -834,6 +944,18 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         }
 
         private void rebuildBlocks(int focusIndex, int cursorPos) {
+            // A cell keeps the focus through a redraw.
+            View focused = root.findFocus();
+            if (pendingCell == null && focusIndex < 0 && focused instanceof EditText && focused.getTag() instanceof CellRef) {
+                CellRef at = (CellRef) focused.getTag();
+                if (blocks.contains(at.block)) {
+                    pendingCell = new CellRef(at.block, at.row, at.col);
+                    pendingCell.start = ((EditText) focused).getSelectionStart();
+                    pendingCell.end = ((EditText) focused).getSelectionEnd();
+                }
+            }
+            pictureRows.clear();
+            tableActive.keySet().retainAll(blocks);
             rebuilding = true;
             try {
                 blocksContainer.removeAllViews();
@@ -857,7 +979,9 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
             } finally {
                 rebuilding = false;
+                pendingCell = null;
             }
+            scheduleVisibleCheck();
         }
 
         private View buildBlockRow(
@@ -881,6 +1005,15 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 rlp.topMargin = host.dp(10);
                 rlp.bottomMargin = host.dp(10);
                 outer.addView(rule, rlp);
+                blockInputs.add(null);
+            } else if ("picture".equals(block.kind)) {
+                PictureRow row = new PictureRow(activity, block, editable);
+                pictureRows.put(block, row);
+                row.show();
+                outer.addView(row.view, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                blockInputs.add(null);
+            } else if ("table".equals(block.kind)) {
+                outer.addView(buildTable(activity, block, editable), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
                 blockInputs.add(null);
             } else {
                 View content = buildEditableBlockContent(activity, block, numberIndex, editable, requestFocus, cursorPos);
@@ -1074,6 +1207,16 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 }
             }
 
+            if (editable && Build.VERSION.SDK_INT >= 31) {
+                // A picture pasted while typing becomes a block below this one.
+                BlockEditorMedia.Paste.install(input, (uri, hold) -> {
+                    int at = blocks.indexOf(block);
+                    if (disposed || doc == null || !doc.canAddPictures() || at < 0) return false;
+                    int cursor = input.getSelectionStart();
+                    host.post(() -> addPicture(uri, hold, blocks.indexOf(block) + 1, null, blocks.indexOf(block), cursor));
+                    return true;
+                });
+            }
             if (editable) {
                 input.setOnFocusChangeListener((v, hasFocus) -> {
                     if (hasFocus) {
@@ -1251,6 +1394,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
 
         private void deleteBlock(int index) {
             if (index < 0 || index >= blocks.size()) return;
+            endUpload(blocks.get(index), false);
             blocks.remove(index);
             if (blocks.isEmpty()) {
                 blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
@@ -1315,14 +1459,28 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             Activity activity = host.activity();
             if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
+            List<String> labels = new ArrayList<>(java.util.Arrays.asList(KIND_LABELS));
+            labels.add("Table");
+            if (doc.canAddPictures()) labels.add("Picture");
             AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle("Insert or Turn Into")
-                .setItems(KIND_LABELS, (d, which) -> {
+                .setItems(labels.toArray(new String[0]), (d, which) -> {
                     if (disposed || doc == null || doc.readOnly) return;
                     int currentIdx = blocks.indexOf(targetBlock);
                     if (currentIdx < 0) return;
-                    String chosen = ALL_KINDS[which];
                     if ("/".equals(targetBlock.text)) targetBlock.text = "";
+                    if (which >= ALL_KINDS.length) {
+                        // A table or picture takes the place of a block that held only the slash.
+                        final BlockEditorCore.Block place = targetBlock.text.trim().isEmpty() ? targetBlock : null;
+                        if (which == ALL_KINDS.length) {
+                            addTable(place);
+                        } else {
+                            rebuildBlocks(currentIdx, 0);
+                            pickPicture((uri, hold) -> addPicture(uri, hold, blocks.size(), place, -1, -1));
+                        }
+                        return;
+                    }
+                    String chosen = ALL_KINDS[which];
                     if ("divider".equals(chosen)) {
                         targetBlock.kind = "divider";
                         targetBlock.text = "";
@@ -1431,6 +1589,745 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             return drawable;
         }
 
+        // ---- Pictures ----
+
+        /** A picture someone is adding. */
+        private static final class Upload {
+            String state = "uploading";
+            Bitmap preview;
+            byte[] jpeg;
+            String name = "picture.jpg";
+            String request = "";
+            Uri uri;
+            /** Keeps pasted content readable until it has been sent. */
+            Object hold;
+            volatile boolean ended;
+        }
+
+        /** The table cell a field edits. */
+        private static final class CellRef {
+            final BlockEditorCore.Block block;
+            final int row;
+            final int col;
+            int start = -1;
+            int end = -1;
+
+            CellRef(BlockEditorCore.Block block, int row, int col) {
+                this.block = block;
+                this.row = row;
+                this.col = col;
+            }
+        }
+
+        private String nextRequest() {
+            return "a" + Long.toString(System.nanoTime(), 36) + "-" + (++requestCounter);
+        }
+
+        /** Says what a button did to a picture or a table, through a live region screen readers follow. */
+        private void announce(String text) {
+            announcer.setText("");
+            announcer.setText(text);
+        }
+
+        private void showPictureRows(String address) {
+            for (PictureRow row : pictureRows.values()) {
+                if (row.address.equals(address)) row.show();
+            }
+        }
+
+        private void showPictureRow(BlockEditorCore.Block block) {
+            PictureRow row = pictureRows.get(block);
+            if (row != null) row.show();
+        }
+
+        /** Asks Go for a picture unless it is there, on its way or known to be missing. */
+        private void wantPicture(String address) {
+            if (disposed || doc == null || doc.pictureSession.isEmpty() || address.isEmpty()) return;
+            if (pictureMemory.get(address) != null || pictureStates.containsKey(address)) return;
+            pictureStates.put(address, "loading");
+            pictureQueue.add(address);
+            showPictureRows(address);
+            pumpPictures();
+        }
+
+        private void pumpPictures() {
+            while (!disposed && pictureLoads < BlockEditorCore.MAX_PICTURE_LOADS && !pictureQueue.isEmpty()) {
+                final String address = pictureQueue.poll();
+                final String session = doc.pictureSession;
+                final String request = nextRequest();
+                final long generation = pictureGeneration;
+                android.util.DisplayMetrics screen = root.getResources().getDisplayMetrics();
+                final int limit = Math.min(BlockEditorCore.MAX_PICTURE_SHOWN_DIMENSION, Math.max(screen.widthPixels, screen.heightPixels));
+                pictureLoads++;
+                pictureRequests.put(address, request);
+                BlockEditorMedia.work(() -> {
+                    Bitmap bitmap = null;
+                    boolean none = false;
+                    try {
+                        // Go resolves the address. Nothing here talks to another server.
+                        bitmap = BlockEditorMedia.decodeForScreen(bridge.loadPicture(session, request, address), limit);
+                    } catch (Exception error) {
+                        none = "none".equals(error.getMessage());
+                    }
+                    final Bitmap loaded = bitmap;
+                    final boolean missing = none;
+                    host.post(() -> {
+                        // The editor closed or shows another document.
+                        if (generation != pictureGeneration) return;
+                        pictureLoads--;
+                        pictureRequests.remove(address);
+                        if (loaded != null) {
+                            pictureStates.remove(address);
+                            pictureSizes.put(address, new int[] {loaded.getWidth(), loaded.getHeight()});
+                            for (String dropped : pictureMemory.put(address, loaded, loaded.getByteCount(), nearAddresses)) {
+                                showPictureRows(dropped);
+                            }
+                        } else {
+                            pictureStates.put(address, missing ? "none" : "failed");
+                        }
+                        showPictureRows(address);
+                        pumpPictures();
+                    });
+                });
+            }
+        }
+
+        /** Forgets every picture, for another document or another session. */
+        private void dropPictures(String session) {
+            pictureGeneration++;
+            pictureLoads = 0;
+            final List<String> running = new ArrayList<>(pictureRequests.values());
+            if (!running.isEmpty() && !session.isEmpty()) {
+                BlockEditorMedia.cancel(() -> {
+                    for (String request : running) bridge.cancelPicture(session, request);
+                });
+            }
+            pictureRequests.clear();
+            pictureQueue.clear();
+            pictureStates.clear();
+            pictureSizes.clear();
+            pictureMemory.clear();
+            nearAddresses.clear();
+            if (pictureDialog != null) {
+                try {
+                    pictureDialog.dismiss();
+                } catch (RuntimeException ignored) {
+                    // The window is already gone.
+                }
+                pictureDialog = null;
+            }
+        }
+
+        private void scheduleVisibleCheck() {
+            if (visibleCheckPosted || disposed) return;
+            visibleCheckPosted = true;
+            host.post(() -> {
+                visibleCheckPosted = false;
+                if (!disposed) loadVisiblePictures();
+            });
+        }
+
+        /** Loads the pictures within a screen of what shows, and frees others once too many are kept. */
+        private void loadVisiblePictures() {
+            int screen = root.getResources().getDisplayMetrics().heightPixels;
+            int[] at = new int[2];
+            nearAddresses.clear();
+            for (PictureRow row : new ArrayList<>(pictureRows.values())) {
+                if (row.address.isEmpty() || !row.view.isShown() || row.view.getHeight() <= 0) continue;
+                row.view.getLocationOnScreen(at);
+                if (at[1] + row.view.getHeight() < -screen || at[1] > 2 * screen) continue;
+                nearAddresses.add(row.address);
+                if (!uploads.containsKey(row.block)) wantPicture(row.address);
+            }
+            for (String dropped : pictureMemory.trim(nearAddresses)) showPictureRows(dropped);
+        }
+
+        private final class PictureRow {
+            final BlockEditorCore.Block block;
+            final LinearLayout view;
+            final BlockEditorMedia.PictureFrame frame;
+            final ImageView image;
+            final TextView note;
+            final ProgressBar progress;
+            final LinearLayout actions;
+            final Button retry;
+            final Button cancel;
+            final Button remove;
+            final Button altButton;
+            final Button replace;
+            final boolean editable;
+            String address = "";
+
+            PictureRow(Activity activity, BlockEditorCore.Block block, boolean editable) {
+                this.block = block;
+                this.editable = editable;
+                view = new LinearLayout(activity);
+                view.setOrientation(LinearLayout.VERTICAL);
+                frame = new BlockEditorMedia.PictureFrame(activity, activity.getResources().getDisplayMetrics().heightPixels * 4 / 5);
+                frame.setBackground(roundedBox(surfaceTint(), host.dp(10), 0, 0));
+                frame.setClipToOutline(true);
+                image = new ImageView(activity);
+                image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                frame.addView(image, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                note = host.text("", 14);
+                note.setTextColor(host.muted());
+                note.setPadding(host.dp(12), host.dp(10), host.dp(12), host.dp(10));
+                note.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                frame.addView(note, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+                progress = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
+                progress.setIndeterminate(true);
+                progress.setContentDescription("Adding picture");
+                frame.addView(progress, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+                frame.setFocusable(true);
+                frame.setOnClickListener(v -> openLarge());
+                view.addView(frame, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+                actions = new LinearLayout(activity);
+                actions.setOrientation(LinearLayout.HORIZONTAL);
+                retry = chip(activity, "Try again", "Try again", v -> tryAgain());
+                cancel = chip(activity, "Cancel", "Cancel adding picture", v -> stopUpload());
+                remove = chip(activity, "Remove", "Remove picture", v -> stopUpload());
+                altButton = chip(activity, "Alt text", "Edit alt text", v -> editAlt(block));
+                replace = chip(activity, "Replace", "Replace picture", v -> pickPicture((uri, hold) -> {
+                    if (blocks.contains(block)) startUpload(block, uri, hold);
+                }));
+                for (Button button : new Button[] {retry, cancel, remove, altButton, replace}) actions.addView(button);
+                LinearLayout.LayoutParams actionsLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                actionsLp.topMargin = host.dp(4);
+                view.addView(actions, actionsLp);
+            }
+
+            void show() {
+                BlockEditorCore.Picture picture = BlockEditorCore.parsePicture(block.text);
+                Upload upload = uploads.get(block);
+                address = picture == null ? "" : picture.address;
+                String alt = picture == null ? "" : picture.alt;
+                Bitmap bitmap = upload != null && upload.preview != null ? upload.preview : address.isEmpty() ? null : pictureMemory.get(address);
+                String state;
+                if (upload != null) {
+                    state = upload.state;
+                } else if (bitmap != null) {
+                    state = "ready";
+                } else if (address.isEmpty() || doc == null || doc.pictureSession.isEmpty()) {
+                    state = "none";
+                } else {
+                    String known = pictureStates.get(address);
+                    state = known == null ? "idle" : known;
+                }
+                image.setImageBitmap(bitmap);
+                image.setVisibility(bitmap == null ? View.GONE : View.VISIBLE);
+                image.setAlpha("uploading".equals(state) ? 0.55f : 1f);
+                int[] size = bitmap != null ? new int[] {bitmap.getWidth(), bitmap.getHeight()} : pictureSizes.get(address);
+                String text = "";
+                if ("failed".equals(state)) text = upload != null ? "Picture could not be added" : "Picture could not be loaded";
+                else if ("uploading".equals(state)) text = bitmap == null ? "Preparing picture\u2026" : "";
+                else if ("loading".equals(state) || "idle".equals(state)) text = "Loading picture\u2026";
+                else if ("none".equals(state)) text = alt.isEmpty() ? "Picture without description" : alt;
+                note.setText(text);
+                note.setVisibility(text.isEmpty() ? View.GONE : View.VISIBLE);
+                if ("failed".equals(state)) note.setBackground(roundedBox(host.background(), host.dp(8), 0, 0));
+                else note.setBackground(null);
+                if ("none".equals(state)) frame.wrapContent();
+                else frame.setPictureSize(size == null ? 0 : size[0], size == null ? 0 : size[1]);
+                boolean opens = "ready".equals(state);
+                String described = alt.isEmpty() ? "no description" : alt;
+                String said = text.isEmpty() || text.equals(alt) ? "" : ", " + text.replace("\u2026", "").toLowerCase(Locale.ROOT);
+                frame.setClickable(opens);
+                frame.setContentDescription(opens ? "Open picture: " + described : "Picture: " + described + said);
+                progress.setVisibility("uploading".equals(state) ? View.VISIBLE : View.GONE);
+                boolean edits = editable && picture != null && upload == null;
+                retry.setVisibility("failed".equals(state) ? View.VISIBLE : View.GONE);
+                cancel.setVisibility("uploading".equals(state) ? View.VISIBLE : View.GONE);
+                remove.setVisibility(upload != null && "failed".equals(state) ? View.VISIBLE : View.GONE);
+                altButton.setVisibility(edits ? View.VISIBLE : View.GONE);
+                replace.setVisibility(edits && doc.canAddPictures() ? View.VISIBLE : View.GONE);
+            }
+
+            private void openLarge() {
+                Bitmap bitmap = address.isEmpty() || uploads.containsKey(block) ? null : pictureMemory.get(address);
+                Activity activity = host.activity();
+                if (bitmap == null || disposed || activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+                BlockEditorCore.Picture picture = BlockEditorCore.parsePicture(block.text);
+                pictureDialog = BlockEditorMedia.showLarge(activity, bitmap, picture == null ? "" : picture.alt, host.dp(8));
+            }
+
+            private void tryAgain() {
+                Upload upload = uploads.get(block);
+                if (upload != null) {
+                    runUpload(block, upload);
+                } else if ("failed".equals(pictureStates.get(address))) {
+                    pictureStates.remove(address);
+                    wantPicture(address);
+                }
+            }
+
+            private void stopUpload() {
+                endUpload(block, true);
+                announce("Picture not added");
+            }
+        }
+
+        private Button chip(Activity activity, String label, String description, View.OnClickListener listener) {
+            Button button = new Button(activity);
+            button.setText(label);
+            button.setContentDescription(description);
+            button.setAllCaps(false);
+            button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setMinHeight(host.dp(36));
+            button.setMinimumHeight(host.dp(36));
+            styleChip(button);
+            button.setPadding(host.dp(10), host.dp(6), host.dp(10), host.dp(6));
+            button.setOnClickListener(listener);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.setMarginEnd(host.dp(6));
+            button.setLayoutParams(lp);
+            return button;
+        }
+
+        private void editAlt(BlockEditorCore.Block block) {
+            BlockEditorCore.Picture picture = BlockEditorCore.parsePicture(block.text);
+            Activity activity = host.activity();
+            if (picture == null || disposed || doc == null || doc.readOnly || activity == null || activity.isFinishing()) return;
+            EditText field = new EditText(activity);
+            field.setSingleLine(true);
+            field.setHint("Describe the picture");
+            field.setText(picture.alt);
+            field.setSelection(field.getText().length());
+            new AlertDialog.Builder(activity)
+                .setTitle("Alt text")
+                .setView(field)
+                .setPositiveButton("Save", (d, which) -> {
+                    BlockEditorCore.Picture now = BlockEditorCore.parsePicture(block.text);
+                    String alt = field.getText().toString().replaceAll("\\p{Cntrl}", " ");
+                    if (disposed || doc.readOnly || now == null || !blocks.contains(block)) return;
+                    if (alt.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > BlockEditorCore.MAX_PICTURE_ALT_BYTES) {
+                        announce("Alt text is too long");
+                        return;
+                    }
+                    block.text = BlockEditorCore.renderPicture(new BlockEditorCore.Picture(alt, now.address, now.title));
+                    showPictureRow(block);
+                    updateStatus();
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+        }
+
+        private void pickPicture(java.util.function.BiConsumer<Uri, Object> use) {
+            if (disposed || doc == null || !doc.canAddPictures()) return;
+            final String id = doc.id;
+            final String session = doc.pictureSession;
+            BlockEditorMedia.pick(host.activity(), uri -> {
+                // A picture picked for another document, or another session, is not added here.
+                if (disposed || doc == null || !doc.canAddPictures() || !doc.id.equals(id) || !doc.pictureSession.equals(session)) return;
+                use.accept(uri, null);
+            });
+        }
+
+        /** Puts a new picture block at an index and starts sending its file. */
+        private void addPicture(Uri uri, Object hold, int index, BlockEditorCore.Block inPlaceOf, int focusIndex, int cursor) {
+            if (disposed || doc == null || !doc.canAddPictures()) return;
+            BlockEditorCore.Block block = new BlockEditorCore.Block("picture", "", false, "");
+            int at = inPlaceOf == null ? -1 : blocks.indexOf(inPlaceOf);
+            if (at >= 0) {
+                blocks.set(at, block);
+            } else if (blocks.size() >= BlockEditorCore.MAX_BLOCKS) {
+                announce("This document cannot take more blocks");
+                return;
+            } else {
+                blocks.add(Math.max(0, Math.min(index, blocks.size())), block);
+            }
+            rebuildBlocks(focusIndex, cursor);
+            startUpload(block, uri, hold);
+            updateStatus();
+        }
+
+        private void startUpload(BlockEditorCore.Block block, Uri uri, Object hold) {
+            endUpload(block, false);
+            Upload upload = new Upload();
+            upload.uri = uri;
+            upload.hold = hold;
+            uploads.put(block, upload);
+            runUpload(block, upload);
+        }
+
+        private void runUpload(BlockEditorCore.Block block, Upload upload) {
+            upload.state = "uploading";
+            upload.request = nextRequest();
+            showPictureRow(block);
+            final String session = doc.pictureSession;
+            final String request = upload.request;
+            final byte[] ready = upload.jpeg;
+            final String readyName = upload.name;
+            final ContentResolver resolver = host.activity().getContentResolver();
+            BlockEditorMedia.work(() -> {
+                String result = "";
+                try {
+                    byte[] jpeg = ready;
+                    String name = readyName;
+                    if (jpeg == null) {
+                        BlockEditorMedia.Prepared prepared = BlockEditorMedia.prepare(resolver, upload.uri);
+                        jpeg = prepared.jpeg;
+                        name = prepared.name;
+                        host.post(() -> {
+                            if (disposed || uploads.get(block) != upload) return;
+                            upload.jpeg = prepared.jpeg;
+                            upload.name = prepared.name;
+                            upload.preview = prepared.preview;
+                            showPictureRow(block);
+                        });
+                    }
+                    if (!upload.ended) result = bridge.uploadPicture(session, request, name, jpeg);
+                } catch (Exception | OutOfMemoryError failed) {
+                    result = "";
+                }
+                final String answer = result;
+                host.post(() -> finishUpload(block, upload, request, answer));
+            });
+        }
+
+        private void finishUpload(BlockEditorCore.Block block, Upload upload, String request, String answer) {
+            if (disposed || uploads.get(block) != upload || !request.equals(upload.request)) return;
+            String text = null;
+            String address = "";
+            try {
+                JSONObject result = new JSONObject(answer == null || answer.isEmpty() ? "{}" : answer);
+                address = result.optBoolean("ok", false) ? result.optString("address", "") : "";
+                BlockEditorCore.Picture old = BlockEditorCore.parsePicture(block.text);
+                String alt = old != null && !old.alt.isEmpty() ? old.alt : result.optString("alt", "");
+                String written = BlockEditorCore.renderPicture(new BlockEditorCore.Picture(alt, address, old == null ? "" : old.title));
+                BlockEditorCore.Picture check = address.trim().isEmpty() ? null : BlockEditorCore.parsePicture(written);
+                // Only an address that reads back as it was given is written.
+                if (check != null && check.address.equals(address)) text = written;
+            } catch (JSONException invalid) {
+                text = null;
+            }
+            if (text == null || upload.preview == null) {
+                upload.state = "failed";
+                showPictureRow(block);
+                announce("Picture could not be added");
+                return;
+            }
+            uploads.remove(block);
+            upload.hold = null;
+            // The picture that was sent is the one to show. It is not loaded again.
+            pictureStates.remove(address);
+            pictureSizes.put(address, new int[] {upload.preview.getWidth(), upload.preview.getHeight()});
+            nearAddresses.add(address);
+            for (String dropped : pictureMemory.put(address, upload.preview, upload.preview.getByteCount(), nearAddresses)) {
+                showPictureRows(dropped);
+            }
+            block.text = text;
+            showPictureRow(block);
+            announce("Picture added");
+            updateStatus();
+        }
+
+        /** Stops the upload of a block. A block that never got a picture can go away with it. */
+        private void endUpload(BlockEditorCore.Block block, boolean removeEmpty) {
+            Upload upload = uploads.remove(block);
+            if (upload == null) return;
+            upload.ended = true;
+            upload.hold = null;
+            final String session = doc == null ? "" : doc.pictureSession;
+            final String request = upload.request;
+            if (!session.isEmpty() && !request.isEmpty()) BlockEditorMedia.cancel(() -> bridge.cancelPicture(session, request));
+            if (removeEmpty && block.text.isEmpty() && blocks.remove(block)) {
+                if (blocks.isEmpty()) blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
+                rebuildBlocks(-1, -1);
+                updateStatus();
+            } else {
+                showPictureRow(block);
+            }
+        }
+
+        /** Ends every upload, as when the document is left. Reports whether a block went away. */
+        private boolean cancelUploads(String session) {
+            boolean fewer = false;
+            for (Map.Entry<BlockEditorCore.Block, Upload> entry : new ArrayList<>(uploads.entrySet())) {
+                Upload upload = entry.getValue();
+                upload.ended = true;
+                upload.hold = null;
+                final String request = upload.request;
+                if (!session.isEmpty() && !request.isEmpty()) BlockEditorMedia.cancel(() -> bridge.cancelPicture(session, request));
+                if (entry.getKey().text.isEmpty() && blocks.remove(entry.getKey())) fewer = true;
+            }
+            uploads.clear();
+            if (blocks.isEmpty()) blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
+            return fewer;
+        }
+
+        /** Keeps the place of a picture that is still being sent when newer text arrives. */
+        private List<BlockEditorCore.Block> withUploads(List<BlockEditorCore.Block> shown) {
+            if (uploads.isEmpty()) return shown;
+            List<BlockEditorCore.Block> out = new ArrayList<>(shown);
+            for (int i = 0; i < blocks.size(); i++) {
+                BlockEditorCore.Block block = blocks.get(i);
+                if (!uploads.containsKey(block) || out.contains(block)) continue;
+                if (!block.text.isEmpty()) {
+                    endUpload(block, false);
+                    continue;
+                }
+                int at = 0;
+                for (int k = i - 1; k >= 0; k--) {
+                    int found = out.indexOf(blocks.get(k));
+                    if (found >= 0) {
+                        at = found + 1;
+                        break;
+                    }
+                }
+                out.add(at, block);
+            }
+            return out;
+        }
+
+        // ---- Tables ----
+
+        /** Tells screen readers that a view is a table. The factory methods work on every supported Android. */
+        @SuppressWarnings("deprecation")
+        private static void describeGrid(AccessibilityNodeInfo info, int rows, int columns) {
+            info.setCollectionInfo(AccessibilityNodeInfo.CollectionInfo.obtain(rows, columns, false));
+        }
+
+        @SuppressWarnings("deprecation")
+        private static void describeCell(AccessibilityNodeInfo info, int row, int column) {
+            info.setCollectionItemInfo(AccessibilityNodeInfo.CollectionItemInfo.obtain(row, 1, column, 1, row == 0));
+        }
+
+        private void commitTable(BlockEditorCore.Block block, BlockEditorCore.Table table) {
+            block.text = BlockEditorCore.renderTable(table);
+            updateStatus();
+        }
+
+        private int[] activeCell(BlockEditorCore.Block block, BlockEditorCore.Table table) {
+            int[] at = tableActive.get(block);
+            if (at == null) return new int[] {0, 0};
+            return new int[] {Math.min(at[0], table.rows.size()), Math.min(at[1], table.columns() - 1)};
+        }
+
+        private void redrawTable(BlockEditorCore.Block block, BlockEditorCore.Table table, int row, int col, String said) {
+            commitTable(block, table);
+            tableActive.put(block, new int[] {row, col});
+            pendingCell = new CellRef(block, row, col);
+            rebuildBlocks(-1, -1);
+            announce(said + ". " + (table.rows.size() + 1) + " rows, " + table.columns() + " columns.");
+        }
+
+        private GradientDrawable cellBox(boolean header) {
+            GradientDrawable box = new GradientDrawable();
+            box.setColor(header ? surfaceTint() : 0x00000000);
+            box.setStroke(Math.max(1, host.dp(1)), dividerColor());
+            return box;
+        }
+
+        private static int cellGravity(String align) {
+            int side = "center".equals(align) ? Gravity.CENTER_HORIZONTAL : "right".equals(align) ? Gravity.END : Gravity.START;
+            return side | Gravity.CENTER_VERTICAL;
+        }
+
+        private View buildTable(Activity activity, BlockEditorCore.Block block, boolean editable) {
+            LinearLayout column = new LinearLayout(activity);
+            column.setOrientation(LinearLayout.VERTICAL);
+            final BlockEditorCore.Table table = BlockEditorCore.parseTable(block.text);
+            if (table == null) {
+                column.addView(host.text(block.text, 14));
+                return column;
+            }
+            final int columns = table.columns();
+            final int rowCount = table.rows.size() + 1;
+            // The table scrolls sideways inside its block. The page does not.
+            HorizontalScrollView scroll = new HorizontalScrollView(activity);
+            TableLayout grid = new TableLayout(activity);
+            grid.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override
+                public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(view, info);
+                    describeGrid(info, rowCount, columns);
+                }
+            });
+            final List<TextView> cells = new ArrayList<>();
+            final Runnable[] refresh = {() -> {}};
+            for (int r = 0; r < rowCount; r++) {
+                TableRow line = new TableRow(activity);
+                for (int c = 0; c < columns; c++) {
+                    final int row = r;
+                    final int col = c;
+                    final TextView cell;
+                    if (editable) {
+                        EditText input = new EditText(activity);
+                        input.setSingleLine(true);
+                        input.setImeOptions(EditorInfo.IME_ACTION_NEXT);
+                        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+                        input.setTag(new CellRef(block, row, col));
+                        input.setText(table.cell(row, col));
+                        input.setOnFocusChangeListener((v, focused) -> {
+                            if (focused) {
+                                tableActive.put(block, new int[] {row, col});
+                                activeBlock = null;
+                                activeBlockInput = null;
+                                dismissTriggerUI(false);
+                                refresh[0].run();
+                            } else {
+                                showWaitingText();
+                            }
+                        });
+                        input.addTextChangedListener(new SimpleTextWatcher() {
+                            @Override
+                            public void afterTextChanged(Editable s) {
+                                if (rebuilding || disposed || doc == null || doc.readOnly) return;
+                                String value = s.toString();
+                                if (value.equals(table.cell(row, col))) return;
+                                if (value.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > BlockEditorCore.MAX_TABLE_CELL_BYTES) {
+                                    // A cell over the limit keeps its text.
+                                    s.replace(0, s.length(), table.cell(row, col));
+                                    return;
+                                }
+                                table.setCell(row, col, value);
+                                commitTable(block, table);
+                            }
+                        });
+                        input.setOnEditorActionListener((v, actionId, event) -> {
+                            boolean enter = event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER && event.getAction() == KeyEvent.ACTION_DOWN;
+                            if (actionId != EditorInfo.IME_ACTION_NEXT && !enter) return false;
+                            return moveCell(block, table, cells, row, col, 1);
+                        });
+                        input.setOnKeyListener((v, keyCode, event) -> {
+                            if (keyCode != KeyEvent.KEYCODE_TAB || event == null || event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                            return moveCell(block, table, cells, row, col, event.isShiftPressed() ? -1 : 1);
+                        });
+                        cell = input;
+                    } else {
+                        cell = new TextView(activity);
+                        cell.setText(table.cell(row, col));
+                        cell.setFocusable(true);
+                    }
+                    cell.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+                    cell.setTextColor(host.ink());
+                    cell.setTypeface(Typeface.DEFAULT, row == 0 ? Typeface.BOLD : Typeface.NORMAL);
+                    cell.setGravity(cellGravity(table.align.get(col)));
+                    cell.setBackground(cellBox(row == 0));
+                    cell.setPadding(host.dp(8), host.dp(6), host.dp(8), host.dp(6));
+                    cell.setMinWidth(host.dp(72));
+                    cell.setMaxWidth(host.dp(280));
+                    cell.setMinHeight(host.dp(40));
+                    cell.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                        @Override
+                        public void onInitializeAccessibilityNodeInfo(View view, AccessibilityNodeInfo info) {
+                            super.onInitializeAccessibilityNodeInfo(view, info);
+                            // Screen readers say the row, the column and the name of the column.
+                            describeCell(info, row, col);
+                            if (Build.VERSION.SDK_INT >= 26) info.setHintText(table.cellLabel(row, col));
+                        }
+                    });
+                    cells.add(cell);
+                    line.addView(cell);
+                }
+                grid.addView(line);
+            }
+            scroll.addView(grid);
+            column.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            if (editable) {
+                HorizontalScrollView barScroll = new HorizontalScrollView(activity);
+                barScroll.setHorizontalScrollBarEnabled(false);
+                LinearLayout bar = new LinearLayout(activity);
+                bar.setOrientation(LinearLayout.HORIZONTAL);
+                final Button rowAdd = chip(activity, "Add row", "Add row", v -> {
+                    int[] at = activeCell(block, table);
+                    if (table.addRow(at[0])) redrawTable(block, table, at[0] + 1, 0, "Row added");
+                });
+                final Button columnAdd = chip(activity, "Add column", "Add column", v -> {
+                    int[] at = activeCell(block, table);
+                    if (table.addColumn(at[1] + 1)) redrawTable(block, table, at[0], at[1] + 1, "Column added");
+                });
+                final Button rowDelete = chip(activity, "Delete row", "Delete row", v -> {
+                    int[] at = activeCell(block, table);
+                    if (table.deleteRow(at[0])) redrawTable(block, table, Math.min(at[0], table.rows.size()), at[1], "Row deleted");
+                });
+                final Button columnDelete = chip(activity, "Delete column", "Delete column", v -> {
+                    int[] at = activeCell(block, table);
+                    if (table.deleteColumn(at[1])) redrawTable(block, table, at[0], Math.min(at[1], table.columns() - 1), "Column deleted");
+                });
+                final Button align = chip(activity, "Align", "Column alignment", v -> {
+                    final int[] at = activeCell(block, table);
+                    final String[] keys = {"", "left", "center", "right"};
+                    int current = Math.max(0, java.util.Arrays.asList(keys).indexOf(table.align.get(at[1])));
+                    new AlertDialog.Builder(activity)
+                        .setTitle("Column " + (at[1] + 1) + " alignment")
+                        .setSingleChoiceItems(new String[] {"No alignment", "Left", "Center", "Right"}, current, (d, which) -> {
+                            d.dismiss();
+                            if (disposed || doc.readOnly || !blocks.contains(block)) return;
+                            table.align.set(at[1], keys[which]);
+                            redrawTable(block, table, at[0], at[1], "Column " + (at[1] + 1) + " alignment changed");
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+                });
+                refresh[0] = () -> {
+                    int[] at = activeCell(block, table);
+                    rowAdd.setEnabled(table.rows.size() + 1 < BlockEditorCore.MAX_TABLE_ROWS);
+                    columnAdd.setEnabled(table.columns() < BlockEditorCore.MAX_TABLE_COLUMNS);
+                    rowDelete.setEnabled(at[0] > 0);
+                    columnDelete.setEnabled(table.columns() > 1);
+                    rowAdd.setContentDescription("Add row below row " + (at[0] + 1));
+                    columnAdd.setContentDescription("Add column after column " + (at[1] + 1));
+                    rowDelete.setContentDescription(at[0] == 0 ? "Delete row. The header row stays." : "Delete row " + (at[0] + 1));
+                    columnDelete.setContentDescription("Delete column " + (at[1] + 1));
+                    align.setContentDescription("Column " + (at[1] + 1) + " alignment");
+                };
+                refresh[0].run();
+                for (Button button : new Button[] {rowAdd, columnAdd, rowDelete, columnDelete, align}) bar.addView(button);
+                barScroll.addView(bar);
+                LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                barLp.topMargin = host.dp(4);
+                column.addView(barScroll, barLp);
+
+                if (pendingCell != null && pendingCell.block == block) {
+                    CellRef want = pendingCell;
+                    pendingCell = null;
+                    int index = Math.min(want.row, rowCount - 1) * columns + Math.min(want.col, columns - 1);
+                    TextView target = cells.get(index);
+                    target.requestFocus();
+                    if (target instanceof EditText && want.start >= 0) {
+                        int length = target.length();
+                        ((EditText) target).setSelection(Math.min(want.start, length), Math.min(Math.max(want.start, want.end), length));
+                    }
+                }
+            }
+            return column;
+        }
+
+        /** Moves the focus to the cell before or after. Past the last cell is a new row. */
+        private boolean moveCell(BlockEditorCore.Block block, BlockEditorCore.Table table, List<TextView> cells, int row, int col, int by) {
+            int next = row * table.columns() + col + by;
+            // Shift+Tab in the first cell leaves the table.
+            if (next < 0) return false;
+            if (next >= cells.size()) {
+                if (!table.addRow(table.rows.size())) return false;
+                redrawTable(block, table, table.rows.size(), 0, "Row added");
+                return true;
+            }
+            TextView target = cells.get(next);
+            target.requestFocus();
+            if (target instanceof EditText) ((EditText) target).selectAll();
+            return true;
+        }
+
+        /** Puts a table where the block menu was opened, or at the end. */
+        private void addTable(BlockEditorCore.Block inPlaceOf) {
+            if (disposed || doc == null || doc.readOnly) return;
+            BlockEditorCore.Block block = new BlockEditorCore.Block("table", BlockEditorCore.newTable(), false, "");
+            int at = inPlaceOf == null ? -1 : blocks.indexOf(inPlaceOf);
+            if (at >= 0) blocks.set(at, block);
+            else if (blocks.size() >= BlockEditorCore.MAX_BLOCKS) return;
+            else blocks.add(block);
+            pendingCell = new CellRef(block, 0, 0);
+            rebuildBlocks(-1, -1);
+            updateStatus();
+        }
+
         // ---- Triggers, Custom Toolbar Actions & Inline Tokens ----
 
         private static boolean hasTriggerPrefix(List<BlockEditorCore.Trigger> triggers, String prefix) {
@@ -1497,7 +2394,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 return true;
             }
             for (int i = blocks.size() - 1; i >= 0; i--) {
-                if (!"divider".equals(blocks.get(i).kind) && i < blockInputs.size() && blockInputs.get(i) != null) {
+                if (BlockEditorCore.takesText(blocks.get(i).kind) && i < blockInputs.size() && blockInputs.get(i) != null) {
                     activeBlock = blocks.get(i);
                     activeBlockInput = blockInputs.get(i);
                     activeBlockInput.requestFocus();
