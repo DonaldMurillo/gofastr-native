@@ -3,6 +3,11 @@ package featuresnative
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -10,13 +15,17 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/device/calendar"
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
+	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
 	"github.com/DonaldMurillo/gofastr-native/device/location"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/orientation"
 	"github.com/DonaldMurillo/gofastr-native/device/scanner"
 	"github.com/DonaldMurillo/gofastr-native/device/statusbar"
+	rtcfiles "github.com/DonaldMurillo/gofastr-native/extension/rtc/files"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr/battery/rtc"
+	"github.com/DonaldMurillo/gofastr/core/router"
 )
 
 func mustErr(tb testing.TB, err error) {
@@ -458,4 +467,87 @@ func TestLocationFailureMessageIsShown(t *testing.T) {
 		mustErr(t, err)
 		mustErrIf(t, got.Announcement != outcome.want, "announcement = %q, want %q", got.Announcement, outcome.want)
 	}
+}
+
+func TestSendFileScreenMovesAFileBothWays(t *testing.T) {
+	signaler := rtc.New(rtc.Config{Path: "/rtc/signal", Authorize: func(q *http.Request) (rtc.Join, error) {
+		name := strings.TrimPrefix(q.Header.Get("Authorization"), "Bearer ")
+		return rtc.Join{Room: "desk", PeerID: "p-" + name, User: name, DisplayName: name}, nil
+	}})
+	routes := router.New()
+	signaler.Mount(routes)
+	server := httptest.NewServer(routes)
+	t.Cleanup(func() { signaler.Close(); server.Close() })
+	address := "ws" + strings.TrimPrefix(server.URL, "http") + "/rtc/signal?room=desk"
+
+	mustErr(t, Start(t.TempDir()))
+	t.Cleanup(func() { _ = Stop() })
+	route, ctx := sendFileRoute(), context.Background()
+	screen, err := route.Screen(ctx, nativeui.Request{})
+	mustErr(t, err)
+	mustErrIf(t, screen.Form == nil || len(screen.Actions) != 1 || screen.Actions[0].ID != "join", "before joining: %+v", screen)
+	_, err = route.Actions["join"](ctx, nativeui.Request{Values: map[string]string{"address": "ws://example.com/rtc"}})
+	mustErrIf(t, err == nil || !strings.Contains(err.Error(), "wss"), "joining over plain ws: %v", err)
+	_, err = route.Actions["join"](ctx, nativeui.Request{Values: map[string]string{"address": address, "token": "phone"}})
+	mustErr(t, err)
+
+	other, err := rtcfiles.Join(rtcfiles.Config{URL: address, AuthToken: "laptop", Dir: t.TempDir()})
+	mustErr(t, err)
+	t.Cleanup(other.Close)
+	wait := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(20 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			mustErrIf(t, time.Now().After(end), "never happened: %s", what)
+		}
+	}
+	wait("the devices are linked", func() bool {
+		peers := other.State().Peers
+		return len(peers) == 1 && peers[0].Link == rtcfiles.LinkReady && strings.Contains(fileSender.text(), "laptop: ready")
+	})
+
+	picked := filepath.Join(t.TempDir(), "picked.txt")
+	mustErr(t, os.WriteFile(picked, []byte("from the phone"), 0o600))
+	file, err := os.Open(picked)
+	mustErr(t, err)
+	handle, err := files.NewHandle(file, "picked.txt", "text/plain")
+	mustErr(t, err)
+	result, err := route.Files["send"](ctx, nativeui.Request{}, nativeui.FileResult{Status: nativeui.EffectCompleted, Handle: handle})
+	mustErr(t, err)
+	mustErrIf(t, !strings.Contains(result.Announcement, "Offered picked.txt"), "send: %+v", result)
+	wait("the offer arrives", func() bool { return len(other.State().Transfers) == 1 })
+	mustErr(t, other.Accept(other.State().Transfers[0].ID))
+	wait("the file arrived", func() bool { return other.State().Transfers[0].Status == rtcfiles.Done })
+	wait("the picked handle is closed once the transfer is over", func() bool {
+		_ = fileSender.text()
+		_, err := handle.Open()
+		return err != nil
+	})
+
+	back := filepath.Join(t.TempDir(), "back.txt")
+	mustErr(t, os.WriteFile(back, []byte("from the laptop"), 0o600))
+	source, err := rtcfiles.FromPath(back)
+	mustErr(t, err)
+	_, err = other.Send("p-phone", source)
+	mustErr(t, err)
+	wait("the phone sees the offer", func() bool { return strings.Contains(fileSender.text(), "receiving back.txt: waiting") })
+	result, err = route.Actions["accept"](ctx, nativeui.Request{})
+	mustErr(t, err)
+	mustErrIf(t, result.Announcement != "Accepted 1 files.", "accept: %+v", result)
+	wait("the phone has the file", func() bool { return strings.Contains(fileSender.text(), "receiving back.txt: done") })
+	result, err = route.Actions["save"](ctx, nativeui.Request{})
+	mustErr(t, err)
+	mustErrIf(t, result.Files == nil || result.Files.StreamExport == nil || result.Files.StreamExport.Name != "back.txt", "save: %+v", result)
+	reader, err := result.Files.StreamExport.Open(ctx)
+	mustErr(t, err)
+	saved, err := io.ReadAll(reader)
+	mustErr(t, err)
+	mustErr(t, reader.Close())
+	mustErrIf(t, string(saved) != "from the laptop", "saved %q", saved)
+	_, err = route.Files["save"](ctx, nativeui.Request{}, nativeui.FileResult{Status: nativeui.EffectCompleted})
+	mustErr(t, err)
+	_, err = result.Files.StreamExport.Open(ctx)
+	mustErrIf(t, err == nil, "the app kept its copy after the person saved the file")
+	_, err = route.Actions["leave"](ctx, nativeui.Request{})
+	mustErr(t, err)
+	mustErrIf(t, fileSender.current() != nil, "the room is still there after Leave")
 }
