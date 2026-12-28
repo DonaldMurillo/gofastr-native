@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"html"
 	"image"
 	"image/png"
@@ -281,23 +282,49 @@ func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
 	}
 	const stored = `document.body.innerText.includes('Stored B')`
 	saved := `!(` + asks + `) && ` + stored
+	const unknown = asks + ` && document.querySelector('[data-gfw-status]').textContent.includes('outcome is unknown')`
+	combobox := `document.querySelector('[data-gfw-combobox-input]').click()`
+	composing := `(() => { document.querySelector('button[form="gfw-form"][value="save"]').click(); const f = ` + field("title") + `;
+		f.focus(); f.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })); })()`
+	during := func(edit string) string {
+		return `(() => { const port = window.__simPort, receive = port.onmessage; port.onmessage = event => { const body = JSON.parse(event.data).body;
+			if (body && JSON.parse(atob(body)).kind === 'action') ` + edit + `; receive.call(port, event); }; ` + save + ` })()`
+	}
+	const loseReply = `(() => { const port = window.__simPort, receive = port.onmessage, post = port.postMessage, lost = new Set(); window.confirm = () => true;
+		port.onmessage = event => { const message = JSON.parse(event.data);
+			if (message.body && JSON.parse(atob(message.body)).kind === 'complete') lost.add(message.id); receive.call(port, event); };
+		port.postMessage = raw => { const id = JSON.parse(raw).id; post.call(port, lost.has(id) ? JSON.stringify({ id, error: 'lost' }) : raw); }; })()`
 	for _, draft := range []bool{false, true} {
 		for _, tc := range []struct {
 			name  string
 			steps [][2]string
+			draft bool // needs a draft, for its Discard button
 		}{
-			{"rendered value after a save", [][2]string{{typed("title", "B"), unsaved}, {save, stored}, {typed("title", "A"), unsaved}}},
-			{"unset toggle tapped twice", [][2]string{{tap, unsaved}, {tap, `!` + field("alerts") + `.checked && ` + unsaved}}},
-			{"cleared secure field", [][2]string{{typed("pin", "1"), asks}, {tap, unsaved}, {tap, unsaved}, {typed("pin", ""), unsaved}}},
-			{"picked combobox option", [][2]string{{`document.querySelector('[data-gfw-combobox-input]').click()`, option("UTC")}, {option("UTC") + `.click()`, unsaved},
-				{`document.querySelector('[data-gfw-combobox-input]').click()`, option("None")}, {option("None") + `.click()`, `!(` + asks + `)`}}},
-			{"undone edit beside a secure field", [][2]string{{typed("pin", "1"), asks}, {typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}}},
-			{"component edit", [][2]string{{`(() => { const c = document.createElement('div'); c.dataset.gfwComponent = 'note'; c.contentEditable = 'true';
+			{name: "rendered value after a save", steps: [][2]string{{typed("title", "B"), unsaved}, {save, stored}, {typed("title", "A"), unsaved}}},
+			{name: "unset toggle tapped twice", steps: [][2]string{{tap, unsaved}, {tap, `!` + field("alerts") + `.checked && ` + unsaved}}},
+			{name: "cleared secure field", steps: [][2]string{{typed("pin", "1"), asks}, {tap, unsaved}, {tap, unsaved}, {typed("pin", ""), unsaved}}},
+			{name: "picked combobox option", steps: [][2]string{{combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved},
+				{combobox, option("None")}, {option("None") + `.click()`, `!(` + asks + `)`}}},
+			{name: "undone edit beside a secure field", steps: [][2]string{{typed("pin", "1"), asks}, {typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}}},
+			{name: "unknown save outcome", steps: [][2]string{{typed("title", "lost"), unsaved}, {save, unknown}, {typed("title", "A"), clean + ` && ` + asks},
+				{combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved}, {combobox, option("None")}, {option("None") + `.click()`, clean + ` && ` + asks}}},
+			{name: "edit during a save", steps: [][2]string{{typed("title", "B"), unsaved}, {during(typed("title", "A")), stored + ` && ` + asks}, {typed("title", "B"), clean + ` && !(` + asks + `)`}}},
+			{name: "secure field cleared last", steps: [][2]string{{typed("pin", "1"), asks}, {combobox, option("UTC")}, {option("UTC") + `.click()`, unsaved}, {typed("pin", ""), unsaved},
+				{typed("pin", "2"), unsaved}, {combobox, option("None")}, {option("None") + `.click()`, clean + ` && ` + asks}, {typed("pin", ""), `!(` + asks + `)`}}},
+			{name: "discarded after a lost reply", draft: true, steps: [][2]string{{typed("title", "B"), unsaved}, {loseReply, `true`},
+				{save, asks + ` && document.querySelector('[data-gfw-status]').textContent.includes('lost')`}, {typed("title", "A"), clean + ` && ` + asks},
+				{`document.querySelector('[data-gfw-discard]').click()`, field("title") + `.value === 'B' && !(` + asks + `)`},
+				{typed("title", "A"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
+			{name: "text composed during a save", steps: [][2]string{{typed("title", " B"), unsaved}, {composing, stored + ` && ` + asks}}},
+			{name: "component edit", steps: [][2]string{{`(() => { const c = document.createElement('div'); c.dataset.gfwComponent = 'note'; c.contentEditable = 'true';
 				document.querySelector('[data-gfw-form]').append(c); c.dispatchEvent(new Event('input', { bubbles: true })); })()`, asks},
 				{typed("title", "B"), unsaved}, {typed("title", "A"), clean + ` && ` + asks}, {typed("title", "B"), unsaved}, {save, stored + ` && ` + asks}}},
-			{"undone edit", [][2]string{{typed("title", "B"), unsaved}, {typed("title", "A"), `!(` + asks + `)`}}},
-			{"undone edit after a save", [][2]string{{typed("title", "B"), unsaved}, {save, saved}, {typed("title", "C"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
+			{name: "undone edit", steps: [][2]string{{typed("title", "B"), unsaved}, {typed("title", "A"), `!(` + asks + `)`}}},
+			{name: "undone edit after a save", steps: [][2]string{{typed("title", "B"), unsaved}, {save, saved}, {typed("title", "C"), unsaved}, {typed("title", "B"), `!(` + asks + `)`}}},
 		} {
+			if tc.draft && !draft {
+				continue
+			}
 			t.Run(tc.name+"/draft="+strconv.FormatBool(draft), func(t *testing.T) {
 				screen := func(context.Context, nativeui.Request) (nativeui.Screen, error) {
 					form := &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text", Value: "A"},
@@ -310,8 +337,11 @@ func TestWebViewReloadAsksForUnsavedFields(t *testing.T) {
 				}
 				app, err := nativeui.New("/settings", nativeui.Route{Path: "/settings", Screen: screen, Actions: map[string]nativeui.Handle{
 					"save": func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+						if request.Values["title"] == "lost" {
+							return nativeui.Result{}, errors.New("connection lost")
+						}
 						return nativeui.Result{Saved: &nativeui.SavedState{Route: "/settings", Values: map[string]string{
-							"title": request.Values["title"], "alerts": request.Values["alerts"]}}, Announcement: "Stored " + request.Values["title"]}, nil
+							"title": strings.TrimSpace(request.Values["title"]), "alerts": request.Values["alerts"]}}, Announcement: "Stored " + strings.TrimSpace(request.Values["title"])}, nil
 					},
 				}})
 				mustErr(t, err)
