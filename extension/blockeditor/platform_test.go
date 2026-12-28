@@ -36,6 +36,9 @@ public abstract class Blockeditorbind {
     public static native String save(String session, String revision, String title, String markdown);
     public static native String leave(String session, String revision, String title, String markdown);
     public static native void cancel(String session);
+    public static native byte[] loadPicture(String session, String request, String address) throws Exception;
+    public static native String uploadPicture(String session, String request, String name, byte[] data);
+    public static native void cancelPicture(String session, String request);
 }
 `
 	mustErr(t, os.WriteFile(bindStub, []byte(stubSrc), 0o600))
@@ -48,6 +51,7 @@ public abstract class Blockeditorbind {
 		filepath.Join(renderer, "ExtensionHost.java"),
 		filepath.Join(renderer, "Extensions.java"),
 		"BlockEditorCore.java",
+		"BlockEditorMedia.java",
 		"GofastrBlockEditor.java"}
 	if output, err := exec.Command(javac, args...).CombinedOutput(); err != nil {
 		t.Fatalf("javac against %s: %v\n%s", filepath.Base(filepath.Dir(jar)), err, output)
@@ -88,7 +92,85 @@ public final class BlockEditorCoreTest {
         testShownTokens();
         testTextBase();
         testTriggersActionsAndTokens();
+        testPicturesAndTables();
         System.out.println("BlockEditorCoreTest OK");
+    }
+
+    static String describe(String markdown) {
+        final String U = "\037", R = "\036", C = "\035", W = "\034";
+        StringBuilder out = new StringBuilder();
+        List<BlockEditorCore.Block> blocks = BlockEditorCore.parseMarkdown(markdown, Integer.MAX_VALUE);
+        for (BlockEditorCore.Block b : blocks) {
+            out.append("B").append(U).append(b.kind).append(U).append(b.text).append(R);
+            BlockEditorCore.Picture p = "picture".equals(b.kind) ? BlockEditorCore.parsePicture(b.text) : null;
+            if (p != null) {
+                out.append("P").append(U).append(p.alt).append(U).append(p.address).append(U).append(p.title).append(U).append(BlockEditorCore.renderPicture(p)).append(R);
+            }
+            BlockEditorCore.Table t = "table".equals(b.kind) ? BlockEditorCore.parseTable(b.text) : null;
+            if (t != null) {
+                List<String> rows = new ArrayList<>();
+                for (List<String> row : t.rows) rows.add(String.join(C, row));
+                out.append("T").append(U).append(String.join(C, t.header)).append(U).append(String.join(C, t.align)).append(U)
+                    .append(String.join(W, rows)).append(U).append(BlockEditorCore.renderTable(t)).append(R);
+            }
+        }
+        return out.append("R").append(U).append(BlockEditorCore.renderMarkdown(blocks)).toString();
+    }
+
+    static void vector(String markdown, String want) {
+        check(describe(markdown).equals(want), "codec differs from Go for " + markdown);
+    }
+
+    static void testPicturesAndTables() {
+` + vectorLiterals("        vector(", ", ", ");", javaEscape) + `
+        String source = "![a \\[b\\]](<x y.png>   'T')\n\na|b\n-|:-:\n1 \\| one|2|3\nlast\n\n- ![in](list.png)";
+        List<BlockEditorCore.Block> blocks = BlockEditorCore.parseMarkdown(source);
+        check(BlockEditorCore.renderMarkdown(blocks).equals(source), "untouched pictures and tables are stored byte for byte");
+        check(!BlockEditorCore.takesText("picture") && !BlockEditorCore.takesText("table") && BlockEditorCore.takesText("quote"), "takesText");
+
+        BlockEditorCore.Table t = BlockEditorCore.parseTable(blocks.get(1).text);
+        check(t.columns() == 3 && t.rows.size() == 2 && "1 | one".equals(t.cell(1, 0)) && "last".equals(t.cell(2, 0)), "table cells");
+        check("Column 2 header".equals(t.cellLabel(0, 1)) && "Row 2, column 2, b".equals(t.cellLabel(1, 1)) && "Row 3, column 3".equals(t.cellLabel(2, 2)), "cell labels");
+        t.setCell(0, 2, "c | d");
+        check(t.addRow(2) && t.addColumn(1) && t.columns() == 4 && t.rows.size() == 3, "add row and column");
+        t.setCell(3, 0, "new");
+        t.align.set(1, "right");
+        check(t.deleteRow(2) && !t.deleteRow(0) && !t.deleteRow(9), "delete row keeps the header");
+        check(BlockEditorCore.renderTable(t).equals("| a |  | b | c \\| d |\n| --- | ---: | :---: | --- |\n| 1 \\| one |  | 2 | 3 |\n| new |  |  |  |"), "clean table: " + BlockEditorCore.renderTable(t));
+        check(t.deleteColumn(1) && t.deleteColumn(0) && t.deleteColumn(0) && !t.deleteColumn(0) && t.columns() == 1, "the last column stays");
+        BlockEditorCore.Table full = BlockEditorCore.parseTable(BlockEditorCore.newTable());
+        check(full != null && full.columns() == 3 && full.rows.size() == 2, "new table is 3 by 3");
+        while (full.addColumn(0)) { }
+        while (full.addRow(0)) { }
+        check(full.columns() == BlockEditorCore.MAX_TABLE_COLUMNS && full.rows.size() + 1 == BlockEditorCore.MAX_TABLE_ROWS, "table bounds");
+        check(BlockEditorCore.parseTable(BlockEditorCore.renderTable(full)) != null, "a full table is still a table");
+
+        BlockEditorCore.Picture p = BlockEditorCore.parsePicture(blocks.get(0).text);
+        check("a [b]".equals(p.alt) && "x y.png".equals(p.address) && "T".equals(p.title), "picture parts");
+        check(BlockEditorCore.renderPicture(new BlockEditorCore.Picture("new ]", p.address, p.title)).equals("![new \\]](<x y.png> \"T\")"), "edited alt");
+
+        BlockEditorCore.DocumentData doc = new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, null, null, "blu-0123");
+        check(doc.canAddPictures(), "a session with an uploader takes pictures");
+        check(!new BlockEditorCore.DocumentData("doc-1", "", "", "", "", true, "", "", "", false, null, null, null, null, "blu-0123").canAddPictures(), "read-only takes none");
+        check(!new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, null, null, "blp-0123").canAddPictures(), "a session without uploader takes none");
+        check(!new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "").canAddPictures(), "no session takes none");
+        try {
+            new BlockEditorCore.DocumentData("doc-1", "", "", "", "", false, "", "", "", false, null, null, null, null, "https://example.test/x");
+            check(false, "a URL is no picture session");
+        } catch (IllegalArgumentException expected) { }
+
+        check(BlockEditorCore.sampleSize(8000, 6000, 2048) == 4 && BlockEditorCore.sampleSize(2048, 100, 2048) == 1 && BlockEditorCore.sampleSize(2049, 100, 2048) == 2, "sample size");
+        check(Arrays.equals(BlockEditorCore.fitWithin(4000, 3000, 2048), new int[] {2048, 1536}) && Arrays.equals(BlockEditorCore.fitWithin(10, 20, 2048), new int[] {10, 20}), "fit within");
+        check("IMG 0042.jpg".equals(BlockEditorCore.pictureName("IMG 0042.HEIC")) && "picture.jpg".equals(BlockEditorCore.pictureName("../")) && "a b c.jpg".equals(BlockEditorCore.pictureName("a/b:c.png")) && "picture.jpg".equals(BlockEditorCore.pictureName(null)), "picture name");
+
+        BlockEditorCore.PictureMemory<String> memory = new BlockEditorCore.PictureMemory<>(3, 100);
+        java.util.Set<String> onScreen = new java.util.HashSet<>(Arrays.asList("a"));
+        check(memory.put("a", "A", 10, onScreen).isEmpty() && memory.put("b", "B", 10, onScreen).isEmpty() && memory.put("c", "C", 10, onScreen).isEmpty(), "room for three");
+        check("B".equals(memory.get("b")), "get");
+        check(memory.put("d", "D", 10, onScreen).equals(Arrays.asList("c")) && memory.size() == 3, "the one used longest ago goes, not the one on screen");
+        check(memory.put("e", "E", 85, onScreen).equals(Arrays.asList("b", "d")) && memory.bytes() == 95, "bytes are bounded too");
+        memory.clear();
+        check(memory.size() == 0 && memory.bytes() == 0 && memory.get("a") == null, "clear");
     }
 
     static void testMarkdownRoundTrip() {

@@ -2933,6 +2933,15 @@ func vectorLiterals(open, between, end string, escape func(rune) string) string 
 	return b.String()
 }
 
+// javaEscape keeps control characters out of the source, where a Unicode
+// escape would be read as the character itself.
+func javaEscape(r rune) string {
+	if r < 0x80 {
+		return fmt.Sprintf(`\%03o`, r)
+	}
+	return utf16Escape(r)
+}
+
 func utf16Escape(r rune) string {
 	if r > 0xffff {
 		r -= 0x10000
