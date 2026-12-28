@@ -1278,12 +1278,153 @@ enum ViewPrimitiveChecks {
         precondition(sent.isEmpty, "no drag above dropped: \(sent)")
         host.dispose()
     }
+    // A card board: a place among items, the early placement and its undo,
+    // moving without dragging, and the reading place of a thread.
+    static func checkBoardDrags() {
+        let spans: ([Double], [Double]) = ([40, 90, 140], [80, 130, 180])
+        precondition(MobileDragBoard.index(starts: spans.0, ends: spans.1, position: 59, reversed: false) == 0 &&
+                     MobileDragBoard.index(starts: spans.0, ends: spans.1, position: 61, reversed: false) == 1 &&
+                     MobileDragBoard.index(starts: spans.0, ends: spans.1, position: 9000, reversed: false) == 3 &&
+                     MobileDragBoard.index(starts: [200, 100, 0], ends: [280, 180, 80], position: 150, reversed: true) == 1,
+                     "the middle of an item decides the place, also right to left")
+        let ids = ["a", "b", "c"]
+        precondition(MobileDragBoard.slot(itemIDs: ids, dragID: "a", index: 1) == MobileDragBoard.Slot(index: 1, before: "c", after: "b", same: false), "a place between two items")
+        precondition(MobileDragBoard.slot(itemIDs: ids, dragID: "b", index: 1).same && MobileDragBoard.slot(itemIDs: ids, dragID: "c", index: nil).same &&
+                     !MobileDragBoard.slot(itemIDs: ids, dragID: "x", index: nil).same &&
+                     MobileDragBoard.slot(itemIDs: [], dragID: "x", index: nil) == MobileDragBoard.Slot(index: 0, before: "", after: "", same: false),
+                     "its own place, a node from elsewhere and an empty target")
+        precondition(MobileDragBoard.edgeVelocity(position: 790, low: 0, high: 800, zoneLimit: 64, maxSpeed: 900) > 0 &&
+                     MobileDragBoard.edgeVelocity(position: 10, low: 0, high: 800, zoneLimit: 64, maxSpeed: 900) < 0 &&
+                     MobileDragBoard.edgeVelocity(position: 400, low: 0, high: 800, zoneLimit: 64, maxSpeed: 900) == 0 &&
+                     MobileDragBoard.edgeVelocity(position: 820, low: 0, high: 800, zoneLimit: 64, maxSpeed: 900) == 900 &&
+                     MobileDragBoard.edgeVelocity(position: 900, low: 0, high: 800, zoneLimit: 64, maxSpeed: 900) == 0 &&
+                     MobileDragBoard.edgeSpeed(distance: 16, zone: 64, maxSpeed: 900) > MobileDragBoard.edgeSpeed(distance: 48, zone: 64, maxSpeed: 900),
+                     "edge scrolling is faster nearer the edge and stops away from it")
+        precondition(MobileDragBoard.revealDelta(position: "center", itemTop: 300, itemHeight: 40, viewportHeight: 600) == 20 &&
+                     MobileDragBoard.revealDelta(position: nil, itemTop: 300, itemHeight: 40, viewportHeight: 600) == 300, "top and center")
+        precondition(MobileDragBoard.anchorIndex(tops: [-500, -480, -30, 50, 130], heights: [2000, 1900, 80, 80, 80], viewportHeight: 600) == 3 &&
+                     MobileDragBoard.anchorIndex(tops: [0, 0, 80], heights: [900, 80, 80], viewportHeight: 600) == 1 &&
+                     MobileDragBoard.anchorIndex(tops: [700], heights: [80], viewportHeight: 600) == nil, "the first row that starts in view anchors the place")
+        precondition(MobileDragBoard.scrollKey(id: "", position: nil, highlight: nil, token: nil).isEmpty &&
+                     MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: "1") != MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: "2") &&
+                     MobileDragBoard.scrollKey(id: "r", position: "", highlight: false, token: "") == MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: nil),
+                     "a ScrollTo is new when its value is")
+
+        let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        host.reducesMotion = { true }
+        var sent: [(String, [String: String])] = []
+        host.onAction = { sent.append(($0, $1)) }
+        func card(_ id: String) -> String {
+            #"{"id":"card-\#(id)","kind":"box","accessibilityLabel":"Card \#(id)","style":{"height":40},"gestures":{"draggable":{"payload":"\#(id)","holdDelayMs":350,"snapshotSource":true,"edgeScroll":true,"moveLabel":"Move card"}}}"#
+        }
+        func column(_ id: String, _ cards: [String]) -> String {
+            #"{"id":"column-\#(id)","kind":"vstack","accessibilityLabel":"\#(id)","style":{"width":140,"minHeight":200},"gestures":{"dropTarget":{"action":"move","values":{"column":"\#(id)"},"positions":{"containerId":"cards-\#(id)","beforeLabel":"Drop before this card"}}},"children":[{"kind":"text","text":"\#(id)"},{"id":"cards-\#(id)","kind":"vstack","spacing":10,"children":[\#(cards.map(card).joined(separator: ","))]}]}"#
+        }
+        func board(_ todo: [String], _ done: [String]) -> MobileViewNode {
+            node(#"{"kind":"hstack","spacing":10,"align":"top","children":[\#(column("todo", todo)),\#(column("done", done))]}"#)
+        }
+        host.reconcile(board(["a", "b", "c"], []), components: [])
+        host.layoutIfNeeded()
+        func frame(_ id: String) -> CGRect {
+            guard let found = all(host).first(where: { $0.accessibilityIdentifier == id }) else { fatalError("\(id) must mount") }
+            return found.convert(found.bounds, to: host)
+        }
+        func source(_ id: String) -> MobileViewDragSource {
+            try! JSONDecoder().decode(MobileViewDragSource.self, from: Data(#"{"payload":"\#(id)","holdDelayMs":350,"snapshotSource":true,"edgeScroll":true,"moveLabel":"Move card"}"#.utf8))
+        }
+        func drag(_ id: String, to point: CGPoint, end: UIGestureRecognizer.State = .ended) {
+            guard let view = all(host).first(where: { $0.accessibilityIdentifier == "card-" + id }) else { fatalError("card \(id) must mount") }
+            let start = frame("card-" + id)
+            host.handleDragGesture(src: source(id), view: view, state: .began, pt: CGPoint(x: start.midX, y: start.midY), touches: 1)
+            host.handleDragGesture(src: source(id), view: view, state: .changed, pt: point, touches: 1)
+            host.handleDragGesture(src: source(id), view: view, state: end, pt: point, touches: 1)
+        }
+        // Between b and c: before the middle of c.
+        drag("a", to: CGPoint(x: frame("card-c").midX, y: frame("card-c").minY + 4))
+        precondition(sent.count == 1 && sent[0].0 == "move" &&
+                     sent[0].1 == ["column": "todo", "dragPayload": "a", "dropTarget": "column-todo", "count": "1", "remove": "false", "dropBefore": "card-c", "dropAfter": "card-b"],
+                     "a positional drop names its neighbors: \(sent)")
+        precondition(host.arrangedPlace(ofNode: "card-a") == 1 && host.arrangedPlace(ofNode: "card-b") == 0, "the node sits in its new place while the action runs")
+        // Go's tree is the authority: the same tree puts the node back where Go has it.
+        host.reconcile(board(["a", "b", "c"], []), components: [])
+        host.layoutIfNeeded()
+        precondition(host.arrangedPlace(ofNode: "card-a") == 0 && host.arrangedPlace(ofNode: "card-b") == 1, "the next tree from Go decides the place")
+        // Its own place, from either side, sends nothing.
+        drag("b", to: CGPoint(x: frame("card-b").midX, y: frame("card-b").minY + 2))
+        drag("b", to: CGPoint(x: frame("card-b").midX, y: frame("card-b").maxY - 2))
+        drag("c", to: CGPoint(x: frame("card-c").midX, y: frame("card-c").maxY - 2))
+        precondition(sent.count == 1 && host.arrangedPlace(ofNode: "card-b") == 1, "a drop in place sends nothing: \(sent)")
+        // A cancelled drag drops nothing.
+        drag("a", to: CGPoint(x: frame("card-c").midX, y: frame("card-c").minY + 4), end: .cancelled)
+        precondition(sent.count == 1 && host.arrangedPlace(ofNode: "card-a") == 0, "a cancelled drag moves nothing")
+        // An empty column takes the node with no neighbors; a refused action puts it back.
+        drag("a", to: CGPoint(x: frame("column-done").midX, y: frame("column-done").maxY - 6))
+        precondition(sent.count == 2 && sent[1].1["column"] == "done" && sent[1].1["dropBefore"] == "" && sent[1].1["dropAfter"] == "", "an empty column has no neighbors: \(sent)")
+        precondition(host.arrangedPlace(ofNode: "card-a") == 0 && host.arrangedPlace(ofNode: "card-b") == 0, "the node moved into the empty column")
+        host.actionRejected()
+        precondition(host.arrangedPlace(ofNode: "card-a") == 0 && host.arrangedPlace(ofNode: "card-b") == 1, "a refused move puts the node back")
+        // Without dragging: pick a node up, then drop it before or after an item.
+        host.pickUp(nodeID: "card-c")
+        precondition(host.dropPicked(on: "column-todo", besideID: "card-a", after: false), "the picked-up node drops before an item")
+        precondition(sent.count == 3 && sent[2].1["dragPayload"] == "c" && sent[2].1["dropBefore"] == "card-a" && sent[2].1["dropAfter"] == "" &&
+                     host.arrangedPlace(ofNode: "card-c") == 0, "drop before: \(sent)")
+        host.actionRejected()
+        host.pickUp(nodeID: "card-b")
+        precondition(host.dropPicked(on: "column-todo", besideID: "card-a", after: true) && sent.count == 3, "dropping a node where it is sends nothing")
+        precondition(!host.dropPicked(on: "column-todo", besideID: "card-a", after: true), "nothing stays picked up after a drop")
+        host.pickUp(nodeID: "card-gone")
+        host.reconcile(board(["a", "b"], ["c"]), components: [])
+        host.layoutIfNeeded()
+        precondition(!host.dropPicked(on: "column-todo", besideID: "card-a", after: true) && sent.count == 3, "a picked-up node that left the tree drops nothing")
+        host.dispose()
+
+        // A thread: rows added above the reader, or rows above that change height, leave the visible rows in place.
+        let reader = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+        reader.reducesMotion = { true }
+        func thread(_ first: Int, tall: Int? = nil) -> MobileViewNode {
+            let rows = (first...60).map { #"{"id":"m\#($0)","kind":"box","style":{"height":\#($0 == tall ? 90 : 50)}}"# }.joined(separator: ",")
+            return node(#"{"id":"thread","kind":"scroll","children":[\#(rows)]}"#)
+        }
+        func top(_ id: String) -> CGFloat {
+            guard let found = all(reader).first(where: { $0.accessibilityIdentifier == id }) else { fatalError("\(id) must mount") }
+            return found.convert(found.bounds, to: reader).minY
+        }
+        reader.reconcile(thread(41), components: [])
+        reader.layoutIfNeeded()
+        guard let scroll = reader.primaryVerticalScrollView else { fatalError("the thread must be a scroll view") }
+        scroll.layoutIfNeeded()
+        scroll.contentOffset = CGPoint(x: 0, y: 230)
+        let before = top("m46")
+        precondition(abs(before - 20) < 0.5, "the sixth row starts 20 points into the view, got \(before)")
+        reader.reconcile(thread(21), components: [])
+        reader.layoutIfNeeded()
+        precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y > 1200, "rows added above must leave the visible rows in place: \(top("m46")) at \(scroll.contentOffset.y)")
+        reader.reconcile(thread(21, tall: 30), components: [])
+        reader.layoutIfNeeded()
+        precondition(abs(top("m46") - before) < 0.5, "a row above that changes height must leave them in place: \(top("m46"))")
+        // ScrollTo: the center, the top, and an ID that is not there.
+        precondition(reader.reveal(nodeID: "m35", position: "center", highlight: true, tint: nil) && abs(top("m35") + 25 - 150) < 1, "center: \(top("m35"))")
+        precondition(reader.reveal(nodeID: "m50", position: nil, highlight: false, tint: nil) && abs(top("m50")) < 1, "top: \(top("m50"))")
+        let unmoved = scroll.contentOffset
+        precondition(!reader.reveal(nodeID: "missing", position: nil, highlight: true, tint: nil) && scroll.contentOffset == unmoved, "an ID that is not on the screen moves nothing")
+        // At the very top new rows show, unless they are an earlier page.
+        scroll.contentOffset = .zero
+        reader.reconcile(thread(11), components: [])
+        reader.layoutIfNeeded()
+        precondition(scroll.contentOffset.y == 0, "at the top a new first row shows")
+        reader.keepsPlaceAtTop = true
+        reader.reconcile(thread(1), components: [])
+        reader.layoutIfNeeded()
+        precondition(abs(top("m11")) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11"))")
+        reader.dispose()
+    }
     static func main() {
         checkDrawOverlay()
         checkScrollViews()
         checkButtonPadding(mirrored: false)
         checkButtonPadding(mirrored: true)
         checkDragHoldAndExtract()
+        checkBoardDrags()
         let host = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 390, height: 1600))
         host.reducesMotion = { true }
         var sent: [(String, [String: String])] = []

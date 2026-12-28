@@ -1425,6 +1425,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         super.viewDidAppear(animated)
         applyTheme(allowSharedChrome: true)
         liveVisible = true
+        yieldAutoScrollToScrollTarget()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true {
             didInitialAutoScroll = true
             scrollContentToBottom(animated: false)
@@ -1445,6 +1446,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if let scroll = activeScrollView {
             syncComposerScrollViewportIfNeeded(scroll)
         }
+        yieldAutoScrollToScrollTarget()
         if !didInitialAutoScroll, screen.composer?.autoScroll == true,
            let scroll = activeScrollView, scroll.bounds.height > 0 {
             // The content is laid out after this pass. Without it the first scroll waits for viewDidAppear.
@@ -1454,7 +1456,100 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 pinComposerScroll(scroll, animated: false)
             }
         }
+        settleReadingPlace()
         observeViewport()
+    }
+
+    // MARK: - Opening at an item and loading earlier content
+
+    private var appliedScrollKey = ""
+    private var firedEarlierPage = ""
+    private var earlierRetryAt: CFTimeInterval = 0
+    private var earlierObservation: NSKeyValueObservation?
+    private weak var earlierObserved: UIScrollView?
+
+    private var scrollTargetKey: String {
+        MobileDragBoard.scrollKey(id: screen.scrollTo?.id, position: screen.scrollTo?.position,
+                                  highlight: screen.scrollTo?.highlight, token: screen.scrollTo?.token)
+    }
+
+    /// True when ScrollTo holds a value this screen has not scrolled to yet.
+    private var hasNewScrollTarget: Bool {
+        let key = scrollTargetKey
+        return !key.isEmpty && key != appliedScrollKey
+    }
+
+    /// A screen that names an item to open at does not also open at its newest content.
+    private func yieldAutoScrollToScrollTarget() {
+        guard hasNewScrollTarget else { return }
+        didInitialAutoScroll = true
+        composerAutoScrollPending = false
+        composerFollowsBottom = false
+    }
+
+    /// After a layout pass: honor a new ScrollTo and ask for an earlier page
+    /// when the reader is near the top. The same ScrollTo on a refresh, and an
+    /// ID that is not on the screen, move nothing.
+    private func settleReadingPlace() {
+        viewTreeHost?.keepsPlaceAtTop = screen.loadEarlier != nil
+        guard let scroll = activeScrollView, scroll.bounds.height > 0, view.window != nil else { return }
+        let key = scrollTargetKey
+        if key != appliedScrollKey {
+            appliedScrollKey = key
+            if let target = screen.scrollTo, !key.isEmpty {
+                composerFollowsBottom = false
+                revealScrollTarget(target)
+            }
+        }
+        watchEarlier(scroll)
+        checkLoadEarlier()
+    }
+
+    private func revealScrollTarget(_ target: MobileScrollTo) {
+        if let table, let location = screen.list?.location(ofRowID: target.id) {
+            table.layoutIfNeeded()
+            let indexPath = IndexPath(row: location.row, section: location.section)
+            table.scrollToRow(at: indexPath, at: target.position == "center" ? .middle : .top, animated: false)
+            if target.highlight == true {
+                table.layoutIfNeeded()
+                if let cell = table.cellForRow(at: indexPath) {
+                    MobileViewTreeHost.flashHighlight(cell.contentView, tint: view.tintColor, reduceMotion: UIAccessibility.isReduceMotionEnabled)
+                }
+            }
+            return
+        }
+        viewTreeHost?.reveal(nodeID: target.id, position: target.position, highlight: target.highlight == true, tint: view.tintColor)
+    }
+
+    private func watchEarlier(_ scroll: UIScrollView) {
+        guard screen.loadEarlier != nil else {
+            earlierObservation = nil
+            earlierObserved = nil
+            return
+        }
+        guard earlierObserved !== scroll else { return }
+        earlierObserved = scroll
+        earlierObservation = scroll.observe(\.contentOffset, options: [.new]) { [weak self] _, _ in
+            self?.checkLoadEarlier()
+        }
+    }
+
+    /// Runs LoadEarlier once for each page while the reader is near the top;
+    /// a refused run may try again after a pause.
+    private func checkLoadEarlier() {
+        guard let hook = screen.loadEarlier, let page = hook.page, !page.isEmpty, !hook.action.isEmpty,
+              liveVisible, view.window != nil, let scroll = activeScrollView, scroll.bounds.height > 0 else { return }
+        let now = CACurrentMediaTime()
+        if page == firedEarlierPage, earlierRetryAt == 0 || now < earlierRetryAt { return }
+        guard scroll.contentOffset.y + scroll.adjustedContentInset.top <= CGFloat(MobileDragBoard.earlierThreshold),
+              !busy, !navigationBlocked, !listLoading, presentedViewController == nil else { return }
+        firedEarlierPage = page
+        earlierRetryAt = 0
+        var values = hook.values ?? [:]
+        values["earlierPage"] = page
+        perform(hook.action, extraValues: values) { [weak self] accepted in
+            if !accepted { self?.earlierRetryAt = CACurrentMediaTime() + 2 }
+        }
     }
 
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
@@ -3703,6 +3798,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             composerAutoScrollPending = false
             return false
         }
+        if hasNewScrollTarget {
+            yieldAutoScrollToScrollTarget()
+            return false
+        }
         if composerAutoScrollPending {
             composerAutoScrollPending = false
             didInitialAutoScroll = true
@@ -4833,6 +4932,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
         queuedViewActions.removeAll()
+        // A node dropped at a new place goes back when its action is refused or fails.
+        viewTreeHost?.actionRejected()
         pendingFocusRowID = nil
         if error.outcomeUnknown { operationUnconfirmed = true }
         let message = failureMessage(error, editor: editor)
