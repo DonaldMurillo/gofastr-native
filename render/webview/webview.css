@@ -301,6 +301,11 @@
 [data-gfw-screen] .gfw-anim-fade-out { animation: gfw-fadeout .35s ease-out forwards; }
 [data-gfw-screen] .gfw-anim-spring { animation: gfw-spring .32s cubic-bezier(.22, 1.25, .36, 1); }
 [data-gfw-screen] .gfw-flash-wash { position: absolute; inset: 0; pointer-events: none; border-radius: inherit; animation: gfw-flash-wash 220ms ease-out forwards; }
+/* The ScrollTo tint lies over the item, so an opaque child cannot hide it. */
+@keyframes gfw-scroll-highlight { 0%, 55% { opacity: 1; } 100% { opacity: 0; } }
+[data-gfw-screen] [data-gfw-scroll-highlight] { position: relative; }
+[data-gfw-screen] [data-gfw-scroll-highlight]::after { content: ""; position: absolute; inset: 0; z-index: 2; pointer-events: none; border-radius: inherit; background: color-mix(in srgb, var(--color-primary, #2F6FED) 24%, transparent); animation: gfw-scroll-highlight 1.5s ease-out both; }
+@media (prefers-reduced-motion: reduce) { [data-gfw-screen] [data-gfw-scroll-highlight]::after { animation: none; } }
 [data-gfw-screen] [data-gfw-drop-hover] { outline: 3px solid var(--gfw-drop-tint, #7AE038); outline-offset: -3px; }
 [data-gfw-screen] [data-gfw-drop-hover="remove"] { outline-color: #E53935; }
 /* Keyboard and screen-reader actions for group hosts: hidden until focused. */

@@ -239,6 +239,8 @@ type clientConfig struct {
 	ActiveTab           string                `json:"activeTab,omitempty"`
 	Live                *nativeui.Live        `json:"live,omitempty"`
 	Composer            *nativeui.Composer    `json:"composer,omitempty"`
+	ScrollTo            *nativeui.ScrollTo    `json:"scrollTo,omitempty"`
+	LoadEarlier         *nativeui.LoadEarlier `json:"loadEarlier,omitempty"`
 }
 
 func (renderer *Renderer) pageActions(screen nativeui.Screen) (mobileui.Page, []nativeui.Action, string) {
@@ -304,7 +306,7 @@ func (renderer *Renderer) markup(ctx context.Context, screen nativeui.Screen, fa
 		attachments = attachmentList(screen.Attachments)
 	}
 	config := clientConfig{Root: renderer.screens.Root(), Route: screen.Route, Routes: renderer.screens.Routes(),
-		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Composer: screen.Composer, Extensions: renderer.extensions,
+		List: screen.List, Table: screen.Table, Progress: screen.Progress, RichText: screen.RichText, Tabs: screen.Tabs, ActiveTab: screen.ActiveTab, Live: screen.Live, Composer: screen.Composer, ScrollTo: screen.ScrollTo, LoadEarlier: screen.LoadEarlier, Extensions: renderer.extensions,
 		ComponentExtensions: renderer.componentExtensions, Components: screen.Components, DefaultAction: defaultAction}
 	if renderer.mapTiles != nil {
 		config.ComponentOptions = map[string]any{mapsComponent: renderer.mapTiles}
