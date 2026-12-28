@@ -103,6 +103,7 @@ func Start(dataDir string) error {
 	observations.lifecycle, _ = events.SubscribeLifecycle()
 	observations.network, _ = events.SubscribeNetwork()
 	observations.locale, _ = events.SubscribeLocale()
+	fileSender.follow(events, dataDir)
 	screens, runtime, appEvents, stateDir = app, r, events, dataDir
 	return nil
 }
@@ -386,6 +387,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 			{ID: "sign-in", Title: "Native sign-in", Destination: "/features/sign-in"},
 			{ID: "refresh", Title: "Background refresh", Destination: "/features/refresh"},
 			{ID: "push", Title: "Push notifications", Destination: "/features/push"},
+			{ID: "send-file", Title: "Send a file to a device", Destination: sendFilePath},
 		}
 		if goruntime.GOOS == "android" || goruntime.GOOS == "ios" {
 			rows = append(rows, nativeui.Row{ID: "links", Title: "Web links", Destination: "/features/links"})
@@ -432,6 +434,7 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 		}},
 		networkRoute,
 		handoffRoute(),
+		sendFileRoute(),
 		localeRoute,
 		device,
 		deviceRoute("/features/inbox", "Shared inbox", "Share text or files from another app, then choose Read next. Read does not consume it. Discard removes only the reviewed share.", []nativeui.Action{

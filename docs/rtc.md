@@ -442,3 +442,5 @@ state := call.State() // phase, peers, who speaks, and why a device is not in us
   device that has not answered by then is closed as soon as it does. After
   `Close`, no sound is sent or played.
 - Do not link it into a phone app. It brings its own WebRTC stack.
+
+To send files in a room, see [sending files straight between devices](rtc-files.md).

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 )
@@ -17,6 +18,20 @@ type StreamInfo = filebridge.Info
 
 // ErrRevoked is returned when a closed handle or its reader is used.
 var ErrRevoked = filebridge.ErrRevoked
+
+// NewHandle makes a handle for a file the app already has on disk, such as
+// one it received, so that it can be shared or exported without a second
+// copy. The handle owns file and closes it. The app must not change or
+// remove the file's bytes while the handle is open.
+func NewHandle(file *os.File, name, mediaType string) (*Handle, error) {
+	if err := validateMetadata(name, mediaType); err != nil {
+		if file != nil {
+			_ = file.Close()
+		}
+		return nil, err
+	}
+	return filebridge.NewHandle(file, name, mediaType)
+}
 
 // MaxStreamBytes is the default combined byte ceiling for bounded streamed file
 // transfers such as streamed outgoing shares.

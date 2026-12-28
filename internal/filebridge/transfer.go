@@ -41,6 +41,26 @@ type blob struct {
 	watchers    map[uint64]func()
 }
 
+// NewHandle wraps an open file as a snapshot handle, without copying it. The
+// handle owns file and closes it. The caller keeps the file's bytes as they
+// are while the handle is open.
+func NewHandle(file *os.File, name, mediaType string) (*Handle, error) {
+	if file == nil {
+		return nil, ErrUnavailable
+	}
+	stat, err := file.Stat()
+	if err != nil || !stat.Mode().IsRegular() {
+		_ = file.Close()
+		return nil, errTransfer
+	}
+	var rawID [16]byte
+	if _, err := rand.Read(rawID[:]); err != nil {
+		_ = file.Close()
+		return nil, errTransfer
+	}
+	return &Handle{info: Info{Name: name, MediaType: mediaType, Size: stat.Size()}, blob: &blob{id: hex.EncodeToString(rawID[:]), file: file}}, nil
+}
+
 // HandleID returns the opaque process-local identifier for an imported handle,
 // or "" if the handle is nil or uninitialized.
 func HandleID(h *Handle) string {
