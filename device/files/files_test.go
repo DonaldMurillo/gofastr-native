@@ -492,3 +492,61 @@ func TestStreamExportValidate(t *testing.T) {
 		}
 	}
 }
+
+func TestNewHandleWrapsAFileWithoutCopyingIt(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "received.bin")
+	if err := os.WriteFile(path, []byte("twelve bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	open := func() *os.File {
+		file, err := os.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	handle, err := NewHandle(open(), "received.bin", "application/octet-stream")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info := handle.Info(); info.Name != "received.bin" || info.Size != 12 {
+		t.Fatalf("info %+v", info)
+	}
+	for range 2 {
+		reader, err := handle.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(reader)
+		reader.Close()
+		if string(data) != "twelve bytes" {
+			t.Fatalf("read %q", data)
+		}
+	}
+	if err := handle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := handle.Open(); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("a closed handle opened: %v", err)
+	}
+	// A refused file is closed, so the caller can remove it on every system.
+	for _, bad := range []struct{ name, kind string }{{"../up.bin", "text/plain"}, {"a.bin", "nonsense"}} {
+		file := open()
+		if _, err := NewHandle(file, bad.name, bad.kind); err == nil {
+			t.Errorf("NewHandle(%q, %q) gave no error", bad.name, bad.kind)
+		}
+		if _, err := file.Stat(); err == nil {
+			t.Errorf("NewHandle(%q, %q) left the file open", bad.name, bad.kind)
+		}
+	}
+	if _, err := NewHandle(nil, "a.bin", "text/plain"); err == nil {
+		t.Error("NewHandle(nil) gave no error")
+	}
+	directory, err := os.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewHandle(directory, "a.bin", "text/plain"); err == nil {
+		t.Error("a folder became a handle")
+	}
+}
