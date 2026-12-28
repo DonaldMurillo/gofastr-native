@@ -1416,7 +1416,7 @@ enum ViewPrimitiveChecks {
         let first = top("m11")
         reader.reconcile(thread(1), components: [])
         reader.layoutIfNeeded()
-        precondition(abs(top("m11") - first) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11"))")
+        precondition(abs(top("m11") - first) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11")) from \(first) at \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
         reader.dispose()
     }
     static func main() {
