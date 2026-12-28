@@ -33,6 +33,10 @@ import android.widget.LinearLayout;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -41,6 +45,32 @@ import java.util.function.Consumer;
  */
 final class BlockEditorMedia {
     private BlockEditorMedia() {}
+
+    // A loader or uploader may wait for as long as the app lets it. Such work
+    // has threads of its own, so it cannot hold up the renderer's saves, and a
+    // cancellation never waits behind the work it is meant to end.
+    private static final ExecutorService WORK = pool(BlockEditorCore.MAX_PICTURE_LOADS + 2, "gofastr-blockeditor-pictures");
+    private static final ExecutorService CANCELS = pool(1, "gofastr-blockeditor-cancel");
+
+    private static ExecutorService pool(int threads, String name) {
+        ThreadPoolExecutor pool = new ThreadPoolExecutor(threads, threads, 30, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), work -> {
+            Thread thread = new Thread(work, name);
+            thread.setDaemon(true);
+            return thread;
+        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    /** Runs a picture load or upload off the main thread. */
+    static void work(Runnable work) {
+        WORK.execute(work);
+    }
+
+    /** Runs a cancellation, which returns at once, apart from the work it ends. */
+    static void cancel(Runnable work) {
+        CANCELS.execute(work);
+    }
 
     /** A picked photo as it is sent: a JPEG the right way up, without the data a camera adds. */
     static final class Prepared {

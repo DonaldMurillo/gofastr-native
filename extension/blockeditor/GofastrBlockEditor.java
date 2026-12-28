@@ -1645,7 +1645,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 final int limit = Math.min(BlockEditorCore.MAX_PICTURE_SHOWN_DIMENSION, Math.max(screen.widthPixels, screen.heightPixels));
                 pictureLoads++;
                 pictureRequests.put(address, request);
-                host.execute(() -> {
+                BlockEditorMedia.work(() -> {
                     Bitmap bitmap = null;
                     boolean none = false;
                     try {
@@ -1683,7 +1683,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             pictureLoads = 0;
             final List<String> running = new ArrayList<>(pictureRequests.values());
             if (!running.isEmpty() && !session.isEmpty()) {
-                host.execute(() -> {
+                BlockEditorMedia.cancel(() -> {
                     for (String request : running) bridge.cancelPicture(session, request);
                 });
             }
@@ -1943,7 +1943,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             final byte[] ready = upload.jpeg;
             final String readyName = upload.name;
             final ContentResolver resolver = host.activity().getContentResolver();
-            host.execute(() -> {
+            BlockEditorMedia.work(() -> {
                 String result = "";
                 try {
                     byte[] jpeg = ready;
@@ -2014,7 +2014,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             upload.hold = null;
             final String session = doc == null ? "" : doc.pictureSession;
             final String request = upload.request;
-            if (!session.isEmpty() && !request.isEmpty()) host.execute(() -> bridge.cancelPicture(session, request));
+            if (!session.isEmpty() && !request.isEmpty()) BlockEditorMedia.cancel(() -> bridge.cancelPicture(session, request));
             if (removeEmpty && block.text.isEmpty() && blocks.remove(block)) {
                 if (blocks.isEmpty()) blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
                 rebuildBlocks(-1, -1);
@@ -2032,7 +2032,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 upload.ended = true;
                 upload.hold = null;
                 final String request = upload.request;
-                if (!session.isEmpty() && !request.isEmpty()) host.execute(() -> bridge.cancelPicture(session, request));
+                if (!session.isEmpty() && !request.isEmpty()) BlockEditorMedia.cancel(() -> bridge.cancelPicture(session, request));
                 if (entry.getKey().text.isEmpty() && blocks.remove(entry.getKey())) fewer = true;
             }
             uploads.clear();

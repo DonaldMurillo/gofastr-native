@@ -3116,7 +3116,10 @@ func testJPEG(tb testing.TB, width, height int) []byte {
 	}
 	out := append([]byte{0xff, 0xd8}, segment(0xe1, exif)...)
 	out = append(out, segment(0xfe, comment)...)
-	return append(out, buf.Bytes()[2:]...)
+	body := buf.Bytes()[2 : buf.Len()-2]
+	// A comment behind the picture data, and bytes behind the end, are metadata too.
+	out = append(append(out, body...), segment(0xfe, []byte("late note at home"))...)
+	return append(out, 0xff, 0xd9, 'G', 'P', 'S')
 }
 
 func testPNG(tb testing.TB, width, height int) []byte {
