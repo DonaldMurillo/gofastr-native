@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	_ "golang.org/x/image/webp" // Registers the WebP header reader for checkPicture.
@@ -44,6 +45,12 @@ const (
 	// MaxPictureUploads bounds the uploads of one session that run at once.
 	// One more is refused.
 	MaxPictureUploads = 4
+	// MaxPictureLoadTime is how long a PictureLoader may take, its wait for a
+	// turn included, before its context is cancelled.
+	MaxPictureLoadTime = time.Minute
+	// MaxPictureUploadTime is how long a PictureUploader may take before its
+	// context is cancelled.
+	MaxPictureUploadTime = 5 * time.Minute
 )
 
 // ErrNoPicture is what a PictureLoader returns for an address it does not
@@ -195,6 +202,10 @@ func pictureFailed(status int, message string) error {
 // begin registers a load or upload under its request ID. The returned function
 // ends it.
 func beginPicture(session, request string, upload bool) (*pictureSession, context.Context, func(), error) {
+	limit := MaxPictureLoadTime
+	if upload {
+		limit = MaxPictureUploadTime
+	}
 	if !validPictureSession(session) || !validRevision(request) {
 		return nil, nil, nil, pictureFailed(http.StatusBadRequest, "invalid picture request")
 	}
@@ -216,7 +227,7 @@ func beginPicture(session, request string, upload bool) (*pictureSession, contex
 		}
 		entry.uploads++
 	}
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	entry.running[request] = cancel
 	return entry, ctx, func() {
 		cancel()
@@ -342,12 +353,16 @@ func uploadPicture(session, request, name string, data []byte) (UploadedPicture,
 	if !validPictureName(name) {
 		return UploadedPicture{}, pictureFailed(http.StatusBadRequest, "invalid picture name")
 	}
-	mediaType, _, _, err := checkPicture(data, MaxPictureUploadBytes)
+	mediaType, width, height, err := checkPicture(data, MaxPictureUploadBytes)
 	if err != nil {
 		return UploadedPicture{}, err
 	}
 	if mediaType != "image/jpeg" {
 		return UploadedPicture{}, pictureFailed(http.StatusUnsupportedMediaType, "picture is not a JPEG file")
+	}
+	// The header tells the size, so a picture over the bound is never decoded.
+	if width > MaxPictureUploadDimension || height > MaxPictureUploadDimension {
+		return UploadedPicture{}, pictureFailed(http.StatusRequestEntityTooLarge, "picture is too large")
 	}
 	clean, err := stripJPEGMetadata(data)
 	if err != nil {

@@ -1851,6 +1851,10 @@ func runChecks(_ e: EditorDriver) {
     check(locked { asked.isEmpty }, "nothing is loaded without a session")
     check(e.texts == ["Text"], "pictures and tables are not text blocks, got \(e.texts)")
     check(shown("gofastr.blockeditor.picture.replace").isEmpty, "no replace without an uploader")
+    // Without an uploader a picture on the clipboard is not offered for pasting.
+    UIPasteboard.general.image = UIImage(data: png(3000, 1500))
+    e.focus(0, cursor: 0)
+    check(!e.areas[0].canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil), "no paste of a picture without an uploader")
     // Untouched pictures and tables are saved byte for byte.
     e.type("!", in: 0)
     e.save(answer: "{\"ok\":true}")
@@ -1894,7 +1898,12 @@ func runChecks(_ e: EditorDriver) {
     }
     e.settle()
     check(cell(3, 0)?.isFirstResponder == true && cell(3, 2) != nil, "Next after the last cell adds a row")
-    write("new", 3, 0)
+    // Text that is still being composed is kept when a button changes the table.
+    cell(3, 0)?.setMarkedText("new", selectedRange: NSRange(location: 3, length: 0))
+    check(cell(3, 0)?.markedTextRange != nil, "the cell must be composing")
+    e.tap("gofastr.blockeditor.table.add_row")
+    e.settle()
+    check(cell(4, 0)?.isFirstResponder == true && cell(3, 0)?.text == "new", "composed text survives Add row, got \(String(describing: cell(3, 0)?.text))")
     check(cell(1, 1)?.becomeFirstResponder() == true, "a middle cell must take focus")
     e.tap("gofastr.blockeditor.table.add_column")
     e.settle()
@@ -1903,13 +1912,14 @@ func runChecks(_ e: EditorDriver) {
     e.settle()
     e.window.endEditing(true)
     e.save(answer: "{\"ok\":true}")
-    let clean = "| a | b |  | c \\| d |\n| --- | :---: | --- | --- |\n| last |  |  |  |\n| new |  |  |  |"
+    let clean = "| a | b |  | c \\| d |\n| --- | :---: | --- | --- |\n| last |  |  |  |\n| new |  |  |  |\n|  |  |  |  |"
     check(e.saves.last?.markdown == source.replacingOccurrences(of: table, with: clean) + "\n\nAdded elsewhere.", "edited table: \(String(describing: e.saves.last?.markdown))")
 
     // A pasted picture is sent as a JPEG of at most 2048 pixels, and written only once it has an address.
     locked { holds = true }
     UIPasteboard.general.image = UIImage(data: png(3000, 1500))
     e.focus(0, cursor: 0)
+    check(e.areas[0].canPerformAction(#selector(UIResponderStandardEditActions.paste(_:)), withSender: nil), "a picture can be pasted with an uploader")
     e.areas[0].paste(nil)
     e.wait("the pasted picture must be sent") { locked { sent.count } == 1 }
     check(labels().count == 4 && labels()[1].hasPrefix("Picture: no description"), "the new block stands below the text, got \(labels())")

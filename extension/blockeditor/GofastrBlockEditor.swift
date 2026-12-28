@@ -2451,12 +2451,14 @@ private final class GofastrBlockTextView: UITextView {
     var onBackspaceAtStart: (() -> Void)?
     var onAtomicTokenDelete: ((NSRange) -> Bool)?
     /// Takes a picture from the clipboard. It returns whether it added it.
-    var onPastePicture: ((Data) -> Bool)?
+    var onPastePicture: ((UIImage) -> Bool)?
+    /// Whether the document takes pictures now.
+    var canPastePicture: (() -> Bool)?
     private let placeholderLabel = UILabel()
 
-    /// A picture on the clipboard, unless text came with it.
+    /// A picture on the clipboard that the document takes, unless text came with it.
     private var hasPictureToPaste: Bool {
-        onPastePicture != nil && UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings
+        canPastePicture?() == true && UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
@@ -2465,8 +2467,7 @@ private final class GofastrBlockTextView: UITextView {
     }
 
     override func paste(_ sender: Any?) {
-        if hasPictureToPaste, let data = UIPasteboard.general.image?.jpegData(compressionQuality: 0.95),
-           onPastePicture?(data) == true {
+        if hasPictureToPaste, let image = UIPasteboard.general.image, onPastePicture?(image) == true {
             return
         }
         super.paste(sender)
@@ -3456,6 +3457,8 @@ private final class GofastrPictureUpload {
     var preview: UIImage?
     var jpeg: Data?
     var source: Data?
+    /// A picture from the clipboard that has no bytes yet.
+    var pasted: UIImage?
     var name = "picture.jpg"
     var request = ""
     private let lock = NSLock()
@@ -3857,6 +3860,8 @@ private final class GofastrPicturePickerDelegate: NSObject, PHPickerViewControll
 private final class GofastrTableCellField: UITextField {
     var row = 0
     var column = 0
+    /// The last text of the field that was within the size of a cell.
+    var fitting = ""
 
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 8, dy: 6) }
     override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 8, dy: 6) }
@@ -3987,6 +3992,7 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
                 field.row = r
                 field.column = c
                 field.text = table.cell(r, c)
+                field.fitting = table.cell(r, c)
                 field.font = r == 0 ? UIFont.systemFont(ofSize: 16, weight: .semibold) : GofastrInlineStyler.baseFont(for: .paragraph)
                 field.textColor = .label
                 field.backgroundColor = r == 0 ? .secondarySystemFill : .clear
@@ -4062,40 +4068,55 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
     }
 
     private func addRow() {
+        commitEditing()
         let at = place()
         if table.addRow(at: at.row) { changed(focus: at.row + 1, 0, said: "Row added") }
     }
 
     private func addColumn() {
+        commitEditing()
         let at = place()
         if table.addColumn(at: at.column + 1) { changed(focus: at.row, at.column + 1, said: "Column added") }
     }
 
     private func deleteRow() {
+        commitEditing()
         let at = place()
         if table.deleteRow(at.row) { changed(focus: min(at.row, table.rows.count), at.column, said: "Row deleted") }
     }
 
     private func deleteColumn() {
+        commitEditing()
         let at = place()
         if table.deleteColumn(at.column) { changed(focus: at.row, min(at.column, table.columns - 1), said: "Column deleted") }
     }
 
     private func align(_ key: String) {
+        commitEditing()
         let at = place()
         table.align[at.column] = key
         changed(focus: at.row, at.column, said: "Column \(at.column + 1) alignment changed")
     }
 
     @objc private func cellChanged(_ sender: UITextField) {
-        guard let field = sender as? GofastrTableCellField, field.markedTextRange == nil,
+        store(sender, final: sender.markedTextRange == nil)
+    }
+
+    /// Stores what a field shows, text that is still being composed included,
+    /// so nothing typed is lost when the table is redrawn or the editor closes.
+    /// Only text that is final is held to the size of a cell.
+    private func store(_ sender: UITextField, final: Bool) {
+        guard let field = sender as? GofastrTableCellField,
               field.row <= table.rows.count, field.column < table.columns else { return }
-        let text = field.text ?? ""
-        guard text.utf8.count <= GofastrBlockTable.maximumCellBytes, !text.contains("\n") else {
-            // A cell over the limit keeps its text.
-            field.text = table.cell(field.row, field.column)
-            return
+        var text = (field.text ?? "").replacingOccurrences(of: "\n", with: " ")
+        if text.utf8.count <= GofastrBlockTable.maximumCellBytes {
+            field.fitting = text
+        } else if final {
+            // A cell over the limit goes back to the last text that fit.
+            text = field.fitting
+            field.text = text
         }
+        guard text != table.cell(field.row, field.column) else { return }
         table.setCell(field.row, field.column, text)
         if field.row == 0 {
             for r in fields.indices.dropFirst() { fields[r][field.column].accessibilityLabel = table.cellLabel(r, field.column) }
@@ -4109,6 +4130,7 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         // Shift+Tab in the first cell stays there.
         guard next >= 0 else { return }
         if next >= fields.count * table.columns {
+            commitEditing()
             if table.addRow(at: table.rows.count) { changed(focus: table.rows.count, 0, said: "Row added") }
             return
         }
@@ -4124,8 +4146,13 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
 
     func textFieldDidEndEditing(_ textField: UITextField) {
         // A composition that ended with the focus is text now.
-        cellChanged(textField)
+        store(textField, final: true)
         onBlur?()
+    }
+
+    /// Takes over what the focused cell shows before the table changes shape or the editor closes.
+    func commitEditing() {
+        if let field = editingField() { store(field, final: true) }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -4175,7 +4202,8 @@ private final class GofastrBlockRowView: UIView {
     private var onBackspaceAtStart: () -> Void
     private var onAtomicTokenDelete: (NSRange) -> Bool
     private let tokens: () -> [GofastrBlockEditorToken]
-    private let onPastePicture: (Data) -> Bool
+    private let onPastePicture: (UIImage) -> Bool
+    private let canPastePicture: () -> Bool
     /// The view of a picture or table block.
     private let customContent: (GofastrEditorBlock) -> UIView?
 
@@ -4192,11 +4220,13 @@ private final class GofastrBlockRowView: UIView {
         onBackspaceAtStart: @escaping () -> Void,
         onAtomicTokenDelete: @escaping (NSRange) -> Bool,
         tokens: @escaping () -> [GofastrBlockEditorToken],
-        onPastePicture: @escaping (Data) -> Bool = { _ in false },
+        onPastePicture: @escaping (UIImage) -> Bool = { _ in false },
+        canPastePicture: @escaping () -> Bool = { false },
         customContent: @escaping (GofastrEditorBlock) -> UIView? = { _ in nil }
     ) {
         self.tokens = tokens
         self.onPastePicture = onPastePicture
+        self.canPastePicture = canPastePicture
         self.customContent = customContent
         self.blockID = block.id
         self.kind = block.kind
@@ -4325,6 +4355,7 @@ private final class GofastrBlockRowView: UIView {
         tv.onBackspaceAtStart = onBackspaceAtStart
         tv.onAtomicTokenDelete = onAtomicTokenDelete
         tv.onPastePicture = editable ? onPastePicture : nil
+        tv.canPastePicture = editable ? canPastePicture : nil
         tv.accessibilityIdentifier = "gofastr.blockeditor.block.\(block.kind.rawValue)"
         tv.accessibilityLabel = block.kind.menuTitle
         if block.kind == .heading1 || block.kind == .heading2 || block.kind == .heading3 {
@@ -4850,6 +4881,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
         let modeChanged = next.isReadOnly != document.isReadOnly
         let sessionChanged = (next.saveSession ?? "") != (document.saveSession ?? "")
+        if !sameDocument || modeChanged { tableViews.values.forEach { $0.commitEditing() } }
 
         if !sameDocument || modeChanged || (next.saveSession ?? "").isEmpty {
             leaveText()
@@ -5048,6 +5080,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     func dispose() {
         guard !disposed else { return }
+        // Text that is still being composed in a table cell is part of what is left.
+        tableViews.values.forEach { $0.commitEditing() }
         leaveText()
         // An upload that still runs ends here: its picture is not added.
         let pictures = document.pictureSession ?? ""
@@ -5468,7 +5502,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 self?.deleteTokenRange(blockID: block.id, range: tokenRange) ?? false
             },
             tokens: { [weak self] in self?.document.tokens ?? [] },
-            onPastePicture: { [weak self] data in self?.pastePicture(blockID: block.id, data: data) ?? false },
+            onPastePicture: { [weak self] image in self?.pastePicture(blockID: block.id, image: image) ?? false },
+            canPastePicture: { [weak self] in self?.document.canAddPictures ?? false },
             customContent: { [weak self] current in self?.customContent(for: current) }
         )
     }
@@ -5754,8 +5789,12 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func pickPicture(_ use: @escaping (Data, String?) -> Void) {
         guard !disposed, document.canAddPictures, let presenter = nearestViewController(),
               presenter.presentedViewController == nil else { return }
+        let id = document.id
+        let session = document.pictureSession
         let delegate = GofastrPicturePickerDelegate { [weak self] data, name in
-            guard let self, !self.disposed, self.document.canAddPictures else { return }
+            // A picture picked for another document, or another session, is not added here.
+            guard let self, !self.disposed, self.document.canAddPictures,
+                  self.document.id == id, self.document.pictureSession == session else { return }
             use(data, name)
         }
         picturePicker = delegate
@@ -5790,7 +5829,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     /// Puts a new picture block at an index, or in place of an empty block, and starts sending it.
-    private func addPicture(_ data: Data, name: String?, at index: Int, inPlaceOf place: UUID? = nil) {
+    private func addPicture(_ data: Data?, pasted: UIImage? = nil, name: String?, at index: Int, inPlaceOf place: UUID? = nil) {
         guard !disposed, document.canAddPictures else { return }
         var at = min(max(0, index), blocks.count)
         if let place, let found = blocks.firstIndex(where: { $0.id == place }),
@@ -5804,21 +5843,22 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let block = GofastrEditorBlock(kind: .picture, text: "")
         insertRowInPlace(block: block, at: at, focus: false)
         pruneCustomViews()
-        startUpload(block.id, source: data, name: name)
+        startUpload(block.id, source: data, pasted: pasted, name: name)
         updateDirtyStatus()
     }
 
-    private func pastePicture(blockID: UUID, data: Data) -> Bool {
+    private func pastePicture(blockID: UUID, image: UIImage) -> Bool {
         guard !disposed, document.canAddPictures, let idx = blocks.firstIndex(where: { $0.id == blockID }) else { return false }
-        // A pasted picture becomes a block below the one typed in.
-        addPicture(data, name: nil, at: idx + 1)
+        // A pasted picture becomes a block below the one typed in. It is encoded off the main thread.
+        addPicture(nil, pasted: image, name: nil, at: idx + 1)
         return true
     }
 
-    private func startUpload(_ id: UUID, source: Data, name: String?) {
+    private func startUpload(_ id: UUID, source: Data?, pasted: UIImage? = nil, name: String?) {
         endUpload(id, removeEmpty: false)
         let upload = GofastrPictureUpload()
         upload.source = source
+        upload.pasted = pasted
         upload.name = GofastrBlockPictureRules.name(name)
         uploads[id] = upload
         runUpload(id, upload)
@@ -5831,19 +5871,22 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let request = upload.request
         let ready = upload.jpeg
         let source = upload.source
+        let pasted = upload.pasted
         let name = upload.name
         guard let session = document.pictureSession, let send = GofastrBlockEditorComponent.bridge?.uploadPicture else {
             finishUpload(id, upload, request: request, answer: "")
             return
         }
         Self.pictureWork.async { [weak self] in
-            let prepared = ready == nil ? source.flatMap({ GofastrPictureCodec.prepare($0) }) : nil
+            let bytes = ready == nil ? (source ?? pasted?.jpegData(compressionQuality: 0.95)) : nil
+            let prepared = bytes.flatMap({ GofastrPictureCodec.prepare($0) })
             if let prepared {
                 DispatchQueue.main.async {
                     guard let self, self.uploads[id] === upload else { return }
                     upload.jpeg = prepared.jpeg
                     upload.preview = prepared.image
                     upload.source = nil
+                    upload.pasted = nil
                     self.showPicture(id)
                 }
             }
