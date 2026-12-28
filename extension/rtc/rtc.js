@@ -16,6 +16,15 @@
   const MAX_PENDING_ICE = 64;
   const MAX_SIGNAL_QUEUE = 64;
   const MAX_RECONNECT_ATTEMPTS = 5;
+  // Screen sharing: the longest side and the frame rate asked of the browser.
+  const MAX_SHARE_EDGE = 1280;
+  const MAX_SHARE_FPS = 8;
+  const MAX_ZOOM = 4;
+  // Microphones listed, and the bytes kept of a name or an id.
+  const MAX_MICS = 16;
+  const MAX_MIC_BYTES = 512;
+  // The microphone the person chose on this device, for the next call.
+  const MIC_KEY = 'gofastr.rtc.microphone';
   const VALID_MODES = new Set(['', 'direct', 'huddle']);
   const VALID_KINDS = new Set(['', 'audio', 'video']);
   const VALID_STATES = new Set(['', 'ringing', 'active', 'connecting', 'ended']);
@@ -56,7 +65,7 @@
   ]);
 
   const stylesheet = `
-    [data-gfw-rtc] { display: grid; grid-template-rows: auto auto 1fr auto; gap: .75rem; min-height: 26rem; padding: 1rem; border-radius: 1.15rem; background: linear-gradient(180deg, #1b1f3a 0%, #0c0d13 38%); color: #f5f5fa; font-family: inherit; box-sizing: border-box; position: relative; }
+    [data-gfw-rtc] { display: grid; grid-template-rows: auto auto auto 1fr auto; gap: .75rem; min-height: 26rem; padding: 1rem; border-radius: 1.15rem; background: linear-gradient(180deg, #1b1f3a 0%, #0c0d13 38%); color: #f5f5fa; font-family: inherit; box-sizing: border-box; position: relative; }
     [data-gfw-rtc] [hidden] { display: none !important; }
     [data-gfw-rtc] .gfw-rtc-header { display: grid; gap: .45rem; }
     [data-gfw-rtc] .gfw-rtc-row { display: flex; align-items: center; gap: .5rem; min-width: 0; }
@@ -83,11 +92,20 @@
     [data-gfw-rtc] .gfw-rtc-pip { position: absolute; right: .65rem; bottom: .65rem; width: 6.25rem; height: 8.5rem; border-radius: .9rem; overflow: hidden; border: 1.5px solid rgba(127,136,248,.65); background: #1e2030; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .35rem; z-index: 4; }
     [data-gfw-rtc] .gfw-rtc-pip video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
     [data-gfw-rtc] .gfw-rtc-pip[data-facing="environment"] video { transform: none; }
-    [data-gfw-rtc] .gfw-rtc-dock { display: flex; justify-content: center; align-items: center; gap: .55rem; flex-wrap: wrap; padding: .6rem .85rem; border-radius: 999px; background: rgba(34,36,50,.88); border: 1px solid rgba(255,255,255,.14); justify-self: center; }
+    [data-gfw-rtc] .gfw-rtc-dock { display: flex; justify-content: center; align-items: center; gap: .55rem; flex-wrap: wrap; padding: .6rem .85rem; border-radius: 1.7rem; background: rgba(34,36,50,.88); border: 1px solid rgba(255,255,255,.14); justify-self: center; }
     [data-gfw-rtc] .gfw-rtc-btn { border: 0; border-radius: 999px; min-height: 2.65rem; padding: .45rem .95rem; font: 600 .8rem/1.2 inherit; cursor: pointer; background: rgba(255,255,255,.14); color: #f5f5fa; }
     [data-gfw-rtc] .gfw-rtc-btn[aria-pressed="true"] { background: rgba(255,255,255,.94); color: #0c0d13; }
     [data-gfw-rtc] .gfw-rtc-btn[data-primary="true"] { background: #51c39d; color: #0c0d13; }
     [data-gfw-rtc] .gfw-rtc-btn[data-danger="true"] { background: #e0404b; color: #fff; }
+    [data-gfw-rtc] .gfw-rtc-btn:disabled { opacity: .5; cursor: default; }
+    [data-gfw-rtc] .gfw-rtc-sharing { display: flex; align-items: center; justify-content: center; gap: .45rem; text-align: center; font-size: .78rem; font-weight: 700; color: #0c0d13; padding: .42rem .75rem; border-radius: .75rem; background: #edc15c; }
+    [data-gfw-rtc] .gfw-rtc-tile[data-sharing="true"] { grid-column: 1 / -1; order: -1; padding: 0; min-height: min(70vh, 34rem); background: #000; touch-action: none; }
+    [data-gfw-rtc] .gfw-rtc-tile[data-sharing="true"] .gfw-rtc-video { object-fit: contain; transform-origin: center; }
+    [data-gfw-rtc] .gfw-rtc-tile[data-sharing="true"] .gfw-rtc-caption { z-index: 2; }
+    [data-gfw-rtc] .gfw-rtc-zoom { position: absolute; right: .65rem; bottom: .65rem; display: flex; gap: .35rem; z-index: 2; }
+    [data-gfw-rtc] .gfw-rtc-zoom button { border: 0; border-radius: 999px; min-width: 2.65rem; min-height: 2.65rem; font-family: inherit; font-size: 1.15rem; font-weight: 700; line-height: 1; cursor: pointer; background: rgba(60,62,80,.92); border: 1px solid rgba(255,255,255,.28); color: #f5f5fa; }
+    [data-gfw-rtc] .gfw-rtc-mic { display: inline-flex; align-items: center; gap: .4rem; min-height: 2.65rem; padding: .2rem .5rem .2rem .85rem; border-radius: 999px; background: rgba(255,255,255,.14); font-family: inherit; font-size: .8rem; font-weight: 600; line-height: 1.2; max-width: 100%; box-sizing: border-box; }
+    [data-gfw-rtc] .gfw-rtc-mic select { min-width: 0; max-width: 11rem; min-height: 2.2rem; border: 0; border-radius: 999px; padding: .2rem .5rem; font-family: inherit; font-size: .8rem; font-weight: 600; background: rgba(12,13,19,.75); color: #f5f5fa; text-overflow: ellipsis; }
   `;
 
   const el = (tag, text = '', attrs = {}) => {
@@ -239,6 +257,8 @@
 
     const joinToken = typeof raw.joinToken === 'string' ? raw.joinToken : '';
     if (joinToken && !isSafeToken(joinToken)) throw new Error('Invalid rtc joinToken');
+    if (raw.screenShare !== undefined && typeof raw.screenShare !== 'boolean') throw new Error('Invalid rtc screenShare');
+    if (raw.microphoneChoice !== undefined && typeof raw.microphoneChoice !== 'boolean') throw new Error('Invalid rtc microphoneChoice');
 
     const room = typeof raw.room === 'string' ? raw.room : '';
     if (!isPlainLine(room, MAX_ROOM_BYTES)) throw new Error('Invalid rtc room');
@@ -294,9 +314,93 @@
       startVideo: Boolean(raw.startVideo),
       incoming: state === 'ringing' && !raw.outgoing,
       joinToken,
+      screenShare: raw.screenShare === true,
+      microphoneChoice: raw.microphoneChoice === true,
       leaveEvent,
       endAllEvent,
       participants,
+    };
+  };
+
+  const savedMic = () => {
+    try {
+      const id = localStorage.getItem(MIC_KEY);
+      return typeof id === 'string' && byteLen(id) <= MAX_MIC_BYTES ? id : '';
+    } catch { return ''; }
+  };
+  const saveMic = id => {
+    try {
+      if (id) localStorage.setItem(MIC_KEY, id); else localStorage.removeItem(MIC_KEY);
+    } catch {}
+  };
+
+  // Pinch, drag and double tap on a shared screen. The picture never leaves its tile.
+  const attachZoom = (tile, target) => {
+    const z = { scale: 1, x: 0, y: 0, on: false };
+    const points = new Map();
+    let pinch = null;
+    let lastTap = 0;
+    const apply = () => {
+      const maxX = (tile.clientWidth || 0) * (z.scale - 1) / 2;
+      const maxY = (tile.clientHeight || 0) * (z.scale - 1) / 2;
+      z.x = Math.max(-maxX, Math.min(maxX, z.x));
+      z.y = Math.max(-maxY, Math.min(maxY, z.y));
+      target.style.transform = z.scale === 1 ? '' : `translate(${z.x}px, ${z.y}px) scale(${z.scale})`;
+    };
+    const setScale = scale => {
+      z.scale = Math.max(1, Math.min(MAX_ZOOM, scale));
+      if (z.scale === 1) z.x = z.y = 0;
+      apply();
+    };
+    const spread = () => {
+      const [a, b] = [...points.values()];
+      return Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    };
+    tile.addEventListener('pointerdown', ev => {
+      if (!z.on || points.size >= 2) return;
+      // The zoom buttons are not part of the picture: two quick taps on one
+      // are two steps, not a double tap.
+      if (ev.target && typeof ev.target.closest === 'function' && ev.target.closest('.gfw-rtc-zoom')) return;
+      points.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (points.size === 2) {
+        pinch = { spread: spread(), scale: z.scale };
+      } else {
+        const now = Date.now();
+        if (now - lastTap < 300) setScale(z.scale > 1 ? 1 : 2);
+        lastTap = now;
+      }
+    });
+    tile.addEventListener('pointermove', ev => {
+      const point = points.get(ev.pointerId);
+      if (!z.on || !point) return;
+      const dx = ev.clientX - point.x;
+      const dy = ev.clientY - point.y;
+      point.x = ev.clientX;
+      point.y = ev.clientY;
+      if (points.size === 2 && pinch) {
+        setScale(pinch.scale * spread() / pinch.spread);
+      } else if (points.size === 1 && z.scale > 1) {
+        z.x += dx;
+        z.y += dy;
+        apply();
+      }
+    });
+    for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
+      tile.addEventListener(type, ev => {
+        points.delete(ev.pointerId);
+        if (points.size < 2) pinch = null;
+      });
+    }
+    return {
+      enable(on) {
+        if (z.on === on) return;
+        z.on = on;
+        points.clear();
+        pinch = null;
+        if (!on) setScale(1);
+      },
+      zoomBy(factor) { if (z.on) setScale(z.scale * factor); },
+      scale: () => z.scale,
     };
   };
 
@@ -345,6 +449,14 @@
     });
 
     // Stage + Participant Grid + Self PiP
+    // Shown for as long as the others see this person's screen.
+    const sharingEl = el('div', 'You are sharing your screen. Others can see it.', {
+      class: 'gfw-rtc-sharing',
+      'data-gfw-rtc-sharing': '',
+      role: 'status',
+      'aria-live': 'polite',
+      hidden: '',
+    });
     const stageEl = el('div', '', { class: 'gfw-rtc-stage' });
     const gridEl = el('div', '', { class: 'gfw-rtc-grid', 'data-gfw-rtc-grid': '' });
     const pipEl = el('div', '', { class: 'gfw-rtc-pip', 'data-gfw-rtc-pip': '', hidden: '' });
@@ -391,6 +503,17 @@
       'aria-label': 'Flip camera',
       hidden: '',
     });
+    const shareBtn = el('button', 'Share screen', {
+      type: 'button',
+      class: 'gfw-rtc-btn',
+      'data-gfw-rtc-share': '',
+      'aria-pressed': 'false',
+      'aria-label': 'Share your screen',
+      hidden: '',
+    });
+    const micWrap = el('label', '', { class: 'gfw-rtc-mic', 'data-gfw-rtc-mic-wrap': '', hidden: '' });
+    const micSelect = el('select', '', { 'data-gfw-rtc-mic': '', 'aria-label': 'Microphone' });
+    micWrap.append(el('span', 'Microphone'), micSelect);
     const leaveBtn = el('button', 'Leave', {
       type: 'button',
       class: 'gfw-rtc-btn',
@@ -398,14 +521,14 @@
       'data-danger': 'true',
       'aria-label': 'Leave call',
     });
-    dockEl.append(joinBtn, joinVideoBtn, muteBtn, cameraBtn, flipBtn, leaveBtn);
+    dockEl.append(joinBtn, joinVideoBtn, muteBtn, micWrap, cameraBtn, flipBtn, shareBtn, leaveBtn);
 
     const audioSinkEl = el('div', '', {
       'data-gfw-rtc-audio-sink': '',
       style: 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;',
     });
 
-    root.append(header, noticeEl, stageEl, dockEl, audioSinkEl);
+    root.append(header, noticeEl, sharingEl, stageEl, dockEl, audioSinkEl);
 
     const tileCache = new Map();
 
@@ -446,7 +569,62 @@
       phase: 'ready',
       notice: '',
       startedEpoch: 0,
+      // The screen while sharing. It takes the camera's place on the wire.
+      screenTrack: null,
+      isSharingBusy: false,
+      camBeforeShare: false,
+      sharingPeer: '',
+      // Microphones by name, the chosen one ('' is the system default), and
+      // whether the chosen one was missing when the call opened it.
+      mics: [],
+      micId: session.microphoneChoice ? savedMic() : '',
+      // The first microphone of a call is still being opened.
+      acquiring: false,
+      micOpSeq: 0,
+      micMissing: false,
     };
+
+    const mediaDevices = () => (typeof navigator !== 'undefined' && navigator.mediaDevices) || null;
+
+    const canShareScreen = () => {
+      const md = mediaDevices();
+      return session.screenShare && Boolean(md) && typeof md.getDisplayMedia === 'function';
+    };
+
+    // Lists microphones without opening one. Before the person has allowed the
+    // microphone a browser gives no names, and then there is nothing to choose.
+    const refreshMics = async () => {
+      const md = mediaDevices();
+      let list = [];
+      // Choosing the microphone is the app's decision.
+      if (session.microphoneChoice && md && typeof md.enumerateDevices === 'function') {
+        try { list = await md.enumerateDevices(); } catch {}
+      }
+      if (disposed) return;
+      S.mics = (Array.isArray(list) ? list : [])
+        .filter(d => d && d.kind === 'audioinput' && typeof d.deviceId === 'string' && d.deviceId
+          && d.deviceId !== 'default' && d.deviceId !== 'communications'
+          && typeof d.label === 'string' && d.label.trim() && byteLen(d.deviceId) <= MAX_MIC_BYTES)
+        .slice(0, MAX_MICS)
+        .map(d => ({ id: d.deviceId, label: isPlainLine(d.label, MAX_MIC_BYTES) ? d.label.trim() : 'Microphone' }));
+      syncUI();
+    };
+
+    // Opens the chosen microphone, or the default one when it is gone.
+    const openMicrophone = async (md, video) => {
+      S.micMissing = false;
+      if (S.micId) {
+        try {
+          return await md.getUserMedia({ audio: { deviceId: { exact: S.micId } }, video });
+        } catch (err) {
+          const name = err && err.name;
+          if (name !== 'OverconstrainedError' && name !== 'NotFoundError') throw err;
+          S.micMissing = true;
+        }
+      }
+      return md.getUserMedia({ audio: true, video });
+    };
+    const MIC_GONE_NOTICE = 'The microphone you chose is not available. Using the default microphone.';
 
     const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -558,9 +736,7 @@
         data: {
           muted: S.muted || !S.micTrack,
           video: Boolean(S.camTrack),
-          sharing: false,
-          screen: false,
-          speaking: !S.muted && Boolean(S.micTrack) && S.speaking,
+          sharing: Boolean(S.screenTrack),
         },
       });
     };
@@ -634,6 +810,7 @@
       const items = [];
       let anyConnected = false;
       let anyRemoteVideo = false;
+      let sharingPeer = { id: '', name: '' };
 
       if (S.hasLiveRoster) {
         S.peers.forEach(peer => {
@@ -650,6 +827,7 @@
             isSelf: false,
             muted: Boolean(peer.status?.muted),
             video: hasRemoteVideo,
+            sharing: hasRemoteVideo && Boolean(peer.status?.sharing || peer.status?.screen),
             speaking: Boolean(peer.speaking) && !peer.status?.muted,
             peerRef: peer,
           });
@@ -699,7 +877,7 @@
           const avatar = el('div', initialsFor(item.name), { class: 'gfw-rtc-avatar' });
           const caption = el('span', '', { class: 'gfw-rtc-caption' });
           tile.append(avatar, caption);
-          entry = { tile, avatar, caption, videoEl: null };
+          entry = { tile, avatar, caption, videoEl: null, zoom: null, zoomEl: null };
           tileCache.set(item.id, entry);
           gridEl.append(tile);
         }
@@ -726,7 +904,36 @@
 
         const prefix = item.muted ? '[Muted] ' : (item.speaking ? '[Speaking] ' : '');
         const label = item.isSelf ? `${item.name} (You)` : item.name;
-        entry.caption.textContent = prefix + label;
+        const sharing = Boolean(item.sharing && wantVideoEl);
+        entry.caption.textContent = sharing ? `${prefix}${item.name} is sharing their screen` : prefix + label;
+        // A shared screen is shown whole and large, and can be zoomed.
+        entry.tile.setAttribute('data-sharing', sharing ? 'true' : 'false');
+        if (sharing && (!entry.zoom || entry.zoomVideo !== wantVideoEl)) {
+          if (entry.zoomEl) entry.zoomEl.remove();
+          const zoom = attachZoom(entry.tile, wantVideoEl);
+          const zoomOut = el('button', '\u2212', { type: 'button', 'aria-label': 'Zoom out', 'data-gfw-rtc-zoom-out': '' });
+          const zoomIn = el('button', '+', { type: 'button', 'aria-label': 'Zoom in', 'data-gfw-rtc-zoom-in': '' });
+          zoomOut.addEventListener('click', () => zoom.zoomBy(1 / 1.5));
+          zoomIn.addEventListener('click', () => zoom.zoomBy(1.5));
+          entry.zoomEl = el('div', '', { class: 'gfw-rtc-zoom' });
+          entry.zoomEl.append(zoomOut, zoomIn);
+          entry.zoom = zoom;
+          entry.zoomVideo = wantVideoEl;
+        }
+        if (entry.zoom) {
+          entry.zoom.enable(sharing);
+          if (sharing) entry.tile.append(entry.zoomEl); else entry.zoomEl.remove();
+        }
+        if (sharing) sharingPeer = { id: item.id, name: item.name };
+      }
+
+      // Says once who started sharing, and takes the words back when they stop.
+      const shareNotice = name => `${name} is sharing their screen. Pinch or use the zoom buttons to read it.`;
+      if (sharingPeer.id !== S.sharingPeer) {
+        if (S.sharingPeerNotice && S.notice === S.sharingPeerNotice) S.notice = '';
+        S.sharingPeer = sharingPeer.id;
+        S.sharingPeerNotice = sharingPeer.id ? shareNotice(sharingPeer.name) : '';
+        if (sharingPeer.id) S.notice = S.sharingPeerNotice;
       }
 
       for (const [id, entry] of tileCache.entries()) {
@@ -815,7 +1022,29 @@
       cameraBtn.textContent = S.cameraOn ? 'Cam On' : 'Cam Off';
       cameraBtn.setAttribute('aria-pressed', S.cameraOn ? 'true' : 'false');
       cameraBtn.setAttribute('aria-label', S.cameraOn ? 'Turn camera off' : 'Turn camera on');
-      cameraBtn.disabled = S.isFlipping;
+      const sharing = Boolean(S.screenTrack);
+      cameraBtn.disabled = S.isFlipping || sharing || S.isSharingBusy;
+      if (sharing) cameraBtn.setAttribute('aria-label', 'Camera is off while you share your screen');
+      shareBtn.hidden = !(S.joined && !S.over && canShareScreen());
+      shareBtn.disabled = S.isSharingBusy || S.isFlipping || S.acquiring;
+      shareBtn.textContent = sharing ? 'Stop sharing' : 'Share screen';
+      shareBtn.setAttribute('aria-pressed', sharing ? 'true' : 'false');
+      shareBtn.setAttribute('aria-label', sharing ? 'Stop sharing your screen' : 'Share your screen');
+      sharingEl.hidden = !sharing;
+      root.setAttribute('data-sharing', sharing ? 'true' : 'false');
+
+      // One microphone leaves nothing to choose.
+      const showMics = session.microphoneChoice && S.mics.length > 1 && S.phase !== 'ended' && !S.over && !session.offlineMode;
+      micWrap.hidden = !showMics;
+      const currentMic = S.mics.some(m => m.id === S.micId) ? S.micId : '';
+      const micKey = currentMic + '\n' + S.mics.map(m => m.id + '\n' + m.label).join('\n');
+      if (S.micListKey !== micKey) {
+        S.micListKey = micKey;
+        const option = (label, id) => el('option', label, id === currentMic ? { value: id, selected: '' } : { value: id });
+        micSelect.replaceChildren(option('System default', ''), ...S.mics.map(m => option(m.label, m.id)));
+      }
+      micSelect.value = currentMic;
+      micSelect.disabled = S.isSwitchingMic === true || S.acquiring;
       flipBtn.hidden = !S.cameraOn || (!S.joined && !session.offlineMode);
       flipBtn.disabled = !S.cameraOn || S.isFlipping || S.isTogglingCamera;
 
@@ -1150,10 +1379,7 @@
       }
       ensureAudioContext();
       try {
-        const stream = await md.getUserMedia({
-          audio: true,
-          video: wantVideo ? { facingMode: S.facingMode } : false,
-        });
+        const stream = await openMicrophone(md, wantVideo ? { facingMode: S.facingMode } : false);
         if (disposed || gen !== S.generation) {
           stopStream(stream);
           return;
@@ -1164,6 +1390,7 @@
           S.micTrack.enabled = !S.muted;
           if (S.localStream) S.localStream.addTrack(a);
           S.localLevel = attachAnalyser(a);
+          watchMicTrack(a);
         }
         const v = stream.getVideoTracks()[0];
         if (v) {
@@ -1175,12 +1402,12 @@
         } else {
           S.cameraOn = false;
         }
-        S.notice = '';
+        S.notice = S.micMissing ? MIC_GONE_NOTICE : '';
       } catch {
         if (disposed || gen !== S.generation) return;
         if (wantVideo) {
           try {
-            const audioOnly = await md.getUserMedia({ audio: true, video: false });
+            const audioOnly = await openMicrophone(md, false);
             if (disposed || gen !== S.generation) {
               stopStream(audioOnly);
               return;
@@ -1191,6 +1418,7 @@
               S.micTrack.enabled = !S.muted;
               if (S.localStream) S.localStream.addTrack(a);
               S.localLevel = attachAnalyser(a);
+              watchMicTrack(a);
             }
             S.cameraOn = false;
             S.notice = 'Camera unavailable \u00b7 audio only';
@@ -1207,6 +1435,8 @@
         }
       }
       syncUI();
+      // The browser gives the names once the microphone is allowed.
+      void refreshMics();
     };
 
     const stopMedia = () => {
@@ -1223,6 +1453,14 @@
       }
       S.micTrack = null;
       S.camTrack = null;
+      S.screenTrack = null;
+      S.isSharingBusy = false;
+      S.camBeforeShare = false;
+      S.sharingPeer = '';
+      S.sharingPeerNotice = '';
+      S.micOpSeq++;
+      S.isSwitchingMic = false;
+      S.acquiring = false;
       S.localLevel = null;
       S.speaking = false;
       S.hasRemoteVideo = false;
@@ -1406,6 +1644,7 @@
       }
       const gen = S.generation;
       S.joined = true;
+      S.acquiring = true;
       S.cameraOn = Boolean(wantVideo);
       S.startedEpoch = resolveStartEpoch(session);
       S.reconnectAttempt = 0;
@@ -1424,7 +1663,6 @@
         const localNow = !S.muted && Boolean(S.micTrack) && isLoud(S.localLevel);
         if (localNow !== S.speaking) {
           S.speaking = localNow;
-          broadcastStatus();
           changed = true;
         }
         S.peers.forEach(peer => {
@@ -1438,7 +1676,10 @@
       }, 220);
 
       void acquireMedia(S.cameraOn, gen).finally(() => {
-        if (!disposed && gen === S.generation) connectWS(gen);
+        if (disposed || gen !== S.generation) return;
+        S.acquiring = false;
+        syncUI();
+        connectWS(gen);
       });
     };
 
@@ -1491,6 +1732,215 @@
       joinWithToken();
     };
 
+    // ---- Screen sharing ----
+
+    // Puts one video track on the wire in place of another. A browser peer
+    // sends the screen while sharing, else the camera, else nothing.
+    const swapVideo = (from, to) => {
+      if (S.localStream) {
+        if (from) { try { S.localStream.removeTrack(from); } catch {} }
+        if (to) S.localStream.addTrack(to);
+      }
+      S.peers.forEach(peer => {
+        const pc = peer.pc;
+        if (!pc || typeof pc.getSenders !== 'function') return;
+        const add = () => { if (to && S.localStream) { try { pc.addTrack(to, S.localStream); } catch {} } };
+        const sender = from ? pc.getSenders().find(x => x.track === from) : null;
+        if (sender && to && typeof sender.replaceTrack === 'function') {
+          Promise.resolve(sender.replaceTrack(to)).catch(() => {
+            if (disposed || peer.pc !== pc) return;
+            try { pc.removeTrack(sender); } catch {}
+            add();
+          });
+        } else {
+          if (sender) { try { pc.removeTrack(sender); } catch {} }
+          add();
+        }
+      });
+    };
+
+    const stopShare = bySystem => {
+      const track = S.screenTrack;
+      if (!track) return;
+      S.screenTrack = null;
+      swapVideo(track, null);
+      try { track.stop(); } catch {}
+      const restoreCamera = S.camBeforeShare && S.joined && !S.over && !disposed;
+      S.camBeforeShare = false;
+      S.notice = bySystem ? 'Screen sharing stopped' : '';
+      broadcastStatus();
+      syncUI();
+      if (!restoreCamera || S.cameraOn) return;
+      const gen = S.generation;
+      void toggleCamera().then(() => {
+        // Opening the camera clears the notice. The person still has to hear why sharing ended.
+        if (bySystem && !disposed && gen === S.generation && !S.notice) {
+          S.notice = 'Screen sharing stopped';
+          syncUI();
+        }
+      });
+    };
+
+    const startShare = async () => {
+      // A camera that is being flipped settles first.
+      if (disposed || !S.joined || S.over || S.screenTrack || S.isSharingBusy || S.isFlipping || S.acquiring || !canShareScreen()) return;
+      const gen = S.generation;
+      S.isSharingBusy = true;
+      syncUI();
+      try {
+        const stream = await mediaDevices().getDisplayMedia({
+          video: { frameRate: { max: MAX_SHARE_FPS }, width: { max: MAX_SHARE_EDGE }, height: { max: MAX_SHARE_EDGE } },
+          audio: false,
+        });
+        // The app may have turned sharing off while the browser was asking.
+        if (disposed || gen !== S.generation || !S.joined || S.over || !canShareScreen()) {
+          stopStream(stream);
+          return;
+        }
+        const track = stream.getVideoTracks()[0];
+        if (!track) {
+          stopStream(stream);
+          throw new Error('no screen track');
+        }
+        // The camera rests while the screen is shared and comes back after.
+        const cam = S.camTrack;
+        S.camBeforeShare = Boolean(cam) || S.isTogglingCamera;
+        S.camOpSeq++;
+        S.isTogglingCamera = false;
+        S.camTrack = null;
+        S.cameraOn = false;
+        S.screenTrack = track;
+        swapVideo(cam, track);
+        if (cam) {
+          try { cam.stop(); } catch {}
+          selfVideoEl.srcObject = null;
+        }
+        // The browser's own Stop control ends the track.
+        if (typeof track.addEventListener === 'function') {
+          track.addEventListener('ended', () => { if (S.screenTrack === track) stopShare(true); });
+        }
+        S.notice = '';
+      } catch (err) {
+        if (disposed || gen !== S.generation) return;
+        S.notice = err && err.name === 'NotAllowedError'
+          ? 'Screen sharing was not allowed'
+          : 'Screen sharing is not available here';
+      } finally {
+        if (!disposed && gen === S.generation) {
+          S.isSharingBusy = false;
+          broadcastStatus();
+          syncUI();
+        }
+      }
+    };
+
+    // ---- Microphone choice ----
+
+    // A microphone that is unplugged ends its track. The call goes on with the
+    // default one and says so.
+    const watchMicTrack = track => {
+      if (!track || typeof track.addEventListener !== 'function') return;
+      track.addEventListener('ended', () => {
+        if (disposed || S.micTrack !== track || !S.joined || S.over || !session.microphoneChoice) return;
+        void switchMic('', true);
+      });
+    };
+
+    // Opens another microphone and puts it on every connection. The call stays
+    // up, and someone who is muted stays muted.
+    const switchMic = async (id, afterLoss) => {
+      const previous = S.micId;
+      S.micId = id;
+      if (!afterLoss) saveMic(id);
+      const md = mediaDevices();
+      if (disposed || !S.joined || S.over || !md || typeof md.getUserMedia !== 'function') {
+        syncUI();
+        return;
+      }
+      const gen = S.generation;
+      const seq = ++S.micOpSeq;
+      S.isSwitchingMic = true;
+      syncUI();
+      try {
+        const stream = await md.getUserMedia({ audio: id ? { deviceId: { exact: id } } : true, video: false });
+        if (disposed || gen !== S.generation || seq !== S.micOpSeq) {
+          stopStream(stream);
+          return;
+        }
+        const next = stream.getAudioTracks()[0];
+        if (!next) {
+          stopStream(stream);
+          throw new Error('no audio track');
+        }
+        const old = S.micTrack;
+        next.enabled = !S.muted;
+        S.micTrack = next;
+        if (S.localStream) {
+          if (old) { try { S.localStream.removeTrack(old); } catch {} }
+          S.localStream.addTrack(next);
+        }
+        S.peers.forEach(peer => {
+          const pc = peer.pc;
+          if (!pc || typeof pc.getSenders !== 'function') return;
+          const sender = old ? pc.getSenders().find(x => x.track === old) : null;
+          if (sender && typeof sender.replaceTrack === 'function') {
+            Promise.resolve(sender.replaceTrack(next)).catch(() => {});
+          } else if (S.localStream) {
+            try { pc.addTrack(next, S.localStream); } catch {}
+          }
+        });
+        if (old) { try { old.stop(); } catch {} }
+        if (S.localLevel && S.localLevel.src && typeof S.localLevel.src.disconnect === 'function') S.localLevel.src.disconnect();
+        S.localLevel = attachAnalyser(next);
+        watchMicTrack(next);
+        S.notice = afterLoss ? MIC_GONE_NOTICE : '';
+        if (old === null) broadcastStatus();
+      } catch {
+        if (disposed || gen !== S.generation || seq !== S.micOpSeq) return;
+        if (afterLoss) {
+          S.notice = 'The microphone was disconnected';
+        } else {
+          S.micId = previous;
+          saveMic(previous);
+          S.notice = 'Could not switch the microphone';
+        }
+      } finally {
+        if (!disposed && gen === S.generation && seq === S.micOpSeq) {
+          S.isSwitchingMic = false;
+          syncUI();
+          void refreshMics();
+        }
+      }
+    };
+
+    const onDeviceChange = () => {
+      if (disposed) return;
+      void refreshMics().then(() => {
+        if (disposed || !S.joined || S.over || !S.micId || S.isSwitchingMic || S.acquiring) return;
+        if (S.mics.length > 0 && !S.mics.some(m => m.id === S.micId)) void switchMic('', true);
+      });
+    };
+    {
+      const md = mediaDevices();
+      if (md && typeof md.addEventListener === 'function') md.addEventListener('devicechange', onDeviceChange);
+    }
+
+    micSelect.addEventListener('change', () => {
+      if (disposed) return;
+      const id = typeof micSelect.value === 'string' ? micSelect.value : '';
+      // While the call opens its first microphone a second one would be
+      // added beside it, and Mute would reach only one of them.
+      if (!session.microphoneChoice || S.acquiring || (id !== '' && !S.mics.some(m => m.id === id))) {
+        syncUI();
+        return;
+      }
+      if (id !== S.micId) void switchMic(id, false);
+    });
+
+    shareBtn.addEventListener('click', () => {
+      if (S.screenTrack) stopShare(false); else void startShare();
+    });
+
     // Controls
     joinBtn.addEventListener('click', () => {
       const wantVideo = session.incoming
@@ -1512,8 +1962,8 @@
       syncUI();
     });
 
-    cameraBtn.addEventListener('click', async () => {
-      if (disposed || S.isFlipping) return;
+    const toggleCamera = async () => {
+      if (disposed || S.isFlipping || S.screenTrack || S.isSharingBusy) return;
       if (S.over || !S.joined && !session.offlineMode) return;
       const gen = S.generation;
       const opSeq = ++S.camOpSeq;
@@ -1596,7 +2046,8 @@
           }
         }
       }
-    });
+    };
+    cameraBtn.addEventListener('click', toggleCamera);
 
     flipBtn.addEventListener('click', async () => {
       if (disposed || !S.joined || !S.cameraOn || S.isFlipping || S.isTogglingCamera) return;
@@ -1718,6 +2169,7 @@
 
     container.replaceChildren(root);
     prepareSession();
+    void refreshMics();
 
     return {
       update(next) {
@@ -1732,9 +2184,16 @@
           && !(S.phase === 'ended' && parsed.state !== 'ended');
         session = parsed;
         root.setAttribute('data-session-id', session.id);
+        if (!session.microphoneChoice) {
+          S.micId = '';
+          S.mics = [];
+        } else if (!S.micId && !S.joined) {
+          S.micId = savedMic();
+        }
 
         if (sameSession) {
           if (parsed.answeredAt > 0) S.startedEpoch = parsed.answeredAt;
+          if (!parsed.screenShare && S.screenTrack) stopShare(false);
           if (parsed.state === 'ended') {
             S.phase = 'ended';
             S.notice = 'Call ended';
@@ -1744,6 +2203,7 @@
           }
           if (!S.hasLiveRoster) seedInitialPeers();
           syncUI();
+          void refreshMics();
           joinWithToken();
           return;
         }
@@ -1753,6 +2213,8 @@
       },
       dispose() {
         disposed = true;
+        const md = mediaDevices();
+        if (md && typeof md.removeEventListener === 'function') md.removeEventListener('devicechange', onDeviceChange);
         teardownEngine();
         root.remove();
       },

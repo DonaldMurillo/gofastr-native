@@ -41,6 +41,7 @@ type buildFlags struct {
 	androidDocumentScan                                             *bool
 	androidBackgroundAudio                                          *bool
 	pictureInPicture                                                *bool
+	androidScreenShare                                              *bool
 	androidJobNames                                                 *string
 	appLinkHosts                                                    *string
 	oauthRedirect                                                   *string
@@ -121,6 +122,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		wait:                      fs.Duration("wait", 8*time.Second, "wait before the screenshot"),
 		androidBackgroundAudio:    fs.Bool("android-background-audio", false, "enable background audio playback and lock-screen media controls on native Android"),
 		pictureInPicture:          fs.Bool("picture-in-picture", false, "enable Picture-in-Picture video playback on native Android"),
+		androidScreenShare:        fs.Bool("android-screen-share", false, "let calls of the gofastr.rtc/v1 extension share the whole screen on native Android"),
 		contacts:                  fs.Bool("contacts", false, "enable opt-in READ_CONTACTS provider access for multi-field and multi-contact selection on native Android"),
 	}
 }
@@ -132,7 +134,7 @@ func (f *buildFlags) given(name string) bool {
 }
 
 var doctorRejectedBuildRunDevFlags = []string{
-	"arcore-aar", "android-document-scan", "android-background-audio", "picture-in-picture", "contacts",
+	"arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
 	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
@@ -363,6 +365,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	a.Location, a.LocationUsage = *f.location, strings.TrimSpace(*f.locationUsage)
 	a.AndroidDocumentScan, a.AndroidGeofences, a.AndroidBackgroundLocation = *f.androidDocumentScan, *f.androidGeofences, *f.androidBackgroundLocation
 	a.AndroidBackgroundAudio, a.PictureInPicture = *f.androidBackgroundAudio, *f.pictureInPicture
+	a.AndroidScreenShare = *f.androidScreenShare
 	a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = *f.bluetoothLE, *f.androidNFC, *f.androidSteps
 	if err := validateDeviceFeatures(a, *f.platform); err != nil {
 		return fail(2, err)

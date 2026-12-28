@@ -2,6 +2,25 @@
 
 ## v0.16.0
 
+- **Screen sharing in calls** (`extension/rtc`): `Session.ScreenShare` adds a
+  share control. Native Android shares the whole screen with
+  `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
+  uses `getDisplayMedia`. The screen takes the camera's place on the wire and
+  the status is the one `battery/rtc` browsers send. All three adapters show a
+  screen someone else shares whole, large and named, with zoom. Whole-screen
+  sharing on iOS is not built. See [Screen sharing](../rtc.md#screen-sharing).
+  Checked: Go, JVM and node tests, the Android sources compiled against the
+  Android API, and both engine pages and the WebView adapter in two Chromium
+  pages against a `battery/rtc` server, where picture and sound arrived.
+  NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
+  foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
+- **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
+  the stage lists microphones by
+  name, switches during a call without dropping it or unmuting, remembers the
+  choice and falls back to the default when it disappears. See
+  [Choosing the microphone](../rtc.md#choosing-the-microphone). Checked in
+  Chromium with fake devices and in JVM and node tests. NOT RUN on a phone:
+  Bluetooth, wired and USB headsets on Android and iOS.
 - **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
   the embedded adapters connect signaling after the call page has loaded and the
   microphone is ready or refused. The room's first messages were lost before.

@@ -23,6 +23,7 @@ func validateDeviceFeatures(a app, platform string) error {
 		{a.AndroidMapConfig != "", "--android-map-config"},
 		{a.HealthRationale != "", "--android-health-rationale"},
 		{a.AndroidBackgroundAudio, "--android-background-audio"},
+		{a.AndroidScreenShare, "--android-screen-share"},
 		{a.PictureInPicture, "--picture-in-picture"},
 		{a.ARCoreAAR != "", "--arcore-aar"},
 		{a.BluetoothLE, "--bluetooth-le"},
