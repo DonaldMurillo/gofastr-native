@@ -1018,7 +1018,7 @@
       cameraBtn.disabled = S.isFlipping || sharing || S.isSharingBusy;
       if (sharing) cameraBtn.setAttribute('aria-label', 'Camera is off while you share your screen');
       shareBtn.hidden = !(S.joined && !S.over && canShareScreen());
-      shareBtn.disabled = S.isSharingBusy;
+      shareBtn.disabled = S.isSharingBusy || S.isFlipping;
       shareBtn.textContent = sharing ? 'Stop sharing' : 'Share screen';
       shareBtn.setAttribute('aria-pressed', sharing ? 'true' : 'false');
       shareBtn.setAttribute('aria-label', sharing ? 'Stop sharing your screen' : 'Share your screen');
@@ -1769,7 +1769,8 @@
     };
 
     const startShare = async () => {
-      if (disposed || !S.joined || S.over || S.screenTrack || S.isSharingBusy || !canShareScreen()) return;
+      // A camera that is being flipped settles first.
+      if (disposed || !S.joined || S.over || S.screenTrack || S.isSharingBusy || S.isFlipping || !canShareScreen()) return;
       const gen = S.generation;
       S.isSharingBusy = true;
       syncUI();
@@ -1778,7 +1779,8 @@
           video: { frameRate: { max: MAX_SHARE_FPS }, width: { max: MAX_SHARE_EDGE }, height: { max: MAX_SHARE_EDGE } },
           audio: false,
         });
-        if (disposed || gen !== S.generation || !S.joined || S.over) {
+        // The app may have turned sharing off while the browser was asking.
+        if (disposed || gen !== S.generation || !S.joined || S.over || !canShareScreen()) {
           stopStream(stream);
           return;
         }

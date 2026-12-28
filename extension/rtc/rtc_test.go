@@ -2376,6 +2376,38 @@ auto.dispose();
   assert.equal(at('data-gfw-rtc-notice').textContent, 'Screen sharing stopped');
   assert.deepEqual(sent(), { muted: false, video: true, sharing: false });
 
+  // A share waits for a camera flip, and consent that comes after the app
+  // turned sharing off sends nothing.
+  let flipped;
+  gumOverride = () => new Promise(resolve => { flipped = resolve; });
+  at('data-gfw-rtc-flip').dispatch('click');
+  await new Promise(r => setTimeout(r, 150));
+  assert.equal(share.disabled, true, 'no share while the camera is flipped');
+  share.dispatch('click');
+  await settle();
+  assert.equal(screens.length, 2, 'a click during a flip asks for nothing');
+  flipped(new MockMediaStream([new MockTrack('video')]));
+  gumOverride = null;
+  await settle();
+  assert.equal(at('data-gfw-rtc-camera').disabled, false, 'the camera control works after the flip');
+  const realDisplay = navigator.mediaDevices.getDisplayMedia;
+  let consent;
+  navigator.mediaDevices.getDisplayMedia = () => new Promise(resolve => { consent = resolve; });
+  share.dispatch('click');
+  await settle();
+  stage.update(call({ screenShare: false }));
+  await settle();
+  const late = new MockTrack('video');
+  consent(new MockMediaStream([late]));
+  await settle();
+  assert.equal(late.stopped, true, 'consent after sharing was turned off is not used');
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false });
+  navigator.mediaDevices.getDisplayMedia = realDisplay;
+  stage.update(call({ screenShare: true }));
+  await settle();
+  assert.equal(share.hidden, false);
+  assert.equal(share.disabled, false);
+
   // Switching the microphone keeps the call and the mute.
   at('data-gfw-rtc-mute').dispatch('click');
   const audio = pc.senders.find(x => x.track && x.track.kind === 'audio');
