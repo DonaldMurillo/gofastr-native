@@ -335,6 +335,22 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 		}
 		eventually(t, "Mallory is barred", func() bool { return linkOf(ada, "p-mallory").Link == files.LinkBlocked })
 	})
+	t.Run("only so many devices get a connection", func(t *testing.T) {
+		t.Parallel()
+		s, ada, _ := hostileRoom(t, func(*files.Config) {})
+		for i := range files.MaxPeers + 3 {
+			socket, err := wsclient.Dial(t.Context(), s.url(), fmt.Sprint("guest", i), 64*1024)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(socket.CloseImmediate)
+		}
+		eventually(t, "the room is full of peers", func() bool { return len(ada.State().Peers) == files.MaxPeers })
+		time.Sleep(300 * time.Millisecond)
+		if n := len(ada.State().Peers); n != files.MaxPeers {
+			t.Fatalf("%d peers", n)
+		}
+	})
 	t.Run("a peer that joins and leaves over and over is ignored", func(t *testing.T) {
 		t.Parallel()
 		s, ada, _ := hostileRoom(t)
