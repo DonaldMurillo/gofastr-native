@@ -10,3 +10,10 @@ func (r *Room) Freeze(d time.Duration) {
 
 // SafeName is the name a received file gets.
 func SafeName(name string) string { return safeName(name) }
+
+// NoHardLinks makes received files get their names the way storage without
+// hard links needs it, until the returned function is called.
+func NoHardLinks() func() {
+	noHardLinks.Store(true)
+	return func() { noHardLinks.Store(false) }
+}

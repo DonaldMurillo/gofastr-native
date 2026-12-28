@@ -37,6 +37,12 @@ type stranger struct {
 	closed chan struct{}
 	texts  chan map[string]any
 	target string
+	// receives makes the stranger a plain client: it accepts what is
+	// offered, counts the bytes, acknowledges, and closes its connection
+	// when the room says that the other device left.
+	receives atomic.Bool
+	got      atomic.Int64
+	left     atomic.Bool
 }
 
 func (s *server) stranger(t *testing.T, name, target string) *stranger {
@@ -59,6 +65,16 @@ func (s *server) stranger(t *testing.T, name, target string) *stranger {
 	dc.OnClose(func() { close(x.closed) })
 	dc.OnMessage(func(message webrtc.DataChannelMessage) {
 		var frame map[string]any
+		if x.receives.Load() {
+			if !message.IsString {
+				x.got.Add(int64(len(message.Data) - 4))
+			} else if json.Unmarshal(message.Data, &frame) == nil && frame["t"] == "offer" {
+				x.text(fmt.Sprintf(`{"t":"accept","id":%q}`, frame["id"]))
+			} else if frame["t"] == "done" {
+				x.text(fmt.Sprintf(`{"t":"ack","id":%q,"ok":true}`, frame["id"]))
+			}
+			return
+		}
 		if message.IsString && json.Unmarshal(message.Data, &frame) == nil {
 			select {
 			case x.texts <- frame:
@@ -83,6 +99,7 @@ func (s *server) stranger(t *testing.T, name, target string) *stranger {
 			var message struct {
 				Type    string `json:"type"`
 				Payload struct {
+					From string `json:"from"`
 					Type string `json:"type"`
 					Data struct {
 						SDP       webrtc.SessionDescription `json:"sdp"`
@@ -90,7 +107,11 @@ func (s *server) stranger(t *testing.T, name, target string) *stranger {
 					} `json:"data"`
 				} `json:"payload"`
 			}
-			if json.Unmarshal([]byte(raw), &message) != nil || message.Type != "signal" {
+			if json.Unmarshal([]byte(raw), &message) == nil && message.Type == "leave" && x.receives.Load() {
+				x.left.Store(true)
+				_ = pc.Close()
+			}
+			if json.Unmarshal([]byte(raw), &message) != nil || message.Type != "signal" || message.Payload.From != target {
 				continue
 			}
 			switch data := message.Payload.Data; message.Payload.Type {
@@ -289,17 +310,22 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 		t.Parallel()
 		s, ada, _ := hostileRoom(t, func(c *files.Config) { c.Limits.BarFor = 2 * time.Second })
 		x := s.stranger(t, "mallory", "p-ada").ready()
-		for i := range files.MaxOpenOffers {
+		for i := range files.MaxIncomingOffers {
 			x.offer(fmt.Sprint("o", i), "a.txt", 1)
 		}
-		x.offer("f", "dup.txt", 1)
+		x.offer("f", "one-too-many.txt", 1)
 		x.next("decline", "f")
-		eventually(t, "the open offers are there", func() bool { return len(ada.State().Transfers) == files.MaxOpenOffers })
-		if peer := linkOf(ada, "p-mallory"); peer.Link != files.LinkSlow || !strings.Contains(peer.Reason, "held back") {
+		eventually(t, "the open offers are there", func() bool { return len(ada.State().Transfers) == files.MaxIncomingOffers })
+		// A person may pick more files than fit. That is no fault.
+		if peer := linkOf(ada, "p-mallory"); peer.Link != files.LinkReady || peer.Reason != "" {
 			t.Fatalf("after one offer too many: %+v", peer)
 		}
 		x.offer("o1", "again.txt", 1)
 		x.next("decline", "o1")
+		eventually(t, "an ID used twice holds Mallory back", func() bool {
+			peer := linkOf(ada, "p-mallory")
+			return peer.Link == files.LinkSlow && strings.Contains(peer.Reason, "held back")
+		})
 		for i := range 2000 {
 			x.offer(fmt.Sprint("x", i), "a.txt", 1)
 		}
@@ -309,7 +335,7 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatal("the barred peer's channel stayed open")
 		}
-		if n := len(ada.State().Transfers); n != files.MaxOpenOffers {
+		if n := len(ada.State().Transfers); n != files.MaxIncomingOffers {
 			t.Fatalf("%d transfers after a flood", n)
 		}
 		for _, transfer := range ada.State().Transfers {
@@ -334,6 +360,70 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 			}
 		}
 		eventually(t, "Mallory is barred", func() bool { return linkOf(ada, "p-mallory").Link == files.LinkBlocked })
+	})
+	t.Run("offers that are cancelled again do not fill the room", func(t *testing.T) {
+		t.Parallel()
+		s, ada, _ := hostileRoom(t)
+		bo := s.join(t, "bo")
+		x := s.stranger(t, "mallory", "p-ada").ready()
+		eventually(t, "Bo and Ada are linked", func() bool { return linkOf(bo, "p-ada").Link == files.LinkReady })
+		for i := range 250 {
+			id := fmt.Sprint("p", i)
+			x.offer(id, "a.txt", 1)
+			x.text(fmt.Sprintf(`{"t":"cancel","id":%q}`, id))
+		}
+		x.offer("last", "last.txt", 1)
+		eventually(t, "the last offer is in", func() bool {
+			transfers := ada.State().Transfers
+			return len(transfers) > 0 && transfers[len(transfers)-1].Name == "last.txt"
+		})
+		if n := len(ada.State().Transfers); n > files.MaxPeerTransfers {
+			t.Fatalf("one device holds %d entries", n)
+		}
+		if peer := linkOf(ada, "p-mallory"); peer.Link != files.LinkReady {
+			t.Fatalf("offering and cancelling is allowed: %+v", peer)
+		}
+		var sources []files.Source
+		for i := range files.MaxTransfers - 10 {
+			sources = append(sources, memory(fmt.Sprint(i, ".bin"), nil))
+		}
+		if _, err := ada.Send("p-bo", sources...); err != nil {
+			t.Fatalf("sending while a device's finished offers fill State: %v", err)
+		}
+		ids, err := bo.Send("p-ada", memory("from-bo.bin", pattern(10, 1)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eventually(t, "Bo's offer is not declined", func() bool {
+			for _, transfer := range ada.State().Transfers {
+				if transfer.Name == "from-bo.bin" {
+					return transferOf(bo, ids[0]).Status == files.Waiting
+				}
+			}
+			return false
+		})
+	})
+	t.Run("a peer that closes on leave keeps its file through Resume and a new network", func(t *testing.T) {
+		t.Parallel()
+		s, ada, _ := hostileRoom(t)
+		x := s.stranger(t, "web", "p-ada")
+		x.receives.Store(true)
+		x.ready()
+		source, release, _ := slowly("slow.bin", pattern(1<<20, 2))
+		defer release()
+		ids, _ := ada.Send("p-web", source)
+		eventually(t, "bytes arrive at the peer", func() bool { return x.got.Load() > 0 })
+		ada.Resume()
+		ada.NetworkChanged()
+		ada.Freeze(10 * time.Second)
+		time.Sleep(4 * time.Second)
+		if x.left.Load() || transferOf(ada, ids[0]).Status != files.Active {
+			t.Fatalf("the peer saw a leave: %t, the file is %+v", x.left.Load(), transferOf(ada, ids[0]))
+		}
+		release()
+		if got := settled(t, ada, ids[0]); got.Status != files.Done || x.got.Load() != 1<<20 {
+			t.Fatalf("%+v, the peer got %d bytes", got, x.got.Load())
+		}
 	})
 	t.Run("only so many devices get a connection", func(t *testing.T) {
 		t.Parallel()
@@ -732,7 +822,7 @@ func TestFilesWithChromeInBothDirections(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, id := range ids {
-				if got := settled(t, ada, id); got.Status != files.Done || !got.Verified {
+				if got := settled(t, ada, id); got.Status != files.Done || got.Verified {
 					t.Fatalf("to the browser: %+v", got)
 				}
 			}

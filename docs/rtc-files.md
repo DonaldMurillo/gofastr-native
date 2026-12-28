@@ -61,8 +61,9 @@ A `Transfer` has `ID`, `Direction` (`sending` or `receiving`), `Peer`,
 `PeerName`, `Name`, `MediaType`, `Size`, `Done` (bytes so far), `Speed` (bytes
 per second), `Status`, `Reason`, `Verified` and, once a received file is
 complete, `File`. `Status` is `waiting`, `active`, `done`, `declined`,
-`cancelled` or `failed`. `Verified` is true when the receiver checked the
-SHA-256 of the whole file.
+`cancelled` or `failed`. `Verified` is true for a received file whose SHA-256
+the sender gave and this device checked. It stays false for a sent file: the
+other device's `ack` does not say whether it checked the hash.
 
 | Call | What it does |
 | --- | --- |
@@ -127,7 +128,7 @@ again from the start.
   files with one name both stay: the second becomes `name (2).ext`.
 - Every path goes through an `os.Root`, so no name and no symbolic link in the
   folder leads out of it. A name that is taken, also by a link, is not replaced
-  or followed.
+  or followed, also on storage without hard links.
 - `Accept` returns `ErrDiskFull` before anything is sent when the file, the
   files already accepted and a 16 MiB reserve do not fit on the disk.
 - A running room holds a lock file in the folder. `Join` removes the unfinished
@@ -143,20 +144,27 @@ Every message from another device is treated as hostile.
 | Limit | Value |
 | --- | --- |
 | Peers a room connects to | 16 (`MaxPeers`) |
-| Unanswered offers per peer and direction | 16 (`MaxOpenOffers`). `Send` keeps further files back. |
-| Transfers in `State` | 256 (`MaxTransfers`). Further offers are declined until finished ones are dismissed. |
+| Unanswered offers `Send` keeps open per peer | 16 (`MaxOpenOffers`). Further files wait. |
+| Unanswered offers from one peer | 64 (`MaxIncomingOffers`). Further ones are declined, which is no fault. |
+| Received transfers of one peer in `State` | 128 (`MaxPeerTransfers`), finished ones included. |
+| Transfers in `State` | 256 (`MaxTransfers`). |
 | Text frame | 4 KiB |
 | Data channel message | 64 KiB + 4 bytes. The stack assembles nothing larger. |
 | Signaling message, queue | 64 KiB, 64 messages |
 | Candidates waiting for a description | 64 per peer |
 
+When `State` is full, the oldest finished transfers that hold no received file
+make room, so a device that offers and cancels over and over cannot fill it.
+When nothing can go, offers are declined and `Send` returns `ErrTooMany`.
+
 A device that breaks the format or sends more than a burst allows (offers, text
 frames, connection messages, file data nobody accepted) is held back: its link
-shows `slow`, and its offers are declined for five seconds. After three such
-faults in a minute it is barred for a minute (`Limits.BarFor`): the link shows
-`blocked`, what ran with it fails with a reason, and its messages are ignored. A
-device that joins and leaves over and over is ignored the same way. The room's
-server has its own frame limit and usually cuts a flooding socket first.
+shows `slow` for five seconds and what is over the rate is dropped or declined.
+After three such faults in a minute it is barred for a minute
+(`Limits.BarFor`): the link shows `blocked`, what ran with it fails with a
+reason, and its messages are ignored. A device that joins and leaves over and
+over is ignored the same way. The room's server has its own frame limit and
+usually cuts a flooding socket first.
 
 ## Sign-in and the server
 
@@ -170,8 +178,13 @@ server has its own frame limit and usually cuts a flooding socket first.
 - A lost connection is tried again for as long as the room is open, at most 15
   seconds apart. `State.Phase` is `reconnecting` and `State.Err` says what is
   wrong.
-- Files between two devices go on while only the server is away. A device that
-  loses the server shows as `Away` on the other side until its file is through.
+- When the server connection is lost while files run on healthy connections,
+  this device does not join anew until they are through or a connection needs
+  the server: joining anew makes the server announce that the device left.
+- Whether a file survives that depends on the other side too. Another
+  `extension/rtc/files` device shows the peer as `Away` and goes on until the
+  file is through. A client that closes its connection when the room says
+  `leave` ends the file, and it starts over.
 
 Give each device a stable peer ID on the server (`rtc.Join.PeerID`). With IDs
 the server makes anew for each socket, a device that reconnects looks like a
@@ -188,8 +201,8 @@ new one and its running files start over.
 - Without a path and without a relay the link is `blocked` and `Peer.Reason`
   says that no relay is offered and to check local network access.
 - A lost path is repaired on the same connection, so the files on it go on. Of
-  two devices only the one that sorts first starts the repair. A device that
-  comes back joins the room anew, which makes the other side start it.
+  two devices only the one that sorts first starts the repair at once. The
+  other waits eight seconds for it and then starts it itself.
 - A transfer waits `Limits.LinkGrace` (90 seconds) for a lost path and then
   fails with a reason. After a long loss the data channel can need up to a
   minute to send again.
@@ -227,10 +240,14 @@ go func() {
 ```
 
 `Pause` cancels nothing: transfers go on for as long as the system lets the app
-run. `Resume` joins the room anew, has the connections repaired, and ends the
-transfers whose connection did not survive, with the reason "the app was
-stopped in the background and the connection was lost". A room that notices by
-itself that its process was stopped for more than five seconds does the same.
+run. `Resume` pings the server and keeps a connection that answers within three
+seconds. It joins anew only when the server connection is dead, so a return to
+the screen, such as from the system's file picker, does not make other clients
+see this device leave. It has lost connections to other devices repaired and
+ends the transfers whose connection did not survive, with the reason "the app
+was stopped in the background and the connection was lost". A room that notices
+by itself that its process was stopped for more than five seconds does the
+same.
 
 **Keep the screen on.** Ask for it while a file is on its way, with
 `nativeui.ServiceRequest{KeepAwake: &keepawake.Request{Enabled: true}}`
@@ -239,9 +256,10 @@ windows offer it. UIKit does not yet: on an iPhone the person keeps the app
 open, and a locked phone ends the transfer as above.
 
 **Another network.** `NetworkChanged` is for a move from Wi-Fi to mobile data
-and back. The room joins anew and the other side looks for a new path on the
-same connection. The file goes on when a path is found before
-`Limits.LinkGrace` is over.
+and back. The room does what `Resume` does: a server connection that still
+answers is kept, a dead one is replaced, and a new path is looked for on the
+same connection to each device whose path is down. The file goes on when a
+path is found before `Limits.LinkGrace` is over.
 
 **Addresses on Android.** Since Android 11 an app may not list its network
 interfaces the way Go's `net.Interfaces` does. The WebRTC stack uses

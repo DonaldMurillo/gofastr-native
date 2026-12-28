@@ -47,11 +47,19 @@ const (
 	// MaxPeers is how many other devices a room connects to. More are
 	// ignored until one leaves.
 	MaxPeers = 16
-	// MaxOpenOffers is how many unanswered offers one device may have with
-	// another. Send keeps further files back until one is answered.
+	// MaxOpenOffers is how many unanswered offers Send keeps open with one
+	// device. Further files wait until one is answered.
 	MaxOpenOffers = 16
-	// MaxTransfers is how many transfers State holds. Offers beyond it are
-	// declined until the app dismisses finished ones.
+	// MaxIncomingOffers is how many unanswered offers one device may have
+	// here. Further ones are declined.
+	MaxIncomingOffers = 64
+	// MaxPeerTransfers is how many received transfers of one device State
+	// holds, finished ones included. The oldest finished ones that hold no
+	// file make room for new offers.
+	MaxPeerTransfers = 128
+	// MaxTransfers is how many transfers State holds. The oldest finished
+	// ones that hold no received file make room for new ones. When none can
+	// go, offers are declined and Send returns ErrTooMany.
 	MaxTransfers = 256
 
 	mediaTypeDefault = "application/octet-stream"
@@ -212,8 +220,9 @@ type Transfer struct {
 	Status Status
 	// Reason says why a transfer was declined, cancelled or failed.
 	Reason string
-	// Verified is true when the SHA-256 of the whole file was checked by the
-	// receiver. It is false for a sender that computed none.
+	// Verified is true for a received file whose SHA-256 the sender gave and
+	// this device checked. It is false for a sent file: the other device's
+	// answer does not say whether it checked the hash.
 	Verified bool
 	// File is the received file once Status is Done.
 	File *Received
@@ -477,10 +486,11 @@ func (r *Room) Pause() {
 	r.touch()
 }
 
-// Resume tells the room that the app is on screen again. The room connects
-// to the server anew, repairs the connections to the other devices, and ends
-// the transfers whose connection did not survive, with a reason. A room also
-// does this by itself when it notices that it was stopped for a while.
+// Resume tells the room that the app is on screen again. The room checks
+// that the server still answers and joins anew only when it does not, has
+// lost connections to other devices repaired, and ends the transfers whose
+// connection did not survive, with a reason. A room also does this by itself
+// when it notices that it was stopped for a while.
 func (r *Room) Resume() {
 	r.mu.Lock()
 	r.paused = false
@@ -490,9 +500,10 @@ func (r *Room) Resume() {
 }
 
 // NetworkChanged tells the room that the device moved to another network,
-// such as from Wi-Fi to mobile data. The room connects to the server anew and
-// looks for new paths to the other devices. Running transfers go on when a
-// path is found before Limits.LinkGrace is over.
+// such as from Wi-Fi to mobile data. The room does what Resume does: a
+// server connection that still answers is kept, a dead one is replaced, and
+// new paths are looked for to the devices whose connection is down. Running
+// transfers go on when a path is found before Limits.LinkGrace is over.
 func (r *Room) NetworkChanged() {
 	r.do(r.refresh)
 }

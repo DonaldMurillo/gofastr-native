@@ -266,9 +266,11 @@ func (r *Room) Send(peerID string, sources ...Source) ([]string, error) {
 		r.mu.Unlock()
 		return nil, ErrBlocked
 	}
-	if len(r.order)+len(sources) > MaxTransfers {
-		r.mu.Unlock()
-		return nil, ErrTooMany
+	for len(r.order)+len(sources) > MaxTransfers {
+		if !r.evictLocked("") {
+			r.mu.Unlock()
+			return nil, ErrTooMany
+		}
 	}
 	ids := make([]string, len(sources))
 	for i, source := range sources {
@@ -281,6 +283,21 @@ func (r *Room) Send(peerID string, sources ...Source) ([]string, error) {
 	r.pump(l)
 	r.touch()
 	return ids, nil
+}
+
+// evictLocked drops the oldest finished transfer that holds no received
+// file, of one peer's received ones or, without a peer, of all. Without it a
+// device that offers and cancels over and over would fill State for good.
+func (r *Room) evictLocked(peerID string) bool {
+	for i, t := range r.order {
+		if t.live() || t.received != nil || peerID != "" && (t.peer != peerID || !t.incoming) {
+			continue
+		}
+		delete(r.transfers, t.id)
+		r.order = append(r.order[:i], r.order[i+1:]...)
+		return true
+	}
+	return false
 }
 
 func (r *Room) newLocked(peerID, peerName string) *transfer {
@@ -702,13 +719,19 @@ func (r *Room) offered(p *peer, l *link, f frame, now time.Time) {
 			r.mu.Lock()
 		}
 	}
-	if !p.guard.offers.take(now) || now.Before(p.guard.slowUntil) {
-		decline(!now.Before(p.guard.slowUntil), "offered too many files at once")
+	if !p.guard.offers.take(now) {
+		decline(true, "offered too many files at once")
 		return
 	}
-	open := 0
+	open, held := 0, 0
 	for _, t := range r.order {
-		if t.peer != l.peerID || !t.live() {
+		if t.peer != l.peerID {
+			continue
+		}
+		if t.incoming {
+			held++
+		}
+		if !t.live() {
 			continue
 		}
 		// An ID or key that is in use, in either direction, would make a
@@ -721,13 +744,23 @@ func (r *Room) offered(p *peer, l *link, f frame, now time.Time) {
 			open++
 		}
 	}
-	if open >= MaxOpenOffers {
-		decline(true, "offered too many files at once")
-		return
-	}
-	if *f.Size > r.cfg.MaxFileBytes || len(r.order) >= MaxTransfers {
+	// Over a limit is no fault: a person may pick many files at once. A
+	// flood is what the rate limit above is for.
+	if open >= MaxIncomingOffers || *f.Size > r.cfg.MaxFileBytes {
 		decline(false, "")
 		return
+	}
+	for ; held >= MaxPeerTransfers; held-- {
+		if !r.evictLocked(l.peerID) {
+			decline(false, "")
+			return
+		}
+	}
+	for len(r.order) >= MaxTransfers {
+		if !r.evictLocked("") {
+			decline(false, "")
+			return
+		}
 	}
 	t := r.newLocked(l.peerID, p.info.Name)
 	t.incoming, t.offered, t.link = true, true, l
@@ -763,7 +796,6 @@ func (r *Room) answered(p *peer, l *link, f frame) {
 		r.endLocked(t, Declined, "the other device declined the file")
 	case f.T == "ack" && t.status == Active && t.sentAll && f.OK != nil:
 		if *f.OK {
-			t.verified = true
 			r.endLocked(t, Done, "")
 		} else {
 			r.endLocked(t, Failed, "the other device got a damaged or incomplete file")
@@ -771,12 +803,13 @@ func (r *Room) answered(p *peer, l *link, f frame) {
 	default:
 		bad = true
 	}
+	over := !t.live()
 	r.mu.Unlock()
 	if bad {
 		r.strike(p, "sent an answer out of turn")
 		return
 	}
-	if !t.live() {
+	if over {
 		t.release(r.store)
 	}
 	r.pump(l)
