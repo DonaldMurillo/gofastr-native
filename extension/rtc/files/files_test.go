@@ -656,6 +656,55 @@ func TestDeclineCancelAndLimits(t *testing.T) {
 		_ = transferOf(bo, offer.ID).File.Remove()
 		_ = bo.Dismiss(offer.ID)
 	})
+	t.Run("written bytes are not counted against the free space twice", func(t *testing.T) {
+		freeMu.Lock()
+		free = 16<<20 + 5<<20
+		freeMu.Unlock()
+		defer func() { freeMu.Lock(); free = 1 << 40; freeMu.Unlock() }()
+		source, release, _ := slowly("first.bin", pattern(4<<20, 1))
+		defer release()
+		ids, _ := ada.Send("p-bo", source, memory("second.bin", pattern(2<<20+512<<10, 2)))
+		first := accept(t, bo, 1)
+		second := incoming(t, bo, 2)
+		if err := bo.Accept(second.ID); !errors.Is(err, files.ErrDiskFull) {
+			t.Fatalf("accepting more than fits beside a file that just started: %v", err)
+		}
+		eventually(t, "half of the first file is written", func() bool { return transferOf(bo, first.ID).Done >= 2<<20 })
+		if err := bo.Accept(second.ID); err != nil {
+			t.Fatalf("the written half of the first file is still reserved: %v", err)
+		}
+		release()
+		for i, id := range []string{first.ID, second.ID} {
+			if got := settled(t, bo, id); got.Status != files.Done {
+				t.Fatalf("%+v", got)
+			}
+			settled(t, ada, ids[i])
+			_ = transferOf(bo, id).File.Remove()
+			_ = bo.Dismiss(id)
+		}
+	})
+	t.Run("a cancel while the source opens closes it", func(t *testing.T) {
+		opening, opened := make(chan struct{}), make(chan struct{})
+		reader := &slow{gate: make(chan struct{}), close: make(chan struct{}), free: 0}
+		ids, _ := ada.Send("p-bo", files.Source{Name: "late.bin", Size: 10, Open: func() (io.ReadCloser, error) {
+			close(opening)
+			<-opened
+			return reader, nil
+		}})
+		offer := accept(t, bo, 1)
+		<-opening
+		if err := ada.Cancel(ids[0]); err != nil {
+			t.Fatal(err)
+		}
+		close(opened)
+		select {
+		case <-reader.close:
+		case <-time.After(10 * time.Second):
+			t.Fatal("a source that opened after the cancel stayed open, and its reader waits forever")
+		}
+		settled(t, bo, offer.ID)
+		_ = bo.Dismiss(offer.ID)
+	})
 	for _, who := range []string{"sender", "receiver"} {
 		t.Run("the "+who+" cancels a running file", func(t *testing.T) {
 			source, release, reader := slowly("long.bin", pattern(2<<20, 3))

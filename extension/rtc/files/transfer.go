@@ -120,13 +120,19 @@ type transfer struct {
 
 	// reading guards only the pointer, so that closing the reader can end a
 	// Read that waits.
-	reading sync.Mutex
-	reader  io.ReadCloser
+	reading  sync.Mutex
+	reader   io.ReadCloser
+	released bool
 }
 
 // closeReader closes the source if it is still the open one.
 func (t *transfer) closeReader(reader io.ReadCloser) {
 	t.reading.Lock()
+	if reader == nil {
+		// The transfer is over. A source that opens after this is closed
+		// by whoever opened it.
+		t.released = true
+	}
 	if t.reader != nil && (reader == nil || t.reader == reader) {
 		_ = t.reader.Close()
 		t.reader = nil
@@ -517,14 +523,14 @@ func (r *Room) sendChunk(l *link, t *transfer, buf []byte) error {
 		if err != nil || opened == nil {
 			return errors.New("the file could not be opened")
 		}
-		r.mu.Lock()
-		gone := t.status != Active
-		r.mu.Unlock()
-		if gone {
+		// Under the lock that release takes: either release finds the
+		// reader and closes it, or this side sees that it came too late.
+		t.reading.Lock()
+		if t.released {
+			t.reading.Unlock()
 			_ = opened.Close()
 			return nil
 		}
-		t.reading.Lock()
 		t.reader, reader = opened, opened
 		t.reading.Unlock()
 		t.sum = sha256.New()
@@ -614,6 +620,11 @@ func (r *Room) chunk(p *peer, l *link, data []byte) {
 	} else {
 		t.sum.Write(data)
 		t.done.Add(int64(len(data)))
+		// What is on the disk already shows in its free space, so only
+		// the rest stays reserved.
+		written := min(int64(len(data)), t.reserved)
+		t.reserved -= written
+		r.store.release(written)
 	}
 	t.io.Unlock()
 	if problem == "" {

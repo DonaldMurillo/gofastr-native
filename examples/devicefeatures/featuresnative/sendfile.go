@@ -22,6 +22,7 @@ type sendFiles struct {
 	room    *rtcfiles.Room
 	dir     string
 	picked  map[string]*files.Handle
+	saving  string
 	version int
 	changed chan struct{}
 }
@@ -231,6 +232,10 @@ func sendFileRoute() nativeui.Route {
 				if last.File == nil {
 					return say("No file was received yet.")
 				}
+				// The answer comes later, and other files may arrive first.
+				s.mu.Lock()
+				s.saving = last.ID
+				s.mu.Unlock()
 				export := last.File.Export()
 				return nativeui.Result{Files: &nativeui.FileRequest{ID: "save", StreamExport: &export}}, nil
 			},
@@ -267,12 +272,18 @@ func sendFileRoute() nativeui.Route {
 				if result.Status != nativeui.EffectCompleted || room == nil {
 					return say("The file was not saved and stays in the app.")
 				}
-				// The copy the person saved is theirs now. The app's own goes.
-				last := newest(room, received)
-				if last.File != nil {
-					_ = last.File.Remove()
-					_ = room.Dismiss(last.ID)
+				// The copy the person saved is theirs now. The app's own goes:
+				// the one that was saved, not one that arrived meanwhile.
+				s.mu.Lock()
+				saved := s.saving
+				s.saving = ""
+				s.mu.Unlock()
+				last := newest(room, func(t rtcfiles.Transfer) bool { return t.ID == saved && t.File != nil })
+				if last.File == nil {
+					return say("The file was saved.")
 				}
+				_ = last.File.Remove()
+				_ = room.Dismiss(last.ID)
 				return say("Saved %s.", last.Name)
 			},
 		},
