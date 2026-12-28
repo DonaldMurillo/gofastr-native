@@ -394,7 +394,7 @@ func stripJPEGMetadata(data []byte) ([]byte, error) {
 	out := make([]byte, 0, len(data))
 	out = append(out, 0xff, 0xd8)
 	for i := 2; ; {
-		if i+4 > len(data) || data[i] != 0xff {
+		if i+2 > len(data) || data[i] != 0xff {
 			return nil, errors.New("broken JPEG segment")
 		}
 		marker := data[i+1]
@@ -402,13 +402,31 @@ func stripJPEGMetadata(data []byte) ([]byte, error) {
 			i++
 			continue
 		}
-		if marker == 0xda || marker == 0xd9 {
-			// Picture data follows the start of a scan. It is kept whole.
-			return append(out, data[i:]...), nil
+		if marker == 0xd9 {
+			// Nothing after the end of the picture is kept.
+			return append(out, 0xff, 0xd9), nil
+		}
+		if i+4 > len(data) {
+			return nil, errors.New("broken JPEG segment")
 		}
 		length := int(data[i+2])<<8 | int(data[i+3])
 		if length < 2 || i+2+length > len(data) {
 			return nil, errors.New("broken JPEG segment")
+		}
+		if marker == 0xda {
+			// Picture data follows the header of a scan, up to the next marker
+			// that is neither a stuffed byte nor a restart. Segments between
+			// the scans of a progressive picture are checked like the others.
+			end := i + 2 + length
+			for end+1 < len(data) && !(data[end] == 0xff && data[end+1] != 0x00 && (data[end+1] < 0xd0 || data[end+1] > 0xd7)) {
+				end++
+			}
+			if end+1 >= len(data) {
+				return nil, errors.New("broken JPEG scan")
+			}
+			out = append(out, data[i:end]...)
+			i = end
+			continue
 		}
 		keep := marker != 0xfe && (marker < 0xe0 || marker > 0xef || marker == 0xe0 || marker == 0xe2 || marker == 0xee)
 		if keep {
