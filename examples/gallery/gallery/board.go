@@ -60,7 +60,7 @@ func boardRoutes(called func(string)) []nativeui.Route {
 	}
 	column := func(item boardColumn) nativeui.View {
 		cards := nativeui.VStack(tk.SpaceSM, nativeui.MapViews(item.Cards, func(_ int, each boardCard) nativeui.View { return card(each) })...).
-			Named("cards-" + item.ID).MinSize(0, 48)
+			Named("cards-"+item.ID).MinSize(0, 48)
 		return nativeui.VStack(tk.SpaceSM, tk.Headline(fmt.Sprintf("%s (%d)", item.Title, len(item.Cards))), cards).
 			Named("column-"+item.ID).
 			A11yLabel(item.Title).
