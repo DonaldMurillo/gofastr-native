@@ -65,6 +65,7 @@ app.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 | `Outgoing` | `outgoing` | The viewer started this call. While it rings, the stage offers **Join** instead of **Answer** and **Decline**. |
 | `JoinToken` | `joinToken` | Joins as soon as the stage appears. See [Joining without a second tap](#joining-without-a-second-tap). |
 | `ScreenShare` | `screenShare` | Boolean, off by default. Adds the share control. See [Screen sharing](#screen-sharing). |
+| `MicrophoneChoice` | `microphoneChoice` | Boolean, off by default. Adds the microphone control. See [Choosing the microphone](#choosing-the-microphone). |
 | `LeaveEvent` / `EndAllEvent` | `leaveEvent` / `endAllEvent` | Safe token destination keys; when set, `Block` requires matching routes in `destinations` (and rejects undeclared keys). |
 | `Participants` | `participants` | At most 32 entries (`MaxParticipants`), unique safe IDs, plain single-line names, non-negative `joinedAt`. |
 
@@ -218,18 +219,29 @@ when the app also compiles `gofastr.rtc/v1`.
 - The service shows a notification with **Stop sharing** for as long as it runs.
   The microphone type is added when the app holds `RECORD_AUDIO`, so the others
   still hear the person behind another app.
+- From Android 13 the notification and its **Stop sharing** action do not show
+  in the drawer unless the person has allowed the app's notifications. The stage
+  does not ask for that permission. **Stop sharing** in the call always works,
+  and so does the system's own control where Android shows one.
+- When a share is stopped from the notification while another app is in front,
+  the camera is not opened there. It comes back when the person returns to the
+  call.
 - The media engine is a hidden WebView without `getDisplayMedia`. The service
   draws the screen into an `ImageReader`, encodes JPEG on its own thread and
   keeps one frame for the engine. The engine page takes it through its script
   bridge, draws it on a canvas and sends the canvas as the video track (a
   `MediaStreamTrackGenerator` where the WebView has one, else
   `canvas.captureStream`).
+- A screen sends frames only while it changes. The newest frame that came too
+  early is kept and sent when the next one is due, so the others see the last
+  picture and not the one before it.
 - Limits: at most 1280 pixels on the longest side (`MaxScreenShareEdge`), 8
   frames a second (`MaxScreenShareFPS`) and 512 KiB a frame
   (`MaxScreenShareFrameBytes`), tried at JPEG quality 60 and then 35. There is no
-  queue: a frame that comes early, or while the engine still has the one
-  before, is dropped, and a newer frame replaces a waiting one. Memory is two
-  bitmaps of the frame size, one encoded frame and one base64 copy.
+  queue: of the frames that come early, or while the engine still has the one
+  before, only the newest waits and the others are dropped. Memory is two
+  bitmaps of the frame size, one waiting screen image, one encoded frame and
+  one base64 copy.
 - Turning the phone, or a resize of the captured content on Android 14, resizes
   the virtual display.
 - A running share keeps the call when the app is paused, because sharing is for
@@ -266,6 +278,14 @@ it is shown.
 
 ## Choosing the microphone
 
+Set `Session.MicrophoneChoice` to let the person choose. Without it no adapter
+shows a control, nothing is remembered or applied, and Android routes sound
+with the speaker switch alone, as before.
+
+```go
+session.MicrophoneChoice = true
+```
+
 The stage lists the microphones by name, marks the one in use and switches
 during a call. The call stays up and someone who is muted stays muted. With one
 microphone there is no control. The choice is kept on the phone for the next
@@ -288,13 +308,15 @@ Listing never opens a microphone.
   that when the person joins and not before, because the app's other sound
   would move to the earpiece. So the control shows before joining only if the
   session already records, as after an earlier call. The choice is in
-  `UserDefaults` and is applied when the call starts.
+  `UserDefaults` and is applied when the call starts. A remembered headset that
+  is connected then also turns the speaker off, as on Android.
 
 ## Older and newer sides
 
 `Block` and the Go validation reject unknown payload fields. The adapters do
-not: an adapter from before `screenShare` ignores it and shows no control, and
-a new adapter with an older Go side gets no `screenShare` and shows none. A
+not: an adapter from before `screenShare` and `microphoneChoice` ignores them
+and shows no control, and a new adapter with an older Go side gets neither and
+shows none. A
 phone on the earlier status still works with a new one: it reads `sharing`, and
 a new phone reads both `sharing` and the earlier `screen`.
 
