@@ -909,6 +909,12 @@ public class DragBoardCheck {
         check(DragBoard.edgeVelocity(50, 0, 90, 64, 900) == 0f && DragBoard.edgeVelocity(5, 0, 90, 64, 900) < 0, "a small area keeps a middle that does not scroll");
         check(DragBoard.edgeVelocity(5, 10, 10, 64, 900) == 0f, "an area that is not visible");
 
+        // The page, a list inside it and its rows: the first row that starts in view anchors, not its containers.
+        check(DragBoard.anchorIndex(new int[]{-500, -480, -30, 50, 130}, new int[]{2000, 1900, 80, 80, 80}, 600) == 3, "first row starting in view");
+        check(DragBoard.anchorIndex(new int[]{0, 0, 0, 80}, new int[]{900, 880, 80, 80}, 600) == 2, "at the top the innermost item wins");
+        check(DragBoard.anchorIndex(new int[]{-500, -900}, new int[]{2000, 2000}, 600) == 0, "only containers in view: the lowest start");
+        check(DragBoard.anchorIndex(new int[]{700, -90}, new int[]{80, 80}, 600) == -1 && DragBoard.anchorIndex(new int[0], new int[0], 600) == -1, "nothing in view");
+        check(DragBoard.anchorIndex(new int[]{10}, new int[]{0}, 600) == -1, "an item without height");
         check(DragBoard.revealDelta("", 300, 40, 600) == 300 && DragBoard.revealDelta("top", -50, 40, 600) == -50, "top");
         check(DragBoard.revealDelta("center", 300, 40, 600) == 20 && DragBoard.revealDelta("center", 0, 40, 600) == -280, "center");
         check(DragBoard.scrollKey("", "top", true, "t").isEmpty() && DragBoard.scrollKey(null, "", false, "").isEmpty(), "no id, no request");
