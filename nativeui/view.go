@@ -482,6 +482,19 @@ type DragSource struct {
 	// is lifted into a circular drag preview while the source node animates inward
 	// and dims for the duration of the drag (UIKit and Android).
 	ExtractFromID string `json:"extractFromId,omitempty"`
+	// EdgeScroll scrolls the scroll areas under the finger while the drag is
+	// held near one of their edges, faster nearer the edge, until the area
+	// reaches its end. With nested areas the innermost one that can still
+	// scroll that way moves first. UIKit, native Android and WebView.
+	EdgeScroll bool `json:"edgeScroll,omitempty"`
+	// MoveLabel names the screen-reader and keyboard action that picks the
+	// node up without dragging, so it can be dropped before or after an item
+	// of a DropZone with Positions. Plain text of at most 120 bytes; empty
+	// means "Move". CancelLabel names the action that puts it back ("Cancel
+	// move" when empty). MoveHint, when set, is announced after the pick-up.
+	MoveLabel   string `json:"moveLabel,omitempty"`
+	CancelLabel string `json:"cancelLabel,omitempty"`
+	MoveHint    string `json:"moveHint,omitempty"`
 }
 
 // DropZone accepts a Draggable node and dispatches Action with Values merged
@@ -491,6 +504,50 @@ type DropZone struct {
 	Values           map[string]string `json:"values,omitempty"`
 	HighlightTintHex string            `json:"highlightTintHex,omitempty"`
 	Banner           string            `json:"banner,omitempty"`
+	// Positions lets the target take a drop at a place among its items
+	// instead of on the target as a whole. Nil keeps the plain drop.
+	Positions *DropPositions `json:"positions,omitempty"`
+}
+
+// Value keys a DropZone with Positions adds to its action. Each holds the
+// node ID of the item the dropped node landed before or after, or "" when
+// there is none: both are empty in an empty target, and DropBeforeKey is
+// empty at the end. The dragged node itself is never a neighbor. A renderer
+// that does not know Positions sends neither key; treat that as the end.
+const (
+	DropBeforeKey = "dropBefore"
+	DropAfterKey  = "dropAfter"
+)
+
+// DropPositions makes a DropZone accept a place among its items. The items
+// are the direct children, with an ID and a Draggable, of the target or of
+// the node named by ContainerID. While a drag hovers, the renderer shows an
+// insertion line between two items; the space past the last item and an
+// empty target count as the end. A drop sends DropBeforeKey and DropAfterKey
+// next to the plain drop values. Dropping a node where it already is sends
+// nothing.
+//
+// After a drop the renderer shows the node in its new place while the action
+// runs. Go stays the authority on the order: the next tree Go sends decides
+// where the node is, and a failed action moves it back and shows the error.
+// UIKit, native Android and WebView; other renderers ignore Positions and
+// send a plain drop.
+type DropPositions struct {
+	// ContainerID names the descendant of the target whose children are the
+	// items. Empty means the target itself.
+	ContainerID string `json:"containerId,omitempty"`
+	// Axis is the direction the items run in: "" or "vertical", or
+	// "horizontal".
+	Axis string `json:"axis,omitempty"`
+	// IndicatorHex colors the insertion line. Empty uses HighlightTintHex or
+	// the renderer's accent.
+	IndicatorHex string `json:"indicatorHex,omitempty"`
+	// BeforeLabel and AfterLabel name the screen-reader and keyboard actions
+	// an item offers while another node is picked up with its MoveLabel
+	// action. Plain text of at most 120 bytes; empty means "Drop before" and
+	// "Drop after".
+	BeforeLabel string `json:"beforeLabel,omitempty"`
+	AfterLabel  string `json:"afterLabel,omitempty"`
 }
 
 // ViewAnimation declares a native transition or continuous animation on a View node.
@@ -1482,6 +1539,14 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		if g.Draggable.ExtractFromID != "" && !behavior.SafeToken(g.Draggable.ExtractFromID) {
 			return errors.New("nativeui: invalid draggable extractFromId")
 		}
+		for name, label := range map[string]string{"moveLabel": g.Draggable.MoveLabel, "cancelLabel": g.Draggable.CancelLabel} {
+			if label != "" && (strings.TrimSpace(label) == "" || !uitext.Plain(label, 120)) {
+				return fmt.Errorf("nativeui: invalid draggable %s", name)
+			}
+		}
+		if g.Draggable.MoveHint != "" && !uitext.Plain(g.Draggable.MoveHint, 256) {
+			return errors.New("nativeui: invalid draggable moveHint")
+		}
 	}
 	if g.DropTarget != nil {
 		if !behavior.SafeToken(g.DropTarget.Action) || actions[g.DropTarget.Action] == nil {
@@ -1492,6 +1557,27 @@ func validateViewGestures(g ViewGestures, actions map[string]Handle) error {
 		}
 		if g.DropTarget.HighlightTintHex != "" && !validHexColor(g.DropTarget.HighlightTintHex) {
 			return fmt.Errorf("nativeui: invalid dropTarget highlightTintHex %q", g.DropTarget.HighlightTintHex)
+		}
+		if p := g.DropTarget.Positions; p != nil {
+			if p.ContainerID != "" && !behavior.SafeToken(p.ContainerID) {
+				return errors.New("nativeui: invalid dropTarget positions containerId")
+			}
+			if p.Axis != "" && p.Axis != "vertical" && p.Axis != "horizontal" {
+				return fmt.Errorf("nativeui: invalid dropTarget positions axis %q", p.Axis)
+			}
+			if p.IndicatorHex != "" && !validHexColor(p.IndicatorHex) {
+				return fmt.Errorf("nativeui: invalid dropTarget positions indicatorHex %q", p.IndicatorHex)
+			}
+			for name, label := range map[string]string{"beforeLabel": p.BeforeLabel, "afterLabel": p.AfterLabel} {
+				if label != "" && (strings.TrimSpace(label) == "" || !uitext.Plain(label, 120)) {
+					return fmt.Errorf("nativeui: invalid dropTarget positions %s", name)
+				}
+			}
+			for _, key := range []string{DropBeforeKey, DropAfterKey} {
+				if _, taken := g.DropTarget.Values[key]; taken {
+					return fmt.Errorf("nativeui: dropTarget values cannot set %q beside positions", key)
+				}
+			}
 		}
 	}
 	if g.Motion != nil {

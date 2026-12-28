@@ -647,6 +647,16 @@ func DragHoldDelay(ms int) DragOption { return func(d *DragSource) { d.HoldDelay
 // while animating that node inward and dimmed for the duration of the drag.
 func DragExtractFrom(id string) DragOption { return func(d *DragSource) { d.ExtractFromID = id } }
 
+// DragEdgeScroll scrolls the scroll areas under a held drag near their edges.
+func DragEdgeScroll() DragOption { return func(d *DragSource) { d.EdgeScroll = true } }
+
+// DragMoveLabels names the actions that move the node without dragging:
+// move picks it up, cancel puts it back, and hint (optional) is announced
+// after the pick-up. Empty names keep "Move" and "Cancel move".
+func DragMoveLabels(move, cancel, hint string) DragOption {
+	return func(d *DragSource) { d.MoveLabel, d.CancelLabel, d.MoveHint = move, cancel, hint }
+}
+
 // Draggable returns a copy of v that can be dragged onto a drop target,
 // which receives payload as "dragPayload".
 func (v View) Draggable(payload string, opts ...DragOption) View {
@@ -674,6 +684,12 @@ func DropParams(values map[string]string) DropOption {
 // DropParam adds key=value to what the drop action sends.
 func DropParam(key, value string) DropOption {
 	return DropParams(map[string]string{key: value})
+}
+
+// DropAtPositions lets the target take a drop between its items; see
+// DropPositions. A zero value uses the target's own children, top to bottom.
+func DropAtPositions(positions DropPositions) DropOption {
+	return func(d *DropZone) { d.Positions = &positions }
 }
 
 // DropTarget returns a copy of v that accepts draggable views and runs action

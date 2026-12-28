@@ -2,6 +2,7 @@ package simtest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -651,4 +652,243 @@ func runNotesBehaviorShowcase(t *testing.T, platform mobileui.Platform) {
 
 func presentationClosed() chromedp.Action[chromedp.Void] {
 	return chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-presentation]')`)
+}
+
+// boardTouch sends one finger through CDP, so Chromium runs its real touch,
+// pointer, scroll and click pipeline.
+type boardTouch struct {
+	t   *testing.T
+	ctx context.Context
+}
+
+func (touch boardTouch) send(kind input.DispatchTouchEventType, points ...*input.TouchPoint) {
+	touch.t.Helper()
+	if points == nil {
+		points = []*input.TouchPoint{}
+	}
+	mustErr(touch.t, chromedp.Do(touch.ctx, command(input.DispatchTouchEvent, input.DispatchTouchEventParams{Type: kind, TouchPoints: points})))
+}
+
+func (touch boardTouch) down(x, y float64) {
+	touch.send(input.DispatchTouchEventTypeTouchStart, &input.TouchPoint{X: x, Y: y})
+}
+func (touch boardTouch) up() { touch.send(input.DispatchTouchEventTypeTouchEnd) }
+
+// move slides the finger to x, y in small steps, a frame apart.
+func (touch boardTouch) move(fromX, fromY, x, y float64) {
+	touch.t.Helper()
+	const steps = 8
+	for step := 1; step <= steps; step++ {
+		touch.send(input.DispatchTouchEventTypeTouchMove, &input.TouchPoint{X: fromX + (x-fromX)*float64(step)/steps, Y: fromY + (y-fromY)*float64(step)/steps})
+		time.Sleep(16 * time.Millisecond)
+	}
+}
+
+func TestGalleryBoardWebView(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	t.Cleanup(func() { owner.SetExtractor(nil) })
+	recorder := devtrace.NewRecorder(devtrace.MaxSize)
+	host, _, err := galleryweb.Build(t.TempDir(), mobileui.IOS, nativeui.RuntimeOptions{Observer: recorder.Observe})
+	mustErr(t, err)
+	mustErr(t, host.Start())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := host.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	session, err := browsersim.Open(context.Background(), host, browsersim.Options{Platform: mobileui.IOS, Headless: true, Timeout: 3 * time.Minute})
+	mustErr(t, err)
+	defer session.Close()
+	ctx := session.Context()
+	shots := shotsDir(t)
+	shot := func(name string) {
+		t.Helper()
+		mustErr(t, session.Screenshot(filepath.Join(shots, "board-"+name+".png")))
+	}
+	eval := func(expression string, out any) {
+		t.Helper()
+		raw, err := chromedp.Run(ctx, chromedp.Evaluate[json.RawMessage](expression))
+		mustErrf(t, err, "evaluate %s", expression)
+		if out != nil {
+			mustErrf(t, json.Unmarshal(raw, out), "decode %s from %s", expression, raw)
+		}
+	}
+	poll := func(what, expression string) {
+		t.Helper()
+		if err := chromedp.Do(ctx, chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(8*time.Second))); err != nil {
+			var body string
+			_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
+			shot("failed")
+			t.Fatalf("%s: %v\nerrors: %v\n%s", what, err, session.Errors(), body)
+		}
+	}
+	type box struct{ X, Y, W, H float64 }
+	rect := func(selector string) box {
+		t.Helper()
+		var found box
+		eval(fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return {X: r.left, Y: r.top, W: r.width, H: r.height}; })()`, mustJSON(selector)), &found)
+		return found
+	}
+	card := func(id string) string { return `[data-gfw-vid="card-` + id + `"]` }
+	order := func(column string) string {
+		t.Helper()
+		var ids string
+		eval(fmt.Sprintf(`Array.from(document.querySelectorAll('[data-gfw-vid="cards-%s"] > [data-gfw-draggable]')).map(el => el.dataset.gfwDraggable).join(' ')`, column), &ids)
+		return ids
+	}
+	moves := func() int {
+		count := 0
+		for _, event := range recorder.Events() {
+			if strings.Contains(devtrace.Format(event), "move") && strings.Contains(devtrace.Format(event), "action") {
+				count++
+			}
+		}
+		return count
+	}
+	finger := boardTouch{t: t, ctx: ctx}
+	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
+	shot("open")
+	scroll := func() (page, columns float64) {
+		t.Helper()
+		var got struct{ Page, Columns float64 }
+		eval(`({Page: document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop, Columns: document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft})`, &got)
+		return got.Page, got.Columns
+	}
+	lifted := `!!document.querySelector('[data-gfw-drag-ghost]')`
+	settle := func() {
+		t.Helper()
+		poll("drag state cleared", `!document.querySelector('[data-gfw-drag-ghost]') && !document.querySelector('[data-gfw-drop-line]') && !document.querySelector('[data-gfw-drag-source]')`)
+		poll("action finished", `!document.querySelector('[data-gfw-screen]').hasAttribute('aria-busy') && !/Working/.test(document.querySelector('[data-gfw-status]')?.textContent || '')`)
+	}
+	center := func(selector string) (float64, float64) {
+		t.Helper()
+		found := rect(selector)
+		return found.X + found.W/2, found.Y + found.H/2
+	}
+	// hold presses a card until it lifts and returns where the finger is.
+	hold := func(id string) (float64, float64) {
+		t.Helper()
+		x, y := center(card(id))
+		finger.down(x, y)
+		poll("card "+id+" lifted", lifted)
+		return x, y
+	}
+
+	// Before the lift a card scrolls both ways and opens on a tap.
+	x, y := center(card("t03"))
+	finger.down(x, y)
+	finger.move(x, y, x, y-220)
+	finger.up()
+	poll("the page scrolled under a card", `document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop > 100`)
+	x, y = center(card("t04"))
+	finger.down(x, y)
+	finger.move(x, y, x-180, y)
+	finger.up()
+	poll("the columns scrolled under a card", `document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft > 80`)
+	if moves() != 0 || order("todo")[:11] != "t01 t02 t03" {
+		t.Fatalf("scrolling moved a card: %d moves, %s", moves(), order("todo"))
+	}
+	var dragState bool
+	eval(lifted, &dragState)
+	mustErrIf(t, dragState, "a scroll lifted a card")
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="board-page"]').scrollTop = 0, document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft = 0, true)`, nil)
+	x, y = center(card("t02"))
+	// A tap during a fling only stops the fling, so let the last one end.
+	time.Sleep(900 * time.Millisecond)
+	finger.down(x, y)
+	time.Sleep(60 * time.Millisecond)
+	finger.up()
+	if err := chromedp.Do(ctx, waitForPath("/lists/board/cards/t02", 10*time.Second)); err != nil {
+		var body string
+		_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
+		t.Fatalf("a tap did not open the card: %v\nerrors: %v\n%s", err, session.Errors(), body[:min(len(body), 300)])
+	}
+	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
+
+	// A held card lifts, shows where it would land, and lands there.
+	x, y = hold("t01")
+	shot("lifted")
+	third := rect(card("t03"))
+	finger.move(x, y, x+6, third.Y+third.H-6)
+	poll("insertion line after the third card", `document.querySelector('[data-gfw-drop-line]')?.getAttribute('data-gfw-drop-line') === 'card-t04'`)
+	shot("line")
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t02 t03 t01 t04") || moves() != 1 {
+		t.Fatalf("after the first drop: %s, %d moves", got, moves())
+	}
+	shot("dropped")
+
+	// Dropping a card where it is sends nothing.
+	x, y = hold("t03")
+	finger.move(x, y, x+4, y+10)
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t02 t03 t01 t04") || moves() != 1 {
+		t.Fatalf("a drop in place changed the board: %s, %d moves", got, moves())
+	}
+
+	// Held at the right edge the columns scroll; an empty column takes the card.
+	x, y = hold("t02")
+	finger.move(x, y, 380, y+40)
+	poll("columns scrolled at the right edge", `document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft > 200`)
+	shot("edge-right")
+	review := rect(`[data-gfw-vid="column-review"]`)
+	for review.X > 300 || review.X+review.W < 200 {
+		time.Sleep(50 * time.Millisecond)
+		review = rect(`[data-gfw-vid="column-review"]`)
+	}
+	finger.move(380, y+40, 200, y+60)
+	review = rect(`[data-gfw-vid="column-review"]`)
+	finger.move(200, y+60, review.X+review.W/2, review.Y+140)
+	poll("line in the empty column", `!!document.querySelector('[data-gfw-drop-line]')`)
+	shot("empty-column")
+	finger.up()
+	settle()
+	if order("review") != "t02" || moves() != 2 {
+		t.Fatalf("empty column drop: review=%q moves=%d", order("review"), moves())
+	}
+
+	// Held at the bottom edge the page scrolls and stops at its end.
+	eval(`(document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft = 0, true)`, nil)
+	x, y = hold("t03")
+	finger.move(x, y, x+10, 836)
+	poll("page scrolled at the bottom edge", `document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop > 300`)
+	shot("edge-bottom")
+	before, _ := scroll()
+	finger.move(x+10, 836, x+10, 400)
+	time.Sleep(200 * time.Millisecond)
+	after, _ := scroll()
+	time.Sleep(200 * time.Millisecond)
+	later, _ := scroll()
+	mustErrIf(t, later != after || after < before, "the page kept scrolling away from the edge: %v %v %v", before, after, later)
+	// A second finger cancels the drag: the card stays where it was.
+	first, second := 0.0, 1.0
+	finger.send(input.DispatchTouchEventTypeTouchStart, &input.TouchPoint{X: x + 10, Y: 400, ID: &first}, &input.TouchPoint{X: 300, Y: 500, ID: &second})
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t03 t01 t04") || moves() != 2 {
+		t.Fatalf("a second finger did not cancel: %s, %d moves", got, moves())
+	}
+
+	// A refused move goes back with the message.
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="board-page"]').scrollTop = 0, true)`, nil)
+	mustErr(t, chromedp.Do(ctx, chromedp.Click(chromedp.CSS(`[data-gfw-view-switch]`))))
+	poll("switch on", `document.querySelector('[data-gfw-view-switch]').checked === true || document.querySelector('[data-gfw-view-switch]').getAttribute('aria-checked') === 'true'`)
+	settle()
+	x, y = hold("t03")
+	fourth := rect(card("t04"))
+	finger.move(x, y, x+6, fourth.Y+fourth.H-6)
+	finger.up()
+	poll("refusal message", `document.body.innerText.includes('That move was refused. The card is back where it was.')`)
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t03 t01 t04") {
+		t.Fatalf("a refused move stayed: %s", got)
+	}
+	shot("refused")
+	mustErrIf(t, len(session.Errors()) != 0, "browser errors: %v", session.Errors())
 }

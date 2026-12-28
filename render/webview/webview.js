@@ -4684,7 +4684,10 @@
       if (alignMap[node.align]) styles.push(...alignMap[node.align]);
     } else if (kind === 'scroll') {
       attrs['data-gfw-scroll-id'] = node.id || '';
-      if (node.axis === 'horizontal') styles.push('display:flex', 'flex-direction:row', 'overflow-x:auto');
+      if (node.axis === 'horizontal') {
+        attrs['data-gfw-scroll-axis'] = 'horizontal';
+        styles.push('display:flex', 'flex-direction:row', 'overflow-x:auto');
+      }
       else styles.push('display:flex', 'flex-direction:column', 'overflow-y:auto');
       if (node.spacing > 0) styles.push(`gap:${Number(node.spacing).toFixed(2)}px`);
     } else if (kind === 'grid') {
@@ -4795,6 +4798,12 @@
         if (g.draggable.multiTouchRemove) attrs['data-gfw-multi-remove'] = 'true';
         if (g.draggable.excludeTargetId) attrs['data-gfw-exclude-target'] = g.draggable.excludeTargetId;
         if (g.draggable.previewTintHex) attrs['data-gfw-preview-tint'] = g.draggable.previewTintHex;
+        if (g.draggable.holdDelayMs > 0) attrs['data-gfw-drag-hold'] = String(g.draggable.holdDelayMs);
+        if (g.draggable.snapshotSource) attrs['data-gfw-drag-snapshot'] = 'true';
+        if (g.draggable.edgeScroll) attrs['data-gfw-drag-edge-scroll'] = 'true';
+        if (g.draggable.moveLabel) attrs['data-gfw-move-label'] = g.draggable.moveLabel;
+        if (g.draggable.cancelLabel) attrs['data-gfw-cancel-label'] = g.draggable.cancelLabel;
+        if (g.draggable.moveHint) attrs['data-gfw-move-hint'] = g.draggable.moveHint;
       }
       if (g.dropTarget) {
         attrs['data-gfw-droptarget'] = g.dropTarget.action || '';
@@ -4802,6 +4811,7 @@
         if (g.dropTarget.values && Object.keys(g.dropTarget.values).length) attrs['data-gfw-drop-values'] = JSON.stringify(g.dropTarget.values);
         if (g.dropTarget.banner) attrs['data-gfw-drop-banner'] = g.dropTarget.banner;
         if (g.dropTarget.highlightTintHex) attrs['data-gfw-drop-tint'] = g.dropTarget.highlightTintHex;
+        if (g.dropTarget.positions) attrs['data-gfw-drop-positions'] = JSON.stringify(g.dropTarget.positions);
       }
       if (g.motion) {
         attrs['data-gfw-motion'] = JSON.stringify(g.motion);
@@ -5734,6 +5744,19 @@
         specs.push({ key: `drop:${key}`, kind: 'drop', label: `Drop on ${targetName}`, target, remove: false });
         if (removable) specs.push({ key: `remove:${key}`, kind: 'drop', label: `Remove from ${targetName}`, target, remove: true });
       });
+      // Picking the node up lets any item of a positional target take it.
+      if (scopeHasPositions(host)) {
+        const picked = viewMove?.el === host;
+        specs.push({ key: 'move', kind: 'move', label: picked ? (host.dataset?.gfwCancelLabel || 'Cancel move') : (host.dataset?.gfwMoveLabel || 'Move') });
+      }
+    }
+    if (viewMove && viewMove.el !== host && viewMove.el.isConnected) {
+      const home = dropItemHome(host);
+      const excluded = viewMove.el.dataset?.gfwExcludeTarget || '';
+      if (home && !isViewDisabled(home.zone) && !(excluded && dropTargetKey(home.zone) === excluded)) {
+        specs.push({ key: 'drop-before', kind: 'drop-at', label: home.positions.beforeLabel || 'Drop before', edge: 'before' });
+        specs.push({ key: 'drop-after', kind: 'drop-at', label: home.positions.afterLabel || 'Drop after', edge: 'after' });
+      }
     }
     const motion = parseViewMotion(host);
     if (motion && motion.axis !== 'press' && Array.isArray(motion.snapPoints)) {
@@ -5825,6 +5848,7 @@
 
   const hydrateViewAccessibility = (scope) => {
     if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    reviewDragAfterUpdate();
     for (const bar of Array.from(scope.querySelectorAll('[data-gfw-a11y]'))) {
       if (!bar.parentElement?.hasAttribute?.('data-gfw-a11y-host')) bar.remove();
     }
@@ -5869,14 +5893,29 @@
     } else if (spec.kind === 'drop') {
       const target = spec.target;
       if (!target?.isConnected || isViewDisabled(target)) return;
-      const vals = {
-        ...parseViewValues(target.dataset.gfwDropValues),
-        dragPayload: host.dataset.gfwDraggable || '',
-        dropTarget: target.dataset.gfwDropId || target.dataset.gfwVid || '',
-        count: spec.remove ? '-1' : '1',
-        remove: spec.remove ? 'true' : 'false',
-      };
-      void dispatchViewAction(root, state, target.dataset.gfwDroptarget, vals, button);
+      // On a positional target this is a drop at the end.
+      const slot = spec.remove ? null : dropSlotFor(target, host, 0, 0, Infinity);
+      if (viewMove) setViewMove(null);
+      void commitDrop(root, state, target, host, host.dataset.gfwDraggable || '', 1, spec.remove, slot, button);
+    } else if (spec.kind === 'move') {
+      if (viewMove?.el === host) {
+        setViewMove(null);
+      } else {
+        setViewMove(host);
+        if (host.dataset.gfwMoveHint) status(root, host.dataset.gfwMoveHint);
+      }
+    } else if (spec.kind === 'drop-at') {
+      const source = viewMove?.el;
+      const home = dropItemHome(host);
+      setViewMove(null);
+      if (!source?.isConnected || isViewDisabled(source) || !home) return;
+      const at = home.items.filter(el => el !== source).indexOf(host) + (spec.edge === 'after' ? 1 : 0);
+      const slot = dropSlotFor(home.zone, source, 0, 0, at);
+      const handle = Array.from(source.children || []).find(isViewA11yBar)?.querySelector?.('[data-gfw-a11y-key="move"]') || null;
+      // Focus follows the moved node, so the next action starts from it.
+      handle?.focus?.({ preventScroll: true });
+      if (!slot || slot.same) return;
+      void commitDrop(root, state, home.zone, source, source.dataset.gfwDraggable || '', 1, false, slot, handle || button);
     } else if (spec.kind === 'snap') {
       snapViewMotionTo(host, state, spec.snap, button);
     } else if (spec.kind === 'scrub') {
@@ -5979,13 +6018,15 @@
     }
   };
 
+  // Resolves to 'done', to 'failed' after showing why, or to 'skipped' when
+  // the screen could not take an action now.
   const dispatchViewAction = async (root, state, action, extraValues, opener) => {
-    if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return;
+    if (!action || modalOpen() || state.busy || state.leaving || historyBarrier?.pending || state.queryPending || state.uncertain || state.composing.size) return 'skipped';
     const route = state.config.routes.find((item) => components.matchRoutePath(item.path,
       state.config.route.split('?')[0].split('/').map(decodeURIComponent)));
     if (!route?.actions.includes(action)) {
       status(root, 'Choose an available action.', true);
-      return;
+      return 'failed';
     }
     state.actionExtra = extraValues || null;
     state.pendingViewFocus = captureViewFocus(root, state.config.route, opener);
@@ -5994,15 +6035,17 @@
     status(root, 'Working…');
     try {
       await state.ready;
-      if (!current(state) || !root.isConnected) return;
+      if (!current(state) || !root.isConnected) return 'skipped';
       clearTimeout(state.checkpointTimer);
       const reply = await completeResponse(root, state, 'action', requestId, { action });
       await applyResponse(root, state, requestId, reply, opener);
+      return 'done';
     } catch (error) {
       if (pendingViewFocus === state.pendingViewFocus) pendingViewFocus = null;
       if (current(state)) {
         status(root, error.message || 'Could not complete the action. Your text is still here.', true);
       }
+      return 'failed';
     } finally {
       state.actionExtra = null;
       state.pendingViewFocus = null;
@@ -6128,10 +6171,434 @@
     if (tint) el.style?.setProperty?.('--gfw-drop-tint', tint);
   };
 
+  // --- Board drags: hold to lift, a place among items, edge scrolling ---
+  //
+  // A DropZone with Positions takes a drop between its items (the direct
+  // children, with an ID and a Draggable, of the target or of its
+  // ContainerID node). The dropped node moves to its new place at once and
+  // the action runs; the next tree from Go decides where it really is, and a
+  // failed action moves it back.
+
+  const DRAG_HOLD_SLOP = 14;
+  const DRAG_POINTER_SLOP = 6;
+  const DRAG_EDGE_ZONE = 64;
+  const DRAG_EDGE_SPEED = 900;
+
+  const findViewNode = (scope, id) => {
+    if (!scope || !id) return null;
+    if (viewNodeKey(scope) === id) return scope;
+    for (const child of Array.from(scope.children || [])) {
+      const found = findViewNode(child, id);
+      if (found) return found;
+    }
+    return null;
+  };
+
+  const dropPositionsOf = (zone) => {
+    const raw = zone?.getAttribute?.('data-gfw-drop-positions');
+    return raw ? parseViewValues(raw) : null;
+  };
+
+  // The container and items of a positional target, or null when its
+  // ContainerID node is gone.
+  const dropItemsOf = (zone, positions) => {
+    const container = positions.containerId ? findViewNode(zone, positions.containerId) : zone;
+    if (!container) return null;
+    const items = Array.from(container.children || []).filter(el =>
+      !isViewA11yBar(el) && viewNodeKey(el) && el.hasAttribute?.('data-gfw-draggable'));
+    return { container, items };
+  };
+
+  // The index a point takes among item rectangles along one axis.
+  const dropIndexAt = (rects, x, y, horizontal, rtl) => {
+    for (let i = 0; i < rects.length; i++) {
+      const rect = rects[i];
+      if (horizontal) {
+        const mid = (rect.left + rect.right) / 2;
+        if (rtl ? x > mid : x < mid) return i;
+      } else if (y < (rect.top + rect.bottom) / 2) return i;
+    }
+    return rects.length;
+  };
+
+  // The place a node takes in a positional target: at a point, or at index
+  // (the end when index is past the last item). same means it is there already.
+  const dropSlotFor = (zone, dragEl, x, y, index) => {
+    const positions = dropPositionsOf(zone);
+    const found = positions && dropItemsOf(zone, positions);
+    if (!found) return null;
+    const others = found.items.filter(el => el !== dragEl);
+    const horizontal = positions.axis === 'horizontal';
+    if (index === undefined) {
+      const rtl = horizontal && typeof window.getComputedStyle === 'function' &&
+        window.getComputedStyle(found.container)?.direction === 'rtl';
+      index = dropIndexAt(others.map(el => el.getBoundingClientRect()), x, y, horizontal, rtl);
+    }
+    index = Math.max(0, Math.min(others.length, index));
+    return { zone, positions, container: found.container, horizontal, index,
+      before: others[index] || null, after: others[index - 1] || null,
+      same: found.items.indexOf(dragEl) === index };
+  };
+
+  const dropTargetKey = (el) => el?.dataset?.gfwDropId || el?.dataset?.gfwVid || '';
+
+  const dropValuesFor = (zone, payload, count, remove, slot) => {
+    const vals = {
+      ...parseViewValues(zone.dataset.gfwDropValues),
+      dragPayload: payload,
+      dropTarget: dropTargetKey(zone),
+      count: String(remove ? -count : count),
+      remove: remove ? 'true' : 'false',
+    };
+    if (slot) {
+      vals.dropBefore = slot.before ? viewNodeKey(slot.before) : '';
+      vals.dropAfter = slot.after ? viewNodeKey(slot.after) : '';
+    }
+    return vals;
+  };
+
+  let dropLine = null;
+  const hideDropLine = () => {
+    dropLine?.remove?.();
+    dropLine = null;
+  };
+  // The insertion line sits in the gap the dropped node would open.
+  const showDropLine = (slot, tint) => {
+    if (!slot || slot.same || typeof document.createElement !== 'function') {
+      hideDropLine();
+      return;
+    }
+    const box = slot.container.getBoundingClientRect();
+    const after = slot.after?.getBoundingClientRect();
+    const before = slot.before?.getBoundingClientRect();
+    const style = typeof window.getComputedStyle === 'function' ? window.getComputedStyle(slot.container) : null;
+    const gap = Math.max(0, Math.min(24, parseFloat(slot.horizontal ? style?.columnGap : style?.rowGap) || 8));
+    const thick = 3;
+    let left, top, width, height;
+    if (slot.horizontal) {
+      const rtl = style?.direction === 'rtl';
+      const lead = (rect) => (rtl ? rect.right : rect.left);
+      const trail = (rect) => (rtl ? rect.left : rect.right);
+      const sign = rtl ? -1 : 1;
+      const x = after && before ? (trail(after) + lead(before)) / 2
+        : before ? lead(before) - sign * gap / 2
+        : after ? trail(after) + sign * gap / 2
+        : (rtl ? box.right - thick - (parseFloat(style?.paddingRight) || 0) : box.left + thick + (parseFloat(style?.paddingLeft) || 0));
+      left = x - thick / 2; top = box.top + 4; width = thick; height = Math.max(8, box.height - 8);
+    } else {
+      const y = after && before ? (after.bottom + before.top) / 2
+        : before ? before.top - gap / 2
+        : after ? after.bottom + gap / 2
+        : box.top + thick + (parseFloat(style?.paddingTop) || 0);
+      left = box.left + 4; top = y - thick / 2; width = Math.max(8, box.width - 8); height = thick;
+    }
+    if (!dropLine) {
+      dropLine = document.createElement('div');
+      dropLine.setAttribute('data-gfw-drop-line', '');
+      dropLine.setAttribute('aria-hidden', 'true');
+      if (!dropLine.style) dropLine.style = {};
+      dropLine.style.cssText = 'position:fixed;pointer-events:none;z-index:10000;border-radius:2px;';
+      (document.body || slot.container).append(dropLine);
+    }
+    const color = slot.positions.indicatorHex || tint || '';
+    dropLine.style.background = /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(color) ? color : '#2F6FED';
+    dropLine.style.left = left + 'px';
+    dropLine.style.top = top + 'px';
+    dropLine.style.width = width + 'px';
+    dropLine.style.height = height + 'px';
+    dropLine.setAttribute('data-gfw-drop-line', slot.before ? viewNodeKey(slot.before) : '');
+  };
+
+  // The lifted preview is a copy of the source that follows the pointer.
+  const ghostKeeps = new Set(['data-gfw-vkind', 'data-gfw-vstyle', 'data-gfw-image']);
+  const stripGhost = (el) => {
+    for (const name of Array.from(el.getAttributeNames?.() || [])) {
+      if (name === 'id' || name === 'name' || name === 'tabindex' || name === 'role' || name === 'href' || name.startsWith('aria-') ||
+          (name.startsWith('data-gfw-') && !ghostKeeps.has(name))) el.removeAttribute(name);
+    }
+    for (const child of Array.from(el.children || [])) {
+      if (isViewA11yBar(child)) child.remove();
+      else stripGhost(child);
+    }
+  };
+  const liftDragGhost = (drag) => {
+    if (!drag.snapshot || typeof drag.el.cloneNode !== 'function') return;
+    const rect = drag.el.getBoundingClientRect();
+    const ghost = drag.el.cloneNode(true);
+    stripGhost(ghost);
+    ghost.setAttribute('data-gfw-drag-ghost', '');
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.setAttribute('inert', '');
+    drag.grabX = drag.x - rect.left;
+    drag.grabY = drag.y - rect.top;
+    Object.assign(ghost.style, { position: 'fixed', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px',
+      height: rect.height + 'px', margin: '0', zIndex: '9999', pointerEvents: 'none', boxSizing: 'border-box' });
+    (drag.el.closest('[data-gfw-screen]') || document.body).append(ghost);
+    drag.ghost = ghost;
+    if (!seqReduced()) {
+      ghost.style.transition = 'transform .12s ease-out';
+      const lift = () => { if (drag.ghost === ghost) ghost.style.transform = 'scale(1.03)'; };
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(lift);
+      else lift();
+    }
+  };
+  const moveDragGhost = (drag) => {
+    if (!drag.ghost) return;
+    drag.ghost.style.left = (drag.x - drag.grabX) + 'px';
+    drag.ghost.style.top = (drag.y - drag.grabY) + 'px';
+  };
+  // Lands the preview on rect (or drops it at once) and removes it.
+  const dropDragGhost = (drag, rect) => {
+    const ghost = drag.ghost;
+    drag.ghost = null;
+    if (!ghost) return;
+    if (!rect || seqReduced() || !ghost.isConnected) {
+      ghost.remove();
+      return;
+    }
+    ghost.style.transition = 'left .16s ease-out, top .16s ease-out, transform .16s ease-out, opacity .16s ease-out';
+    ghost.style.left = rect.left + 'px';
+    ghost.style.top = rect.top + 'px';
+    ghost.style.transform = 'scale(1)';
+    ghost.style.opacity = '0.2';
+    setTimeout(() => ghost.remove(), 180);
+  };
+
+  const viewportBox = () => {
+    const vv = window.visualViewport;
+    return { left: 0, top: 0, right: vv?.width || window.innerWidth || 0, bottom: vv?.height || window.innerHeight || 0 };
+  };
+
+  // How fast an edge scrolls, in px per second, for a pointer dist px inside
+  // an edge zone of the given size: faster nearer the edge.
+  const edgeScrollSpeed = (dist, zone) => {
+    if (!(zone > 0) || dist >= zone) return 0;
+    const depth = 1 - Math.max(0, dist) / zone;
+    return Math.round(DRAG_EDGE_SPEED * depth * depth) || 60;
+  };
+
+  // The scroll areas a point can drive, innermost first, ending with the
+  // page: those under it, and those it has just left past an edge, since a
+  // finger at the screen edge is often outside a padded area.
+  const scrollAreasAt = (x, y, drag) => {
+    const areas = [];
+    if (typeof document.elementFromPoint !== 'function' || typeof window.getComputedStyle !== 'function') return areas;
+    const page = document.scrollingElement || document.documentElement;
+    const seen = new Set();
+    const add = (el) => {
+      if (!el || seen.has(el) || el === page || el === document.body || el === drag.ghost || drag.ghost?.contains?.(el)) return;
+      seen.add(el);
+      const style = window.getComputedStyle(el);
+      const scrollsX = /auto|scroll/.test(style.overflowX) && el.scrollWidth > el.clientWidth + 1;
+      const scrollsY = /auto|scroll/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 1;
+      if (!scrollsX && !scrollsY) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      let depth = 0;
+      for (let up = el; up; up = up.parentElement) depth++;
+      areas.push({ el, scrollsX, scrollsY, rect, depth });
+    };
+    for (let el = document.elementFromPoint(x, y); el; el = el.parentElement) add(el);
+    const screen = drag.el.closest?.('[data-gfw-screen]');
+    for (const el of Array.from(screen?.querySelectorAll?.('[data-gfw-scroll-id]') || [])) add(el);
+    areas.sort((a, b) => b.depth - a.depth);
+    if (page) {
+      areas.push({ el: page, scrollsX: page.scrollWidth > page.clientWidth + 1, scrollsY: page.scrollHeight > page.clientHeight + 1, rect: viewportBox() });
+    }
+    return areas;
+  };
+
+  // One frame of edge scrolling: on each axis the innermost area that the
+  // pointer is at the edge of, and that can still move that way, scrolls.
+  const edgeScrollStep = (drag, dt) => {
+    const view = viewportBox();
+    const areas = scrollAreasAt(drag.x, drag.y, drag);
+    let moved = false;
+    for (const axis of ['x', 'y']) {
+      const pos = axis === 'x' ? drag.x : drag.y;
+      const cross = axis === 'x' ? drag.y : drag.x;
+      for (const area of areas) {
+        if (!(axis === 'x' ? area.scrollsX : area.scrollsY)) continue;
+        const rect = area.rect;
+        const lo = Math.max(axis === 'x' ? rect.left : rect.top, axis === 'x' ? view.left : view.top);
+        const hi = Math.min(axis === 'x' ? rect.right : rect.bottom, axis === 'x' ? view.right : view.bottom);
+        const crossLo = axis === 'x' ? rect.top : rect.left;
+        const crossHi = axis === 'x' ? rect.bottom : rect.right;
+        // Only an area the pointer is in, or has just left past this edge.
+        if (hi <= lo || cross < crossLo || cross > crossHi || pos < lo - DRAG_EDGE_ZONE || pos > hi + DRAG_EDGE_ZONE) continue;
+        const zone = Math.min(DRAG_EDGE_ZONE, (hi - lo) / 3);
+        const back = edgeScrollSpeed(pos - lo, zone);
+        const forward = edgeScrollSpeed(hi - pos, zone);
+        const speed = forward > back ? forward : -back;
+        if (!speed) continue;
+        const prop = axis === 'x' ? 'scrollLeft' : 'scrollTop';
+        const beforeValue = area.el[prop];
+        area.el[prop] = beforeValue + speed * dt;
+        if (Math.abs(area.el[prop] - beforeValue) >= 0.5) {
+          moved = true;
+          break;
+        }
+        // At its end: an outer area may take over.
+      }
+    }
+    return moved;
+  };
+
+  const stopEdgeScroll = (drag) => {
+    if (drag.edgeFrame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(drag.edgeFrame);
+    drag.edgeFrame = 0;
+  };
+  const runEdgeScroll = (drag) => {
+    if (!drag.edgeScroll || drag.edgeFrame || typeof requestAnimationFrame !== 'function') return;
+    let last = 0;
+    const frame = (now) => {
+      drag.edgeFrame = 0;
+      if (activeDrag !== drag || !drag.lifted) return;
+      const dt = last ? Math.min(0.05, Math.max(0, (now - last) / 1000)) : 0.016;
+      last = now;
+      if (edgeScrollStep(drag, dt)) updateDragHover(drag);
+      drag.edgeFrame = requestAnimationFrame(frame);
+    };
+    drag.edgeFrame = requestAnimationFrame(frame);
+  };
+
+  // Recomputes what the pointer is over. Runs on every move, after an edge
+  // scroll and after the tree was refreshed under a held drag.
+  const updateDragHover = (drag) => {
+    const hit = findDropTargetAt(drag.x, drag.y, drag.excludeId);
+    setDropHover(drag, hit);
+    drag.slot = hit ? dropSlotFor(hit, drag.el, drag.x, drag.y) : null;
+    showDropLine(drag.slot, drag.previewTint || hit?.dataset?.gfwDropTint || '');
+    return hit;
+  };
+
+  // Lifts the source: from here the drag can drop and shows its preview.
+  const liftDrag = (drag) => {
+    if (drag.lifted) return;
+    clearTimeout(drag.holdTimer);
+    drag.holdTimer = null;
+    drag.started = true;
+    drag.lifted = true;
+    cancelHold();
+    try { drag.el.setPointerCapture?.(drag.pointerId); } catch (_) {}
+    if (drag.pointerType === 'touch') {
+      try { navigator.vibrate?.(10); } catch (_) {}
+    }
+    drag.el.setAttribute('data-gfw-drag-source', '');
+    liftDragGhost(drag);
+    updateDragHover(drag);
+    runEdgeScroll(drag);
+  };
+
+  // Ends a drag without a drop: a second finger, a lost pointer, a hidden or
+  // rotated page, Escape, or a source that left the tree.
+  const cancelDrag = () => {
+    const drag = activeDrag;
+    if (!drag) return;
+    activeDrag = null;
+    clearTimeout(drag.holdTimer);
+    stopEdgeScroll(drag);
+    setDropHover(drag, null);
+    hideDropLine();
+    try { drag.el.releasePointerCapture?.(drag.pointerId); } catch (_) {}
+    drag.el.removeAttribute?.('data-gfw-drag-source');
+    dropDragGhost(drag, drag.lifted && drag.el.isConnected ? drag.el.getBoundingClientRect() : null);
+    if (drag.lifted) lastDragEndMs = Date.now();
+  };
+
+  // Keeps a held drag honest after the tree changed under it.
+  const reviewDragAfterUpdate = () => {
+    const drag = activeDrag;
+    if (drag) {
+      if (!drag.el.isConnected || isViewDisabled(drag.el) || !drag.el.hasAttribute?.('data-gfw-draggable')) {
+        cancelDrag();
+      } else if (drag.lifted) {
+        drag.payload = drag.el.dataset.gfwDraggable || drag.payload;
+        drag.el.setAttribute('data-gfw-drag-source', '');
+        if (drag.hoverEl && !drag.hoverEl.isConnected) drag.hoverEl = null;
+        updateDragHover(drag);
+      }
+    }
+    if (viewMove && (!viewMove.el.isConnected || isViewDisabled(viewMove.el) || !viewMove.el.hasAttribute?.('data-gfw-draggable'))) {
+      viewMove = null;
+    } else if (viewMove) {
+      viewMove.el.setAttribute('data-gfw-move-picked', '');
+    }
+  };
+
+  // Puts el in slot at once and returns how to undo it.
+  const placeOptimistically = (el, slot) => {
+    const origin = { parent: el.parentElement, next: null };
+    const siblings = Array.from(origin.parent?.children || []);
+    origin.next = siblings[siblings.indexOf(el) + 1] || null;
+    if (slot.before) slot.container.insertBefore(el, slot.before);
+    else if (slot.after) slot.container.insertBefore(el, Array.from(slot.container.children)[Array.from(slot.container.children).indexOf(slot.after) + 1] || null);
+    else slot.container.append(el);
+    return () => {
+      if (!el.isConnected || !origin.parent?.isConnected) return false;
+      const next = origin.next && origin.next.parentElement === origin.parent ? origin.next : null;
+      const from = el.getBoundingClientRect?.();
+      origin.parent.insertBefore(el, next);
+      const to = el.getBoundingClientRect?.();
+      if (from && to && !seqReduced() && typeof el.animate === 'function' && (from.left !== to.left || from.top !== to.top)) {
+        el.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top}px)` }, { transform: 'none' }],
+          { duration: 220, easing: 'ease-out' });
+      }
+      return true;
+    };
+  };
+
+  // Sends a drop. On a positional target the node sits in its new place
+  // while the action runs; Go's next tree is the authority, and a refused or
+  // failed action puts it back beside the message.
+  const commitDrop = async (root, state, zone, el, payload, count, remove, slot, opener) => {
+    if (slot?.same) return 'same';
+    const vals = dropValuesFor(zone, payload, count, remove, slot);
+    const undo = slot && !remove ? placeOptimistically(el, slot) : null;
+    // Moving a node blurs what it holds: keep focus on the moved node's button.
+    const refocus = () => { if (undo && opener && el.contains?.(opener) && document.activeElement !== opener) opener.focus?.({ preventScroll: true }); };
+    refocus();
+    const outcome = await dispatchViewAction(root, state, zone.dataset.gfwDroptarget, vals, opener);
+    if (undo && outcome !== 'done') {
+      const restored = undo();
+      refocus();
+      if (restored && outcome === 'skipped' && current(state)) status(root, 'That did not move. Try again.', true);
+      if (restored) hydrateViewAccessibility(root.querySelector?.('[data-gfw-view]') || root);
+    }
+    return outcome;
+  };
+
+  // --- Moving without dragging: pick up, then drop before or after an item ---
+  let viewMove = null;
+  const viewMoveScope = (el) => el.closest?.('[data-gfw-view]') || el.closest?.('[data-gfw-screen]') || document;
+  const setViewMove = (host) => {
+    const previous = viewMove?.el;
+    previous?.removeAttribute?.('data-gfw-move-picked');
+    viewMove = host ? { el: host } : null;
+    host?.setAttribute?.('data-gfw-move-picked', '');
+    const scope = viewMoveScope(host || previous);
+    if (scope && scope !== document) hydrateViewAccessibility(scope);
+  };
+  // The positional target and items a host belongs to, if any.
+  const dropItemHome = (host) => {
+    for (let zone = host.parentElement?.closest?.('[data-gfw-drop-positions]'); zone; zone = zone.parentElement?.closest?.('[data-gfw-drop-positions]')) {
+      const positions = dropPositionsOf(zone);
+      const found = positions && dropItemsOf(zone, positions);
+      if (found?.items.includes(host)) return { zone, positions, items: found.items };
+    }
+    return null;
+  };
+  const scopeHasPositions = (host) => !!viewMoveScope(host).querySelector?.('[data-gfw-drop-positions]');
+
   document.addEventListener('pointerdown', (event) => {
     const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
     if (!target) return;
     if (typeof event.button === 'number' && event.button !== 0) return;
+    // A second finger ends a hold-to-drag, pending or lifted.
+    if (activeDrag?.holdMs && event.pointerId !== activeDrag.pointerId) {
+      cancelDrag();
+      return;
+    }
     if (target.closest('[data-gfw-a11y]')) return;
 
     const flashEl = target.closest('[data-gfw-flash-hex]');
@@ -6150,11 +6617,30 @@
     const dragEl = target.closest('[data-gfw-draggable]');
     if (dragEl && !viewActionBlocked(target, dragEl)) {
       cancelHold();
-      event.preventDefault?.();
-      try { dragEl.setPointerCapture?.(event.pointerId); } catch (_) {}
+      // With HoldDelayMs a touch lifts after a still press and a mouse after a
+      // short move, so a tap stays a tap and a touch can still scroll.
+      const holdMs = Math.max(0, parseInt(dragEl.dataset.gfwDragHold || '0', 10) || 0);
+      if (!holdMs) {
+        event.preventDefault?.();
+        try { dragEl.setPointerCapture?.(event.pointerId); } catch (_) {}
+      }
       const multiRemove = dragEl.dataset.gfwMultiRemove === 'true';
-      activeDrag = {
+      const startX = Number.isFinite(event.clientX) ? event.clientX : 0;
+      const startY = Number.isFinite(event.clientY) ? event.clientY : 0;
+      const drag = activeDrag = {
         pointerId: event.pointerId,
+        pointerType: event.pointerType || 'mouse',
+        holdMs,
+        started: !holdMs,
+        lifted: false,
+        holdTimer: null,
+        startX, startY, x: startX, y: startY,
+        viewWidth: window.innerWidth || 0,
+        snapshot: dragEl.dataset.gfwDragSnapshot === 'true',
+        edgeScroll: dragEl.dataset.gfwDragEdgeScroll === 'true',
+        ghost: null,
+        slot: null,
+        edgeFrame: 0,
         el: dragEl,
         payload: dragEl.dataset.gfwDraggable || '',
         swirlMultiply: dragEl.dataset.gfwSwirlMultiply === 'true',
@@ -6174,6 +6660,9 @@
         hasPrevVec: false,
         accAngle: 0,
       };
+      if (holdMs && drag.pointerType === 'touch') {
+        drag.holdTimer = setTimeout(() => { if (activeDrag === drag) liftDrag(drag); }, holdMs);
+      }
       return;
     }
 
@@ -6405,12 +6894,30 @@
       return;
     }
     if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
-    event.preventDefault?.();
     const x = event.clientX;
     const y = event.clientY;
-    const hit = findDropTargetAt(x, y, activeDrag.excludeId);
+    if (!activeDrag.el.isConnected) {
+      cancelDrag();
+      return;
+    }
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      activeDrag.x = x;
+      activeDrag.y = y;
+    }
+    if (!activeDrag.started) {
+      const moved = Math.hypot(activeDrag.x - activeDrag.startX, activeDrag.y - activeDrag.startY);
+      if (activeDrag.pointerType === 'touch') {
+        // The finger moved before the lift: this touch scrolls instead.
+        if (moved > DRAG_HOLD_SLOP) cancelDrag();
+        return;
+      }
+      if (moved < DRAG_POINTER_SLOP) return;
+    }
+    event.preventDefault?.();
+    if (!activeDrag.lifted) liftDrag(activeDrag);
+    moveDragGhost(activeDrag);
+    const hit = updateDragHover(activeDrag);
     const hitId = hit ? (hit.dataset.gfwDropId || hit.dataset.gfwVid || hit.dataset.gfwDroptarget) : null;
-    setDropHover(activeDrag, hit);
     if (hitId !== activeDrag.hoveredId) {
       activeDrag.hoveredId = hitId;
       activeDrag.count = 1;
@@ -6493,26 +7000,54 @@
     }
     if (!activeDrag || (activeDrag.pointerId !== undefined && activeDrag.pointerId !== event.pointerId)) return;
     const drag = activeDrag;
+    if (!commit || !drag.started || !drag.el.isConnected) {
+      // A press that never lifted stays a tap: its click follows.
+      cancelDrag();
+      return;
+    }
     activeDrag = null;
+    clearTimeout(drag.holdTimer);
+    stopEdgeScroll(drag);
     setDropHover(drag, null);
+    hideDropLine();
     try { drag.el.releasePointerCapture?.(drag.pointerId); } catch (_) {}
+    drag.el.removeAttribute?.('data-gfw-drag-source');
     lastDragEndMs = Date.now();
-    if (!commit) return;
     const dropEl = findDropTargetAt(event.clientX, event.clientY, drag.excludeId);
-    if (!dropEl) return;
-    const root = dropEl.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]');
+    const root = dropEl && (dropEl.closest('[data-gfw-screen]') || document.querySelector('[data-gfw-screen]'));
     const state = root && initialized.get(root);
-    if (!root || !state) return;
-    const finalCount = Math.max(1, drag.count);
-    const vals = {
-      ...parseViewValues(dropEl.dataset.gfwDropValues),
-      dragPayload: drag.payload,
-      dropTarget: dropEl.dataset.gfwDropId || dropEl.dataset.gfwVid || '',
-      count: String(drag.removeMode ? -finalCount : finalCount),
-      remove: drag.removeMode ? 'true' : 'false',
-    };
-    void dispatchViewAction(root, state, dropEl.dataset.gfwDroptarget, vals, dropEl);
+    if (!root || !state) {
+      dropDragGhost(drag, drag.el.getBoundingClientRect?.());
+      return;
+    }
+    const slot = dropSlotFor(dropEl, drag.el, event.clientX, event.clientY);
+    // The node is in its new place before this returns; the preview lands on it.
+    void commitDrop(root, state, dropEl, drag.el, drag.payload, Math.max(1, drag.count), drag.removeMode, slot, dropEl);
+    dropDragGhost(drag, drag.el.getBoundingClientRect?.());
   };
+
+  // A lifted touch drag owns the gesture: the page under it must not pan.
+  document.addEventListener('touchmove', (event) => {
+    if (activeDrag?.lifted && activeDrag.pointerType === 'touch' && event.cancelable) event.preventDefault();
+  }, { passive: false });
+  document.addEventListener('contextmenu', (event) => {
+    if (activeDrag?.holdMs && activeDrag.pointerType === 'touch') event.preventDefault?.();
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDrag(); });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || (!activeDrag?.lifted && !viewMove)) return;
+    cancelDrag();
+    if (viewMove) setViewMove(null);
+  });
+  if (typeof window.addEventListener === 'function') {
+    for (const type of ['pagehide', 'blur', 'orientationchange', 'popstate']) {
+      window.addEventListener(type, () => { if (activeDrag?.holdMs || activeDrag?.lifted) cancelDrag(); });
+    }
+    // A new width is a rotation or a split view; a browser bar only changes the height.
+    window.addEventListener('resize', () => {
+      if ((activeDrag?.holdMs || activeDrag?.lifted) && (window.innerWidth || 0) !== activeDrag.viewWidth) cancelDrag();
+    });
+  }
 
   document.addEventListener('pointerup', (event) => finishPointer(event, true));
   document.addEventListener('pointercancel', (event) => finishPointer(event, false));

@@ -507,3 +507,97 @@ func TestRuntimeRejectsCollectionTamperingAndSelectionOverflow(t *testing.T) {
 		t.Fatal("a repeated Next token allowed paging to loop")
 	}
 }
+
+func TestScrollToAndLoadEarlierDefinitionsAndDispatch(t *testing.T) {
+	var pages []string
+	screen := componentList()
+	handle := func(_ context.Context, request nativeui.Request) (nativeui.Result, error) {
+		pages = append(pages, request.Values[nativeui.LoadEarlierPageKey]+"/"+request.Values["thread"])
+		return nativeui.Result{}, nil
+	}
+	app := componentApp(t, func(context.Context, nativeui.Request) (nativeui.Screen, error) { return screen, nil }, handle, nil)
+	render := func() error {
+		_, err := app.Render(context.Background(), "/items", nil)
+		return err
+	}
+	valid := nativeui.Screen{}
+	reset := func() {
+		screen = componentList()
+		screen.ScrollTo = &nativeui.ScrollTo{ID: "c", Position: nativeui.ScrollToCenter, Highlight: true, Token: "t1"}
+		screen.LoadEarlier = &nativeui.LoadEarlier{Action: "hidden", Values: map[string]string{"thread": "7"}, Page: "p2"}
+	}
+	reset()
+	valid = screen
+	if err := render(); err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := app.Render(context.Background(), "/items", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered.ScrollTo.ID, rendered.LoadEarlier.Values["thread"] = "x", "x"
+	if valid.ScrollTo.ID != "c" || valid.LoadEarlier.Values["thread"] != "7" {
+		t.Error("Render shared the scrollTo or loadEarlier values with the route")
+	}
+	raw, err := json.Marshal(nativeui.Screen{Title: "t", ScrollTo: valid.ScrollTo, LoadEarlier: valid.LoadEarlier})
+	if err != nil || !strings.Contains(string(raw), `"scrollTo":{"id":"c","position":"center","highlight":true,"token":"t1"}`) ||
+		!strings.Contains(string(raw), `"loadEarlier":{"action":"hidden","values":{"thread":"7"},"page":"p2"}`) {
+		t.Errorf("wire = %s %v", raw, err)
+	}
+	raw, _ = json.Marshal(nativeui.Screen{Title: "t"})
+	if strings.Contains(string(raw), "scrollTo") || strings.Contains(string(raw), "loadEarlier") {
+		t.Errorf("unset fields must be omitted: %s", raw)
+	}
+	for name, tc := range map[string]struct {
+		change func()
+		want   string
+	}{
+		"empty id":          {func() { screen.ScrollTo.ID = "" }, "scrollTo requires a safe id"},
+		"unsafe id":         {func() { screen.ScrollTo.ID = "a b" }, "scrollTo requires a safe id"},
+		"long id":           {func() { screen.ScrollTo.ID = strings.Repeat("a", 129) }, "scrollTo requires a safe id"},
+		"position":          {func() { screen.ScrollTo.Position = "bottom" }, "invalid scrollTo position"},
+		"token":             {func() { screen.ScrollTo.Token = strings.Repeat("a", 65) }, "scrollTo token"},
+		"undeclared action": {func() { screen.LoadEarlier.Action = "missing" }, "loadEarlier requires a declared route action"},
+		"committing action": {func() { screen.LoadEarlier.Action = "bulk" }, "loadEarlier action cannot commit"},
+		"composer action": {func() {
+			screen.Composer = &nativeui.Composer{Action: "hidden"}
+		}, "loadEarlier action cannot be the composer action"},
+		"reorder action": {func() {
+			screen.List = &nativeui.List{ReorderAction: "hidden", Rows: screen.List.Rows}
+		}, "loadEarlier action cannot be the list reorder action"},
+		"page":          {func() { screen.LoadEarlier.Page = "a b" }, "loadEarlier page"},
+		"reserved page": {func() { screen.LoadEarlier.Values = map[string]string{"earlierPage": "1"} }, `cannot set "earlierPage"`},
+		"paging key":    {func() { screen.List.Paging.Key = "earlierPage" }, "list paging cannot use the key"},
+		"no scroll area": {func() {
+			screen.List = nil
+			screen.Text = "Plain"
+		}, "loadEarlier needs a list or a view"},
+	} {
+		reset()
+		tc.change()
+		if err := render(); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: got %v, want %q", name, err, tc.want)
+		}
+	}
+
+	reset()
+	if _, err := app.Dispatch(context.Background(), "/items", "hidden", map[string]string{"earlierPage": "p2", "thread": "7"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.Dispatch(context.Background(), "/items", "hidden", map[string]string{"earlierPage": "p1"}); err == nil {
+		t.Error("a page that is no longer the next one must be refused")
+	} else {
+		assertComponentFailure(t, err, "earlierPage")
+	}
+	screen.LoadEarlier.Page = ""
+	if _, err := app.Dispatch(context.Background(), "/items", "hidden", map[string]string{"earlierPage": ""}); err == nil {
+		t.Error("an empty page must turn the hook off")
+	}
+	screen.LoadEarlier = nil
+	if _, err := app.Dispatch(context.Background(), "/items", "hidden", map[string]string{"earlierPage": "p2"}); !errors.Is(err, nativeui.ErrUnknownAction) {
+		t.Errorf("without the hook the action is unknown, got %v", err)
+	}
+	if len(pages) != 1 || pages[0] != "p2/7" {
+		t.Errorf("handler runs = %v, want one run for p2", pages)
+	}
+}

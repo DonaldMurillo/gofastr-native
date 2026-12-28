@@ -645,6 +645,15 @@ func (app *App) Render(ctx context.Context, destination string, values map[strin
 		}
 		screen.Composer = &composer
 	}
+	if screen.ScrollTo != nil {
+		target := *screen.ScrollTo
+		screen.ScrollTo = &target
+	}
+	if screen.LoadEarlier != nil {
+		hook := *screen.LoadEarlier
+		hook.Values = maps.Clone(hook.Values)
+		screen.LoadEarlier = &hook
+	}
 	if err := validateScreen(screen, route.Actions); err != nil {
 		return Screen{}, definitionAt(route.Path, "screen", err)
 	}
@@ -993,6 +1002,12 @@ func validateScreen(screen Screen, actions map[string]Handle) error {
 	}
 	if err := validateNotificationAreaMenu(screen.NotificationAreaMenu, seen); err != nil {
 		return definitionPart("notification-area-menu", err)
+	}
+	if err := validateScrollTo(screen.ScrollTo); err != nil {
+		return definitionPart("scroll-to", err)
+	}
+	if err := validateLoadEarlier(screen, actions); err != nil {
+		return definitionPart("load-earlier", err)
 	}
 	if composer := screen.Composer; composer != nil {
 		if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {

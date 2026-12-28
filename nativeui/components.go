@@ -615,6 +615,12 @@ func availableAction(screen Screen, action string, values map[string]string) (Ac
 	if screen.View != nil && viewHasAction(*screen.View, action) {
 		return Action{ID: action, Label: action}, nil
 	}
+	if hook := screen.LoadEarlier; hook != nil && hook.Action == action {
+		if hook.Page == "" || values[LoadEarlierPageKey] != hook.Page {
+			return Action{}, invalidComponents(map[string]string{LoadEarlierPageKey: "This page is no longer the next one."})
+		}
+		return Action{ID: action, Label: action}, nil
+	}
 	if componentHasAction(screen, action) {
 		return Action{ID: action, Label: action}, nil
 	}
