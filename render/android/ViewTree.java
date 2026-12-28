@@ -263,6 +263,12 @@ final class ViewTree {
         final Runnable onMultiRemove;
         long lastPointerDownTime = -1L;
         int lastPointerDownIndex = -1;
+        /** The view whose touch listener runs this drag. */
+        View source;
+        /** Ends the drag without a drop. */
+        Runnable onCancel;
+        /** A second finger ends a hold-to-drag that does not count fingers. */
+        boolean cancelOnSecondFinger;
         ActiveDrag(boolean tapMultiply, boolean multiRemove, int maxCount, Runnable onPointerIncrement, Runnable onMultiRemove) {
             this.tapMultiply = tapMultiply;
             this.multiRemove = multiRemove;
@@ -358,12 +364,15 @@ final class ViewTree {
         this.onMountComponent = onMountComponent;
         watchAnimatorScale();
         watchWindow();
+        // Go's tree is the authority: a node shown early in a dropped place goes back first.
+        restorePendingPlacement(false);
         String themeKey = themeKey(theme);
         String serialized = (viewNode == null ? "" : viewNode.toString()) + "|" + themeKey;
         if (serialized.equals(lastSerialized) && (viewNode == null || rootMounted != null)) {
             return;
         }
         reconcileTree(viewNode, theme, themeKey, serialized);
+        root.post(this::reviewDragAfterReconcile);
     }
 
     void refreshTheme() {
@@ -380,6 +389,7 @@ final class ViewTree {
         if (currentTree == null || patch == null) {
             return false;
         }
+        restorePendingPlacement(false);
         JSONObject nextTree = applyPatchToNode(currentTree, patch);
         if (nextTree == null) {
             return false;
@@ -387,6 +397,7 @@ final class ViewTree {
         String themeKey = themeKey(currentTheme);
         String serialized = nextTree.toString() + "|" + themeKey;
         reconcileTree(nextTree, currentTheme, themeKey, serialized);
+        root.post(this::reviewDragAfterReconcile);
         return true;
     }
 
@@ -648,6 +659,9 @@ final class ViewTree {
             swipeFiredForStream = false;
             cancelAllDragHolds();
             hideDragOverlay();
+            boardEnd();
+            pendingPlacement = null;
+            pickedUp = null;
             scrollViewsById.clear();
             mountedById.clear();
             motionNodes.clear();
@@ -2197,6 +2211,8 @@ final class ViewTree {
             return;
         }
         cancelScrub(mounted);
+        // The listener replaced below is the one running a held drag: end that drag cleanly.
+        if (activeDrag != null && activeDrag.source == view) cancelDrag();
         // A hold-to-drag timer from the listener replaced below must not start a drag.
         cancelPendingDragHold(view);
         if (!(view instanceof Button)) {
@@ -2797,6 +2813,62 @@ final class ViewTree {
             ColorDrawable highlight = null;
             Runnable holdDragTimer = null;
             ActiveDrag session = null;
+            float fingerX = 0f, fingerY = 0f;
+
+            /** Reads what is under the finger: the target, its highlight and the place among its items. */
+            void track(View v, float rawX, float rawY) {
+                fingerX = rawX;
+                fingerY = rawY;
+                DropEntry hit = findDropZone(rawX, rawY, excludeId);
+                String hitId = hit == null ? null : hit.id;
+                if ((hitId == null && hoveredId != null) || (hitId != null && !hitId.equals(hoveredId)) || hit != hoveredEntry) {
+                    boolean changed = (hitId == null) != (hoveredId == null) || (hitId != null && !hitId.equals(hoveredId));
+                    hoveredId = hitId;
+                    hoveredEntry = hit;
+                    if (changed) resetSwirl();
+                    showHighlight(hit);
+                }
+                boardTrack(v, removeMode ? null : hit, rawX, rawY);
+            }
+
+            /** Ends the drag: a drop on what is under the finger, or nothing when cancelled. */
+            void finish(View v, boolean commit, float rawX, float rawY) {
+                cancelHoldDragTimer(v);
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                boolean wasDragging = dragging;
+                boolean wasPending = downPending;
+                dragging = false;
+                downPending = false;
+                if (!wasDragging) {
+                    if (commit && wasPending && tap != null && !isGestureActiveOrCoolingDown()) {
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                        fireAction(tap);
+                    }
+                    return;
+                }
+                DropEntry target = commit ? findDropZone(rawX, rawY, excludeId) : null;
+                int finalCount = Math.max(1, count);
+                boolean wasRemove = removeMode;
+                dragActive = false;
+                if (activeDrag == session) {
+                    activeDrag = null;
+                }
+                session = null;
+                lastDragEndMs = monotonicMs();
+                hoveredId = null;
+                hoveredEntry = null;
+                count = 1;
+                resetSwirl();
+                clearHighlight();
+                hideDragOverlay();
+                boolean placed = target != null && boardDrop(v, target, payload, wasRemove, rawX, rawY);
+                boardEnd();
+                if (target != null && !placed) {
+                    dispatchDrop(target, payload, finalCount, wasRemove);
+                }
+            }
 
             void cancelHoldDragTimer(View v) {
                 if (holdDragTimer != null) {
@@ -2871,12 +2943,23 @@ final class ViewTree {
                     syncVisuals((float) lastX, (float) lastY);
                 });
                 activeDrag = session;
+                session.source = v;
+                session.onCancel = () -> finish(v, false, fingerX, fingerY);
+                session.cancelOnSecondFinger = holdDelayMs > 0 && !tapMultiply && !multiRemove;
                 lastX = rawX;
                 lastY = rawY;
+                fingerX = rawX;
+                fingerY = rawY;
                 if (!extractFromId.isEmpty()) {
                     beginDragExtract(extractFromId);
                 }
                 v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                boardBegin(drag, () -> {
+                    if (dragging) {
+                        track(v, fingerX, fingerY);
+                        syncVisuals(fingerX, fingerY);
+                    }
+                });
                 syncVisuals(rawX, rawY);
             }
 
@@ -2952,14 +3035,8 @@ final class ViewTree {
                             removeMode = true;
                             showHighlight(hoveredEntry);
                         }
-                        DropEntry hit = findDropZone(rawX, rawY, excludeId);
-                        String hitId = hit == null ? null : hit.id;
-                        if ((hitId == null && hoveredId != null) || (hitId != null && !hitId.equals(hoveredId))) {
-                            hoveredId = hitId;
-                            hoveredEntry = hit;
-                            resetSwirl();
-                            showHighlight(hit);
-                        }
+                        track(v, rawX, rawY);
+                        String hitId = hoveredId;
                         if (swirlEnabled && !tapMultiply && hitId != null) {
                             if (!hasLast) {
                                 lastX = rawX; lastY = rawY; hasLast = true;
@@ -2992,40 +3069,7 @@ final class ViewTree {
                         return true;
                     case MotionEvent.ACTION_UP:
                     case MotionEvent.ACTION_CANCEL:
-                        cancelHoldDragTimer(v);
-                        if (v.getParent() != null) {
-                            v.getParent().requestDisallowInterceptTouchEvent(false);
-                        }
-                        boolean commit = ev.getActionMasked() == MotionEvent.ACTION_UP;
-                        boolean wasDragging = dragging;
-                        boolean wasPending = downPending;
-                        dragging = false;
-                        downPending = false;
-                        if (!wasDragging) {
-                            if (commit && wasPending && tap != null && !isGestureActiveOrCoolingDown()) {
-                                v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
-                                fireAction(tap);
-                            }
-                            return true;
-                        }
-                        DropEntry target = commit ? findDropZone(rawX, rawY, excludeId) : null;
-                        int finalCount = Math.max(1, count);
-                        boolean wasRemove = removeMode;
-                        dragActive = false;
-                        if (activeDrag == session) {
-                            activeDrag = null;
-                        }
-                        session = null;
-                        lastDragEndMs = monotonicMs();
-                        hoveredId = null;
-                        hoveredEntry = null;
-                        count = 1;
-                        resetSwirl();
-                        clearHighlight();
-                        hideDragOverlay();
-                        if (target != null) {
-                            dispatchDrop(target, payload, finalCount, wasRemove);
-                        }
+                        finish(v, ev.getActionMasked() == MotionEvent.ACTION_UP, rawX, rawY);
                         return true;
                     default:
                         return true;
@@ -3222,6 +3266,439 @@ final class ViewTree {
         return deg;
     }
 
+    // MARK: - Board drags: a place among items, edge scrolling, moving without dragging
+
+    /** A dropped node shown in its new place while its action runs. */
+    private static final class PendingPlacement {
+        final View view;
+        final ViewGroup from;
+        final int index;
+        final ViewGroup.LayoutParams params;
+        PendingPlacement(View view, ViewGroup from, int index, ViewGroup.LayoutParams params) {
+            this.view = view;
+            this.from = from;
+            this.index = index;
+            this.params = params;
+        }
+    }
+
+    private PendingPlacement pendingPlacement = null;
+    private View dropLineView = null;
+    private Runnable boardEdgeTick = null;
+    private Runnable boardRetrack = null;
+    private float boardX = 0f, boardY = 0f;
+    /** The node picked up with its Move action, waiting for a Drop before or Drop after. */
+    private MountedNode pickedUp = null;
+
+    private static JSONObject positionsOf(DropEntry target) {
+        return target == null ? null : target.zone.optJSONObject("positions");
+    }
+
+    /** The node whose children are the items: the target, or its ContainerID node. */
+    private MountedNode positionContainer(DropEntry target, JSONObject positions) {
+        String id = positions.optString("containerId", "");
+        return mountedById.get(id.isEmpty() ? target.id : id);
+    }
+
+    /** The items of a positional target: children with an ID and a drag source. */
+    private static List<MountedNode> positionItems(MountedNode container) {
+        List<MountedNode> items = new ArrayList<>();
+        for (MountedNode child : container.children) {
+            JSONObject g = child.node.optJSONObject("gestures");
+            if (!child.node.optString("id", "").isEmpty() && g != null && g.optJSONObject("draggable") != null) {
+                items.add(child);
+            }
+        }
+        return items;
+    }
+
+    private MountedNode mountedFor(View view) {
+        for (MountedNode m : mountedById.values()) {
+            if (m.view == view || m.contentView() == view) return m;
+        }
+        return null;
+    }
+
+    /** The place source takes in target: under the finger, or at index (negative for the end). */
+    private DragBoard.Slot slotFor(DropEntry target, View source, float rawX, float rawY, int index, boolean atPoint) {
+        JSONObject positions = positionsOf(target);
+        MountedNode container = positions == null ? null : positionContainer(target, positions);
+        if (container == null) return null;
+        List<MountedNode> items = positionItems(container);
+        MountedNode dragged = mountedFor(source);
+        String dragId = dragged == null ? "" : dragged.node.optString("id", "");
+        List<String> ids = new ArrayList<>();
+        for (MountedNode item : items) ids.add(item.node.optString("id", ""));
+        if (atPoint) {
+            boolean horizontal = "horizontal".equals(positions.optString("axis", ""));
+            List<MountedNode> others = new ArrayList<>();
+            for (MountedNode item : items) if (item != dragged) others.add(item);
+            float[] starts = new float[others.size()];
+            float[] ends = new float[others.size()];
+            float[] bounds = new float[4];
+            for (int i = 0; i < others.size(); i++) {
+                if (viewScreenRect(others.get(i).view, bounds)) {
+                    starts[i] = horizontal ? bounds[0] : bounds[1];
+                    ends[i] = horizontal ? bounds[2] : bounds[3];
+                } else if (i > 0) {
+                    starts[i] = ends[i - 1];
+                    ends[i] = ends[i - 1];
+                }
+            }
+            boolean reversed = horizontal && container.contentView().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            index = DragBoard.indexAt(starts, ends, horizontal ? rawX : rawY, reversed);
+        }
+        return DragBoard.slot(ids, dragId, index);
+    }
+
+    /** Draws the insertion line in the gap the dropped node would open. TalkBack never sees it. */
+    private void showDropLine(DropEntry target, DragBoard.Slot slot, String tintHex) {
+        JSONObject positions = positionsOf(target);
+        MountedNode container = positions == null || slot == null || slot.same ? null : positionContainer(target, positions);
+        float[] box = new float[4];
+        if (container == null || !viewScreenRect(container.contentView(), box)) {
+            hideDropLine();
+            return;
+        }
+        MountedNode beforeNode = slot.before.isEmpty() ? null : mountedById.get(slot.before);
+        MountedNode afterNode = slot.after.isEmpty() ? null : mountedById.get(slot.after);
+        float[] before = new float[4];
+        float[] after = new float[4];
+        boolean hasBefore = beforeNode != null && viewScreenRect(beforeNode.view, before);
+        boolean hasAfter = afterNode != null && viewScreenRect(afterNode.view, after);
+        boolean horizontal = "horizontal".equals(positions.optString("axis", ""));
+        float thick = dpFloat(3);
+        float gap = dpFloat(8);
+        float inset = dpFloat(4);
+        float left, top, width, height;
+        if (horizontal) {
+            boolean rtl = container.contentView().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            float sign = rtl ? -1f : 1f;
+            float beforeLead = rtl ? before[2] : before[0];
+            float afterTrail = rtl ? after[0] : after[2];
+            float x = hasBefore && hasAfter ? (afterTrail + beforeLead) * 0.5f
+                    : hasBefore ? beforeLead - sign * gap * 0.5f
+                    : hasAfter ? afterTrail + sign * gap * 0.5f
+                    : (rtl ? box[2] - thick : box[0] + thick);
+            left = x - thick * 0.5f;
+            top = box[1] + inset;
+            width = thick;
+            height = Math.max(dpFloat(8), box[3] - box[1] - inset * 2f);
+        } else {
+            float y = hasBefore && hasAfter ? (after[3] + before[1]) * 0.5f
+                    : hasBefore ? before[1] - gap * 0.5f
+                    : hasAfter ? after[3] + gap * 0.5f
+                    : box[1] + thick;
+            left = box[0] + inset;
+            top = y - thick * 0.5f;
+            width = Math.max(dpFloat(8), box[2] - box[0] - inset * 2f);
+            height = thick;
+        }
+        if (dropLineView == null) {
+            dropLineView = new View(context);
+            dropLineView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            dropLineView.setElevation(dpFloat(11));
+            root.addView(dropLineView, new FrameLayout.LayoutParams(1, 1));
+        }
+        String hex = positions.optString("indicatorHex", "");
+        if (hex.isEmpty()) hex = tintHex;
+        GradientDrawable fill = new GradientDrawable();
+        fill.setColor(parseHexColor(hex, Color.rgb(0x2F, 0x6F, 0xED)));
+        fill.setCornerRadius(thick * 0.5f);
+        dropLineView.setBackground(fill);
+        ViewGroup.LayoutParams lp = dropLineView.getLayoutParams();
+        lp.width = Math.max(1, Math.round(width));
+        lp.height = Math.max(1, Math.round(height));
+        dropLineView.setLayoutParams(lp);
+        int[] origin = new int[2];
+        root.getLocationOnScreen(origin);
+        dropLineView.setX(left - origin[0]);
+        dropLineView.setY(top - origin[1]);
+        dropLineView.bringToFront();
+    }
+
+    private void hideDropLine() {
+        if (dropLineView != null && dropLineView.getParent() instanceof ViewGroup) {
+            ((ViewGroup) dropLineView.getParent()).removeView(dropLineView);
+        }
+        dropLineView = null;
+    }
+
+    /** Starts the board side of a drag: a new drag settles the last drop's placement first. */
+    private void boardBegin(JSONObject drag, Runnable retrack) {
+        restorePendingPlacement(false);
+        boardRetrack = retrack;
+        if (drag.optBoolean("edgeScroll", false)) startEdgeScroll();
+    }
+
+    /** Follows the finger: the place among the hovered target's items and its line. */
+    private void boardTrack(View source, DropEntry hit, float rawX, float rawY) {
+        boardX = rawX;
+        boardY = rawY;
+        DragBoard.Slot slot = hit == null ? null : slotFor(hit, source, rawX, rawY, -1, true);
+        showDropLine(hit, slot, hit == null ? "" : hit.zone.optString("highlightTintHex", ""));
+    }
+
+    /** Drops at the place under the finger. False leaves a plain target to the plain drop. */
+    private boolean boardDrop(View source, DropEntry target, String payload, boolean remove, float rawX, float rawY) {
+        DragBoard.Slot slot = remove ? null : slotFor(target, source, rawX, rawY, -1, true);
+        if (slot == null) return false;
+        commitPositional(target, source, payload, slot);
+        return true;
+    }
+
+    private void boardEnd() {
+        stopEdgeScroll();
+        hideDropLine();
+        boardRetrack = null;
+    }
+
+    /**
+     * Sends a drop at a place, with dropBefore and dropAfter, and shows the node there
+     * while the action runs. The next tree from Go decides where the node is; a
+     * rejected action puts it back. The same place sends nothing.
+     */
+    private void commitPositional(DropEntry target, View source, String payload, DragBoard.Slot slot) {
+        if (slot.same || target.disabled || onAction == null) return;
+        String act = target.zone.optString("action", "");
+        if (act.isEmpty()) return;
+        Map<String, String> vals = decodeValues(target.zone.optJSONObject("values"));
+        vals.put("dragPayload", payload);
+        vals.put("dropTarget", target.id);
+        vals.put("count", "1");
+        vals.put("remove", "false");
+        vals.put("dropBefore", slot.before);
+        vals.put("dropAfter", slot.after);
+        placeOptimistically(target, source, slot);
+        onAction.accept(act, vals);
+    }
+
+    private void placeOptimistically(DropEntry target, View source, DragBoard.Slot slot) {
+        restorePendingPlacement(false);
+        JSONObject positions = positionsOf(target);
+        MountedNode container = positions == null ? null : positionContainer(target, positions);
+        MountedNode dragged = mountedFor(source);
+        if (container == null || dragged == null || !(dragged.view.getParent() instanceof ViewGroup)) return;
+        View card = dragged.view;
+        MountedNode before = slot.before.isEmpty() ? null : mountedById.get(slot.before);
+        MountedNode after = slot.after.isEmpty() ? null : mountedById.get(slot.after);
+        ViewGroup group;
+        int at;
+        if (before != null && before.view.getParent() instanceof ViewGroup) {
+            group = (ViewGroup) before.view.getParent();
+            at = group.indexOfChild(before.view);
+        } else if (after != null && after.view.getParent() instanceof ViewGroup) {
+            group = (ViewGroup) after.view.getParent();
+            at = group.indexOfChild(after.view) + 1;
+        } else {
+            View content = "scroll".equals(container.kind) && container.container != null ? container.container : container.contentView();
+            if (!(content instanceof LinearLayout)) return;
+            group = (ViewGroup) content;
+            at = group.getChildCount();
+        }
+        ViewGroup from = (ViewGroup) card.getParent();
+        if (from.getClass() != group.getClass()) return;
+        int index = from.indexOfChild(card);
+        if (from == group && index < at) at--;
+        ViewGroup.LayoutParams params = card.getLayoutParams();
+        from.removeView(card);
+        group.addView(card, Math.max(0, Math.min(at, group.getChildCount())), params);
+        pendingPlacement = new PendingPlacement(card, from, index, params);
+    }
+
+    /** Puts an optimistically placed node back where the mounted tree has it. */
+    private void restorePendingPlacement(boolean animate) {
+        PendingPlacement placed = pendingPlacement;
+        pendingPlacement = null;
+        if (placed == null || !(placed.view.getParent() instanceof ViewGroup)) return;
+        ((ViewGroup) placed.view.getParent()).removeView(placed.view);
+        placed.from.addView(placed.view, Math.max(0, Math.min(placed.index, placed.from.getChildCount())), placed.params);
+        if (animate && !isReducedMotion()) {
+            placed.view.setAlpha(0.35f);
+            placed.view.animate().alpha(1f).setDuration(180).start();
+        }
+    }
+
+    /** The host calls this when a view action was refused or failed: a dropped node goes back. */
+    void actionRejected() {
+        restorePendingPlacement(true);
+    }
+
+    /** Ends a drag in progress without a drop: the app left the foreground, rotated or navigated. */
+    void cancelDrag() {
+        ActiveDrag drag = activeDrag;
+        if (drag != null && drag.onCancel != null) drag.onCancel.run();
+        boardEnd();
+    }
+
+    /** After the tree changed under a held drag: end it if its source left, else read the place again. */
+    private void reviewDragAfterReconcile() {
+        ActiveDrag drag = activeDrag;
+        if (drag == null) return;
+        if (drag.source == null || !drag.source.isAttachedToWindow() || !drag.source.isEnabled()) {
+            cancelDrag();
+        } else if (boardRetrack != null) {
+            boardRetrack.run();
+        }
+    }
+
+    private void startEdgeScroll() {
+        if (boardEdgeTick != null) return;
+        boardEdgeTick = new Runnable() {
+            long last = 0L;
+            @Override public void run() {
+                if (boardEdgeTick != this) return;
+                long now = android.os.SystemClock.uptimeMillis();
+                float dt = last == 0L ? 0.016f : Math.min(0.05f, Math.max(0f, (now - last) / 1000f));
+                last = now;
+                if (edgeScrollStep(dt) && boardRetrack != null) boardRetrack.run();
+                if (boardEdgeTick == this) root.postOnAnimation(this);
+            }
+        };
+        root.postOnAnimation(boardEdgeTick);
+    }
+
+    private void stopEdgeScroll() {
+        if (boardEdgeTick != null) root.removeCallbacks(boardEdgeTick);
+        boardEdgeTick = null;
+    }
+
+    /** The scroll areas a held drag can drive, innermost first: the tree's own and the screen's. */
+    private List<View> edgeScrollAreas() {
+        List<View> areas = new ArrayList<>(scrollViewsById.values());
+        for (android.view.ViewParent up = root.getParent(); up instanceof View; up = up.getParent()) {
+            if (up instanceof ScrollView || up instanceof HorizontalScrollView) areas.add((View) up);
+        }
+        final Map<View, Integer> depth = new HashMap<>();
+        for (View area : areas) {
+            int d = 0;
+            for (android.view.ViewParent up = area.getParent(); up instanceof View; up = up.getParent()) d++;
+            depth.put(area, d);
+        }
+        java.util.Collections.sort(areas, (a, b) -> depth.get(b) - depth.get(a));
+        return areas;
+    }
+
+    /**
+     * One frame of edge scrolling. On each axis the innermost area the finger is at the
+     * edge of, and that can still move that way, scrolls; at its end an outer one takes over.
+     */
+    private boolean edgeScrollStep(float dt) {
+        int[] window = new int[2];
+        View rootView = root.getRootView();
+        rootView.getLocationOnScreen(window);
+        float[] screen = new float[] { window[0], window[1], window[0] + rootView.getWidth(), window[1] + rootView.getHeight() };
+        boolean moved = false;
+        float[] box = new float[4];
+        List<View> areas = edgeScrollAreas();
+        for (int axis = 0; axis < 2; axis++) {
+            for (View area : areas) {
+                if ((axis == 0) != (area instanceof HorizontalScrollView) || !viewScreenRect(area, box)) continue;
+                float lo = Math.max(axis == 0 ? box[0] : box[1], axis == 0 ? screen[0] : screen[1]);
+                float hi = Math.min(axis == 0 ? box[2] : box[3], axis == 0 ? screen[2] : screen[3]);
+                float cross = axis == 0 ? boardY : boardX;
+                if (cross < (axis == 0 ? box[1] : box[0]) || cross > (axis == 0 ? box[3] : box[2])) continue;
+                float velocity = DragBoard.edgeVelocity(axis == 0 ? boardX : boardY, lo, hi,
+                        dpFloat(DragBoard.EDGE_ZONE_DP), dpFloat(DragBoard.EDGE_SPEED_DP));
+                if (velocity == 0f) continue;
+                int direction = velocity > 0f ? 1 : -1;
+                if (!(axis == 0 ? area.canScrollHorizontally(direction) : area.canScrollVertically(direction))) continue;
+                int step = Math.round(velocity * dt);
+                if (step == 0) step = direction;
+                area.scrollBy(axis == 0 ? step : 0, axis == 0 ? 0 : step);
+                moved = true;
+                break;
+            }
+        }
+        return moved;
+    }
+
+    private boolean hasPositionalTarget() {
+        for (DropEntry dz : dropZones) {
+            if (!dz.disabled && positionsOf(dz) != null) return true;
+        }
+        return false;
+    }
+
+    /** TalkBack reads a node's actions again after the picked-up node changes. */
+    private void refreshAccessibilityActions() {
+        root.sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+    }
+
+    /**
+     * Moving without dragging: a drag source offers "Move" (its MoveLabel) while a
+     * positional target exists. Once a node is picked up, every other item of a
+     * positional target offers "Drop before" and "Drop after" (the target's labels),
+     * and the picked-up node offers the way back.
+     */
+    private void appendMoveActions(MountedNode m, JSONObject g, List<NodeAction> out) {
+        JSONObject drag = g.optJSONObject("draggable");
+        if (drag != null && hasPositionalTarget()) {
+            final boolean picked = pickedUp == m;
+            String label = spokenName(drag.optString(picked ? "cancelLabel" : "moveLabel", ""));
+            if (label.isEmpty()) label = picked ? "Cancel move" : "Move";
+            out.add(new NodeAction(label, () -> {
+                pickedUp = picked ? null : m;
+                String hint = spokenName(drag.optString("moveHint", ""));
+                if (!picked && !hint.isEmpty()) root.announceForAccessibility(hint);
+                refreshAccessibilityActions();
+            }));
+        }
+        MountedNode source = pickedUp;
+        if (source == null || source == m || source.actionsDisabled
+                || mountedById.get(source.node.optString("id", "")) != source) return;
+        JSONObject sourceGestures = source.node.optJSONObject("gestures");
+        JSONObject sourceDrag = sourceGestures == null ? null : sourceGestures.optJSONObject("draggable");
+        if (sourceDrag == null) return;
+        String excludeId = sourceDrag.optString("excludeTargetId", "");
+        for (DropEntry dz : dropZones) {
+            JSONObject positions = positionsOf(dz);
+            if (positions == null || dz.disabled || (!excludeId.isEmpty() && excludeId.equals(dz.id))) continue;
+            MountedNode container = positionContainer(dz, positions);
+            if (container == null || !positionItems(container).contains(m)) continue;
+            String before = spokenName(positions.optString("beforeLabel", ""));
+            String after = spokenName(positions.optString("afterLabel", ""));
+            final DropEntry target = dz;
+            out.add(new NodeAction(before.isEmpty() ? "Drop before" : before, () -> dropPicked(target, m, false)));
+            out.add(new NodeAction(after.isEmpty() ? "Drop after" : after, () -> dropPicked(target, m, true)));
+            return;
+        }
+    }
+
+    private void dropPicked(DropEntry target, MountedNode beside, boolean after) {
+        MountedNode source = pickedUp;
+        pickedUp = null;
+        JSONObject positions = positionsOf(target);
+        MountedNode container = positions == null ? null : positionContainer(target, positions);
+        if (source == null || container == null || source.actionsDisabled
+                || mountedById.get(source.node.optString("id", "")) != source) return;
+        JSONObject gestures = source.node.optJSONObject("gestures");
+        JSONObject drag = gestures == null ? null : gestures.optJSONObject("draggable");
+        if (drag == null) return;
+        List<String> ids = new ArrayList<>();
+        int place = -1;
+        for (MountedNode item : positionItems(container)) {
+            ids.add(item.node.optString("id", ""));
+            if (item == source) continue;
+            if (item == beside) place = ids.size() - 1 - (ids.contains(source.node.optString("id", "")) ? 1 : 0);
+        }
+        if (place < 0) return;
+        DragBoard.Slot slot = DragBoard.slot(ids, source.node.optString("id", ""), place + (after ? 1 : 0));
+        commitPositional(target, source.view, drag.optString("payload", ""), slot);
+        refreshAccessibilityActions();
+    }
+
+    /** "Drop on" a positional target is a drop at its end; on a plain target it is the plain drop. */
+    private void dropFromAction(MountedNode m, DropEntry target, String payload) {
+        pickedUp = null;
+        DragBoard.Slot slot = slotFor(target, m.view, 0f, 0f, -1, false);
+        if (slot == null) {
+            dispatchDrop(target, payload, 1, false);
+            return;
+        }
+        commitPositional(target, m.view, payload, slot);
+    }
+
     /** Routes extra finger touchdowns anywhere on the view tree to an active TapMultiply / MultiTouchRemove drag. */
     private boolean handleDragPointerEvent(MotionEvent ev) {
         ActiveDrag drag = activeDrag;
@@ -3232,6 +3709,10 @@ final class ViewTree {
             if (drag.lastPointerDownTime != t || drag.lastPointerDownIndex != idx) {
                 drag.lastPointerDownTime = t;
                 drag.lastPointerDownIndex = idx;
+                if (drag.cancelOnSecondFinger && drag.onCancel != null) {
+                    drag.onCancel.run();
+                    return true;
+                }
                 if (drag.tapMultiply && drag.onPointerIncrement != null) {
                     drag.onPointerIncrement.run();
                 }
@@ -4804,12 +5285,13 @@ final class ViewTree {
                 if (name.isEmpty()) name = dz.label;
                 if (name.isEmpty()) name = spokenToken(dz.id);
                 final DropEntry target = dz;
-                out.add(new NodeAction("Drop on " + name, () -> dispatchDrop(target, payload, 1, false)));
+                out.add(new NodeAction("Drop on " + name, () -> dropFromAction(m, target, payload)));
                 if (multiRemove) {
                     out.add(new NodeAction("Remove from " + name, () -> dispatchDrop(target, payload, 1, true)));
                 }
             }
         }
+        appendMoveActions(m, g, out);
         JSONObject motion = g.optJSONObject("motion");
         JSONArray snaps = motion == null ? null : motion.optJSONArray("snapPoints");
         if (snaps != null && !"press".equals(motion.optString("axis", "x"))) {

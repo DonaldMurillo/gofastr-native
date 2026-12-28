@@ -473,6 +473,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override public void onConfigurationChanged(Configuration configuration) {
         super.onConfigurationChanged(configuration);
+        // A rotation or resize moves everything under a held drag: end it without a drop.
+        if (current != null && current.viewTree != null) current.viewTree.cancelDrag();
         deviceLocale.configurationChanged();
         setTheme(dark() ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
         shell.setBackgroundColor(background());
@@ -767,6 +769,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
 
     @Override protected void onPause() {
+        // A call, the home gesture or another app ends a held drag without a drop.
+        if (current != null && current.viewTree != null) current.viewTree.cancelDrag();
         clipboardGeneration++;
         keepAwake.pause();
         leftSinceAction=true;
@@ -2185,7 +2189,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             return;
         }
-        action(f, action, extra, null);
+        // A refused or failed action puts a node dropped at a new place back where it was.
+        action(f, action, extra, () -> { if (f.viewTree != null) f.viewTree.actionRejected(); });
     }
     private boolean drainQueuedViewAction(Frame f) {
         if (f.queuedViewActions.isEmpty()) return false;
