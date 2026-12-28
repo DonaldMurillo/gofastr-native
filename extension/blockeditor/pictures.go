@@ -488,6 +488,8 @@ func WebViewPictureHandler() http.Handler {
 			var failure *pictureFailure
 			switch {
 			case errors.Is(err, ErrNoPicture):
+				// The page shows the alt text and offers no retry.
+				h.Set(webViewSaveHeader, "no-picture")
 				fail(http.StatusNotFound, "no picture for this address")
 			case errors.As(err, &failure):
 				fail(failure.status, failure.message)

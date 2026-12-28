@@ -3428,3 +3428,467 @@ func TestWebViewPictureHandler(t *testing.T) {
 		t.Fatalf("cancel for an unknown session = %d", rec.Code)
 	}
 }
+
+// jsDescribe is describeMarkdown for the JavaScript codec.
+const jsDescribe = `
+const describeMarkdown = markdown => {
+  const U = '\x1f', R = '\x1e', C = '\x1d', W = '\x1c';
+  const codec = defs[0].codec;
+  const blocks = codec.parseMarkdown(markdown, Infinity);
+  let out = '';
+  for (const b of blocks) {
+    out += 'B' + U + b.kind + U + b.text + R;
+    const p = b.kind === 'picture' ? codec.parsePicture(b.text) : null;
+    if (p) out += 'P' + U + p.alt + U + p.address + U + p.title + U + codec.renderPicture(p) + R;
+    const t = b.kind === 'table' ? codec.parseTable(b.text) : null;
+    if (t) out += 'T' + U + t.header.join(C) + U + t.align.join(C) + U + t.rows.map(r => r.join(C)).join(W) + U + codec.renderTable(t) + R;
+  }
+  return out + 'R' + U + codec.renderMarkdown(blocks);
+};
+`
+
+func TestWebViewPicturesAndTables(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	harness := webViewPrelude + jsDescribe + `
+for (const [markdown, want] of [
+` + vectorLiterals("[", ", ", "],", utf16Escape) + `]) {
+  assert.equal(describeMarkdown(markdown), want, 'codec differs from Go for ' + JSON.stringify(markdown));
+}
+
+// What a browser has and the fake page lacks.
+const urls = new Set();
+let made = 0;
+context.URL = function () {};
+const unreadable = new Set();
+context.URL.createObjectURL = blob => { const u = 'blob:' + (++made); urls.add(u); if (blob.broken) unreadable.add(u); return u; };
+context.URL.revokeObjectURL = u => { urls.delete(u); };
+const observers = [];
+context.IntersectionObserver = function (cb) {
+  this.seen = new Set();
+  this.observe = n => this.seen.add(n);
+  this.unobserve = n => this.seen.delete(n);
+  this.disconnect = () => { this.gone = true; };
+  this.show = nodes => cb(nodes.map(target => ({ target, isIntersecting: true })));
+  this.hide = nodes => cb(nodes.map(target => ({ target, isIntersecting: false })));
+  observers.push(this);
+};
+const sent = [];
+context.XMLHttpRequest = function () {
+  this.headers = {};
+  this.upload = {};
+  this.open = (method, url) => { this.method = method; this.url = url; };
+  this.setRequestHeader = (k, v) => { this.headers[k] = v; };
+  this.getResponseHeader = () => 'picture';
+  this.send = body => { this.body = body; sent.push(this); };
+  this.abort = () => { this.aborted = true; this.onabort(); };
+  this.answer = (status, result) => { this.status = status; this.responseText = JSON.stringify(result); this.onload(); };
+};
+context.createImageBitmap = async file => {
+  if (file.broken) throw new Error('not a picture');
+  return { width: file.width, height: file.height, close() {} };
+};
+const drawn = [];
+const plainCreate = document.createElement;
+document.createElement = tag => {
+  const node = plainCreate(tag);
+  if (tag === 'img') {
+    let src = '';
+    Object.defineProperty(node, 'src', { get: () => src, set: v => { src = v; if (unreadable.has(v)) setTimeout(() => node.dispatch('error'), 0); } });
+  }
+  if (tag === 'canvas') {
+    node.getContext = () => ({ fillRect() {}, drawImage(src, x, y, w, h) { drawn.push([w, h]); } });
+    node.toBlob = (done, type, quality) => done({ size: quality > 0.6 && node.heavy ? 5 * 1024 * 1024 : 1000, type });
+  }
+  return node;
+};
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0)); };
+const find = (root, attr) => root.findAll(n => attr in n.attributes);
+const shownOnly = nodes => nodes.filter(n => !n.hidden);
+const pictureMark = new Map([['Gofastr-Block-Editor', 'picture'], ['Content-Type', 'image/png']]);
+const answers = { '/files/a.png': 'ok', '/files/b.png': 'ok', '/files/down.png': 'fail', 'https://other.example/x.png': 'none' };
+let pictureCalls = [];
+let running = 0, most = 0;
+nextFetchHandler = async (url, opts) => {
+  if (url !== '/_blockeditor/picture') return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) };
+  const body = JSON.parse(opts.body);
+  pictureCalls.push({ ...body, signal: opts.signal, credentials: opts.credentials, redirect: opts.redirect });
+  most = Math.max(most, ++running);
+  await new Promise(r => setTimeout(r, 0));
+  running--;
+  const kind = answers[body.address] || 'ok';
+  if (opts.signal && opts.signal.aborted) throw new Error('aborted');
+  if (kind === 'none') return { ok: false, status: 404, headers: new Map([['Gofastr-Block-Editor', 'no-picture']]), blob: async () => ({ size: 1 }) };
+  if (kind === 'fail') return { ok: false, status: 502, headers: pictureMark, blob: async () => ({ size: 1 }) };
+  if (kind === 'html') return { ok: true, status: 200, headers: new Map([['Gofastr-Block-Editor', 'picture'], ['Content-Type', 'text/html']]), blob: async () => ({ size: 10 }) };
+  if (kind === 'proxy') return { ok: true, status: 200, headers: new Map([['Content-Type', 'image/png']]), blob: async () => ({ size: 10 }) };
+  return { ok: true, status: 200, headers: pictureMark, blob: async () => ({ size: 100 }) };
+};
+const source = [
+  '![First \\[one\\]](</files/a.png>   \'T\')', 'Text with ![inline](/files/a.png) stays text.', '![](/files/b.png)',
+  '![Down](/files/down.png)', '![Elsewhere](https://other.example/x.png)',
+  'a|b\n-|:-:\n1 \\| one|2|3\nlast', '- ![in a list](/files/a.png)',
+].join('\n\n');
+const mountDoc = (doc, host = new MockNode('div')) => {
+  const snapshot = d => ({ id: 'editor', name: 'gofastr.blockeditor/v1', payload: JSON.stringify(d), destinations: {} });
+  const editor = defs[0].mount(host, snapshot(doc), { open: () => {} });
+  return { host, editor, update: d => editor.update(snapshot(d)), kinds: () => find(host, 'data-kind').map(n => n.attributes['data-kind']) };
+};
+const saveOf = async host => {
+  fetchCalls = [];
+  find(host, 'data-gfw-be-save')[0].dispatch('click');
+  await settle();
+  const call = fetchCalls.find(c => c.url === '/_blockeditor/save');
+  return call ? JSON.parse(call.opts.body).markdown : null;
+};
+
+// 1. Without a picture session nothing is fetched and the alt text shows.
+{
+  const { host, kinds } = mountDoc({ id: 'doc-p', markdown: source, saveSession: 'blk-0123456789abcdef' });
+  assert.deepEqual(kinds(), ['picture', 'paragraph', 'picture', 'picture', 'picture', 'table', 'bullet']);
+  await settle();
+  assert.equal(pictureCalls.length, 0);
+  const figures = find(host, 'data-gfw-be-picture');
+  assert.ok(figures.every(f => f.attributes['data-state'] === 'none'));
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: First [one]');
+  assert.equal(figures[0].findAll(n => n.tagName === 'SPAN')[0].textContent, 'First [one]');
+  assert.equal(figures[1].findAll(n => n.tagName === 'SPAN')[0].textContent, 'Picture without description');
+  assert.ok(figures.every(f => f.findAll(n => n.tagName === 'IMG').every(img => img.hidden && !img.src)));
+  assert.equal(shownOnly(find(host, 'data-insert-kind').filter(n => n.attributes['data-insert-kind'] === 'picture')).length, 0);
+  // Untouched pictures and tables are saved byte for byte.
+  find(host, 'data-gfw-be-title')[0].value = 'T';
+  find(host, 'data-gfw-be-title')[0].dispatch('input');
+  assert.equal(await saveOf(host), source);
+}
+
+// 2. With a session, pictures near the screen load through Go, a few at a time.
+{
+  const many = Array.from({ length: 30 }, (_, i) => '![p' + i + '](/many/' + i + '.png)').join('\n\n');
+  pictureCalls = [];
+  const { host, editor, update } = mountDoc({ id: 'doc-many', markdown: many, pictureSession: 'blp-0123456789abcdef' });
+  const io = observers[observers.length - 1];
+  const figures = find(host, 'data-gfw-be-picture');
+  assert.equal(io.seen.size, 30);
+  await settle();
+  assert.equal(pictureCalls.length, 0, 'loaded a picture that is off screen');
+  io.show(figures.slice(0, 10));
+  await settle();
+  assert.equal(pictureCalls.length, 10);
+  assert.ok(most <= 4, 'ran ' + most + ' loads at once');
+  assert.deepEqual([pictureCalls[0].session, pictureCalls[0].address, pictureCalls[0].credentials, pictureCalls[0].redirect],
+    ['blp-0123456789abcdef', '/many/0.png', 'same-origin', 'manual']);
+  assert.ok(pictureCalls[0].request && pictureCalls[0].request !== pictureCalls[1].request);
+  assert.equal(figures[0].attributes['data-state'], 'ready');
+  const img = figures[0].findAll(n => n.tagName === 'IMG')[0];
+  assert.ok(img.src.startsWith('blob:') && img.alt === 'p0' && !img.hidden);
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Open picture: p0');
+  assert.equal(figures[20].attributes['data-state'], 'idle');
+  // The size is known after the first load and kept for the placeholder.
+  img.naturalWidth = 400; img.naturalHeight = 300;
+  img.dispatch('load');
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].style.aspectRatio, '400 / 300');
+  // Off screen pictures are freed once more than 24 are kept.
+  io.hide(figures.slice(0, 10));
+  io.show(figures.slice(10, 30));
+  await settle();
+  assert.equal(pictureCalls.length, 30);
+  assert.equal(figures.filter(f => f.attributes['data-state'] === 'ready').length, 24);
+  assert.equal(urls.size, 24);
+  assert.equal(figures[1].attributes['data-state'], 'idle');
+  assert.equal(figures[1].findAll(n => n.tagName === 'IMG')[0].hidden, true);
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].style.aspectRatio, '400 / 300');
+  // A refresh of the same document keeps the pictures: no new request, same nodes.
+  const shown = figures[29].findAll(n => n.tagName === 'IMG')[0];
+  update({ id: 'doc-many', markdown: many + '\n\nAdded elsewhere.', pictureSession: 'blp-0123456789abcdef', revision: 'r2' });
+  await settle();
+  assert.equal(pictureCalls.length, 30);
+  assert.equal(find(host, 'data-gfw-be-picture')[29].findAll(n => n.tagName === 'IMG')[0], shown);
+  assert.equal(io.seen.size, 30);
+  // A tap opens the picture large, with zoom and a way back.
+  const frame = find(figures[29], 'data-gfw-be-picture-open')[0];
+  frame.dispatch('click');
+  const viewer = find(host, 'data-gfw-be-viewer')[0];
+  assert.equal(viewer.attributes.role, 'dialog');
+  assert.equal(viewer.attributes['aria-label'], 'Picture: p29');
+  assert.equal(document.activeElement.attributes['aria-label'], 'Close picture');
+  const zoomIn = viewer.findAll(n => n.attributes['aria-label'] === 'Zoom in')[0];
+  zoomIn.dispatch('click');
+  assert.equal(viewer.attributes['data-zoom'], '150');
+  const stage = find(viewer, 'data-gfw-be-viewer-stage')[0];
+  stage.dispatch('pointerdown', { pointerId: 1, clientX: 0, clientY: 0 });
+  stage.dispatch('pointerdown', { pointerId: 2, clientX: 100, clientY: 0 });
+  stage.dispatch('pointermove', { pointerId: 2, clientX: 200, clientY: 0 });
+  assert.equal(viewer.attributes['data-zoom'], '300');
+  viewer.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(find(host, 'data-gfw-be-viewer').length, 0);
+  assert.equal(document.activeElement, frame);
+  // Another document forgets them, and closing ends what still loads.
+  update({ id: 'doc-other', markdown: '![x](/files/a.png)', pictureSession: 'blp-0123456789abcdef' });
+  assert.equal(urls.size, 0);
+  observers[observers.length - 1].show(find(host, 'data-gfw-be-picture'));
+  const pending = pictureCalls[pictureCalls.length - 1];
+  editor.dispose();
+  assert.equal(pending.signal.aborted, true);
+  await settle();
+  assert.equal(urls.size, 0);
+  assert.equal(io.gone, true);
+}
+
+// 3. Failed, refused and foreign answers, and editing the alt text.
+{
+  pictureCalls = [];
+  const { host, editor } = mountDoc({ id: 'doc-p', markdown: source, saveSession: 'blk-0123456789abcdef', pictureSession: 'blp-0123456789abcdef' });
+  const figures = find(host, 'data-gfw-be-picture');
+  observers[observers.length - 1].show(figures);
+  await settle();
+  assert.deepEqual(figures.map(f => f.attributes['data-state']), ['ready', 'ready', 'failed', 'none']);
+  assert.deepEqual(pictureCalls.map(c => c.address), ['/files/a.png', '/files/b.png', '/files/down.png', 'https://other.example/x.png']);
+  assert.equal(find(figures[2], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: Down, picture could not be loaded');
+  assert.equal(shownOnly(find(figures[3], 'data-gfw-be-picture-retry')).length, 0);
+  const retry = shownOnly(find(figures[2], 'data-gfw-be-picture-retry'))[0];
+  answers['/files/down.png'] = 'html';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'failed', 'showed a page as a picture');
+  answers['/files/down.png'] = 'proxy';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'failed', 'took an answer that is not from Go');
+  answers['/files/down.png'] = 'ok';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'ready');
+  assert.equal(pictureCalls.length, 7);
+  const altInput = find(figures[0], 'data-gfw-be-picture-alt-input')[0];
+  assert.equal(altInput.hidden, true);
+  find(figures[0], 'data-gfw-be-picture-alt')[0].dispatch('click');
+  assert.equal(altInput.hidden, false);
+  assert.equal(altInput.value, 'First [one]');
+  altInput.value = 'A [new] one';
+  altInput.dispatch('input');
+  assert.equal(figures[0].findAll(n => n.tagName === 'IMG')[0].alt, 'A [new] one');
+  const saved = await saveOf(host);
+  assert.equal(saved, source.replace('![First \\[one\\]](</files/a.png>   \'T\')', '![A \\[new\\] one](/files/a.png "T")'));
+  assert.equal(shownOnly(find(host, 'data-gfw-be-picture-replace')).length, 0, 'offers to replace without an uploader');
+  editor.dispose();
+  assert.equal(urls.size, 0);
+}
+
+// 4. Tables: cells, keys, rows, columns, alignment and the clean form.
+{
+  const { host, update } = mountDoc({ id: 'doc-t', markdown: source, saveSession: 'blk-0123456789abcdef' });
+  const cells = () => find(host, 'data-gfw-be-cell');
+  const cell = at => cells().find(n => n.attributes['data-gfw-be-cell'] === at);
+  const region = find(host, 'data-gfw-be-table')[0];
+  assert.equal(region.attributes.role, 'region');
+  assert.equal(region.attributes['aria-label'], 'Table with 3 rows and 3 columns');
+  assert.deepEqual(cells().map(n => n.value), ['a', 'b', '', '1 | one', '2', '3', 'last', '', '']);
+  assert.equal(cell('0:1').attributes['aria-label'], 'Column 2 header');
+  assert.equal(cell('1:1').attributes['aria-label'], 'Row 2, column 2, b');
+  assert.equal(cell('1:1').style.textAlign, 'center');
+  assert.equal(cell('1:1').attributes.enterkeyhint, 'next');
+  const type = (at, value) => { const c = cell(at); c.dispatch('focus'); c.value = value; c.dispatch('input'); };
+  type('0:2', 'c | d');
+  assert.equal(cell('2:2').attributes['aria-label'], 'Row 3, column 3, c | d');
+  let prevented = 0;
+  const key = (at, k, more = {}) => cell(at).dispatch('keydown', { key: k, preventDefault() { prevented++; }, ...more });
+  cell('1:0').dispatch('focus');
+  key('1:0', 'Tab');
+  assert.equal(document.activeElement, cell('1:1'));
+  key('1:1', 'Enter');
+  assert.equal(document.activeElement, cell('1:2'));
+  key('1:2', 'Tab', { shiftKey: true });
+  assert.equal(document.activeElement, cell('1:1'));
+  key('0:0', 'Tab', { shiftKey: true });
+  assert.equal(prevented, 3, 'kept Shift+Tab inside the table at its first cell');
+  key('2:2', 'Tab');
+  assert.equal(cells().length, 12);
+  assert.equal(document.activeElement, cell('3:0'));
+  assert.equal(find(host, 'data-gfw-be-announce')[0].textContent, 'Row added. 4 rows, 3 columns.');
+  type('3:0', 'new ` + "`x|y`" + `');
+  const action = name => find(host, 'data-gfw-be-table-action').find(n => n.attributes['data-gfw-be-table-action'] === name);
+  cell('1:1').dispatch('focus');
+  assert.equal(action('delete-row').attributes['aria-label'], 'Delete row 2');
+  action('add-column').dispatch('click');
+  assert.equal(document.activeElement, cell('1:2'));
+  type('0:2', 'mid');
+  const align = action('align');
+  align.value = 'right';
+  align.dispatch('change');
+  assert.equal(cell('2:2').style.textAlign, 'right');
+  cell('2:0').dispatch('focus');
+  action('delete-row').dispatch('click');
+  cell('0:0').dispatch('focus');
+  assert.equal(action('delete-row').disabled, true);
+  const clean = '| a | b | mid | c \\| d |\n| --- | :---: | ---: | --- |\n| 1 \\| one | 2 |  | 3 |\n| new ` + "`x\\\\|y`" + ` |  |  |  |';
+  assert.equal(await saveOf(host), source.replace('a|b\n-|:-:\n1 \\| one|2|3\nlast', clean));
+  cell('0:3').dispatch('focus');
+  action('delete-column').dispatch('click');
+  action('delete-column').dispatch('click');
+  action('delete-column').dispatch('click');
+  assert.equal(action('delete-column').disabled, true);
+  assert.equal(cells().length, 3);
+  // A cell over the limit keeps its text.
+  type('1:0', 'x'.repeat(2049));
+  assert.equal(cell('1:0').value, '1 | one');
+  // Newer text arrives while a cell has the focus: the cell keeps it.
+  await saveOf(host);
+  const now = find(host, 'data-kind').length;
+  cell('1:0').focus();
+  cell('1:0').dispatch('focus');
+  cell('1:0').selectionStart = cell('1:0').selectionEnd = 3;
+  update({ id: 'doc-t', markdown: source.replace('a|b\n-|:-:\n1 \\| one|2|3\nlast', '| a |\n| --- |\n| 1 \\| one |\n| new ` + "`x\\\\|y`" + ` |') + '\n\nAdded elsewhere.', saveSession: 'blk-0123456789abcdef', revision: 'r2' });
+  assert.equal(find(host, 'data-kind').length, now + 1);
+  assert.equal(document.activeElement, cell('1:0'));
+  assert.equal(document.activeElement.selectionStart, 3);
+  // Read-only shows a real table without fields, and a table over a bound stays text.
+  const big = '|' + 'h|'.repeat(21) + '\n|' + '-|'.repeat(21);
+  const ro = mountDoc({ id: 'doc-ro', markdown: '| a | b |\n|:--|--:|\n| 1 | 2 |\n\n' + big, readOnly: true });
+  assert.deepEqual(ro.kinds(), ['table', 'paragraph']);
+  assert.equal(find(ro.host, 'data-gfw-be-cell').length, 0);
+  assert.deepEqual(ro.host.findAll(n => n.tagName === 'TH').map(n => [n.textContent, n.attributes.scope, n.style.textAlign]), [['a', 'col', 'left'], ['b', 'col', 'right']]);
+  assert.deepEqual(ro.host.findAll(n => n.tagName === 'TD').map(n => n.textContent), ['1', '2']);
+  assert.equal(find(ro.host, 'data-gfw-be-table-action').length, 0);
+  assert.equal(ro.host.findAll(n => n.tagName === 'TEXTAREA')[0].value, big);
+}
+
+// 5. Inserting a table from the block menu and the toolbar.
+{
+  const { host, kinds } = mountDoc({ id: 'doc-i', markdown: 'Intro', saveSession: 'blk-0123456789abcdef' });
+  find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'paragraph').dispatch('click');
+  const input = host.findAll(n => n.tagName === 'TEXTAREA')[1];
+  input.value = '/';
+  input.dispatch('input', {});
+  find(host, 'data-slash-insert').find(n => n.attributes['data-slash-insert'] === 'table').dispatch('click');
+  assert.deepEqual(kinds(), ['paragraph', 'table']);
+  assert.equal(document.activeElement.attributes['data-gfw-be-cell'], '0:0');
+  assert.equal(find(host, 'data-gfw-be-cell').length, 9);
+  find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'table').dispatch('click');
+  assert.deepEqual(kinds(), ['paragraph', 'table', 'table']);
+  const empty = '|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |';
+  assert.equal(await saveOf(host), 'Intro\n\n' + empty + '\n\n' + empty);
+  assert.equal(defs[0].codec.parseMarkdown(empty)[0].kind, 'table');
+}
+
+// 6. Adding pictures: only with an uploader, sent as a JPEG, never written before it has an address.
+{
+  const doc = { id: 'doc-u', markdown: 'Intro\n\nOutro', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef', revision: 'r1' };
+  const { host, editor, update, kinds } = mountDoc(doc);
+  const addButton = find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture');
+  assert.equal(addButton.hidden, false);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  assert.equal(picker.attributes.accept, 'image/*');
+  const pick = file => { picker.files = [file]; picker.dispatch('change'); };
+  const figure = () => find(host, 'data-gfw-be-picture');
+  sent.length = 0; drawn.length = 0;
+  addButton.dispatch('click');
+  pick({ name: 'IMG 0042.HEIC', type: 'image/heic', size: 3000000, width: 4000, height: 3000 });
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture']);
+  await settle();
+  assert.deepEqual(drawn[0], [2048, 1536], 'a large photo is shrunk to 2048 pixels');
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].method, sent[0].url, sent[0].headers['Content-Type'], sent[0].headers['Gofastr-Picture-Session'], sent[0].headers['Gofastr-Picture-Name'], sent[0].body.type],
+    ['POST', '/_blockeditor/picture', 'image/jpeg', 'blu-0123456789abcdef', 'IMG%200042.jpg', 'image/jpeg']);
+  assert.equal(figure()[0].attributes['data-state'], 'uploading');
+  sent[0].upload.onprogress({ lengthComputable: true, loaded: 40, total: 100 });
+  const progress = figure()[0].findAll(n => n.attributes.role === 'progressbar')[0];
+  assert.equal(progress.attributes['aria-valuenow'], '40');
+  assert.equal(shownOnly(find(host, 'data-gfw-be-picture-cancel')).length, 1);
+  // A save during the upload stores neither a path nor a placeholder, and the block keeps its place.
+  const first = host.findAll(n => n.tagName === 'TEXTAREA')[0];
+  first.value = 'Intro!';
+  first.dispatch('input', {});
+  assert.equal(await saveOf(host), 'Intro!\n\nOutro');
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture']);
+  // Newer text from elsewhere does not push the block out either.
+  update({ ...doc, markdown: 'Intro!\n\nMiddle\n\nOutro', revision: 'r2' });
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'paragraph', 'picture']);
+  pictureCalls = [];
+  sent[0].answer(200, { ok: true, address: '/files/new 1.jpg', alt: 'A photo' });
+  await settle();
+  assert.equal(figure()[0].attributes['data-state'], 'ready');
+  assert.equal(pictureCalls.length, 0, 'loaded the picture it had just sent');
+  assert.equal(find(host, 'data-gfw-be-announce')[0].textContent, 'Picture added');
+  assert.equal(await saveOf(host), 'Intro!\n\nMiddle\n\nOutro\n\n![A photo](</files/new 1.jpg>)');
+  // Cancel removes the block and stops the request.
+  addButton.dispatch('click');
+  pick({ name: 'b.png', type: 'image/png', size: 1000, width: 10, height: 10 });
+  await settle();
+  shownOnly(find(host, 'data-gfw-be-picture-cancel'))[0].dispatch('click');
+  assert.equal(sent[1].aborted, true);
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'paragraph', 'picture']);
+  // A refused picture stays, with a way to try again and a way to remove it.
+  addButton.dispatch('click');
+  pick({ name: 'c.png', type: 'image/png', size: 1000, width: 10, height: 10 });
+  await settle();
+  sent[2].answer(413, { ok: false, error: 'picture is too large' });
+  await settle();
+  assert.equal(figure()[1].attributes['data-state'], 'failed');
+  assert.equal(find(figure()[1], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: no description, picture could not be added');
+  shownOnly(find(figure()[1], 'data-gfw-be-picture-retry'))[0].dispatch('click');
+  await settle();
+  assert.equal(sent.length, 4);
+  sent[3].answer(200, { ok: true, address: 'two\nlines' });
+  await settle();
+  assert.equal(figure()[1].attributes['data-state'], 'failed', 'wrote an address that is not one line');
+  shownOnly(find(figure()[1], 'data-gfw-be-picture-remove'))[0].dispatch('click');
+  assert.equal(figure().length, 1);
+  // A file that is no picture, or too large to read, is not sent.
+  for (const file of [{ name: 'x.txt', size: 10, broken: true }, { name: 'huge.jpg', size: 41 * 1024 * 1024, width: 1, height: 1 }]) {
+    addButton.dispatch('click');
+    pick(file);
+    await settle();
+    assert.equal(figure()[1].attributes['data-state'], 'failed');
+    shownOnly(find(figure()[1], 'data-gfw-be-picture-remove'))[0].dispatch('click');
+  }
+  assert.equal(sent.length, 4);
+  // Paste of a picture adds a block below the one typed in. Text on the clipboard wins.
+  const second = host.findAll(n => n.tagName === 'TEXTAREA')[1];
+  let stopped = 0;
+  second.focus();
+  second.dispatch('paste', { clipboardData: { getData: () => 'words', files: [{ name: 'p.png', type: 'image/png', size: 9, width: 4, height: 4 }] }, preventDefault() { stopped++; } });
+  assert.equal(stopped, 0);
+  second.dispatch('paste', { clipboardData: { getData: () => '', files: [{ name: 'p.png', type: 'image/png', size: 9, width: 4, height: 4 }] }, preventDefault() { stopped++; } });
+  assert.equal(stopped, 1);
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture', 'paragraph', 'picture']);
+  assert.equal(document.activeElement, host.findAll(n => n.tagName === 'TEXTAREA')[1]);
+  await settle();
+  // Replace keeps the old picture in the text until the new one has an address.
+  find(figure()[1], 'data-gfw-be-picture-replace')[0].dispatch('click');
+  pick({ name: 'r.png', type: 'image/png', size: 9, width: 4, height: 4 });
+  await settle();
+  assert.equal(await saveOf(host), 'Intro!\n\nMiddle\n\nOutro\n\n![A photo](</files/new 1.jpg>)');
+  sent[sent.length - 1].answer(200, { ok: true, address: '/files/new2.jpg', alt: 'ignored' });
+  await settle();
+  // Leaving the document ends the upload that still runs: its picture is not added.
+  const open = sent[4];
+  assert.equal(open.aborted, undefined);
+  editor.dispose();
+  assert.equal(open.aborted, true);
+  const left = fetchCalls.filter(c => c.url === '/_blockeditor/save').map(c => JSON.parse(c.opts.body)).filter(b => b.markdown);
+  assert.ok(left.every(b => !b.markdown.includes('p.png') && !b.markdown.includes('blob:')));
+  assert.equal(urls.size, 0);
+}
+
+// 7. A read-only document and one whose session has no uploader offer no way to add.
+{
+  const ro = mountDoc({ id: 'doc-r', markdown: '![a](/files/a.png)', pictureSession: 'blu-0123456789abcdef', readOnly: true });
+  observers[observers.length - 1].show(find(ro.host, 'data-gfw-be-picture'));
+  await settle();
+  assert.equal(find(ro.host, 'data-gfw-be-picture')[0].attributes['data-state'], 'ready');
+  assert.equal(shownOnly(find(ro.host, 'data-gfw-be-picture-alt')).length + shownOnly(find(ro.host, 'data-gfw-be-picture-replace')).length, 0);
+  const loadOnly = mountDoc({ id: 'doc-l', markdown: 'x', pictureSession: 'blp-0123456789abcdef' });
+  assert.equal(shownOnly(find(loadOnly.host, 'data-insert-kind').filter(n => n.attributes['data-insert-kind'] === 'picture')).length, 0);
+  assert.equal(shownOnly(find(loadOnly.host, 'data-slash-insert').filter(n => n.attributes['data-slash-insert'] === 'picture')).length, 0);
+  assert.throws(() => mountDoc({ id: 'doc-x', markdown: 'x', pictureSession: 'https://example.test/' }));
+}
+console.log('WebView pictures and tables OK');
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	output, err := runNode(t, node, harness)
+	if err != nil || !strings.Contains(string(output), "WebView pictures and tables OK") {
+		t.Fatalf("WebView pictures and tables: %v\n%s", err, output)
+	}
+}
