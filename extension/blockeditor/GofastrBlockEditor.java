@@ -300,6 +300,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
         private CellRef pendingCell;
         private Dialog pictureDialog;
         private Button pictureToolbarButton;
+        private final TextView announcer;
         private boolean visibleCheckPosted;
         private final ViewTreeObserver.OnScrollChangedListener scrollListener = this::scheduleVisibleCheck;
         private final ViewTreeObserver.OnGlobalLayoutListener layoutListener = this::scheduleVisibleCheck;
@@ -460,6 +461,13 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             tbLp.topMargin = host.dp(10);
             root.addView(toolbarScroll, tbLp);
+            // One line of see-through text that changes when something is announced.
+            announcer = new TextView(activity);
+            announcer.setTextSize(TypedValue.COMPLEX_UNIT_SP, 1);
+            announcer.setTextColor(0x00000000);
+            announcer.setSingleLine(true);
+            announcer.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            root.addView(announcer, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, host.dp(1))));
             root.getViewTreeObserver().addOnScrollChangedListener(scrollListener);
             root.getViewTreeObserver().addOnGlobalLayoutListener(layoutListener);
         }
@@ -1600,8 +1608,10 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
             return "a" + Long.toString(System.nanoTime(), 36) + "-" + (++requestCounter);
         }
 
+        /** Says what a button did to a picture or a table, through a live region screen readers follow. */
         private void announce(String text) {
-            root.announceForAccessibility(text);
+            announcer.setText("");
+            announcer.setText(text);
         }
 
         private void showPictureRows(String address) {
@@ -2026,6 +2036,7 @@ public final class GofastrBlockEditor implements Extensions.ComponentFactory {
                 if (entry.getKey().text.isEmpty() && blocks.remove(entry.getKey())) fewer = true;
             }
             uploads.clear();
+            if (blocks.isEmpty()) blocks.add(new BlockEditorCore.Block("paragraph", "", false, ""));
             return fewer;
         }
 

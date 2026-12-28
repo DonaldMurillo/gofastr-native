@@ -1832,9 +1832,15 @@ enum GofastrBlockPictureRules {
     static func name(_ raw: String?) -> String {
         var stem = raw ?? ""
         if let dot = stem.lastIndex(of: ".") { stem = String(stem[..<dot]) }
-        let cleaned = String(stem.unicodeScalars.prefix(80).map { scalar -> Character in
-            scalar.value < 0x20 || scalar.value == 0x7F || scalar == "/" || scalar == "\\" || scalar == ":" ? " " : Character(scalar)
-        }).trimmingCharacters(in: .whitespaces)
+        // At most 80 characters and 200 bytes, so the name fits the bound Go checks.
+        var kept = ""
+        for scalar in stem.unicodeScalars.prefix(80) {
+            let plain = scalar.value < 0x20 || scalar.value == 0x7F || scalar == "/" || scalar == "\\" || scalar == ":"
+            let next = plain ? " " : String(Character(scalar))
+            if kept.utf8.count + next.utf8.count > 200 { break }
+            kept += next
+        }
+        let cleaned = kept.trimmingCharacters(in: .whitespaces)
         return (cleaned.isEmpty || cleaned.hasPrefix(".") ? "picture" : cleaned) + ".jpg"
     }
 
