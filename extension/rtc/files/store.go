@@ -37,6 +37,7 @@ type store struct {
 	root *os.Root
 	id   string
 	lock *os.File
+	free func() (int64, bool)
 
 	mu sync.Mutex
 	// reserved is what accepted files still have to write.
@@ -55,7 +56,7 @@ func openStore(dir string) (*store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("files: the folder for received files cannot be opened: %w", pathless(err))
 	}
-	s := &store{dir: abs, root: root}
+	s := &store{dir: abs, root: root, free: func() (int64, bool) { return freeSpace(abs) }}
 	for range 8 {
 		var raw [8]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -151,7 +152,7 @@ func (s *store) close() {
 func (s *store) reserve(size int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	free, known := freeSpace(s.dir)
+	free, known := s.free()
 	if known && free-s.reserved-diskReserve < size {
 		return fmt.Errorf("%w: the file needs %s and %s is free", ErrDiskFull, bytesText(size), bytesText(max(0, free-s.reserved-diskReserve)))
 	}
@@ -195,10 +196,7 @@ func (s *store) create() (*os.File, string, error) {
 // symbolic link, gets a number, so nothing is replaced or followed.
 func (s *store) publish(part, wanted string) (string, error) {
 	base := safeName(wanted)
-	ext := filepath.Ext(base)
-	if len(ext) > maxExtBytes || ext == base {
-		ext = ""
-	}
+	ext := extension(base)
 	stem := strings.TrimSuffix(base, ext)
 	var last error
 	for n := 1; n < 10000; n++ {
@@ -254,6 +252,21 @@ func pathless(err error) error {
 	return err
 }
 
+// extension returns the name's ending when it looks like a file type: a dot
+// and a few letters or digits. Anything else is part of the name.
+func extension(name string) string {
+	ext := filepath.Ext(name)
+	if len(ext) < 2 || len(ext) > maxExtBytes || ext == name {
+		return ""
+	}
+	for _, r := range ext[1:] {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			return ""
+		}
+	}
+	return ext
+}
+
 var windowsReserved = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true, "CONIN$": true, "CONOUT$": true}
 
 // safeName turns a name a peer sent into a plain file name: no folders, no
@@ -275,10 +288,7 @@ func safeName(name string) string {
 		}
 	}
 	clean := strings.Trim(b.String(), " .")
-	ext := filepath.Ext(clean)
-	if len(ext) > maxExtBytes || ext == clean {
-		ext = ""
-	}
+	ext := extension(clean)
 	stem := strings.TrimRight(strings.TrimSuffix(clean, ext), " .")
 	for len(stem)+len(ext) > maxNameBytes {
 		_, size := utf8.DecodeLastRuneInString(stem)

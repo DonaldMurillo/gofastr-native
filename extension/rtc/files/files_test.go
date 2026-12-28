@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -18,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pion/logging"
 	"github.com/pion/webrtc/v4"
 
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc/files"
@@ -48,7 +50,6 @@ func newServer(t *testing.T, ice ...rtc.ICEServer) *server {
 		if !ok {
 			name = q.URL.Query().Get("as")
 		}
-		s.tokens = append(s.tokens, name)
 		return rtc.Join{Room: "desk", PeerID: "p-" + name, User: name, DisplayName: strings.ToUpper(name)}, nil
 	}})
 	routes := router.New()
@@ -57,7 +58,14 @@ func newServer(t *testing.T, ice ...rtc.ICEServer) *server {
 		w.Header().Set("Content-Type", "text/html")
 		_, _ = io.WriteString(w, s.page)
 	}))
-	s.http = httptest.NewUnstartedServer(routes)
+	s.http = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if name, ok := strings.CutPrefix(q.Header.Get("Authorization"), "Bearer "); ok {
+			s.mu.Lock()
+			s.tokens = append(s.tokens, name)
+			s.mu.Unlock()
+		}
+		routes.ServeHTTP(w, q)
+	}))
 	s.http.Config.ConnState = func(conn net.Conn, state http.ConnState) {
 		if state == http.StateHijacked {
 			s.mu.Lock()
@@ -160,6 +168,11 @@ func incoming(t *testing.T, room *files.Room, n int) files.Transfer {
 
 func settled(t *testing.T, room *files.Room, id string) files.Transfer {
 	t.Helper()
+	defer func() {
+		if t.Failed() {
+			t.Logf("state: %+v", room.State())
+		}
+	}()
 	eventually(t, "transfer "+id+" is over", func() bool { return !transferOf(room, id).Live() })
 	return transferOf(room, id)
 }
@@ -393,4 +406,779 @@ func TestOneGiBOverLoopback(t *testing.T) {
 	if grown := int64(peak.Load()) - int64(before.HeapInuse); grown > 64<<20 {
 		t.Fatalf("the heap grew by %d MiB while a file went through", grown>>20)
 	}
+}
+
+// slow is a source that gives its bytes in pieces with a wait in between,
+// so a test can act while the file is on its way.
+type slow struct {
+	data  []byte
+	step  int
+	given int
+	free  int
+	wait  time.Duration
+	gate  chan struct{}
+	close chan struct{}
+	once  sync.Once
+}
+
+func (s *slow) Read(p []byte) (int, error) {
+	wait := time.After(s.wait)
+	if s.given >= s.free {
+		// The rest comes only when the test lets it.
+		wait = nil
+	}
+	select {
+	case <-s.gate:
+	case <-s.close:
+		return 0, io.ErrClosedPipe
+	case <-wait:
+	}
+	if len(s.data) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(p, s.data[:min(s.step, len(s.data), len(p))])
+	s.data = s.data[n:]
+	s.given += n
+	return n, nil
+}
+
+func (s *slow) Close() error {
+	s.once.Do(func() { close(s.close) })
+	return nil
+}
+
+// slowly returns a source and a function that lets the rest through at once.
+func slowly(name string, data []byte) (files.Source, func(), *slow) {
+	reader := &slow{data: data, step: 16 << 10, free: len(data) / 2, wait: 5 * time.Millisecond, gate: make(chan struct{}), close: make(chan struct{})}
+	var once sync.Once
+	return files.Source{Name: name, Size: int64(len(data)), Open: func() (io.ReadCloser, error) { return reader, nil }},
+		func() { once.Do(func() { close(reader.gate) }) }, reader
+}
+
+func accept(t *testing.T, room *files.Room, n int) files.Transfer {
+	t.Helper()
+	offer := incoming(t, room, n)
+	if err := room.Accept(offer.ID); err != nil {
+		t.Fatal(err)
+	}
+	return offer
+}
+
+func moving(t *testing.T, room *files.Room, id string) {
+	t.Helper()
+	eventually(t, "bytes arrive", func() bool { return transferOf(room, id).Done > 0 })
+}
+
+func TestManyFilesAndSeveralDevicesAtOnce(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ada, bo, cy := s.join(t, "ada"), s.join(t, "bo"), s.join(t, "cy")
+	ready(t, ada, bo, cy)
+	sizes := []int{0, 1, files.ChunkBytes - 1, files.ChunkBytes, files.ChunkBytes + 1, 3*files.ChunkBytes + 17, 0, 500_000}
+	for len(sizes) < files.MaxOpenOffers+4 {
+		sizes = append(sizes, 1000+len(sizes))
+	}
+	var sources []files.Source
+	want := map[string]string{}
+	for i, size := range sizes {
+		data := pattern(size, byte(i))
+		name := fmt.Sprintf("file-%02d.bin", i)
+		sources = append(sources, memory(name, data))
+		want[name] = sum(data)
+	}
+	toBo, err := ada.Send("p-bo", sources...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	toCy, err := ada.Send("p-cy", sources...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	back := pattern(700_000, 99)
+	toAda, err := bo.Send("p-ada", memory("back.bin", back))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only so many offers are open at once. The rest follow as answers come.
+	eventually(t, "the first offers reach Bo", func() bool { return len(bo.State().Transfers) == files.MaxOpenOffers+1 })
+	time.Sleep(100 * time.Millisecond)
+	if n := len(bo.State().Transfers); n != files.MaxOpenOffers+1 {
+		t.Fatalf("Bo has %d transfers before answering, want %d offers and his own", n, files.MaxOpenOffers)
+	}
+	for _, room := range []*files.Room{bo, cy, ada} {
+		go func() {
+			answered := map[string]bool{}
+			for range 2000 {
+				for _, transfer := range room.State().Transfers {
+					if transfer.Direction == files.Receiving && transfer.Status == files.Waiting && !answered[transfer.ID] {
+						answered[transfer.ID] = true
+						_ = room.Accept(transfer.ID)
+					}
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+		}()
+	}
+	for _, id := range append(append(toBo, toCy...), toAda...) {
+		room := ada
+		if id == toAda[0] {
+			room = bo
+		}
+		if got := settled(t, room, id); id != toAda[0] && (got.Status != files.Done || !got.Verified) {
+			t.Fatalf("sent %+v", got)
+		}
+	}
+	for _, room := range []*files.Room{bo, cy} {
+		got := map[string]string{}
+		for _, transfer := range room.State().Transfers {
+			if transfer.Direction == files.Receiving {
+				if settled(t, room, transfer.ID).Status != files.Done {
+					t.Fatalf("received %+v", transferOf(room, transfer.ID))
+				}
+				got[transfer.Name] = sum(readAll(t, transferOf(room, transfer.ID).File))
+			}
+		}
+		if len(got) != len(want) {
+			t.Fatalf("got %d files, want %d", len(got), len(want))
+		}
+		for name, digest := range want {
+			if got[name] != digest {
+				t.Fatalf("%s differs", name)
+			}
+		}
+	}
+	got := settled(t, ada, incoming(t, ada, len(sizes)*2+1).ID)
+	if got.Status != files.Done || !bytes.Equal(readAll(t, got.File), back) {
+		t.Fatalf("the file back to Ada: %+v", got)
+	}
+}
+
+func TestTwoFilesWithOneNameBothStayAndNoLinkIsFollowed(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	base := t.TempDir()
+	dir, outside := filepath.Join(base, "in"), filepath.Join(base, "outside.txt")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(outside, []byte("mine"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linked := os.Symlink(outside, filepath.Join(dir, "link.txt")) == nil
+	ada, bo := s.join(t, "ada"), s.join(t, "bo", func(c *files.Config) { c.Dir = dir })
+	ready(t, ada, bo)
+	first, second := pattern(1000, 1), pattern(2000, 2)
+	if _, err := ada.Send("p-bo", memory("same.txt", first), memory("same.txt", second), memory("link.txt", first)); err != nil {
+		t.Fatal(err)
+	}
+	var got []files.Transfer
+	for n := 1; n <= 3; n++ {
+		got = append(got, settled(t, bo, accept(t, bo, n).ID))
+	}
+	if got[0].Name != "same.txt" || got[1].Name != "same (2).txt" || !bytes.Equal(readAll(t, got[0].File), first) || !bytes.Equal(readAll(t, got[1].File), second) {
+		t.Fatalf("names %q and %q", got[0].Name, got[1].Name)
+	}
+	if !linked {
+		t.Skip("this system makes no symbolic links")
+	}
+	if kept, _ := os.ReadFile(outside); string(kept) != "mine" || got[2].Name != "link (2).txt" || !bytes.Equal(readAll(t, got[2].File), first) {
+		t.Fatalf("a symbolic link in the folder was followed: outside holds %q, the file is named %q", kept, got[2].Name)
+	}
+}
+
+func TestDeclineCancelAndLimits(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	dir := filepath.Join(t.TempDir(), "in")
+	free := int64(1 << 40)
+	var freeMu sync.Mutex
+	ada := s.join(t, "ada")
+	bo := s.join(t, "bo", func(c *files.Config) {
+		c.Dir, c.MaxFileBytes = dir, 5<<20
+		c.Limits.FreeSpace = func() (int64, bool) { freeMu.Lock(); defer freeMu.Unlock(); return free, true }
+	})
+	ready(t, ada, bo)
+
+	t.Run("an offer over the receiver's limit is declined", func(t *testing.T) {
+		ids, err := ada.Send("p-bo", generated("huge.bin", 5<<20+1, 1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := settled(t, ada, ids[0]); got.Status != files.Declined || got.Reason == "" {
+			t.Fatalf("%+v", got)
+		}
+		if n := len(bo.State().Transfers); n != 0 {
+			t.Fatalf("Bo shows %d transfers", n)
+		}
+		if _, err := bo.Send("p-ada", generated("huge.bin", 5<<20+1, 1)); err == nil || !strings.Contains(err.Error(), "limit") {
+			t.Fatalf("sending over the own limit: %v", err)
+		}
+	})
+	t.Run("decline", func(t *testing.T) {
+		ids, _ := ada.Send("p-bo", memory("no.bin", pattern(10, 0)))
+		offer := incoming(t, bo, 1)
+		if err := bo.Decline(offer.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := settled(t, ada, ids[0]); got.Status != files.Declined || got.Done != 0 {
+			t.Fatalf("%+v", got)
+		}
+		if err := bo.Accept(offer.ID); err == nil {
+			t.Fatal("a declined offer was accepted")
+		}
+		_ = bo.Dismiss(offer.ID)
+	})
+	t.Run("a full disk is told before anything is sent", func(t *testing.T) {
+		freeMu.Lock()
+		free = 20 << 20
+		freeMu.Unlock()
+		ids, _ := ada.Send("p-bo", memory("fits-not.bin", pattern(4<<20+1, 0)))
+		offer := incoming(t, bo, 1)
+		err := bo.Accept(offer.ID)
+		if !errors.Is(err, files.ErrDiskFull) || !strings.Contains(err.Error(), "4.0 MiB") {
+			t.Fatalf("accepting without space: %v", err)
+		}
+		if got := transferOf(bo, offer.ID); got.Status != files.Waiting || len(listDir(t, dir)) != 0 {
+			t.Fatalf("after a refused accept: %+v, folder %v", got, listDir(t, dir))
+		}
+		freeMu.Lock()
+		free = 1 << 40
+		freeMu.Unlock()
+		if err := bo.Accept(offer.ID); err != nil {
+			t.Fatal(err)
+		}
+		if got := settled(t, bo, offer.ID); got.Status != files.Done {
+			t.Fatalf("%+v", got)
+		}
+		settled(t, ada, ids[0])
+		_ = transferOf(bo, offer.ID).File.Remove()
+		_ = bo.Dismiss(offer.ID)
+	})
+	for _, who := range []string{"sender", "receiver"} {
+		t.Run("the "+who+" cancels a running file", func(t *testing.T) {
+			source, release, reader := slowly("long.bin", pattern(2<<20, 3))
+			defer release()
+			ids, _ := ada.Send("p-bo", source)
+			offer := accept(t, bo, 1)
+			moving(t, bo, offer.ID)
+			if names := listDir(t, dir); len(names) != 1 || !strings.HasPrefix(names[0], ".part-") {
+				t.Fatalf("a running file must have a temporary name: %v", names)
+			}
+			var err error
+			if who == "sender" {
+				err = ada.Cancel(ids[0])
+			} else {
+				err = bo.Cancel(offer.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			sent, got := settled(t, ada, ids[0]), settled(t, bo, offer.ID)
+			if sent.Status != files.Cancelled || got.Status != files.Cancelled || sent.Reason == got.Reason || got.File != nil {
+				t.Fatalf("sent %+v, received %+v", sent, got)
+			}
+			eventually(t, "the unfinished file is gone", func() bool { return len(listDir(t, dir)) == 0 })
+			eventually(t, "the source is closed", func() bool {
+				select {
+				case <-reader.close:
+					return true
+				default:
+					return false
+				}
+			})
+			if err := bo.Cancel(offer.ID); err == nil {
+				t.Fatal("cancelling twice gave no error")
+			}
+			_ = bo.Dismiss(offer.ID)
+		})
+	}
+	t.Run("a file that changes while it is sent fails", func(t *testing.T) {
+		short := files.Source{Name: "short.bin", Size: 1000, Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(make([]byte, 400))), nil }}
+		long := files.Source{Name: "long.bin", Size: 1000, Open: func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(make([]byte, 1001))), nil }}
+		ids, _ := ada.Send("p-bo", short, long)
+		for n := 1; n <= 2; n++ {
+			offer := accept(t, bo, n)
+			if got := settled(t, bo, offer.ID); got.Status == files.Done {
+				t.Fatalf("%+v", got)
+			}
+			if got := settled(t, ada, ids[n-1]); got.Status != files.Failed || !strings.Contains(got.Reason, "changed") {
+				t.Fatalf("%+v", got)
+			}
+		}
+		eventually(t, "nothing is left", func() bool { return len(listDir(t, dir)) == 0 })
+	})
+}
+
+func (s *server) joined(name string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, token := range s.tokens {
+		if token == name {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *server) refuse(status int) {
+	s.mu.Lock()
+	s.status = status
+	s.mu.Unlock()
+}
+
+func TestTheServerEndsTheRoomWithItsOwnError(t *testing.T) {
+	t.Parallel()
+	for status, want := range map[int]error{401: files.ErrSignedOut, 403: files.ErrRefused, 404: files.ErrOver, 410: files.ErrOver, 409: files.ErrFull} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			var asked atomic.Int64
+			s.http.Config.Handler = countRequests(s.http.Config.Handler, &asked)
+			s.refuse(status)
+			room := s.join(t, "ada")
+			select {
+			case <-room.Done():
+			case <-time.After(10 * time.Second):
+				t.Fatal("the room went on")
+			}
+			if state := room.State(); state.Phase != files.Ended || !errors.Is(state.Err, want) {
+				t.Fatalf("%+v", state)
+			}
+			time.Sleep(1200 * time.Millisecond)
+			if n := asked.Load(); n != 1 {
+				t.Fatalf("the server was asked %d times", n)
+			}
+			if _, err := room.Send("p-bo", memory("a", nil)); !errors.Is(err, files.ErrClosed) {
+				t.Fatalf("sending in an ended room: %v", err)
+			}
+		})
+	}
+	t.Run("joined from another device", func(t *testing.T) {
+		t.Parallel()
+		s := newServer(t)
+		first := s.join(t, "ada")
+		eventually(t, "the first is in", func() bool { return first.State().Phase == files.Connected && first.State().Self == "p-ada" })
+		second := s.join(t, "ada")
+		eventually(t, "the first is told", func() bool {
+			return errors.Is(first.State().Err, files.ErrElsewhere) && first.State().Phase == files.Ended
+		})
+		eventually(t, "the second is in", func() bool { return second.State().Phase == files.Connected })
+	})
+}
+
+func countRequests(next http.Handler, n *atomic.Int64) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n.Add(1)
+		next.ServeHTTP(w, r)
+	})
+}
+
+func TestTheTokenGoesOnlyToTheConfiguredServer(t *testing.T) {
+	t.Parallel()
+	const secret = "s3cret-token-value"
+	var elsewhere atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		http.Error(w, "no", http.StatusTeapot)
+	}))
+	t.Cleanup(other.Close)
+	var asked atomic.Int64
+	moved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+secret {
+			asked.Add(1)
+		}
+		http.Redirect(w, r, other.URL+"/rtc/signal?room=desk", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(moved.Close)
+	room, err := files.Join(files.Config{URL: "ws" + strings.TrimPrefix(moved.URL, "http") + "/rtc/signal?room=desk", AuthToken: secret, Dir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(room.Close)
+	eventually(t, "the redirect is reported and not followed", func() bool {
+		return asked.Load() >= 2 && room.State().Err != nil && strings.Contains(room.State().Err.Error(), "307")
+	})
+	if n := elsewhere.Load(); n != 0 {
+		t.Fatalf("the redirect was followed %d times", n)
+	}
+	if state := room.State(); state.Phase != files.Connecting || strings.Contains(fmt.Sprintf("%+v %v", state, state.Err), secret) {
+		t.Fatalf("state: %+v", state)
+	}
+	for _, c := range []struct{ url, token, want string }{
+		{"ws://example.com/rtc/signal?room=a", secret, "wss"},
+		{"http://127.0.0.1/rtc/signal", secret, "wss"},
+		{"wss://example.com/rtc/signal?room=a&token=abc", "", "credential"},
+		{"wss://user:pw@example.com/rtc/signal", "", "not valid"},
+		{"wss://example.com/rtc/signal#x", "", "not valid"},
+		{"wss://example.com/rtc/signal", "two words", "token"},
+		{"wss://example.com/rtc/signal", "line\nbreak", "token"},
+	} {
+		_, err := files.Join(files.Config{URL: c.url, AuthToken: c.token, Dir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), "—") {
+			t.Errorf("Join(%q): %v", c.url, err)
+		}
+	}
+	for _, c := range []files.Config{{Label: strings.Repeat("x", 65)}, {Label: "a\tb"}, {ChannelID: 1024}, {MaxFileBytes: -1}} {
+		c.URL, c.Dir = "wss://example.com/rtc/signal", t.TempDir()
+		if _, err := files.Join(c); err == nil {
+			t.Errorf("Join(%+v) gave no error", c)
+		}
+	}
+}
+
+func TestFilesGoOnWhileTheServerIsAway(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ada, bo := s.join(t, "ada"), s.join(t, "bo")
+	ready(t, ada, bo)
+	first, releaseFirst, _ := slowly("first.bin", pattern(1<<20, 1))
+	second, releaseSecond, _ := slowly("second.bin", pattern(1<<20, 2))
+	defer releaseFirst()
+	defer releaseSecond()
+	ids, _ := ada.Send("p-bo", first, second)
+	one, two := accept(t, bo, 1), accept(t, bo, 2)
+	moving(t, bo, two.ID)
+	s.refuse(503)
+	s.cut()
+	eventually(t, "both lost the server", func() bool {
+		a, b := ada.State(), bo.State()
+		return a.Phase == files.Reconnecting && b.Phase == files.Reconnecting && a.Err != nil && strings.Contains(a.Err.Error(), "503")
+	})
+	releaseFirst()
+	if got := settled(t, bo, one.ID); got.Status != files.Done || bo.State().Phase != files.Reconnecting {
+		t.Fatalf("the first file while the server is away: %+v in phase %s", got, bo.State().Phase)
+	}
+	if peers := ada.State().Peers; len(peers) != 1 || peers[0].Link != files.LinkReady {
+		t.Fatalf("peers while the server is away: %+v", peers)
+	}
+	s.refuse(0)
+	ada.Resume()
+	bo.Resume()
+	ready(t, ada, bo)
+	eventually(t, "both are back", func() bool {
+		return ada.State().Phase == files.Connected && bo.State().Phase == files.Connected && ada.State().Err == nil
+	})
+	if got := transferOf(bo, two.ID); got.Status != files.Active {
+		t.Fatalf("the second file did not survive the reconnect: %+v", got)
+	}
+	releaseSecond()
+	if got := settled(t, bo, two.ID); got.Status != files.Done || !bytes.Equal(readAll(t, got.File), pattern(1<<20, 2)) {
+		t.Fatalf("%+v", got)
+	}
+	settled(t, ada, ids[1])
+	more, _ := bo.Send("p-ada", memory("after.bin", pattern(5000, 3)))
+	accept(t, ada, 3)
+	if got := settled(t, bo, more[0]); got.Status != files.Done {
+		t.Fatalf("a file after the reconnect: %+v", got)
+	}
+}
+
+func TestAFileGoesOnWhenOnlyThePeerLosesTheServer(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ada := s.join(t, "ada")
+	eventually(t, "Ada is in", func() bool { return ada.State().Phase == files.Connected })
+	bo := s.join(t, "bo")
+	ready(t, ada, bo)
+	source, release, _ := slowly("slow.bin", pattern(1<<20, 5))
+	defer release()
+	ids, _ := ada.Send("p-bo", source)
+	offer := accept(t, bo, 1)
+	moving(t, bo, offer.ID)
+	s.refuse(503)
+	s.mu.Lock()
+	_ = s.sockets[1].Close()
+	s.mu.Unlock()
+	eventually(t, "Ada sees Bo as away", func() bool { peers := ada.State().Peers; return len(peers) == 1 && peers[0].Away })
+	if got := transferOf(ada, ids[0]); got.Status != files.Active {
+		t.Fatalf("%+v", got)
+	}
+	release()
+	if got := settled(t, bo, offer.ID); got.Status != files.Done {
+		t.Fatalf("%+v", got)
+	}
+	if got := settled(t, ada, ids[0]); got.Status != files.Done {
+		t.Fatalf("%+v", got)
+	}
+	eventually(t, "Bo is gone once the file is through", func() bool { return len(ada.State().Peers) == 0 })
+	s.refuse(0)
+	bo.Resume()
+	ready(t, ada, bo)
+}
+
+type wire struct {
+	net.PacketConn
+	cut *atomic.Bool
+}
+
+func (w wire) WriteTo(p []byte, to net.Addr) (int, error) {
+	if w.cut.Load() {
+		return len(p), nil
+	}
+	return w.PacketConn.WriteTo(p, to)
+}
+
+func (w wire) ReadFrom(p []byte) (int, net.Addr, error) {
+	for {
+		n, from, err := w.PacketConn.ReadFrom(p)
+		if err != nil || !w.cut.Load() {
+			return n, from, err
+		}
+	}
+}
+
+// cuttable is a device whose path to the others a test can interrupt.
+func cuttable(t *testing.T, cut *atomic.Bool) func(*files.Config) {
+	t.Helper()
+	conn, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := webrtc.NewICEUDPMux(quiet(), wire{conn, cut})
+	t.Cleanup(func() { _ = mux.Close() })
+	return func(c *files.Config) {
+		c.Settings.SetICEUDPMux(mux)
+		c.Settings.SetICETimeouts(300*time.Millisecond, 600*time.Millisecond, 100*time.Millisecond)
+	}
+}
+
+func TestALostPathBetweenTwoDevices(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name   string
+		grace  time.Duration
+		freeze bool
+		reason string
+	}{
+		{"a short loss is repaired and the file goes on", time.Minute, false, ""},
+		{"a long loss ends the file", time.Second, false, "the connection to the device was lost"},
+		{"an app that was stopped says so", time.Minute, true, "stopped in the background"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			s := newServer(t)
+			var cut atomic.Bool
+			dir := filepath.Join(t.TempDir(), "in")
+			grace := func(cfg *files.Config) { cfg.Limits.LinkGrace = c.grace }
+			ada := s.join(t, "ada", cuttable(t, &cut), grace)
+			bo := s.join(t, "bo", cuttable(t, &cut), grace, func(cfg *files.Config) { cfg.Dir = dir })
+			ready(t, ada, bo)
+			source, release, _ := slowly("slow.bin", pattern(1<<20, 9))
+			defer release()
+			ids, _ := ada.Send("p-bo", source)
+			offer := accept(t, bo, 1)
+			moving(t, bo, offer.ID)
+			cut.Store(true)
+			eventually(t, "both see the interruption", func() bool {
+				a, b := ada.State().Peers, bo.State().Peers
+				return len(a) == 1 && len(b) == 1 && a[0].Link != files.LinkReady && b[0].Link != files.LinkReady && a[0].Reason != "" && b[0].Reason != ""
+			})
+			if c.freeze {
+				ada.Freeze(2 * time.Minute)
+				bo.Freeze(2 * time.Minute)
+			}
+			if c.reason == "" {
+				time.Sleep(2 * time.Second)
+				if got := transferOf(bo, offer.ID); got.Status != files.Active {
+					t.Fatalf("during a short loss: %+v", got)
+				}
+			} else {
+				sent, got := settled(t, ada, ids[0]), settled(t, bo, offer.ID)
+				if sent.Status != files.Failed || got.Status != files.Failed || !strings.Contains(sent.Reason, c.reason) || !strings.Contains(got.Reason, c.reason) {
+					t.Fatalf("sent %+v, received %+v", sent, got)
+				}
+				eventually(t, "the unfinished file is gone", func() bool { return len(listDir(t, dir)) == 0 })
+			}
+			cut.Store(false)
+			ready(t, ada, bo)
+			release()
+			if c.reason == "" {
+				if got := settled(t, bo, offer.ID); got.Status != files.Done || !bytes.Equal(readAll(t, got.File), pattern(1<<20, 9)) {
+					t.Fatalf("after the path came back: %+v", got)
+				}
+			}
+			again, _ := ada.Send("p-bo", memory("again.bin", pattern(70_000, 1)))
+			accept(t, bo, 2)
+			if got := settled(t, ada, again[0]); got.Status != files.Done {
+				t.Fatalf("a new file after the path came back: %+v", got)
+			}
+		})
+	}
+}
+
+func TestPauseResumeAndANewNetwork(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	var changes atomic.Int64
+	ada := s.join(t, "ada", func(c *files.Config) { c.OnChange = func() { changes.Add(1) } })
+	bo := s.join(t, "bo")
+	ready(t, ada, bo)
+	source, release, _ := slowly("slow.bin", pattern(1<<20, 4))
+	defer release()
+	ids, _ := ada.Send("p-bo", source)
+	offer := accept(t, bo, 1)
+	moving(t, bo, offer.ID)
+	before := changes.Load()
+	ada.Pause()
+	eventually(t, "the pause shows", func() bool { return ada.State().Paused && changes.Load() > before })
+	if got := transferOf(ada, ids[0]); got.Status != files.Active {
+		t.Fatalf("a pause must not cancel: %+v", got)
+	}
+	ada.Resume()
+	eventually(t, "Ada asks the server again after the return", func() bool {
+		return !ada.State().Paused && s.joined("ada") == 2 && ada.State().Phase == files.Connected
+	})
+	ada.NetworkChanged()
+	eventually(t, "Ada asks the server again on a new network", func() bool { return s.joined("ada") == 3 && ada.State().Phase == files.Connected })
+	ready(t, ada, bo)
+	if got := transferOf(bo, offer.ID); got.Status != files.Active {
+		t.Fatalf("the file did not survive: %+v", got)
+	}
+	release()
+	if got := settled(t, bo, offer.ID); got.Status != files.Done {
+		t.Fatalf("%+v", got)
+	}
+}
+
+func TestLeftoversOfAKilledAppAreCleaned(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	dir := filepath.Join(t.TempDir(), "in")
+	ada := s.join(t, "ada")
+	bo := s.join(t, "bo", func(c *files.Config) { c.Dir = dir })
+	ready(t, ada, bo)
+	source, release, _ := slowly("slow.bin", pattern(1<<20, 6))
+	defer release()
+	if _, err := ada.Send("p-bo", source); err != nil {
+		t.Fatal(err)
+	}
+	offer := accept(t, bo, 1)
+	moving(t, bo, offer.ID)
+	running := listDir(t, dir)
+	dead := []string{".run-0123456789abcdef.lock", ".part-0123456789abcdef-aaaa", ".part-0123456789abcdef-bbbb"}
+	for _, name := range append(dead, "kept.txt") {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other, err := files.Join(files.Config{URL: s.url(), AuthToken: "cy", Dir: dir, Settings: loopback()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Close()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		t.Skip("this system has no file locks")
+	}
+	for _, name := range dead {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s of a killed app is still there", name)
+		}
+	}
+	for _, name := range append(running, "kept.txt") {
+		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
+			t.Errorf("%s of a running app was removed", name)
+		}
+	}
+	release()
+	if got := settled(t, bo, offer.ID); got.Status != files.Done || !bytes.Equal(readAll(t, got.File), pattern(1<<20, 6)) {
+		t.Fatalf("the running app's file: %+v", got)
+	}
+	other.Close()
+	bo.Close()
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 2 {
+		t.Fatalf("after both closed the folder holds %v", entries)
+	}
+}
+
+func TestOnChangeMayCallTheRoomAndCloseLeavesNothingRunning(t *testing.T) {
+	time.Sleep(100 * time.Millisecond)
+	before := runtime.NumGoroutine()
+	func() {
+		s := newServer(t)
+		defer s.http.Close()
+		dir := filepath.Join(t.TempDir(), "in")
+		var bo *files.Room
+		var got atomic.Pointer[files.Transfer]
+		joined := make(chan struct{})
+		ada := s.join(t, "ada")
+		bo = s.join(t, "bo", func(c *files.Config) {
+			c.Dir = dir
+			c.OnChange = func() {
+				<-joined
+				for _, transfer := range bo.State().Transfers {
+					switch transfer.Status {
+					case files.Waiting:
+						_ = bo.Accept(transfer.ID)
+					case files.Done:
+						got.Store(&transfer)
+						bo.Close()
+					}
+				}
+			}
+		})
+		close(joined)
+		ready(t, ada, bo)
+		source, release, _ := slowly("stuck.bin", pattern(1<<20, 1))
+		defer release()
+		if _, err := ada.Send("p-bo", memory("a.bin", pattern(200_000, 1))); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-bo.Done():
+		case <-time.After(15 * time.Second):
+			t.Fatal("Close from OnChange never finished")
+		}
+		if file := got.Load(); file == nil || !bytes.Equal(readAll(t, file.File), pattern(200_000, 1)) {
+			t.Fatal("the file is not there after Close")
+		}
+		eventually(t, "Ada sees Bo leave", func() bool { return len(ada.State().Peers) == 0 })
+		cy := s.join(t, "cy", func(c *files.Config) { c.Dir = dir })
+		ready(t, ada, cy)
+		ids, _ := ada.Send("p-cy", source)
+		offer := accept(t, cy, 1)
+		moving(t, cy, offer.ID)
+		ada.Close()
+		cy.Close()
+		if a, c := transferOf(ada, ids[0]), transferOf(cy, offer.ID); a.Status != files.Cancelled || c.Live() || ada.State().Phase != files.Ended {
+			t.Fatalf("after Close: sent %+v, received %+v", a, c)
+		}
+		if names := listDir(t, dir); len(names) != 1 || names[0] != "a.bin" {
+			t.Fatalf("after Close the folder holds %v", names)
+		}
+		if err := cy.Accept(offer.ID); !errors.Is(err, files.ErrClosed) {
+			t.Fatalf("Accept after Close: %v", err)
+		}
+	}()
+	eventually(t, "every goroutine of the rooms ends", func() bool { return runtime.NumGoroutine() <= before+2 })
+}
+
+func TestASlowReceiverHoldsTheSenderBack(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	ada, bo := s.join(t, "ada"), s.join(t, "bo")
+	ready(t, ada, bo)
+	const size = 48 << 20
+	ids, _ := ada.Send("p-bo", generated("big.bin", size, 3))
+	offer := accept(t, bo, 1)
+	var ahead int64
+	for transferOf(bo, offer.ID).Live() {
+		ahead = max(ahead, transferOf(ada, ids[0]).Done-transferOf(bo, offer.ID).Done)
+		time.Sleep(time.Millisecond)
+	}
+	if got := transferOf(bo, offer.ID); got.Status != files.Done || fileSum(t, got.File) != generatedSum(size, 3) {
+		t.Fatalf("%+v", got)
+	}
+	if ahead > 12<<20 {
+		t.Fatalf("the sender read %d MiB ahead of what arrived", ahead>>20)
+	}
+	if sent := settled(t, ada, ids[0]); sent.Speed != 0 || sent.Status != files.Done {
+		t.Fatalf("%+v", sent)
+	}
+}
+
+// quiet keeps the test's own packet switch from logging the cuts it makes.
+func quiet() logging.LeveledLogger {
+	return (&logging.DefaultLoggerFactory{Writer: io.Discard, DefaultLogLevel: logging.LogLevelDisabled}).NewLogger("")
 }

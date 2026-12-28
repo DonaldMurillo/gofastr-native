@@ -183,13 +183,6 @@ func (r *Room) endLocked(t *transfer, status Status, reason string) {
 				}
 				l.dropped[t.key] = true
 			}
-		} else {
-			for i, other := range l.out {
-				if other == t {
-					l.out = append(l.out[:i], l.out[i+1:]...)
-					break
-				}
-			}
 		}
 	}
 	r.touch()
@@ -465,22 +458,25 @@ func (r *Room) Dismiss(id string) error {
 	return nil
 }
 
-// sender is a link's only writer of file data. It takes one chunk of each
-// running file in turn, so many files move at once, and it stops reading
-// while the channel holds enough: a slow peer costs no memory.
-func (r *Room) sender(l *link) {
+// sendFile reads one accepted file and writes it to the link. Every running
+// file has its own reader, so one that is slow to read holds no other back,
+// and all of a link's files share its back pressure: nobody reads on while
+// the channel holds enough. A slow peer costs no memory.
+func (r *Room) sendFile(l *link, t *transfer) {
+	// Only so many files are read at once. The others wait their turn.
+	select {
+	case l.slots <- struct{}{}:
+		defer func() { <-l.slots }()
+	case <-l.gone:
+		return
+	case <-r.ctx.Done():
+		return
+	}
 	buf := make([]byte, frameBytes)
 	for {
-		select {
-		case <-l.gone:
-			return
-		case <-r.ctx.Done():
-			return
-		default:
-		}
-		if l.dc.BufferedAmount() > bufferHigh {
+		for l.dc.BufferedAmount() > bufferHigh {
 			select {
-			case <-l.wake:
+			case <-l.low():
 			case <-l.gone:
 				return
 			case <-r.ctx.Done():
@@ -488,27 +484,12 @@ func (r *Room) sender(l *link) {
 			// The low mark's callback can be lost when a connection stalls.
 			case <-time.After(time.Second):
 			}
-			continue
 		}
 		r.mu.Lock()
-		var t *transfer
-		for range l.out {
-			l.next = (l.next + 1) % len(l.out)
-			if candidate := l.out[l.next]; candidate.status == Active && !candidate.sentAll {
-				t = candidate
-				break
-			}
-		}
+		running := t.status == Active && !t.sentAll && t.link == l
 		r.mu.Unlock()
-		if t == nil {
-			select {
-			case <-l.wake:
-			case <-l.gone:
-				return
-			case <-r.ctx.Done():
-				return
-			}
-			continue
+		if !running {
+			return
 		}
 		if err := r.sendChunk(l, t, buf); err != nil {
 			r.mu.Lock()
@@ -519,6 +500,7 @@ func (r *Room) sender(l *link) {
 			r.mu.Unlock()
 			t.release(r.store)
 			r.pump(l)
+			return
 		}
 	}
 }
@@ -695,7 +677,8 @@ func (r *Room) offered(p *peer, l *link, f frame, now time.Time) {
 	key := keyOf(f.ID)
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !l.open {
+	// The frame can be here before this side noted that the channel opened.
+	if p.link != l || l.state == LinkBlocked {
 		return
 	}
 	decline := func(strike bool, why string) {
@@ -762,7 +745,7 @@ func (r *Room) answered(p *peer, l *link, f frame) {
 	switch {
 	case f.T == "accept" && t.status == Waiting:
 		t.status, t.lastAt = Active, time.Now()
-		l.out = append(l.out, t)
+		r.senders.Go(func() { r.sendFile(l, t) })
 	case f.T == "decline" && t.status == Waiting:
 		r.endLocked(t, Declined, "the other device declined the file")
 	case f.T == "ack" && t.status == Active && t.sentAll && f.OK != nil:
@@ -860,9 +843,7 @@ func (r *Room) finish(p *peer, l *link, f frame) {
 		t.release(r.store)
 		return
 	}
-	if l.open {
-		l.sendControl(frame{T: "ack", ID: t.wire, OK: &ok})
-	}
+	l.sendControl(frame{T: "ack", ID: t.wire, OK: &ok})
 	if ok {
 		t.received, t.verified, t.name = received, received.Verified, received.Name
 		r.endLocked(t, Done, "")
