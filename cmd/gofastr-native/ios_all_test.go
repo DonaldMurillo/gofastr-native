@@ -807,7 +807,8 @@ func TestIOSRTCExtensionPackaging(t *testing.T) {
 func TestIOSBlockEditorExtensionPackaging(t *testing.T) {
 	t.Parallel()
 	assertIOSExtensionPackaging(t, blockEditorPkg, "blockeditorapp", "dev.gofastr.blockeditorapp", "BlockEditor", blockEditorBinding, "GofastrBlockEditorComponent.self", func(a app) bool { return a.IOSBlockEditorBinding() },
-		[]string{"GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(", "BlockeditorbindSave($0, $1, $2, $3)", "BlockeditorbindLeave($0, $1, $2, $3)", "BlockeditorbindCancel($0)"})
+		[]string{"GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(", "BlockeditorbindSave($0, $1, $2, $3)", "BlockeditorbindLeave($0, $1, $2, $3)", "BlockeditorbindCancel($0)",
+			"BlockeditorbindLoadPicture(session, request, address, &failure)", "BlockeditorbindUploadPicture($0, $1, $2, $3)", "BlockeditorbindCancelPicture($0, $1)"})
 }
 
 func TestIOSCaptureGomobileBindCommand(t *testing.T) {

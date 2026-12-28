@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
@@ -619,6 +623,9 @@ class MockNode {
   setAttribute(k, v) {
     this.attributes[k] = String(v);
     if (k === 'hidden') this.hidden = true;
+  }
+  removeAttribute(k) {
+    delete this.attributes[k];
   }
   append(...nodes) {
     for (const n of nodes) {
@@ -2805,5 +2812,1184 @@ instance.dispose();
 `
 	if output, err := runNode(t, node, harness); err != nil {
 		t.Fatalf("WebView triggers/actions/tokens test: %v\n%s", err, output)
+	}
+}
+
+// codecVectors is Markdown every codec must read and write the same way. The
+// Java, JavaScript and Swift suites compare their own description of each
+// entry with the one describeMarkdown gives.
+var codecVectors = func() []string {
+	wide := "|" + strings.Repeat(" h |", blockeditor.MaxTableColumns+1) + "\n|" + strings.Repeat("---|", blockeditor.MaxTableColumns+1)
+	tall := "| a |\n|---|" + strings.Repeat("\n| r |", blockeditor.MaxTableRows)
+	return []string{
+		"![alt](a.png)",
+		"![alt](a.png \"Title\")",
+		"![alt](a.png 'Title')",
+		"![alt](a.png (Title))",
+		"![a \\[b\\] c](<my pic (1).png> \"T \\\"q\\\"\")",
+		"![a [b] c](x(y)z)",
+		"  ![lead](x.png)\t ",
+		"![](x.png)",
+		"![caf\u00e9 \U0001F600](https://example.test/\u56fe.png?a=1&b=2#frag)",
+		"![a](b\\)c)",
+		"![a\\\\](b)",
+		"![a](<b\\>c> 'it\\'s')",
+		"See ![i](x.png) here",
+		"![a](x.png) ![b](y.png)",
+		"![a](x.png)\nwith a caption",
+		"- ![a](b)\n\n> ![a](b)\n\n1. ![a](b)\n\n- [ ] ![a](b)",
+		"![a]()",
+		"![a](b",
+		"![a] (b)",
+		"![a](b \"t)",
+		"![a](<b)",
+		"![a](b)c",
+		"![a](b \"t\"x)",
+		"![a](<b>\"t\")",
+		"![a](b c)",
+		"![a](b (t(u)))",
+		"![",
+		"!",
+		"![a](b\\",
+		"![a](" + strings.Repeat("x", blockeditor.MaxPictureAddressBytes) + ")",
+		"![a](" + strings.Repeat("x", blockeditor.MaxPictureAddressBytes+1) + ")",
+		"![" + strings.Repeat("\u00e9", blockeditor.MaxPictureAltBytes/2+1) + "](b)",
+		"| a | b |\n|---|---|\n| 1 | 2 |",
+		"a | b\n--- | ---\n1 | 2",
+		"| Left | Mid | Right | None |\n|:--|:-:|--:|---|\n| l | m | r | n |",
+		"| a \\| b | `c\\|d` |\n|---|---|\n| `x|y` | z |",
+		"| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 | 5 |\nno pipes here",
+		"|a|\n|-|\n|b|",
+		"| a | b |\n|---|---|",
+		"intro\n| a | b |\n|---|---|\n| 1 | 2 |",
+		"| a | b |\n|---|\n| 1 | 2 |",
+		"| a | b |\n|---|-x-|\n| 1 | 2 |",
+		"| a | b |\n| 1 | 2 |",
+		"a\n:-:",
+		"| a\\\\| b |\n|---|---|\n| c\\\\\\| d | e |",
+		"| caf\u00e9 | \u56fe |\n|---|---|\n| \U0001F600 | ![p](q.png \"t\") |",
+		"|  |  |\n|---|---|\n|  |  |",
+		"\t| a\t|\tb |\n\t|---|---|\n\t| 1 | 2 |",
+		"| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n",
+		"| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| c |\n| :---: |\n| 3 |",
+		"| a | b \\\n|---|---|\n| 1 | 2 \\",
+		"|\n|",
+		"||\n||",
+		"|-|\n|-|",
+		"|:|\n|:|",
+		"| a |\n|---|\n| " + strings.Repeat("c", blockeditor.MaxTableCellBytes) + " |",
+		"| a |\n|---|\n| " + strings.Repeat("c", blockeditor.MaxTableCellBytes+1) + " |",
+		wide,
+		tall,
+		tall + "\n| one more |",
+		"# Title\n\n![hero](hero.png)\n\nText\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- item\n\n```\n![code](c.png)\n\n| x | y |\n|---|---|\n```\n\n---\n\n![last](z.png \"end\")",
+		"> | a | b |\n> |---|---|\n\n- | a | b |\n\n![a](b)\n![c](d)",
+	}
+}()
+
+// describeMarkdown tells what a codec made of Markdown: every block, the
+// parts of every picture and table with their clean form, and the saved text.
+func describeMarkdown(markdown string) string {
+	const unit, record, cell, row = "\x1f", "\x1e", "\x1d", "\x1c"
+	var b strings.Builder
+	blocks := blockeditor.ParseMarkdown(markdown)
+	for _, block := range blocks {
+		b.WriteString("B" + unit + block.Kind + unit + block.Text + record)
+		if p, ok := blockeditor.ParsePicture(block.Text); ok && block.Kind == blockeditor.KindPicture {
+			b.WriteString("P" + unit + p.Alt + unit + p.Address + unit + p.Title + unit + blockeditor.RenderPicture(p) + record)
+		}
+		if tb, ok := blockeditor.ParseTable(block.Text); ok && block.Kind == blockeditor.KindTable {
+			rows := make([]string, len(tb.Rows))
+			for i, r := range tb.Rows {
+				rows[i] = strings.Join(r, cell)
+			}
+			b.WriteString("T" + unit + strings.Join(tb.Header, cell) + unit + strings.Join(tb.Align, cell) + unit + strings.Join(rows, row) + unit + blockeditor.RenderTable(tb) + record)
+		}
+	}
+	return b.String() + "R" + unit + blockeditor.RenderMarkdown(blocks)
+}
+
+// vectorLiterals writes every vector and its description as string literals
+// of another language. escape writes one character outside printable ASCII.
+func vectorLiterals(open, between, end string, escape func(rune) string) string {
+	quote := func(s string) string {
+		var b strings.Builder
+		b.WriteByte('"')
+		for _, r := range s {
+			switch {
+			case r == '"' || r == '\\':
+				b.WriteString(`\` + string(r))
+			case r == '$':
+				b.WriteString(escape(r))
+			case r >= 0x20 && r < 0x7f:
+				b.WriteRune(r)
+			default:
+				b.WriteString(escape(r))
+			}
+		}
+		return b.String() + `"`
+	}
+	var b strings.Builder
+	for _, v := range codecVectors {
+		b.WriteString(open + quote(v) + between + quote(describeMarkdown(v)) + end + "\n")
+	}
+	return b.String()
+}
+
+// javaEscape keeps control characters out of the source, where a Unicode
+// escape would be read as the character itself.
+func javaEscape(r rune) string {
+	if r < 0x80 {
+		return fmt.Sprintf(`\%03o`, r)
+	}
+	return utf16Escape(r)
+}
+
+func swiftEscape(r rune) string { return fmt.Sprintf(`\u{%x}`, r) }
+
+func utf16Escape(r rune) string {
+	if r > 0xffff {
+		r -= 0x10000
+		return fmt.Sprintf(`\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+	}
+	return fmt.Sprintf(`\u%04x`, r)
+}
+
+func TestPictureAndTableBlocks(t *testing.T) {
+	kinds := func(markdown string) string {
+		var out []string
+		for _, b := range blockeditor.ParseMarkdown(markdown) {
+			out = append(out, b.Kind)
+		}
+		return strings.Join(out, " ")
+	}
+	for markdown, want := range map[string]string{
+		"![alt](a.png)":                                  "picture",
+		"![alt](a.png \"t\")":                            "picture",
+		"text ![alt](a.png)":                             "paragraph",
+		"![alt](a.png)\nmore":                            "paragraph",
+		"- ![alt](a.png)":                                "bullet",
+		"> ![alt](a.png)":                                "quote",
+		"| a |\n|---|\n| ![alt](a.png) |":                "table",
+		"a | b\n--|--":                                   "table",
+		"text\n| a | b |\n|---|---|":                     "paragraph",
+		"| a | b |\n|---|":                               "paragraph",
+		"![one](1.png)\n\n| a |\n|---|\n\n![two](2.png)": "picture table picture",
+		"```\n![alt](a.png)\n| a |\n|---|\n```":          "code",
+		"![a](" + strings.Repeat("x", 2049) + ")":        "paragraph",
+		"|" + strings.Repeat("a|", 21) + "\n|" + strings.Repeat("-|", 21): "paragraph",
+	} {
+		if got := kinds(markdown); got != want {
+			t.Errorf("kinds of %q = %q, want %q", markdown, got, want)
+		}
+	}
+	for text, want := range map[string]blockeditor.Picture{
+		`![alt](a.png)`:                             {Alt: "alt", Address: "a.png"},
+		`![a \[b\]](<my pic.png> 'it\'s')`:          {Alt: "a [b]", Address: "my pic.png", Title: "it's"},
+		`![a [b] c](x(y)z "T")`:                     {Alt: "a [b] c", Address: "x(y)z", Title: "T"},
+		`![](https://example.test/p.jpg?x=1 (hey))`: {Address: "https://example.test/p.jpg?x=1", Title: "hey"},
+	} {
+		got, ok := blockeditor.ParsePicture(text)
+		if !ok || got != want {
+			t.Errorf("ParsePicture(%q) = %+v, %v, want %+v", text, got, ok, want)
+		}
+		again, ok := blockeditor.ParsePicture(blockeditor.RenderPicture(got))
+		mustErrLogIf(t, !ok || again != got, "clean form of %q reads back as %+v", text, again)
+	}
+	if got := blockeditor.RenderPicture(blockeditor.Picture{Alt: "a]b\nc", Address: "my (1).png", Title: `say "hi"`}); got != `![a\]b c](<my (1).png> "say \"hi\"")` {
+		t.Errorf("RenderPicture = %s", got)
+	}
+	table, ok := blockeditor.ParseTable("Name | Qty | Note\n:-- | --: | :-:\nApples \\| pears | 2\n`a\\|b` | 3 | x | extra")
+	want := blockeditor.Table{
+		Header: []string{"Name", "Qty", "Note", ""},
+		Align:  []string{blockeditor.AlignLeft, blockeditor.AlignRight, blockeditor.AlignCenter, blockeditor.AlignNone},
+		Rows:   [][]string{{"Apples | pears", "2", "", ""}, {"`a|b`", "3", "x", "extra"}},
+	}
+	if !ok || !reflect.DeepEqual(table, want) {
+		t.Fatalf("ParseTable = %+v, %v", table, ok)
+	}
+	clean := "| Name | Qty | Note |  |\n| :--- | ---: | :---: | --- |\n| Apples \\| pears | 2 |  |  |\n| `a\\|b` | 3 | x | extra |"
+	if got := blockeditor.RenderTable(table); got != clean {
+		t.Fatalf("RenderTable =\n%s\nwant\n%s", got, clean)
+	}
+	if again, ok := blockeditor.ParseTable(clean); !ok || !reflect.DeepEqual(again, table) {
+		t.Fatalf("clean table reads back as %+v", again)
+	}
+	if got := blockeditor.RenderTable(blockeditor.Table{Header: []string{"a\nb", `c\|d`, `e\`}, Rows: [][]string{{"x"}}}); got != "| a b | c\\|d | e\\ |\n| --- | --- | --- |\n| x |  |  |" {
+		t.Fatalf("RenderTable of odd cells = %q", got)
+	}
+	// Untouched pictures and tables are stored byte for byte, whatever their form.
+	for _, source := range []string{
+		"![a \\[b\\]](<x y.png>   'T')", "a|b\n-|-\n1|2|3\nrest",
+		"|  a  |  b  |\n|:-:|--:|\n| `x\\|y` |", "Intro\n\n![p](q)\n\nOutro\n\n| h |\n|---|\n\n- ![in](list.png)",
+	} {
+		if got := blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(source)); got != strings.TrimSpace(source) {
+			t.Errorf("saved %q as %q", source, got)
+		}
+	}
+	for name, block := range map[string]blockeditor.ContentBlock{
+		"text as picture":  {Kind: blockeditor.KindPicture, Text: "words"},
+		"two line picture": {Kind: blockeditor.KindPicture, Text: "![a](b)\n"},
+		"text as table":    {Kind: blockeditor.KindTable, Text: "| a |"},
+		"checked picture":  {Kind: blockeditor.KindPicture, Text: "![a](b)", Checked: true},
+	} {
+		mustErrLogIf(t, blockeditor.ValidateBlock(block) == nil, "%s: accepted", name)
+	}
+	mustErr(t, blockeditor.ValidateBlocks([]blockeditor.ContentBlock{{Kind: blockeditor.KindPicture, Text: "![a](b)"}, {Kind: blockeditor.KindTable, Text: "|a|\n|-|"}}))
+	// MaxBlocks counts a table as one block, as the paragraph it was before.
+	many := strings.Repeat("| a |\n|---|\n| b |\n\n", blockeditor.MaxBlocks)
+	mustErr(t, blockeditor.Validate(blockeditor.Document{ID: "doc", Markdown: many}))
+	mustErrIf(t, blockeditor.Validate(blockeditor.Document{ID: "doc", Markdown: many + "![a](b)"}) == nil, "accepted a block over MaxBlocks")
+	for _, v := range codecVectors {
+		first := blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(v))
+		mustErrLogIf(t, blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(first)) != first, "vector %q is not stable", v)
+	}
+}
+
+func FuzzMarkdownKeepsText(f *testing.F) {
+	for _, v := range codecVectors {
+		f.Add(v)
+	}
+	f.Add("# T\n\ntext\n\n* [x] done\n1. one\n> q\n\n```go\ncode\n```\n___")
+	f.Fuzz(func(t *testing.T, markdown string) {
+		blocks := blockeditor.ParseMarkdown(markdown)
+		saved := blockeditor.RenderMarkdown(blocks)
+		// Earlier versions knew pictures and tables as paragraphs. Their text
+		// must be stored as those versions stored it.
+		older := slices.Clone(blocks)
+		for i, block := range older {
+			switch block.Kind {
+			case blockeditor.KindPicture:
+				p, ok := blockeditor.ParsePicture(block.Text)
+				again, _ := blockeditor.ParsePicture(blockeditor.RenderPicture(p))
+				if !ok || again != p || strings.Contains(block.Text, "\n") {
+					t.Fatalf("picture %q: %+v reads back as %+v", block.Text, p, again)
+				}
+			case blockeditor.KindTable:
+				tb, ok := blockeditor.ParseTable(block.Text)
+				again, stable := blockeditor.ParseTable(blockeditor.RenderTable(tb))
+				if !ok || !stable || !reflect.DeepEqual(again, tb) {
+					t.Fatalf("table %q: %+v reads back as %+v", block.Text, tb, again)
+				}
+			default:
+				continue
+			}
+			if !strings.Contains(saved, strings.TrimSpace(block.Text)) {
+				t.Fatalf("%s %q is not in the saved text %q", block.Kind, block.Text, saved)
+			}
+			older[i].Kind = blockeditor.KindParagraph
+		}
+		if was := blockeditor.RenderMarkdown(older); was != saved {
+			t.Fatalf("saved %q, earlier versions saved %q", saved, was)
+		}
+		if !utf8.ValidString(markdown) {
+			return
+		}
+		reread := blockeditor.ParseMarkdown(saved)
+		if again := blockeditor.RenderMarkdown(reread); again != saved {
+			t.Fatalf("a second save changed %q to %q", saved, again)
+		}
+		pictures := func(blocks []blockeditor.ContentBlock) (n int) {
+			for _, b := range blocks {
+				if b.Kind == blockeditor.KindPicture || b.Kind == blockeditor.KindTable {
+					n++
+				}
+			}
+			return n
+		}
+		if pictures(reread) < pictures(blocks) {
+			t.Fatalf("%q lost a picture or table when saved as %q", markdown, saved)
+		}
+	})
+}
+
+// testJPEG draws a JPEG and puts an Exif segment with a location in front.
+func testJPEG(tb testing.TB, width, height int) []byte {
+	tb.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 7)
+	}
+	var buf bytes.Buffer
+	mustErr(tb, jpeg.Encode(&buf, img, nil))
+	exif := append([]byte("Exif\x00\x00GPSLatitude 52.5"), make([]byte, 8)...)
+	comment := []byte("taken at home")
+	segment := func(marker byte, body []byte) []byte {
+		return append([]byte{0xff, marker, byte((len(body) + 2) >> 8), byte(len(body) + 2)}, body...)
+	}
+	out := append([]byte{0xff, 0xd8}, segment(0xe1, exif)...)
+	out = append(out, segment(0xfe, comment)...)
+	body := buf.Bytes()[2 : buf.Len()-2]
+	// A comment behind the picture data, and bytes behind the end, are metadata too.
+	out = append(append(out, body...), segment(0xfe, []byte("late note at home"))...)
+	return append(out, 0xff, 0xd9, 'G', 'P', 'S')
+}
+
+func testPNG(tb testing.TB, width, height int) []byte {
+	tb.Helper()
+	var buf bytes.Buffer
+	mustErr(tb, png.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))))
+	return buf.Bytes()
+}
+
+func TestPictureSessions(t *testing.T) {
+	small := testPNG(t, 4, 3)
+	var mu sync.Mutex
+	var asked []blockeditor.PictureRequest
+	var got blockeditor.PictureUpload
+	held, release := make(chan struct{}, 16), make(chan struct{})
+	pictures := blockeditor.Pictures{
+		Load: func(ctx context.Context, req blockeditor.PictureRequest) (blockeditor.PictureData, error) {
+			mu.Lock()
+			asked = append(asked, req)
+			mu.Unlock()
+			switch req.Address {
+			case "/files/a.png":
+				return blockeditor.PictureData{Data: small, MediaType: "image/png"}, nil
+			case "/files/untyped":
+				return blockeditor.PictureData{Data: testJPEG(t, 8, 8)}, nil
+			case "/files/lying.png":
+				return blockeditor.PictureData{Data: testJPEG(t, 8, 8), MediaType: "image/png"}, nil
+			case "/files/page.svg":
+				return blockeditor.PictureData{Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), MediaType: "image/svg+xml"}, nil
+			case "/files/huge.png":
+				return blockeditor.PictureData{Data: []byte("GIF89a\x40\x1f\x70\x17\x00\x00\x00")}, nil
+			case "/files/heavy.png":
+				return blockeditor.PictureData{Data: append(slices.Clone(small), make([]byte, blockeditor.MaxPictureBytes)...)}, nil
+			case "/files/slow.png":
+				held <- struct{}{}
+				select {
+				case <-ctx.Done():
+					return blockeditor.PictureData{}, ctx.Err()
+				case <-release:
+					return blockeditor.PictureData{Data: small}, nil
+				}
+			case "/files/down.png":
+				return blockeditor.PictureData{}, errors.New("token abc123 rejected by https://internal.example")
+			}
+			return blockeditor.PictureData{}, blockeditor.ErrNoPicture
+		},
+		Upload: func(ctx context.Context, upload blockeditor.PictureUpload) (blockeditor.UploadedPicture, error) {
+			mu.Lock()
+			got = upload
+			mu.Unlock()
+			switch upload.Name {
+			case "refused.jpg":
+				return blockeditor.UploadedPicture{}, errors.New("quota of user 7 exceeded")
+			case "broken.jpg":
+				return blockeditor.UploadedPicture{Address: "two\nlines"}, nil
+			case "slow.jpg":
+				held <- struct{}{}
+				<-ctx.Done()
+				return blockeditor.UploadedPicture{}, ctx.Err()
+			}
+			return blockeditor.UploadedPicture{Address: "/files/new 1.jpg", Alt: "A photo"}, nil
+		},
+	}
+	session, closePictures, err := blockeditor.RegisterPictures("doc-pics", pictures)
+	mustErr(t, err)
+	defer closePictures()
+	mustErrIf(t, !strings.HasPrefix(session, "blu-"), "session with uploader = %q", session)
+	mustErr(t, blockeditor.Validate(blockeditor.Document{ID: "doc-pics", PictureSession: session}))
+	mustErrIf(t, blockeditor.Validate(blockeditor.Document{ID: "doc-pics", PictureSession: "https://example.test/x"}) == nil, "accepted a URL as pictureSession")
+	if _, _, err := blockeditor.RegisterPictures("doc", blockeditor.Pictures{}); err == nil {
+		t.Fatal("registered a session without functions")
+	}
+
+	if p, err := blockeditor.LoadPicture(session, "r1", "/files/a.png"); err != nil || p.MediaType != "image/png" || !bytes.Equal(p.Data, small) {
+		t.Fatalf("load = %v %q", err, p.MediaType)
+	}
+	mustErrIf(t, len(asked) != 1 || asked[0].DocumentID != "doc-pics" || asked[0].Session != session, "loader got %+v", asked)
+	if p, err := blockeditor.LoadPicture(session, "r2", "/files/untyped"); err != nil || p.MediaType != "image/jpeg" {
+		t.Fatalf("untyped load = %v %q", err, p.MediaType)
+	}
+	if _, err := blockeditor.LoadPicture(session, "r3", "https://tracker.example/pixel.gif"); !errors.Is(err, blockeditor.ErrNoPicture) {
+		t.Fatalf("address without a picture: %v", err)
+	}
+	for address, want := range map[string]string{
+		"/files/lying.png": "not of its media type", "/files/page.svg": "not a PNG, JPEG, GIF or WebP",
+		"/files/huge.png": "too many pixels", "/files/heavy.png": "too large", "/files/down.png": "could not be loaded",
+		"two\nlines": "invalid picture address", strings.Repeat("a", blockeditor.MaxPictureAddressBytes+1): "invalid picture address",
+	} {
+		_, err := blockeditor.LoadPicture(session, "r4", address)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "abc123") {
+			t.Errorf("load %.20q: %v, want %q", address, err, want)
+		}
+	}
+	if _, err := blockeditor.LoadPicture("blp-unknown", "r5", "/files/a.png"); err == nil {
+		t.Fatal("loaded from an unknown session")
+	}
+	loadOnly, closeLoadOnly, err := blockeditor.RegisterPictures("doc-pics", blockeditor.Pictures{Load: pictures.Load})
+	mustErr(t, err)
+	defer closeLoadOnly()
+	mustErrIf(t, !strings.HasPrefix(loadOnly, "blp-"), "session without uploader = %q", loadOnly)
+	if res := blockeditor.UploadPicture(loadOnly, "u0", "a.jpg", testJPEG(t, 8, 8)); !strings.Contains(res, "takes no pictures") {
+		t.Fatalf("upload without uploader = %s", res)
+	}
+
+	// Loads over MaxPictureLoads wait, and a cancelled one never reaches the loader.
+	done := make(chan error, blockeditor.MaxPictureLoads+1)
+	for i := range blockeditor.MaxPictureLoads + 1 {
+		go func() {
+			_, err := blockeditor.LoadPicture(session, "slow"+strconv.Itoa(i), "/files/slow.png")
+			done <- err
+		}()
+	}
+	for range blockeditor.MaxPictureLoads {
+		<-held
+	}
+	time.Sleep(20 * time.Millisecond)
+	mustErrIf(t, len(held) != 0, "more than MaxPictureLoads ran at once")
+	if _, err := blockeditor.LoadPicture(session, "slow0", "/files/a.png"); err == nil {
+		t.Fatal("ran two loads under one request ID")
+	}
+	blockeditor.CancelPicture(session, "slow0")
+	blockeditorbind.CancelPicture(session, "slow1")
+	close(release)
+	var cancelled int
+	for range blockeditor.MaxPictureLoads + 1 {
+		if err := <-done; err != nil {
+			mustErrIf(t, !strings.Contains(err.Error(), "cancelled"), "slow load: %v", err)
+			cancelled++
+		}
+	}
+	mustErrIf(t, cancelled != 2, "cancelled loads = %d, want 2", cancelled)
+
+	photo := testJPEG(t, 640, 480)
+	var res struct {
+		OK                  bool
+		Address, Alt, Error string
+	}
+	upload := func(request, name string, data []byte) {
+		t.Helper()
+		res.OK, res.Address, res.Alt, res.Error = false, "", "", ""
+		mustErr(t, json.Unmarshal([]byte(blockeditorbind.UploadPicture(session, request, name, data)), &res))
+	}
+	upload("u1", "IMG 0001.jpg", photo)
+	if !res.OK || res.Address != "/files/new 1.jpg" || res.Alt != "A photo" {
+		t.Fatalf("upload = %+v", res)
+	}
+	if got.DocumentID != "doc-pics" || got.MediaType != "image/jpeg" || got.Width != 640 || got.Height != 480 ||
+		bytes.Contains(got.Data, []byte("Exif")) || bytes.Contains(got.Data, []byte("GPS")) || bytes.Contains(got.Data, []byte("at home")) {
+		t.Fatalf("uploader got %dx%d %s, metadata kept: %v", got.Width, got.Height, got.MediaType, bytes.Contains(got.Data, []byte("Exif")))
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(got.Data)); err != nil {
+		t.Fatalf("uploaded picture without metadata does not decode: %v", err)
+	}
+	for name, c := range map[string]struct {
+		file string
+		data []byte
+		want string
+	}{
+		"png":           {"a.jpg", small, "not a JPEG"},
+		"text":          {"a.jpg", []byte("<html>"), "not a PNG, JPEG"},
+		"cut short":     {"a.jpg", photo[:len(photo)/2], "not a JPEG"},
+		"too wide":      {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 4), "too large"},
+		"too wide, cut": {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 64)[:700], "too large"},
+		"too heavy":     {"a.jpg", append(slices.Clone(photo), make([]byte, blockeditor.MaxPictureUploadBytes)...), "too large"},
+		"path":          {"../a.jpg", photo, "invalid picture name"},
+		"other type":    {"a.html", photo, "invalid picture name"},
+		"app refuses":   {"refused.jpg", photo, "could not be added"},
+		"bad address":   {"broken.jpg", photo, "no usable address"},
+	} {
+		upload("u2", c.file, c.data)
+		if res.OK || !strings.Contains(res.Error, c.want) || strings.Contains(res.Error, "user 7") {
+			t.Errorf("%s: upload = %+v, want %q", name, res, c.want)
+		}
+	}
+	uploaded := make(chan string, blockeditor.MaxPictureUploads)
+	for i := range blockeditor.MaxPictureUploads {
+		go func() { uploaded <- blockeditor.UploadPicture(session, "slow-up"+strconv.Itoa(i), "slow.jpg", photo) }()
+		<-held
+	}
+	upload("u3", "a.jpg", photo)
+	mustErrIf(t, res.OK || !strings.Contains(res.Error, "too many"), "upload over MaxPictureUploads = %+v", res)
+	blockeditor.CancelPicture(session, "slow-up0")
+	if first := <-uploaded; !strings.Contains(first, "cancelled") {
+		t.Fatalf("cancelled upload = %s", first)
+	}
+	// Closing the session cancels what still runs, and nothing can start.
+	closePictures()
+	for range blockeditor.MaxPictureUploads - 1 {
+		if rest := <-uploaded; !strings.Contains(rest, "cancelled") {
+			t.Fatalf("upload after close = %s", rest)
+		}
+	}
+	if _, err := blockeditorbind.LoadPicture(session, "r9", "/files/a.png"); err == nil {
+		t.Fatal("loaded from a closed session")
+	}
+	if _, err := blockeditorbind.LoadPicture(loadOnly, "r9", "/nowhere"); err == nil || err.Error() != "none" {
+		t.Fatalf("bind load of an address without a picture: %v", err)
+	}
+}
+
+func TestWebViewPictureHandler(t *testing.T) {
+	small := testPNG(t, 2, 2)
+	started := make(chan struct{}, 1)
+	session, closePictures, err := blockeditor.RegisterPictures("doc-web-pics", blockeditor.Pictures{
+		Load: func(ctx context.Context, req blockeditor.PictureRequest) (blockeditor.PictureData, error) {
+			switch req.Address {
+			case "/a.png":
+				return blockeditor.PictureData{Data: small}, nil
+			case "/page.html":
+				return blockeditor.PictureData{Data: []byte("<html><script>alert(1)</script>"), MediaType: "image/png"}, nil
+			case "/slow.png":
+				started <- struct{}{}
+				<-ctx.Done()
+				return blockeditor.PictureData{}, ctx.Err()
+			}
+			return blockeditor.PictureData{}, blockeditor.ErrNoPicture
+		},
+		Upload: func(_ context.Context, upload blockeditor.PictureUpload) (blockeditor.UploadedPicture, error) {
+			return blockeditor.UploadedPicture{Address: "/stored/" + upload.Name}, nil
+		},
+	})
+	mustErr(t, err)
+	defer closePictures()
+	handler := blockeditor.WebViewPictureHandler()
+	do := func(r *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		h := rec.Header()
+		if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Gofastr-Block-Editor") == "" {
+			t.Fatalf("%s %d: headers = %v", r.Method, rec.Code, h)
+		}
+		return rec
+	}
+	ask := func(body string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	load := func(address string) *http.Request {
+		return ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":%q}`, session, address))
+	}
+	if rec := do(httptest.NewRequest(http.MethodGet, blockeditor.WebViewPicturePath+"?session="+session, nil)); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET = %d", rec.Code)
+	}
+	if rec := do(load("/a.png")); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), small) {
+		t.Fatalf("load = %d %s %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	for name, c := range map[string]struct {
+		r    *http.Request
+		code int
+	}{
+		"no picture":      {load("https://outside.example/x.png"), http.StatusNotFound},
+		"not a picture":   {load("/page.html"), http.StatusUnsupportedMediaType},
+		"unknown session": {ask(`{"session":"blp-0000","request":"q1","address":"/a.png"}`), http.StatusNotFound},
+		"bad session":     {ask(`{"session":"../x","request":"q1","address":"/a.png"}`), http.StatusBadRequest},
+		"unknown field":   {ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":"/a.png","url":"x"}`, session)), http.StatusBadRequest},
+		"trailing":        {ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":"/a.png"}{}`, session)), http.StatusBadRequest},
+		"long request":    {ask(`{"session":"` + strings.Repeat("a", 17000) + `"}`), http.StatusBadRequest},
+		"form post":       {httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, strings.NewReader("session="+session)), http.StatusUnsupportedMediaType},
+	} {
+		rec := do(c.r)
+		if rec.Code != c.code || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") || strings.Contains(rec.Body.String(), "<script>") {
+			t.Errorf("%s = %d %s %s, want %d", name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), c.code)
+		}
+	}
+	other := load("/a.png")
+	other.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rec := do(other); rec.Code != http.StatusForbidden || bytes.Contains(rec.Body.Bytes(), small) {
+		t.Fatalf("request from another site = %d", rec.Code)
+	}
+
+	put := func(name string, data []byte) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, bytes.NewReader(data))
+		r.Header.Set("Content-Type", "image/jpeg")
+		r.Header.Set("Gofastr-Picture-Session", session)
+		r.Header.Set("Gofastr-Picture-Request", "up1")
+		r.Header.Set("Gofastr-Picture-Name", name)
+		return r
+	}
+	if rec := do(put("caf%C3%A9%201.jpg", testJPEG(t, 32, 32))); rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true,"address":"/stored/café 1.jpg"}` {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(put("a.jpg", small)); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("PNG upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(put("a.jpg", make([]byte, blockeditor.MaxPictureUploadBytes+1))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload = %d", rec.Code)
+	}
+	if rec := do(put("%zz.jpg", testJPEG(t, 8, 8))); rec.Code != http.StatusBadRequest {
+		t.Fatalf("upload with a broken name = %d", rec.Code)
+	}
+
+	// A cancel request and a page that goes away both stop the loader.
+	for _, stop := range []func(cancel context.CancelFunc){
+		func(context.CancelFunc) {
+			if rec := do(ask(fmt.Sprintf(`{"session":%q,"request":"q1","cancel":true}`, session))); rec.Code != http.StatusOK {
+				t.Errorf("cancel = %d", rec.Code)
+			}
+		},
+		func(cancel context.CancelFunc) { cancel() },
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		code := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, load("/slow.png").WithContext(ctx))
+			code <- rec.Code
+		}()
+		<-started
+		stop(cancel)
+		select {
+		case got := <-code:
+			mustErrIf(t, got != http.StatusRequestTimeout, "cancelled load = %d", got)
+		case <-time.After(2 * time.Second):
+			t.Fatal("the loader was not cancelled")
+		}
+		cancel()
+	}
+	if rec := do(ask(`{"session":"blp-0000","request":"q1","cancel":true}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("cancel for an unknown session = %d", rec.Code)
+	}
+}
+
+// jsDescribe is describeMarkdown for the JavaScript codec.
+const jsDescribe = `
+const describeMarkdown = markdown => {
+  const U = '\x1f', R = '\x1e', C = '\x1d', W = '\x1c';
+  const codec = defs[0].codec;
+  const blocks = codec.parseMarkdown(markdown, Infinity);
+  let out = '';
+  for (const b of blocks) {
+    out += 'B' + U + b.kind + U + b.text + R;
+    const p = b.kind === 'picture' ? codec.parsePicture(b.text) : null;
+    if (p) out += 'P' + U + p.alt + U + p.address + U + p.title + U + codec.renderPicture(p) + R;
+    const t = b.kind === 'table' ? codec.parseTable(b.text) : null;
+    if (t) out += 'T' + U + t.header.join(C) + U + t.align.join(C) + U + t.rows.map(r => r.join(C)).join(W) + U + codec.renderTable(t) + R;
+  }
+  return out + 'R' + U + codec.renderMarkdown(blocks);
+};
+`
+
+func TestWebViewPicturesAndTables(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	harness := webViewPrelude + jsDescribe + `
+for (const [markdown, want] of [
+` + vectorLiterals("[", ", ", "],", utf16Escape) + `]) {
+  assert.equal(describeMarkdown(markdown), want, 'codec differs from Go for ' + JSON.stringify(markdown));
+}
+
+// What a browser has and the fake page lacks.
+const urls = new Set();
+let made = 0;
+context.URL = function () {};
+const unreadable = new Set();
+context.URL.createObjectURL = blob => { const u = 'blob:' + (++made); urls.add(u); if (blob.broken) unreadable.add(u); return u; };
+context.URL.revokeObjectURL = u => { urls.delete(u); };
+const observers = [];
+context.IntersectionObserver = function (cb) {
+  this.seen = new Set();
+  this.observe = n => this.seen.add(n);
+  this.unobserve = n => this.seen.delete(n);
+  this.disconnect = () => { this.gone = true; };
+  this.show = nodes => cb(nodes.map(target => ({ target, isIntersecting: true })));
+  this.hide = nodes => cb(nodes.map(target => ({ target, isIntersecting: false })));
+  observers.push(this);
+};
+const sent = [];
+context.XMLHttpRequest = function () {
+  this.headers = {};
+  this.upload = {};
+  this.open = (method, url) => { this.method = method; this.url = url; };
+  this.setRequestHeader = (k, v) => { this.headers[k] = v; };
+  this.getResponseHeader = () => 'picture';
+  this.send = body => { this.body = body; sent.push(this); };
+  this.abort = () => { this.aborted = true; this.onabort(); };
+  this.answer = (status, result) => { this.status = status; this.responseText = JSON.stringify(result); this.onload(); };
+};
+context.createImageBitmap = async file => {
+  if (file.broken) throw new Error('not a picture');
+  return { width: file.width, height: file.height, close() {} };
+};
+const drawn = [];
+const plainCreate = document.createElement;
+document.createElement = tag => {
+  const node = plainCreate(tag);
+  if (tag === 'img') {
+    let src = '';
+    Object.defineProperty(node, 'src', { get: () => src, set: v => { src = v; if (unreadable.has(v)) setTimeout(() => node.dispatch('error'), 0); } });
+  }
+  if (tag === 'canvas') {
+    node.getContext = () => ({ fillRect() {}, drawImage(src, x, y, w, h) { drawn.push([w, h]); } });
+    node.toBlob = (done, type, quality) => done({ size: quality > 0.6 && node.heavy ? 5 * 1024 * 1024 : 1000, type });
+  }
+  return node;
+};
+const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setTimeout(r, 0)); };
+const find = (root, attr) => root.findAll(n => attr in n.attributes);
+const shownOnly = nodes => nodes.filter(n => !n.hidden);
+const pictureMark = new Map([['Gofastr-Block-Editor', 'picture'], ['Content-Type', 'image/png']]);
+const answers = { '/files/a.png': 'ok', '/files/b.png': 'ok', '/files/down.png': 'fail', 'https://other.example/x.png': 'none' };
+let pictureCalls = [];
+let running = 0, most = 0;
+nextFetchHandler = async (url, opts) => {
+  if (url !== '/_blockeditor/picture') return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) };
+  const body = JSON.parse(opts.body);
+  pictureCalls.push({ ...body, signal: opts.signal, credentials: opts.credentials, redirect: opts.redirect });
+  most = Math.max(most, ++running);
+  await new Promise(r => setTimeout(r, 0));
+  running--;
+  const kind = answers[body.address] || 'ok';
+  if (opts.signal && opts.signal.aborted) throw new Error('aborted');
+  if (kind === 'none') return { ok: false, status: 404, headers: new Map([['Gofastr-Block-Editor', 'no-picture']]), blob: async () => ({ size: 1 }) };
+  if (kind === 'fail') return { ok: false, status: 502, headers: pictureMark, blob: async () => ({ size: 1 }) };
+  if (kind === 'html') return { ok: true, status: 200, headers: new Map([['Gofastr-Block-Editor', 'picture'], ['Content-Type', 'text/html']]), blob: async () => ({ size: 10 }) };
+  if (kind === 'proxy') return { ok: true, status: 200, headers: new Map([['Content-Type', 'image/png']]), blob: async () => ({ size: 10 }) };
+  return { ok: true, status: 200, headers: pictureMark, blob: async () => ({ size: 100 }) };
+};
+const source = [
+  '![First \\[one\\]](</files/a.png>   \'T\')', 'Text with ![inline](/files/a.png) stays text.', '![](/files/b.png)',
+  '![Down](/files/down.png)', '![Elsewhere](https://other.example/x.png)',
+  'a|b\n-|:-:\n1 \\| one|2|3\nlast', '- ![in a list](/files/a.png)',
+].join('\n\n');
+const mountDoc = (doc, host = new MockNode('div')) => {
+  const snapshot = d => ({ id: 'editor', name: 'gofastr.blockeditor/v1', payload: JSON.stringify(d), destinations: {} });
+  const editor = defs[0].mount(host, snapshot(doc), { open: () => {} });
+  return { host, editor, update: d => editor.update(snapshot(d)), kinds: () => find(host, 'data-kind').map(n => n.attributes['data-kind']) };
+};
+const saveOf = async host => {
+  fetchCalls = [];
+  find(host, 'data-gfw-be-save')[0].dispatch('click');
+  await settle();
+  const call = fetchCalls.find(c => c.url === '/_blockeditor/save');
+  return call ? JSON.parse(call.opts.body).markdown : null;
+};
+
+// 1. Without a picture session nothing is fetched and the alt text shows.
+{
+  const { host, kinds } = mountDoc({ id: 'doc-p', markdown: source, saveSession: 'blk-0123456789abcdef' });
+  assert.deepEqual(kinds(), ['picture', 'paragraph', 'picture', 'picture', 'picture', 'table', 'bullet']);
+  await settle();
+  assert.equal(pictureCalls.length, 0);
+  const figures = find(host, 'data-gfw-be-picture');
+  assert.ok(figures.every(f => f.attributes['data-state'] === 'none'));
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: First [one]');
+  assert.equal(figures[0].findAll(n => n.tagName === 'SPAN')[0].textContent, 'First [one]');
+  assert.equal(figures[1].findAll(n => n.tagName === 'SPAN')[0].textContent, 'Picture without description');
+  assert.ok(figures.every(f => f.findAll(n => n.tagName === 'IMG').every(img => img.hidden && !img.src)));
+  assert.equal(shownOnly(find(host, 'data-insert-kind').filter(n => n.attributes['data-insert-kind'] === 'picture')).length, 0);
+  // Untouched pictures and tables are saved byte for byte.
+  find(host, 'data-gfw-be-title')[0].value = 'T';
+  find(host, 'data-gfw-be-title')[0].dispatch('input');
+  assert.equal(await saveOf(host), source);
+}
+
+// 2. With a session, pictures near the screen load through Go, a few at a time.
+{
+  const many = Array.from({ length: 30 }, (_, i) => '![p' + i + '](/many/' + i + '.png)').join('\n\n');
+  pictureCalls = [];
+  const { host, editor, update } = mountDoc({ id: 'doc-many', markdown: many, pictureSession: 'blp-0123456789abcdef' });
+  const io = observers[observers.length - 1];
+  const figures = find(host, 'data-gfw-be-picture');
+  assert.equal(io.seen.size, 30);
+  await settle();
+  assert.equal(pictureCalls.length, 0, 'loaded a picture that is off screen');
+  io.show(figures.slice(0, 10));
+  await settle();
+  assert.equal(pictureCalls.length, 10);
+  assert.ok(most <= 4, 'ran ' + most + ' loads at once');
+  assert.deepEqual([pictureCalls[0].session, pictureCalls[0].address, pictureCalls[0].credentials, pictureCalls[0].redirect],
+    ['blp-0123456789abcdef', '/many/0.png', 'same-origin', 'manual']);
+  assert.ok(pictureCalls[0].request && pictureCalls[0].request !== pictureCalls[1].request);
+  assert.equal(figures[0].attributes['data-state'], 'ready');
+  const img = figures[0].findAll(n => n.tagName === 'IMG')[0];
+  assert.ok(img.src.startsWith('blob:') && img.alt === 'p0' && !img.hidden);
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Open picture: p0');
+  assert.equal(figures[20].attributes['data-state'], 'idle');
+  // The size is known after the first load and kept for the placeholder.
+  img.naturalWidth = 400; img.naturalHeight = 300;
+  img.dispatch('load');
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].style.aspectRatio, '400 / 300');
+  // Off screen pictures are freed once more than 24 are kept.
+  io.hide(figures.slice(0, 10));
+  io.show(figures.slice(10, 30));
+  await settle();
+  assert.equal(pictureCalls.length, 30);
+  assert.equal(figures.filter(f => f.attributes['data-state'] === 'ready').length, 24);
+  assert.equal(urls.size, 24);
+  assert.equal(figures[1].attributes['data-state'], 'idle');
+  assert.equal(figures[1].findAll(n => n.tagName === 'IMG')[0].hidden, true);
+  assert.equal(find(figures[0], 'data-gfw-be-picture-open')[0].style.aspectRatio, '400 / 300');
+  // A refresh of the same document keeps the pictures: no new request, same nodes.
+  const shown = figures[29].findAll(n => n.tagName === 'IMG')[0];
+  update({ id: 'doc-many', markdown: many + '\n\nAdded elsewhere.', pictureSession: 'blp-0123456789abcdef', revision: 'r2' });
+  await settle();
+  assert.equal(pictureCalls.length, 30);
+  assert.equal(find(host, 'data-gfw-be-picture')[29].findAll(n => n.tagName === 'IMG')[0], shown);
+  assert.equal(io.seen.size, 30);
+  // A tap opens the picture large, with zoom and a way back.
+  const frame = find(figures[29], 'data-gfw-be-picture-open')[0];
+  frame.dispatch('click');
+  const viewer = find(host, 'data-gfw-be-viewer')[0];
+  assert.equal(viewer.attributes.role, 'dialog');
+  assert.equal(viewer.attributes['aria-label'], 'Picture: p29');
+  assert.equal(document.activeElement.attributes['aria-label'], 'Close picture');
+  const zoomIn = viewer.findAll(n => n.attributes['aria-label'] === 'Zoom in')[0];
+  zoomIn.dispatch('click');
+  assert.equal(viewer.attributes['data-zoom'], '150');
+  const stage = find(viewer, 'data-gfw-be-viewer-stage')[0];
+  stage.dispatch('pointerdown', { pointerId: 1, clientX: 0, clientY: 0 });
+  stage.dispatch('pointerdown', { pointerId: 2, clientX: 100, clientY: 0 });
+  stage.dispatch('pointermove', { pointerId: 2, clientX: 200, clientY: 0 });
+  assert.equal(viewer.attributes['data-zoom'], '300');
+  viewer.dispatch('keydown', { key: 'Escape', preventDefault() {} });
+  assert.equal(find(host, 'data-gfw-be-viewer').length, 0);
+  assert.equal(document.activeElement, frame);
+  // Another document forgets them, and closing ends what still loads.
+  update({ id: 'doc-other', markdown: '![x](/files/a.png)', pictureSession: 'blp-0123456789abcdef' });
+  assert.equal(urls.size, 0);
+  observers[observers.length - 1].show(find(host, 'data-gfw-be-picture'));
+  const pending = pictureCalls[pictureCalls.length - 1];
+  editor.dispose();
+  assert.equal(pending.signal.aborted, true);
+  await settle();
+  assert.equal(urls.size, 0);
+  assert.equal(io.gone, true);
+}
+
+// 3. Failed, refused and foreign answers, and editing the alt text.
+{
+  pictureCalls = [];
+  const { host, editor } = mountDoc({ id: 'doc-p', markdown: source, saveSession: 'blk-0123456789abcdef', pictureSession: 'blp-0123456789abcdef' });
+  const figures = find(host, 'data-gfw-be-picture');
+  observers[observers.length - 1].show(figures);
+  await settle();
+  assert.deepEqual(figures.map(f => f.attributes['data-state']), ['ready', 'ready', 'failed', 'none']);
+  assert.deepEqual(pictureCalls.map(c => c.address), ['/files/a.png', '/files/b.png', '/files/down.png', 'https://other.example/x.png']);
+  assert.equal(find(figures[2], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: Down, picture could not be loaded');
+  assert.equal(shownOnly(find(figures[3], 'data-gfw-be-picture-retry')).length, 0);
+  const retry = shownOnly(find(figures[2], 'data-gfw-be-picture-retry'))[0];
+  answers['/files/down.png'] = 'html';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'failed', 'showed a page as a picture');
+  answers['/files/down.png'] = 'proxy';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'failed', 'took an answer that is not from Go');
+  answers['/files/down.png'] = 'ok';
+  retry.dispatch('click');
+  await settle();
+  assert.equal(figures[2].attributes['data-state'], 'ready');
+  assert.equal(pictureCalls.length, 7);
+  const altInput = find(figures[0], 'data-gfw-be-picture-alt-input')[0];
+  assert.equal(altInput.hidden, true);
+  find(figures[0], 'data-gfw-be-picture-alt')[0].dispatch('click');
+  assert.equal(altInput.hidden, false);
+  assert.equal(altInput.value, 'First [one]');
+  altInput.value = 'A [new] one';
+  altInput.dispatch('input');
+  assert.equal(figures[0].findAll(n => n.tagName === 'IMG')[0].alt, 'A [new] one');
+  const saved = await saveOf(host);
+  assert.equal(saved, source.replace('![First \\[one\\]](</files/a.png>   \'T\')', '![A \\[new\\] one](/files/a.png "T")'));
+  assert.equal(shownOnly(find(host, 'data-gfw-be-picture-replace')).length, 0, 'offers to replace without an uploader');
+  editor.dispose();
+  assert.equal(urls.size, 0);
+}
+
+// 4. Tables: cells, keys, rows, columns, alignment and the clean form.
+{
+  const { host, update } = mountDoc({ id: 'doc-t', markdown: source, saveSession: 'blk-0123456789abcdef' });
+  const cells = () => find(host, 'data-gfw-be-cell');
+  const cell = at => cells().find(n => n.attributes['data-gfw-be-cell'] === at);
+  const region = find(host, 'data-gfw-be-table')[0];
+  assert.equal(region.attributes.role, 'region');
+  assert.equal(region.attributes['aria-label'], 'Table with 3 rows and 3 columns');
+  assert.deepEqual(cells().map(n => n.value), ['a', 'b', '', '1 | one', '2', '3', 'last', '', '']);
+  assert.equal(cell('0:1').attributes['aria-label'], 'Column 2 header');
+  assert.equal(cell('1:1').attributes['aria-label'], 'Row 2, column 2, b');
+  assert.equal(cell('1:1').style.textAlign, 'center');
+  assert.equal(cell('1:1').attributes.enterkeyhint, 'next');
+  const type = (at, value) => { const c = cell(at); c.dispatch('focus'); c.value = value; c.dispatch('input'); };
+  type('0:2', 'c | d');
+  assert.equal(cell('2:2').attributes['aria-label'], 'Row 3, column 3, c | d');
+  let prevented = 0;
+  const key = (at, k, more = {}) => cell(at).dispatch('keydown', { key: k, preventDefault() { prevented++; }, ...more });
+  cell('1:0').dispatch('focus');
+  key('1:0', 'Tab');
+  assert.equal(document.activeElement, cell('1:1'));
+  key('1:1', 'Enter');
+  assert.equal(document.activeElement, cell('1:2'));
+  key('1:2', 'Tab', { shiftKey: true });
+  assert.equal(document.activeElement, cell('1:1'));
+  key('0:0', 'Tab', { shiftKey: true });
+  assert.equal(prevented, 3, 'kept Shift+Tab inside the table at its first cell');
+  key('2:2', 'Tab');
+  assert.equal(cells().length, 12);
+  assert.equal(document.activeElement, cell('3:0'));
+  assert.equal(find(host, 'data-gfw-be-announce')[0].textContent, 'Row added. 4 rows, 3 columns.');
+  type('3:0', 'new ` + "`x|y`" + `');
+  const action = name => find(host, 'data-gfw-be-table-action').find(n => n.attributes['data-gfw-be-table-action'] === name);
+  cell('1:1').dispatch('focus');
+  assert.equal(action('delete-row').attributes['aria-label'], 'Delete row 2');
+  action('add-column').dispatch('click');
+  assert.equal(document.activeElement, cell('1:2'));
+  type('0:2', 'mid');
+  const align = action('align');
+  align.value = 'right';
+  align.dispatch('change');
+  assert.equal(cell('2:2').style.textAlign, 'right');
+  cell('2:0').dispatch('focus');
+  action('delete-row').dispatch('click');
+  cell('0:0').dispatch('focus');
+  assert.equal(action('delete-row').disabled, true);
+  const clean = '| a | b | mid | c \\| d |\n| --- | :---: | ---: | --- |\n| 1 \\| one | 2 |  | 3 |\n| new ` + "`x\\\\|y`" + ` |  |  |  |';
+  assert.equal(await saveOf(host), source.replace('a|b\n-|:-:\n1 \\| one|2|3\nlast', clean));
+  cell('0:3').dispatch('focus');
+  action('delete-column').dispatch('click');
+  action('delete-column').dispatch('click');
+  action('delete-column').dispatch('click');
+  assert.equal(action('delete-column').disabled, true);
+  assert.equal(cells().length, 3);
+  // A cell over the limit keeps its text.
+  type('1:0', 'x'.repeat(2049));
+  assert.equal(cell('1:0').value, '1 | one');
+  // Newer text arrives while a cell has the focus: the cell keeps it.
+  await saveOf(host);
+  const now = find(host, 'data-kind').length;
+  cell('1:0').focus();
+  cell('1:0').dispatch('focus');
+  cell('1:0').selectionStart = cell('1:0').selectionEnd = 3;
+  update({ id: 'doc-t', markdown: source.replace('a|b\n-|:-:\n1 \\| one|2|3\nlast', '| a |\n| --- |\n| 1 \\| one |\n| new ` + "`x\\\\|y`" + ` |') + '\n\nAdded elsewhere.', saveSession: 'blk-0123456789abcdef', revision: 'r2' });
+  assert.equal(find(host, 'data-kind').length, now + 1);
+  assert.equal(document.activeElement, cell('1:0'));
+  assert.equal(document.activeElement.selectionStart, 3);
+  // Read-only shows a real table without fields, and a table over a bound stays text.
+  const big = '|' + 'h|'.repeat(21) + '\n|' + '-|'.repeat(21);
+  const ro = mountDoc({ id: 'doc-ro', markdown: '| a | b |\n|:--|--:|\n| 1 | 2 |\n\n' + big, readOnly: true });
+  assert.deepEqual(ro.kinds(), ['table', 'paragraph']);
+  assert.equal(find(ro.host, 'data-gfw-be-cell').length, 0);
+  assert.deepEqual(ro.host.findAll(n => n.tagName === 'TH').map(n => [n.textContent, n.attributes.scope, n.style.textAlign]), [['a', 'col', 'left'], ['b', 'col', 'right']]);
+  assert.deepEqual(ro.host.findAll(n => n.tagName === 'TD').map(n => n.textContent), ['1', '2']);
+  assert.equal(find(ro.host, 'data-gfw-be-table-action').length, 0);
+  assert.equal(ro.host.findAll(n => n.tagName === 'TEXTAREA')[0].value, big);
+}
+
+// 5. Inserting a table from the block menu and the toolbar.
+{
+  const { host, kinds } = mountDoc({ id: 'doc-i', markdown: 'Intro', saveSession: 'blk-0123456789abcdef' });
+  find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'paragraph').dispatch('click');
+  const input = host.findAll(n => n.tagName === 'TEXTAREA')[1];
+  input.value = '/';
+  input.dispatch('input', {});
+  find(host, 'data-slash-insert').find(n => n.attributes['data-slash-insert'] === 'table').dispatch('click');
+  assert.deepEqual(kinds(), ['paragraph', 'table']);
+  assert.equal(document.activeElement.attributes['data-gfw-be-cell'], '0:0');
+  assert.equal(find(host, 'data-gfw-be-cell').length, 9);
+  find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'table').dispatch('click');
+  assert.deepEqual(kinds(), ['paragraph', 'table', 'table']);
+  const empty = '|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |';
+  assert.equal(await saveOf(host), 'Intro\n\n' + empty + '\n\n' + empty);
+  assert.equal(defs[0].codec.parseMarkdown(empty)[0].kind, 'table');
+}
+
+// 6. Adding pictures: only with an uploader, sent as a JPEG, never written before it has an address.
+{
+  const doc = { id: 'doc-u', markdown: 'Intro\n\nOutro', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef', revision: 'r1' };
+  const { host, editor, update, kinds } = mountDoc(doc);
+  const addButton = find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture');
+  assert.equal(addButton.hidden, false);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  assert.equal(picker.attributes.accept, 'image/*');
+  const pick = file => { picker.files = [file]; picker.dispatch('change'); };
+  const figure = () => find(host, 'data-gfw-be-picture');
+  sent.length = 0; drawn.length = 0;
+  addButton.dispatch('click');
+  pick({ name: 'IMG 0042.HEIC', type: 'image/heic', size: 3000000, width: 4000, height: 3000 });
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture']);
+  await settle();
+  assert.deepEqual(drawn[0], [2048, 1536], 'a large photo is shrunk to 2048 pixels');
+  assert.equal(sent.length, 1);
+  assert.deepEqual([sent[0].method, sent[0].url, sent[0].headers['Content-Type'], sent[0].headers['Gofastr-Picture-Session'], sent[0].headers['Gofastr-Picture-Name'], sent[0].body.type],
+    ['POST', '/_blockeditor/picture', 'image/jpeg', 'blu-0123456789abcdef', 'IMG%200042.jpg', 'image/jpeg']);
+  assert.equal(figure()[0].attributes['data-state'], 'uploading');
+  sent[0].upload.onprogress({ lengthComputable: true, loaded: 40, total: 100 });
+  const progress = figure()[0].findAll(n => n.attributes.role === 'progressbar')[0];
+  assert.equal(progress.attributes['aria-valuenow'], '40');
+  assert.equal(shownOnly(find(host, 'data-gfw-be-picture-cancel')).length, 1);
+  // A save during the upload stores neither a path nor a placeholder, and the block keeps its place.
+  const first = host.findAll(n => n.tagName === 'TEXTAREA')[0];
+  first.value = 'Intro!';
+  first.dispatch('input', {});
+  assert.equal(await saveOf(host), 'Intro!\n\nOutro');
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture']);
+  // Newer text from elsewhere does not push the block out either.
+  update({ ...doc, markdown: 'Intro!\n\nMiddle\n\nOutro', revision: 'r2' });
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'paragraph', 'picture']);
+  pictureCalls = [];
+  sent[0].answer(200, { ok: true, address: '/files/new 1.jpg', alt: 'A photo' });
+  await settle();
+  assert.equal(figure()[0].attributes['data-state'], 'ready');
+  assert.equal(pictureCalls.length, 0, 'loaded the picture it had just sent');
+  assert.equal(find(host, 'data-gfw-be-announce')[0].textContent, 'Picture added');
+  assert.equal(await saveOf(host), 'Intro!\n\nMiddle\n\nOutro\n\n![A photo](</files/new 1.jpg>)');
+  // Cancel removes the block and stops the request.
+  addButton.dispatch('click');
+  pick({ name: 'b.png', type: 'image/png', size: 1000, width: 10, height: 10 });
+  await settle();
+  shownOnly(find(host, 'data-gfw-be-picture-cancel'))[0].dispatch('click');
+  assert.equal(sent[1].aborted, true);
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'paragraph', 'picture']);
+  // A refused picture stays, with a way to try again and a way to remove it.
+  addButton.dispatch('click');
+  pick({ name: 'c.png', type: 'image/png', size: 1000, width: 10, height: 10 });
+  await settle();
+  sent[2].answer(413, { ok: false, error: 'picture is too large' });
+  await settle();
+  assert.equal(figure()[1].attributes['data-state'], 'failed');
+  assert.equal(find(figure()[1], 'data-gfw-be-picture-open')[0].attributes['aria-label'], 'Picture: no description, picture could not be added');
+  shownOnly(find(figure()[1], 'data-gfw-be-picture-retry'))[0].dispatch('click');
+  await settle();
+  assert.equal(sent.length, 4);
+  sent[3].answer(200, { ok: true, address: 'two\nlines' });
+  await settle();
+  assert.equal(figure()[1].attributes['data-state'], 'failed', 'wrote an address that is not one line');
+  shownOnly(find(figure()[1], 'data-gfw-be-picture-remove'))[0].dispatch('click');
+  assert.equal(figure().length, 1);
+  // A file that is no picture, or too large to read, is not sent.
+  for (const file of [{ name: 'x.txt', size: 10, broken: true }, { name: 'huge.jpg', size: 41 * 1024 * 1024, width: 1, height: 1 }]) {
+    addButton.dispatch('click');
+    pick(file);
+    await settle();
+    assert.equal(figure()[1].attributes['data-state'], 'failed');
+    shownOnly(find(figure()[1], 'data-gfw-be-picture-remove'))[0].dispatch('click');
+  }
+  assert.equal(sent.length, 4);
+  // Paste of a picture adds a block below the one typed in. Text on the clipboard wins.
+  const second = host.findAll(n => n.tagName === 'TEXTAREA')[1];
+  let stopped = 0;
+  second.focus();
+  second.dispatch('paste', { clipboardData: { getData: () => 'words', files: [{ name: 'p.png', type: 'image/png', size: 9, width: 4, height: 4 }] }, preventDefault() { stopped++; } });
+  assert.equal(stopped, 0);
+  second.dispatch('paste', { clipboardData: { getData: () => '', files: [{ name: 'p.png', type: 'image/png', size: 9, width: 4, height: 4 }] }, preventDefault() { stopped++; } });
+  assert.equal(stopped, 1);
+  assert.deepEqual(kinds(), ['paragraph', 'paragraph', 'picture', 'paragraph', 'picture']);
+  assert.equal(document.activeElement, host.findAll(n => n.tagName === 'TEXTAREA')[1]);
+  await settle();
+  // Replace keeps the old picture in the text until the new one has an address.
+  find(figure()[1], 'data-gfw-be-picture-replace')[0].dispatch('click');
+  pick({ name: 'r.png', type: 'image/png', size: 9, width: 4, height: 4 });
+  await settle();
+  assert.equal(await saveOf(host), 'Intro!\n\nMiddle\n\nOutro\n\n![A photo](</files/new 1.jpg>)');
+  sent[sent.length - 1].answer(200, { ok: true, address: '/files/new2.jpg', alt: 'ignored' });
+  await settle();
+  // Leaving the document ends the upload that still runs: its picture is not added.
+  const open = sent[4];
+  assert.equal(open.aborted, undefined);
+  editor.dispose();
+  assert.equal(open.aborted, true);
+  const left = fetchCalls.filter(c => c.url === '/_blockeditor/save').map(c => JSON.parse(c.opts.body)).filter(b => b.markdown);
+  assert.ok(left.every(b => !b.markdown.includes('p.png') && !b.markdown.includes('blob:')));
+  assert.equal(urls.size, 0);
+}
+
+// 7. A read-only document and one whose session has no uploader offer no way to add.
+{
+  const ro = mountDoc({ id: 'doc-r', markdown: '![a](/files/a.png)', pictureSession: 'blu-0123456789abcdef', readOnly: true });
+  observers[observers.length - 1].show(find(ro.host, 'data-gfw-be-picture'));
+  await settle();
+  assert.equal(find(ro.host, 'data-gfw-be-picture')[0].attributes['data-state'], 'ready');
+  assert.equal(shownOnly(find(ro.host, 'data-gfw-be-picture-alt')).length + shownOnly(find(ro.host, 'data-gfw-be-picture-replace')).length, 0);
+  const loadOnly = mountDoc({ id: 'doc-l', markdown: 'x', pictureSession: 'blp-0123456789abcdef' });
+  assert.equal(shownOnly(find(loadOnly.host, 'data-insert-kind').filter(n => n.attributes['data-insert-kind'] === 'picture')).length, 0);
+  assert.equal(shownOnly(find(loadOnly.host, 'data-slash-insert').filter(n => n.attributes['data-slash-insert'] === 'picture')).length, 0);
+  assert.throws(() => mountDoc({ id: 'doc-x', markdown: 'x', pictureSession: 'https://example.test/' }));
+}
+// 8. A file picked for one document is not added to the one shown since.
+{
+  const doc = { id: 'doc-a', markdown: 'A', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef' };
+  const { host, editor, update, kinds } = mountDoc(doc);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  const add = () => find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture').dispatch('click');
+  const file = { name: 'late.png', type: 'image/png', size: 9, width: 4, height: 4 };
+  const before = sent.length;
+  add();
+  update({ ...doc, id: 'doc-b', markdown: 'B' });
+  picker.files = [file];
+  picker.dispatch('change');
+  await settle();
+  assert.deepEqual(kinds(), ['paragraph'], 'added a picture that was picked for another document');
+  add();
+  update({ ...doc, id: 'doc-b', markdown: 'B', pictureSession: 'blu-fedcba9876543210' });
+  picker.files = [file];
+  picker.dispatch('change');
+  await settle();
+  assert.deepEqual(kinds(), ['paragraph'], 'added a picture that was picked for another session');
+  assert.equal(sent.length, before);
+  editor.dispose();
+}
+
+// 9. In a native shell every request goes over its channel, which keeps the body.
+{
+  const carried = [];
+  let release = () => {};
+  window.__gofastr_transport = async (url, opts) => {
+    const call = { url, opts, json: typeof opts.body === 'string' ? JSON.parse(opts.body) : null };
+    carried.push(call);
+    if (url === '/_blockeditor/save') return { ok: true, status: 200, type: 'basic', headers: ours, json: async () => ({ ok: true }) };
+    if (call.json && call.json.cancel) return { ok: true, status: 200, headers: pictureMark, text: async () => '{"ok":true}' };
+    if (call.json) return { ok: true, status: 200, headers: pictureMark, blob: async () => ({ size: 100 }) };
+    await new Promise(resolve => { release = resolve; });
+    return { ok: true, status: 200, headers: pictureMark, text: async () => JSON.stringify({ ok: true, address: '/files/sent.jpg' }) };
+  };
+  const stock = context.XMLHttpRequest;
+  context.XMLHttpRequest = function () { throw new Error('the shell loses the body of this request'); };
+  fetchCalls = [];
+  const { host, editor, kinds } = mountDoc({ id: 'doc-n', markdown: '![a](/files/a.png)\n\nText', saveSession: 'blk-0123456789abcdef', pictureSession: 'blu-0123456789abcdef' });
+  observers[observers.length - 1].show(find(host, 'data-gfw-be-picture'));
+  await settle();
+  assert.equal(find(host, 'data-gfw-be-picture')[0].attributes['data-state'], 'ready');
+  assert.deepEqual([carried[0].url, carried[0].json.address], ['/_blockeditor/picture', '/files/a.png']);
+  const picker = find(host, 'data-gfw-be-picture-file')[0];
+  const pick = () => {
+    find(host, 'data-insert-kind').find(n => n.attributes['data-insert-kind'] === 'picture').dispatch('click');
+    picker.files = [{ name: 'n.png', type: 'image/png', size: 9, width: 4, height: 4 }];
+    picker.dispatch('change');
+  };
+  pick();
+  await settle();
+  const upload = carried[carried.length - 1];
+  assert.deepEqual([upload.url, upload.opts.method, upload.opts.body.type, upload.opts.headers['Gofastr-Picture-Session']],
+    ['/_blockeditor/picture', 'POST', 'image/jpeg', 'blu-0123456789abcdef']);
+  // The channel does not tell how far an upload is, so the bar shows no number.
+  const bar = find(host, 'data-gfw-be-picture')[1].findAll(n => n.attributes.role === 'progressbar')[0];
+  assert.equal(bar.hidden, false);
+  assert.equal(bar.attributes['data-progress'], 'unknown');
+  assert.equal(bar.attributes['aria-valuenow'], undefined);
+  assert.equal(bar.attributes['aria-valuetext'], 'Sending');
+  release();
+  await settle();
+  assert.deepEqual(kinds(), ['picture', 'paragraph', 'picture']);
+  assert.equal(find(host, 'data-gfw-be-picture')[1].attributes['data-state'], 'ready');
+  // Cancel tells Go, since closing a request over the channel does not.
+  pick();
+  await settle();
+  const request = carried[carried.length - 1].opts.headers['Gofastr-Picture-Request'];
+  shownOnly(find(host, 'data-gfw-be-picture-cancel'))[0].dispatch('click');
+  const cancel = carried[carried.length - 1];
+  assert.deepEqual([cancel.url, cancel.json.cancel, cancel.json.request, cancel.json.session], ['/_blockeditor/picture', true, request, 'blu-0123456789abcdef']);
+  // Saves and their cancellation take the same way.
+  find(host, 'data-gfw-be-save')[0].dispatch('click');
+  await settle();
+  const save = carried.find(c => c.url === '/_blockeditor/save');
+  assert.equal(save.json.markdown, '![a](/files/a.png)\n\nText\n\n![](/files/sent.jpg)');
+  assert.equal(fetchCalls.length, 0, 'a request went past the shell');
+  editor.dispose();
+  delete window.__gofastr_transport;
+  context.XMLHttpRequest = stock;
+}
+console.log('WebView pictures and tables OK');
+})().catch(err => { console.error(err); process.exit(1); });
+`
+	output, err := runNode(t, node, harness)
+	if err != nil || !strings.Contains(string(output), "WebView pictures and tables OK") {
+		t.Fatalf("WebView pictures and tables: %v\n%s", err, output)
 	}
 }
