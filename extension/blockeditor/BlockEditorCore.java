@@ -41,6 +41,23 @@ final class BlockEditorCore {
     static final int MAX_TOOLBAR_ACTIONS = 8;
     static final int MAX_TOOLBAR_ACTION_LABEL_BYTES = 32;
     static final int MAX_TOOLBAR_ACTION_ICON_BYTES = 64;
+    static final int MAX_PICTURE_ADDRESS_BYTES = 2048;
+    static final int MAX_PICTURE_ALT_BYTES = 1024;
+    static final int MAX_PICTURE_TITLE_BYTES = 1024;
+    /** Either edge of a picture someone adds, and the bytes of its JPEG. */
+    static final int MAX_PICTURE_UPLOAD_DIMENSION = 2048;
+    static final int MAX_PICTURE_UPLOAD_BYTES = 4 * 1024 * 1024;
+    /** A picked file is read only below this size. */
+    static final int MAX_PICTURE_SOURCE_BYTES = 40 * 1024 * 1024;
+    /** Either edge of a picture as it is decoded for the screen. */
+    static final int MAX_PICTURE_SHOWN_DIMENSION = 2048;
+    /** Pictures that load at once, and what stays in memory when off screen. */
+    static final int MAX_PICTURE_LOADS = 4;
+    static final int MAX_PICTURES_KEPT = 24;
+    static final long MAX_PICTURE_BYTES_KEPT = 48L * 1024 * 1024;
+    static final int MAX_TABLE_ROWS = 200;
+    static final int MAX_TABLE_COLUMNS = 20;
+    static final int MAX_TABLE_CELL_BYTES = 2048;
 
     private BlockEditorCore() {}
 
@@ -49,6 +66,22 @@ final class BlockEditorCore {
         /** Saves the unsaved text of an editor that has closed. */
         String leave(String session, String revision, String title, String markdown);
         void cancel(String session);
+
+        /**
+         * Returns the bytes of a picture, a PNG, JPEG, GIF or WebP file. Throws with the
+         * message "none" when the app serves no picture for the address.
+         */
+        default byte[] loadPicture(String session, String request, String address) throws Exception {
+            throw new Exception("none");
+        }
+
+        /** Hands an added JPEG to the app and returns JSON with "ok", "address" and "alt". */
+        default String uploadPicture(String session, String request, String name, byte[] data) {
+            return "{\"ok\":false}";
+        }
+
+        /** Cancels the load or upload that request names. */
+        default void cancelPicture(String session, String request) {}
     }
 
     interface SaveCallback {
@@ -430,7 +463,7 @@ final class BlockEditorCore {
             int found = -1;
             for (int at = 0; at < next.size(); at++) {
                 Block block = next.get(at);
-                if ("divider".equals(block.kind) || old.contains(block)) continue;
+                if (!takesText(block.kind) || old.contains(block)) continue;
                 int like = likeness(text, block.storedText());
                 if (like > best || (like == best && like > 0 && Math.abs(at - index) < Math.abs(found - index))) {
                     best = like;
@@ -514,7 +547,7 @@ final class BlockEditorCore {
             target = Math.min(target, next.size() - 1);
             for (int d = 0; d < next.size(); d++) {
                 for (int at : new int[]{target - d, target + d}) {
-                    if (at >= 0 && at < next.size() && !"divider".equals(next.get(at).kind)) return at;
+                    if (at >= 0 && at < next.size() && takesText(next.get(at).kind)) return at;
                 }
             }
             return -1;
@@ -730,6 +763,8 @@ final class BlockEditorCore {
         final List<Token> tokens;
         final List<Trigger> triggers;
         final List<ToolbarAction> toolbarActions;
+        /** The token of the Go picture session, or "". */
+        final String pictureSession;
 
         DocumentData(
             String id,
@@ -759,6 +794,26 @@ final class BlockEditorCore {
             List<Token> tokens,
             List<Trigger> triggers,
             List<ToolbarAction> toolbarActions
+        ) {
+            this(id, title, subtitle, badge, markdown, readOnly, placeholder, saveSession, revision, autoSave, draft, tokens, triggers, toolbarActions, "");
+        }
+
+        DocumentData(
+            String id,
+            String title,
+            String subtitle,
+            String badge,
+            String markdown,
+            boolean readOnly,
+            String placeholder,
+            String saveSession,
+            String revision,
+            boolean autoSave,
+            Draft draft,
+            List<Token> tokens,
+            List<Trigger> triggers,
+            List<ToolbarAction> toolbarActions,
+            String pictureSession
         ) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("Invalid blockeditor document id");
@@ -791,6 +846,15 @@ final class BlockEditorCore {
             this.tokens = tokens == null ? Collections.emptyList() : tokens;
             this.triggers = safeTriggers;
             this.toolbarActions = safeToolbarActions;
+            this.pictureSession = pictureSession == null ? "" : pictureSession;
+            if (!this.pictureSession.isEmpty() && !isValidPictureSession(this.pictureSession)) {
+                throw new IllegalArgumentException("Invalid blockeditor pictureSession");
+            }
+        }
+
+        /** Whether people may add pictures: the session has an uploader. */
+        boolean canAddPictures() {
+            return !readOnly && pictureSession.startsWith("blu-");
         }
 
         boolean canSave() {
@@ -1643,6 +1707,7 @@ final class BlockEditorCore {
             }
 
             StringBuilder para = new StringBuilder(line);
+            int paraLines = 1;
             i++;
             while (i < lines.length) {
                 String next = lines[i];
@@ -1651,11 +1716,444 @@ final class BlockEditorCore {
                     break;
                 }
                 para.append('\n').append(next);
+                paraLines++;
                 i++;
             }
-            blocks.add(new Block("paragraph", para.toString(), false, ""));
+            String paraText = para.toString();
+            blocks.add(new Block(standaloneKind(paraText, paraLines), paraText, false, ""));
         }
         return blocks;
+    }
+
+    // ---- Pictures and tables ----
+
+    /** The parts of a picture block, with the backslash escapes of Markdown removed. */
+    static final class Picture {
+        final String alt;
+        final String address;
+        final String title;
+
+        Picture(String alt, String address, String title) {
+            this.alt = alt == null ? "" : alt;
+            this.address = address == null ? "" : address;
+            this.title = title == null ? "" : title;
+        }
+    }
+
+    /** Drops ASCII spaces and tabs from both ends, as every codec does here. */
+    static String trimBlank(String s) {
+        int start = 0;
+        int end = s.length();
+        while (start < end && (s.charAt(start) == ' ' || s.charAt(start) == '\t')) start++;
+        while (end > start && (s.charAt(end - 1) == ' ' || s.charAt(end - 1) == '\t')) end--;
+        return s.substring(start, end);
+    }
+
+    private static int skipBlank(String s, int i) {
+        while (i < s.length() && (s.charAt(i) == ' ' || s.charAt(i) == '\t')) i++;
+        return i;
+    }
+
+    private static boolean isAsciiPunct(char c) {
+        return (c >= '!' && c <= '/') || (c >= ':' && c <= '@') || (c >= '[' && c <= '`') || (c >= '{' && c <= '~');
+    }
+
+    private static String unescapeMarkdown(String s) {
+        if (s.indexOf('\\') < 0) return s;
+        StringBuilder out = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) == '\\' && i + 1 < s.length() && isAsciiPunct(s.charAt(i + 1))) i++;
+            out.append(s.charAt(i));
+        }
+        return out.toString();
+    }
+
+    private static void writeEscaped(StringBuilder out, String s, String special) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < 0x20 || c == 0x7f) c = ' ';
+            if (special.indexOf(c) >= 0) out.append('\\');
+            out.append(c);
+        }
+    }
+
+    /** Reads the Markdown of a picture that stands alone, or returns null. */
+    static Picture parsePicture(String text) {
+        String t = trimBlank(text == null ? "" : text);
+        if (!t.startsWith("![")) return null;
+        int n = t.length();
+        int i = 2;
+        for (int depth = 0; i < n; i++) {
+            char c = t.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '[') {
+                depth++;
+            } else if (c == ']') {
+                if (depth == 0) break;
+                depth--;
+            } else if (c < 0x20 && c != '\t') {
+                return null;
+            }
+        }
+        if (i + 1 >= n || t.charAt(i + 1) != '(') return null;
+        String alt = t.substring(2, i);
+        i = skipBlank(t, i + 2);
+        String address;
+        if (i < n && t.charAt(i) == '<') {
+            int start = i + 1;
+            for (i = start; i < n && t.charAt(i) != '>'; i++) {
+                char c = t.charAt(i);
+                if (c == '\\') i++;
+                else if (c == '<' || c < 0x20) return null;
+            }
+            if (i >= n) return null;
+            address = t.substring(start, i);
+            i++;
+        } else {
+            int start = i;
+            int depth = 0;
+            for (; i < n; i++) {
+                char c = t.charAt(i);
+                if (c == '\\') {
+                    i++;
+                } else if (c == '(') {
+                    depth++;
+                } else if (c == ')') {
+                    if (depth == 0) break;
+                    depth--;
+                } else if (c == ' ' || c == '\t') {
+                    break;
+                } else if (c < 0x20) {
+                    return null;
+                }
+            }
+            address = t.substring(start, Math.min(i, n));
+            if (depth != 0) return null;
+        }
+        int afterAddress = i;
+        i = skipBlank(t, i);
+        String title = "";
+        if (i < n && (t.charAt(i) == '"' || t.charAt(i) == '\'' || t.charAt(i) == '(')) {
+            if (i == afterAddress) return null;
+            char open = t.charAt(i);
+            char end = open == '(' ? ')' : open;
+            int start = i + 1;
+            for (i = start; i < n && t.charAt(i) != end; i++) {
+                char c = t.charAt(i);
+                if (c == '\\') i++;
+                else if ((open == '(' && c == '(') || (c < 0x20 && c != '\t')) return null;
+            }
+            if (i >= n) return null;
+            title = t.substring(start, i);
+            i = skipBlank(t, i + 1);
+        }
+        if (i != n - 1 || t.charAt(i) != ')') return null;
+        Picture p = new Picture(unescapeMarkdown(alt), unescapeMarkdown(address), unescapeMarkdown(title));
+        if (p.address.isEmpty() || utf8Len(p.address) > MAX_PICTURE_ADDRESS_BYTES
+            || utf8Len(p.alt) > MAX_PICTURE_ALT_BYTES || utf8Len(p.title) > MAX_PICTURE_TITLE_BYTES) {
+            return null;
+        }
+        return p;
+    }
+
+    /** Writes a picture in its clean form. */
+    static String renderPicture(Picture p) {
+        StringBuilder out = new StringBuilder("![");
+        writeEscaped(out, p.alt, "\\[]");
+        out.append("](");
+        boolean angled = p.address.isEmpty();
+        for (int i = 0; i < p.address.length() && !angled; i++) {
+            angled = " \t()<>\r\n".indexOf(p.address.charAt(i)) >= 0;
+        }
+        if (angled) {
+            out.append('<');
+            writeEscaped(out, p.address, "\\<>");
+            out.append('>');
+        } else {
+            writeEscaped(out, p.address, "\\");
+        }
+        if (!p.title.isEmpty()) {
+            out.append(" \"");
+            writeEscaped(out, p.title, "\\\"");
+            out.append('"');
+        }
+        return out.append(')').toString();
+    }
+
+    /** The cells of a table block. Header, align and every row have the same length. */
+    static final class Table {
+        final List<String> header;
+        /** "", "left", "center" or "right" per column. */
+        final List<String> align;
+        final List<List<String>> rows;
+
+        Table(List<String> header, List<String> align, List<List<String>> rows) {
+            this.header = header;
+            this.align = align;
+            this.rows = rows;
+        }
+
+        int columns() {
+            return header.size();
+        }
+
+        /** The text of a cell. Row 0 is the header. */
+        String cell(int row, int column) {
+            return row == 0 ? header.get(column) : rows.get(row - 1).get(column);
+        }
+
+        void setCell(int row, int column, String text) {
+            if (row == 0) header.set(column, text);
+            else rows.get(row - 1).set(column, text);
+        }
+
+        boolean addRow(int at) {
+            if (rows.size() + 1 >= MAX_TABLE_ROWS) return false;
+            rows.add(Math.max(0, Math.min(at, rows.size())), new ArrayList<>(Collections.nCopies(columns(), "")));
+            return true;
+        }
+
+        boolean deleteRow(int row) {
+            if (row < 1 || row > rows.size()) return false;
+            rows.remove(row - 1);
+            return true;
+        }
+
+        boolean addColumn(int at) {
+            if (columns() >= MAX_TABLE_COLUMNS) return false;
+            int to = Math.max(0, Math.min(at, columns()));
+            header.add(to, "");
+            align.add(to, "");
+            for (List<String> row : rows) row.add(to, "");
+            return true;
+        }
+
+        boolean deleteColumn(int column) {
+            if (columns() <= 1 || column < 0 || column >= columns()) return false;
+            header.remove(column);
+            align.remove(column);
+            for (List<String> row : rows) row.remove(column);
+            return true;
+        }
+
+        /** What a screen reader says for a cell: its place and the name of its column. */
+        String cellLabel(int row, int column) {
+            if (row == 0) return "Column " + (column + 1) + " header";
+            String name = header.get(column);
+            return "Row " + (row + 1) + ", column " + (column + 1) + (name.isEmpty() ? "" : ", " + name);
+        }
+    }
+
+    /** Cuts a table row at its pipes. A backslash keeps the character after it. */
+    private static boolean splitTableRow(String line, List<String> cells) {
+        String t = trimBlank(line);
+        boolean piped = false;
+        if (t.startsWith("|")) {
+            t = t.substring(1);
+            piped = true;
+        }
+        int start = 0;
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (c == '\\') {
+                i++;
+            } else if (c == '|') {
+                cells.add(trimBlank(t.substring(start, i)).replace("\\|", "|"));
+                start = i + 1;
+                piped = true;
+            }
+        }
+        String rest = t.substring(start);
+        if (!trimBlank(rest).isEmpty() || cells.isEmpty()) cells.add(trimBlank(rest).replace("\\|", "|"));
+        return piped;
+    }
+
+    private static final Pattern TABLE_MARK = Pattern.compile("^(:?)-+(:?)$");
+
+    /** Reads the Markdown of a pipe table within the bounds, or returns null. */
+    static Table parseTable(String text) {
+        String[] lines = (text == null ? "" : text).split("\n", -1);
+        if (lines.length < 2 || lines.length - 1 > MAX_TABLE_ROWS) return null;
+        List<String> header = new ArrayList<>();
+        List<String> marks = new ArrayList<>();
+        boolean headPiped = splitTableRow(lines[0], header);
+        boolean markPiped = splitTableRow(lines[1], marks);
+        if (!headPiped || !markPiped || header.size() != marks.size()) return null;
+        List<String> align = new ArrayList<>();
+        for (String mark : marks) {
+            Matcher m = TABLE_MARK.matcher(mark);
+            if (!m.matches()) return null;
+            boolean left = !m.group(1).isEmpty();
+            boolean right = !m.group(2).isEmpty();
+            align.add(left && right ? "center" : left ? "left" : right ? "right" : "");
+        }
+        List<List<String>> rows = new ArrayList<>();
+        int width = header.size();
+        for (int i = 2; i < lines.length; i++) {
+            List<String> row = new ArrayList<>();
+            splitTableRow(lines[i], row);
+            rows.add(row);
+            width = Math.max(width, row.size());
+        }
+        if (width > MAX_TABLE_COLUMNS) return null;
+        while (header.size() < width) header.add("");
+        while (align.size() < width) align.add("");
+        for (String cell : header) if (utf8Len(cell) > MAX_TABLE_CELL_BYTES) return null;
+        for (List<String> row : rows) {
+            while (row.size() < width) row.add("");
+            for (String cell : row) if (utf8Len(cell) > MAX_TABLE_CELL_BYTES) return null;
+        }
+        return new Table(header, align, rows);
+    }
+
+    private static void writeTableRow(StringBuilder out, List<String> cells, int width) {
+        out.append('|');
+        for (int i = 0; i < width; i++) {
+            out.append(' ');
+            if (i < cells.size()) {
+                String cell = trimBlank(cells.get(i).replace("\r\n", " ").replace('\n', ' ').replace('\r', ' '));
+                int slashes = 0;
+                for (int k = 0; k < cell.length(); k++) {
+                    char c = cell.charAt(k);
+                    if (c == '|' && slashes % 2 == 0) out.append('\\');
+                    slashes = c == '\\' ? slashes + 1 : 0;
+                    out.append(c);
+                }
+            }
+            out.append(" |");
+        }
+    }
+
+    /** Writes a table in its clean form. */
+    static String renderTable(Table table) {
+        int width = table.header.size();
+        for (List<String> row : table.rows) width = Math.max(width, row.size());
+        if (width == 0) return "";
+        StringBuilder out = new StringBuilder();
+        writeTableRow(out, table.header, width);
+        out.append("\n|");
+        for (int i = 0; i < width; i++) {
+            String a = i < table.align.size() ? table.align.get(i) : "";
+            out.append(' ').append("left".equals(a) ? ":---" : "center".equals(a) ? ":---:" : "right".equals(a) ? "---:" : "---").append(" |");
+        }
+        for (List<String> row : table.rows) {
+            out.append('\n');
+            writeTableRow(out, row, width);
+        }
+        return out.toString();
+    }
+
+    /** The Markdown of the empty table a person inserts: three columns, a header and two rows. */
+    static String newTable() {
+        List<List<String>> rows = new ArrayList<>();
+        for (int i = 0; i < 2; i++) rows.add(new ArrayList<>(Collections.nCopies(3, "")));
+        return renderTable(new Table(new ArrayList<>(Collections.nCopies(3, "")), new ArrayList<>(Collections.nCopies(3, "")), rows));
+    }
+
+    /** A picture or a table keeps its Markdown as its text, so a block nobody edits is stored unchanged. */
+    private static String standaloneKind(String text, int lines) {
+        if (lines == 1) return parsePicture(text) != null ? "picture" : "paragraph";
+        return parseTable(text) != null ? "table" : "paragraph";
+    }
+
+    /** Whether a block has a text field of its own. */
+    static boolean takesText(String kind) {
+        return !"divider".equals(kind) && !"picture".equals(kind) && !"table".equals(kind);
+    }
+
+    static boolean isValidPictureSession(String session) {
+        return session != null && session.length() > 4 && (session.startsWith("blp-") || session.startsWith("blu-")) && isSafeToken(session);
+    }
+
+    /** How much smaller to decode a picture so that neither edge is over limit: 1, 2, 4 and so on. */
+    static int sampleSize(int width, int height, int limit) {
+        int sample = 1;
+        while (limit > 0 && (width / sample > limit || height / sample > limit) && sample < 1024) sample *= 2;
+        return sample;
+    }
+
+    /** The size of a picture shrunk to fit limit on its longer edge. It is never enlarged. */
+    static int[] fitWithin(int width, int height, int limit) {
+        int longer = Math.max(width, height);
+        if (longer <= limit || longer <= 0) return new int[] {Math.max(1, width), Math.max(1, height)};
+        return new int[] {
+            Math.max(1, Math.round(width * (float) limit / longer)), Math.max(1, Math.round(height * (float) limit / longer))
+        };
+    }
+
+    /** A plain file name ending in ".jpg" for a picked picture. */
+    static String pictureName(String name) {
+        String raw = name == null ? "" : name;
+        int dot = raw.lastIndexOf('.');
+        if (dot >= 0) raw = raw.substring(0, dot);
+        StringBuilder stem = new StringBuilder();
+        for (int i = 0; i < raw.length() && stem.length() < 80; i++) {
+            char c = raw.charAt(i);
+            stem.append(c < 0x20 || c == 0x7f || c == '/' || c == '\\' || c == ':' || Character.isSurrogate(c) ? ' ' : c);
+        }
+        String clean = stem.toString().trim();
+        return (clean.isEmpty() || clean.startsWith(".") ? "picture" : clean) + ".jpg";
+    }
+
+    /**
+     * Which pictures stay in memory. Those on screen always do. Of the others
+     * the ones used longest ago go first once more than maxCount or maxBytes
+     * are kept. Use it from one thread.
+     */
+    static final class PictureMemory<T> {
+        private final int maxCount;
+        private final long maxBytes;
+        private final LinkedHashMap<String, T> kept = new LinkedHashMap<>(16, 0.75f, true);
+        private final Map<String, Long> sizes = new LinkedHashMap<>();
+        private long bytes;
+
+        PictureMemory(int maxCount, long maxBytes) {
+            this.maxCount = maxCount;
+            this.maxBytes = maxBytes;
+        }
+
+        T get(String address) {
+            return kept.get(address);
+        }
+
+        int size() {
+            return kept.size();
+        }
+
+        long bytes() {
+            return bytes;
+        }
+
+        /** Keeps a picture and returns the addresses dropped to make room. */
+        List<String> put(String address, T picture, long size, Set<String> onScreen) {
+            remove(address);
+            kept.put(address, picture);
+            sizes.put(address, size);
+            bytes += size;
+            return trim(onScreen);
+        }
+
+        List<String> trim(Set<String> onScreen) {
+            List<String> dropped = new ArrayList<>();
+            for (String address : new ArrayList<>(kept.keySet())) {
+                if (kept.size() <= maxCount && bytes <= maxBytes) break;
+                if (onScreen != null && onScreen.contains(address)) continue;
+                remove(address);
+                dropped.add(address);
+            }
+            return dropped;
+        }
+
+        void remove(String address) {
+            if (kept.remove(address) != null) bytes -= sizes.remove(address);
+        }
+
+        void clear() {
+            kept.clear();
+            sizes.clear();
+            bytes = 0;
+        }
     }
 
     static String renderMarkdown(List<Block> blocks) {
