@@ -1687,9 +1687,12 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             return
         }
         guard core.beginShare(deviceCanShare: GofastrRTCScreenCapture.isAvailable) else { return }
+        // The system's question makes the app inactive for a moment.
+        core.setAwaitingSystemPermission(true)
         updateChrome()
         screenCapture.start { [weak self] started in
             guard let self, !self.core.disposed else { return }
+            self.core.setAwaitingSystemPermission(false)
             guard started, self.core.shareStarted() else {
                 let refused = self.core.sharePending
                 self.screenCapture.stop()
