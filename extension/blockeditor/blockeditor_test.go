@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -19,6 +22,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
@@ -2805,5 +2809,622 @@ instance.dispose();
 `
 	if output, err := runNode(t, node, harness); err != nil {
 		t.Fatalf("WebView triggers/actions/tokens test: %v\n%s", err, output)
+	}
+}
+
+// codecVectors is Markdown every codec must read and write the same way. The
+// Java, JavaScript and Swift suites compare their own description of each
+// entry with the one describeMarkdown gives.
+var codecVectors = func() []string {
+	wide := "|" + strings.Repeat(" h |", blockeditor.MaxTableColumns+1) + "\n|" + strings.Repeat("---|", blockeditor.MaxTableColumns+1)
+	tall := "| a |\n|---|" + strings.Repeat("\n| r |", blockeditor.MaxTableRows)
+	return []string{
+		"![alt](a.png)",
+		"![alt](a.png \"Title\")",
+		"![alt](a.png 'Title')",
+		"![alt](a.png (Title))",
+		"![a \\[b\\] c](<my pic (1).png> \"T \\\"q\\\"\")",
+		"![a [b] c](x(y)z)",
+		"  ![lead](x.png)\t ",
+		"![](x.png)",
+		"![caf\u00e9 \U0001F600](https://example.test/\u56fe.png?a=1&b=2#frag)",
+		"![a](b\\)c)",
+		"![a\\\\](b)",
+		"![a](<b\\>c> 'it\\'s')",
+		"See ![i](x.png) here",
+		"![a](x.png) ![b](y.png)",
+		"![a](x.png)\nwith a caption",
+		"- ![a](b)\n\n> ![a](b)\n\n1. ![a](b)\n\n- [ ] ![a](b)",
+		"![a]()",
+		"![a](b",
+		"![a] (b)",
+		"![a](b \"t)",
+		"![a](<b)",
+		"![a](b)c",
+		"![a](b \"t\"x)",
+		"![a](<b>\"t\")",
+		"![a](b c)",
+		"![a](b (t(u)))",
+		"![",
+		"!",
+		"![a](b\\",
+		"![a](" + strings.Repeat("x", blockeditor.MaxPictureAddressBytes) + ")",
+		"![a](" + strings.Repeat("x", blockeditor.MaxPictureAddressBytes+1) + ")",
+		"![" + strings.Repeat("\u00e9", blockeditor.MaxPictureAltBytes/2+1) + "](b)",
+		"| a | b |\n|---|---|\n| 1 | 2 |",
+		"a | b\n--- | ---\n1 | 2",
+		"| Left | Mid | Right | None |\n|:--|:-:|--:|---|\n| l | m | r | n |",
+		"| a \\| b | `c\\|d` |\n|---|---|\n| `x|y` | z |",
+		"| a | b | c |\n|---|---|---|\n| 1 |\n| 1 | 2 | 3 | 4 | 5 |\nno pipes here",
+		"|a|\n|-|\n|b|",
+		"| a | b |\n|---|---|",
+		"intro\n| a | b |\n|---|---|\n| 1 | 2 |",
+		"| a | b |\n|---|\n| 1 | 2 |",
+		"| a | b |\n|---|-x-|\n| 1 | 2 |",
+		"| a | b |\n| 1 | 2 |",
+		"a\n:-:",
+		"| a\\\\| b |\n|---|---|\n| c\\\\\\| d | e |",
+		"| caf\u00e9 | \u56fe |\n|---|---|\n| \U0001F600 | ![p](q.png \"t\") |",
+		"|  |  |\n|---|---|\n|  |  |",
+		"\t| a\t|\tb |\n\t|---|---|\n\t| 1 | 2 |",
+		"| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n",
+		"| a | b |\n| --- | --- |\n| 1 | 2 |\n\n| c |\n| :---: |\n| 3 |",
+		"| a | b \\\n|---|---|\n| 1 | 2 \\",
+		"|\n|",
+		"||\n||",
+		"|-|\n|-|",
+		"|:|\n|:|",
+		"| a |\n|---|\n| " + strings.Repeat("c", blockeditor.MaxTableCellBytes) + " |",
+		"| a |\n|---|\n| " + strings.Repeat("c", blockeditor.MaxTableCellBytes+1) + " |",
+		wide,
+		tall,
+		tall + "\n| one more |",
+		"# Title\n\n![hero](hero.png)\n\nText\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n- item\n\n```\n![code](c.png)\n\n| x | y |\n|---|---|\n```\n\n---\n\n![last](z.png \"end\")",
+		"> | a | b |\n> |---|---|\n\n- | a | b |\n\n![a](b)\n![c](d)",
+	}
+}()
+
+// describeMarkdown tells what a codec made of Markdown: every block, the
+// parts of every picture and table with their clean form, and the saved text.
+func describeMarkdown(markdown string) string {
+	const unit, record, cell, row = "\x1f", "\x1e", "\x1d", "\x1c"
+	var b strings.Builder
+	blocks := blockeditor.ParseMarkdown(markdown)
+	for _, block := range blocks {
+		b.WriteString("B" + unit + block.Kind + unit + block.Text + record)
+		if p, ok := blockeditor.ParsePicture(block.Text); ok && block.Kind == blockeditor.KindPicture {
+			b.WriteString("P" + unit + p.Alt + unit + p.Address + unit + p.Title + unit + blockeditor.RenderPicture(p) + record)
+		}
+		if tb, ok := blockeditor.ParseTable(block.Text); ok && block.Kind == blockeditor.KindTable {
+			rows := make([]string, len(tb.Rows))
+			for i, r := range tb.Rows {
+				rows[i] = strings.Join(r, cell)
+			}
+			b.WriteString("T" + unit + strings.Join(tb.Header, cell) + unit + strings.Join(tb.Align, cell) + unit + strings.Join(rows, row) + unit + blockeditor.RenderTable(tb) + record)
+		}
+	}
+	return b.String() + "R" + unit + blockeditor.RenderMarkdown(blocks)
+}
+
+// vectorLiterals writes every vector and its description as string literals
+// of another language. escape writes one character outside printable ASCII.
+func vectorLiterals(open, between, end string, escape func(rune) string) string {
+	quote := func(s string) string {
+		var b strings.Builder
+		b.WriteByte('"')
+		for _, r := range s {
+			switch {
+			case r == '"' || r == '\\':
+				b.WriteString(`\` + string(r))
+			case r == '$':
+				b.WriteString(escape(r))
+			case r >= 0x20 && r < 0x7f:
+				b.WriteRune(r)
+			default:
+				b.WriteString(escape(r))
+			}
+		}
+		return b.String() + `"`
+	}
+	var b strings.Builder
+	for _, v := range codecVectors {
+		b.WriteString(open + quote(v) + between + quote(describeMarkdown(v)) + end + "\n")
+	}
+	return b.String()
+}
+
+func utf16Escape(r rune) string {
+	if r > 0xffff {
+		r -= 0x10000
+		return fmt.Sprintf(`\u%04x\u%04x`, 0xd800+(r>>10), 0xdc00+(r&0x3ff))
+	}
+	return fmt.Sprintf(`\u%04x`, r)
+}
+
+func TestPictureAndTableBlocks(t *testing.T) {
+	kinds := func(markdown string) string {
+		var out []string
+		for _, b := range blockeditor.ParseMarkdown(markdown) {
+			out = append(out, b.Kind)
+		}
+		return strings.Join(out, " ")
+	}
+	for markdown, want := range map[string]string{
+		"![alt](a.png)":                                  "picture",
+		"![alt](a.png \"t\")":                            "picture",
+		"text ![alt](a.png)":                             "paragraph",
+		"![alt](a.png)\nmore":                            "paragraph",
+		"- ![alt](a.png)":                                "bullet",
+		"> ![alt](a.png)":                                "quote",
+		"| a |\n|---|\n| ![alt](a.png) |":                "table",
+		"a | b\n--|--":                                   "table",
+		"text\n| a | b |\n|---|---|":                     "paragraph",
+		"| a | b |\n|---|":                               "paragraph",
+		"![one](1.png)\n\n| a |\n|---|\n\n![two](2.png)": "picture table picture",
+		"```\n![alt](a.png)\n| a |\n|---|\n```":          "code",
+		"![a](" + strings.Repeat("x", 2049) + ")":        "paragraph",
+		"|" + strings.Repeat("a|", 21) + "\n|" + strings.Repeat("-|", 21): "paragraph",
+	} {
+		if got := kinds(markdown); got != want {
+			t.Errorf("kinds of %q = %q, want %q", markdown, got, want)
+		}
+	}
+	for text, want := range map[string]blockeditor.Picture{
+		`![alt](a.png)`:                             {Alt: "alt", Address: "a.png"},
+		`![a \[b\]](<my pic.png> 'it\'s')`:          {Alt: "a [b]", Address: "my pic.png", Title: "it's"},
+		`![a [b] c](x(y)z "T")`:                     {Alt: "a [b] c", Address: "x(y)z", Title: "T"},
+		`![](https://example.test/p.jpg?x=1 (hey))`: {Address: "https://example.test/p.jpg?x=1", Title: "hey"},
+	} {
+		got, ok := blockeditor.ParsePicture(text)
+		if !ok || got != want {
+			t.Errorf("ParsePicture(%q) = %+v, %v, want %+v", text, got, ok, want)
+		}
+		again, ok := blockeditor.ParsePicture(blockeditor.RenderPicture(got))
+		mustErrLogIf(t, !ok || again != got, "clean form of %q reads back as %+v", text, again)
+	}
+	if got := blockeditor.RenderPicture(blockeditor.Picture{Alt: "a]b\nc", Address: "my (1).png", Title: `say "hi"`}); got != `![a\]b c](<my (1).png> "say \"hi\"")` {
+		t.Errorf("RenderPicture = %s", got)
+	}
+	table, ok := blockeditor.ParseTable("Name | Qty | Note\n:-- | --: | :-:\nApples \\| pears | 2\n`a\\|b` | 3 | x | extra")
+	want := blockeditor.Table{
+		Header: []string{"Name", "Qty", "Note", ""},
+		Align:  []string{blockeditor.AlignLeft, blockeditor.AlignRight, blockeditor.AlignCenter, blockeditor.AlignNone},
+		Rows:   [][]string{{"Apples | pears", "2", "", ""}, {"`a|b`", "3", "x", "extra"}},
+	}
+	if !ok || !reflect.DeepEqual(table, want) {
+		t.Fatalf("ParseTable = %+v, %v", table, ok)
+	}
+	clean := "| Name | Qty | Note |  |\n| :--- | ---: | :---: | --- |\n| Apples \\| pears | 2 |  |  |\n| `a\\|b` | 3 | x | extra |"
+	if got := blockeditor.RenderTable(table); got != clean {
+		t.Fatalf("RenderTable =\n%s\nwant\n%s", got, clean)
+	}
+	if again, ok := blockeditor.ParseTable(clean); !ok || !reflect.DeepEqual(again, table) {
+		t.Fatalf("clean table reads back as %+v", again)
+	}
+	if got := blockeditor.RenderTable(blockeditor.Table{Header: []string{"a\nb", `c\|d`, `e\`}, Rows: [][]string{{"x"}}}); got != "| a b | c\\|d | e\\ |\n| --- | --- | --- |\n| x |  |  |" {
+		t.Fatalf("RenderTable of odd cells = %q", got)
+	}
+	// Untouched pictures and tables are stored byte for byte, whatever their form.
+	for _, source := range []string{
+		"![a \\[b\\]](<x y.png>   'T')", "a|b\n-|-\n1|2|3\nrest",
+		"|  a  |  b  |\n|:-:|--:|\n| `x\\|y` |", "Intro\n\n![p](q)\n\nOutro\n\n| h |\n|---|\n\n- ![in](list.png)",
+	} {
+		if got := blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(source)); got != strings.TrimSpace(source) {
+			t.Errorf("saved %q as %q", source, got)
+		}
+	}
+	for name, block := range map[string]blockeditor.ContentBlock{
+		"text as picture":  {Kind: blockeditor.KindPicture, Text: "words"},
+		"two line picture": {Kind: blockeditor.KindPicture, Text: "![a](b)\n"},
+		"text as table":    {Kind: blockeditor.KindTable, Text: "| a |"},
+		"checked picture":  {Kind: blockeditor.KindPicture, Text: "![a](b)", Checked: true},
+	} {
+		mustErrLogIf(t, blockeditor.ValidateBlock(block) == nil, "%s: accepted", name)
+	}
+	mustErr(t, blockeditor.ValidateBlocks([]blockeditor.ContentBlock{{Kind: blockeditor.KindPicture, Text: "![a](b)"}, {Kind: blockeditor.KindTable, Text: "|a|\n|-|"}}))
+	// MaxBlocks counts a table as one block, as the paragraph it was before.
+	many := strings.Repeat("| a |\n|---|\n| b |\n\n", blockeditor.MaxBlocks)
+	mustErr(t, blockeditor.Validate(blockeditor.Document{ID: "doc", Markdown: many}))
+	mustErrIf(t, blockeditor.Validate(blockeditor.Document{ID: "doc", Markdown: many + "![a](b)"}) == nil, "accepted a block over MaxBlocks")
+	for _, v := range codecVectors {
+		first := blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(v))
+		mustErrLogIf(t, blockeditor.RenderMarkdown(blockeditor.ParseMarkdown(first)) != first, "vector %q is not stable", v)
+	}
+}
+
+func FuzzMarkdownKeepsText(f *testing.F) {
+	for _, v := range codecVectors {
+		f.Add(v)
+	}
+	f.Add("# T\n\ntext\n\n* [x] done\n1. one\n> q\n\n```go\ncode\n```\n___")
+	f.Fuzz(func(t *testing.T, markdown string) {
+		blocks := blockeditor.ParseMarkdown(markdown)
+		saved := blockeditor.RenderMarkdown(blocks)
+		// Earlier versions knew pictures and tables as paragraphs. Their text
+		// must be stored as those versions stored it.
+		older := slices.Clone(blocks)
+		for i, block := range older {
+			switch block.Kind {
+			case blockeditor.KindPicture:
+				p, ok := blockeditor.ParsePicture(block.Text)
+				again, _ := blockeditor.ParsePicture(blockeditor.RenderPicture(p))
+				if !ok || again != p || strings.Contains(block.Text, "\n") {
+					t.Fatalf("picture %q: %+v reads back as %+v", block.Text, p, again)
+				}
+			case blockeditor.KindTable:
+				tb, ok := blockeditor.ParseTable(block.Text)
+				again, stable := blockeditor.ParseTable(blockeditor.RenderTable(tb))
+				if !ok || !stable || !reflect.DeepEqual(again, tb) {
+					t.Fatalf("table %q: %+v reads back as %+v", block.Text, tb, again)
+				}
+			default:
+				continue
+			}
+			if !strings.Contains(saved, strings.TrimSpace(block.Text)) {
+				t.Fatalf("%s %q is not in the saved text %q", block.Kind, block.Text, saved)
+			}
+			older[i].Kind = blockeditor.KindParagraph
+		}
+		if was := blockeditor.RenderMarkdown(older); was != saved {
+			t.Fatalf("saved %q, earlier versions saved %q", saved, was)
+		}
+		if !utf8.ValidString(markdown) {
+			return
+		}
+		reread := blockeditor.ParseMarkdown(saved)
+		if again := blockeditor.RenderMarkdown(reread); again != saved {
+			t.Fatalf("a second save changed %q to %q", saved, again)
+		}
+		pictures := func(blocks []blockeditor.ContentBlock) (n int) {
+			for _, b := range blocks {
+				if b.Kind == blockeditor.KindPicture || b.Kind == blockeditor.KindTable {
+					n++
+				}
+			}
+			return n
+		}
+		if pictures(reread) < pictures(blocks) {
+			t.Fatalf("%q lost a picture or table when saved as %q", markdown, saved)
+		}
+	})
+}
+
+// testJPEG draws a JPEG and puts an Exif segment with a location in front.
+func testJPEG(tb testing.TB, width, height int) []byte {
+	tb.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i * 7)
+	}
+	var buf bytes.Buffer
+	mustErr(tb, jpeg.Encode(&buf, img, nil))
+	exif := append([]byte("Exif\x00\x00GPSLatitude 52.5"), make([]byte, 8)...)
+	comment := []byte("taken at home")
+	segment := func(marker byte, body []byte) []byte {
+		return append([]byte{0xff, marker, byte((len(body) + 2) >> 8), byte(len(body) + 2)}, body...)
+	}
+	out := append([]byte{0xff, 0xd8}, segment(0xe1, exif)...)
+	out = append(out, segment(0xfe, comment)...)
+	return append(out, buf.Bytes()[2:]...)
+}
+
+func testPNG(tb testing.TB, width, height int) []byte {
+	tb.Helper()
+	var buf bytes.Buffer
+	mustErr(tb, png.Encode(&buf, image.NewGray(image.Rect(0, 0, width, height))))
+	return buf.Bytes()
+}
+
+func TestPictureSessions(t *testing.T) {
+	small := testPNG(t, 4, 3)
+	var mu sync.Mutex
+	var asked []blockeditor.PictureRequest
+	var got blockeditor.PictureUpload
+	held, release := make(chan struct{}, 16), make(chan struct{})
+	pictures := blockeditor.Pictures{
+		Load: func(ctx context.Context, req blockeditor.PictureRequest) (blockeditor.PictureData, error) {
+			mu.Lock()
+			asked = append(asked, req)
+			mu.Unlock()
+			switch req.Address {
+			case "/files/a.png":
+				return blockeditor.PictureData{Data: small, MediaType: "image/png"}, nil
+			case "/files/untyped":
+				return blockeditor.PictureData{Data: testJPEG(t, 8, 8)}, nil
+			case "/files/lying.png":
+				return blockeditor.PictureData{Data: testJPEG(t, 8, 8), MediaType: "image/png"}, nil
+			case "/files/page.svg":
+				return blockeditor.PictureData{Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`), MediaType: "image/svg+xml"}, nil
+			case "/files/huge.png":
+				return blockeditor.PictureData{Data: []byte("GIF89a\x40\x1f\x70\x17\x00\x00\x00")}, nil
+			case "/files/heavy.png":
+				return blockeditor.PictureData{Data: append(slices.Clone(small), make([]byte, blockeditor.MaxPictureBytes)...)}, nil
+			case "/files/slow.png":
+				held <- struct{}{}
+				select {
+				case <-ctx.Done():
+					return blockeditor.PictureData{}, ctx.Err()
+				case <-release:
+					return blockeditor.PictureData{Data: small}, nil
+				}
+			case "/files/down.png":
+				return blockeditor.PictureData{}, errors.New("token abc123 rejected by https://internal.example")
+			}
+			return blockeditor.PictureData{}, blockeditor.ErrNoPicture
+		},
+		Upload: func(ctx context.Context, upload blockeditor.PictureUpload) (blockeditor.UploadedPicture, error) {
+			mu.Lock()
+			got = upload
+			mu.Unlock()
+			switch upload.Name {
+			case "refused.jpg":
+				return blockeditor.UploadedPicture{}, errors.New("quota of user 7 exceeded")
+			case "broken.jpg":
+				return blockeditor.UploadedPicture{Address: "two\nlines"}, nil
+			case "slow.jpg":
+				held <- struct{}{}
+				<-ctx.Done()
+				return blockeditor.UploadedPicture{}, ctx.Err()
+			}
+			return blockeditor.UploadedPicture{Address: "/files/new 1.jpg", Alt: "A photo"}, nil
+		},
+	}
+	session, closePictures, err := blockeditor.RegisterPictures("doc-pics", pictures)
+	mustErr(t, err)
+	defer closePictures()
+	mustErrIf(t, !strings.HasPrefix(session, "blu-"), "session with uploader = %q", session)
+	mustErr(t, blockeditor.Validate(blockeditor.Document{ID: "doc-pics", PictureSession: session}))
+	mustErrIf(t, blockeditor.Validate(blockeditor.Document{ID: "doc-pics", PictureSession: "https://example.test/x"}) == nil, "accepted a URL as pictureSession")
+	if _, _, err := blockeditor.RegisterPictures("doc", blockeditor.Pictures{}); err == nil {
+		t.Fatal("registered a session without functions")
+	}
+
+	if p, err := blockeditor.LoadPicture(session, "r1", "/files/a.png"); err != nil || p.MediaType != "image/png" || !bytes.Equal(p.Data, small) {
+		t.Fatalf("load = %v %q", err, p.MediaType)
+	}
+	mustErrIf(t, len(asked) != 1 || asked[0].DocumentID != "doc-pics" || asked[0].Session != session, "loader got %+v", asked)
+	if p, err := blockeditor.LoadPicture(session, "r2", "/files/untyped"); err != nil || p.MediaType != "image/jpeg" {
+		t.Fatalf("untyped load = %v %q", err, p.MediaType)
+	}
+	if _, err := blockeditor.LoadPicture(session, "r3", "https://tracker.example/pixel.gif"); !errors.Is(err, blockeditor.ErrNoPicture) {
+		t.Fatalf("address without a picture: %v", err)
+	}
+	for address, want := range map[string]string{
+		"/files/lying.png": "not of its media type", "/files/page.svg": "not a PNG, JPEG, GIF or WebP",
+		"/files/huge.png": "too many pixels", "/files/heavy.png": "too large", "/files/down.png": "could not be loaded",
+		"two\nlines": "invalid picture address", strings.Repeat("a", blockeditor.MaxPictureAddressBytes+1): "invalid picture address",
+	} {
+		_, err := blockeditor.LoadPicture(session, "r4", address)
+		if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "abc123") {
+			t.Errorf("load %.20q: %v, want %q", address, err, want)
+		}
+	}
+	if _, err := blockeditor.LoadPicture("blp-unknown", "r5", "/files/a.png"); err == nil {
+		t.Fatal("loaded from an unknown session")
+	}
+	loadOnly, closeLoadOnly, err := blockeditor.RegisterPictures("doc-pics", blockeditor.Pictures{Load: pictures.Load})
+	mustErr(t, err)
+	defer closeLoadOnly()
+	mustErrIf(t, !strings.HasPrefix(loadOnly, "blp-"), "session without uploader = %q", loadOnly)
+	if res := blockeditor.UploadPicture(loadOnly, "u0", "a.jpg", testJPEG(t, 8, 8)); !strings.Contains(res, "takes no pictures") {
+		t.Fatalf("upload without uploader = %s", res)
+	}
+
+	// Loads over MaxPictureLoads wait, and a cancelled one never reaches the loader.
+	done := make(chan error, blockeditor.MaxPictureLoads+1)
+	for i := range blockeditor.MaxPictureLoads + 1 {
+		go func() {
+			_, err := blockeditor.LoadPicture(session, "slow"+strconv.Itoa(i), "/files/slow.png")
+			done <- err
+		}()
+	}
+	for range blockeditor.MaxPictureLoads {
+		<-held
+	}
+	time.Sleep(20 * time.Millisecond)
+	mustErrIf(t, len(held) != 0, "more than MaxPictureLoads ran at once")
+	if _, err := blockeditor.LoadPicture(session, "slow0", "/files/a.png"); err == nil {
+		t.Fatal("ran two loads under one request ID")
+	}
+	blockeditor.CancelPicture(session, "slow0")
+	blockeditorbind.CancelPicture(session, "slow1")
+	close(release)
+	var cancelled int
+	for range blockeditor.MaxPictureLoads + 1 {
+		if err := <-done; err != nil {
+			mustErrIf(t, !strings.Contains(err.Error(), "cancelled"), "slow load: %v", err)
+			cancelled++
+		}
+	}
+	mustErrIf(t, cancelled != 2, "cancelled loads = %d, want 2", cancelled)
+
+	photo := testJPEG(t, 640, 480)
+	var res struct {
+		OK                  bool
+		Address, Alt, Error string
+	}
+	upload := func(request, name string, data []byte) {
+		t.Helper()
+		res.OK, res.Address, res.Alt, res.Error = false, "", "", ""
+		mustErr(t, json.Unmarshal([]byte(blockeditorbind.UploadPicture(session, request, name, data)), &res))
+	}
+	upload("u1", "IMG 0001.jpg", photo)
+	if !res.OK || res.Address != "/files/new 1.jpg" || res.Alt != "A photo" {
+		t.Fatalf("upload = %+v", res)
+	}
+	if got.DocumentID != "doc-pics" || got.MediaType != "image/jpeg" || got.Width != 640 || got.Height != 480 ||
+		bytes.Contains(got.Data, []byte("Exif")) || bytes.Contains(got.Data, []byte("GPS")) || bytes.Contains(got.Data, []byte("at home")) {
+		t.Fatalf("uploader got %dx%d %s, metadata kept: %v", got.Width, got.Height, got.MediaType, bytes.Contains(got.Data, []byte("Exif")))
+	}
+	if _, err := jpeg.Decode(bytes.NewReader(got.Data)); err != nil {
+		t.Fatalf("uploaded picture without metadata does not decode: %v", err)
+	}
+	for name, c := range map[string]struct {
+		file string
+		data []byte
+		want string
+	}{
+		"png":         {"a.jpg", small, "not a JPEG"},
+		"text":        {"a.jpg", []byte("<html>"), "not a PNG, JPEG"},
+		"cut short":   {"a.jpg", photo[:len(photo)/2], "not a JPEG"},
+		"too wide":    {"a.jpg", testJPEG(t, blockeditor.MaxPictureUploadDimension+1, 4), "too large"},
+		"too heavy":   {"a.jpg", append(slices.Clone(photo), make([]byte, blockeditor.MaxPictureUploadBytes)...), "too large"},
+		"path":        {"../a.jpg", photo, "invalid picture name"},
+		"other type":  {"a.html", photo, "invalid picture name"},
+		"app refuses": {"refused.jpg", photo, "could not be added"},
+		"bad address": {"broken.jpg", photo, "no usable address"},
+	} {
+		upload("u2", c.file, c.data)
+		if res.OK || !strings.Contains(res.Error, c.want) || strings.Contains(res.Error, "user 7") {
+			t.Errorf("%s: upload = %+v, want %q", name, res, c.want)
+		}
+	}
+	uploaded := make(chan string, blockeditor.MaxPictureUploads)
+	for i := range blockeditor.MaxPictureUploads {
+		go func() { uploaded <- blockeditor.UploadPicture(session, "slow-up"+strconv.Itoa(i), "slow.jpg", photo) }()
+		<-held
+	}
+	upload("u3", "a.jpg", photo)
+	mustErrIf(t, res.OK || !strings.Contains(res.Error, "too many"), "upload over MaxPictureUploads = %+v", res)
+	blockeditor.CancelPicture(session, "slow-up0")
+	if first := <-uploaded; !strings.Contains(first, "cancelled") {
+		t.Fatalf("cancelled upload = %s", first)
+	}
+	// Closing the session cancels what still runs, and nothing can start.
+	closePictures()
+	for range blockeditor.MaxPictureUploads - 1 {
+		if rest := <-uploaded; !strings.Contains(rest, "cancelled") {
+			t.Fatalf("upload after close = %s", rest)
+		}
+	}
+	if _, err := blockeditorbind.LoadPicture(session, "r9", "/files/a.png"); err == nil {
+		t.Fatal("loaded from a closed session")
+	}
+	if _, err := blockeditorbind.LoadPicture(loadOnly, "r9", "/nowhere"); err == nil || err.Error() != "none" {
+		t.Fatalf("bind load of an address without a picture: %v", err)
+	}
+}
+
+func TestWebViewPictureHandler(t *testing.T) {
+	small := testPNG(t, 2, 2)
+	started := make(chan struct{}, 1)
+	session, closePictures, err := blockeditor.RegisterPictures("doc-web-pics", blockeditor.Pictures{
+		Load: func(ctx context.Context, req blockeditor.PictureRequest) (blockeditor.PictureData, error) {
+			switch req.Address {
+			case "/a.png":
+				return blockeditor.PictureData{Data: small}, nil
+			case "/page.html":
+				return blockeditor.PictureData{Data: []byte("<html><script>alert(1)</script>"), MediaType: "image/png"}, nil
+			case "/slow.png":
+				started <- struct{}{}
+				<-ctx.Done()
+				return blockeditor.PictureData{}, ctx.Err()
+			}
+			return blockeditor.PictureData{}, blockeditor.ErrNoPicture
+		},
+		Upload: func(_ context.Context, upload blockeditor.PictureUpload) (blockeditor.UploadedPicture, error) {
+			return blockeditor.UploadedPicture{Address: "/stored/" + upload.Name}, nil
+		},
+	})
+	mustErr(t, err)
+	defer closePictures()
+	handler := blockeditor.WebViewPictureHandler()
+	do := func(r *http.Request) *httptest.ResponseRecorder {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, r)
+		h := rec.Header()
+		if h.Get("Cache-Control") != "no-store" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Gofastr-Block-Editor") == "" {
+			t.Fatalf("%s %d: headers = %v", r.Method, rec.Code, h)
+		}
+		return rec
+	}
+	ask := func(body string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		return r
+	}
+	load := func(address string) *http.Request {
+		return ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":%q}`, session, address))
+	}
+	if rec := do(httptest.NewRequest(http.MethodGet, blockeditor.WebViewPicturePath+"?session="+session, nil)); rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET = %d", rec.Code)
+	}
+	if rec := do(load("/a.png")); rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), small) {
+		t.Fatalf("load = %d %s %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	for name, c := range map[string]struct {
+		r    *http.Request
+		code int
+	}{
+		"no picture":      {load("https://outside.example/x.png"), http.StatusNotFound},
+		"not a picture":   {load("/page.html"), http.StatusUnsupportedMediaType},
+		"unknown session": {ask(`{"session":"blp-0000","request":"q1","address":"/a.png"}`), http.StatusNotFound},
+		"bad session":     {ask(`{"session":"../x","request":"q1","address":"/a.png"}`), http.StatusBadRequest},
+		"unknown field":   {ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":"/a.png","url":"x"}`, session)), http.StatusBadRequest},
+		"trailing":        {ask(fmt.Sprintf(`{"session":%q,"request":"q1","address":"/a.png"}{}`, session)), http.StatusBadRequest},
+		"long request":    {ask(`{"session":"` + strings.Repeat("a", 17000) + `"}`), http.StatusBadRequest},
+		"form post":       {httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, strings.NewReader("session="+session)), http.StatusUnsupportedMediaType},
+	} {
+		rec := do(c.r)
+		if rec.Code != c.code || !strings.HasPrefix(rec.Header().Get("Content-Type"), "application/json") || strings.Contains(rec.Body.String(), "<script>") {
+			t.Errorf("%s = %d %s %s, want %d", name, rec.Code, rec.Header().Get("Content-Type"), rec.Body.String(), c.code)
+		}
+	}
+	other := load("/a.png")
+	other.Header.Set("Sec-Fetch-Site", "cross-site")
+	if rec := do(other); rec.Code != http.StatusForbidden || bytes.Contains(rec.Body.Bytes(), small) {
+		t.Fatalf("request from another site = %d", rec.Code)
+	}
+
+	put := func(name string, data []byte) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, blockeditor.WebViewPicturePath, bytes.NewReader(data))
+		r.Header.Set("Content-Type", "image/jpeg")
+		r.Header.Set("Gofastr-Picture-Session", session)
+		r.Header.Set("Gofastr-Picture-Request", "up1")
+		r.Header.Set("Gofastr-Picture-Name", name)
+		return r
+	}
+	if rec := do(put("caf%C3%A9%201.jpg", testJPEG(t, 32, 32))); rec.Code != http.StatusOK || rec.Body.String() != `{"ok":true,"address":"/stored/café 1.jpg"}` {
+		t.Fatalf("upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(put("a.jpg", small)); rec.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("PNG upload = %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := do(put("a.jpg", make([]byte, blockeditor.MaxPictureUploadBytes+1))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized upload = %d", rec.Code)
+	}
+	if rec := do(put("%zz.jpg", testJPEG(t, 8, 8))); rec.Code != http.StatusBadRequest {
+		t.Fatalf("upload with a broken name = %d", rec.Code)
+	}
+
+	// A cancel request and a page that goes away both stop the loader.
+	for _, stop := range []func(cancel context.CancelFunc){
+		func(context.CancelFunc) {
+			if rec := do(ask(fmt.Sprintf(`{"session":%q,"request":"q1","cancel":true}`, session))); rec.Code != http.StatusOK {
+				t.Errorf("cancel = %d", rec.Code)
+			}
+		},
+		func(cancel context.CancelFunc) { cancel() },
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		code := make(chan int, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, load("/slow.png").WithContext(ctx))
+			code <- rec.Code
+		}()
+		<-started
+		stop(cancel)
+		select {
+		case got := <-code:
+			mustErrIf(t, got != http.StatusRequestTimeout, "cancelled load = %d", got)
+		case <-time.After(2 * time.Second):
+			t.Fatal("the loader was not cancelled")
+		}
+		cancel()
+	}
+	if rec := do(ask(`{"session":"blp-0000","request":"q1","cancel":true}`)); rec.Code != http.StatusNotFound {
+		t.Fatalf("cancel for an unknown session = %d", rec.Code)
 	}
 }
