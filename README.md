@@ -154,8 +154,12 @@ Without Make, run `GOWORK=off go test ./...` in the root, `tui`,
 `node --test render/webview/*.test.cjs` in the root for the JavaScript suite.
 
 The root suite includes `internal/simtest`, which drives the WebView
-renderer in headless Chromium as an iOS and an Android phone. To keep
-screenshots from a targeted run, use
+renderer in headless Chromium as an iOS and an Android phone. Set
+`SIM_CHROME` to select its browser executable. The WebRTC file and voice
+tests use `CHROME_PATH` for their browser. These tests can skip when no
+browser is installed. Use `go test -v` to check which cases ran.
+
+To keep screenshots from a targeted run, use
 
 ```sh
 GOWORK=off SIM_SHOTS=/tmp/shots go test ./internal/simtest/ -run TestPhoneWebView -v
