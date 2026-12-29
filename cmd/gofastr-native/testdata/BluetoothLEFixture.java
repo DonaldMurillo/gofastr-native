@@ -700,6 +700,7 @@ final class GofastrActivity extends Activity {
     }
     final Runnable geofenceMaintenance = this::maintainGeofences;
     void maintainGeofences() { main.removeCallbacks(geofenceMaintenance); }
+    void resumePermissionScreen() {}
     Events events;
     final class StatusBar { void clearOverride() {} }
     final StatusBar statusBar = new StatusBar();
