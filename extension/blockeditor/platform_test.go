@@ -1958,6 +1958,9 @@ func runChecks(_ e: EditorDriver) {
     scroll.contentOffset = .zero
     e.settle(0.2)
     check(!shows(2), "someone can scroll away from the cell")
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(scroll.contentOffset.y == 0, "a keyboard that comes back leaves someone reading elsewhere, got \(scroll.contentOffset)")
     cell(2, 0)?.insertText("x")
     e.settle(0.2)
     check(shows(2), "typing brings the cell back, got \(scroll.contentOffset)")

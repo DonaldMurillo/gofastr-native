@@ -993,7 +993,6 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
         window.overrideUserInterfaceStyle = .light
         rootVC.applyTheme()
         precondition(window.overrideUserInterfaceStyle == .light, "unthemed screen must not clobber the window style of the host app")
-        window.overrideUserInterfaceStyle = .unspecified
         let darkReply = try decoder.decode(MobileReply.self, from: Data(##"{"version":1,"instance":"dark","screen":{"route":"/dark","title":"Dark","text":"Night","theme":{"appearance":"dark","background":{"solidHex":"#0B0E14"}}}}"##.utf8))
         let darkVC = NativeScreenController(darkReply.screen!, host: noopHost, reply: darkReply)
         nav.setViewControllers([darkVC], animated: false)
@@ -1003,7 +1002,8 @@ func exerciseUIKitFormAndProgressControls(window: UIWindow? = nil) throws {
         nav.setViewControllers([rootVC], animated: false)
         window.layoutIfNeeded()
         rootVC.applyTheme()
-        precondition(window.overrideUserInterfaceStyle == .unspecified, "an unthemed screen must give the window style back")
+        precondition(window.overrideUserInterfaceStyle == .light, "an unthemed screen must give the window its own style back")
+        window.overrideUserInterfaceStyle = .unspecified
         window.tintColor = hostTint
         let modalVC = NativeScreenController(modalReply.screen!, host: noopHost, reply: modalReply)
         let modalNav = UINavigationController(rootViewController: modalVC)
