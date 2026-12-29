@@ -241,6 +241,7 @@ func TestRecordedSessionLifecycle(t *testing.T) {
 		}
 		lines = append(lines, sample)
 	}
+	mustErr(t, scanner.Err())
 	file.Close()
 	mustErrIf(t, len(lines) != 3 || lines[0].Location == nil || lines[1].Orientation == nil || lines[2].Rotation == nil || lines[2].Rotation.Z != -0.2, "sidecar = %+v", lines)
 	recordings, err := Recordings()
