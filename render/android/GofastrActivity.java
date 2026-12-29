@@ -3338,6 +3338,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         long earlierRetryAt=0L;
         android.view.ViewTreeObserver.OnScrollChangedListener earlierListener;
         View.OnAttachStateChangeListener earlierAttach;
+        View earlierRoot;
 
         /**
          * What a refresh needs to put the reader back: every item of the main scroll area in
@@ -3517,10 +3518,15 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         /**
          * Watches scrolling for LoadEarlier while the screen is attached. The listener lives on
          * the window's observer, which a detached view can no longer reach, so it is taken off
-         * as the view detaches and put back when it attaches again.
+         * as the view detaches and put back when it attaches again. It follows the view on
+         * display, which is not scroll when the screen is full-bleed or has a composer, and
+         * which a refresh can change.
          */
         void watchEarlier() {
-            if(earlierListener!=null || screen==null || !screen.has("loadEarlier")) return;
+            View root=displayRoot();
+            if(earlierListener!=null && earlierRoot!=root) unwatchEarlier();
+            if(earlierListener!=null || root==null || screen==null || !screen.has("loadEarlier")) return;
+            earlierRoot=root;
             earlierListener=()->{ if(!retired && this==current) checkLoadEarlier(); };
             earlierAttach=new View.OnAttachStateChangeListener(){
                 @Override public void onViewAttachedToWindow(View v){
@@ -3533,14 +3539,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(earlierListener!=null && observer.isAlive()) observer.removeOnScrollChangedListener(earlierListener);
                 }
             };
-            scroll.addOnAttachStateChangeListener(earlierAttach);
-            if(scroll.isAttachedToWindow()) earlierAttach.onViewAttachedToWindow(scroll);
+            root.addOnAttachStateChangeListener(earlierAttach);
+            if(root.isAttachedToWindow()) earlierAttach.onViewAttachedToWindow(root);
         }
         void unwatchEarlier() {
             if(earlierListener==null) return;
-            scroll.removeOnAttachStateChangeListener(earlierAttach);
-            if(scroll.isAttachedToWindow()) earlierAttach.onViewDetachedFromWindow(scroll);
-            earlierListener=null; earlierAttach=null;
+            earlierRoot.removeOnAttachStateChangeListener(earlierAttach);
+            if(earlierRoot.isAttachedToWindow()) earlierAttach.onViewDetachedFromWindow(earlierRoot);
+            earlierListener=null; earlierAttach=null; earlierRoot=null;
         }
         /** Runs LoadEarlier once for each page while the reader is near the top; a refused run may try again after a pause. */
         void checkLoadEarlier() {
