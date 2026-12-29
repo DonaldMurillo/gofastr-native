@@ -113,6 +113,8 @@ func Stop() error {
 	defer lifecycle.Unlock()
 	if appEvents != nil {
 		appEvents.Close()
+		// Finish leaving the old room before another Start reuses fileSender.
+		fileSender.follower.Wait()
 	}
 	screens, runtime, appEvents, stateDir = nil, nil, nil, ""
 	return nil

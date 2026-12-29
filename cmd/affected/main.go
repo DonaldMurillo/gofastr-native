@@ -47,6 +47,8 @@ var alwaysAll = []string{
 	".github/workflows/ci.yml",
 	"scripts/go-cache-prune.sh",
 	"scripts/go-test-shard.sh",
+	"scripts/coverage-floors.sh",
+	"Makefile",
 }
 
 type options struct {

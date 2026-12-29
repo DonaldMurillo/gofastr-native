@@ -821,6 +821,13 @@ func TestGalleryBoardWebView(t *testing.T) {
 	finger.move(x, y, x, y-220)
 	finger.up()
 	poll("the page scrolled under a card", `document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop > 100`)
+	// A tap during a fling only stops it. Wait for scrolling to finish
+	// before resetting the board and measuring the tap target.
+	eval(`(() => {
+		const row = document.querySelector('[data-gfw-vid="board-columns"]');
+		row.addEventListener('scrollend', () => window.boardScrollEnded = true, { once: true });
+		return true;
+	})()`, nil)
 	x, y = center(card("t04"))
 	finger.down(x, y)
 	finger.move(x, y, x-180, y)
@@ -832,10 +839,9 @@ func TestGalleryBoardWebView(t *testing.T) {
 	var dragState bool
 	eval(lifted, &dragState)
 	mustErrIf(t, dragState, "a scroll lifted a card")
+	poll("the horizontal fling finished", `window.boardScrollEnded === true`)
 	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="board-page"]').scrollTop = 0, document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft = 0, true)`, nil)
 	x, y = center(card("t02"))
-	// A tap during a fling only stops the fling, so let the last one end.
-	time.Sleep(900 * time.Millisecond)
 	finger.down(x, y)
 	time.Sleep(60 * time.Millisecond)
 	finger.up()
@@ -872,16 +878,17 @@ func TestGalleryBoardWebView(t *testing.T) {
 	// Held at the right edge the columns scroll; an empty column takes the card.
 	x, y = hold("t02")
 	finger.move(x, y, 380, y+40)
-	poll("columns scrolled at the right edge", `document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft > 200`)
+	poll("columns scrolled to the right edge", `(() => {
+		const row = document.querySelector('[data-gfw-vid="board-columns"]');
+		return row.scrollLeft > 200 && row.scrollLeft + row.clientWidth >= row.scrollWidth - 1;
+	})()`)
 	shot("edge-right")
-	review := rect(`[data-gfw-vid="column-review"]`)
-	for review.X > 300 || review.X+review.W < 200 {
-		time.Sleep(50 * time.Millisecond)
-		review = rect(`[data-gfw-vid="column-review"]`)
-	}
 	finger.move(380, y+40, 200, y+60)
-	review = rect(`[data-gfw-vid="column-review"]`)
-	finger.move(200, y+60, review.X+review.W/2, review.Y+140)
+	board := rect(`[data-gfw-vid="board-columns"]`)
+	review := rect(`[data-gfw-vid="column-review"]`)
+	left, right := max(board.X, review.X), min(board.X+board.W, review.X+review.W)
+	mustErrIf(t, left >= right, "review column outside the board: %+v in %+v", review, board)
+	finger.move(200, y+60, (left+right)/2, review.Y+140)
 	poll("line in the empty column", `!!document.querySelector('[data-gfw-drop-line]')`)
 	shot("empty-column")
 	finger.up()

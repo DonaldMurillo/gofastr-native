@@ -282,7 +282,7 @@ func checkTreeRatios(trees map[string]*treeLineStats) []Finding {
 
 var testFileCapBaseline = map[string]int{
 	"cmd/gofastr-native": 21,
-	"nativeui":           93,
+	"nativeui":           89,
 	"render/android":     6,
 	"render/desktop":     6,
 	"render/ios":         8,
@@ -293,7 +293,7 @@ var testFileCapBaseline = map[string]int{
 var smallTestSiblingBaseline = map[string]int{
 	"internal/repocheck:repocheck": 1,
 	"nativeui/devtrace:devtrace":   2,
-	"nativeui:nativeui":            18,
+	"nativeui:nativeui":            16,
 	"nativeui:nativeui_test":       4,
 }
 

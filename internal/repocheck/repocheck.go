@@ -235,6 +235,7 @@ func Check(root string) ([]Finding, error) {
 			return nil, err
 		}
 		findings = append(findings, CheckFile(file, data)...)
+		findings = append(findings, checkLayers(file, data)...)
 	}
 	findings = append(findings, checkLayout(root, files)...)
 	findings = append(findings, checkThirdParty(root, files)...)

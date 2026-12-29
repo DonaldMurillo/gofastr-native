@@ -571,3 +571,16 @@ func TestSendFileScreenMovesAFileBothWays(t *testing.T) {
 	mustErr(t, err)
 	mustErrIf(t, fileSender.current() != nil, "the room is still there after Leave")
 }
+
+func TestStopWaitsForFileSender(t *testing.T) {
+	mustErr(t, Start(t.TempDir()))
+	fileSender.mu.Lock()
+	changed := fileSender.changed
+	fileSender.mu.Unlock()
+	mustErr(t, Stop())
+	select {
+	case <-changed:
+	default:
+		t.Fatal("Stop returned before the file sender finished leaving")
+	}
+}

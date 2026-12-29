@@ -2,6 +2,7 @@ package nativeui
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -465,5 +466,40 @@ func TestAudioRecordingCompatibilityWithObservationOperations(t *testing.T) {
 				t.Fatalf("expected unsupported recording refusal, got %+v", reply)
 			}
 		})
+	}
+}
+
+func TestHelloFiltersOnlyTheNegotiatedCopy(t *testing.T) {
+	rt := eventRuntime(t, nil, nil)
+	hello := Hello{Minimum: 1, Maximum: 1, Renderer: "android", Capabilities: map[Capability]Support{
+		CapabilityNavigation: SupportAvailable, CapabilityEditor: SupportAvailable, CapabilityAudio: SupportAvailable,
+	}}
+	for _, tc := range []struct {
+		ops        []string
+		want       Support
+		keepRecord bool
+	}{
+		{nil, SupportAvailable, false},
+		{[]string{audio.ObserveRoute}, SupportUnavailable, false},
+		{[]string{audio.ObserveRoute, audio.Record}, SupportAvailable, true},
+	} {
+		hello.Operations = nil
+		if tc.ops != nil {
+			hello.Operations = map[Capability][]string{CapabilityAudio: slices.Clone(tc.ops)}
+		}
+		r := rt.Handle(context.Background(), Command{Version: ProtocolVersion, Kind: "hello", Hello: &hello})
+		if r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if got := r.Contract.Capabilities[CapabilityAudio]; got != tc.want {
+			t.Errorf("%v: audio support %q, want %q", tc.ops, got, tc.want)
+		}
+		ops, present := r.Contract.Operations[CapabilityAudio]
+		if present != tc.keepRecord || present && !slices.Equal(ops, []string{audio.Record}) {
+			t.Errorf("%v: unexpected operations %v", tc.ops, r.Contract.Operations)
+		}
+		if !slices.Equal(hello.Operations[CapabilityAudio], tc.ops) || hello.Capabilities[CapabilityAudio] != SupportAvailable {
+			t.Fatal("negotiation mutated the advertisement")
+		}
 	}
 }

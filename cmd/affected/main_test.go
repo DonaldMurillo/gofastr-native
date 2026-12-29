@@ -130,3 +130,11 @@ func TestAffectedSelectionRepo(t *testing.T) {
 	mustErrLogIf(t, !slices.Contains(docPkgs, "./internal/repocheck"), "expected ./internal/repocheck on docs edit; got %v", docPkgs)
 	mustErrLogIf(t, slices.Contains(docPkgs, "./render/ios"), "did not expect ./render/ios on docs edit; got %v", docPkgs)
 }
+
+func TestCoreTestInputsWidenSelection(t *testing.T) {
+	for _, file := range []string{"Makefile", "scripts/coverage-floors.sh"} {
+		if widensToAll([]string{file}, nil) != file {
+			t.Errorf("changes to %s must exercise the complete package selection", file)
+		}
+	}
+}

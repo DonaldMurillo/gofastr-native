@@ -301,15 +301,13 @@ jobs:
       # internal/simtest (isolated in simtest), and internal/repocheck (lint).
       # Uses -count=1 so subprocess-only inputs (testdata/*.java, JDK updates)
       # never replay stale passes while GOCACHE still caches compiled packages.
-      - name: go test (core affected packages)
+      - name: Core tests and coverage floors
         run: |
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
-          "$RUNNER_TEMP/affected" -exclude 'gofastr-native/(cmd/gofastr-native$|extension(/|$)|internal/simtest$|internal/repocheck$)' -- go test -count=1 -timeout=12m
+          make test-core AFFECTED="$RUNNER_TEMP/affected"
 
-      # The mixer's locks are checked by tests that need the race detector.
-      - name: go test -race (audio)
-        run: |
-          "$RUNNER_TEMP/affected" -match 'gofastr-native/device/audio(/|$)' -- go test -race -count=1 -timeout=10m
+      - name: Race detector (runtime, drafts, controller and audio)
+        run: make test-race AFFECTED="$RUNNER_TEMP/affected"
 
       - name: Prune Go cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'

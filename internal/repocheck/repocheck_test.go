@@ -4,7 +4,9 @@ package repocheck
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -306,4 +308,60 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(buf[i:])
+}
+
+func TestLayerImports(t *testing.T) {
+	for _, tc := range []struct {
+		file, dep string
+		block     bool
+	}{
+		{"behavior/a.go", "device/files", true},
+		{"device/files/a.go", "behavior", true},
+		{"internal/privatefile/a.go", "nativeui", true},
+		{"extension/a.go", "extension/canvas", true},
+		{"nativeui/a.go", "extension", false},
+		{"nativeui/a.go", "extension/media", true},
+		{"nativeui/a.go", "internal/companion", true},
+		{"render/nativeframe/a_windows.go", "render/windows", true},
+		{"render/nativeframe/a.go", "nativeui", false},
+		{"render/tui/a.go", "tui/view", false},
+		{"render/linux/a.go", "examples/gallery", true},
+		{"extension/camera/a.go", "cmd/gofastr-native", true},
+		{"mobilehost/a.go", "nativeui/nativeuitest", true},
+		{"tui/view/a.go", "nativeui", true},
+		{"device/a_test.go", "nativeui", false},
+		{"device/testdata/a.go", "nativeui", false},
+	} {
+		src := "//go:build windows\n\npackage p\nimport _ `" + ModulePath + "/" + tc.dep + "`\n"
+		got := checkLayers(tc.file, []byte(src))
+		if (len(got) != 0) != tc.block || tc.block && (len(got) != 1 || got[0].Line != 4 || got[0].Rule != "layer-import") {
+			t.Errorf("%s importing %s: %v, want blocked=%v", tc.file, tc.dep, got, tc.block)
+		}
+	}
+	if allowedImport(runtimeUI, "github.com/DonaldMurillo/gofastr/framework") || !allowedImport(runtimeUI, "github.com/DonaldMurillo/gofastr-other") {
+		t.Fatal("framework boundary must match complete path segments")
+	}
+}
+
+func TestCoverageFloors(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux CI script")
+	}
+	profile := filepath.Join(t.TempDir(), "cover.out")
+	t.Setenv("COVERPROFILE", profile)
+	t.Setenv("GOFASTR_TEST_ALL", "0")
+	pkg := ModulePath + "/nativeui"
+	for _, tc := range []struct{ blocks, failure string }{
+		{"/a.go:1.1,2.1 99 1\n" + pkg + "/b.go:1.1,2.1 1 0", ""},
+		{"/a.go:1.1,2.1 1 1\n" + pkg + "/b.go:1.1,2.1 99 0", "below"},
+		{"/devtrace/a.go:1.1,2.1 10 1", "missing statements"},
+	} {
+		if err := os.WriteFile(profile, []byte("mode: set\n"+pkg+tc.blocks+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, err := exec.Command("bash", "../../scripts/coverage-floors.sh", pkg).CombinedOutput()
+		if (err != nil) != (tc.failure != "") || !strings.Contains(string(out), tc.failure) {
+			t.Errorf("profile %q: %v, %s", tc.blocks, err, out)
+		}
+	}
 }
