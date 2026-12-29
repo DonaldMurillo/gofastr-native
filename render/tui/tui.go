@@ -133,6 +133,15 @@ func Main(app App, opts Options) int {
 	return 0
 }
 
+func postWorkerPanic(a *tuiapp.App, failures chan any, failure any) {
+	select {
+	case failures <- failure:
+		// If the loop has already stopped, Run drains failures after shutdown.
+		a.Post(func() { panic(<-failures) })
+	default:
+	}
+}
+
 // Run opens a terminal UI for app, negotiates the nativeui command contract,
 // and runs until the user quits cleanly.
 func Run(app App, opts Options) (err error) {
@@ -197,12 +206,7 @@ func Run(app App, opts Options) (err error) {
 			workers.Go(func() {
 				defer func() {
 					if failure := recover(); failure != nil {
-						select {
-						case failures <- failure:
-							// The loop restores the terminal before propagating the panic.
-							a.Post(func() { panic(<-failures) })
-						default:
-						}
+						postWorkerPanic(a, failures, failure)
 					}
 				}()
 				a.Post(work())
@@ -223,6 +227,7 @@ func Run(app App, opts Options) (err error) {
 		},
 	})
 
+	session.bridge.reportPanic = func(failure any) { postWorkerPanic(running, failures, failure) }
 	if runOpts.Terminal != nil {
 		// The underlying loop leaves a supplied terminal open on normal exit.
 		session.bridge.restoreTerminal = func() { runOpts.Terminal.Close() }

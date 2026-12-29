@@ -243,7 +243,7 @@ render/nativeframe/controller_presentation.go (*Controller).apply 51
 render/nativeframe/model.go (Renderer).mapScreen 61
 render/nativeframe/services.go (*Controller).service 30
 render/nativeframe/services.go (DesktopServices).advertise 34
-render/tui/tui.go Run 46
+render/tui/tui.go Run 41
 render/tui/widgets.go (*Session).buildFieldControl 60
 render/tui/widgets.go (*Session).buildForm 63
 render/tui/widgets.go (*Session).buildList 148
