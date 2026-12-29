@@ -55,7 +55,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 {{end}}{{if .IOSBlockEditorBinding}}        GofastrBlockEditorComponent.bridge = IOSBlockEditorBridge(
             save: { BlockeditorbindSave($0, $1, $2, $3) },
             leave: { BlockeditorbindLeave($0, $1, $2, $3) },
-            cancel: { BlockeditorbindCancel($0) }
+            cancel: { BlockeditorbindCancel($0) },
+            loadPicture: { session, request, address in
+                var failure: NSError?
+                let data = BlockeditorbindLoadPicture(session, request, address, &failure)
+                return (data, failure?.localizedDescription == "none")
+            },
+            uploadPicture: { BlockeditorbindUploadPicture($0, $1, $2, $3) },
+            cancelPicture: { BlockeditorbindCancelPicture($0, $1) }
         )
 {{end}}{{if .IOSRTCBinding}}        GofastrRTCComponent.bridge = IOSRTCBridge(
             connect: { RtcbindConnect($0) },

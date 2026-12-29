@@ -59,9 +59,84 @@
   WebView (only Chromium ran), and right-to-left layouts on every platform.
   On native Android a node placed early keeps its old spacing until the next
   tree arrives.
+- **Files straight between devices** (`extension/rtc/files`): a Go library that
+  sends files between the devices of a `battery/rtc` room over WebRTC data
+  channels, in the format browsers already speak. Files of up to 4 GiB by
+  default, many at once and to several devices, with constant memory, a
+  SHA-256 check on both sides, safe names in a private folder, limits against
+  flooding peers, a relay when no direct path exists, and calls for an app that
+  goes to the background or changes its network. See
+  [sending files straight between devices](../rtc-files.md).
+- **`files.NewHandle`** (`device/files`): a handle for a file the app already
+  has, so a received file can be shared or sent on without a second copy.
+- **Verification of `extension/rtc/files`**: on Linux with the race detector,
+  two and three rooms against a `battery/rtc` server in the process, a hostile
+  peer written by hand, a TURN relay in the process, and Chromium speaking the
+  format in plain JavaScript in both directions with mDNS addresses. 1 GiB over
+  loopback took 10.0 s (102 MiB/s) with 20.6 MiB of heap in use at most. A 2 GiB
+  file went in through the file bridge as a picked file, over the channel, and
+  out as an export. The package compiles for darwin, windows, linux, android
+  and ios with CGO off.
+- **NOT RUN** for `extension/rtc/files`: an iOS simulator, an Android emulator
+  and physical phones, so also not the system stopping an app in the
+  background, a real move between Wi-Fi and mobile data, the iOS local network
+  prompt, Android 17, the system pickers and the share sheet.
+
+Pictures and tables in the block editor (`extension/blockeditor`), on UIKit,
+native Android and WebView:
+
+- **Two new block kinds.** A picture alone in its paragraph and a GitHub style
+  pipe table are blocks of their own. Their blocks hold the Markdown as written,
+  so an untouched one is stored byte for byte and only an edited one is written
+  in its clean form.
+- **Pictures through Go.** `RegisterPictures` binds a loader and an optional
+  uploader to an opaque `Document.PictureSession`. Editors ask Go for a picture
+  by its address and never fetch an address themselves. Without a session a
+  picture shows as its alt text.
+- **Adding pictures.** With an uploader the editors take a photo from the
+  system picker, from the camera on UIKit and on phones in a WebView, and from
+  paste. The picture is turned the right way up, shrunk to 2048 pixels and sent
+  as a JPEG. Go drops its Exif, XMP, IPTC and comment segments.
+- **Tables.** Cells are edited in place in a grid that scrolls sideways inside
+  its block, with buttons for rows, columns and alignment.
+- **Checked on Linux:** the Go codec, picture sessions and
+  `WebViewPictureHandler`, with `FuzzMarkdownKeepsText` run for a minute. The
+  Java codec, table operations and memory rule on the JVM, and the JavaScript
+  codec, against the same vectors as Go. The WebView editor in a fake page
+  (`TestWebViewPicturesAndTables`) and in headless Chromium at 390 by 844:
+  loading near the screen, 200 pictures with 24 kept, a refresh without a
+  reload, the large view, uploads with cancel, failure and paste, a save during
+  an upload, and table editing with the keyboard. The Android sources compile
+  with `javac -Xlint:all -Werror` against a framework jar.
+- **Checked on macOS CI:** the Swift codec against the same vectors
+  (`TestIOSFoundationMarkdownAndDecode`), the UIKit sources against the iOS
+  Simulator SDK, and `TestUIKitEditorPicturesAndTables` under Mac Catalyst.
+- **NOT RUN:** an iOS Simulator, an Android emulator, a physical phone, the
+  system photo picker and the camera on any device, HEIC photos, a WKWebView or
+  Android WebView host, VoiceOver, TalkBack, a hardware keyboard on a device,
+  rotation, and input method composition in a table cell.
 
 ## v0.16.0
 
+- **Screen sharing in calls** (`extension/rtc`): `Session.ScreenShare` adds a
+  share control. Native Android shares the whole screen with
+  `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
+  uses `getDisplayMedia`. The screen takes the camera's place on the wire and
+  the status is the one `battery/rtc` browsers send. All three adapters show a
+  screen someone else shares whole, large and named, with zoom. Whole-screen
+  sharing on iOS is not built. See [Screen sharing](../rtc.md#screen-sharing).
+  Checked: Go, JVM and node tests, the Android sources compiled against the
+  Android API, and both engine pages and the WebView adapter in two Chromium
+  pages against a `battery/rtc` server, where picture and sound arrived.
+  NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
+  foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
+- **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
+  the stage lists microphones by
+  name, switches during a call without dropping it or unmuting, remembers the
+  choice and falls back to the default when it disappears. See
+  [Choosing the microphone](../rtc.md#choosing-the-microphone). Checked in
+  Chromium with fake devices and in JVM and node tests. NOT RUN on a phone:
+  Bluetooth, wired and USB headsets on Android and iOS.
 - **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
   the embedded adapters connect signaling after the call page has loaded and the
   microphone is ready or refused. The room's first messages were lost before.
@@ -622,9 +697,9 @@ component across UIKit, native Android, and mobile WebView. Documents support
 a stable ID, title, subtitle, badge, Markdown body, read-only mode, custom
 placeholder, an optional `Revision`, and an optional Go-owned opaque `SaveSession` token (`blk-...`)
 from `RegisterSave`. Component payloads carry zero raw URLs, HTTP headers, or
-credentials. `ParseMarkdown` and `RenderMarkdown` round-trip eleven block kinds
+credentials. `ParseMarkdown` and `RenderMarkdown` round-trip thirteen block kinds
 (`heading1`, `heading2`, `heading3`, `paragraph`, `todo`, `bullet`, `numbered`,
-`quote`, `code`, `callout`, `divider`), including empty heading/list markers
+`quote`, `code`, `callout`, `divider`, `picture`, `table`), including empty heading/list markers
 and dynamic backtick fences, bounded to `MaxBlocks` (2000). Native iOS and
 Android adapters save and cancel through `blockeditorbind` (`IOSBlockEditorBridge`
 wired by `cmd/gofastr-native` on iOS; `blockeditorbind.Blockeditorbind` on
@@ -665,7 +740,7 @@ Simulator SDK and `render/ios`) and `TestIOSFoundationMarkdownAndDecode`
 tests). `cmd/gofastr-native` tests (`TestIOSBlockEditorExtensionPackaging`)
 verify `IOSBlockEditorBinding` discovery and `NativeApp.swift.tmpl` bridge
 generation, and `TestAndroidAdapterCompilesAgainstSDK` compiles
-`BlockEditorCore.java` and `GofastrBlockEditor.java` with
+`BlockEditorCore.java`, `BlockEditorMedia.java` and `GofastrBlockEditor.java` with
 `javac --release 11 -Xlint:all -Werror` against the Android SDK and
 `render/android` API 2 seams when `android.jar` is present. Live iOS Simulator,
 Android emulator, physical device, keyboard/IME composition, VoiceOver, and

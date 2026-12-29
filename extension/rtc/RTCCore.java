@@ -34,6 +34,14 @@ final class RTCCore {
     static final int MAX_LABEL_BYTES = 128;
     static final int MAX_URL_BYTES = 4096;
     static final int MAX_SIGNAL_MSG_BYTES = 65536;
+    /** Screen sharing: the longest side of a frame, frames a second and bytes of one encoded frame. */
+    static final int MAX_SCREEN_EDGE = 1280;
+    static final int MAX_SCREEN_FPS = 8;
+    static final int MAX_SCREEN_FRAME_BYTES = 512 * 1024;
+    /** A frame the engine has not taken after this long counts as lost. */
+    static final long SCREEN_FRAME_LOST_MS = 2000L;
+    static final int MAX_MICROPHONES = 16;
+    static final String MIC_GONE_NOTICE = "The microphone you chose is not available. Using the default microphone.";
 
     private static final Set<String> FORBIDDEN_CRED_KEYS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
             "token", "access_token", "auth_token", "auth", "key", "apikey", "api_key", "secret", "password", "jwt", "session", "bearer")));
@@ -274,6 +282,292 @@ final class RTCCore {
                 .replace("\u2029", "\\u2029");
     }
 
+    /**
+     * The size of a shared frame: the screen scaled to fit {@link #MAX_SCREEN_EDGE}
+     * with its shape kept and even sides. A screen is never scaled up.
+     */
+    static int[] screenFrameSize(int width, int height) {
+        int w = Math.max(2, width);
+        int h = Math.max(2, height);
+        int longest = Math.max(w, h);
+        if (longest > MAX_SCREEN_EDGE) {
+            w = (int) Math.max(2L, (long) w * MAX_SCREEN_EDGE / longest);
+            h = (int) Math.max(2L, (long) h * MAX_SCREEN_EDGE / longest);
+        }
+        return new int[] {w & ~1, h & ~1};
+    }
+
+    /**
+     * Decides which captured frames go to the engine. Frames are never queued:
+     * one that comes too early, or while the engine still has the one before, is
+     * dropped. Safe to call from the capture thread and the engine's thread.
+     */
+    static final class FrameGate {
+        private final long minIntervalMs = 1000L / MAX_SCREEN_FPS;
+        private boolean any;
+        private long lastMs;
+        private boolean inFlight;
+        private int dropped;
+
+        /** True if the frame captured now should be encoded and sent. */
+        synchronized boolean offer(long nowMs) {
+            if (inFlight && nowMs - lastMs < SCREEN_FRAME_LOST_MS) {
+                dropped++;
+                return false;
+            }
+            if (any && nowMs - lastMs < minIntervalMs) {
+                dropped++;
+                return false;
+            }
+            any = true;
+            inFlight = true;
+            lastMs = nowMs;
+            return true;
+        }
+
+        /** The engine has drawn the frame, or it could not be encoded within the limits. */
+        synchronized void done() {
+            inFlight = false;
+        }
+
+        synchronized int dropped() {
+            return dropped;
+        }
+    }
+
+    /**
+     * Keeps the newest frame the gate refused, so the last picture of a screen
+     * that then stops changing still goes out. Capture thread only.
+     */
+    static final class LatestFrame<T> {
+        /** Lets go of a frame that will not be sent. */
+        interface Release<T> {
+            void release(T frame);
+        }
+
+        private final FrameGate gate;
+        private final Release<T> release;
+        private T waiting;
+
+        LatestFrame(FrameGate gate, Release<T> release) {
+            this.gate = gate;
+            this.release = release;
+        }
+
+        /**
+         * A new frame. Returns it if it should be sent now. Otherwise it waits
+         * in place of an older waiting frame, and null is returned.
+         */
+        T offer(T frame, long nowMs) {
+            T old = waiting;
+            waiting = null;
+            if (old != null) {
+                release.release(old);
+            }
+            if (gate.offer(nowMs)) {
+                return frame;
+            }
+            waiting = frame;
+            return null;
+        }
+
+        /** The waiting frame if the gate takes it now, else null. */
+        T retry(long nowMs) {
+            if (waiting == null || !gate.offer(nowMs)) {
+                return null;
+            }
+            T frame = waiting;
+            waiting = null;
+            return frame;
+        }
+
+        boolean hasWaiting() {
+            return waiting != null;
+        }
+
+        void clear() {
+            T old = waiting;
+            waiting = null;
+            if (old != null) {
+                release.release(old);
+            }
+        }
+    }
+
+    /** One microphone the person can choose. */
+    static final class Mic {
+        static final int PHONE = 0;
+        static final int WIRED = 1;
+        static final int USB = 2;
+        static final int BLUETOOTH = 3;
+
+        final String key;
+        final String label;
+        final int kind;
+
+        Mic(int kind, String name) {
+            String n = name == null ? "" : name.trim();
+            if (!isPlainLine(n, MAX_NAME_BYTES)) {
+                n = "";
+            }
+            this.kind = kind;
+            switch (kind) {
+                case WIRED:
+                    this.key = "wired";
+                    this.label = "Wired headset";
+                    break;
+                case USB:
+                    this.key = "usb:" + n;
+                    this.label = n.isEmpty() ? "USB headset" : n;
+                    break;
+                case BLUETOOTH:
+                    this.key = "bluetooth:" + n;
+                    this.label = n.isEmpty() ? "Bluetooth headset" : n;
+                    break;
+                default:
+                    this.key = "phone";
+                    this.label = "Phone";
+                    break;
+            }
+        }
+    }
+
+    /**
+     * Which microphone a call uses. The person's choice wins while that
+     * microphone is there. The speaker belongs to the phone, so turning it on
+     * uses the phone's microphone, and choosing a headset turns it off.
+     */
+    static final class MicChoice {
+        private List<Mic> mics = Collections.emptyList();
+        private String chosenKey = "";
+        private String activeKey = "";
+        private boolean speakerOn;
+
+        MicChoice(String rememberedKey, boolean speakerOn) {
+            String key = rememberedKey == null ? "" : rememberedKey;
+            this.chosenKey = isPlainLine(key, MAX_NAME_BYTES + 16) ? key : "";
+            this.speakerOn = speakerOn;
+        }
+
+        List<Mic> mics() { return mics; }
+        String chosenKey() { return chosenKey; }
+        boolean speakerOn() { return speakerOn; }
+        /** One microphone leaves nothing to choose. */
+        boolean visible() { return mics.size() > 1; }
+
+        /** The microphone in use, or null when the phone reports none. */
+        Mic active() {
+            return find(activeKey);
+        }
+
+        private Mic find(String key) {
+            for (Mic mic : mics) {
+                if (mic.key.equals(key)) {
+                    return mic;
+                }
+            }
+            return null;
+        }
+
+        private Mic fallback() {
+            Mic phone = null;
+            Mic best = null;
+            for (Mic mic : mics) {
+                if (mic.kind == Mic.PHONE) {
+                    phone = mic;
+                } else if (best == null || (mic.kind < best.kind)) {
+                    best = mic;
+                }
+            }
+            if (speakerOn && phone != null) {
+                return phone;
+            }
+            // Android routes a call to a plugged headset by itself, and to
+            // Bluetooth only when asked.
+            if (best != null && best.kind != Mic.BLUETOOTH) {
+                return best;
+            }
+            return phone != null ? phone : best;
+        }
+
+        private void resolve() {
+            Mic chosen = find(chosenKey);
+            Mic phone = find("phone");
+            Mic next;
+            if (speakerOn && phone != null) {
+                next = phone;
+            } else if (chosen != null) {
+                next = chosen;
+            } else {
+                next = fallback();
+            }
+            activeKey = next == null ? "" : next.key;
+        }
+
+        /**
+         * Takes the microphones the phone has now, at most {@link #MAX_MICROPHONES}.
+         * Returns true if the one in use was the person's choice and is gone.
+         */
+        boolean setMics(List<Mic> next) {
+            List<Mic> list = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+            if (next != null) {
+                for (Mic mic : next) {
+                    if (mic != null && list.size() < MAX_MICROPHONES && seen.add(mic.key)) {
+                        list.add(mic);
+                    }
+                }
+            }
+            boolean hadChoice = !chosenKey.isEmpty() && chosenKey.equals(activeKey) && find(chosenKey) != null;
+            mics = Collections.unmodifiableList(list);
+            resolve();
+            return hadChoice && find(chosenKey) == null;
+        }
+
+        /** The person picks a microphone. False if it is not in the list. */
+        boolean choose(String key) {
+            Mic mic = find(key);
+            if (mic == null) {
+                return false;
+            }
+            chosenKey = mic.key;
+            if (mic.kind != Mic.PHONE) {
+                speakerOn = false;
+            }
+            resolve();
+            return true;
+        }
+
+        void setSpeakerOn(boolean on) {
+            speakerOn = on;
+            resolve();
+        }
+
+        /** A call starts: a remembered headset that is connected beats the speaker. */
+        void callStarts() {
+            Mic chosen = find(chosenKey);
+            if (chosen != null && chosen.kind != Mic.PHONE) {
+                speakerOn = false;
+            }
+            resolve();
+        }
+
+        /** The person chose a microphone that the phone does not have now. */
+        boolean chosenMissing() {
+            return !chosenKey.isEmpty() && find(chosenKey) == null;
+        }
+
+        /** Whether the phone has a headset the person could use instead. */
+        boolean hasHeadset() {
+            for (Mic mic : mics) {
+                if (mic.kind != Mic.PHONE) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
     static final class ParticipantData {
         final String id;
         final String name;
@@ -320,6 +614,10 @@ final class RTCCore {
         final String leaveEvent;
         final String endAllEvent;
         final List<ParticipantData> participants;
+        /** The app lets the person share their screen. */
+        final boolean screenShare;
+        /** The app lets the person choose the microphone. */
+        final boolean microphoneChoice;
 
         SessionData(
                 String id, String room, String title, String mode, String kind, String state,
@@ -328,6 +626,18 @@ final class RTCCore {
                 String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean outgoing, String joinToken,
                 String leaveEvent, String endAllEvent,
                 List<ParticipantData> participants) {
+            this(id, room, title, mode, kind, state, startedAt, answeredAt, viewerId, viewerName, canEndAll, offlineMode,
+                    connectionLabel, serverUrl, wsUrl, signalingSession, startVideo, outgoing, joinToken, leaveEvent, endAllEvent,
+                    participants, false, false);
+        }
+
+        SessionData(
+                String id, String room, String title, String mode, String kind, String state,
+                long startedAt, long answeredAt, String viewerId, String viewerName,
+                boolean canEndAll, boolean offlineMode, String connectionLabel,
+                String serverUrl, String wsUrl, String signalingSession, boolean startVideo, boolean outgoing, String joinToken,
+                String leaveEvent, String endAllEvent,
+                List<ParticipantData> participants, boolean screenShare, boolean microphoneChoice) {
             if (!isSafeToken(id)) {
                 throw new IllegalArgumentException("rtc: invalid session id");
             }
@@ -430,6 +740,8 @@ final class RTCCore {
             this.leaveEvent = leave;
             this.endAllEvent = endAll;
             this.participants = Collections.unmodifiableList(list);
+            this.screenShare = screenShare;
+            this.microphoneChoice = microphoneChoice;
         }
 
         boolean isHuddle() {
@@ -462,6 +774,16 @@ final class RTCCore {
         private int generation;
         private String activeRelaySession = "";
         private boolean signalingStarted;
+        // The person asked to share and the system is asking for consent, or
+        // the screen is being shared. Either keeps the call through a pause.
+        private boolean sharePending;
+        private boolean shareActive;
+        private boolean suspendOwed;
+        // The camera was on before a share that ended while the app was paused.
+        private boolean cameraOwed;
+        // What the stage itself has to say. The engine page reports its own
+        // notice with every state, mostly an empty one, which must not erase it.
+        private String stageNotice = "";
         // Calls the person joined, left or paused here. A later update must not
         // bring one back by itself, even after another call.
         private static final int MAX_JOIN_TOKENS = 64;
@@ -483,12 +805,97 @@ final class RTCCore {
         int generation() { return generation; }
         String activeRelaySession() { return activeRelaySession; }
         boolean isDisposed() { return disposed; }
+        boolean isSharePending() { return sharePending; }
+        boolean isSharing() { return shareActive; }
+        /** The app was paused during a share and has not come back. */
+        boolean isSuspendOwed() { return suspendOwed; }
+
+        /** Whether the dock offers Share screen now. */
+        boolean canShare(boolean deviceCanShare) {
+            return deviceCanShare && !disposed && !suspended && joined && session != null && session.screenShare
+                    && !"ended".equals(phase) && !"disconnected".equals(phase);
+        }
+
+        /** The person tapped Share screen. True if the system may now ask for consent. */
+        boolean beginShare(boolean deviceCanShare) {
+            if (!canShare(deviceCanShare) || sharePending || shareActive) {
+                return false;
+            }
+            sharePending = true;
+            return true;
+        }
+
+        /** The system gave consent and frames are coming. */
+        boolean shareStarted() {
+            // Consent may come after the room closed the call.
+            if (!sharePending || disposed || !joined || suspended
+                    || "ended".equals(phase) || "disconnected".equals(phase)) {
+                return false;
+            }
+            sharePending = false;
+            shareActive = true;
+            return true;
+        }
+
+        /**
+         * The share ended, was refused or never started. True if the app was
+         * paused meanwhile: unless it comes back, the call must then be paused
+         * as it would have been without the share.
+         */
+        boolean shareEnded() {
+            boolean was = sharePending || shareActive;
+            sharePending = false;
+            shareActive = false;
+            return was && suspendOwed;
+        }
+
+        /**
+         * The app is paused. True while a share, or the system's question
+         * about one, keeps the call. Every other pause ends it.
+         */
+        boolean deferSuspend() {
+            if (disposed || !joined || !(sharePending || shareActive)) {
+                return false;
+            }
+            suspendOwed = true;
+            return true;
+        }
 
         void setMuted(boolean value) { this.muted = value; }
         void setCameraOn(boolean value) { this.cameraOn = value; }
         void setSpeakerOn(boolean value) { this.speakerOn = value; }
         void setPhase(String value) { this.phase = value; }
         void setNoticeText(String value) { this.noticeText = value; }
+
+        /** A notice of the stage itself. It stays until the stage replaces it or the engine has one. */
+        void setStageNotice(String value) {
+            stageNotice = value == null ? "" : value;
+            noticeText = stageNotice;
+        }
+
+        /** The notice of the engine page. An empty one leaves the stage's notice. */
+        void setEngineNotice(String value) {
+            noticeText = value == null || value.isEmpty() ? stageNotice : value;
+        }
+
+        String stageNotice() { return stageNotice; }
+
+        /** The person used a control, so the stage's last notice has been read. */
+        void clearStageNotice() {
+            if (!stageNotice.isEmpty() && noticeText.equals(stageNotice)) {
+                noticeText = "";
+            }
+            stageNotice = "";
+        }
+
+        /** The camera has to come back once the person returns to the app. */
+        void setCameraOwed(boolean value) { cameraOwed = value && joined; }
+
+        boolean takeCameraOwed() {
+            boolean owed = cameraOwed && joined && !suspended && !disposed;
+            cameraOwed = false;
+            return owed;
+        }
 
         /**
          * Applies a session snapshot. Returns {@code true} when a new session
@@ -624,6 +1031,7 @@ final class RTCCore {
         void suspend(Bridge bridge) {
             boolean wasJoined = joined;
             suspended = true;
+            suspendOwed = false;
             releaseMediaAndSignaling(bridge);
             if (wasJoined && !"ended".equals(phase)) {
                 phase = (session != null && session.incoming) ? "ringing" : "ready";
@@ -636,6 +1044,7 @@ final class RTCCore {
                 return;
             }
             suspended = false;
+            suspendOwed = false;
         }
 
         void markEnded(Bridge bridge) {
@@ -648,6 +1057,10 @@ final class RTCCore {
             generation++;
             joined = false;
             signalingStarted = false;
+            sharePending = false;
+            shareActive = false;
+            cameraOwed = false;
+            stageNotice = "";
             if (!activeRelaySession.isEmpty()) {
                 String toClose = activeRelaySession;
                 activeRelaySession = "";
