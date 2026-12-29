@@ -140,3 +140,18 @@ private to this executable.
 Keep command integration tests at the entry point. The sharded job tests
 that package. The core job includes its internal packages and the import
 graph selects command tests when a helper changes.
+
+## Check reliability
+
+CI runs the core and extension suites with separate coverage profiles.
+A full run requires every floor in its scope. Pushes to main retain both
+profiles for 14 days. Download either artifact and run
+`go tool cover -func=core.out` or `go tool cover -func=extension.out`
+from the matching revision.
+
+`make upgrade-fixtures` exercises two tagged starters against this checkout.
+`make bench-smoke` runs each benchmark once. Use repeated samples for timing
+comparisons. `make mutate` uses temporary Go overlays to omit individual view
+updates and verifies that the targeted test catches each change. The scheduled
+Verification run also invokes `make fuzz` for view patches, command parsing,
+Markdown and terminal inputs.

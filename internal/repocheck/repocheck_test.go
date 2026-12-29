@@ -365,3 +365,31 @@ func TestCoverageFloors(t *testing.T) {
 		}
 	}
 }
+
+func TestCoverageScopes(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux CI script")
+	}
+	profile := filepath.Join(t.TempDir(), "cover.out")
+	if err := os.WriteFile(profile, []byte("mode: set\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COVERPROFILE", profile)
+	t.Setenv("GOFASTR_TEST_ALL", "1")
+	for _, tc := range []struct {
+		scope           string
+		core, extension bool
+	}{
+		{"core", true, false},
+		{"extension", false, true},
+		{"all", true, true},
+		{"invalid", false, false},
+	} {
+		t.Setenv("COVER_SCOPE", tc.scope)
+		out, err := exec.Command("bash", "../../scripts/coverage-floors.sh").CombinedOutput()
+		if err == nil || strings.Contains(string(out), ModulePath+"/nativeui ") != tc.core ||
+			strings.Contains(string(out), ModulePath+"/extension/") != tc.extension {
+			t.Errorf("scope %s with no statements: %v, %s", tc.scope, err, out)
+		}
+	}
+}
