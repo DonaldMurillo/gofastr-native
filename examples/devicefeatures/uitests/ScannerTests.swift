@@ -18,7 +18,8 @@ final class ScannerTests: XCTestCase {
         let testCode = app.buttons["gofastr.scanner.test"]
         XCTAssertTrue(testCode.waitForExistence(timeout: 10))
         testCode.tap()
-        XCTAssertTrue(app.staticTexts["Scanned qr: \(fixture)"].waitForExistence(timeout: 15))
+        let result = app.staticTexts["Scanned qr: \(fixture)"]
+        XCTAssertTrue(result.waitForExistence(timeout: 15), app.debugDescription)
         let screenshot = XCTAttachment(screenshot: app.screenshot())
         screenshot.name = "Scanner result"
         screenshot.lifetime = .keepAlways
