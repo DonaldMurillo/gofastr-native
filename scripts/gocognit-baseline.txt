@@ -149,7 +149,6 @@ nativeui/runtime_services.go (*Runtime).presentService 37
 nativeui/runtime_services.go (*Runtime).serviceResult 95
 nativeui/services.go (ServiceRequest).accept 51
 nativeui/table.go validateTable 32
-nativeui/view_gesture_validation.go validateViewGestures 220
 nativeui/view_local.go (*LocalStore).Sync 27
 nativeui/view_local.go (*LocalStore).resolveNode 48
 nativeui/view_local.go validateLocalMutation 31
@@ -161,7 +160,6 @@ nativeui/view_patch.go diffChildren 53
 nativeui/view_patch.go diffViewNode 44
 nativeui/view_style_validation.go validateVectorPath 31
 nativeui/view_style_validation.go validateViewStyle 40
-nativeui/view_validation.go validateViewTreeWithCount 235
 render/android/streambind/share.go ReadShareChunk 47
 render/desktop/accessibility.go (*scene).accSnapshotWithMenu 114
 render/desktop/accessibility_actions.go (*gpuWindow).accDefaultActions 97

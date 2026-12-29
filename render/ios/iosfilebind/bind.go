@@ -15,12 +15,7 @@ func FinishMultiImport(id string) error        { return filebridge.FinishMultiIm
 
 // ReadExport returns at most one chunk. Empty data marks a clean EOF.
 func ReadExport(id string) ([]byte, error) {
-	data := make([]byte, ChunkSize)
-	n, err := filebridge.ReadExport(id, data)
-	if err != nil {
-		return nil, err
-	}
-	return data[:n], nil
+	return filebridge.ReadExportChunk(id)
 }
 
 func Check(id string) error { return filebridge.Check(id) }

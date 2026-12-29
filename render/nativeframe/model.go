@@ -45,6 +45,31 @@ func (app App) Validate() error {
 	return nil
 }
 
+// DesktopCapabilities returns a fresh set of features supported by both
+// GTK and Win32. Hosts adjust the set according to available platform bindings.
+func DesktopCapabilities() map[nativeui.Capability]nativeui.Support {
+	return map[nativeui.Capability]nativeui.Support{
+		nativeui.CapabilitySecondaryWindows: nativeui.SupportAvailable,
+		nativeui.CapabilityNavigation:       nativeui.SupportAvailable,
+		nativeui.CapabilityEditor:           nativeui.SupportAvailable,
+		nativeui.CapabilityDrafts:           nativeui.SupportAvailable,
+		nativeui.CapabilityAnnouncement:     nativeui.SupportAvailable,
+		nativeui.CapabilityPresentation:     nativeui.SupportAvailable,
+		nativeui.CapabilitySheets:           nativeui.SupportAvailable,
+		nativeui.CapabilityFiles:            nativeui.SupportAvailable,
+		nativeui.CapabilityLive:             nativeui.SupportAvailable,
+		nativeui.CapabilityNumberField:      nativeui.SupportAvailable,
+		nativeui.CapabilitySecureTextField:  nativeui.SupportAvailable,
+		nativeui.CapabilitySlider:           nativeui.SupportAvailable,
+		nativeui.CapabilityProgress:         nativeui.SupportAvailable,
+		nativeui.CapabilityGrid:             nativeui.SupportAvailable,
+		nativeui.CapabilityRichText:         nativeui.SupportAvailable,
+		nativeui.CapabilityTable:            nativeui.SupportAvailable,
+		nativeui.CapabilitySectionedList:    nativeui.SupportAvailable,
+		nativeui.CapabilityListReorder:      nativeui.SupportAvailable,
+	}
+}
+
 // Renderer describes the renderer drawing the frames.
 type Renderer struct {
 	// Name is the renderer's name in the runtime's hello, such as "win32".

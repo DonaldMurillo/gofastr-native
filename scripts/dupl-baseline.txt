@@ -1,6 +1,3 @@
-extension/transfers/transfers.go:29 extension/usb/usb.go:29
 render/desktop/accessibility_windows.go:23 render/internal/winhost/clipboard_windows.go:21
-render/desktop/screens.go:21 render/tui/tui.go:21
-render/internal/winhost/media_controls_abi_windows.go:14 render/internal/winhost/share_abi_windows.go:14
-render/ios/iosfilebind/bind.go:27 render/macos/macfilebind/bind.go:27
-render/linux/linux.go:20 render/windows/windows.go:20
+render/internal/winhost/media_controls_abi_windows.go:13 render/internal/winhost/share_abi_windows.go:13
+render/ios/iosfilebind/bind.go:22 render/macos/macfilebind/bind.go:22

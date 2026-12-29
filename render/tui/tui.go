@@ -12,15 +12,14 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
-	"runtime"
+
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
-	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/appdata"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 	tuiapp "github.com/DonaldMurillo/gofastr-native/tui/app"
 	"github.com/DonaldMurillo/gofastr-native/tui/input"
@@ -123,25 +122,7 @@ func EncodeOSC52(text string) (string, error) {
 // needed: %LOCALAPPDATA%\<id> on Windows, $XDG_DATA_HOME/<id> (or
 // ~/.local/share/<id>) on Linux, and os.UserConfigDir()/<id> elsewhere.
 func DataDir(id string) (string, error) {
-	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
-		return "", fmt.Errorf("tui: app ID %q is not a directory name", id)
-	}
-	if runtime.GOOS == "linux" {
-		dir, err := xdg.DataDir(id)
-		if err != nil {
-			return "", fmt.Errorf("tui: %w", err)
-		}
-		return dir, nil
-	}
-	base := os.Getenv("LOCALAPPDATA")
-	if runtime.GOOS != "windows" || base == "" {
-		var err error
-		if base, err = os.UserConfigDir(); err != nil {
-			return "", err
-		}
-	}
-	dir := filepath.Join(base, id)
-	return dir, os.MkdirAll(dir, 0o700)
+	return appdata.Dir("tui", id)
 }
 
 // Main runs app in the terminal and returns a process exit code.

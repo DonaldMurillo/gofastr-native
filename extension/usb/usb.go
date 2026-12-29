@@ -15,6 +15,7 @@ import (
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/internal/service"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
 
@@ -364,31 +365,5 @@ func decodeRequest(operation extension.ServiceOperation) (Request, error) {
 // and result validators. Applications explicitly select this definition with
 // nativeui.NewWithExtensions.
 func Definition() extension.Definition {
-	content, err := assets.ReadFile(extension.ManifestName)
-	if err != nil {
-		panic(err)
-	}
-	manifest, err := extension.ParseManifest(content)
-	if err != nil {
-		panic(err)
-	}
-	return extension.Definition{
-		Manifest: manifest,
-		Assets:   assets,
-		ValidateService: func(operation extension.ServiceOperation) error {
-			_, err := decodeRequest(operation)
-			return err
-		},
-		AcceptService: func(operation extension.ServiceOperation, result string) error {
-			req, err := decodeRequest(operation)
-			if err != nil {
-				return err
-			}
-			res, err := DecodeResult(result)
-			if err != nil {
-				return err
-			}
-			return req.Accept(res)
-		},
-	}
+	return service.Definition(assets, decodeRequest, DecodeResult)
 }

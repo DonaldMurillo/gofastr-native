@@ -209,9 +209,8 @@ func (obj *shareCOM) subscribe(slot int, iid windows.GUID, invoke func(*shareCOM
 	d.pin.Pin(d)
 	shareDelegates.Store(d, struct{}{})
 	defer d.release()
-	var token uint64
-	hr, _, _ := syscall.SyscallN(obj.vtable[slot], uintptr(unsafe.Pointer(obj)), uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(&token)))
-	if int32(hr) < 0 {
+	token, ok := registerWinRTEvent(obj.vtable[slot], unsafe.Pointer(obj), unsafe.Pointer(d))
+	if !ok {
 		return shareSubscription{}
 	}
 	obj.call(1)
@@ -229,4 +228,12 @@ func (event shareSubscription) close() {
 		event.source.call(event.slot, uintptr(event.token))
 	}
 	event.source.release()
+}
+
+// registerWinRTEvent calls an add_Event method. The registration token is
+// always 64 bits, even when pointers are 32 bits. The caller pins the delegate.
+func registerWinRTEvent(method uintptr, source, delegate unsafe.Pointer) (uint64, bool) {
+	var token uint64
+	hr, _, _ := syscall.SyscallN(method, uintptr(source), uintptr(delegate), uintptr(unsafe.Pointer(&token)))
+	return token, int32(hr) >= 0
 }

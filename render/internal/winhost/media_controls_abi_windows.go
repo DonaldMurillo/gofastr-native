@@ -310,9 +310,8 @@ func (obj *smtcCOM) subscribe(addSlot int, iid windows.GUID, invoke func(*smtcCO
 	d.pin.Pin(d)
 	smtcDelegates.Store(d, struct{}{})
 	defer d.release()
-	var token uint64
-	hr, _, _ := syscall.SyscallN(obj.vtable[addSlot], uintptr(unsafe.Pointer(obj)), uintptr(unsafe.Pointer(d)), uintptr(unsafe.Pointer(&token)))
-	if int32(hr) < 0 {
+	token, ok := registerWinRTEvent(obj.vtable[addSlot], unsafe.Pointer(obj), unsafe.Pointer(d))
+	if !ok {
 		return smtcSubscription{}
 	}
 	obj.call(1) // AddRef source while subscription is active
