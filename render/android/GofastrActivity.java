@@ -1600,15 +1600,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         // An in-place refresh keeps the live scroll position and control focus.
         boolean changingFrame=current!=frame;
         current=frame;
-        Runnable restoreViewState=()->{
-            if(frame!=current)return;
-            if(frame.consumeInitialComposerAutoScroll()) {
-                frame.scrollContentToBottom();
-            } else if(frame.fullBleedHost==null) {
-                frame.scroll.scrollTo(0,frame.scrollY);
-            }
-            frame.restoreFocus();
-        };
+        Runnable restoreViewState=frame::restoreShownState;
         for(ArrayList<Frame> stack:stacks.values())for(Frame retained:stack)if(retained!=frame && retained.routeDialog!=null)retained.routeDialog.hide();
         if(frame.modal){
             if(frame.routeDialog==null){
@@ -1845,7 +1837,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         action(f,action,extra,null);
     }
     private void action(Frame f,String action,Map<String,String> extra,Runnable rejected) {
-        if(!canAct(f))return;
+        // An action the screen cannot take now is refused like one Go refuses.
+        if(!canAct(f)) { if(rejected!=null)rejected.run(); return; }
         JSONObject extras=JSON.object("action",action);
         mutate(f,"action",extras,extra,null,rejected);
     }
@@ -1914,7 +1907,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(unknown!=null && unknown.optString("code").equals("unknown")){
                         f.settling=true;
                         JSONObject recovery=request(f,"complete");put(recovery,"requestId",id);long recoveredRevision=f.revision;
-                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
+                        shortCall(recovery,settled->{f.busy=false;f.settling=false;f.adoptEditor(settled,recoveredRevision);if(settled.has("error") || !settled.has("response")){f.uncertain=true;f.status("The operation outcome is unknown. It was not retried. Reopen the app and inspect your saved data.");discardQueuedViewActions(f);if(rejected!=null)rejected.run();}else{f.clearSubmittedSecure(sentSecure);if(accepted!=null)accepted.run();if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();JSONObject response=settled.optJSONObject("response");fenceNavigation(f,response,settled,recoveredRevision);applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);}toolbar();});
                         return;
                     }
                     f.busy=false; f.adoptEditor(result,req.optLong("revision")); error(result,f);
@@ -2040,7 +2033,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             } else if (!id.isEmpty()) applyBrightness(f,brightness,id,generation);
         }
         if(orientationReceipt || nav!=null || f.screen.has("form") || response.has("screen") || response.has("presentation") || response.has("files") || response.has("service") || response.has("share")) {
-            f.queuedViewActions.clear();
+            discardQueuedViewActions(f);
         } else if (drainQueuedViewAction(f)) {
             return;
         }
@@ -2156,7 +2149,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     }
     private boolean error(JSONObject reply,Frame f) {
         JSONObject err=reply.optJSONObject("error"); if(err==null)return false;
-        if(f!=null){ f.queuedViewActions.clear(); f.lastError=err; String message=err.optString("message","The action failed."); f.status(message); JSONObject fields=err.optJSONObject("fields");
+        if(f!=null){ discardQueuedViewActions(f); f.lastError=err; String message=err.optString("message","The action failed."); f.status(message); JSONObject fields=err.optJSONObject("fields");
             if(fields!=null && (!reply.has("revision") || reply.optLong("revision")==f.revision)) f.showFieldErrors(message,fields);
         }else failure(err.optString("message"),null);
         return true;
@@ -2167,40 +2160,60 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         final Map<String, String> extra;
         final long generation;
         final String instance;
-        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance) {
+        /** Puts back what the view tree showed early for this action; null when it showed nothing. */
+        final Runnable undo;
+        QueuedViewAction(String action, Map<String, String> extra, long generation, String instance, Runnable undo) {
             this.action = action;
             this.extra = extra == null ? null : new LinkedHashMap<>(extra);
             this.generation = generation;
             this.instance = instance == null ? "" : instance;
+            this.undo = undo;
         }
     }
+    /**
+     * Runs a view action now, or queues it behind the one in flight. A drop at a place has
+     * already moved its node: whenever the action is refused, fails, or is discarded before
+     * Go saw it, the node goes back.
+     */
     private void viewAction(Frame f, String action, Map<String, String> extra) {
-        if (!foreground || destroyed || f != current || f.retired) return;
+        Object placement = f.viewTree == null ? null : f.viewTree.dispatchedPlacement();
+        Runnable undo = placement == null ? null : () -> { if (f.viewTree != null) f.viewTree.placementRejected(placement); };
+        if (!foreground || destroyed || f != current || f.retired) {
+            if (undo != null) undo.run();
+            return;
+        }
         if (f.busy && f.screen != null && f.screen.has("view") && !f.screen.has("form")
                 && !f.uncertain && !navigationPending && presentation == null && !services.busy()) {
             if (f.queuedViewActions.size() < MAX_QUEUED_VIEW_ACTIONS) {
-                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance));
+                f.queuedViewActions.addLast(new QueuedViewAction(action, extra, foregroundGeneration, f.instance, undo));
             } else {
                 Log.w("gofastr-native", "Dropped view action " + action + ": action queue full (" + MAX_QUEUED_VIEW_ACTIONS + ")");
+                if (undo != null) undo.run();
             }
             return;
         }
-        // A refused or failed action puts a node dropped at a new place back where it was.
-        action(f, action, extra, () -> { if (f.viewTree != null) f.viewTree.actionRejected(); });
+        action(f, action, extra, undo);
+    }
+    /** Empties the queue; every drop in it that Go never saw is undone. */
+    private void discardQueuedViewActions(Frame f) {
+        while (!f.queuedViewActions.isEmpty()) {
+            QueuedViewAction dropped = f.queuedViewActions.removeFirst();
+            if (dropped.undo != null) dropped.undo.run();
+        }
     }
     private boolean drainQueuedViewAction(Frame f) {
         if (f.queuedViewActions.isEmpty()) return false;
         if (!foreground || destroyed || f.retired || !f.screen.has("view") || f.screen.has("form") || !canAct(f)) {
-            f.queuedViewActions.clear();
+            discardQueuedViewActions(f);
             return false;
         }
         QueuedViewAction next = f.queuedViewActions.peekFirst();
         if (next == null || next.generation != foregroundGeneration || !next.instance.equals(f.instance)) {
-            f.queuedViewActions.clear();
+            discardQueuedViewActions(f);
             return false;
         }
         f.queuedViewActions.removeFirst();
-        action(f, next.action, next.extra, null);
+        action(f, next.action, next.extra, next.undo);
         return true;
     }
     private boolean tryRefreshView(Frame f, String route, Map<String, String> query, String instance, long revision, int generation) {
@@ -2225,6 +2238,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if (!reply.has("error")) {
                 long nextRevision = reply.optLong("viewRevision");
                 if (reply.has("changed") && !reply.optBoolean("changed", true) && nextRevision == baseRevision) {
+                    // Go kept its tree: a node still shown where it was dropped goes back to its place in it.
+                    if (f.viewTree != null) f.viewTree.settlePlacement();
                     if (reply.has("dataVersion")) f.dataVersion = reply.optString("dataVersion");
                     stopWatch();
                     if (foreground && !f.busy) watch(f);
@@ -3322,11 +3337,17 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         String appliedScrollKey="", firedEarlierPage="";
         long earlierRetryAt=0L;
         android.view.ViewTreeObserver.OnScrollChangedListener earlierListener;
+        View.OnAttachStateChangeListener earlierAttach;
 
-        /** The first visible row or node of the main scroll area, and how far it is from the top of the area. */
+        /**
+         * What a refresh needs to put the reader back: every item of the main scroll area in
+         * document order, and for the ones on display how far each is from the top of the area.
+         * key and top are the first visible row or node, which anchors the place when nothing moved.
+         */
         final class ReadingPlace {
             final String key; final int top;
-            ReadingPlace(String key,int top){this.key=key;this.top=top;}
+            final String[] ids; final int[] tops, heights; final int viewport;
+            ReadingPlace(String[] ids,int[] tops,int[] heights,int viewport,int anchor){this.ids=ids;this.tops=tops;this.heights=heights;this.viewport=viewport;key=ids[anchor];top=tops[anchor];}
         }
         Map<String,View> readingItems() {
             Map<String,View> items=new HashMap<>(rowViews);
@@ -3338,9 +3359,28 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             area.getLocationOnScreen(a); item.getLocationOnScreen(b);
             return b[1]-a[1]-area.getPaddingTop();
         }
-        boolean inside(View item,View area) {
-            for(android.view.ViewParent up=item.getParent(); up instanceof View; up=up.getParent()) if(up==area) return true;
-            return false;
+        /** The child indexes that lead from area down to item; null when item is not inside area. */
+        int[] pathIn(View area,View item) {
+            int depth=0;
+            for(android.view.ViewParent up=item.getParent(); ; up=up.getParent()) {
+                if(!(up instanceof ViewGroup)) return null;
+                depth++;
+                if(up==area) break;
+            }
+            int[] path=new int[depth];
+            View at=item;
+            for(int i=depth-1;i>=0;i--){ViewGroup up=(ViewGroup)at.getParent();path[i]=up.indexOfChild(at);at=up;}
+            return path;
+        }
+        /** The IDs of the items inside area in document order, which is the order of their views. */
+        String[] documentOrder(View area,Map<String,View> items) {
+            ArrayList<String> ids=new ArrayList<>(); Map<String,int[]> paths=new HashMap<>();
+            for(Map.Entry<String,View> entry:items.entrySet()) {
+                int[] path=entry.getValue()==null?null:pathIn(area,entry.getValue());
+                if(path!=null){ids.add(entry.getKey());paths.put(entry.getKey(),path);}
+            }
+            Collections.sort(ids,(x,y)->{int order=DragBoard.compareOrder(paths.get(x),paths.get(y));return order!=0?order:x.compareTo(y);});
+            return ids.toArray(new String[0]);
         }
         /** Null when there is no place to keep: at the very top, or at the end of an AutoScroll screen. */
         ReadingPlace captureReadingPlace() {
@@ -3350,23 +3390,49 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(composer!=null && composer.optBoolean("autoScroll",false) && isScrollNearBottom()) return null;
             // At the very top new rows above should show, unless they are an earlier page.
             if(area.getScrollY()<=0 && !screen.has("loadEarlier")) return null;
-            ArrayList<String> keys=new ArrayList<>(); ArrayList<View> views=new ArrayList<>();
-            for(Map.Entry<String,View> entry:readingItems().entrySet()) {
-                View item=entry.getValue();
-                if(item==null || item==area || item.getHeight()<=0 || !item.isShown() || !inside(item,area)) continue;
-                keys.add(entry.getKey()); views.add(item);
+            Map<String,View> items=readingItems();
+            String[] ids=documentOrder(area,items);
+            int[] tops=new int[ids.length], heights=new int[ids.length];
+            for(int i=0;i<ids.length;i++) {
+                View item=items.get(ids[i]);
+                if(item.getHeight()<=0 || !item.isShown()) continue;
+                tops[i]=topIn(area,item);heights[i]=item.getHeight();
             }
-            int[] tops=new int[views.size()], heights=new int[views.size()];
-            for(int i=0;i<views.size();i++){tops[i]=topIn(area,views.get(i));heights[i]=views.get(i).getHeight();}
-            int anchor=DragBoard.anchorIndex(tops,heights,area.getHeight()-area.getPaddingTop()-area.getPaddingBottom());
-            return anchor<0?null:new ReadingPlace(keys.get(anchor),tops[anchor]);
+            int viewport=area.getHeight()-area.getPaddingTop()-area.getPaddingBottom();
+            int anchor=DragBoard.anchorIndex(tops,heights,viewport);
+            return anchor<0?null:new ReadingPlace(ids,tops,heights,viewport,anchor);
         }
+        /**
+         * Scrolls so an item that was on display is where it was. Only an item that kept its
+         * order among the others anchors the place: a row that moved to the top or the end, or
+         * was removed, does not take the reader with it.
+         */
         void restoreReadingPlace(ReadingPlace place) {
             ScrollView area=activeComposerScrollView();
-            View item=place==null || area==null?null:readingItems().get(place.key);
-            if(item==null || item.getHeight()<=0 || !inside(item,area)) return;
-            int delta=topIn(area,item)-place.top;
-            if(delta!=0) area.scrollBy(0,delta);
+            if(place==null || area==null || area.getChildCount()==0) return;
+            Map<String,View> items=readingItems();
+            String[] now=documentOrder(area,items);
+            boolean[] present=new boolean[place.ids.length];
+            for(int i=0;i<present.length;i++){View item=items.get(place.ids[i]);present[i]=item!=null && item.getHeight()>0;}
+            int anchor=DragBoard.keptAnchorIndex(place.ids,place.tops,place.heights,place.viewport,now,present);
+            if(anchor<0) return;
+            int viewport=area.getHeight()-area.getPaddingTop()-area.getPaddingBottom();
+            int at=area.getScrollY();
+            // Held to the scroll range, so rows removed near the end leave no blank space below.
+            int next=DragBoard.clampOffset(at+topIn(area,items.get(place.ids[anchor]))-place.tops[anchor],area.getChildAt(0).getHeight()-viewport);
+            if(next==at) return;
+            // A fling still running would put its own offset back on the next frame.
+            stopScroll(area);
+            area.scrollTo(0,next);
+        }
+        /**
+         * Ends a fling or a smooth scroll of area. ScrollView has no call for it: the first
+         * smoothScrollBy replaces the animation, the second comes within ScrollView's
+         * ANIMATED_SCROLL_GAP and aborts it.
+         */
+        void stopScroll(ScrollView area) {
+            area.smoothScrollBy(0,0);
+            area.smoothScrollBy(0,0);
         }
         String scrollToKey() {
             JSONObject target=screen==null?null:screen.optJSONObject("scrollTo");
@@ -3406,17 +3472,19 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         /**
          * After the content changed: before the next frame is drawn, put the reading place back,
          * honor a new ScrollTo and ask for an earlier page when the reader is near the top.
+         * A screen that is not on display yet waits: show() settles it once it is attached,
+         * and its ScrollTo stays new until then.
          */
         void settleReadingPlace(ReadingPlace place) {
+            watchEarlier();
+            View host=displayRoot();
+            if(this!=current || host==null || !host.isAttachedToWindow()) return;
             String key=scrollToKey();
             JSONObject target=key.equals(appliedScrollKey) || key.isEmpty()?null:screen.optJSONObject("scrollTo");
             appliedScrollKey=key;
-            watchEarlier();
-            if(this!=current || !scroll.isAttachedToWindow()) return;
-            android.view.ViewTreeObserver observer=scroll.getViewTreeObserver();
-            observer.addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
+            host.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener(){
                 @Override public boolean onPreDraw(){
-                    android.view.ViewTreeObserver live=scroll.getViewTreeObserver();
+                    android.view.ViewTreeObserver live=host.getViewTreeObserver();
                     if(live.isAlive()) live.removeOnPreDrawListener(this);
                     if(retired) return true;
                     restoreReadingPlace(place);
@@ -3425,18 +3493,54 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     return true;
                 }
             });
-            scroll.invalidate();
+            host.invalidate();
         }
+        /**
+         * Runs when this screen has just been put on display and is attached: it opens at a new
+         * ScrollTo, or else at the newest content of an AutoScroll composer, or else where it was.
+         */
+        void restoreShownState() {
+            if(this!=current) return;
+            if(hasNewScrollTo()) {
+                // The screen names an item to open at: that wins over opening at the newest content.
+                didInitialAutoScroll=true;
+                composerAutoScrollPending=false;
+                releaseComposerSettle();
+            } else if(consumeInitialComposerAutoScroll()) {
+                scrollContentToBottom();
+            } else if(fullBleedHost==null) {
+                scroll.scrollTo(0,scrollY);
+            }
+            restoreFocus();
+            settleReadingPlace(null);
+        }
+        /**
+         * Watches scrolling for LoadEarlier while the screen is attached. The listener lives on
+         * the window's observer, which a detached view can no longer reach, so it is taken off
+         * as the view detaches and put back when it attaches again.
+         */
         void watchEarlier() {
             if(earlierListener!=null || screen==null || !screen.has("loadEarlier")) return;
             earlierListener=()->{ if(!retired && this==current) checkLoadEarlier(); };
-            scroll.getViewTreeObserver().addOnScrollChangedListener(earlierListener);
+            earlierAttach=new View.OnAttachStateChangeListener(){
+                @Override public void onViewAttachedToWindow(View v){
+                    android.view.ViewTreeObserver observer=v.getViewTreeObserver();
+                    if(earlierListener!=null && observer.isAlive()) observer.addOnScrollChangedListener(earlierListener);
+                }
+                @Override public void onViewDetachedFromWindow(View v){
+                    // Still the window's observer here: the view lets go of it after this call.
+                    android.view.ViewTreeObserver observer=v.getViewTreeObserver();
+                    if(earlierListener!=null && observer.isAlive()) observer.removeOnScrollChangedListener(earlierListener);
+                }
+            };
+            scroll.addOnAttachStateChangeListener(earlierAttach);
+            if(scroll.isAttachedToWindow()) earlierAttach.onViewAttachedToWindow(scroll);
         }
         void unwatchEarlier() {
             if(earlierListener==null) return;
-            android.view.ViewTreeObserver observer=scroll.getViewTreeObserver();
-            if(observer.isAlive()) observer.removeOnScrollChangedListener(earlierListener);
-            earlierListener=null;
+            scroll.removeOnAttachStateChangeListener(earlierAttach);
+            if(scroll.isAttachedToWindow()) earlierAttach.onViewDetachedFromWindow(scroll);
+            earlierListener=null; earlierAttach=null;
         }
         /** Runs LoadEarlier once for each page while the reader is near the top; a refused run may try again after a pause. */
         void checkLoadEarlier() {
