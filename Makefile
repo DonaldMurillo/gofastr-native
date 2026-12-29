@@ -12,7 +12,7 @@ test:
 
 # CI runs the CLI, extensions, browser simulation and tree checks separately.
 test-core:
-	$(AFFECTED) -exclude 'gofastr-native/(cmd/gofastr-native$$|extension(/|$$)|internal/simtest$$|internal/repocheck$$)' -- scripts/coverage-floors.sh
+	COVER_SCOPE=core $(AFFECTED) -exclude 'gofastr-native/(cmd/gofastr-native$$|extension(/|$$)|internal/simtest$$|internal/repocheck$$)' -- scripts/coverage-floors.sh
 
 test-race:
 	$(AFFECTED) -match 'gofastr-native/(behavior$$|nativeui$$|render/nativeframe$$|mobilehost$$|extension/rtc/files$$|examples/devicefeatures/featuresnative$$|device/audio(/|$$))' -- go test -race -count=1 -timeout=10m
@@ -55,3 +55,23 @@ dupl gocognit:
 
 test-reads-audit:
 	scripts/test-reads-audit.sh
+
+.PHONY: bench-smoke fuzz mutate upgrade-fixtures
+bench-smoke:
+	go test -run '^$$' -bench . -benchtime=1x ./nativeui ./render/nativeframe ./examples/logexplorer
+	cd tui && go test -run '^$$' -bench . -benchtime=1x ./cell ./uni
+	cd examples/customcomponent && go test -run '^$$' -bench . -benchtime=1x ./chart
+
+FUZZTIME ?= 15s
+fuzz:
+	go test ./nativeui -run '^$$' -fuzz '^FuzzViewPatchRoundTrip$$' -fuzztime=$(FUZZTIME)
+	go test ./cmd/mergegate -run '^$$' -fuzz '^FuzzParseShell$$' -fuzztime=$(FUZZTIME)
+	go test ./extension/blockeditor -run '^$$' -fuzz '^FuzzMarkdownKeepsText$$' -fuzztime=$(FUZZTIME)
+	cd tui && go test ./input -run '^$$' -fuzz '^FuzzDecoder$$' -fuzztime=$(FUZZTIME)
+	cd tui && go test ./uni -run '^$$' -fuzz '^FuzzUnits$$' -fuzztime=$(FUZZTIME)
+
+mutate:
+	python3 scripts/mutate.py
+
+upgrade-fixtures:
+	scripts/upgrade-fixtures.sh

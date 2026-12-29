@@ -1474,3 +1474,21 @@ func TestLiveShutdownEndsAWatchThatArrivesLate(t *testing.T) {
 		t.Fatal("shutdown waited for the late watch")
 	}
 }
+
+func BenchmarkFrameNavigation(b *testing.B) {
+	f := framefixture.New(b)
+	c := NewController(testRenderer, appOf(f), &recorder{}, inline)
+	c.Start(b.TempDir())
+	defer c.Shutdown()
+	b.ReportAllocs()
+	for b.Loop() {
+		c.OpenRow(0, 1)
+		if len(c.Frame(true).Panes) != 2 {
+			b.Fatal("detail did not open")
+		}
+		c.Back()
+		if c.Depth() != 1 {
+			b.Fatal("did not return to list")
+		}
+	}
+}

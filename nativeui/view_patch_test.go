@@ -421,3 +421,76 @@ func TestLongLivedViewPatchSessionReclaimsSettledActionReceipts(t *testing.T) {
 		t.Fatalf("expected unsettled action cap to return pending, got %+v", overflow)
 	}
 }
+
+func FuzzViewPatchRoundTrip(f *testing.F) {
+	f.Add("before", "after", true)
+	f.Add("", "🚲", false)
+	f.Fuzz(func(t *testing.T, a, b string, reverse bool) {
+		if len(a)+len(b) > 4096 {
+			t.Skip()
+		}
+		one := TextNode(a, nil).WithID("a")
+		two := TextNode(b, nil).WithID("b")
+		prev := VStack(4, one, two)
+		next := VStack(4, TextNode(b, nil).WithID("a"), TextNode(a, nil).WithID("b"))
+		if reverse {
+			next.Children[0], next.Children[1] = next.Children[1], next.Children[0]
+		}
+		patch, changed := DiffView(&prev, &next)
+		if !changed {
+			if !reflect.DeepEqual(prev, next) {
+				t.Fatal("changed view reported as unchanged")
+			}
+			return
+		}
+		if patch == nil {
+			t.Fatal("missing two-node patch")
+		}
+		result, err := ApplyViewPatch(&prev, patch)
+		if err != nil || !reflect.DeepEqual(result, &next) {
+			t.Fatalf("round trip failed: %v", err)
+		}
+		if !reflect.DeepEqual(prev, VStack(4, one, two)) {
+			t.Fatal("patch mutated the baseline")
+		}
+	})
+}
+
+func BenchmarkViewRefresh(b *testing.B) {
+	rows := make([]View, 100)
+	for i := range rows {
+		rows[i] = TextNode("old", nil).WithID(fmt.Sprint("row", i))
+	}
+	prev := VStack(4, rows...)
+	rows = slices.Clone(rows)
+	rows[50] = TextNode("updated", nil).WithID("row50")
+	next := VStack(4, rows...)
+	patch, changed := DiffView(&prev, &next)
+	if !changed || patch == nil {
+		b.Fatal("expected a patch")
+	}
+	b.Run("diff", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if p, _ := DiffView(&prev, &next); p == nil {
+				b.Fatal("no patch")
+			}
+		}
+	})
+	b.Run("apply", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := ApplyViewPatch(&prev, patch); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("serialize", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if _, err := json.Marshal(next); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

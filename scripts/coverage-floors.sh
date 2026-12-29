@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # With no arguments run just the audited packages. In CI cmd/affected passes
-# the full list of selected core import paths, including unfloored packages.
+# the full list of selected import paths, including unfloored packages.
 # COVERPROFILE reuses an existing go test -coverprofile result.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +8,7 @@ export GOWORK=off
 module=github.com/DonaldMurillo/gofastr-native
 
 # Linux, own-package statements. Allow about two points of normal churn.
-floors='
+core='
 behavior 91
 device/ar 98
 device/audio 91
@@ -52,7 +52,21 @@ mobilehost 83
 nativeui 91
 nativeui/devtrace 93
 render/nativeframe 84
+render/tui 72
 '
+extensions='
+extension/blockeditor 90
+extension/extgen 85
+extension/rtc/files 83
+extension/transfers 94
+extension/usb 87
+'
+case ${COVER_SCOPE:-all} in
+  core) floors=$core ;;
+  extension) floors=$extensions ;;
+  all) floors=$core$extensions ;;
+  *) echo "unknown coverage scope: $COVER_SCOPE" >&2; exit 2 ;;
+esac
 
 if [[ $# == 0 ]]; then
   while read -r dir floor; do
@@ -62,9 +76,14 @@ fi
 
 profile=${COVERPROFILE:-}
 if [[ -z "$profile" ]]; then
-  profile=$(mktemp)
-  trap 'rm -f "$profile"' EXIT
-  go test -count=1 -timeout=12m -coverprofile="$profile" "$@"
+  profile=${COVER_OUT:-}
+  if [[ -z "$profile" ]]; then
+    profile=$(mktemp)
+    trap 'rm -f "$profile"' EXIT
+  fi
+  opts=()
+  if [[ ${COVER_SCOPE:-all} == extension ]]; then opts+=(-parallel=8); fi
+  go test "${opts[@]}" -count=1 -timeout=12m -coverprofile="$profile" "$@"
 fi
 
 # Count statements, not blocks. Only exact package matches count, so a
