@@ -47,8 +47,13 @@ secret-scan:
 vulncheck:
 	@set -e; for mod in . $(SUBMODULES); do (cd "$$mod" && govulncheck ./...); done
 
-.PHONY: quality dupl gocognit test-reads-audit
-quality: dupl gocognit
+.PHONY: quality dupl gocognit scannererr test-reads-audit
+quality: dupl gocognit scannererr
+
+scannererr:
+	@set -eu; dir=$$(mktemp -d); trap 'rm -rf "$$dir"' EXIT; \
+	go build -o "$$dir/vettool" github.com/DonaldMurillo/gofastr/cmd/vettool; \
+	go vet -vettool="$$dir/vettool" -scannererr ./...
 
 dupl gocognit:
 	python3 scripts/quality.py $@

@@ -141,6 +141,11 @@ func runMacRPC(t *testing.T, exe string, args []string, handle func(ctx context.
 		}
 	}
 	_ = stdin.Close()
+	if err := scanner.Err(); err != nil {
+		cancel()
+		_ = cmd.Wait()
+		t.Fatal(err)
+	}
 	if err := cmd.Wait(); err != nil || !done {
 		t.Fatalf("Swift RPC driver failed: err=%v done=%t stderr=%s", err, done, stderr.String())
 	}

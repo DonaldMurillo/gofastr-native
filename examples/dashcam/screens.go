@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"sort"
 	"strconv"
@@ -361,7 +362,11 @@ func peaks(segment capture.Segment) (first *capture.Location, strongest *capture
 		return nil, nil
 	}
 	defer file.Close()
-	scanner := bufio.NewScanner(file)
+	return telemetryPeaks(file)
+}
+
+func telemetryPeaks(r io.Reader) (first *capture.Location, strongest *capture.Acceleration) {
+	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		var sample capture.Telemetry
 		if json.Unmarshal(scanner.Bytes(), &sample) != nil {
@@ -373,6 +378,10 @@ func peaks(segment capture.Segment) (first *capture.Location, strongest *capture
 		if a := sample.Acceleration; a != nil && (strongest == nil || a.G() > strongest.G()) {
 			strongest = a
 		}
+	}
+	if scanner.Err() != nil {
+		// An incomplete scan cannot establish a peak for the clip.
+		return nil, nil
 	}
 	return first, strongest
 }

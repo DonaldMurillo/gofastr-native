@@ -904,11 +904,13 @@ func startShareChild(t *testing.T, shell string) *shareChild {
 			c.page = strings.Fields(sc.Text()[i:])[0]
 		}
 	}
+	must(t, sc.Err())
 	if c.page == "" {
 		t.Fatalf("no URL:\n%s\n%s", printed.String(), c.stderr.String())
 	}
 	for sc.Scan() && !strings.HasPrefix(sc.Text(), "Stops ") {
 	}
+	must(t, sc.Err())
 	if len(shareCopies(t, c.tmp)) != 1 {
 		t.Fatalf("copies=%v", shareCopies(t, c.tmp))
 	}

@@ -39,10 +39,10 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 	if err := s.checkAndroid(r); err != nil {
 		return fmt.Errorf("nothing was installed: %w. %s", err, s.reconnectAndroid())
 	}
-	before, _ := s.androidPackage(ctx)
+	before, probeErr := s.androidPackage(ctx)
 	found, err := installAndroidAPK(r, s.sdk, s.serial, s.a.ID, apk)
 	if ctx.Err() != nil {
-		s.reportInterruptedAndroid(before)
+		s.reportInterruptedAndroid(before, probeErr)
 		return ctx.Err()
 	}
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *devSession) installAndroid(ctx context.Context, r *runner, apk string) 
 	}
 	if err := launchAndroid(r, s.sdk, s.serial, s.a.ID); err != nil {
 		if ctx.Err() != nil {
-			s.reportInterruptedAndroid(before)
+			s.reportInterruptedAndroid(before, probeErr)
 			return ctx.Err()
 		}
 		return fmt.Errorf("installed %s on %s but launch failed (%w). %s", s.a.ID, s.serial, err, s.reconnectAndroid())

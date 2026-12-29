@@ -364,7 +364,7 @@ func parseAndroidPackage(dumpsys, id string) androidPackageState {
 	return state
 }
 
-func (s *devSession) reportInterruptedAndroid(before androidPackageState) {
+func (s *devSession) reportInterruptedAndroid(before androidPackageState, probeErr error) {
 	fmt.Fprintf(s.out, "\nInterrupted during install or launch on %s. Outcome UNKNOWN until checked; the device may still finish an install it already received.\n", s.serial)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -374,6 +374,8 @@ func (s *devSession) reportInterruptedAndroid(before androidPackageState) {
 		fmt.Fprintf(s.out, "Read-only check failed (%v). Check with: %s -s %s shell dumpsys package %s\n", err, s.sdk.adb, s.serial, s.a.ID)
 	case !after.present:
 		fmt.Fprintf(s.out, "Read-only check: %s is not installed on %s right now.\n", s.a.ID, s.serial)
+	case probeErr != nil || after.lastUpdate == "" || (before.present && before.lastUpdate == ""):
+		fmt.Fprintln(s.out, "Read-only check: the app is installed, but there is no reliable update time comparison. The new build could not be confirmed.")
 	case before.present && after.lastUpdate == before.lastUpdate:
 		fmt.Fprintf(s.out, "Read-only check: the package manager still reports the earlier install (lastUpdateTime=%s).\n", after.lastUpdate)
 	default:

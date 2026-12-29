@@ -31,7 +31,6 @@ cmd/gofastr-native/ios_release.go verifyDeviceApp 28
 cmd/gofastr-native/main.go run 48
 cmd/gofastr-native/release.go (*releaseFlags).resolve 48
 cmd/gofastr-native/release.go (*releaseFlags).resolveAndroid 58
-cmd/gofastr-native/watch.go computeWatchSet 34
 device/audio/audio.go validM4A 28
 device/audio/multitrack/mixer.go (*Mixer).Render 34
 device/bluetoothle/bluetoothle.go (Request).Accept 75

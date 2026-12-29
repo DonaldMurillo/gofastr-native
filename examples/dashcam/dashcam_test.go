@@ -178,3 +178,11 @@ func TestAutoStartLockAndClips(t *testing.T) {
 		t.Fatalf("stop: %v %s", err, session.State())
 	}
 }
+
+func TestTelemetryPeaksRequireCompleteInput(t *testing.T) {
+	sample := "{\"location\":{},\"acceleration\":{}}\n"
+	first, peak := telemetryPeaks(strings.NewReader(sample))
+	mustErrIf(t, first == nil || peak == nil, "missing complete sample")
+	first, peak = telemetryPeaks(strings.NewReader(sample + strings.Repeat("x", 128<<10)))
+	mustErrIf(t, first != nil || peak != nil, "reported partial telemetry")
+}
