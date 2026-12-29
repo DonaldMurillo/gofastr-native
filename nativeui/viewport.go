@@ -60,7 +60,11 @@ type Viewport struct {
 // "portrait" otherwise. When the width is positive, a missing size class
 // follows the width breakpoints.
 func NormalizeViewport(viewport Viewport) (Viewport, error) {
-	for name, value := range map[string]float64{"width": viewport.Width, "height": viewport.Height} {
+	for _, dim := range [...]struct {
+		name  string
+		value float64
+	}{{"width", viewport.Width}, {"height", viewport.Height}} {
+		name, value := dim.name, dim.value
 		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > maxViewportDimension {
 			return Viewport{}, fmt.Errorf("nativeui: viewport %s must be within 0..%d", name, maxViewportDimension)
 		}

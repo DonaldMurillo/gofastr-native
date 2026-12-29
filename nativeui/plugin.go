@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
@@ -77,6 +78,8 @@ type Builder struct {
 	starts     []func(context.Context) error
 	stops      []func(context.Context) error
 }
+
+type actionKey struct{ path, action string }
 
 type attachment struct {
 	path      string
@@ -172,10 +175,10 @@ func Build(config Config) (*App, error) {
 		routes[index].Files = cloneHandlers(routes[index].Files)
 		routes[index].Services = cloneHandlers(routes[index].Services)
 	}
-	actionOwners := map[string]string{}
+	actionOwners := map[actionKey]string{}
 	for _, route := range routes {
 		for action := range route.Actions {
-			actionOwners[route.Path+"\x00"+action] = owners[route.Path]
+			actionOwners[actionKey{route.Path, action}] = owners[route.Path]
 		}
 	}
 	for _, builder := range builders {
@@ -189,7 +192,7 @@ func Build(config Config) (*App, error) {
 		for _, middleware := range slices.Backward(builder.middleware) {
 			for index := range routes {
 				for action, handle := range routes[index].Actions {
-					info := ActionInfo{Route: routes[index].Path, Action: action, Owner: actionOwners[routes[index].Path+"\x00"+action]}
+					info := ActionInfo{Route: routes[index].Path, Action: action, Owner: actionOwners[actionKey{routes[index].Path, action}]}
 					wrapped := middleware(info, handle)
 					if wrapped == nil {
 						return nil, fmt.Errorf("nativeui: plugin %s: action middleware returned nil for %s %q", builder.plugin, info.Route, action)
@@ -226,7 +229,7 @@ func cloneHandlers[T any](handlers map[string]T) map[string]T {
 }
 
 // attach merges one RouteExtension into the routes it names.
-func attach(routes []Route, actionOwners, owners map[string]string, plugin string, attached attachment) error {
+func attach(routes []Route, actionOwners map[actionKey]string, owners map[string]string, plugin string, attached attachment) error {
 	extension := attached.extension
 	if attached.path == AllRoutes {
 		if len(extension.Actions)+len(extension.Presentations)+len(extension.Files)+len(extension.Services) != 0 {
@@ -246,12 +249,12 @@ func attach(routes []Route, actionOwners, owners map[string]string, plugin strin
 	}
 	route := &routes[index]
 	if err := mergeHandlers(route.Actions, extension.Actions, "action", route.Path, plugin, func(action string) string {
-		return actionOwners[route.Path+"\x00"+action]
+		return actionOwners[actionKey{route.Path, action}]
 	}); err != nil {
 		return err
 	}
 	for action := range extension.Actions {
-		actionOwners[route.Path+"\x00"+action] = plugin
+		actionOwners[actionKey{route.Path, action}] = plugin
 	}
 	owner := func(string) string { return owners[route.Path] }
 	if err := mergeHandlers(route.Presentations, extension.Presentations, "presentation continuation", route.Path, plugin, owner); err != nil {
@@ -270,7 +273,8 @@ func attach(routes []Route, actionOwners, owners map[string]string, plugin strin
 }
 
 func mergeHandlers[T any](into, from map[string]T, kind, path, plugin string, owner func(string) string) error {
-	for name, handler := range from {
+	for _, name := range slices.Sorted(maps.Keys(from)) {
+		handler := from[name]
 		if _, exists := into[name]; exists {
 			return fmt.Errorf("nativeui: plugin %s adds %s %q to %s, which %s already defines", plugin, kind, name, path, describeOwner(owner(name)))
 		}

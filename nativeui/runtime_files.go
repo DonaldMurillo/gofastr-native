@@ -173,230 +173,34 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 		return reply
 	}
 	outcome := *command.FileResult
-	if outcome.Handle != nil || outcome.Handles != nil {
-		reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
+	if failure := validateFilePayload(outcome); failure != nil {
+		reply.Error = failure
 		return reply
 	}
-	if outcome.Media != nil {
-		for _, item := range outcome.Media.Items {
-			if item.Handle != nil {
-				reply.Error = commandFailure("invalid_request", "A renderer cannot supply a file handle.")
-				return reply
-			}
-		}
-	}
-	if outcome.File != nil {
-		if err := outcome.File.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if err := files.ValidateBookmarkStatus(outcome.GrantStatus); err != nil {
-		reply.Error = commandFailure("validation", err.Error())
+	encoded, encodeErr := json.Marshal(outcome)
+	if encodeErr != nil {
+		reply.Error = commandFailure("validation", "Invalid file result encoding.")
 		return reply
 	}
-	if outcome.Bookmark != nil {
-		if err := outcome.Bookmark.Validate(); err != nil {
-			reply.Error = commandFailure("validation", err.Error())
-			return reply
-		}
-	}
-	if len(outcome.Bookmarks) > files.MaxBookmarks {
-		reply.Error = commandFailure("validation", "files: too many document bookmarks")
-		return reply
-	}
-	if len(outcome.Bookmarks) > 0 {
-		seen := make(map[string]bool, len(outcome.Bookmarks))
-		for _, bookmark := range outcome.Bookmarks {
-			if err := bookmark.Validate(); err != nil {
-				reply.Error = commandFailure("validation", err.Error())
-				return reply
-			}
-			if seen[bookmark.ID] {
-				reply.Error = commandFailure("validation", "files: duplicate bookmark identifier")
-				return reply
-			}
-			seen[bookmark.ID] = true
-		}
-	}
-	encoded, _ := json.Marshal(outcome)
 	digest := sha256.Sum256(encoded)
 	fingerprint := "file-result:" + command.FileID + ":" + hex.EncodeToString(digest[:])
 	if previous := session.actions[command.RequestID]; previous != nil {
-		if !previous.matchesContinuation(command, fingerprint) {
-			reply.Error = commandFailure("conflict", "A file result identity cannot be reused for different input.")
-		} else if !previous.finished {
-			reply.Error = commandFailure("pending", "This file result is already running.")
-		} else {
-			response := previous.response
-			response.Service = actionService(response.Service, session.contract.Renderer)
-			adaptResponseForContract(session.contract, &response)
-			reply.Response, reply.Error = &response, previous.failure
-		}
-		return reply
+		return replayFileResult(session, previous, command, fingerprint, reply)
 	}
 	pending := session.files
 	if pending == nil || pending.id != command.FileID || pending.resolved || session.active || session.uncertain {
 		reply.Error = commandFailure("invalid_request", "This file task is no longer available.")
 		return reply
 	}
-	if !pending.definition.isBookmark() && (outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 || outcome.GrantStatus != "") {
-		reply.Error = commandFailure("invalid_request", "Only bookmark file tasks can return bookmark metadata.")
-		return reply
-	}
-	if pending.definition.isBookmark() && outcome.File != nil {
-		reply.Error = commandFailure("invalid_request", "A bookmark task cannot return an inline document.")
-		return reply
-	}
-	if pending.definition.MediaPick == nil && outcome.Media != nil {
-		reply.Error = commandFailure("invalid_request", "Only media pick file tasks can return media metadata.")
-		return reply
-	}
-	switch outcome.Status {
-	case EffectCompleted:
-		if pending.dropRevision != nil && *pending.dropRevision != session.revision {
-			reply.Error = commandFailure("validation", "The screen changed before the file could be imported.")
-			return reply
-		}
-		if pending.definition.isBookmark() {
-			if err := validateCompletedBookmarkResult(pending.definition, outcome); err != nil {
-				reply.Error = err
-				return reply
-			}
-			break
-		}
-		if pending.transfer != nil {
-			if outcome.File != nil {
-				reply.Error = commandFailure("invalid_request", "A stream cannot return a document.")
-				return reply
-			}
-			// A worker can revoke the ticket after queuing success but before
-			// the runtime takes ownership. Settle it like any cancellation.
-			if pending.definition.ReopenBookmark == nil && filebridge.Check(pending.id) != nil {
-				outcome.Status = EffectCancelled
-			} else if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
-				reply.Error = commandFailure("validation", "The export did not finish reading the file.")
-				return reply
-			} else if pending.definition.MediaPick != nil {
-				if outcome.Media == nil {
-					reply.Error = commandFailure("validation", "The media picker did not return media metadata.")
-					return reply
-				}
-				if err := pending.definition.MediaPick.AcceptMetadata(*outcome.Media); err != nil {
-					reply.Error = commandFailure("validation", err.Error())
-					return reply
-				}
-			}
-			break
-		}
-		if pending.definition.acquires() {
-			if outcome.File == nil {
-				reply.Error = commandFailure("validation", "The picker did not return a file.")
-				return reply
-			}
-			var err error
-			if pending.definition.Extension != nil {
-				err = runtime.app.extensions.Accept(*pending.definition.Extension, *outcome.File)
-			} else if pending.definition.Photo != nil {
-				err = pending.definition.Photo.Accept(*outcome.File)
-			} else {
-				err = pending.definition.Pick.Accept(*outcome.File)
-			}
-			if err != nil {
-				reply.Error = commandFailure("validation", err.Error())
-				return reply
-			}
-		} else if outcome.File != nil {
-			reply.Error = commandFailure("invalid_request", "An export cannot upload a file.")
-			return reply
-		}
-	case EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
-		if outcome.File != nil || outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 || outcome.Media != nil {
-			reply.Error = commandFailure("invalid_request", "An unsuccessful file task cannot return content.")
-			return reply
-		}
-		if outcome.GrantStatus == files.BookmarkActive {
-			reply.Error = commandFailure("invalid_request", "An unsuccessful bookmark task cannot report an active grant.")
-			return reply
-		}
-		if (outcome.Status == EffectCancelled || outcome.Status == EffectUnsupported) && outcome.GrantStatus != "" {
-			reply.Error = commandFailure("invalid_request", "A cancelled or unsupported file task cannot report a grant status.")
-			return reply
-		}
-	default:
-		reply.Error = commandFailure("invalid_request", "Unknown file task outcome.")
+	if failure := runtime.validateFileOutcome(pending, &outcome, session.revision); failure != nil {
+		reply.Error = failure
 		return reply
 	}
 	reopenGrantEnded := pending.definition.ReopenBookmark != nil && (outcome.GrantStatus == files.BookmarkRevoked || outcome.GrantStatus == files.BookmarkExpired)
 	invokeContinuation := (outcome.Status == EffectCompleted && pending.definition.acquires()) || reopenGrantEnded
-	values := maps.Clone(pending.values)
-	if invokeContinuation {
-		// Recheck after the picker returns, before taking any staged handles.
-		if pending.definition.Commit {
-			editor := runtime.editorState(session)
-			if failure := fileImportFailure(&pending.definition, editor); failure != nil {
-				runtime.releaseFiles(session)
-				reply.Editor, reply.Error = editor, failure
-				return reply
-			}
-		}
-		var validationErr error
-		values, validationErr = continuationValues(session, pending.action, pending.values, command.Values)
-		if validationErr != nil {
-			reply.Error, reply.Editor = runtime.fail(ctx, validationErr), runtime.editorState(session)
-			return reply
-		}
-		if outcome.Status == EffectCompleted && (pending.definition.singleStreamImport() || pending.definition.ReopenBookmark != nil) {
-			outcome.Handle = pending.transfer.TakeImport()
-			if outcome.Handle == nil {
-				if pending.definition.ReopenBookmark != nil || filebridge.Check(pending.id) == nil {
-					reply.Error = commandFailure("validation", "The import did not finish reading the file.")
-					return reply
-				}
-				outcome.Status = EffectCancelled
-			} else {
-				if pending.definition.ReopenBookmark != nil && outcome.Bookmark != nil {
-					info := outcome.Handle.Info()
-					if outcome.Bookmark.Name != info.Name || (outcome.Bookmark.Size != 0 && outcome.Bookmark.Size != info.Size) {
-						outcome.Handle.Close()
-						reply.Error = commandFailure("validation", "The reopened bookmark metadata did not match the streamed file.")
-						return reply
-					}
-				}
-				if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
-					outcome.Handle.Close()
-					reply.Error = commandFailure("validation", "The scanned document is not a valid PDF.")
-					return reply
-				}
-			}
-		}
-		if outcome.Status == EffectCompleted && pending.definition.multiStreamImport() {
-			outcome.Handles = pending.transfer.BorrowMultiImport()
-			if len(outcome.Handles) == 0 {
-				if filebridge.Check(pending.id) == nil {
-					reply.Error = commandFailure("validation", "The import did not finish reading the selected files.")
-					return reply
-				}
-				outcome.Status = EffectCancelled
-			} else if pending.definition.MediaPick != nil {
-				if outcome.Media == nil || len(outcome.Media.Items) != len(outcome.Handles) {
-					filebridge.Release(pending.id)
-					reply.Error = commandFailure("validation", "The selected media count did not match the streamed files.")
-					return reply
-				}
-				items := slices.Clone(outcome.Media.Items)
-				for i := range items {
-					items[i].Handle = outcome.Handles[i]
-				}
-				attached := &photos.MediaPickResult{Items: items}
-				if err := pending.definition.MediaPick.Accept(*attached); err != nil {
-					filebridge.Release(pending.id)
-					reply.Error = commandFailure("validation", err.Error())
-					return reply
-				}
-				outcome.Media = attached
-			}
-		}
+	values := runtime.prepareFileImport(ctx, session, pending, command, &outcome, invokeContinuation, &reply)
+	if reply.Error != nil {
+		return reply
 	}
 	if pending.transfer != nil && outcome.Handles == nil {
 		filebridge.Release(pending.id)
@@ -410,56 +214,13 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 	}
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)
-	session.mu.Unlock()
 	result := Response{Version: 1}
 	var err error
 	ownerLost := false
 	if outcome.Status == EffectCompleted && definition.acquires() || reopenGrantEnded {
-		if definition.Commit {
-			runtime.mutations.Lock()
-		}
-		var route Route
-		var request Request
-		ownerLost = outcome.Handles != nil && filebridge.Check(pending.id) != nil
-		if !ownerLost {
-			route, _, err = runtime.app.resolve(routeName, values)
-		}
-		if !ownerLost && err == nil {
-			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
-		}
-		if !ownerLost && err == nil {
-			continuation := route.Files[definition.ID]
-			if continuation == nil {
-				err = errors.New("nativeui: file continuation is no longer registered")
-			} else {
-				var effects Result
-				response := outcome
-				if definition.MediaPick != nil && outcome.Media != nil {
-					response.Handles = nil
-					response.Media = &photos.MediaPickResult{Items: slices.Clone(outcome.Media.Items)}
-				} else {
-					response.Handles = slices.Clone(outcome.Handles)
-				}
-				response.Bookmarks = slices.Clone(outcome.Bookmarks)
-				if outcome.Bookmark != nil {
-					bookmark := *outcome.Bookmark
-					response.Bookmark = &bookmark
-				}
-				if outcome.Status == EffectCompleted && (definition.PickBookmark != nil || definition.ReopenBookmark != nil) && response.GrantStatus == "" {
-					response.GrantStatus = files.BookmarkActive
-				}
-				effects, err = continuation(ctx, request, response)
-				if err == nil && outcome.Status != EffectCompleted && (effects.Saved != nil || effects.ClearDraft) {
-					err = errors.New("nativeui: an unsuccessful file task cannot commit editor state")
-				}
-				if err == nil {
-					result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
-				}
-			}
-		}
-		if definition.Commit {
-			runtime.mutations.Unlock()
-		}
+		runtime.runMutation(session, definition.Commit, func() {
+			result, ownerLost, err = runtime.continueFile(ctx, pending, routeName, screen, values, outcome)
+		})
 		if err != nil {
 			outcome.Handle.Close()
 		}
@@ -475,44 +236,7 @@ func (runtime *Runtime) fileResult(ctx context.Context, session *runtimeSession,
 			}[outcome.Status]
 		}
 	}
-	session.mu.Lock()
-	if outcome.Handles != nil {
-		if err != nil || session.privacyRevoked {
-			filebridge.Release(pending.id)
-		} else if !pending.transfer.SettleMultiImport(pending.id) {
-			filebridge.Release(pending.id)
-			ownerLost = true
-		}
-	}
-	if ownerLost {
-		result = Response{Version: 1}
-		record.failure = commandFailure("expired", "The window closed before the file import finished.")
-	}
-	session.active, record.finished, record.response = false, true, result
-	if runtime.finishRevoked(session, &reply) {
-		outcome.Handle.Close()
-		return reply
-	}
-	if err == nil && !ownerLost {
-		if outcome.Handle != nil {
-			session.recordHandles(outcome.Handle)
-		}
-		if len(outcome.Handles) != 0 {
-			session.recordHandles(outcome.Handles...)
-		}
-	}
-	if err != nil && !ownerLost {
-		record.failure = runtime.fail(ctx, err)
-		if definition.Commit && record.failure.Code == "internal" {
-			session.uncertain, record.unknown = true, true
-			record.failure = commandFailure("unknown", "The file operation outcome is unknown. Inspect the data before trying again; it was not retried.")
-		}
-	}
-	observed := record.response
-	observed.Service = actionService(observed.Service, session.contract.Renderer)
-	adaptResponseForContract(session.contract, &observed)
-	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
-	return reply
+	return runtime.settleFile(ctx, session, pending, record, outcome, result, ownerLost, err, reply)
 }
 
 func fileOutcomeAnnouncement(status EffectStatus, streamedExport bool) string {
@@ -595,4 +319,324 @@ func validScannedPDF(handle *filebridge.Handle) bool {
 		return false
 	}
 	return bytes.Equal(header[:], []byte("%PDF-"))
+}
+
+func validateFilePayload(outcome FileResult) *ActionError {
+	if outcome.Handle != nil || outcome.Handles != nil {
+		return commandFailure("invalid_request", "A renderer cannot supply a file handle.")
+	}
+	if outcome.Media != nil {
+		for _, item := range outcome.Media.Items {
+			if item.Handle != nil {
+				return commandFailure("invalid_request", "A renderer cannot supply a file handle.")
+			}
+		}
+	}
+	if outcome.File != nil {
+		if err := outcome.File.Validate(); err != nil {
+			return commandFailure("validation", err.Error())
+		}
+	}
+	if err := files.ValidateBookmarkStatus(outcome.GrantStatus); err != nil {
+		return commandFailure("validation", err.Error())
+	}
+	if outcome.Bookmark != nil {
+		if err := outcome.Bookmark.Validate(); err != nil {
+			return commandFailure("validation", err.Error())
+		}
+	}
+	if len(outcome.Bookmarks) > files.MaxBookmarks {
+		return commandFailure("validation", "files: too many document bookmarks")
+	}
+	if len(outcome.Bookmarks) > 0 {
+		seen := make(map[string]bool, len(outcome.Bookmarks))
+		for _, bookmark := range outcome.Bookmarks {
+			if err := bookmark.Validate(); err != nil {
+				return commandFailure("validation", err.Error())
+			}
+			if seen[bookmark.ID] {
+				return commandFailure("validation", "files: duplicate bookmark identifier")
+			}
+			seen[bookmark.ID] = true
+		}
+	}
+
+	return nil
+}
+
+func (runtime *Runtime) validateFileOutcome(pending *runtimeFiles, outcome *FileResult, revision uint64) *ActionError {
+	if !pending.definition.isBookmark() && (outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 || outcome.GrantStatus != "") {
+		return commandFailure("invalid_request", "Only bookmark file tasks can return bookmark metadata.")
+	}
+	if pending.definition.isBookmark() && outcome.File != nil {
+		return commandFailure("invalid_request", "A bookmark task cannot return an inline document.")
+	}
+	if pending.definition.MediaPick == nil && outcome.Media != nil {
+		return commandFailure("invalid_request", "Only media pick file tasks can return media metadata.")
+	}
+	switch outcome.Status {
+	case EffectCompleted:
+		return runtime.validateCompletedFile(pending, outcome, revision)
+	case EffectCancelled, EffectDenied, EffectUnsupported, EffectFailed:
+		if outcome.File != nil || outcome.Bookmark != nil || len(outcome.Bookmarks) != 0 || outcome.Media != nil {
+			return commandFailure("invalid_request", "An unsuccessful file task cannot return content.")
+		}
+		if outcome.GrantStatus == files.BookmarkActive {
+			return commandFailure("invalid_request", "An unsuccessful bookmark task cannot report an active grant.")
+		}
+		if (outcome.Status == EffectCancelled || outcome.Status == EffectUnsupported) && outcome.GrantStatus != "" {
+			return commandFailure("invalid_request", "A cancelled or unsupported file task cannot report a grant status.")
+		}
+	default:
+		return commandFailure("invalid_request", "Unknown file task outcome.")
+	}
+
+	return nil
+}
+
+func validateStreamOutcome(pending *runtimeFiles, outcome *FileResult) *ActionError {
+	if outcome.File != nil {
+		return commandFailure("invalid_request", "A stream cannot return a document.")
+	}
+	// A worker can revoke the ticket after queuing success but before
+	// the runtime takes ownership. Settle it like any cancellation.
+	if pending.definition.ReopenBookmark == nil && filebridge.Check(pending.id) != nil {
+		outcome.Status = EffectCancelled
+	} else if pending.definition.StreamExport != nil && !pending.transfer.ExportReady() {
+		return commandFailure("validation", "The export did not finish reading the file.")
+	} else if pending.definition.MediaPick != nil {
+		if outcome.Media == nil {
+			return commandFailure("validation", "The media picker did not return media metadata.")
+		}
+		if err := pending.definition.MediaPick.AcceptMetadata(*outcome.Media); err != nil {
+			return commandFailure("validation", err.Error())
+		}
+	}
+
+	return nil
+}
+
+func (runtime *Runtime) validateCompletedFile(pending *runtimeFiles, outcome *FileResult, revision uint64) *ActionError {
+	if pending.dropRevision != nil && *pending.dropRevision != revision {
+		return commandFailure("validation", "The screen changed before the file could be imported.")
+	}
+	if pending.definition.isBookmark() {
+		if err := validateCompletedBookmarkResult(pending.definition, *outcome); err != nil {
+			return err
+		}
+		return nil
+	}
+	if pending.transfer != nil {
+		return validateStreamOutcome(pending, outcome)
+	}
+	if pending.definition.acquires() {
+		if outcome.File == nil {
+			return commandFailure("validation", "The picker did not return a file.")
+		}
+		var err error
+		if pending.definition.Extension != nil {
+			err = runtime.app.extensions.Accept(*pending.definition.Extension, *outcome.File)
+		} else if pending.definition.Photo != nil {
+			err = pending.definition.Photo.Accept(*outcome.File)
+		} else {
+			err = pending.definition.Pick.Accept(*outcome.File)
+		}
+		if err != nil {
+			return commandFailure("validation", err.Error())
+		}
+	} else if outcome.File != nil {
+		return commandFailure("invalid_request", "An export cannot upload a file.")
+	}
+
+	return nil
+}
+
+func takeSingleImport(pending *runtimeFiles, outcome *FileResult) *ActionError {
+	outcome.Handle = pending.transfer.TakeImport()
+	if outcome.Handle == nil {
+		if pending.definition.ReopenBookmark != nil || filebridge.Check(pending.id) == nil {
+			return commandFailure("validation", "The import did not finish reading the file.")
+		}
+		outcome.Status = EffectCancelled
+	} else {
+		if pending.definition.ReopenBookmark != nil && outcome.Bookmark != nil {
+			info := outcome.Handle.Info()
+			if outcome.Bookmark.Name != info.Name || (outcome.Bookmark.Size != 0 && outcome.Bookmark.Size != info.Size) {
+				outcome.Handle.Close()
+				return commandFailure("validation", "The reopened bookmark metadata did not match the streamed file.")
+			}
+		}
+		if pending.definition.DocumentScan != nil && !validScannedPDF(outcome.Handle) {
+			outcome.Handle.Close()
+			return commandFailure("validation", "The scanned document is not a valid PDF.")
+		}
+	}
+
+	return nil
+}
+
+func takeMultiImport(pending *runtimeFiles, outcome *FileResult) *ActionError {
+	outcome.Handles = pending.transfer.BorrowMultiImport()
+	if len(outcome.Handles) == 0 {
+		if filebridge.Check(pending.id) == nil {
+			return commandFailure("validation", "The import did not finish reading the selected files.")
+		}
+		outcome.Status = EffectCancelled
+	} else if pending.definition.MediaPick != nil {
+		if outcome.Media == nil || len(outcome.Media.Items) != len(outcome.Handles) {
+			filebridge.Release(pending.id)
+			return commandFailure("validation", "The selected media count did not match the streamed files.")
+		}
+		items := slices.Clone(outcome.Media.Items)
+		for i := range items {
+			items[i].Handle = outcome.Handles[i]
+		}
+		attached := &photos.MediaPickResult{Items: items}
+		if err := pending.definition.MediaPick.Accept(*attached); err != nil {
+			filebridge.Release(pending.id)
+			return commandFailure("validation", err.Error())
+		}
+		outcome.Media = attached
+	}
+
+	return nil
+}
+
+func fileContinuationResult(definition FileRequest, outcome FileResult) FileResult {
+	response := outcome
+	if definition.MediaPick != nil && outcome.Media != nil {
+		response.Handles = nil
+		response.Media = &photos.MediaPickResult{Items: slices.Clone(outcome.Media.Items)}
+	} else {
+		response.Handles = slices.Clone(outcome.Handles)
+	}
+	response.Bookmarks = slices.Clone(outcome.Bookmarks)
+	if outcome.Bookmark != nil {
+		bookmark := *outcome.Bookmark
+		response.Bookmark = &bookmark
+	}
+	if outcome.Status == EffectCompleted && (definition.PickBookmark != nil || definition.ReopenBookmark != nil) && response.GrantStatus == "" {
+		response.GrantStatus = files.BookmarkActive
+	}
+	return response
+}
+
+func (runtime *Runtime) continueFile(ctx context.Context, pending *runtimeFiles, routeName string, screen Screen, values map[string]string, outcome FileResult) (Response, bool, error) {
+	definition := pending.definition
+	empty := Response{Version: 1}
+
+	if outcome.Handles != nil && filebridge.Check(pending.id) != nil {
+		return empty, true, nil
+	}
+	route, _, err := runtime.app.resolve(routeName, values)
+	if err != nil {
+		return empty, false, err
+	}
+	_, request, err := runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
+	if err != nil {
+		return empty, false, err
+	}
+	continuation := route.Files[definition.ID]
+	if continuation == nil {
+		return empty, false, errors.New("nativeui: file continuation is no longer registered")
+	}
+	effects, err := continuation(ctx, request, fileContinuationResult(definition, outcome))
+	if err != nil {
+		return empty, false, err
+	}
+	if outcome.Status != EffectCompleted && (effects.Saved != nil || effects.ClearDraft) {
+		return empty, false, errors.New("nativeui: an unsuccessful file task cannot commit editor state")
+	}
+	result, err := runtime.app.result(ctx, route, effects, screen.Form, false)
+	return result, false, err
+}
+
+func (runtime *Runtime) settleFile(ctx context.Context, session *runtimeSession, pending *runtimeFiles, record *runtimeAction, outcome FileResult, result Response, ownerLost bool, err error, reply Reply) Reply {
+	if outcome.Handles != nil {
+		if err != nil || session.privacyRevoked {
+			filebridge.Release(pending.id)
+		} else if !pending.transfer.SettleMultiImport(pending.id) {
+			filebridge.Release(pending.id)
+			ownerLost = true
+		}
+	}
+	if ownerLost {
+		result = Response{Version: 1}
+		record.failure = commandFailure("expired", "The window closed before the file import finished.")
+	}
+	session.active, record.finished, record.response = false, true, result
+	if runtime.finishRevoked(session, &reply) {
+		outcome.Handle.Close()
+		return reply
+	}
+	if err == nil && !ownerLost {
+		if outcome.Handle != nil {
+			session.recordHandles(outcome.Handle)
+		}
+		if len(outcome.Handles) != 0 {
+			session.recordHandles(outcome.Handles...)
+		}
+	}
+	if err != nil && !ownerLost {
+		record.failure = runtime.fail(ctx, err)
+		if pending.definition.Commit && record.failure.Code == "internal" {
+			session.uncertain, record.unknown = true, true
+			record.failure = commandFailure("unknown", "The file operation outcome is unknown. Inspect the data before trying again; it was not retried.")
+		}
+	}
+	observed := record.response
+	observed.Service = actionService(observed.Service, session.contract.Renderer)
+	adaptResponseForContract(session.contract, &observed)
+	reply.Response, reply.Error, reply.Editor = &observed, record.failure, runtime.editorState(session)
+	return reply
+}
+
+func replayFileResult(session *runtimeSession, previous *runtimeAction, command Command, fingerprint string, reply Reply) Reply {
+	if !previous.matchesContinuation(command, fingerprint) {
+		reply.Error = commandFailure("conflict", "A file result identity cannot be reused for different input.")
+	} else if !previous.finished {
+		reply.Error = commandFailure("pending", "This file result is already running.")
+	} else {
+		response := previous.response
+		response.Service = actionService(response.Service, session.contract.Renderer)
+		adaptResponseForContract(session.contract, &response)
+		reply.Response, reply.Error = &response, previous.failure
+	}
+	return reply
+}
+
+func (runtime *Runtime) prepareFileImport(ctx context.Context, session *runtimeSession, pending *runtimeFiles, command Command, outcome *FileResult, invokeContinuation bool, reply *Reply) map[string]string {
+	values := maps.Clone(pending.values)
+	if !invokeContinuation {
+		return values
+	}
+
+	// Recheck after the picker returns, before taking any staged handles.
+	if pending.definition.Commit {
+		editor := runtime.editorState(session)
+		if failure := fileImportFailure(&pending.definition, editor); failure != nil {
+			runtime.releaseFiles(session)
+			reply.Editor, reply.Error = editor, failure
+			return nil
+		}
+	}
+	var validationErr error
+	values, validationErr = continuationValues(session, pending.action, pending.values, command.Values)
+	if validationErr != nil {
+		reply.Error, reply.Editor = runtime.fail(ctx, validationErr), runtime.editorState(session)
+		return nil
+	}
+	if outcome.Status == EffectCompleted && (pending.definition.singleStreamImport() || pending.definition.ReopenBookmark != nil) {
+		if failure := takeSingleImport(pending, outcome); failure != nil {
+			reply.Error = failure
+			return nil
+		}
+	}
+	if outcome.Status == EffectCompleted && pending.definition.multiStreamImport() {
+		if failure := takeMultiImport(pending, outcome); failure != nil {
+			reply.Error = failure
+			return nil
+		}
+	}
+	return values
 }

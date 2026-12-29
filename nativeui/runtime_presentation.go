@@ -132,37 +132,31 @@ func (runtime *Runtime) respond(ctx context.Context, session *runtimeSession, co
 	session.active, pending.resolved = true, true
 	definition, routeName := pending.definition, session.screen.Route
 	screen := runtime.actionScreen(session)
-	session.mu.Unlock()
 	var result Response
 	if outcome.Cancelled {
 		result.Version = 1
 	} else {
-		if definition.Commit {
-			runtime.mutations.Lock()
-		}
-		var route Route
-		var request Request
-		route, _, err = runtime.app.resolve(routeName, values)
-		if err == nil {
-			_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
-		}
-		if err == nil {
-			var effects Result
-			continuation := route.Presentations[definition.ID]
-			if continuation == nil {
-				err = errors.New("nativeui: presentation continuation is no longer registered")
-			} else {
-				effects, err = continuation(ctx, request, response)
+		runtime.runMutation(session, definition.Commit, func() {
+			var route Route
+			var request Request
+			route, _, err = runtime.app.resolve(routeName, values)
+			if err == nil {
+				_, request, err = runtime.app.actionRequest(ctx, routeName, pending.action, values, &screen, false)
 			}
 			if err == nil {
-				result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
+				var effects Result
+				continuation := route.Presentations[definition.ID]
+				if continuation == nil {
+					err = errors.New("nativeui: presentation continuation is no longer registered")
+				} else {
+					effects, err = continuation(ctx, request, response)
+				}
+				if err == nil {
+					result, err = runtime.app.result(ctx, route, effects, screen.Form, false)
+				}
 			}
-		}
-		if definition.Commit {
-			runtime.mutations.Unlock()
-		}
+		})
 	}
-	session.mu.Lock()
 	session.active, record.finished, record.response = false, true, result
 	if runtime.finishRevoked(session, &reply) {
 		return reply

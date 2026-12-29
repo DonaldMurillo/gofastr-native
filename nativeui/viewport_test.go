@@ -35,6 +35,11 @@ func TestNormalizeViewportDerivesClasses(t *testing.T) {
 }
 
 func TestNormalizeViewportRejectsInvalidValues(t *testing.T) {
+	for range 20 {
+		if _, err := NormalizeViewport(Viewport{Width: -1, Height: -1}); err == nil || !strings.Contains(err.Error(), "width") {
+			t.Fatalf("first invalid dimension: %v", err)
+		}
+	}
 	for name, vp := range map[string]Viewport{
 		"NaN width": {Width: math.NaN(), Height: 100}, "Inf height": {Width: 100, Height: math.Inf(1)},
 		"negative width": {Width: -1, Height: 100}, "too wide": {Width: 16385, Height: 100}, "too tall": {Width: 100, Height: 20000},

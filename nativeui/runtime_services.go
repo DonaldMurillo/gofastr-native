@@ -441,16 +441,18 @@ func (runtime *Runtime) presentService(ctx context.Context, session *runtimeSess
 		}
 		definition.Share = &sharing.Request{Title: share.Title, Text: share.Text, StreamFiles: stripped}
 	}
-	session.service = &runtimeService{id: identifier, definition: *cloneService(definition), action: record.sourceAction, values: maps.Clone(values)}
+	snapshot := cloneService(definition)
+	if snapshot == nil {
+		ocrbridge.Release(identifier)
+		sharebridge.Release(identifier)
+		clearPasskey()
+		reply.Error = commandFailure("validation", "Invalid service request encoding.")
+		return
+	}
+	session.service = &runtimeService{id: identifier, definition: *snapshot, action: record.sourceAction, values: maps.Clone(values)}
 	runtime.presentationOwners[session.connection] = identifier
 	record.serviceID, reply.ServiceID, reply.Response.Service = identifier, identifier, cloneService(definition)
-	if definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
-		withholdClipboard(definition) ||
-		withholdNotificationAttachment(definition) ||
-		withholdNFCWrite(definition) ||
-		withholdBackgroundLocation(definition) ||
-		withholdStreamShare(definition) ||
-		session.contract.Renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0 {
+	if serviceOwnsPayload(definition, session.contract.Renderer) {
 		// The active task owns the sensitive request, document or image bytes until it settles.
 		record.response.Service = nil
 	}
@@ -509,14 +511,11 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("validation", err.Error())
 		return reply
 	}
-	encoded, _ := json.Marshal(struct {
-		ServiceID string
-		Revision  uint64
-		Result    *ServiceResult
-		Closing   bool `json:",omitempty"`
-	}{command.ServiceID, command.Revision, command.ServiceResult, command.ServiceClosing})
-	digest := sha256.Sum256(encoded)
-	fingerprint := "service-result:" + hex.EncodeToString(digest[:])
+	fingerprint, outcome, err := serviceReceipt(command)
+	if err != nil {
+		reply.Error = commandFailure("validation", "Invalid service result encoding.")
+		return reply
+	}
 	if previous := session.actions[command.RequestID]; previous != nil {
 		if !previous.matchesContinuation(command, fingerprint) {
 			reply.Error = commandFailure("conflict", "A service result identity cannot be reused for different input.")
@@ -546,9 +545,6 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		reply.Error = commandFailure("validation", "This window did not advertise streamed file sharing.")
 		return reply
 	}
-	var outcome ServiceResult
-	encoded, _ = json.Marshal(command.ServiceResult)
-	_ = json.Unmarshal(encoded, &outcome)
 	// Clear an oversize StoreKit JWS on its own transaction so it cannot fail
 	// a completed purchase or a whole entitlement or update list.
 	outcome.IAP.DropOversizeJWS()
@@ -600,64 +596,14 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		sharebridge.Release(pending.id)
 	}
 	definition, screen := pending.definition, session.screen
-	session.mu.Unlock()
-	if definition.MediaControls != nil && outcome.Status == EffectCompleted {
-		outcome.MediaControls = runtime.options.Events.mediaControlsPublication(command.Connection, outcome.MediaControlsID)
-	}
-	if definition.Commit {
-		runtime.mutations.Lock()
-	}
-	route, _, err := runtime.app.resolve(screen.Route, values)
-	var request Request
 	var draftAppend *DraftAppend
-	if err == nil {
-		_, request, err = runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen, false)
-	}
 	response := Response{Version: 1}
-	if err == nil {
-		continuation := route.Services[definition.ID]
-		if continuation == nil {
-			err = errors.New("nativeui: service continuation is no longer registered")
-		} else {
-			var result Result
-			request.Service, request.ServiceValues = cloneService(&definition), maps.Clone(pending.values)
-			result, err = continuation(ctx, request, outcome)
-			if err == nil {
-				hasTaskOrDraft := result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != ""
-				switch {
-				case definition.Print != nil && hasTaskOrDraft:
-					err = errors.New("nativeui: print results cannot change the draft or open another task")
-				case definition.SavePhoto != nil && hasTaskOrDraft:
-					err = errors.New("nativeui: photo save results cannot change the draft or open another task")
-				case definition.Orientation != nil && hasTaskOrDraft:
-					err = errors.New("nativeui: orientation results cannot change the draft or open another task")
-				case definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft):
-					err = errors.New("nativeui: background location results cannot commit or clear editor drafts")
-				case outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft):
-					err = errors.New("nativeui: an unsuccessful service cannot commit editor state")
-				case result.Saved != nil && !definition.Commit:
-					err = errors.New("nativeui: a read-only service cannot commit an editor")
-				}
-			}
-			if err == nil && result.DraftAppend != nil {
-				edit := *result.DraftAppend
-				result.DraftAppend = nil
-				if definition.Contacts == nil || outcome.Status != EffectCompleted || definition.Commit ||
-					result != (Result{Announcement: result.Announcement}) || !edit.valid(screen.Form) {
-					err = errors.New("nativeui: invalid contact draft append")
-				} else {
-					draftAppend = &edit
-				}
-			}
-			if err == nil {
-				response, err = runtime.app.result(ctx, route, result, screen.Form, false)
-			}
+	runtime.runMutation(session, definition.Commit, func() {
+		if definition.MediaControls != nil && outcome.Status == EffectCompleted {
+			outcome.MediaControls = runtime.options.Events.mediaControlsPublication(command.Connection, outcome.MediaControlsID)
 		}
-	}
-	if definition.Commit {
-		runtime.mutations.Unlock()
-	}
-	session.mu.Lock()
+		response, draftAppend, err = runtime.continueService(ctx, pending, screen, values, outcome)
+	})
 	record.draftAppend = draftAppend
 	if definition.Passkey != nil && session.service == pending {
 		pending.definition.Passkey = nil
@@ -724,4 +670,96 @@ func sameServiceTarget(screen Screen, original, current map[string]string) bool 
 		}
 	}
 	return maps.Equal(original, current)
+}
+
+// Use the same bytes for the retry identity and the detached result given
+// to application code. Reject invalid input before claiming a service ticket.
+func serviceReceipt(command Command) (string, ServiceResult, error) {
+	type receipt struct {
+		ServiceID string
+		Revision  uint64
+		Result    *ServiceResult
+		Closing   bool `json:",omitempty"`
+	}
+	encoded, err := json.Marshal(receipt{command.ServiceID, command.Revision, command.ServiceResult, command.ServiceClosing})
+	if err != nil {
+		return "", ServiceResult{}, err
+	}
+	var copy receipt
+	if err := json.Unmarshal(encoded, &copy); err != nil {
+		return "", ServiceResult{}, err
+	}
+	if copy.Result == nil {
+		return "", ServiceResult{}, errors.New("missing service result")
+	}
+	digest := sha256.Sum256(encoded)
+	return "service-result:" + hex.EncodeToString(digest[:]), *copy.Result, nil
+}
+
+func serviceOwnsPayload(definition *ServiceRequest, renderer string) bool {
+	return definition.Print != nil || definition.SavePhoto != nil || definition.Passkey != nil ||
+		withholdClipboard(definition) ||
+		withholdNotificationAttachment(definition) ||
+		withholdNFCWrite(definition) ||
+		withholdBackgroundLocation(definition) ||
+		withholdStreamShare(definition) ||
+		renderer == "appkit" && definition.Share != nil && len(definition.Share.Files) != 0
+}
+
+func (runtime *Runtime) continueService(ctx context.Context, pending *runtimeService, screen Screen, values map[string]string, outcome ServiceResult) (Response, *DraftAppend, error) {
+	empty := Response{Version: 1}
+	route, _, err := runtime.app.resolve(screen.Route, values)
+	if err != nil {
+		return empty, nil, err
+	}
+	_, request, err := runtime.app.actionRequest(ctx, screen.Route, pending.action, values, &screen, false)
+	if err != nil {
+		return empty, nil, err
+	}
+	definition := pending.definition
+	continuation := route.Services[definition.ID]
+	if continuation == nil {
+		return empty, nil, errors.New("nativeui: service continuation is no longer registered")
+	}
+	request.Service, request.ServiceValues = cloneService(&definition), maps.Clone(pending.values)
+	if request.Service == nil {
+		return empty, nil, errors.New("nativeui: invalid service request encoding")
+	}
+	result, err := continuation(ctx, request, outcome)
+	if err != nil {
+		return empty, nil, err
+	}
+	if err = validateServiceEffects(definition, result, outcome); err != nil {
+		return empty, nil, err
+	}
+	var draftAppend *DraftAppend
+	if result.DraftAppend != nil {
+		edit := *result.DraftAppend
+		result.DraftAppend = nil
+		if definition.Contacts == nil || outcome.Status != EffectCompleted || definition.Commit || result != (Result{Announcement: result.Announcement}) || !edit.valid(screen.Form) {
+			return empty, nil, errors.New("nativeui: invalid contact draft append")
+		}
+		draftAppend = &edit
+	}
+	response, err := runtime.app.result(ctx, route, result, screen.Form, false)
+	return response, draftAppend, err
+}
+
+func validateServiceEffects(definition ServiceRequest, result Result, outcome ServiceResult) error {
+	hasTaskOrDraft := result.ClearDraft || result.Navigation != nil || result.Service != nil || result.Files != nil || result.Presentation != nil || result.Share != ""
+	switch {
+	case definition.Print != nil && hasTaskOrDraft:
+		return errors.New("nativeui: print results cannot change the draft or open another task")
+	case definition.SavePhoto != nil && hasTaskOrDraft:
+		return errors.New("nativeui: photo save results cannot change the draft or open another task")
+	case definition.Orientation != nil && hasTaskOrDraft:
+		return errors.New("nativeui: orientation results cannot change the draft or open another task")
+	case definition.Location != nil && definition.Location.IsBackground() && (result.Saved != nil || result.ClearDraft):
+		return errors.New("nativeui: background location results cannot commit or clear editor drafts")
+	case outcome.Status != EffectCompleted && (result.Saved != nil || result.ClearDraft):
+		return errors.New("nativeui: an unsuccessful service cannot commit editor state")
+	case result.Saved != nil && !definition.Commit:
+		return errors.New("nativeui: a read-only service cannot commit an editor")
+	}
+	return nil
 }

@@ -494,8 +494,13 @@ func cloneService(request *ServiceRequest) *ServiceRequest {
 	if request == nil {
 		return nil
 	}
-	encoded, _ := json.Marshal(request)
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		return nil
+	}
 	var clone ServiceRequest
-	_ = json.Unmarshal(encoded, &clone)
+	if err := json.Unmarshal(encoded, &clone); err != nil {
+		return nil
+	}
 	return &clone
 }

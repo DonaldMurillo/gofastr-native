@@ -190,7 +190,8 @@ func negotiate(hello Hello, allowed func(Capability) bool) (Contract, error) {
 	if len(hello.Operations) > 0 {
 		contract.Operations = make(map[Capability][]string, len(hello.Operations))
 	}
-	for capability, operations := range hello.Operations {
+	for _, capability := range slices.Sorted(maps.Keys(hello.Operations)) {
+		operations := hello.Operations[capability]
 		support := contract.Capabilities[capability]
 		if (support != SupportAvailable && support != SupportFallback) || len(operations) == 0 || len(operations) > 32 {
 			return Contract{}, fmt.Errorf("nativeui: invalid operations for capability %q", capability)

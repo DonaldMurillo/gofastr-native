@@ -104,16 +104,7 @@ func (export *revokedExport) settle(command Command, reply Reply) Reply {
 // lockConnection retires protected instances without replaying pending writes.
 // Application storage must retain a recoverable identity before starting OS work.
 func (runtime *Runtime) lockConnection(connection string) {
-	runtime.mu.Lock()
-	runtime.privacyGeneration++
-	if runtime.options.OnLock != nil {
-		runtime.options.OnLock()
-	}
-	sessions := make([]*runtimeSession, 0, len(runtime.sessions))
-	for _, session := range runtime.sessions {
-		sessions = append(sessions, session)
-	}
-	runtime.mu.Unlock()
+	sessions := runtime.revokeGrants()
 	for _, session := range sessions {
 		session.mu.Lock()
 		// OnLock revokes application-wide grants, so every protected session
@@ -165,4 +156,20 @@ func (runtime *Runtime) finishRevoked(session *runtimeSession, reply *Reply) boo
 	reply.Response, reply.Editor, reply.EffectIDs = nil, nil, nil
 	reply.Error = commandFailure("expired", "This protected screen was locked. Open it again to authenticate.")
 	return true
+}
+
+// Revoke before publishing the new generation to openers. OnLock cannot
+// reenter the runtime. Keep the revocation and snapshot atomic.
+func (runtime *Runtime) revokeGrants() []*runtimeSession {
+	runtime.mu.Lock()
+	defer runtime.mu.Unlock()
+	runtime.privacyGeneration++
+	if runtime.options.OnLock != nil {
+		runtime.options.OnLock()
+	}
+	sessions := make([]*runtimeSession, 0, len(runtime.sessions))
+	for _, session := range runtime.sessions {
+		sessions = append(sessions, session)
+	}
+	return sessions
 }
