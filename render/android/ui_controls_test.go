@@ -5,11 +5,14 @@ package android_test
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
 	"github.com/DonaldMurillo/gofastr-native/extension/rtc"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -673,19 +676,99 @@ func TestAndroidActionOpenJVM(t *testing.T) {
 	host := readAndroidSrc(t, "GofastrActivity.java")
 	section := func(start, end string) string { return javaSectionBetween(t, host, start, end) }
 	src := string(mustVal(os.ReadFile("testdata/ActionOpenChecks.java"))(t))
-	src = strings.Replace(src, "// Activity methods", section("    private final class ActionOpen {", "    private void syncDisplayRoot(")+
-		section("    private void fenceNavigation(", "    private long eligibleBrightnessGeneration(")+
-		section("    private void ack(", "    private void present(")+
-		section("    private void action(Frame", "    @Override public boolean leftSinceAction()")+
+	src = strings.Replace(src, "// Activity methods", section("    private JSONObject request(Frame", "    private void syncDisplayRoot(")+
+		section("    private void mutate(Frame", "    private long eligibleBrightnessGeneration(")+
+		section("    private void settleService(", "    private void present(")+
+		section("    private boolean canAct(Frame", "    @Override public boolean leftSinceAction()")+
+		section("    private void checkpoint(Frame", "    private void refresh(Frame")+
 		section("    private void switchTab(", "    @Override public void onBackPressed()")+
 		section("    private void back()", "    private void leave("), 1)
 	src = strings.Replace(src, "// Navigation effects", section("        JSONObject nav=response.optJSONObject(\"navigation\");", "        if(response.has(\"presentation\"))"), 1)
-	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        Map<String,Long> attachSecureValues("), 1)
-	src = strings.Replace(src, "// Mutation guard", section("        if(f.busy || f.retired || destroyed)return;", "        if(\"action\".equals(kind))leftSinceAction="), 1)
+	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        void syncSliderInteractivity("), 1)
 	dir := t.TempDir()
 	files := append(writeJavaFiles(t, dir, orgJSONStubs), "JSON.java", "OpenGate.java",
+		writeJavaFile(t, dir, "android/os/Build.java", baseBuildStub),
 		writeJavaFile(t, dir, "ActionOpenChecks.java", src))
-	runJavaClass(t, compileJava(t, dir, files), "dev.gofastr.nativeui.ActionOpenChecks", nil, nil)
+	out := runJavaClass(t, compileJava(t, dir, files), "dev.gofastr.nativeui.ActionOpenChecks", nil, nil)
+	var commands []nativeui.Command
+	must(t, json.Unmarshal([]byte(out), &commands))
+	verifyAndroidCheckpointDuringOpen(t, commands)
+}
+
+// Replay the host's commands against two editors sharing a durable draft key.
+func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	started, release := make(chan struct{}), make(chan struct{})
+	writes := 0
+	editor := func(_ context.Context, req nativeui.Request) (nativeui.Screen, error) {
+		if req.Route == "/items/1" {
+			close(started)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nativeui.Screen{}, ctx.Err()
+			}
+		}
+		return nativeui.Screen{Title: "Editor", Actions: []nativeui.Action{{ID: "save", Label: "Save", Commit: true}},
+			Form: &nativeui.Form{Draft: &nativeui.Draft{Key: "shared"}, Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text"}}}}, nil
+	}
+	actions := map[string]nativeui.Handle{"save": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+		writes++
+		return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "replace", Route: "/items/1"}}, nil
+	}}
+	app := mustVal(nativeui.New("/new", nativeui.Route{Path: "/new", Screen: editor, Actions: actions},
+		nativeui.Route{Path: "/items/1", Screen: editor, Actions: actions}))(t)
+	store := mustVal(behavior.NewFileDraftStore(t.TempDir()))(t)
+	rt := mustVal(nativeui.NewRuntime(app, nativeui.RuntimeOptions{Drafts: store}))(t)
+	hello := sendRuntimeJSON(t, rt, nativeui.Command{Kind: "hello", Hello: &nativeui.Hello{
+		Minimum: 1, Maximum: 1, Renderer: "android",
+		Capabilities: map[nativeui.Capability]nativeui.Support{nativeui.CapabilityNavigation: nativeui.SupportAvailable, nativeui.CapabilityEditor: nativeui.SupportAvailable},
+		Operations:   map[nativeui.Capability][]string{nativeui.CapabilityNavigation: {"deferred-open", "replace"}},
+	}})
+	first := sendRuntimeJSON(t, rt, nativeui.Command{Kind: "open", Connection: hello.Connection, Route: "/new"})
+	instances := map[string]string{"form": first.Instance}
+	opened := make(chan nativeui.Reply, 1)
+	var effect string
+	for _, cmd := range commands {
+		cmd.Version, cmd.Connection, cmd.Instance = 1, hello.Connection, instances[cmd.Instance]
+		if cmd.Kind == "open" {
+			go func() { opened <- rt.Handle(ctx, cmd) }()
+			select {
+			case <-started:
+			case <-ctx.Done():
+				t.Fatal("replacement did not start")
+			}
+			continue
+		}
+		if cmd.Receipt != nil {
+			cmd.Receipt.ID = effect
+		}
+		reply := sendRuntimeJSON(t, rt, cmd)
+		if cmd.Kind == "complete" {
+			effect = reply.EffectIDs["navigation"]
+		}
+		if cmd.Kind == "checkpoint" && instances["next"] == "" {
+			draft, found, err := store.Load(ctx, "shared")
+			if err != nil || !found || draft.Current["title"] != "Latest" || reply.Editor == nil || !reply.Editor.DraftStored || ctx.Err() != nil {
+				t.Fatalf("draft not durable during open: %+v, %v", draft, err)
+			}
+			close(release)
+			select {
+			case next := <-opened:
+				if next.Error != nil || next.Instance == "" {
+					t.Fatalf("replacement failed: %+v", next.Error)
+				}
+				instances["next"] = next.Instance
+			case <-ctx.Done():
+				t.Fatal("replacement did not return after the checkpoint")
+			}
+		}
+	}
+	if writes != 1 || instances["next"] == "" {
+		t.Fatalf("expected one write and a cancelled replacement, got %d writes and %v", writes, instances)
+	}
 }
 
 func TestAndroidOpenGateJVM(t *testing.T) {

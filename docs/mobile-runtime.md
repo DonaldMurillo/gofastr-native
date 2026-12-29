@@ -47,6 +47,10 @@ Close the unused destination on cancellation. A failed open never returns
 the source as an instance to close. If a confirmed save leaves the source
 visible because the destination failed or the app went into the background,
 UIKit and Android prevent another submission of the same unchanged form.
+The action identity survives a confirmation, file picker or device service.
+Changing a secure field also counts as an edit. Clearing a submitted secret
+programmatically does not. A destination read runs independently of later
+source checkpoints so typing can reach storage while navigation waits.
 
 ## Compiled renderer protocol
 

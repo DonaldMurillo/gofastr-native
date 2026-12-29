@@ -284,26 +284,25 @@ send; a handler validation error keeps the text.
 
 ### Pasting an image into a multiline composer
 
-For UIKit with `clipboard/v1` operation `read-files`, a multiline composer can
-offer a menu item with ID `composer_paste_image`. Give it a declared action
-other than Send. That action must return a noncommitting `read-files` clipboard
-service with the same **ID** as the menu item. Both the system Paste command
-and the menu item dispatch the action with its declared values. Include a
+[`Composer.ImagePaste`](../../../docs/composer.md#pasting-an-image) opts a new
+draft into the text view's standard **Paste** command. UIKit adds no accessory
+and leaves text paste to the system. For an image, the paste delegate holds
+the supplied item provider and dispatches the declared action with its values.
+The composer never reads the general pasteboard. The provider is consumed
+once, after Go admits the `clipboard/v1` `read-files` service with ID
+`composer_paste_image`.
+
+Inside the provider callback, UIKit reads at most 20 MiB from the verified
+regular-file descriptor. ImageIO and the shared media normalizer use that
+snapshot for every conversion attempt. The result is one metadata-stripped
+PNG or JPEG up to 2048 pixels per side and 1 MiB, named `image.png` or
+`image.jpg`. A large PNG can become a JPEG. A changed draft target, disabled
+or detached bar, or dismissed screen cancels the pending paste. Include a
 stable draft identifier in the values and check it again in the continuation.
 
-UIKit handles text paste normally. For an image, the text view holds the
-system-provided item until the foreground action is admitted. Only an explicit
-tap on the accessory menu item needs to read the pasteboard directly. A
-provider file must be regular and at most 20 MiB. The media picker normalizes
-the still image off the main thread, strips source metadata and returns one
-PNG or JPEG up to 2048 pixels per side and 1 MiB. A large PNG can become a
-JPEG. A changed draft, detached bar or dismissed screen invalidates the
-pending paste. The continuation can stage the file for review. Paste leaves text,
-selection and sending to the composer. Disable or omit the item when editing
-an existing message or when attachments are unavailable.
-
-`TestUIKitComposerRuntime` checks text selection, image paste, large PNGs, HEIC
-conversion where available, and stale menu targets.
+`TestUIKitComposerRuntime` checks text selection, direct image paste without a
+menu, replaced and growing provider files, large PNGs, HEIC conversion where
+available, and stale draft targets.
 `TestUIKitComposerImagePasteService` uses a Catalyst scene and Go runtime to
 check clipboard admission and dismissal while an item provider is loading.
 Cross-app permission prompts and physical-device Photos paste are **NOT RUN**

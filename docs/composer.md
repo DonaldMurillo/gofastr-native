@@ -45,6 +45,7 @@ nativeui.Route{
 | `AutoScroll` | `false` | See [AutoScroll and keyboard pinning](#autoscroll-and-keyboard-pinning). |
 | `MaxLength` | `2000` (`nativeui.DefaultComposerMaxLength`) | Unicode code points, `0`–`8192` (`nativeui.MaxComposerLength`). Anything else fails screen validation. |
 | `Multiline` | `false` | When `true`, renders an auto-growing multiline input (up to roughly 5 visible lines) inside a rounded card where Return inserts a newline on mobile/touch keyboards while Cmd/Ctrl+Enter or the Send button submits. When `false`, retains single-line Return-to-send behavior. |
+| `ImagePaste` | `nil` | Enable [image paste](#pasting-an-image) in a multiline UIKit composer through the system Paste command. |
 | `LeadingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-left of the composer card's accessory rail. |
 | `TrailingActions` | empty | Up to 3 (`nativeui.MaxComposerActions`) `ComposerAction` buttons on the bottom-right of the accessory rail beside the circular Send button. |
 | `Header` | `nil` | Optional composable `*nativeui.View` tree rendered inside the top of the composer card above the text input (for quote/reply banners, attached chips, or context cards). Validated with the standard view tree validator, shares the screen's `maxViewNodes` budget, and reconciles on live refreshes without clearing the user's draft text. Button actions and destinations inside `Header` are admitted as non-committing actions and refused when `Composer.Disabled` is `true`. |
@@ -53,6 +54,38 @@ nativeui.Route{
 | `AllowEmpty` | `false` | Send works without text and the handler receives `""`. Set it while `Header` shows attachments that can go on their own. |
 
 Each `ComposerAction` declares `ID`, plain-text `Label` (non-empty, at most 64 bytes), optional semantic `Icon` (validated against the same icon set as `Action.Icon`), and optional `Disabled`. Each `ID` must be a safe token naming a declared route action, cannot duplicate `Composer.Action` or another `ComposerAction.ID`, and cannot conflict with `List.ReorderAction` or `FileDropAction`. Enabled accessory actions run as non-committing actions so they may open pickers, presentations, or services; disabled actions (or any accessory action while `Composer.Disabled` is `true`) are refused by Go.
+
+### Pasting an image
+
+Set `ImagePaste` on a multiline composer to accept an image when the reader
+chooses **Paste** in the text field. This adds no button or menu item.
+Pasting text still replaces the selected text. Pasting an image keeps the
+draft and selection intact.
+
+```go
+composer.Multiline = true
+composer.ImagePaste = &nativeui.ComposerImagePaste{
+	Action: "attach",
+	Values: map[string]string{"draft": draftID},
+}
+```
+
+Declare `attach` as a non-committing route action distinct from Send, list
+reorder and file drop. Its values follow the same limits as a composer menu
+item. Return the following service and register its ID in `Route.Services`.
+
+```go
+return nativeui.Result{Service: &nativeui.ServiceRequest{
+	ID:        "composer_paste_image",
+	Clipboard: &sharing.Clipboard{Operation: sharing.ClipboardReadFiles},
+}}, nil
+```
+
+In the continuation, check the draft ID in `Request.ServiceValues` against
+the active draft before staging the file from a completed read. Go omits
+`ImagePaste` for disabled composers, existing-message edits and connections
+without UIKit's `clipboard/v1` `read-files` support. See the
+[UIKit image limits and cancellation rules](../render/ios/docs/components.md#pasting-an-image-into-a-multiline-composer).
 
 ### Triggers and inline tokens
 

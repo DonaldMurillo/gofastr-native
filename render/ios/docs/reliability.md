@@ -4,6 +4,16 @@ This extends the shared [mobile reliability contract](../../../docs/design/mobil
 inside the reusable UIKit renderer only. It does not add Notes-specific behavior,
 new dependencies, new GoFastr core behavior, or native Android support.
 
+## Opening a destination after a save
+
+Keep the starting action and input revisions until the final response.
+Each continuation captures its foreground generation before submission.
+A late reply after suspension cannot show a protected screen. When the
+destination fails or is interrupted, the same unchanged form cannot
+repeat the save. An edit, including one in a secure control, keeps the
+editor on screen. Checkpoint newer typing without waiting for a replacement
+read, even when its source instance is needed to transfer draft ownership.
+
 ## Lifecycle and parent glue
 
 `GofastrNativeRenderer.makeWindow(scene:)` (and the older `makeWindow()`)

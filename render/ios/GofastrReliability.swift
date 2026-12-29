@@ -15,7 +15,9 @@ final class MobileCommandSequencer {
         guard kind != "watch", let instance, !instance.isEmpty else { return }
         pending = pending.filter { $0.value.operation?.isFinished == false }
         if let previous = pending[instance]?.operation { operation.addDependency(previous) }
-        if !["action", "respond", "file-result", "service-result"].contains(kind) {
+        // A replacement open names the source for draft ownership. The source
+        // can still checkpoint while the new screen is being read.
+        if !["open", "action", "respond", "file-result", "service-result"].contains(kind) {
             pending[instance] = Pending(operation: operation)
         }
     }

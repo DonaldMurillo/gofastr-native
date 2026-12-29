@@ -71,6 +71,15 @@ type ComposerDictation struct {
 	Language string        `json:"language,omitempty"`
 }
 
+// ComposerImagePaste handles an image from the system Paste command in a
+// multiline UIKit composer. Action is a non-committing route action that
+// returns a clipboard read-files service with ID "composer_paste_image".
+// Values travel with the action, just as they do for a ComposerMenuItem.
+type ComposerImagePaste struct {
+	Action string            `json:"action"`
+	Values map[string]string `json:"values,omitempty"`
+}
+
 // ComposerMenuItem describes one item inside a ComposerAction popup menu.
 // Each item either dispatches a declared route Action or activates a declared
 // ComposerTrigger inline without navigating away.
@@ -158,6 +167,9 @@ type Composer struct {
 	// keyboards while Cmd/Ctrl+Enter or the Send button submits. When false,
 	// the composer retains single-line Return-to-send behavior.
 	Multiline bool `json:"multiline,omitempty"`
+	// ImagePaste enables image attachments through Paste without adding a
+	// button. It requires UIKit clipboard/v1 read-files and an enabled new draft.
+	ImagePaste *ComposerImagePaste `json:"imagePaste,omitempty"`
 	// LeadingActions places up to MaxComposerActions icon buttons on the
 	// bottom-left of the composer card's accessory rail.
 	LeadingActions []ComposerAction `json:"leadingActions,omitempty"`

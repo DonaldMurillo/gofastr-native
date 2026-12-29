@@ -74,6 +74,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private static final ExecutorService lifecycle = Executors.newSingleThreadExecutor();
     final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ExecutorService snapshots = Executors.newSingleThreadExecutor();
+    private final ExecutorService screenReads = Executors.newSingleThreadExecutor();
     private final ExecutorService watches = Executors.newSingleThreadExecutor();
     // Lifecycle and audio visibility must reach Go while a screen handler is blocked.
     private final ExecutorService eventControl = Executors.newSingleThreadExecutor();
@@ -105,6 +106,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private Frame current;
     private boolean destroyed, started, foreground, topResumed, navigationPending;
     private final OpenGate opens = new OpenGate();
+    private final ArrayDeque<Runnable> pendingReads = new ArrayDeque<>();
     private final Set<String> unmounted = ConcurrentHashMap.newKeySet();
     private int tabChoice;
     private boolean videoPictureInPictureAllowed, inPictureInPictureMode;
@@ -1080,15 +1082,9 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         pendingStepPermission = null;
         dismissPresentation(presentation); services.dispose();
         for(ArrayList<Frame> stack:stacks.values()) for(Frame f:stack) f.dispose();
-        // A completed read may still be waiting for its main-thread callback.
-        // Drain such destinations before releasing the shared backend lease.
-        snapshots.execute(() -> {
-            for (String instance : unmounted) {
-                try { command(closeRequest(instance)); }
-                catch (Exception e) { Log.w("gofastr-native", "Could not close an unused screen", e); }
-            }
-            unmounted.clear();
-        });
+        // Queue cleanup after the last snapshot has dispatched its read.
+        pendingReads.clear();
+        snapshots.execute(this::finishScreenReads);
         // Go Stop drains in-flight commands. Start/Stop of successive activities
         // are ordered even when Android recreates the Activity.
         snapshots.shutdown(); workers.shutdown(); watches.shutdown();
@@ -1096,6 +1092,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         lifecycle.execute(() -> {
             try {
                 snapshots.awaitTermination(15,TimeUnit.SECONDS);
+                screenReads.awaitTermination(15,TimeUnit.SECONDS);
                 if (eventSource) {
                     eventControl.awaitTermination(15,TimeUnit.SECONDS);
                     try { command(JSON.object("kind", "events-close", "connection", connection)); }
@@ -1534,55 +1531,94 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         return JSON.object("kind",kind,"connection",connection,"instance",f.instance,"revision",f.revision,"values",new JSONObject(f.values));
     }
     private void shortCall(JSONObject request, Consumer<JSONObject> done) {
-        snapshots.execute(() -> {
+        boolean opening = "open".equals(request.optString("kind"));
+        Runnable call = () -> {
             JSONObject reply;
             try { reply=command(request); }
             catch(Exception e) { Log.e("gofastr-native","command failed",e); reply=JSON.object("error",JSON.object("code","transport","message","The app could not confirm this operation. It was not retried.")); }
             final JSONObject result=reply;
-            String destination = "open".equals(request.optString("kind")) ? result.optString("instance") : "";
+            String destination = opening ? result.optString("instance") : "";
             boolean issued = !destination.isEmpty() && !destination.equals(request.optString("instance"));
             if (issued) unmounted.add(destination);
             main.post(() -> {
                 if (destroyed) return;
                 if (issued) unmounted.remove(destination);
-                done.accept(result);
+                try { done.accept(result); }
+                finally {
+                    if (opening) {
+                        pendingReads.removeFirst();
+                        dispatchNextRead();
+                    }
+                }
             });
+        };
+        if (!opening) { snapshots.execute(call); return; }
+        pendingReads.addLast(call);
+        if (pendingReads.size() == 1) dispatchNextRead();
+    }
+    private void dispatchNextRead() {
+        // Wait for the previous callback to queue any close of an unused
+        // same-draft replacement. Later checkpoints need not wait for a read.
+        Runnable next = pendingReads.peekFirst();
+        if (next != null) snapshots.execute(() -> screenReads.execute(next));
+    }
+    private void finishScreenReads() {
+        // A completed read may still be waiting for its main-thread callback.
+        screenReads.execute(() -> {
+            for (String instance : unmounted) {
+                try { command(closeRequest(instance)); }
+                catch (Exception e) { Log.w("gofastr-native", "Could not close an unused screen", e); }
+            }
+            unmounted.clear();
         });
+        screenReads.shutdown();
+    }
+    // One foreground task per frame. Continuations get new request IDs, but
+    // the action and edit counters belong to the original submission.
+    private static final class Submission {
+        final String action;
+        final long revision, secureRevision;
+        final boolean committing;
+        boolean saved;
+
+        Submission(Frame frame, String action) {
+            this.action = action;
+            committing = commits(frame.screen, action);
+            revision = frame.revision;
+            secureRevision = frame.secureRevision;
+        }
+
+        boolean edited(Frame frame) {
+            return revision != frame.revision || secureRevision != frame.secureRevision;
+        }
     }
     // The editor stays live while Go loads an action's destination. Keep the
     // identity of the action separate from the instance returned by open.
     private final class ActionOpen {
         final Frame source;
         final String instance, requestId, effectId;
-        final long generation, revision, secureRevision;
-        final boolean replace, saved;
+        final long generation;
+        final Submission submission;
+        final boolean replace;
         boolean settled;
 
-        ActionOpen(Frame frame, JSONObject sent, JSONObject reply, long started, boolean replacing) {
+        ActionOpen(Frame frame, JSONObject sent, JSONObject reply, long started, boolean replacing, Submission submission) {
             source = frame;
             instance = sent.optString("instance");
             requestId = sent.optString("requestId");
             effectId = JSON.values(reply.optJSONObject("effectIds")).get("navigation");
             generation = started;
-            revision = frame.revision;
-            secureRevision = frame.secureRevision;
+            this.submission = submission;
             replace = replacing;
-            String action = sent.optString("action");
-            saved = replace && (reply.optJSONObject("response").has("saved") || commits(frame.screen, action));
-            if (saved && ownsSource()) source.savedAction = action;
         }
 
         boolean ownsSource() {
             return source == current && !source.retired && instance.equals(source.instance);
         }
 
-        boolean edited() {
-            return revision != source.revision || secureRevision != source.secureRevision;
-        }
-
         boolean active() {
             return ownsSource() && !source.uncertain && !isFinishing() && foreground && generation == foregroundGeneration
-                    && (!replace || !edited());
+                    && (!replace || !submission.edited(source));
         }
 
         void settle(String status) {
@@ -1590,11 +1626,14 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             settled = true;
             if (source.actionOpen == this) source.actionOpen = null;
             ack(instance, requestId, effectId, "navigation/v1", status);
-            if (destroyed || !ownsSource() || "completed".equals(status)) return;
-            if (replace && edited()) {
-                source.status(saved ? "Saved. Your newer edits are still here." : "Your latest edits are still here.");
+            if (destroyed || source.retired || !instance.equals(source.instance) || "completed".equals(status)) return;
+            boolean edited = submission.edited(source);
+            if (submission.saved && !edited && !submission.action.isEmpty()) source.savedActions.add(submission.action);
+            if (source != current) return;
+            if (edited) {
+                source.status(submission.saved ? "Saved. Your newer edits are still here." : "Your latest edits are still here.");
                 checkpoint(source, null);
-            } else if (saved) {
+            } else if (submission.saved) {
                 source.status("failed".equals(status)
                         ? "Saved. The next screen could not open. Go back to see your changes."
                         : "Saved. Go back to see your changes.");
@@ -1651,7 +1690,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             }
             if (action != null && (reply.has("error") || !issued || reply.optJSONObject("screen") == null)) {
                 if (issued) retire(destination);
-                if (!action.saved && !error(reply, current)) failure("The screen could not open.", null);
+                if (!action.submission.saved && !error(reply, current)) failure("The screen could not open.", null);
                 action.settle("failed");
                 watch(current);
                 return;
@@ -1667,7 +1706,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 f.editor=reply.optJSONObject("editor");
                 if(f.editor!=null) f.values.putAll(JSON.values(f.editor.optJSONObject("values")));
                 f.dataVersion=reply.optString("dataVersion");
-                if(!previous.isEmpty()) retire(previous);
+                if(!previous.isEmpty()) {
+                    f.savedActions.clear();
+                    f.continuation = null;
+                    retire(previous);
+                }
                 if(reuse==null) {
                     f.modal=kind.equals("sheet");
                     f.build();
@@ -1689,7 +1732,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     }
                     close(f);
                     action.settle("failed");
-                    if (action.saved) return;
+                    if (action.submission.saved) return;
                 }
                 failure("The screen could not open.",e);
                 return;
@@ -1854,7 +1897,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             appearance.apply(b,Appearance.Tone.PRIMARY);b.setPadding(dp(18),dp(8),dp(18),dp(8));
             if(icon.equals("compose")){b.setCompoundDrawables(appearance.icon(icon,appearance.onAccent(),20),null,null,null);b.setCompoundDrawablePadding(dp(8));}
         }
-        b.setContentDescription(label);b.setEnabled(!f.busy && !f.uncertain && !action.optString("id").equals(f.savedAction));return b;
+        b.setContentDescription(label);b.setEnabled(!f.busy && !f.uncertain && !f.savedActions.contains(action.optString("id")));return b;
     }
     private ArrayList<Frame> stack() { return stacks.computeIfAbsent(activeTab,k->new ArrayList<>()); }
     public void navigate(String route) {
@@ -1906,8 +1949,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         Frame f=current;
         if(f==null) { continuation.run(); return; }
         if(f.busy || f.uncertain || presentation!=null || services.busy()) { f.status("Finish the current action before leaving."); return; }
-        // The checkpoint queues behind the read. Withdraw the pending action
-        // now so its result cannot swallow Back or a tab change.
+        // Withdraw the pending action before the departure checkpoint races its read.
         if (f.actionOpen != null) cancelAskedOpen();
         long revision=f.revision;
         checkpoint(f, reply -> {
@@ -2045,7 +2087,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     // which is too early for anything the handler may still reject.
     private void mutate(Frame f,String kind,JSONObject extras,Map<String,String> extra,Runnable accepted,Runnable rejected,Long brightnessReceipt,Long orientationReceipt,Runnable settledAccepted) {
         if(f.busy || f.retired || destroyed)return;
-        if ("action".equals(kind) && !f.savedAction.isEmpty() && f.savedAction.equals(extras.optString("action"))) {
+        if ("action".equals(kind) && f.savedActions.contains(extras.optString("action"))) {
             if (rejected != null) rejected.run();
             return;
         }
@@ -2055,6 +2097,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         long actionGeneration = activeWindow && "action".equals(kind) ? foregroundGeneration : -1;
         KeepAwake.Scope scope=keepAwake.capture(f);
         long navigationGeneration = "action".equals(kind) ? actionGeneration : foregroundGeneration;
+        Submission submission = "action".equals(kind) || f.continuation == null
+                ? new Submission(f, extras.optString("action")) : f.continuation;
         // Keep the originating focus period through Go admission and result settlement.
         long generation = brightnessReceipt == null ? eligibleBrightnessGeneration(f) : brightnessReceipt;
         ClipboardAccess.Owner clipboardOwner = kind.equals("action") ? clipboardOwner(f) : null;
@@ -2091,7 +2135,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                                 if(accepted!=null)accepted.run();
                                 if(settledAccepted!=null && composerSettledAccepted(settled))settledAccepted.run();
                                 JSONObject response=settled.optJSONObject("response");
-                                fenceNavigation(f,response,settled,recoveredRevision,req,navigationGeneration);
+                                fenceNavigation(f,response,settled,recoveredRevision,req,navigationGeneration,submission);
                                 applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);
                             }
                             toolbar();
@@ -2112,7 +2156,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     if(error(settled,f)) { JSONObject err=settled.optJSONObject("error");if(err!=null && (err.optString("code").equals("transport") || err.optString("code").equals("unknown")))f.uncertain=true;if(rejected!=null)rejected.run();toolbar();return; }
                     if(settledAccepted!=null){if(composerSettledAccepted(settled))settledAccepted.run();else if(rejected!=null)rejected.run();}
                     JSONObject response=settled.optJSONObject("response");
-                    fenceNavigation(f,response,settled,revision,req,navigationGeneration);
+                    fenceNavigation(f,response,settled,revision,req,navigationGeneration,submission);
                     if(response!=null) applyMutation(f,response,settled,req,actionGeneration,generation,brightnessReceipt!=null,scope,clipboardOwner,orientationLease,orientationReceipt!=null);
                     if(f.checkpointDeferred) { f.checkpointDeferred=false; checkpoint(f,null); }
                     if(f==current && !f.busy && presentation==null && !services.busy())watch(f);
@@ -2120,7 +2164,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             });
         });
     }
-    private void fenceNavigation(Frame f,JSONObject response,JSONObject reply,long sentRevision,JSONObject sent,long actionGeneration){
+    private void fenceNavigation(Frame f,JSONObject response,JSONObject reply,long sentRevision,JSONObject sent,long actionGeneration,Submission submission){
+        if (response != null) {
+            submission.saved |= submission.committing || response.optJSONObject("saved") != null;
+            f.continuation = response.has("service") || response.has("files") || response.has("presentation") ? submission : null;
+        }
         if (f.revision != sentRevision && f.screen.has("form")) {
             if(response!=null && response.has("saved") && response.has("announcement"))put(response,"announcement","Your latest changes are still a draft.");
             if(response!=null && response.has("navigation")){
@@ -2136,8 +2184,8 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if (nav == null) return;
         String kind = nav.optString("kind");
         if (kind.equals("push") || kind.equals("sheet") || kind.equals("replace")) {
-            f.actionOpen = new ActionOpen(f, sent, reply, actionGeneration, kind.equals("replace"));
-            if (actionGeneration != foregroundGeneration) f.actionOpen.settle("cancelled");
+            f.actionOpen = new ActionOpen(f, sent, reply, actionGeneration, kind.equals("replace"), submission);
+            if (!f.actionOpen.active()) f.actionOpen.settle("cancelled");
         }
     }
     private long eligibleBrightnessGeneration(Frame frame) {
@@ -2926,8 +2974,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     final class Frame {
         String instance="",dataVersion=""; JSONObject screen,editor,lastError,deferredResponse,deferredReply;
         ActionOpen actionOpen;
+        Submission continuation;
         Map<String,String> values=new LinkedHashMap<>(); long revision, viewRevision; int scrollY;
-        String lastHandoff = "", lastAudioRoute = "", savedAction = "";
+        String lastHandoff = "", lastAudioRoute = "";
+        final Set<String> savedActions = new HashSet<>();
         boolean busy,settling,checkpointDeferred,uncertain,watching,recovered,updating,modal,selectionMode,retired;
         Dialog routeDialog,comboboxDialog,composerTriggerDialog;LinearLayout modalBody,modalBar;FrameLayout modalViewport;
         ScrollView scroll, composerScrollObserved; FrameLayout fullBleedHost; LinearLayout composerHost,composerBar,composerCard,composerHeaderContainer,composerTriggerTray,composerTriggerList,composerAccessoryRow,composerLeadingRow,composerTrailingRow,content,rows,media,detailsPanel; View composerDivider; TextView status,richTextView,composerTriggerHeader; EditText composerInput; Button detailsToggle,composerSend;
@@ -3161,7 +3211,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         }
         void changed(String key,String value,boolean filter) {
             if(updating || value.equals(values.get(key)))return; values.put(key,value);revision++;
-            if (!savedAction.isEmpty()) { savedAction = ""; toolbar(); }
+            if (!savedActions.isEmpty()) { savedActions.clear(); toolbar(); }
             fieldErrors.clear(key);
             if(filter)scheduleRefresh();else { main.removeCallbacks(checkpointTask);main.postDelayed(checkpointTask,350); status(screen.optJSONObject("form").optJSONObject("draft")==null?"":screen.optJSONObject("form").optJSONObject("draft").optString("changed")); }
         }
@@ -3170,7 +3220,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             String previous=secureValues.getOrDefault(key,"");
             if(value.equals(previous))return;
             secureRevision++;
-            if (!savedAction.isEmpty()) { savedAction = ""; toolbar(); }
+            if (!savedActions.isEmpty()) { savedActions.clear(); toolbar(); }
             if(value.isEmpty()) secureValues.remove(key);
             else secureValues.put(key,value);
             secureRevisions.put(key,secureRevision);
@@ -5083,7 +5133,11 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     /** Overflow menu of row/toolbar actions. Item enablement is sampled when the menu opens; dispatch re-checks frame state. */
     void showActionMenu(View anchor,List<JSONObject> actions,BooleanSupplier enabled,Consumer<JSONObject> run){
         PopupMenu menu=new PopupMenu(this,anchor);
-        for(int i=0;i<actions.size();i++) menu.getMenu().add(0,i,0,actions.get(i).optString("label")).setEnabled(enabled.getAsBoolean());
+        for(int i=0;i<actions.size();i++) {
+            JSONObject action = actions.get(i);
+            menu.getMenu().add(0,i,0,action.optString("label")).setEnabled(enabled.getAsBoolean()
+                    && current != null && !current.savedActions.contains(action.optString("id")));
+        }
         menu.setOnMenuItemClickListener(entry->{run.accept(actions.get(entry.getItemId())); return true;});
         menu.show();
     }

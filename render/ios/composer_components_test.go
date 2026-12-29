@@ -29,9 +29,9 @@ func TestUIKitComposerImagePasteService(t *testing.T) {
 	route := nativeui.Route{
 		Path: "/chat",
 		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
-			item := nativeui.ComposerMenuItem{ID: paste, Label: "Paste Image", Action: "attach", Values: map[string]string{"target": "one"}}
-			add := nativeui.ComposerAction{ID: "add", Label: "Add", Menu: []nativeui.ComposerMenuItem{item}}
-			c := &nativeui.Composer{Action: "send", Multiline: true, LeadingActions: []nativeui.ComposerAction{add}}
+			c := &nativeui.Composer{Action: "send", Multiline: true, ImagePaste: &nativeui.ComposerImagePaste{
+				Action: "attach", Values: map[string]string{"target": "one"},
+			}}
 			return nativeui.Screen{Title: "Chat", Text: "Welcome", Composer: c}, nil
 		},
 		Actions: map[string]nativeui.Handle{
@@ -46,7 +46,10 @@ func TestUIKitComposerImagePasteService(t *testing.T) {
 				return nativeui.Result{}, nil
 			},
 		},
-		Services: map[string]nativeui.ServiceRespond{paste: func(_ context.Context, _ nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+		Services: map[string]nativeui.ServiceRespond{paste: func(_ context.Context, r nativeui.Request, result nativeui.ServiceResult) (nativeui.Result, error) {
+			if r.Service == nil || r.Service.Commit || len(r.ServiceValues) != 1 || r.ServiceValues["target"] != "one" {
+				t.Error("paste continuation lost the admitted draft target or committed the draft")
+			}
 			results = append(results, result)
 			return nativeui.Result{}, nil
 		}},
@@ -90,6 +93,8 @@ func TestComponentsUIKitOptimizedCompiles(t *testing.T) {
 }
 
 func TestComponentsUIKitContracts(t *testing.T) {
+	forbidTokens(t, readSource(t, Sources, "GofastrComposerPaste.swift"), "composer paste must use the supplied provider and verified input",
+		"UIPasteboard", "suggestedName", "CGImageSourceCreateWithURL", "Data(contentsOf:", "FileHandle(forReadingFrom:", "readToEnd(")
 	requireTokenMap(t, map[string][]string{
 		"GofastrNative.swift": {
 			`public func openURL(_ url: URL) -> Bool`, `public func checkpoint()`, `MobileLocalRoute.normalize(url)`, `return queue.sync`, `backend.render(route, "{}")`,
@@ -371,6 +376,7 @@ final class ComposerScene: UIResponder, UIWindowSceneDelegate {
         let jpeg = UIGraphicsImageRenderer(size: CGSize(width: 16, height: 16)).jpegData(withCompressionQuality: 0.9) { _ in }
         func provider(_ onLoad: @escaping () -> Void) -> NSItemProvider {
             let item = NSItemProvider()
+            item.suggestedName = "source-name.jpg"
             item.registerDataRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { reply in
                 DispatchQueue.main.async {
                     precondition(host.foreground.isActive, "image data loaded before the clipboard action was admitted")
@@ -600,11 +606,16 @@ enum ComposerChecks {
         MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { root }, render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: backend.command))
     }
     static func checkImagePaste(_ decoder: JSONDecoder) throws {
-        let model = #"{"action":"post","multiline":true,"leadingActions":[{"id":"add","label":"Add","menu":[{"id":"composer_paste_image","label":"Paste Image","action":"image","values":{"target":"one"}}]}]}"#
+        let model = #"{"action":"post","multiline":true,"imagePaste":{"action":"image","values":{"target":"one"}}}"#
         func composer(_ raw: String) throws -> MobileComposer {
             try decoder.decode(MobileComposer.self, from: Data(raw.utf8))
         }
+        func hasAccessory(_ view: UIView) -> Bool {
+            if let button = view as? UIButton, button.menu != nil || button.accessibilityIdentifier?.hasPrefix("native.composer.action.") == true { return true }
+            return view.subviews.contains(where: hasAccessory)
+        }
         let bar = MobileComposerBar(try composer(model))
+        precondition(!hasAccessory(bar), "system Paste must not add a button or menu")
         let input = find(ComposerTextView.self, "native.composer.input", in: bar)!
         let types = input.pasteConfiguration!.acceptableTypeIdentifiers
         precondition(types.contains("public.image") && types.contains("public.utf8-plain-text"))
@@ -619,6 +630,7 @@ enum ComposerChecks {
         precondition(actions.isEmpty && bar.takeImagePaste() == nil)
         let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2300, height: 40))
         let data = renderer.pngData { $0.fill(CGRect(x: 0, y: 0, width: 2300, height: 40)) }
+        checkPasteDescriptor(data)
         let provider = NSItemProvider(item: data as NSData, typeIdentifier: "public.png")
         let selection = NSRange(location: 1, length: 3)
         input.selectedRange = selection
@@ -657,8 +669,11 @@ enum ComposerChecks {
         wait("late provider never returned") { outcome != nil }
         precondition(outcome?.status == "cancelled" && outcome?.clipboard == nil, "returning to a draft must not revive a stale paste")
         for disallowed in [model.replacingOccurrences(of: #""action":"image""#, with: #""action":"post""#),
-                           model.replacingOccurrences(of: #""label":"Add""#, with: #""disabled":true,"label":"Add""#),
+                           model.replacingOccurrences(of: #""action":"image""#, with: #""action":"""#),
+                           model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":false"#),
+                           model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":true,"disabled":true"#),
                            model.replacingOccurrences(of: #""multiline":true"#, with: #""multiline":true,"edit":{"id":"abc"}"#),
+                           #"{"action":"post","multiline":true,"leadingActions":[{"id":"add","label":"Add","menu":[{"id":"composer_paste_image","label":"Item","action":"image"}]}]}"#,
                            #"{"action":"post","multiline":true}"#] {
             bar.update(try composer(disallowed))
             precondition(input.pasteDelegate == nil && input.pasteConfiguration == nil)
@@ -709,6 +724,45 @@ enum ComposerChecks {
         _ = MobileComposerImagePaste(provider: invalid, current: { true }).load { outcome = $0 }
         wait("malformed image never settled") { outcome != nil }
         precondition(outcome?.status != "completed" && outcome?.clipboard == nil)
+    }
+    static func checkPasteDescriptor(_ png: Data) {
+        let group = DispatchGroup()
+        DispatchQueue.global().async(group: group) {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            do {
+                try png.write(to: url)
+                let file = try MobileFileAccess.withStreamInput(url, allowedExtensions: [], limit: 20 << 20) { handle, size, _, _ in
+                    try Data("replacement".utf8).write(to: url, options: .atomic)
+                    let cancelled = Progress(totalUnitCount: 1)
+                    cancelled.cancel()
+                    do {
+                        _ = try MobileComposerImagePaste.image(from: handle, size: size, work: cancelled)
+                        preconditionFailure("cancelled input was read")
+                    } catch CocoaError.userCancelled {}
+                    let work = Progress(totalUnitCount: 1)
+                    do {
+                        _ = try MobileComposerImagePaste.image(from: handle, size: (20 << 20) + 1, work: work)
+                        preconditionFailure("oversized input was accepted")
+                    } catch MobileFileAccess.Failure.tooLarge {}
+                    return try MobileComposerImagePaste.image(from: handle, size: size, work: work)
+                }
+                precondition(file.name == "image.png" && file.mediaType == "image/png", "paste must decode the original descriptor")
+                for delta: Int64 in [1, -1] {
+                    try png.write(to: url)
+                    try MobileFileAccess.withStreamInput(url, allowedExtensions: [], limit: 20 << 20) { handle, size, _, _ in
+                        let writer = try FileHandle(forWritingTo: url)
+                        try writer.truncate(atOffset: UInt64(size + delta))
+                        try writer.close()
+                        do {
+                            _ = try MobileComposerImagePaste.image(from: handle, size: size, work: Progress(totalUnitCount: 1))
+                            preconditionFailure("a changed input size was accepted")
+                        } catch MobileFileAccess.Failure.invalid {}
+                    }
+                }
+            } catch { preconditionFailure("verified image read failed: \(error)") }
+        }
+        wait("verified image read timed out") { group.wait(timeout: .now()) == .success }
     }
     /// A move Go accepts without changing the board, and one that never reaches Go, both go back.
     static func checkUnappliedMoves(_ decoder: JSONDecoder) throws {

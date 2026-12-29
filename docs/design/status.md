@@ -7,8 +7,9 @@
   actions without changing the title. Long grouped labels wrap beside switches.
 - In the UIKit [block editor](../blockeditor-uikit-pictures.md), picture
   actions sit on the picture. The full-screen viewer keeps its zoom and
-  stays open through ordinary refreshes. Multiline composers can opt in to
-  [pasting an image](../../render/ios/docs/components.md) from the edit menu.
+  stays open through ordinary refreshes. Multiline UIKit composers can use
+  [`Composer.ImagePaste`](../composer.md#pasting-an-image) to accept images
+  through the text field's standard Paste command without adding a menu item.
 
 - UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
   to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,

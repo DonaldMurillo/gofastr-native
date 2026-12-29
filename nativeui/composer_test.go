@@ -594,6 +594,98 @@ func TestComposerIconAddDictationMenuAndInsert(t *testing.T) {
 	})
 }
 
+func TestComposerImagePaste(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	paste := &ComposerImagePaste{Action: "attach", Values: map[string]string{"target": "one"}}
+	composer := &Composer{Action: "send", Multiline: true, ImagePaste: paste}
+	var calls int
+	app := composerApp(t, "/", func(context.Context, Request) (Screen, error) {
+		return Screen{Title: "Chat", Text: "Messages", Composer: composer}, nil
+	}, map[string]Handle{
+		"send": func(context.Context, Request) (Result, error) { t.Fatal("paste sent the draft"); return Result{}, nil },
+		"attach": func(_ context.Context, req Request) (Result, error) {
+			calls++
+			return Result{Announcement: req.Values["target"]}, nil
+		},
+	})
+	if _, err := app.Dispatch(ctx, "/", "attach", nil); !errors.Is(err, ErrUnknownAction) {
+		t.Fatalf("legacy dispatch without negotiation: %v", err)
+	}
+	fallback := clipHello("uikit", "read-files")
+	fallback.Capabilities[CapabilityClipboard] = SupportFallback
+	for _, tc := range []struct {
+		name     string
+		hello    *Hello
+		disabled bool
+		edit     *ComposerEdit
+		enabled  bool
+	}{
+		{name: "no operation", hello: clipHello("uikit")},
+		{name: "other operation", hello: clipHello("uikit", "read-image")},
+		{name: "fallback", hello: fallback},
+		{name: "other renderer", hello: clipHello("android", "read-files")},
+		{name: "disabled", hello: clipHello("uikit", "read-files"), disabled: true},
+		{name: "editing", hello: clipHello("uikit", "read-files"), edit: &ComposerEdit{ID: "m1"}},
+		{name: "enabled", hello: clipHello("uikit", "read-files"), enabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			composer.Disabled, composer.Edit = tc.disabled, tc.edit
+			rt, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			conn := connectServiceFixture(t, rt, tc.hello)
+			open := rt.Handle(ctx, Command{Version: 1, Kind: "open", Connection: conn, Route: "/"})
+			if open.Error != nil || open.Screen == nil || open.Screen.Composer == nil {
+				t.Fatalf("open: %+v", open)
+			}
+			c := open.Screen.Composer
+			if (c.ImagePaste != nil) != tc.enabled || len(c.LeadingActions)+len(c.TrailingActions) != 0 || composer.ImagePaste != paste {
+				t.Fatalf("unexpected image paste or accessory: %+v", c)
+			}
+			cmd := Command{Kind: "action", Connection: conn, Instance: open.Instance, RequestID: "p1", Action: "attach", Values: paste.Values}
+			reply := serviceCommand(t, ctx, rt, cmd)
+			if !tc.enabled {
+				assertRefusedCode(t, reply, "invalid_request", "unavailable paste")
+				return
+			}
+			if reply.Error != nil || reply.Response == nil || reply.Response.Announcement != "one" {
+				t.Fatalf("paste: %+v", reply)
+			}
+			if action, err := availableAction(*open.Screen, "attach", paste.Values); err != nil || action.Commit {
+				t.Fatalf("paste must be noncommitting: %+v, %v", action, err)
+			}
+			c.ImagePaste.Action, c.ImagePaste.Values["target"] = "changed", "two"
+			if paste.Action != "attach" || paste.Values["target"] != "one" {
+				t.Fatal("rendered paste shares the app's configuration")
+			}
+		})
+	}
+	if calls != 1 {
+		t.Fatalf("paste dispatched %d times", calls)
+	}
+}
+
+func TestComposerImagePasteValidation(t *testing.T) {
+	noop := func(context.Context, Request) (Result, error) { return Result{}, nil }
+	paste := func(action string, values map[string]string) *Composer {
+		return &Composer{Action: "send", Multiline: true, ImagePaste: &ComposerImagePaste{Action: action, Values: values}}
+	}
+	runInvalidComposerCases(t, map[string]Handle{"send": noop, "attach": noop}, []invalidComposerCase{
+		{name: "single line", composer: &Composer{Action: "send", ImagePaste: &ComposerImagePaste{Action: "attach"}}},
+		{name: "empty", composer: paste("", nil)},
+		{name: "undeclared", composer: paste("unknown", nil)},
+		{name: "send", composer: paste("send", nil)},
+		{name: "commit", composer: paste("attach", nil), screenActions: []Action{{ID: "attach", Label: "Save", Commit: true}}},
+		{name: "reorder", composer: paste("attach", nil), list: &List{ReorderAction: "attach"}},
+		{name: "file drop", composer: paste("attach", nil), fileDropAction: "attach", screenActions: []Action{{ID: "attach", Label: "Drop"}}},
+		{name: "reserved", composer: paste("attach", map[string]string{"row": "1"})},
+		{name: "invalid UTF-8", composer: paste("attach", map[string]string{"id": "\xff"})},
+		{name: "long value", composer: paste("attach", map[string]string{"id": strings.Repeat("a", 513)})},
+	})
+}
+
 func TestComposerEditAndAllowEmpty(t *testing.T) {
 	t.Parallel()
 	composer := Composer{Action: "send", Multiline: true}
