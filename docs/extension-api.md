@@ -311,6 +311,7 @@ The renderer still checks live availability when it dispatches a service.
 | `choose(Intent, Consumer<Uri>)` | Start an activity for a result inside the current file or service task. Cancellation and failure settle the task for you. |
 | `capturePhoto(Consumer<Uri>)`, `releaseCapture()` | The system camera into a private file; needs `--camera-usage`. |
 | `canUseCamera()`, `canUseMicrophone()`, `canUseLocation()` | Whether the app was built with that access. |
+| `lastActionID()` | Request ID of the most recent action, or empty if unavailable. |
 | `leftSinceAction()` | Whether the app was paused, or this activity made, after the person's last action. The answer to that action must then not open the microphone or camera. |
 | `requestExtensionPermissions(String[], Consumer<Map<String,Boolean>>)` | Runtime permissions after a user action; survives activity recreation. |
 | `readBounded(InputStream, int)` | Read at most N bytes or fail. |
@@ -433,7 +434,7 @@ font and `currentColor`, and the renderer's CSS custom properties for colour
 when you need them. Components never receive raw URLs: call `open(key)` with a
 key from the component's `destinations`.
 
-The renderer sends `gofastr:action` to `document` for each action it sends to Go.
+The renderer sends `gofastr:action` to `document` for each action it sends to Go. Its `detail` contains the request ID.
 Use it to tell whether the person left the page since their last action.
 
 The full file and component behaviour, including cancellation and

@@ -185,7 +185,7 @@ public final class RTCCoreTest {
         check(core.isMuted(), "pre-join mute preserved");
 
         // 3. Explicit user Answer/Join connects Go signaling and unlocks permission ONLY for opaque origin!
-        check(!core.takeJoinToken(true), "a session without a join token waits for the person");
+        check(!core.takeJoinToken(true, "tap"), "a session without a join token waits for the person");
         check(!core.engineReady(mockBridge), "nothing connects before join");
         check(core.requestJoin(true), "explicit join succeeds");
         check(core.isJoined(), "joined true");
@@ -234,42 +234,44 @@ public final class RTCCoreTest {
 
         // 6. A join token works once in this app, whichever stage sees it first.
         RTCCore.StageState stage = new RTCCore.StageState();
-        RTCCore.SessionData chosen = call("call-2", "active", "token-1");
+        stage.applySession(call("old", "active", "tap.delayed"), mockBridge);
+        check(!stage.takeJoinToken(true, "other") && !stage.takeJoinToken(true, "tap"), "an unrelated action uses up a delayed token without joining");
+        RTCCore.SessionData chosen = call("call-2", "active", "tap.token-1");
         check(stage.applySession(chosen, mockBridge) && !stage.isJoined(), "applying a session never joins by itself");
-        check(stage.takeJoinToken(true) && stage.requestJoin(false), "a new token joins");
-        check(!stage.applySession(chosen, mockBridge) && stage.isJoined() && !stage.takeJoinToken(true), "an update keeps the call");
+        check(stage.takeJoinToken(true, "tap") && stage.requestJoin(false), "a new token joins");
+        check(!stage.applySession(chosen, mockBridge) && stage.isJoined() && !stage.takeJoinToken(true, "tap"), "an update keeps the call");
         stage.suspend(mockBridge);
         stage.resume();
         stage.applySession(chosen, mockBridge);
-        check(!stage.takeJoinToken(true), "a paused call waits for a tap");
+        check(!stage.takeJoinToken(true, "tap"), "a paused call waits for a tap");
         stage.markEnded(mockBridge);
         stage.applySession(chosen, mockBridge);
-        check(!stage.takeJoinToken(true), "an update after Leave never joins");
+        check(!stage.takeJoinToken(true, "tap"), "an update after Leave never joins");
         stage.dispose(mockBridge);
 
         stage = new RTCCore.StageState();
         stage.applySession(chosen, mockBridge);
-        check(!stage.takeJoinToken(true), "going back to a call the person left waits for a tap");
-        stage.applySession(call("call-2", "active", "token-2"), mockBridge);
-        check(stage.takeJoinToken(true) && stage.requestJoin(false), "tapping the app's button again joins again");
-        stage.applySession(call("call-3", "active", "token-3"), mockBridge);
-        check(stage.takeJoinToken(true) && stage.requestJoin(false), "another call joins");
+        check(!stage.takeJoinToken(true, "tap"), "going back to a call the person left waits for a tap");
+        stage.applySession(call("call-2", "active", "tap.token-2"), mockBridge);
+        check(stage.takeJoinToken(true, "tap") && stage.requestJoin(false), "tapping the app's button again joins again");
+        stage.applySession(call("call-3", "active", "tap.token-3"), mockBridge);
+        check(stage.takeJoinToken(true, "tap") && stage.requestJoin(false), "another call joins");
         stage.applySession(chosen, mockBridge);
-        check(!stage.takeJoinToken(true), "going back to an earlier call waits for a tap");
+        check(!stage.takeJoinToken(true, "tap"), "going back to an earlier call waits for a tap");
 
         stage.applySession(call("call-4", "ringing", ""), mockBridge);
-        check(!stage.takeJoinToken(true), "an incoming call waits for an answer");
-        check(!stage.applySession(call("call-4", "active", "token-4"), mockBridge) && stage.takeJoinToken(true),
+        check(!stage.takeJoinToken(true, "tap"), "an incoming call waits for an answer");
+        check(!stage.applySession(call("call-4", "active", "tap.token-4"), mockBridge) && stage.takeJoinToken(true, "tap"),
                 "answering in the app joins the shown call");
 
-        stage.applySession(call("call-5", "active", "token-5"), mockBridge);
-        check(!stage.takeJoinToken(false), "a stage that opens while the app is paused does not join");
-        check(!stage.takeJoinToken(true), "nor when the app is back");
-        stage.applySession(call("call-5", "active", "token-6"), mockBridge);
-        check(stage.requestJoin(false) && !stage.takeJoinToken(true), "a token for a joined call changes nothing");
+        stage.applySession(call("call-5", "active", "tap.token-5"), mockBridge);
+        check(!stage.takeJoinToken(false, "tap"), "a stage that opens while the app is paused does not join");
+        check(!stage.takeJoinToken(true, "tap"), "nor when the app is back");
+        stage.applySession(call("call-5", "active", "tap.token-6"), mockBridge);
+        check(stage.requestJoin(false) && !stage.takeJoinToken(true, "tap"), "a token for a joined call changes nothing");
         stage.suspend(mockBridge);
         stage.resume();
-        check(!stage.takeJoinToken(true), "and does not join after a pause");
+        check(!stage.takeJoinToken(true, "tap"), "and does not join after a pause");
         stage.applySession(call("call-6", "ringing", ""), mockBridge);
         check("ringing".equals(stage.phase()), "someone is calling");
         stage.applySession(call("call-7", "outgoing", ""), mockBridge);
@@ -609,7 +611,7 @@ let coord = GofastrRTCStageCoordinator(
 expect(!coord.userJoined, "coordinator must not auto-join on init")
 expect(!coord.awaitingSystemPermission, "not awaiting permission before join")
 expect(coord.phase == "ready", "ready gate phase")
-expect(!coord.takeJoinToken(visible: true), "a session without a join token waits for the person")
+expect(!coord.takeJoinToken(visible: true, actionID: "tap"), "a session without a join token waits for the person")
 expect(workQ.isEmpty, "no bridge work before join")
 
 // Pre-load mute preserved into CFG!
@@ -683,41 +685,43 @@ func join(_ stage: GofastrRTCStageCoordinator) -> Bool {
 func newStage(_ session: GofastrRTCSession) -> GofastrRTCStageCoordinator {
     GofastrRTCStageCoordinator(session: session, dispatchWork: { workQ.append($0) }, dispatchMain: { mainQ.append($0) })
 }
-let chosen = try call("call-2", "token-1")
+let delayed = newStage(try call("old", "tap.delayed"))
+expect(!delayed.takeJoinToken(visible: true, actionID: "other") && !delayed.takeJoinToken(visible: true, actionID: "tap"), "an unrelated action cannot authorize a join")
+let chosen = try call("call-2", "tap.token-1")
 var stage = newStage(chosen)
 expect(!stage.userJoined, "a session never joins by itself")
-expect(stage.takeJoinToken(visible: true) && join(stage), "a new token joins")
-expect(!stage.applySession(chosen, bridge: bridge) && stage.userJoined && !stage.takeJoinToken(visible: true), "an update keeps the call")
+expect(stage.takeJoinToken(visible: true, actionID: "tap") && join(stage), "a new token joins")
+expect(!stage.applySession(chosen, bridge: bridge) && stage.userJoined && !stage.takeJoinToken(visible: true, actionID: "tap"), "an update keeps the call")
 stage.suspend(bridge: bridge)
 stage.resume()
 stage.applySession(chosen, bridge: bridge)
-expect(!stage.takeJoinToken(visible: true), "a paused call waits for a tap")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "a paused call waits for a tap")
 stage.markEnded(bridge: bridge)
 stage.applySession(chosen, bridge: bridge)
-expect(!stage.takeJoinToken(visible: true), "an update after Leave never joins")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "an update after Leave never joins")
 stage.dispose(bridge: bridge)
 
 stage = newStage(chosen)
-expect(!stage.takeJoinToken(visible: true), "going back to a call the person left waits for a tap")
-stage.applySession(try call("call-2", "token-2"), bridge: bridge)
-expect(stage.takeJoinToken(visible: true) && join(stage), "tapping the app's button again joins again")
-stage.applySession(try call("call-3", "token-3"), bridge: bridge)
-expect(stage.takeJoinToken(visible: true) && join(stage), "another call joins")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "going back to a call the person left waits for a tap")
+stage.applySession(try call("call-2", "tap.token-2"), bridge: bridge)
+expect(stage.takeJoinToken(visible: true, actionID: "tap") && join(stage), "tapping the app's button again joins again")
+stage.applySession(try call("call-3", "tap.token-3"), bridge: bridge)
+expect(stage.takeJoinToken(visible: true, actionID: "tap") && join(stage), "another call joins")
 stage.applySession(chosen, bridge: bridge)
-expect(!stage.takeJoinToken(visible: true), "going back to an earlier call waits for a tap")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "going back to an earlier call waits for a tap")
 
 stage.applySession(try call("call-4", "", state: "ringing"), bridge: bridge)
-expect(!stage.takeJoinToken(visible: true), "an incoming call waits for an answer")
-expect(!stage.applySession(try call("call-4", "token-4"), bridge: bridge) && stage.takeJoinToken(visible: true), "answering in the app joins the shown call")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "an incoming call waits for an answer")
+expect(!stage.applySession(try call("call-4", "tap.token-4"), bridge: bridge) && stage.takeJoinToken(visible: true, actionID: "tap"), "answering in the app joins the shown call")
 
-stage.applySession(try call("call-5", "token-5"), bridge: bridge)
-expect(!stage.takeJoinToken(visible: false), "a stage that opens in the background does not join")
-expect(!stage.takeJoinToken(visible: true), "nor when the app is back")
-stage.applySession(try call("call-5", "token-6"), bridge: bridge)
-expect(join(stage) && !stage.takeJoinToken(visible: true), "a token for a joined call changes nothing")
+stage.applySession(try call("call-5", "tap.token-5"), bridge: bridge)
+expect(!stage.takeJoinToken(visible: false, actionID: "tap"), "a stage that opens in the background does not join")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "nor when the app is back")
+stage.applySession(try call("call-5", "tap.token-6"), bridge: bridge)
+expect(join(stage) && !stage.takeJoinToken(visible: true, actionID: "tap"), "a token for a joined call changes nothing")
 stage.suspend(bridge: bridge)
 stage.resume()
-expect(!stage.takeJoinToken(visible: true), "and does not join after a pause")
+expect(!stage.takeJoinToken(visible: true, actionID: "tap"), "and does not join after a pause")
 stage.applySession(try call("call-6", "", state: "ringing"), bridge: bridge)
 expect(stage.phase == "ringing", "someone is calling")
 stage.applySession(try call("call-7", "", state: "ringing\",\"outgoing\":true,\"title\":\"Call"), bridge: bridge)

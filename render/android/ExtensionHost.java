@@ -143,6 +143,9 @@ public interface ExtensionHost {
      */
     default boolean leftSinceAction() { return false; }
 
+    /** Request ID of the latest action in this activity, if known. */
+    default String lastActionID() { return ""; }
+
     /**
      * Sends one event from a compiled extension to Go, where
      * AppEvents.SubscribeExtension(extensionName) receives it. extensionName is

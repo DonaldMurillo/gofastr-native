@@ -4687,7 +4687,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
-        MobileComponentExtensions.leftSinceAction = false
+        MobileComponentExtensions.leftSinceAction = UIApplication.shared.applicationState == .background
+        MobileComponentExtensions.lastActionID = ""
         cancelWatch()
         componentRefreshGeneration.cancel()
         composerAutoScrollPending = false
@@ -4705,6 +4706,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         if instance != nil {
             pendingCheckpoint?.cancel()
             let request = UUID().uuidString
+            MobileComponentExtensions.lastActionID = request
             let actionGeneration = host.foregroundGeneration
             let fileGeneration = host.filePresentationGeneration
             let clipboardGeneration = host.foreground.clipboardGeneration

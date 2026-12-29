@@ -678,7 +678,7 @@ public final class GofastrRTC implements Extensions.ComponentFactory {
         }
 
         private void takeJoinToken() {
-            if (core.takeJoinToken(resumed && !host.leftSinceAction())) {
+            if (core.takeJoinToken(resumed && !host.leftSinceAction(), host.lastActionID())) {
                 joinCall(core.session().startVideo);
             }
         }

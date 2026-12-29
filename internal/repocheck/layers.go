@@ -37,7 +37,7 @@ func packageLayer(dir string) layer {
 		return terminal
 	}
 	switch dir {
-	case "internal/uitext", "internal/filebridge", "internal/privatefile", "internal/localzone":
+	case "internal/actionorigin", "internal/uitext", "internal/filebridge", "internal/privatefile", "internal/localzone":
 		return shared
 	case "internal/ocrbridge", "internal/sharebridge":
 		return device

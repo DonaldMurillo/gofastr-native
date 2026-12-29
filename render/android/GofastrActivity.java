@@ -91,6 +91,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private boolean eventSource;
     private boolean appVisible;
     private boolean leftSinceAction=true;
+    private String lastActionID="";
     private AppEventRelay events;
     private final ArrayDeque<JSONObject> pendingReplies = new ArrayDeque<>();
     private boolean acceptsReplies;
@@ -1872,6 +1873,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         mutate(f,"action",extras,extra,null,rejected);
     }
     @Override public boolean leftSinceAction() { return leftSinceAction; }
+    @Override public String lastActionID() { return lastActionID; }
     BooleanSupplier foregroundAction(Object owner, long generation) {
         Frame frame = current;
         if (frame == null || owner != frame) return () -> false;
@@ -1918,6 +1920,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             : orientationReceipt;
         f.busy=true; stopWatch(); toolbar(); main.removeCallbacks(f.checkpointTask);
         String id=UUID.randomUUID().toString(); JSONObject req=request(f,kind); put(req,"requestId",id);
+        if ("action".equals(kind)) lastActionID=id;
         final Map<String,Long> sentSecure="action".equals(kind)?f.attachSecureValues(req.optJSONObject("values")):Collections.emptyMap();
         if(extra!=null) { JSONObject values=req.optJSONObject("values"); for(Map.Entry<String,String> e:extra.entrySet())put(values,e.getKey(),e.getValue()); }
         Iterator<String> keys=extras.keys(); while(keys.hasNext()) {String key=keys.next(); put(req,key,extras.opt(key));}

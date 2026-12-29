@@ -12,6 +12,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/network"
+	"github.com/DonaldMurillo/gofastr-native/internal/actionorigin"
 )
 
 func TestReclaimSettledActionsPreservesSafetyReceiptsAndEffects(t *testing.T) {
@@ -223,6 +224,29 @@ func runtimeFixture(t *testing.T, save Handle) (*Runtime, string, string) {
 		t.Fatalf("open: %+v", opened)
 	}
 	return rt, hello.Connection, opened.Instance
+}
+
+func TestActionOriginIsScopedToTheAdmittedHandler(t *testing.T) {
+	var calls int
+	rt, conn, inst := runtimeFixture(t, func(context.Context, Request) (Result, error) {
+		calls++
+		if got := actionorigin.Current(); got != "start-1" {
+			t.Errorf("handler got %q", got)
+		}
+		return Result{ClearDraft: true}, nil
+	})
+	cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: inst, Revision: 1, Action: "save", RequestID: "start-1", Values: map[string]string{"title": "start"}}
+	for range 2 {
+		if r := rt.Handle(t.Context(), cmd); r.Error != nil {
+			t.Fatal(r.Error)
+		}
+		if actionorigin.Current() != "" {
+			t.Fatal("action leaked beyond handler")
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("%d calls", calls)
+	}
 }
 
 func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {

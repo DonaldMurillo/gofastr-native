@@ -1437,7 +1437,7 @@ const document = {
   createElement: tag => new MockNode(tag),
   addEventListener: (type, fn) => (pageListeners[type] ||= []).push(fn),
 };
-const page = type => { for (const fn of pageListeners[type] || []) fn(); };
+const page = (type, detail = 'tap') => { for (const fn of pageListeners[type] || []) fn({detail}); };
 const window = {};
 const kept = new Map();
 const localStorage = { getItem: k => kept.has(k) ? kept.get(k) : null, setItem: (k, v) => kept.set(k, String(v)), removeItem: k => kept.delete(k) };
@@ -2084,7 +2084,7 @@ const badPayloads = [
 // A join token joins without a tap, once in this browser.
 const chosen = {
   id: 'call-auto', state: 'ringing', serverUrl: 'https://rtc.example.com',
-  wsUrl: 'wss://rtc.example.com/rtc/signal?room=call-auto', joinToken: 'token-1',
+  wsUrl: 'wss://rtc.example.com/rtc/signal?room=call-auto', joinToken: 'tap.token-1',
 };
 const asComponent = session => ({ id: 'auto', name: 'gofastr.rtc/v1', payload: JSON.stringify(session), destinations: {} });
 const settle = () => new Promise(r => setImmediate(r));
@@ -2095,13 +2095,23 @@ const joins = () => {
 };
 const part = name => autoBox.findAll(n => name in n.attributes)[0];
 let autoBox = new MockNode('div');
-let auto = defs[0].mount(autoBox, asComponent({ ...chosen, joinToken: 'token-0' }), { open: () => {} });
+let auto = defs[0].mount(autoBox, asComponent({ ...chosen, joinToken: 'tap.token-0' }), { open: () => {} });
 await settle();
 assert.equal(joins(), 0, 'a slow answer to a tap on an earlier page must not join');
 page('click');
-auto.update(asComponent({ ...chosen, joinToken: 'token-00' }));
+auto.update(asComponent({ ...chosen, joinToken: 'tap.token-00' }));
 await settle();
 assert.equal(joins(), 0, 'nor after a tap that sent no action');
+document.visibilityState = 'hidden';
+page('gofastr:action');
+document.visibilityState = 'visible';
+auto.update(asComponent({ ...chosen, joinToken: 'tap.hidden' }));
+await settle();
+assert.equal(joins(), 0, 'an action while hidden cannot authorize a join');
+page('gofastr:action', 'unrelated');
+auto.update(asComponent({ ...chosen, joinToken: 'tap.delayed' }));
+await settle();
+assert.equal(joins(), 0, 'an unrelated action cannot authorize a delayed token');
 page('gofastr:action');
 auto.update(asComponent(chosen));
 await settle();
@@ -2127,10 +2137,10 @@ reloaded.window.__gofastr_component_extension_definitions[0]
   .mount(new MockNode('div'), asComponent({ ...chosen, state: 'active' }), { open: () => {} }).dispose();
 await settle();
 assert.equal(joins(), 1, 'a reload must not join');
-auto.update(asComponent({ ...chosen, state: 'active', joinToken: 'token-2' }));
+auto.update(asComponent({ ...chosen, state: 'active', joinToken: 'tap.token-2' }));
 await settle();
 assert.equal(joins(), 2, "tapping the app's button again joins again");
-auto.update(asComponent({ ...chosen, id: 'call-next', joinToken: 'token-3' }));
+auto.update(asComponent({ ...chosen, id: 'call-next', joinToken: 'tap.token-3' }));
 await settle();
 assert.equal(joins(), 3, 'another call joins');
 auto.update(asComponent(chosen));
@@ -2141,43 +2151,43 @@ auto.update(asComponent(incoming));
 await settle();
 assert.equal(joins(), 3, 'an incoming call waits for an answer');
 part('data-gfw-rtc-hangup').dispatch('click');
-auto.update(asComponent({ ...incoming, joinToken: 'token-1' }));
+auto.update(asComponent({ ...incoming, joinToken: 'tap.token-1' }));
 await settle();
 assert.equal(joins(), 3, 'a declined call must not join with a used token');
-auto.update(asComponent({ ...incoming, state: 'active', joinToken: 'token-4' }));
+auto.update(asComponent({ ...incoming, state: 'active', joinToken: 'tap.token-4' }));
 await settle();
 assert.equal(joins(), 4, 'answering in the app joins the shown call');
 document.visibilityState = 'hidden';
-auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'token-5' }));
+auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'tap.token-5' }));
 document.visibilityState = 'visible';
-auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'token-5' }));
+auto.update(asComponent({ ...chosen, id: 'call-hidden', joinToken: 'tap.token-5' }));
 await settle();
 assert.equal(joins(), 4, 'a call that opens in the background waits for a tap');
 document.visibilityState = 'hidden';
 page('visibilitychange');
 document.visibilityState = 'visible';
 page('visibilitychange');
-auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'tap.token-6' }));
 await settle();
 assert.equal(joins(), 4, 'a slow answer to a tap must not join after the person left the page and came back');
 page('gofastr:action');
-auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-6' }));
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'tap.token-6' }));
 await settle();
 assert.equal(joins(), 4, 'and that token is used up');
-auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'token-7' }));
+auto.update(asComponent({ ...chosen, id: 'call-late', joinToken: 'tap.token-7' }));
 await settle();
 assert.equal(joins(), 5, 'the next tap joins');
 const setItem = localStorage.setItem;
 localStorage.setItem = () => { throw new Error('site data is blocked'); };
-auto.update(asComponent({ ...chosen, id: 'call-private', joinToken: 'token-8' }));
+auto.update(asComponent({ ...chosen, id: 'call-private', joinToken: 'tap.token-8' }));
 await settle();
 assert.equal(joins(), 5, 'a token that would work again after a reload must not join');
 localStorage.setItem = setItem;
-for (let i = 0; i < 70; i++) auto.update(asComponent({ ...chosen, id: 'call-many', joinToken: 'many-' + i }));
+for (let i = 0; i < 70; i++) auto.update(asComponent({ ...chosen, id: 'call-many', joinToken: 'tap.many-' + i }));
 await settle();
 const storedTokens = JSON.parse([...kept.values()][0]);
 assert.equal(storedTokens.length, 64);
-assert.equal(storedTokens[63], 'many-69', 'the newest tokens are the ones to remember');
+assert.equal(storedTokens[63], 'tap.many-69', 'the newest tokens are the ones to remember');
 auto.update(asComponent({ ...chosen, id: 'call-out', joinToken: '', outgoing: true }));
 await settle();
 assert.equal(part('data-gfw-rtc-status-text').textContent, 'Ready to Join', 'the person called, so nobody is calling them');
@@ -2185,7 +2195,7 @@ assert.equal(part('data-gfw-rtc-join').textContent, 'Join Call');
 assert.equal(part('data-gfw-rtc-hangup').textContent, 'End');
 for (const [code, said] of [[1000, 'You are no longer in this call'], [4410, 'This call has ended'], [4409, 'This call is full'],
   [4401, 'Sign in again to join this call'], [4403, 'You cannot join this call']]) {
-  auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active', joinToken: 'token-' + code }));
+  auto.update(asComponent({ ...chosen, id: 'call-close-' + code, state: 'active', joinToken: 'tap.token-' + code }));
   await settle();
   const mic = createdTracks[createdTracks.length - 1];
   assert.equal(mic.stopped, false, 'the call must use the microphone');
@@ -2201,7 +2211,7 @@ assert.equal(gumCalls.length, asked, 'a closed call must not open the camera');
 // The same when reconnecting gave up, when Go owns the connection, and for a
 // camera that is still opening.
 const over = async (id, session, close) => {
-  auto.update(asComponent({ ...chosen, id, state: 'active', joinToken: 'over-' + id, ...session }));
+  auto.update(asComponent({ ...chosen, id, state: 'active', joinToken: 'tap.over-' + id, ...session }));
   await settle();
   const mic = createdTracks[createdTracks.length - 1];
   assert.equal(mic.stopped, false, id + ' must use the microphone');
@@ -2799,8 +2809,8 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 	app := filepath.Join("..", "..", "render", "ios", "GofastrNative.swift")
 	web := filepath.Join("..", "..", "render", "webview", "webview.js")
 	for _, c := range []struct{ file, after, want, why string }{
-		{web, "const completeResponse = async (root, state, kind, requestId, extra) => {", "if (kind === 'action') document.dispatchEvent(new CustomEvent('gofastr:action'));", "the stage hears of every action"},
-		{java, "private void takeJoinToken() {", "if (core.takeJoinToken(resumed && !host.leftSinceAction())) {", "joins only while the app is in front since the tap"},
+		{web, "const completeResponse = async (root, state, kind, requestId, extra) => {", "if (kind === 'action') document.dispatchEvent(new CustomEvent('gofastr:action', { detail: requestId }));", "the stage hears of every action"},
+		{java, "private void takeJoinToken() {", "if (core.takeJoinToken(resumed && !host.leftSinceAction(), host.lastActionID())) {", "joins only while the app is in front since the tap"},
 		{java, "public void suspend() {", "resumed = false;", "a paused stage does not join"},
 		{java, "if (resumed) {\ntakeJoinToken();\n} else {", "host.post(this::takeJoinToken);", "a stage that opens while paused uses the token up"},
 		{java, `if (!res.optBoolean("ok", false)) {`, `closed.put("state", "closed");`, "a lost connection releases the microphone"},
@@ -2809,7 +2819,7 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 		{activity, "@Override public boolean leftSinceAction()", "{ return leftSinceAction; }", "extensions can ask"},
 		{activity, "protected void onPause() {", "leftSinceAction=true;", "a pause is remembered"},
 		{activity, "Long orientationReceipt,Runnable settledAccepted) {", `if("action".equals(kind))leftSinceAction=!foreground;`, "the next tap starts over"},
-		{swift, "private func joinWithToken() {", "core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction)", "joins only if the app stayed open since the tap"},
+		{swift, "private func joinWithToken() {", "core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction, actionID: MobileComponentExtensions.lastActionID)", "joins only if the app stayed open since the tap"},
 		{swift, "if !res.ok {", `postSignalState(["state": "closed", "error": res.error ?? ""], to: wv)`, "a lost connection releases the microphone"},
 		{"GofastrRTCScreen.java", "if (running == this) {", "enterForeground();\n} catch (RuntimeException e) {", "a started capture service goes to the foreground before it can return"},
 		{"GofastrRTCScreen.java", "if (running != null || sink == null) {", "stopForeground(STOP_FOREGROUND_REMOVE);", "and leaves it when the call ended meanwhile"},
@@ -2822,7 +2832,7 @@ func TestNativeStagesGuardTheMicrophone(t *testing.T) {
 		{swift, "pending share is counted too while ReplayKit asks.", "var awaitingSystemPermission: Bool { core.waitsForSystemQuestion }", "the stage stays while ReplayKit asks"},
 		{swift, "private func joinCall(wantVideo: Bool) {", "configureAudioSession(callStarts: true)", "a remembered headset is weighed against the speaker when the call starts"},
 		{app, "UIApplication.didEnterBackgroundNotification", "MobileComponentExtensions.leftSinceAction = true", "the background is remembered"},
-		{app, "guard !navigationBlocked, !listLoading, !modalBlocking else", "MobileComponentExtensions.leftSinceAction = false", "the next tap starts over"},
+		{app, "let submissionValues = secureStore.actionValues(merging: submitted, snapshot: secureSnapshot)", "MobileComponentExtensions.lastActionID = request", "the next tap starts over"},
 	} {
 		raw, err := os.ReadFile(c.file)
 		mustErr(t, err)

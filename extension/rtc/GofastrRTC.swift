@@ -647,11 +647,11 @@ final class GofastrRTCStageCoordinator {
     }
 
     /// Uses up the session's join token. True if the stage may join with it now.
-    func takeJoinToken(visible: Bool) -> Bool {
+    func takeJoinToken(visible: Bool, actionID: String) -> Bool {
         guard let token = session.joinToken, !token.isEmpty, !Self.seenJoinTokens.contains(token) else { return false }
         Self.seenJoinTokens.append(token)
         if Self.seenJoinTokens.count > Self.maximumJoinTokens { Self.seenJoinTokens.removeFirst() }
-        return visible && !disposed && !isSuspended && !userJoined && (phase == "ready" || phase == "ringing")
+        return visible && !actionID.isEmpty && token.hasPrefix(actionID + ".") && !disposed && !isSuspended && !userJoined && (phase == "ready" || phase == "ringing")
     }
 
     @discardableResult
@@ -1572,7 +1572,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     // MARK: - Explicit Join & Audio Session
 
     private func joinWithToken() {
-        guard window != nil, core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction) else { return }
+        guard window != nil, core.takeJoinToken(visible: UIApplication.shared.applicationState != .background && !MobileComponentExtensions.leftSinceAction, actionID: MobileComponentExtensions.lastActionID) else { return }
         joinCall(wantVideo: core.session.startVideo ?? false)
     }
 

@@ -3745,7 +3745,7 @@
 
   const completeResponse = async (root, state, kind, requestId, extra) => {
     // Extensions join a call only if the page stayed in front since then.
-    if (kind === 'action') document.dispatchEvent(new CustomEvent('gofastr:action'));
+    if (kind === 'action') document.dispatchEvent(new CustomEvent('gofastr:action', { detail: requestId }));
     let submitted;
     let writeReply = false;
     try {

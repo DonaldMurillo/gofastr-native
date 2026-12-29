@@ -7,8 +7,18 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/actionorigin"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
+
+type actionRequestKey struct{}
+
+// A render or a continuation must never inherit permission to open media.
+func invokeAction(ctx context.Context, handle Handle, request Request) (Result, error) {
+	id, _ := ctx.Value(actionRequestKey{}).(string)
+	defer actionorigin.Begin(id)()
+	return handle(ctx, request)
+}
 
 // Dispatch invokes a registered action directly and validates its effects.
 // Errors preserve the application's original wrapping chain.
@@ -32,7 +42,7 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 	if err != nil {
 		return Response{}, err
 	}
-	result, err := handle(ctx, request)
+	result, err := invokeAction(ctx, handle, request)
 	if err != nil {
 		return Response{}, err
 	}

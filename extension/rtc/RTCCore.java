@@ -955,14 +955,15 @@ final class RTCCore {
         }
 
         /** Uses up the session's join token. True if the stage may join with it now. */
-        boolean takeJoinToken(boolean visible) {
+        boolean takeJoinToken(boolean visible, String actionID) {
             if (session == null || session.joinToken.isEmpty() || !SEEN_JOIN_TOKENS.add(session.joinToken)) {
                 return false;
             }
             if (SEEN_JOIN_TOKENS.size() > MAX_JOIN_TOKENS) {
                 SEEN_JOIN_TOKENS.remove(SEEN_JOIN_TOKENS.iterator().next());
             }
-            return visible && !disposed && !suspended && !joined
+            return visible && !actionID.isEmpty() && session.joinToken.startsWith(actionID + ".")
+                    && !disposed && !suspended && !joined
                     && ("ready".equals(phase) || "ringing".equals(phase));
         }
 
