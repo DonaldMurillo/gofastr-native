@@ -615,8 +615,8 @@ final class MobileHost {
     }
 
     /// Closes a screen instance that a failed or abandoned navigation opened.
-    func closeStale(_ result: Result<MobileReply, Error>) {
-        if case .success(let reply) = result, let instance = reply.instance {
+    func closeStale(_ result: Result<MobileReply, Error>, keeping source: String? = nil) {
+        if case .success(let reply) = result, let instance = reply.instance, instance != source {
             command(["kind": "close", "instance": instance]) { _ in }
         }
     }
@@ -824,8 +824,11 @@ final class MobileHost {
         }
     }
 
-    func open(_ route: String, values: [String: String] = [:], completion: @escaping (Result<MobileReply, Error>) -> Void) {
-        command(["kind": "open", "route": route, "values": values], completion: completion)
+    func open(_ route: String, values: [String: String] = [:], replacing source: String? = nil,
+              completion: @escaping (Result<MobileReply, Error>) -> Void) {
+        var fields: [String: Any] = ["kind": "open", "route": route, "values": values]
+        if let source { fields["instance"] = source }
+        command(fields, completion: completion)
     }
 }
 
@@ -1328,7 +1331,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private static let maxQueuedViewActions = 128
     private var queuedViewActions: [QueuedViewAction] = []
     private var actionValues: [String: String] = [:]
-    private var actionCommits = false
+    private var committingAction: String?
+    private var savedReplacement: (action: String, revision: Int)?
     private var operationUnconfirmed = false
     private var renderedMutationRevision: Int
     private var navigationPermit = -1
@@ -4743,6 +4747,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
         let modalBlocking = presentedViewController != nil && !(allowDuringTriggerSheet && presentedViewController === activeTriggerSheet)
         guard !navigationBlocked, !listLoading, !modalBlocking else { completion?(false); return }
+        if let saved = savedReplacement, saved.action == action, saved.revision == bufferRevision {
+            let message = "Already saved. Go back to see your changes."
+            status.text = message
+            announceFailure(message)
+            completion?(false)
+            return
+        }
         MobileComponentExtensions.leftSinceAction = UIApplication.shared.applicationState == .background
         MobileComponentExtensions.lastActionID = ""
         cancelWatch()
@@ -4753,7 +4764,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         pendingSearch?.cancel()
         revision += 1
         let commits = screen.actions?.first(where: { $0.id == action })?.commit == true || (screen.composer?.action == action && screen.composer?.disabled != true)
-        actionCommits = commits
+        committingAction = commits ? action : nil
         setBusy(true)
         let (submitted, numbers) = formSubmission(locale: numberLocale)
         let settlementNumbers = host.supportsDraftNumbers || commits ? numbers : [:]
@@ -5310,25 +5321,31 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             present(sheet, animated: true)
         }
         guard let navigation = response.navigation else { return }
-        let committed = actionCommits
-        actionCommits = false
+        let committed = committingAction != nil
+        if navigation.kind == "replace", let action = committingAction, screen.form != nil, instance != nil {
+            savedReplacement = (action, bufferRevision)
+        }
+        committingAction = nil
         if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
         if instance != nil {
             switch navigation.kind {
             case "push", "sheet", "replace":
                 guard let route = navigation.route else { return }
                 let openingRevision = bufferRevision
+                let generation = actionGeneration ?? host.foregroundGeneration
+                let source = instance
                 setBusy(true)
-                host.open(route) { [weak self, host] result in
-                    guard let self else { host.closeStale(result); return }
+                host.open(route, replacing: navigation.kind == "replace" ? source : nil) { [weak self, host] result in
+                    guard let self else { host.closeStale(result, keeping: source); return }
                     self.discardQueuedViewActions()
                     self.setBusy(false)
                     guard openingRevision == self.bufferRevision, !self.hasUncertainEditor,
-                          !self.ownerClosed, !self.privacyRevoked, !host.privacyShielded,
-                          self.navigationController?.topViewController === self else {
-                        host.closeStale(result)
-                        if self.ownerClosed { self.closeInstance() }
+                          self.instance == source, !self.ownerClosed, !self.privacyRevoked, !host.privacyShielded,
+                          host.active, host.foregroundGeneration == generation,
+                          self.navigationController?.topViewController === self || (navigation.kind == "sheet" && self.navigationController == nil) else {
+                        host.closeStale(result, keeping: source)
                         self.receipt("navigation", request: request, ids: effectIDs, outcome: "cancelled")
+                        if self.ownerClosed { self.closeInstance() }
                         return
                     }
                     func failed(_ error: Error) {
@@ -5344,8 +5361,9 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     case .failure(let error): failed(error); return
                     case .success(let value): reply = value
                     }
-                    guard reply.error == nil, let model = reply.screen else {
-                        host.closeStale(result)
+                    guard reply.error == nil, let model = reply.screen, let destination = reply.instance,
+                          !destination.isEmpty, destination != source else {
+                        host.closeStale(result, keeping: source)
                         failed(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.error?.message ?? "The destination could not be opened."]))
                         return
                     }
@@ -5382,8 +5400,13 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         switch navigation.kind {
         case "replace":
             if let model = response.screen {
-                replaceTop(with: NativeScreenController(model, host: host))
-                closeSession()
+                let destination = NativeScreenController(model, host: host)
+                if dirty || hasUncertainEditor {
+                    navigationController?.pushViewController(destination, animated: true)
+                } else {
+                    replaceTop(with: destination)
+                    closeSession()
+                }
             }
         case "push":
             if let model = response.screen { navigationController?.pushViewController(NativeScreenController(model, host: host), animated: true) }
@@ -5517,6 +5540,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var trailingActions: [MobileComposerAction] = []
     private var pasteItem: MobileComposerMenuItem?
     private var pendingPaste: MobileComposerImagePaste?
+    private weak var loadingPaste: MobileComposerImagePaste?
     private var imagePasteGeneration = 0
     private var triggers: [MobileComposerTrigger] = []
     private var actionButtons: [(action: MobileComposerAction, button: UIButton)] = []
@@ -5979,7 +6003,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         guard let item = pasteItem, let action = item.action, let onImagePaste, !isHidden, !isDisabled,
               !sending, !isBusy, editID == nil else { return }
         stopDictationIfActive()
-        imagePasteGeneration += 1
+        cancelImagePaste()
         let generation = imagePasteGeneration
         pendingPaste = MobileComposerImagePaste(provider: provider) { [weak self] in
             guard let self else { return false }
@@ -5990,12 +6014,16 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func takeImagePaste() -> MobileComposerImagePaste? {
+        if let pendingPaste { loadingPaste = pendingPaste }
         defer { pendingPaste = nil }
         return pendingPaste
     }
 
     func cancelImagePaste() {
         imagePasteGeneration += 1
+        loadingPaste?.cancel()
+        loadingPaste = nil
+        pendingPaste?.cancel()
         pendingPaste = nil
     }
 

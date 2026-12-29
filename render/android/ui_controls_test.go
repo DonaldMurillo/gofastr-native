@@ -1,4 +1,5 @@
 //gofastr:test-reads nativeui/screen.go
+//gofastr:test-reads render/android/testdata/ActionOpenChecks.java
 
 package android_test
 
@@ -665,6 +666,26 @@ public class FieldErrorsFixture {
         System.out.println("PASS");
     }
 }`)
+}
+
+func TestAndroidActionOpenJVM(t *testing.T) {
+	t.Parallel()
+	host := readAndroidSrc(t, "GofastrActivity.java")
+	section := func(start, end string) string { return javaSectionBetween(t, host, start, end) }
+	src := string(mustVal(os.ReadFile("testdata/ActionOpenChecks.java"))(t))
+	src = strings.Replace(src, "// Activity methods", section("    private final class ActionOpen {", "    private void syncDisplayRoot(")+
+		section("    private void fenceNavigation(", "    private long eligibleBrightnessGeneration(")+
+		section("    private void ack(", "    private void present(")+
+		section("    private void action(Frame", "    @Override public boolean leftSinceAction()")+
+		section("    private void switchTab(", "    @Override public void onBackPressed()")+
+		section("    private void back()", "    private void leave("), 1)
+	src = strings.Replace(src, "// Navigation effects", section("        JSONObject nav=response.optJSONObject(\"navigation\");", "        if(response.has(\"presentation\"))"), 1)
+	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        Map<String,Long> attachSecureValues("), 1)
+	src = strings.Replace(src, "// Mutation guard", section("        if(f.busy || f.retired || destroyed)return;", "        if(\"action\".equals(kind))leftSinceAction="), 1)
+	dir := t.TempDir()
+	files := append(writeJavaFiles(t, dir, orgJSONStubs), "JSON.java", "OpenGate.java",
+		writeJavaFile(t, dir, "ActionOpenChecks.java", src))
+	runJavaClass(t, compileJava(t, dir, files), "dev.gofastr.nativeui.ActionOpenChecks", nil, nil)
 }
 
 func TestAndroidOpenGateJVM(t *testing.T) {

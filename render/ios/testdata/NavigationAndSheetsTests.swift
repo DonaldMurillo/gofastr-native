@@ -108,6 +108,7 @@ final class NavigationAndSheetsTests: XCTestCase {
                 case "complete":
                     return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"replace","route":"/items/1"}}}"#
                 case "open":
+                    XCTAssertEqual(command["instance"] as? String, "form")
                     XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
                     return #"{"version":1,"instance":"item","screen":{"route":"/items/1","title":"New item","text":"Saved"}}"#
                 case "close":
@@ -141,6 +142,88 @@ final class NavigationAndSheetsTests: XCTestCase {
         navigation.popViewController(animated: false)
         XCTAssertTrue(navigation.topViewController === parent)
         await fulfillment(of: [closed], timeout: 2)
+    }
+
+    func testDelayedReplacementAfterBackgroundClosesOnlyTheStaleDestination() async throws {
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"form","revision":0,"screen":{"route":"/new","title":"Create",
+             "actions":[{"id":"save","label":"Save","commit":true}],"form":{"fields":[
+             {"key":"name","label":"Name","kind":"text","value":"Example"}]}}}
+            """#.utf8))
+        let loading = expectation(description: "Destination opening")
+        let retired = expectation(description: "Stale destination closed")
+        let teardown = DispatchSemaphore(value: 0)
+        let release = DispatchSemaphore(value: 0)
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                switch command["kind"] as? String {
+                case "complete":
+                    return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"replace","route":"/item"}}}"#
+                case "open":
+                    loading.fulfill()
+                    XCTAssertEqual(release.wait(timeout: .now() + 5), .success)
+                    return #"{"version":1,"instance":"stale","screen":{"route":"/item","title":"Private","text":"New","protection":{"lockRoute":"/lock"}}}"#
+                case "close":
+                    if command["instance"] as? String == "form" {
+                        XCTAssertEqual(teardown.wait(timeout: .now()), .success, "Retired the visible form")
+                    } else {
+                        XCTAssertEqual(command["instance"] as? String, "stale")
+                        retired.fulfill()
+                    }
+                default: break
+                }
+                return #"{"version":1,"revision":0}"#
+            }))
+        let form = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+        let navigation = UINavigationController(rootViewController: form)
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        form.perform("save")
+        await fulfillment(of: [loading], timeout: 2)
+        host.active = false
+        host.foregroundGeneration += 1
+        host.active = true
+        release.signal()
+        await fulfillment(of: [retired], timeout: 2)
+        XCTAssertTrue(navigation.topViewController === form)
+        XCTAssertFalse(form.navigationBlocked)
+        var resubmitted: Bool?
+        form.perform("save") { resubmitted = $0 }
+        XCTAssertEqual(resubmitted, false, "A confirmed write must not run again after an interrupted open")
+        teardown.signal()
+        form.closeSession()
+    }
+
+    func testLegacyReplacementRetainsUnsavedInput() async throws {
+        let original = #"""
+            {"route":"/form","title":"Example","actions":[{"id":"more","label":"More"}],
+             "form":{"fields":[{"key":"enabled","kind":"toggle","label":"Enable","value":"false"}]}}
+            """#
+        let model = try JSONDecoder().decode(MobileScreen.self, from: Data(original.utf8))
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { route, _ in
+                XCTAssertEqual(route, "/form")
+                return #"{"version":1,"screen":\#(original)}"#
+            }, dispatch: { _, _, _ in
+                #"{"version":1,"navigation":{"kind":"replace","route":"/more"},"screen":{"route":"/more","title":"More","text":"Extra"}}"#
+            }))
+        let form = NativeScreenController(model, host: host)
+        let navigation = UINavigationController(rootViewController: form)
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        let toggle = try XCTUnwrap(descendants(form.view).compactMap { $0 as? UISwitch }.first)
+        toggle.isOn = true
+        toggle.sendActions(for: .valueChanged)
+        form.perform("more")
+        try await waitUntil { navigation.topViewController?.title == "More" && navigation.transitionCoordinator == nil }
+        XCTAssertEqual(navigation.viewControllers.count, 2)
+        navigation.popViewController(animated: false)
+        try await waitUntil { form.view.window === window && navigation.transitionCoordinator == nil }
+        XCTAssertTrue(navigation.topViewController === form)
+        XCTAssertTrue(toggle.isDescendant(of: form.view))
+        XCTAssertTrue(toggle.isOn)
     }
 
     func testGridSelectionPreservesSystemBackAndPop() async throws {

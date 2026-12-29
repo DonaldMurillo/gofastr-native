@@ -40,6 +40,14 @@ and reads still run during open. An open failure after a successful write
 must never repeat that write. Direct `App.Dispatch` still returns the
 rendered destination.
 
+When opening a replacement, send the source screen's instance in
+`open.instance`. If both forms use the same draft key, the source can
+still checkpoint until the host closes it or starts using the new editor.
+Close the unused destination on cancellation. A failed open never returns
+the source as an instance to close. If a confirmed save leaves the source
+visible because the destination failed or the app went into the background,
+UIKit and Android prevent another submission of the same unchanged form.
+
 ## Compiled renderer protocol
 
 `Runtime.CommandJSON(ctx, payload)` is the local gomobile boundary. Its typed

@@ -562,6 +562,7 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 }
 
 func (runtime *Runtime) open(ctx context.Context, command Command, contract Contract, reply Reply) Reply {
+	reply.Instance = ""
 	collectionOnly := command.Kind == "open-collection"
 	runtime.mu.Lock()
 	privacyGeneration := runtime.privacyGeneration
@@ -626,7 +627,7 @@ func (runtime *Runtime) open(ctx context.Context, command Command, contract Cont
 	previousOwner := ""
 	if runtime.options.Drafts != nil && session.draftKey != "" {
 		var failure *ActionError
-		if previousOwner, failure = runtime.restoreDraft(ctx, session, reply.Instance); failure != nil {
+		if previousOwner, failure = runtime.restoreDraft(ctx, session, reply.Instance, command.Instance); failure != nil {
 			reply.Instance, reply.Error = "", failure
 			return reply
 		}

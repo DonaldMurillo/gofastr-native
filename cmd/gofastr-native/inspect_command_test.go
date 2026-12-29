@@ -843,6 +843,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	aoSrc, plSrc, miSrc, ssSrc := read("render/android/AudioObserver.java"), read("render/android/PhotoLibrary.java"), read("render/android/MultiImport.java"), read("render/android/StreamShare.java")
 	androidOps := map[string][]string{
+		"navigation/v1":                    quotedList(block(activity, `operations.put("navigation/v1", Arrays.asList(`, "))")),
 		brCap:                              brOps,
 		"calendar/v1":                      {aCal[2]},
 		capConst("ScreenOrientation.java"): quotedList(block(read("render/android/ScreenOrientation.java"), "private static final String PORTRAIT", ";")),

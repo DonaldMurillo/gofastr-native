@@ -459,10 +459,6 @@ type Navigation struct {
 	Route string `json:"route,omitempty"`
 }
 
-func (n Navigation) opensScreen() bool {
-	return n.Kind == "push" || n.Kind == "sheet" || n.Kind == "replace"
-}
-
 // ComposerInsert inserts plain text or a styled inline token directly into
 // the active screen's Composer input when an action or continuation completes.
 type ComposerInsert struct {

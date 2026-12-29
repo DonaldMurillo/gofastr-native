@@ -650,8 +650,9 @@ enum ComposerChecks {
         input.paste(itemProviders: [provider])
         wait("missing paste into second target") { actions.last == "image-two" }
         outcome = nil
-        _ = bar.takeImagePaste()!.load { outcome = $0 }
+        let inFlight = bar.takeImagePaste()!.load { outcome = $0 }
         bar.update(try composer(model))
+        precondition(inFlight?.isCancelled == true, "a replaced draft must stop image conversion")
         bar.update(try composer(model.replacingOccurrences(of: "one", with: "two")))
         wait("late provider never returned") { outcome != nil }
         precondition(outcome?.status == "cancelled" && outcome?.clipboard == nil, "returning to a draft must not revive a stale paste")

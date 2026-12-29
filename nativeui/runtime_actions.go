@@ -410,7 +410,7 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 			}
 		}
 	}
-	if nav := record.response.Navigation; nav != nil && nav.opensScreen() {
+	if nav := record.response.Navigation; nav != nil && (nav.Kind == "push" || nav.Kind == "sheet" || nav.Kind == "replace") {
 		response.Screen = nil
 	}
 	adaptResponseForContract(session.contract, &response)

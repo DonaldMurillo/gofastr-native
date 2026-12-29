@@ -11,6 +11,7 @@ import (
 type draftOwner struct {
 	instance, connection string
 	win32                bool
+	replacement          string
 }
 
 func (runtime *Runtime) editorState(session *runtimeSession) *EditorState {
@@ -124,7 +125,14 @@ func (runtime *Runtime) ownsDraft(session *runtimeSession) bool {
 			return false
 		}
 	}
-	return runtime.draftOwners[session.draftKey].instance == instance
+	owner := runtime.draftOwners[session.draftKey]
+	// Mount and close commands can arrive in either order. A cancelled open
+	// sends only close, leaving the original editor free to checkpoint.
+	if owner.replacement == instance {
+		owner.instance, owner.replacement = instance, ""
+		runtime.draftOwners[session.draftKey] = owner
+	}
+	return owner.instance == instance
 }
 
 func (runtime *Runtime) releaseDraft(session *runtimeSession) {
@@ -133,8 +141,19 @@ func (runtime *Runtime) releaseDraft(session *runtimeSession) {
 	}
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
+	instance := session.editor.Snapshot().InstanceID
 	for _, key := range []string{session.draftKey, session.nextDraftKey} {
-		if runtime.draftOwners[key].instance == session.editor.Snapshot().InstanceID {
+		owner := runtime.draftOwners[key]
+		switch instance {
+		case owner.replacement:
+			owner.replacement = ""
+			runtime.draftOwners[key] = owner
+		case owner.instance:
+			if owner.replacement != "" {
+				owner.instance, owner.replacement = owner.replacement, ""
+				runtime.draftOwners[key] = owner
+				continue
+			}
 			delete(runtime.draftOwners, key)
 		}
 	}

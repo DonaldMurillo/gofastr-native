@@ -318,6 +318,62 @@ func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
 	}
 }
 
+func TestReplacementLeavesTheSourceDraftWritableUntilMounted(t *testing.T) {
+	for _, order := range []string{"cancel", "close-source-first", "edit-destination-first"} {
+		t.Run(order, func(t *testing.T) {
+			rt, conn, _ := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+			store, err := behavior.NewFileDraftStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt.options.Drafts = store
+			open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
+			first := rt.Handle(t.Context(), open)
+			open.Instance, open.Route = first.Instance, "/missing"
+			if reply := rt.Handle(t.Context(), open); reply.Error == nil || reply.Instance != "" {
+				t.Fatalf("a refused open returned the source as its destination: %+v", reply)
+			}
+			open.Route = "/items/42"
+			second := rt.Handle(t.Context(), open)
+			if second.Error != nil || second.Instance == "" || second.Instance == first.Instance {
+				t.Fatalf("replace: %+v", second)
+			}
+			closeScreen := func(id string) {
+				t.Helper()
+				if r := rt.Handle(t.Context(), Command{Version: 1, Kind: "close", Connection: conn, Instance: id}); r.Error != nil {
+					t.Fatal(r.Error)
+				}
+			}
+			checkpoint := func(id string, revision uint64) Reply {
+				return rt.Handle(t.Context(), Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: id, Revision: revision, Values: map[string]string{"title": order}})
+			}
+			retained := second.Instance
+			switch order {
+			case "cancel":
+				retained = first.Instance
+				if r := checkpoint(retained, 1); r.Error != nil {
+					t.Fatalf("a pending replacement stole newer edits: %+v", r)
+				}
+				closeScreen(second.Instance)
+			case "edit-destination-first":
+				if r := checkpoint(retained, 1); r.Error != nil {
+					t.Fatal(r.Error)
+				}
+				assertAudioErrCode(t, checkpoint(first.Instance, 1), "superseded", "retired source")
+				closeScreen(first.Instance)
+			default:
+				closeScreen(first.Instance)
+			}
+			if r := checkpoint(retained, 2); r.Error != nil || !r.Editor.DraftStored {
+				t.Fatalf("surviving editor lost the draft: %+v", r)
+			}
+			if got, found, err := store.Load(t.Context(), "test-draft"); err != nil || !found || got.Current["title"] != order {
+				t.Fatalf("surviving draft = %+v, %v", got, err)
+			}
+		})
+	}
+}
+
 func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
