@@ -1,6 +1,6 @@
 # Status
 
-## Unreleased
+## v0.17.0
 
 - **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
   with `Positions` takes a drop between its items and sends `dropBefore` and
@@ -51,12 +51,16 @@
   dragging, the reading place and `reveal` in the macOS UIKit CI job. The
   preview was run in Chromium for the missing assets, the scaled frame and
   leaving a saved form.
-- **NOT RUN**: anything on an iOS simulator, an Android emulator or a phone.
-  That covers finger drags, haptics, edge scrolling, the insertion line and the
-  optimistic placement as drawn by UIKit and native Android, cancelling on a
-  call, rotation or background, VoiceOver and TalkBack, `ScrollTo`,
-  `LoadEarlier` and the highlight on those platforms, WKWebView and Android
-  WebView (only Chromium ran), and right-to-left layouts on every platform.
+  In the native gallery on an iPhone 17 simulator (iOS 26.5) cards moved within
+  a column and to another one, a refused move went back with its message,
+  `/lists/history` opened at entry 100 and loaded earlier rows, and
+  `/lists/thread` opened at its end, kept the reading place while older messages
+  loaded, and centered a message found with `ScrollTo`.
+- **NOT RUN**: anything on an Android emulator or a phone. On the simulator:
+  haptics, edge scrolling and the insertion line while a card is held, and
+  cancelling on a call, rotation or background. Everywhere: VoiceOver and
+  TalkBack, WKWebView and Android WebView (only Chromium ran), and right-to-left
+  layouts.
   On native Android a node placed early keeps its old spacing until the next
   tree arrives.
 - **Files straight between devices** (`extension/rtc/files`): a Go library that
@@ -81,6 +85,25 @@
   and physical phones, so also not the system stopping an app in the
   background, a real move between Wi-Fi and mobile data, the iOS local network
   prompt, Android 17, the system pickers and the share sheet.
+- **Screen sharing in calls** (`extension/rtc`): `Session.ScreenShare` adds a
+  share control. Native Android shares the whole screen with
+  `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
+  uses `getDisplayMedia`. The screen takes the camera's place on the wire and
+  the status is the one `battery/rtc` browsers send. All three adapters show a
+  screen someone else shares whole, large and named, with zoom. Whole-screen
+  sharing on iOS is not built. See [Screen sharing](../rtc.md#screen-sharing).
+  Checked: Go, JVM and node tests, the Android sources compiled against the
+  Android API, and both engine pages and the WebView adapter in two Chromium
+  pages against a `battery/rtc` server, where picture and sound arrived.
+  NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
+  foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
+- **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
+  the stage lists microphones by
+  name, switches during a call without dropping it or unmuting, remembers the
+  choice and falls back to the default when it disappears. See
+  [Choosing the microphone](../rtc.md#choosing-the-microphone). Checked in
+  Chromium with fake devices and in JVM and node tests. NOT RUN on a phone:
+  Bluetooth, wired and USB headsets on Android and iOS.
 
 Pictures and tables in the block editor (`extension/blockeditor`), on UIKit,
 native Android and WebView:
@@ -118,25 +141,6 @@ native Android and WebView:
 
 ## v0.16.0
 
-- **Screen sharing in calls** (`extension/rtc`): `Session.ScreenShare` adds a
-  share control. Native Android shares the whole screen with
-  `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
-  uses `getDisplayMedia`. The screen takes the camera's place on the wire and
-  the status is the one `battery/rtc` browsers send. All three adapters show a
-  screen someone else shares whole, large and named, with zoom. Whole-screen
-  sharing on iOS is not built. See [Screen sharing](../rtc.md#screen-sharing).
-  Checked: Go, JVM and node tests, the Android sources compiled against the
-  Android API, and both engine pages and the WebView adapter in two Chromium
-  pages against a `battery/rtc` server, where picture and sound arrived.
-  NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
-  foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
-- **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
-  the stage lists microphones by
-  name, switches during a call without dropping it or unmuting, remembers the
-  choice and falls back to the default when it disappears. See
-  [Choosing the microphone](../rtc.md#choosing-the-microphone). Checked in
-  Chromium with fake devices and in JVM and node tests. NOT RUN on a phone:
-  Bluetooth, wired and USB headsets on Android and iOS.
 - **Joining a call that someone is already in** (`extension/rtc`, UIKit, Android):
   the embedded adapters connect signaling after the call page has loaded and the
   microphone is ready or refused. The room's first messages were lost before.

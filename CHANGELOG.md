@@ -5,7 +5,14 @@ This repository holds two Go modules, tagged separately:
 - `github.com/DonaldMurillo/gofastr-native`, tagged `vX.Y.Z`
 - `github.com/DonaldMurillo/gofastr-native/tui`, tagged `tui/vX.Y.Z`
 
-## Unreleased
+## v0.17.0 (2026-12-28)
+
+Card boards, screen sharing in calls, pictures and tables in the block editor,
+and files sent straight between devices. The board, `ScrollTo` and `LoadEarlier`
+ran in the native gallery on an iPhone 17 simulator. Screen sharing, the block
+editor and file sending ran in Chromium and in tests, not in an app on a
+simulator. Nothing in this release has run on an Android emulator or a physical
+phone. [Status](docs/design/status.md#v0170) lists what was checked.
 
 ### Upgrading
 
@@ -29,14 +36,88 @@ This repository holds two Go modules, tagged separately:
   an app with live data, a live channel's `Join` must decide from the user, the
   tenant and the sign-in session alone, because its answer holds for every tab
   that shares.
+- `extension/blockeditor`: code that switches on `ContentBlock.Kind` should treat
+  `KindPicture` and `KindTable` like `KindParagraph` unless it shows them. A
+  WebView app that sets `Document.PictureSession` must mount
+  `blockeditor.WebViewPictureHandler()` at `blockeditor.WebViewPicturePath` for
+  `POST`.
+- `extension/rtc`: the Android adapter has a third source file,
+  `GofastrRTCScreen.java`. Builds that list the extension's sources by hand need
+  it.
+- `earlierPage`, `dropBefore` and `dropAfter` are reserved value keys on the
+  actions that use them.
+
+### Added
+
+- `DropZone.Positions` and `DropAtPositions`: a drop target takes a place among
+  its items, shows an insertion line and sends `dropBefore` and `dropAfter`.
+  `DropPlacementFrom` and `DropPlacement.Insert` apply it in Go. See
+  [Dragging to a place among items](docs/board-drag.md).
+- `DragSource.EdgeScroll` and `DragEdgeScroll`: a held drag scrolls the areas
+  under it near their edges.
+- `DragSource.MoveLabel`, `CancelLabel`, `MoveHint` and `DragMoveLabels`: moving a
+  node to any place with VoiceOver, TalkBack or the WebView actions bar.
+- `Screen.ScrollTo`: open a screen at a row or node, at the top or the center,
+  with an optional highlight. See
+  [Opening at an item and keeping the reading place](docs/reading-place.md).
+- `Screen.LoadEarlier`: load earlier content once per page when the reader nears
+  the top.
+- `extension/rtc`: `Session.ScreenShare` lets the person share their screen in a
+  call. Native Android shares the whole screen and needs a build with
+  `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
+  uses `getDisplayMedia`. A screen someone else shares is shown whole and large
+  with their name, and can be zoomed. See
+  [Screen sharing](docs/rtc.md#screen-sharing).
+- `extension/rtc`: `Session.MicrophoneChoice` adds a control that lists
+  microphones by name, switches during a call and remembers the choice.
+- `extension/rtc`: `MaxScreenShareEdge`, `MaxScreenShareFPS` and
+  `MaxScreenShareFrameBytes`.
+- `extension/blockeditor`: picture blocks. `RegisterPictures` registers a Go
+  loader and an optional uploader for `Document.PictureSession`. With an
+  uploader, people add pictures from the photo picker, the camera and paste.
+  They are turned the right way up, shrunk to 2048 pixels, sent as JPEG and
+  stripped of location data.
+- `extension/blockeditor`: table blocks. GitHub style pipe tables show as a grid
+  with cells edited in place, and buttons for rows, columns and alignment.
+- `extension/blockeditor`: `ParsePicture`, `RenderPicture`, `ParseTable`,
+  `RenderTable`, `LoadPicture`, `UploadPicture`, `CancelPicture` and
+  `ErrNoPicture`.
+- `extension/rtc/files`: send files straight between the devices of a
+  `battery/rtc` room over WebRTC data channels, from phone apps, terminal and
+  desktop programs, in the format browsers speak. See
+  [Sending files straight between devices](docs/rtc-files.md).
+- `files.NewHandle` (`device/files`): a handle for a file the app already has on
+  disk, for sharing or sending it on without a second copy.
+- Gallery screens `/lists/board`, `/lists/history` and `/lists/thread`, and the
+  screen "Send a file to a device" in `examples/devicefeatures`.
 
 ### Changed
 
+- Every renderer keeps the reading place when a refresh adds or removes rows
+  above it or changes their height. A row that moved does not take the reader
+  along.
+- WebView: `DragSource.HoldDelayMs` is honored for touch. A touch on such a node
+  scrolls and a still hold lifts it. A mouse drags after 6 px.
+- `extension/blockeditor`: `ParseMarkdown` reports a picture alone in its
+  paragraph as `KindPicture` and a pipe table as `KindTable`. Both were
+  `KindParagraph`. Their `Text`, and what `RenderMarkdown` stores for them, are
+  unchanged.
+- `extension/rtc`: the status a phone sends is `{"muted","video","sharing"}`, as
+  `battery/rtc` browsers send it. `screen` and `speaking` are gone.
+- `extension/rtc`: with `Session.MicrophoneChoice`, on Android 12 and later a call
+  with a headset connected names its device with `setCommunicationDevice`.
 - WebView: a form whose edits are all undone no longer asks before a reload. It
   can still ask on a screen with components, or while a secure field is filled.
 
 ### Fixed
 
+- WebView: the content of a horizontal `ViewScroll` keeps its own width and
+  scrolls. It was squeezed to the screen.
+- WebView: a `ViewImage` that loaded before the page's scripts ran is shown. It
+  stayed a placeholder.
+- `gofastr-native preview`: the app's own scripts and styles under
+  `/__gofastr/` reach the app. They answered 404, so screens had no styling. A
+  phone frame larger than the window is drawn smaller.
 - WebView: a reload no longer asks about a form that was just saved when the
   action did not set `ClearDraft`, except on a screen with components. A reload
   does ask after someone picks another combobox option.
