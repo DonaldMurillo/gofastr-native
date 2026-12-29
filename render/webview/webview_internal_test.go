@@ -24,6 +24,8 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/browsersim"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/blockeditor"
+	"github.com/DonaldMurillo/gofastr-native/extension/rtc"
 	"github.com/DonaldMurillo/gofastr-native/extension/webassets"
 	"github.com/DonaldMurillo/gofastr-native/mobilehost"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -463,6 +465,8 @@ func openWebViewBrowser(t *testing.T, renderer *Renderer, platform mobileui.Plat
 	web := framework.NewApp(framework.WithDB(data.DB), framework.WithSecret(data.Secret),
 		framework.WithSecurityHeaders(middleware.SecurityHeadersConfig{ContentSecurityPolicy: "default-src 'self'; img-src 'self' data:"}))
 	web.Router().Post(ActionPath, renderer.Actions())
+	web.Router().Post(blockeditor.WebViewPath, blockeditor.WebViewHandler())
+	web.Router().Post(rtc.WebViewPath, rtc.WebViewHandler())
 	renderer.MountMapTiles(web.Router())
 	web.Mount(renderer.UIHost())
 	host, err := mobilehost.New(web, mobilehost.Config{Data: data})
@@ -1092,4 +1096,102 @@ func TestWebViewFirstPaintResolvesLocalState(t *testing.T) {
 	).WithID("root").WithLocalState("likes", nativeui.LocalNumber(12)).WithLocalState("shown", nativeui.LocalBool(false)).WithLocalState("open", nativeui.LocalBool(true))
 	html, _ := viewMarkup(nativeui.Screen{View: &root})
 	expectViewMarkup(t, "local state first paint", string(html), []string{">12 likes<", `data-gfw-vid="sheet"`, "data-gfw-open"}, []string{"Secret", "{{likes}}", "gfw-anim-"})
+}
+
+func TestAndroidEditorBridge(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	saved := make(chan blockeditor.SaveRequest, 4)
+	cancelled := make(chan struct{}, 1)
+	key, stop, err := blockeditor.RegisterSave("note", func(ctx context.Context, req blockeditor.SaveRequest) error {
+		saved <- req
+		if req.Title == "Cancel" {
+			select {
+			case <-ctx.Done():
+				cancelled <- struct{}{}
+				return ctx.Err()
+			case <-time.After(10 * time.Second):
+				return errors.New("missing cancellation")
+			}
+		}
+		return nil
+	})
+	mustErr(t, err)
+	defer stop()
+	block, err := blockeditor.Block("page", blockeditor.Document{ID: "page", Title: "Notes", Markdown: "Intro"}, nil)
+	mustErr(t, err)
+	app, err := nativeui.NewWithExtensions("/notes", []extension.Definition{blockeditor.Definition()},
+		nativeui.Route{Path: "/notes", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Notes", Components: []extension.Component{block}}, nil
+		}})
+	mustErr(t, err)
+	r, err := New(app, mobileui.Android)
+	mustErr(t, err)
+	s := openWebViewBrowser(t, r, mobileui.Android)
+	mustErr(t, s.Navigate("/notes"))
+	mustErr(t, chromedp.Do(s.Context(), chromedp.Poll[chromedp.Void](`window.__gofastr_component_extension_definitions?.some(d=>d.name==='gofastr.blockeditor/v1') && !!window.__gofastr_transport`, chromedp.WithPollingTimeout(6*time.Second))))
+	for _, title := range []string{"Save", "Leave", "Cancel"} {
+		script := `(() => {
+			const def = window.__gofastr_component_extension_definitions.find(d=>d.name==='gofastr.blockeditor/v1');
+			const host = document.createElement('div');
+			window.editorHost = host; document.body.append(host);
+			const title = '` + title + `';
+			window.editor = def.mount(host, {id:'editor', name:def.name, destinations:{},
+				payload:JSON.stringify({id:'note', title:'Before', markdown:'Text', saveSession:'` + key + `', autoSave:title==='Leave'})}, {});
+			const input = host.querySelector('[data-gfw-be-title]');
+			input.value = title;
+			input.dispatchEvent(new Event('input', {bubbles:true}));
+			if (title==='Leave') window.editor.dispose();
+			else host.querySelector('[data-gfw-be-save]').click();
+		})()`
+		mustErr(t, chromedp.Do(s.Context(), chromedp.Evaluate[chromedp.Void](script)))
+		select {
+		case req := <-saved:
+			if req.Title != title || req.Markdown != "Text" || req.Leaving != (title == "Leave") {
+				t.Fatalf("%s: unexpected save %+v", title, req)
+			}
+		case <-time.After(8 * time.Second):
+			t.Fatalf("%s request did not reach Go", title)
+		}
+		if title == "Save" {
+			mustErr(t, chromedp.Do(s.Context(), chromedp.Poll[chromedp.Void](`window.editorHost.querySelector('[data-gfw-be-status]')?.textContent==='Saved'`)))
+		}
+		if title != "Leave" {
+			mustErr(t, chromedp.Do(s.Context(), chromedp.Evaluate[chromedp.Void](`window.editor.dispose()`)))
+		}
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(8 * time.Second):
+		t.Fatal("cancel request did not reach Go")
+	}
+}
+
+func TestAndroidRelayBridge(t *testing.T) {
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	// Only a well-formed connect request reaches the Go session lookup.
+	call, err := rtc.Block("stage", rtc.Session{
+		ID: "call", Room: "room", Title: "Standup", Mode: rtc.ModeHuddle, Kind: rtc.KindAudio, State: rtc.StateActive,
+		SignalingSession: "rtc-0123456789abcdef",
+	}, nil)
+	mustErr(t, err)
+	app, err := nativeui.NewWithExtensions("/call", []extension.Definition{rtc.Definition()},
+		nativeui.Route{Path: "/call", Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Calls", Components: []extension.Component{call}}, nil
+		}})
+	mustErr(t, err)
+	r, err := New(app, mobileui.Android)
+	mustErr(t, err)
+	s := openWebViewBrowser(t, r, mobileui.Android)
+	mustErr(t, s.Navigate("/call"))
+	mustErr(t, chromedp.Do(s.Context(),
+		chromedp.Poll[chromedp.Void](`!!document.querySelector('[data-gfw-rtc-join]')`, chromedp.WithPollingTimeout(10*time.Second)),
+		chromedp.Evaluate[chromedp.Void](`(() => {
+			Object.defineProperty(navigator,'mediaDevices',{value:null});
+			document.querySelector('[data-gfw-rtc-join]').click();
+		})()`),
+		chromedp.Poll[chromedp.Void](`document.querySelector('[data-gfw-rtc-notice]')?.textContent==='unknown signaling session'`, chromedp.WithPollingTimeout(10*time.Second))))
 }

@@ -693,8 +693,9 @@
     };
 
     const postRelay = (body, keepalive = false) => {
-      if (typeof fetch !== 'function') return Promise.resolve(null);
-      return fetch(SIGNAL_PATH, {
+      const send = window.__gofastr_transport || (typeof fetch === 'function' && fetch);
+      if (!send) return Promise.resolve(null);
+      return send(SIGNAL_PATH, {
         method: 'POST',
         credentials: 'same-origin',
         redirect: 'manual',
