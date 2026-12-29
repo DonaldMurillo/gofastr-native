@@ -3,6 +3,8 @@ package privatefile
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"time"
 	"unsafe"
 
@@ -32,11 +34,18 @@ func Harden(path string, directory bool) error {
 }
 
 func Check(path string) error {
-	user, err := windows.GetCurrentProcessToken().GetTokenUser()
+	return checkACL(windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION))
+}
+
+func CheckFile(file *os.File) error {
+	return checkACL(windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION))
+}
+
+func checkACL(sd *windows.SECURITY_DESCRIPTOR, err error) error {
 	if err != nil {
 		return err
 	}
-	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		return err
 	}
@@ -96,3 +105,30 @@ func replace(ctx context.Context, from, to string) error {
 // Windows cannot FlushFileBuffers on a directory. Replace uses WRITE_THROUGH;
 // callers sync file contents before replacement.
 func SyncDirectory(string) error { return nil }
+
+// Keep a handle without FILE_SHARE_DELETE open across the path-based ACL
+// update and write-through replacement. Check it against the read directory.
+func WriteIn(ctx context.Context, root *os.Root, name string, data []byte) error {
+	if !filepath.IsLocal(name) || filepath.Base(name) != name {
+		return os.ErrInvalid
+	}
+	dir, err := os.Open(root.Name())
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	opened, err := dir.Stat()
+	if err != nil {
+		return err
+	}
+	expected, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, expected) {
+		return errors.New("private file directory changed")
+	}
+	return WriteFile(ctx, root.Name(), ".draft-*", filepath.Join(root.Name(), name), data)
+}
+
+func SyncRoot(*os.Root) error { return nil }

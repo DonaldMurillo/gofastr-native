@@ -817,3 +817,26 @@ func TestFileDraftTightensDirectoryAndRejectsSharedFiles(t *testing.T) {
 		t.Fatal("unsafe file was blindly cleared")
 	}
 }
+
+func TestDraftStoreRefusesReplacedDirectory(t *testing.T) {
+	store, root := newFileStore(t)
+	ctx := t.Context()
+	snapshot := newEditor(t, nil).Snapshot()
+	mustErr(t, store.Put(ctx, "key", snapshot))
+	mustErr(t, os.Rename(root, root+"-original"))
+	other, err := behavior.NewFileDraftStore(root)
+	mustErr(t, err)
+	mustErr(t, other.Put(ctx, "key", snapshot))
+	if _, ok, err := store.Load(ctx, "key"); err == nil || ok {
+		t.Error("read from a different directory")
+	}
+	if err := store.Put(ctx, "other", snapshot); err == nil {
+		t.Error("wrote to a different directory")
+	}
+	if ok, err := store.ClearIfRevision(ctx, "key", snapshot.DraftRevision()); err == nil || ok {
+		t.Error("cleared a replacement draft")
+	}
+	if _, ok, err := other.Load(ctx, "key"); err != nil || !ok {
+		t.Fatal("replacement draft lost")
+	}
+}
