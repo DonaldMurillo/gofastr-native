@@ -759,6 +759,10 @@ generation, and `TestAndroidAdapterCompilesAgainstSDK` compiles
 Android emulator, physical device, keyboard/IME composition, VoiceOver, and
 TalkBack runs are **NOT RUN**.
 
+Android, UIKit, and WebView match each automatic RTC join to the originating
+foreground request. A later unrelated action cannot authorize a delayed join.
+See [joining a call](../rtc.md#joining-without-a-second-tap).
+
 Compiled WebRTC voice/video call and multi-party huddle stage (`extension/rtc`,
 `gofastr.rtc/v1`) provides a generic call stage component across UIKit, native
 Android, and mobile WebView speaking GoFastr's `battery/rtc` `/rtc/signal`

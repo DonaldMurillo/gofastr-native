@@ -546,7 +546,7 @@ func (runtime *Runtime) updateSession(ctx context.Context, session *runtimeSessi
 			reply.Editor.CanLeave = true
 		}
 	case "action":
-		return runtime.action(ctx, session, command, reply)
+		return runtime.action(context.WithValue(ctx, actionRequestKey{}, command.RequestID), session, command, reply)
 	case "respond":
 		return runtime.respond(ctx, session, command, reply)
 	case "file-result":

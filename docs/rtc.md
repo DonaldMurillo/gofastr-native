@@ -140,6 +140,11 @@ with the call and pass it as `Session.JoinToken` each time you render the stage.
 The stage then joins when it appears, or at once if it is already showing the
 call, with the camera if `StartVideo` is set.
 
+Make the token synchronously inside the action handler. The stage checks that
+the request that issued it is still the latest foreground action. Another tap
+cannot authorize a delayed answer from an earlier action. If multiple handlers
+are running when the token is requested, the stage waits for a manual join.
+
 A token stands for one tap:
 
 - The stage uses it up when it first sees it. After **Leave**, a pause in the

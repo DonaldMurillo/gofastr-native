@@ -45,9 +45,11 @@
   // A slow answer to a tap may arrive after the person left the page and came
   // back. The call must not open the microphone then.
   // A new page counts as one the person came back to.
-  let leftSinceAction = true;
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') leftSinceAction = true; });
-  document.addEventListener('gofastr:action', () => { leftSinceAction = document.visibilityState === 'hidden'; });
+  let foregroundAction = '';
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') foregroundAction = ''; });
+  document.addEventListener('gofastr:action', event => {
+    foregroundAction = document.visibilityState === 'hidden' ? '' : event.detail;
+  });
   // A token that can't be stored could join again after a reload, so it doesn't count.
   const firstSight = token => {
     let stored = [];
@@ -1690,7 +1692,7 @@
     // The first sight of a token uses it up, also when the stage can't join
     // now. A later update, visit or reload must not open the microphone.
     const joinWithToken = () => {
-      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden' && !leftSinceAction
+      if (session.joinToken && firstSight(session.joinToken) && document.visibilityState !== 'hidden' && foregroundAction && session.joinToken.startsWith(foregroundAction + '.')
           && !S.joined && (S.phase === 'ready' || S.phase === 'ringing')) joinCall(session.startVideo);
     };
     const prepareSession = () => {

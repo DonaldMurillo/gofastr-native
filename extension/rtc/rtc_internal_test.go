@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/actionorigin"
 	"github.com/DonaldMurillo/gofastr-native/internal/wsclient"
 )
 
@@ -95,8 +96,8 @@ func EnqueueInboundAtGenDeltaForTest(session string, genDelta int64, msg string)
 
 func TestJoinToken(t *testing.T) {
 	now := time.Now()
-	token := newJoinToken("call-1", now)
-	mustErrIf(t, token == newJoinToken("call-1", now), "two taps got the same token")
+	token := "tap." + newJoinToken("tap.call-1", now)
+	mustErrIf(t, token == "tap."+newJoinToken("tap.call-1", now), "two taps got the same token")
 	for name, c := range map[string]struct {
 		token, id string
 		at        time.Time
@@ -116,7 +117,15 @@ func TestJoinToken(t *testing.T) {
 }
 
 func TestJoinTokenFromBeforeARestart(t *testing.T) {
+	mustErrIf(t, NewJoinToken("call-1") != "", "joined outside an action")
+	end := actionorigin.Begin("start")
 	token := NewJoinToken("call-1")
+	other := actionorigin.Begin("unrelated")
+	ambiguous := NewJoinToken("call-1")
+	other()
+	end()
+	mustErrIf(t, ambiguous != "" || !strings.HasPrefix(token, "start."), "ambiguous or missing origin")
+	mustErrIf(t, joinTokenValid("other."+strings.TrimPrefix(token, "start."), "call-1", time.Now()), "accepted replaced action")
 	payload := func(id string) string {
 		t.Helper()
 		block, err := Block("stage", Session{ID: id, State: StateActive, JoinToken: token}, nil)
