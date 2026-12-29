@@ -12,6 +12,20 @@ go run ./cmd/gofastr-native build --platform android-emu --renderer native --pkg
 go run ./cmd/gofastr-native run --platform android-emu --renderer native --pkg ./examples/notes/notesnative --device Pixel_5_API_34 --microphone-usage 'Record private voice notes.' --url-scheme notes-demo --out dist/mobile/android-native
 ```
 
+### Launcher and screen icons
+
+Pass `--icon assets/launcher.png` to `build` or `run` for `android-emu` or
+`android-device`. Use a square PNG from 512 through 4096 pixels wide, up to
+16 MiB. The build generates mdpi through xxxhdpi launcher images. On API 26
+and later, the adaptive icon centers the artwork on white, with padding for
+launcher masks. Without the flag, the generated manifest leaves the icon unset.
+
+The native renderer draws `nativeui.IconShare` as three linked points and
+`nativeui.IconNotes` as a page. An unknown icon name draws nothing. Keep a
+text label or accessibility label on controls that use icons.
+
+### Devices and SDK
+
 Use an installed AVD name or an attached adb serial for `--device`. The SDK can
 be selected with `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Windows discovery also
 checks `%LOCALAPPDATA%\Android\Sdk`. The JDK comes from `JAVA_HOME` or `PATH`.

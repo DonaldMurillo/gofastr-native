@@ -76,7 +76,7 @@ type app struct {
 	Origin                 string
 	Host                   string
 	HostTemplate           string
-	Icon                   string // absolute path of a square PNG app icon (macOS, iOS)
+	Icon                   string // absolute path of a square PNG app icon (Android, macOS, iOS)
 	IOSPrivacyManifest     string // optional absolute path of caller-supplied PrivacyInfo.xcprivacy
 	IOSNonExemptEncryption bool   // ITSAppUsesNonExemptEncryption in iOS Info.plist
 	Renderer               string

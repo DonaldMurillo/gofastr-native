@@ -123,7 +123,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		device:                    fs.String("device", "", "simulator / device / AVD"),
 		shot:                      fs.String("screenshot", "", "screenshot path"),
 		existingApp:               fs.String("app", "", "existing signed iOS device app (doctor only)"),
-		icon:                      fs.String("icon", "", "app icon: a square PNG (at least 512px for macOS, 1024px opaque for iOS)"),
+		icon:                      fs.String("icon", "", "app icon: a square PNG (512 to 4096px for Android, at least 512px for macOS, 1024px opaque for iOS)"),
 		notifyIcon:                fs.Bool("notification-area-icon", false, "show a notification-area icon on Windows with the native or gpu renderer"),
 		require:                   fs.String("require", "", "required iOS device features (doctor only)"),
 		devices:                   fs.Bool("devices", false, "list attached devices (doctor only; starts the adb server)"),
@@ -279,12 +279,14 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		var resolved string
 		var err error
 		switch {
+		case p == "android-emu":
+			resolved, _, err = readAndroidIcon(*f.icon)
 		case p == "macos":
 			resolved, err = checkIcon(*f.icon)
 		case isIOS:
 			resolved, err = checkIOSIcon(*f.icon)
 		default:
-			return fail("--icon applies only to --platform macos, ios-sim, or ios-device")
+			return fail("--icon applies only to --platform macos, ios-sim, ios-device, android-emu, or android-device")
 		}
 		if err != nil {
 			return fail(err.Error())

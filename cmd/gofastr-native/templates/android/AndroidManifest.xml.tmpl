@@ -111,7 +111,8 @@
     </queries>
     <application
         android:label="{{xml .Name}}"
-        android:allowBackup="false"
+{{if .Icon}}        android:icon="@mipmap/gofastr_launcher"
+{{end}}        android:allowBackup="false"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"

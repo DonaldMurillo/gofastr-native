@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"os"
 	"os/exec"
@@ -190,16 +193,20 @@ func TestIOSSimulatorHostEntitlementsAreLinkedNotSigned(t *testing.T) {
 }
 
 func TestAndroidWidgetResourcesCompileAndLink(t *testing.T) {
-	sdk, err := findAndroidSDK(false)
-	if err != nil {
-		t.Skip(err)
+	sdk, _ := findAndroidSDK(true)
+	if _, err := os.Stat(sdk.tool("aapt2")); err != nil || sdk.api < 33 {
+		t.Skip("requires aapt2 and Android API 33+")
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Widgets, a.ReceiveShares, a.SecureStorage, a.URLScheme, a.BiometricUsage = true, true, true, "feature-test", "Read a demo secret."
 	dir, r := t.TempDir(), &runner{ctx: context.Background(), out: io.Discard}
+	a.Icon = launcherFixture(t)
 	resources, manifest := mustVal(prepareAndroidFeatureResources(r, sdk, a, dir))(t), filepath.Join(dir, "AndroidManifest.xml")
 	must(t, writeRendered("templates/android/AndroidManifest.xml.tmpl", manifest, a))
-	must(t, r.run("link feature resources", sdk.tool("aapt2"), append([]string{"link", "-o", filepath.Join(dir, "features.apk"), "--manifest", manifest, "-I", sdk.androidJar}, resources...)...))
+	for _, proto := range []bool{false, true} {
+		output := filepath.Join(dir, "features.apk")
+		must(t, r.run("link feature resources", sdk.tool("aapt2"), aapt2LinkArgs(sdk, a, manifest, output, resources, proto)...))
+	}
 }
 
 func TestIOSDeviceFeatureExtensionsCompileAgainstSimulatorSDK(t *testing.T) {
@@ -603,4 +610,49 @@ func TestMicrophonePurposeIsExplicitAndEscaped(t *testing.T) {
 func TestMicrophonePurposeRejectsUnsafeBuilds(t *testing.T) {
 	assertInvalidUsageFlag(t, "--microphone-usage")
 	assertCLI(t, 0, "", "build", "--platform", "android-emu", "--pkg", notesPkg, "--microphone-usage", "Record voice notes.", "--dry-run")
+}
+
+func launcherFixture(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "launcher.png")
+	src := image.NewNRGBA(image.Rect(0, 0, 512, 512))
+	for i := range src.Pix {
+		src.Pix[i] = 255
+	}
+	f := mustVal(os.Create(path))(t)
+	must(t, png.Encode(f, src))
+	must(t, f.Close())
+	return path
+}
+
+func TestAndroidLauncherIcons(t *testing.T) {
+	a := nativeApp(t).forAndroid(35)
+	manifest := func() string {
+		return string(renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a))
+	}
+	if strings.Contains(manifest(), "android:icon=") {
+		t.Fatal("launcher icon without --icon")
+	}
+	a.Icon = launcherFixture(t)
+	assertContainsAll(t, "launcher", manifest(), `android:icon="@mipmap/gofastr_launcher"`)
+	root := t.TempDir()
+	must(t, writeAndroidIcons(a.Icon, root))
+	for name, size := range map[string]int{"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192} {
+		for _, adaptive := range []bool{false, true} {
+			path, want := "mipmap-"+name+"/gofastr_launcher.png", size
+			if adaptive {
+				path, want = "drawable-"+name+"-v26/gofastr_launcher_foreground.png", size*108/48
+			}
+			img := mustVal(png.Decode(bytes.NewReader(mustRead(t, filepath.Join(root, path)))))(t)
+			_, _, _, corner := img.At(0, 0).RGBA()
+			if img.Bounds() != image.Rect(0, 0, want, want) || (corner == 0) != adaptive || color.RGBAModel.Convert(img.At(want/2, want/2)) != (color.RGBA{255, 255, 255, 255}) {
+				t.Errorf("bad launcher %s", path)
+			}
+		}
+	}
+	assertContainsAll(t, "adaptive", string(mustRead(t, filepath.Join(root, "mipmap-anydpi-v26/gofastr_launcher.xml"))), "@android:color/white", "@drawable/gofastr_launcher_foreground")
+	for _, platform := range []string{"android-emu", "android-device"} {
+		plan, _ := assertCLI(t, 0, "", "build", "--pkg", "../../examples/notes/notesnative", "--platform", platform, "--renderer", "native", "--icon", a.Icon, "--out", t.TempDir(), "--dry-run")
+		assertContainsAll(t, platform, plan, "compile Android launcher icons", "launcher-resources.zip")
+	}
 }

@@ -128,7 +128,7 @@ Flags (build, run):
   --play-billing-config     Play Billing public key and non-consumable catalog JSON
                             (Android native; with --play-billing-libraries)
   --play-billing-libraries  directory filled by gofastr-native play-billing-libraries
-  --icon        app icon PNG: square >=512px (macos) or square >=1024px opaque (ios-sim, ios-device; required for App Store)
+  --icon        app icon PNG: square 512-4096px (android-emu, android-device), >=512px (macos), or >=1024px opaque (ios-sim, ios-device, required for App Store)
   --ios-privacy-manifest  optional PrivacyInfo.xcprivacy XML plist override (ios-sim, ios-device)
   --ios-non-exempt-encryption  set ITSAppUsesNonExemptEncryption=true in iOS Info.plist (default false)
   --dry-run     print every step without running it
