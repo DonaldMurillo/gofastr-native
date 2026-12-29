@@ -553,9 +553,9 @@ func androidHostSources(t *testing.T, a *app) (string, []string) {
 
 func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	t.Parallel()
-	sdk, err := findAndroidSDK(false)
-	if err != nil {
-		t.Skipf("Android SDK/JDK unavailable: %v", err)
+	sdk, _ := findAndroidSDK(true)
+	if _, err := exec.LookPath(sdk.javac); err != nil || sdk.api < 33 {
+		t.Skip("requires javac and Android API 33+")
 	}
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar, a.Contacts, a.AndroidDocumentScan, a.AndroidBackgroundAudio, a.PictureInPicture, a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = true, true, true, true, true, true, true, true

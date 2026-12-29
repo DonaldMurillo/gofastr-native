@@ -2,6 +2,10 @@
 
 ## v0.17.0
 
+- **Android icons**. The native renderer draws the share and notes icons
+  separately. The Android build accepts a square PNG for legacy and adaptive
+  launcher icons. See [Android icons](../android.md#launcher-and-screen-icons).
+
 - **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
   with `Positions` takes a drop between its items and sends `dropBefore` and
   `dropAfter`. The dropped node is shown in its new place while the action

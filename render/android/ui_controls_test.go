@@ -1,7 +1,11 @@
+//gofastr:test-reads nativeui/screen.go
+
 package android_test
 
 import (
 	"context"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -102,7 +106,7 @@ func TestAndroidThemeFormControlsJVM(t *testing.T) {
 		"android/graphics/PixelFormat.java":               "package android.graphics; public class PixelFormat { public static final int TRANSLUCENT = -3; }",
 		"android/graphics/Path.java":                      "package android.graphics; public class Path { public void moveTo(float x, float y) {} public void lineTo(float x, float y) {} }",
 		"android/graphics/Paint.java":                     "package android.graphics; public class Paint { public static final int ANTI_ALIAS_FLAG = 1; public enum Style { STROKE, FILL } public enum Cap { ROUND } public enum Join { ROUND } private int color; public Paint(int f) {} public void setColor(int c) { color = c; } public int getColor() { return color; } public void setStyle(Style s) {} public void setStrokeWidth(float w) {} public void setStrokeCap(Cap c) {} public void setStrokeJoin(Join j) {} public void setAlpha(int a) {} public void setColorFilter(ColorFilter f) {} }",
-		"android/graphics/Canvas.java":                    "package android.graphics; public class Canvas { public int save() { return 0; } public void restore() {} public void restoreToCount(int n) {} public void translate(float x, float y) {} public void scale(float x, float y) {} public void rotate(float d, float px, float py) {} public void drawPath(Path p, Paint pt) {} public void drawCircle(float x, float y, float r, Paint pt) {} public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint pt) {} public void drawArc(float l, float t, float r, float b, float s, float sw, boolean u, Paint pt) {} }",
+		"android/graphics/Canvas.java":                    "package android.graphics; public class Canvas { public int circles, paths; public int save() { return 0; } public void restore() {} public void restoreToCount(int n) {} public void translate(float x, float y) {} public void scale(float x, float y) {} public void rotate(float d, float px, float py) {} public void drawPath(Path p, Paint pt) { paths++; } public void drawCircle(float x, float y, float r, Paint pt) { circles++; } public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint pt) {} public void drawArc(float l, float t, float r, float b, float s, float sw, boolean u, Paint pt) {} }",
 		"android/graphics/Typeface.java":                  "package android.graphics; public class Typeface { public static final int NORMAL = 0, BOLD = 1; public static Typeface create(String f, int s) { return new Typeface(); } }",
 		"android/graphics/drawable/Drawable.java":         "package android.graphics.drawable; import android.content.res.ColorStateList; import android.graphics.*; public abstract class Drawable { private Rect bounds = new Rect(0,0,0,0); public void setBounds(int l, int t, int r, int b) { bounds = new Rect(l,t,r,b); } public Rect getBounds() { return bounds; } public int[] getState() { return new int[0]; } public void invalidateSelf() {} public void setTint(int c) {} public void setTintList(ColorStateList t) {} public abstract void draw(Canvas c); public abstract void setAlpha(int a); public abstract void setColorFilter(ColorFilter f); public abstract int getOpacity(); }",
 		"android/graphics/drawable/GradientDrawable.java": "package android.graphics.drawable; import android.graphics.*; public class GradientDrawable extends Drawable { public int fillColor, strokeWidth, strokeColor; public float cornerRadius; public void setColor(int c) { fillColor = c; } public void setCornerRadius(float r) { cornerRadius = r; } public void setStroke(int w, int c) { strokeWidth = w; strokeColor = c; } @Override public void draw(Canvas c) {} @Override public void setAlpha(int a) {} @Override public void setColorFilter(ColorFilter f) {} @Override public int getOpacity() { return 0; } }",
@@ -215,6 +219,13 @@ public final class ThemeControlsFixture {
 
         View parentRoot = new View(), modalRoot = new View();
         TextView parentSelect = new TextView(); parentSelect.parent = parentRoot;
+        android.graphics.Canvas symbols = new android.graphics.Canvas();
+        appearance.icon("unknown", host.muted(), 18).draw(symbols);
+        check(symbols.circles == 0 && symbols.paths == 0, "unknown icon draws nothing");
+        appearance.icon("share", host.muted(), 18).draw(symbols);
+        check(symbols.circles == 3 && symbols.paths == 2, "share links three points");
+        appearance.icon("notes", host.muted(), 18).draw(symbols);
+        check(symbols.paths == 5, "notes draws a sheet and two lines");
         Drawable chevron = appearance.icon("down", host.muted(), 18);
         parentSelect.setCompoundDrawablesRelative(null, null, chevron, null);
         appearance.apply(parentSelect, Appearance.Tone.OUTLINE);
@@ -710,5 +721,22 @@ func TestAndroidWatchWaitsForPendingOpen(t *testing.T) {
 	settled, failed, shown := strings.Index(open, "navigationPending=false;"), strings.Index(open, "watch(current); return;"), strings.Index(open, "show(f);")
 	if settled < 0 || failed < settled || shown < settled {
 		t.Fatal("open must clear navigationPending before it resumes the watch")
+	}
+}
+
+func TestAndroidSemanticIcons(t *testing.T) {
+	src, err := os.ReadFile("../../nativeui/screen.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	symbols := readAndroidSrc(t, "Appearance.java")
+	names := regexp.MustCompile(`(?m)^\s*Icon\w+\s+Icon\s*=\s*("[^"]+")`).FindAllSubmatch(src, -1)
+	if len(names) == 0 {
+		t.Fatal("no semantic icons found")
+	}
+	for _, match := range names {
+		if !strings.Contains(symbols, "case "+string(match[1])+":") {
+			t.Errorf("missing Android drawing for %s", match[1])
+		}
 	}
 }

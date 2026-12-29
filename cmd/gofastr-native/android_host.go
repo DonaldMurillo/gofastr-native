@@ -402,8 +402,12 @@ func writeSource(path string, content []byte) error {
 }
 
 func prepareAndroidFeatureResources(r *runner, sdk androidSDK, a app, dir string) ([]string, error) {
+	icons, err := compileLauncherIcons(r, sdk, a.Icon, dir)
+	if err != nil {
+		return nil, err
+	}
 	if !a.Widgets {
-		return nil, nil
+		return icons, nil
 	}
 	resource, layout := filepath.Join(dir, "res", "xml", "gofastr_widget.xml"), filepath.Join(dir, "res", "layout", "gofastr_widget.xml")
 	if err := r.do("generate widget provider resources", func() error {
@@ -422,5 +426,5 @@ func prepareAndroidFeatureResources(r *runner, sdk androidSDK, a app, dir string
 	if err := r.run("compile widget provider resources", sdk.tool("aapt2"), "compile", "-o", compiled, resource, layout); err != nil {
 		return nil, err
 	}
-	return []string{"-R", compiled}, nil
+	return append(icons, "-R", compiled), nil
 }

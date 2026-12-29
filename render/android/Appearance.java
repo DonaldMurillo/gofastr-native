@@ -186,7 +186,7 @@ final class Appearance {
             int saved = canvas.save();
             canvas.translate(getBounds().left, getBounds().top);
             canvas.scale(getBounds().width() / 24f, getBounds().height() / 24f);
-            switch (name) {
+            switch (name == null ? "" : name) {
                 case "back": line(canvas, 15,5, 8,12, 15,19); break;
                 case "chevron": line(canvas, 9,6, 15,12, 9,18); break;
                 case "down": line(canvas, 6,9, 12,15, 18,9); break;
@@ -234,7 +234,13 @@ final class Appearance {
                     line(canvas, 12,17, 12,21); line(canvas, 9,21, 15,21); break;
                 case "arrow_up": case "send":
                     line(canvas, 12,19, 12,5); line(canvas, 6,11, 12,5, 18,11); break;
-                default:
+                case "share":
+                    line(canvas, 7.5f,10.6f, 15.5f,6.4f);
+                    line(canvas, 7.5f,13.4f, 15.5f,17.6f);
+                    canvas.drawCircle(5,12,2.8f,paint);
+                    canvas.drawCircle(18,5,2.8f,paint);
+                    canvas.drawCircle(18,19,2.8f,paint); break;
+                case "notes":
                     line(canvas, 14,3, 5,3, 5,21, 19,21, 19,8, 14,3, 14,8, 19,8);
                     line(canvas, 9,12, 15,12); line(canvas, 9,16, 15,16); break;
             }
