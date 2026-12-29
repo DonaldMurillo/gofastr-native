@@ -18,13 +18,14 @@ const sendFilePath = "/features/send-file"
 // sendFiles holds the one room of the demo. A picked file's handle stays
 // open until its transfer is over.
 type sendFiles struct {
-	mu      sync.Mutex
-	room    *rtcfiles.Room
-	dir     string
-	picked  map[string]*files.Handle
-	saving  string
-	version int
-	changed chan struct{}
+	follower sync.WaitGroup
+	mu       sync.Mutex
+	room     *rtcfiles.Room
+	dir      string
+	picked   map[string]*files.Handle
+	saving   string
+	version  int
+	changed  chan struct{}
 }
 
 var fileSender = &sendFiles{picked: map[string]*files.Handle{}, changed: make(chan struct{})}
@@ -37,7 +38,7 @@ func (s *sendFiles) follow(events *nativeui.AppEvents, dataDir string) {
 	s.mu.Unlock()
 	states, _ := events.SubscribeLifecycle()
 	networks, _ := events.SubscribeNetwork()
-	go func() {
+	s.follower.Go(func() {
 		var transport string
 		for states != nil || networks != nil {
 			select {
@@ -59,7 +60,7 @@ func (s *sendFiles) follow(events *nativeui.AppEvents, dataDir string) {
 			}
 		}
 		s.leave()
-	}()
+	})
 }
 
 func (s *sendFiles) current() *rtcfiles.Room {

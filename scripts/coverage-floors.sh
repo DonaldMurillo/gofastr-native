@@ -4,7 +4,7 @@
 # COVERPROFILE reuses an existing go test -coverprofile result.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-export GOWORK=off LC_ALL=C
+export GOWORK=off
 module=github.com/DonaldMurillo/gofastr-native
 
 # Linux, own-package statements. Allow about two points of normal churn.
@@ -69,7 +69,7 @@ fi
 
 # Count statements, not blocks. Only exact package matches count, so a
 # subpackage cannot mask missing coverage in its parent.
-printf '%s\n' "$@" | awk -v root="$module/" -v all="${GOFASTR_TEST_ALL:-0}" -v floors="$floors" '
+printf '%s\n' "$@" | LC_ALL=C awk -v root="$module/" -v all="${GOFASTR_TEST_ALL:-0}" -v floors="$floors" '
   BEGIN {
     n = split(floors, rows, "\n")
     for (i = 1; i <= n; i++) {
