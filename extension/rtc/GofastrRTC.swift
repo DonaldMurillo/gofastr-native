@@ -3914,6 +3914,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 }
                 selfVideoEl.srcObject = new MediaStream([nextTrack]);
                 selfVideoEl.play().catch(() => {});
+                // A status sent during the flip said the camera was off.
+                broadcastStatus();
               };
 
               try {
