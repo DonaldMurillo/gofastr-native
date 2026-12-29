@@ -889,6 +889,30 @@
   const readingKey = (el) => (el.hasAttribute?.('data-gfw-row') ? 'row:' + el.getAttribute('data-gfw-row') : 'node:' + viewNodeKey(el));
   const readingItems = (root) => Array.from(root.querySelectorAll?.('[data-gfw-row], [data-gfw-vid]') || []);
 
+  // The keys that kept their order between two lists: the longest run of
+  // surviving items whose places still rise. An item that moved is not in it.
+  const keptInOrder = (before, after) => {
+    const places = new Map();
+    after.forEach((key, place) => { if (!places.has(key)) places.set(key, place); });
+    const items = [...new Set(before)].filter((key) => places.has(key));
+    const ends = [];
+    const previous = [];
+    items.forEach((key, i) => {
+      let low = 0;
+      let high = ends.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (places.get(items[ends[middle]]) < places.get(key)) low = middle + 1;
+        else high = middle;
+      }
+      previous[i] = low > 0 ? ends[low - 1] : -1;
+      ends[low] = i;
+    });
+    const kept = new Set();
+    for (let at = ends.length ? ends[ends.length - 1] : -1; at >= 0; at = previous[at]) kept.add(items[at]);
+    return kept;
+  };
+
   const captureReadingPlace = (root, state) => {
     if (!root || !state || typeof root.querySelectorAll !== 'function') return null;
     const route = state.config.route.split('?')[0];
@@ -902,42 +926,51 @@
       // At the very top new rows above should show, unless they are an earlier page.
       if (scroller.scrollTop <= 0 && !state.config.loadEarlier) continue;
       const band = scrollBand(root, scroller);
-      let anchor = null;
-      let fallback = null;
+      const visible = [];
+      const around = [];
       for (const el of items) {
         if (scroller !== pageScroller() && !scroller.contains(el)) continue;
         if (scroller === pageScroller() && scrollParentOf(el) !== scroller) continue;
         const rect = el.getBoundingClientRect?.();
-        if (!rect || (rect.width <= 0 && rect.height <= 0) || rect.bottom <= band.top) continue;
-        if (anchor && !anchor.el.contains(el)) break;
-        if (rect.top >= band.bottom) {
-          if (anchor) continue;
-          break;
-        }
-        // The first item that starts inside the band, then the innermost item
-        // inside it that does: a container's own top does not move when rows
-        // are added inside it. One that only reaches into the band is the fallback.
-        if (rect.top >= band.top - 1) anchor = { el, rect };
-        else if (!anchor) fallback = { el, rect };
+        if (!rect || (rect.width <= 0 && rect.height <= 0) || rect.bottom <= band.top || rect.top >= band.bottom) continue;
+        while (around.length && !around[around.length - 1].el.contains(el)) around.pop();
+        const item = { key: readingKey(el), top: rect.top - band.top, inside: around.map((up) => up.key) };
+        visible.push(item);
+        around.push({ el, key: item.key });
       }
-      const found = anchor || fallback;
-      if (found) {
-        places.push({ page: scroller === pageScroller(), id: scroller.getAttribute?.('data-gfw-scroll-id') || '', key: readingKey(found.el), top: found.rect.top - band.top });
-      }
+      if (visible.length) places.push({ page: scroller === pageScroller(), id: scroller.getAttribute?.('data-gfw-scroll-id') || '', visible });
     }
-    return places.length ? { route, places, followEnd: false } : null;
+    return places.length ? { route, places, order: items.map(readingKey), followEnd: false } : null;
+  };
+
+  // The first visible item that starts inside the band, then the innermost
+  // item inside it that does: a container's own top does not move when rows are
+  // added inside it. One that only reaches into the band is the fallback.
+  const readingAnchor = (visible) => {
+    let anchor = null;
+    let fallback = null;
+    for (const item of visible) {
+      if (anchor && !item.inside.includes(anchor.key)) break;
+      if (item.top >= -1) anchor = item;
+      else if (!anchor) fallback = item;
+    }
+    return anchor || fallback;
   };
 
   const restoreReadingPlace = (root, state, saved) => {
     if (!saved || !root || saved.route !== state.config.route.split('?')[0]) return false;
     const items = readingItems(root);
+    const kept = saved.places.length ? keptInOrder(saved.order, items.map(readingKey)) : new Set();
     let moved = false;
     for (const place of saved.places) {
       const scroller = place.page ? pageScroller()
         : Array.from(root.querySelectorAll('[data-gfw-scroll-id]')).find(el => (el.getAttribute('data-gfw-scroll-id') || '') === place.id);
-      const el = scroller && items.find(item => readingKey(item) === place.key && (place.page || scroller.contains(item)));
-      if (!el) continue;
-      const delta = el.getBoundingClientRect().top - scrollBand(root, scroller).top - place.top;
+      if (!scroller) continue;
+      // An item that moved elsewhere does not take the reader along.
+      const here = new Map(items.filter(item => place.page || scroller.contains(item)).map(item => [readingKey(item), item]));
+      const anchor = readingAnchor(place.visible.filter(item => kept.has(item.key) && here.has(item.key)));
+      if (!anchor) continue;
+      const delta = here.get(anchor.key).getBoundingClientRect().top - scrollBand(root, scroller).top - anchor.top;
       if (Math.abs(delta) >= 0.5) {
         scroller.scrollTop += delta;
         moved = true;
@@ -999,8 +1032,8 @@
   const checkLoadEarlier = (root, state) => {
     const hook = state?.config?.loadEarlier;
     if (!hook?.action || !hook.page || !current(state) || !root.isConnected) return;
-    const route = state.config.route.split('?')[0];
-    // Once for each page; a failed run may try again after a pause.
+    const route = state.config.route;
+    // Once for each page of a visit; a failed run may try again after a pause.
     if (firedLoadEarlier.route === route && firedLoadEarlier.page === hook.page &&
         !(firedLoadEarlier.retryAt && Date.now() >= firedLoadEarlier.retryAt)) return;
     // The view's own scroll area when it scrolls; otherwise the page does.
@@ -2681,6 +2714,8 @@
       if (identity && previousSelection?.query === identity.query) state.selected = previousSelection.selected;
       initialized.set(root, state);
       activeScreens.add(state);
+      // Another screen ends the visit, so coming back can load the same page again.
+      if (firedLoadEarlier.route !== config.route) firedLoadEarlier = { route: '', page: '' };
       const overflow = root.querySelector('[data-gfw-header-menu]');
       const headerActions = root.querySelector('.gfm-nav > .gfm-nav-actions:last-child');
       if (overflow && headerActions && overflow.parentElement !== headerActions) headerActions.append(overflow);
@@ -5697,6 +5732,7 @@
   const refreshViewPatch = async (root, state, signal) => {
     const viewRoot = root.querySelector('[data-gfw-view]');
     if (!viewRoot || !state.viewModel || !state.instance || !state.viewRevision) return false;
+    state.viewUnchanged = false;
     const instance = state.instance;
     const baseRevision = state.viewRevision;
     const navigationEpoch = state.navigationEpoch;
@@ -5712,6 +5748,7 @@
     if (reply.error) return reply.error.code === 'pending';
     if (reply.changed === false && reply.viewRevision === baseRevision) {
       if (reply.dataVersion) state.dataVersion = reply.dataVersion;
+      state.viewUnchanged = true;
       return true;
     }
     // Full snapshots may also change navigation, values or toolbar actions.
@@ -6762,8 +6799,8 @@
   };
 
   // Sends a drop. On a positional target the node sits in its new place
-  // while the action runs; Go's next tree is the authority, and a refused or
-  // failed action puts it back beside the message.
+  // while the action runs; Go's next tree is the authority. A refused or
+  // failed action, or one that leaves the tree as it was, puts it back.
   const commitDrop = async (root, state, zone, el, payload, count, remove, slot, opener) => {
     if (slot?.same) return 'same';
     const vals = dropValuesFor(zone, payload, count, remove, slot);
@@ -6771,8 +6808,10 @@
     // Moving a node blurs what it holds: keep focus on the moved node's button.
     const refocus = () => { if (undo && opener && el.contains?.(opener) && document.activeElement !== opener) opener.focus?.({ preventScroll: true }); };
     refocus();
+    const revision = state.viewRevision;
+    state.viewUnchanged = false;
     const outcome = await dispatchViewAction(root, state, zone.dataset.gfwDroptarget, vals, opener);
-    if (undo && outcome !== 'done') {
+    if (undo && (outcome !== 'done' || (state.viewUnchanged && state.viewRevision === revision))) {
       const restored = undo();
       refocus();
       if (restored && outcome === 'skipped' && current(state)) status(root, 'That did not move. Try again.', true);

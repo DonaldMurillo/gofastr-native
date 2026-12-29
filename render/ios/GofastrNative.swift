@@ -1578,7 +1578,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        queuedViewActions.removeAll()
+        discardQueuedViewActions()
         if busy, let navigation = navigationController, navigation.topViewController !== self {
             navigation.navigationBar.isUserInteractionEnabled = true
         }
@@ -2128,6 +2128,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 case .success(let reply) where reply.error == nil:
                     if reply.changed == false, reply.viewRevision == baseRevision {
                         self.viewLoading = false
+                        // Go kept its order: a node shown early in a dropped place goes back.
+                        self.viewTreeHost?.actionRejected()
                         if let dv = reply.dataVersion { self.liveVersion = dv }
                         self.renderedMutationRevision = self.host.mutationRevision
                         self.startWatch()
@@ -3072,7 +3074,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func closeInstance() {
-        queuedViewActions.removeAll()
+        discardQueuedViewActions()
         cancelWatch()
         attachmentList?.stop()
         pendingCheckpoint?.cancel()
@@ -3084,7 +3086,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     func retireProtectedScreen() {
         guard protectionReturnRoute != nil, !privacyRevoked else { return }
         privacyRevoked = true
-        queuedViewActions.removeAll()
+        discardQueuedViewActions()
         clearSecureFields()
         host.foreground.cancel(ownedBy: self)
         suspendReads()
@@ -3160,7 +3162,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     func suspendReads(preservePermissionPrompts: Bool = false) {
-        queuedViewActions.removeAll()
+        discardQueuedViewActions()
         guard isViewLoaded else { return }
         remaskSecureFields()
         cancelWatch()
@@ -4656,10 +4658,26 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
            !listLoading && editor?.pending != true && editor?.unknown != true {
             if queuedViewActions.count < Self.maxQueuedViewActions {
                 queuedViewActions.append(QueuedViewAction(action: action, extraValues: extraValues))
+            } else {
+                viewTreeHost?.actionRejected()
             }
             return
         }
-        perform(action, extraValues: extraValues)
+        performQueued(QueuedViewAction(action: action, extraValues: extraValues))
+    }
+
+    /// Runs a view action. One that cannot start or fails puts a dropped node back.
+    private func performQueued(_ next: QueuedViewAction) {
+        perform(next.action, extraValues: next.extraValues) { [weak self] accepted in
+            if !accepted { self?.viewTreeHost?.actionRejected() }
+        }
+    }
+
+    /// Forgets waiting view actions. Go never saw them, so a node dropped by one goes back.
+    private func discardQueuedViewActions() {
+        guard !queuedViewActions.isEmpty else { return }
+        queuedViewActions.removeAll()
+        viewTreeHost?.actionRejected()
     }
 
     func perform(_ action: String, extraValues: [String: String] = [:], numberLocale: Locale = .current, allowDuringTriggerSheet: Bool = false, completion: ((Bool) -> Void)? = nil) {
@@ -4725,10 +4743,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                        !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
                        !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
                         let next = self.queuedViewActions.removeFirst()
-                        self.perform(next.action, extraValues: next.extraValues)
+                        self.performQueued(next)
                         return
                     }
-                    self.queuedViewActions.removeAll()
+                    self.discardQueuedViewActions()
                     if self.screen.view != nil { self.refreshViewTree() }
                     else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
@@ -4737,11 +4755,11 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
                     else if self.screen.filePreview != nil { self.refreshImages() }
                 } else {
-                    self.queuedViewActions.removeAll()
+                    self.discardQueuedViewActions()
                 }
             case .failure(let error):
                 completion?(false)
-                self.queuedViewActions.removeAll()
+                self.discardQueuedViewActions()
                 self.pendingFocusRowID = nil
                 if self.screen.list != nil {
                     let anchor = self.listScrollAnchor()
@@ -4931,7 +4949,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     }
 
     private func report(_ error: MobileFailure, editor: MobileEditor? = nil) {
-        queuedViewActions.removeAll()
+        discardQueuedViewActions()
         // A node dropped at a new place goes back when its action is refused or fails.
         viewTreeHost?.actionRejected()
         pendingFocusRowID = nil
@@ -5060,10 +5078,10 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                        !self.queuedViewActions.isEmpty, self.screen.view != nil, self.screen.form == nil,
                        !self.navigationBlocked, !self.listLoading, self.presentedViewController == nil {
                         let next = self.queuedViewActions.removeFirst()
-                        self.perform(next.action, extraValues: next.extraValues)
+                        self.performQueued(next)
                         return
                     }
-                    self.queuedViewActions.removeAll()
+                    self.discardQueuedViewActions()
                     if self.screen.view != nil { self.refreshViewTree() }
                     else if self.screen.list != nil { self.refresh() }
                     else if self.screen.table != nil { self.refreshTable() }
@@ -5072,7 +5090,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     else if self.componentViews != nil && self.screen.form == nil && self.screen.filePreview == nil { self.refreshComponents() }
                     else if self.screen.filePreview != nil { self.refreshImages() }
                 } else {
-                    self.queuedViewActions.removeAll()
+                    self.discardQueuedViewActions()
                 }
             }
         }

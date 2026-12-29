@@ -78,9 +78,9 @@ func TestUIKitViewActionQueueLifecycleContracts(t *testing.T) {
 			requireTokens(t, body, "UIKit settlement must fence queued view actions",
 				"response.navigation == nil && response.presentation == nil && response.files == nil && response.service == nil",
 				"response.share == nil, response.screen == nil", "let next = self.queuedViewActions.removeFirst()",
-				"self.perform(next.action, extraValues: next.extraValues)",
-				"} else {\n                    self.queuedViewActions.removeAll()\n                }")
-			drain, refresh := strings.Index(body, "self.perform(next.action, extraValues: next.extraValues)"), strings.Index(body, "self.refreshViewTree()")
+				"self.performQueued(next)",
+				"} else {\n                    self.discardQueuedViewActions()\n                }")
+			drain, refresh := strings.Index(body, "self.performQueued(next)"), strings.Index(body, "self.refreshViewTree()")
 			if drain < 0 || refresh < 0 || drain >= refresh {
 				t.Fatal("successful UIKit settlement must dispatch the next queued action before refreshing")
 			}
@@ -91,8 +91,18 @@ func TestUIKitViewActionQueueLifecycleContracts(t *testing.T) {
 		"func suspendReads(", "private func report(",
 	} {
 		t.Run(signature, func(t *testing.T) {
-			requireTokens(t, swiftMethodBody(t, native, signature), "UIKit lifecycle must discard queued view actions", "queuedViewActions.removeAll()")
+			requireTokens(t, swiftMethodBody(t, native, signature), "UIKit lifecycle must discard queued view actions", "discardQueuedViewActions()")
 		})
+	}
+	requireTokens(t, swiftMethodBody(t, native, "private func discardQueuedViewActions("), "a dropped node must return with its discarded action",
+		"queuedViewActions.removeAll()", "viewTreeHost?.actionRejected()")
+	requireTokens(t, swiftMethodBody(t, native, "private func performQueued("), "a dropped node must return when its action cannot start",
+		"if !accepted { self?.viewTreeHost?.actionRejected() }")
+	tree := readSource(t, Sources, "GofastrViewTree.swift")
+	for _, signature := range []string{"private func placeOptimistically(", "private func restorePendingPlacement("} {
+		if strings.Contains(swiftMethodBody(t, tree, signature), "removeFromSuperview") {
+			t.Fatalf("%s must move the node inside its window: leaving it ends a touch that lifts the node again", signature)
+		}
 	}
 }
 
@@ -1305,6 +1315,9 @@ enum ViewPrimitiveChecks {
         precondition(MobileDragBoard.anchorIndex(tops: [-500, -480, -30, 50, 130], heights: [2000, 1900, 80, 80, 80], viewportHeight: 600) == 3 &&
                      MobileDragBoard.anchorIndex(tops: [0, 0, 80], heights: [900, 80, 80], viewportHeight: 600) == 1 &&
                      MobileDragBoard.anchorIndex(tops: [700], heights: [80], viewportHeight: 600) == nil, "the first row that starts in view anchors the place")
+        precondition(MobileDragBoard.keptInOrder(before: ["a", "b", "c", "d"], after: ["b", "c", "d", "a"]) == ["b", "c", "d"] &&
+                     MobileDragBoard.keptInOrder(before: ["a", "b", "c", "d"], after: ["new", "d", "a", "c"]) == ["a", "c"] &&
+                     MobileDragBoard.keptInOrder(before: [], after: ["a"]).isEmpty, "a moved, an added and a removed item did not keep their order")
         precondition(MobileDragBoard.scrollKey(id: "", position: nil, highlight: nil, token: nil).isEmpty &&
                      MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: "1") != MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: "2") &&
                      MobileDragBoard.scrollKey(id: "r", position: "", highlight: false, token: "") == MobileDragBoard.scrollKey(id: "r", position: nil, highlight: nil, token: nil),
@@ -1363,6 +1376,17 @@ enum ViewPrimitiveChecks {
         precondition(host.arrangedPlace(ofNode: "card-a") == 0 && host.arrangedPlace(ofNode: "card-b") == 0, "the node moved into the empty column")
         host.actionRejected()
         precondition(host.arrangedPlace(ofNode: "card-a") == 0 && host.arrangedPlace(ofNode: "card-b") == 1, "a refused move puts the node back")
+        // A dropped node keeps its own opacity, there and back.
+        guard let faded = all(host).first(where: { $0.accessibilityIdentifier == "card-a" }) else { fatalError("card a must mount") }
+        faded.alpha = 0.5
+        drag("a", to: CGPoint(x: frame("column-done").midX, y: frame("column-done").maxY - 6))
+        precondition(faded.alpha == 0.5 && host.arrangedPlace(ofNode: "card-b") == 0, "a dropped node keeps its opacity, got \(faded.alpha)")
+        host.actionRejected()
+        precondition(faded.alpha == 0.5 && host.arrangedPlace(ofNode: "card-b") == 1, "a returned node keeps its opacity: \(faded.alpha)")
+        drag("a", to: CGPoint(x: frame("card-c").midX, y: frame("card-c").minY + 4), end: .cancelled)
+        precondition(faded.alpha == 0.5, "a cancelled drag keeps the opacity, got \(faded.alpha)")
+        faded.alpha = 1
+        sent.removeLast()
         // Without dragging: pick a node up, then drop it before or after an item.
         host.pickUp(nodeID: "card-c")
         precondition(host.dropPicked(on: "column-todo", besideID: "card-a", after: false), "the picked-up node drops before an item")
@@ -1381,8 +1405,8 @@ enum ViewPrimitiveChecks {
         // A thread: rows added above the reader, or rows above that change height, leave the visible rows in place.
         let reader = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
         reader.reducesMotion = { true }
-        func thread(_ first: Int, tall: Int? = nil) -> MobileViewNode {
-            let rows = (first...60).map { #"{"id":"m\#($0)","kind":"box","style":{"height":\#($0 == tall ? 90 : 50)}}"# }.joined(separator: ",")
+        func thread(_ first: Int, tall: Int? = nil, order: [Int]? = nil) -> MobileViewNode {
+            let rows = (order ?? Array(first...60)).map { #"{"id":"m\#($0)","kind":"box","style":{"height":\#($0 == tall ? 90 : 50)}}"# }.joined(separator: ",")
             return node(#"{"id":"thread","kind":"scroll","children":[\#(rows)]}"#)
         }
         func top(_ id: String) -> CGFloat {
@@ -1403,6 +1427,22 @@ enum ViewPrimitiveChecks {
         reader.reconcile(thread(21, tall: 30), components: [])
         reader.layoutIfNeeded()
         precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y == grown + 40, "a row above that changes height must leave them in place: \(top("m46")) at \(scroll.contentOffset.y) from \(grown)")
+        // The first row that starts in view moves to the end, then the next one to the top: the rows that did not move stay.
+        let after = top("m47")
+        precondition(top("m45") >= 0 && top("m45") < 50, "m45 is the first row that starts in view: \(top("m45"))")
+        reader.reconcile(thread(21, tall: 30, order: Array(21...60).filter { $0 != 45 } + [45]), components: [])
+        reader.layoutIfNeeded()
+        precondition(abs(top("m47") - after) < 0.5, "a row that moved to the end must not take the reader along: \(top("m47")) from \(after)")
+        precondition(top("m44") >= 0 && top("m44") < 50, "m44 is now the first row that starts in view: \(top("m44"))")
+        reader.reconcile(thread(21, tall: 30, order: [44] + Array(21...60).filter { $0 != 44 && $0 != 45 } + [45]), components: [])
+        reader.layoutIfNeeded()
+        precondition(abs(top("m47") - after) < 0.5, "a row that moved to the top must not take the reader along: \(top("m47")) from \(after)")
+        // Rows removed below leave no blank space under the last one.
+        reader.reconcile(thread(21, order: Array(41...49)), components: [])
+        reader.layoutIfNeeded()
+        precondition(scroll.contentOffset.y <= scroll.contentSize.height - scroll.bounds.height + 0.5, "no blank space below: \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
+        reader.reconcile(thread(21, tall: 30), components: [])
+        reader.layoutIfNeeded()
         // ScrollTo: the center, the top, and an ID that is not there.
         precondition(reader.reveal(nodeID: "m35", position: "center", highlight: true, tint: nil) && abs(top("m35") + 25 - 150) < 1, "center: \(top("m35"))")
         precondition(reader.reveal(nodeID: "m50", position: nil, highlight: false, tint: nil) && abs(top("m50")) < 1, "top: \(top("m50"))")

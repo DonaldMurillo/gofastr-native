@@ -43,6 +43,9 @@ the reader, and rows above that change height, then leave what is on
 screen where it was. This needs stable IDs: list rows have them, and on a
 view screen the nodes the reader sees need an `ID`.
 
+A row that moved to another place, or was removed, is not used for this:
+the reader stays with the rows that kept their order.
+
 Two cases do not keep the place:
 
 - At the very top of a screen without `LoadEarlier`, a new first row shows.
@@ -68,8 +71,9 @@ screen.LoadEarlier = &nativeui.LoadEarlier{
 
 When the reader is within 160 points of the top of the screen's main
 scroll area, the renderer runs `Action` with `Values` and `earlierPage`
-set to `Page`. It runs once for each `Page` value: it does not ask again
-until Go sends a different `Page`, and an empty `Page` turns the hook off.
+set to `Page`. It runs once for each `Page` value while the screen is open:
+it does not ask again until Go sends a different `Page`, and an empty `Page`
+turns the hook off. Opening the screen again starts over.
 Go refuses a run whose `earlierPage` is not the current `Page`.
 
 The handler loads the page; the next screen has the older rows and the

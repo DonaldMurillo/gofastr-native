@@ -80,6 +80,7 @@ the action. That placement is a guess about what Go will do:
   node back where the mounted tree has it and applies the new tree in the
   same frame, so a move Go accepted does not jump. If Go put the node
   somewhere else, or left it, that is where it ends up.
+- When Go accepts the action and leaves the tree as it was, the node goes back.
 - When the action fails or is refused, the node goes back and the error is
   shown the way any action error is.
 

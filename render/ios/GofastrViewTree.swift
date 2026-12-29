@@ -175,6 +175,7 @@ final class MobileViewTreeHost: UIView {
     private let dragPuckBadge = UILabel()
     private let dragSnapshotView = UIImageView()
     private weak var dragHiddenSourceView: UIView?
+    private var dragHiddenSourceAlpha: CGFloat = 1
     private weak var dragExtractedView: UIView?
     private var dragExtractedOriginTransform: CGAffineTransform = .identity
     private var dragExtractedOriginAlpha: CGFloat = 1
@@ -2695,6 +2696,7 @@ final class MobileViewTreeHost: UIView {
                 dragSnapshotView.isHidden = false
                 dragPuck.isHidden = true
                 dragHiddenSourceView = srcView
+                if srcView.alpha > 0 { dragHiddenSourceAlpha = srcView.alpha }
                 srcView.alpha = 0
                 bringSubviewToFront(dragSnapshotView)
                 animateMotion(0.16, damping: 0.72, velocity: 0.6) {
@@ -2838,13 +2840,14 @@ final class MobileViewTreeHost: UIView {
             restoreExtractedView(animated: true)
             if let hiddenSrc = dragHiddenSourceView {
                 dragHiddenSourceView = nil
+                let alpha = dragHiddenSourceAlpha
                 if !didDropOnTarget {
-                    hiddenSrc.alpha = 1
+                    hiddenSrc.alpha = alpha
                 } else {
                     // Keep the old source hidden until the drop action reconciles the new tree,
                     // with a fallback restore only if the tree did not move/replace this view.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak hiddenSrc] in
-                        hiddenSrc?.alpha = 1
+                        if hiddenSrc?.alpha == 0 { hiddenSrc?.alpha = alpha }
                     }
                 }
             }
@@ -3217,9 +3220,8 @@ final class MobileViewTreeHost: UIView {
         }
         if target === from, index < place { place -= 1 }
         from.removeArrangedSubview(card)
-        card.removeFromSuperview()
         target.insertArrangedSubview(card, at: min(max(0, place), target.arrangedSubviews.count))
-        card.alpha = 1
+        if card.alpha == 0 { card.alpha = dragHiddenSourceAlpha }
         pendingPlacement = PendingPlacement(view: card, from: from, index: index)
     }
 
@@ -3228,13 +3230,14 @@ final class MobileViewTreeHost: UIView {
         guard let placed = pendingPlacement else { return }
         pendingPlacement = nil
         guard let current = placed.view.superview as? UIStackView else { return }
+        // Moved without leaving the window, which would end a touch that lifts it again.
         current.removeArrangedSubview(placed.view)
-        placed.view.removeFromSuperview()
         placed.from.insertArrangedSubview(placed.view, at: min(placed.index, placed.from.arrangedSubviews.count))
         if animated, !reducesMotion() {
             let view = placed.view
-            view.alpha = 0.35
-            UIView.animate(withDuration: 0.18) { view.alpha = 1 }
+            let alpha = view.alpha
+            view.alpha = alpha * 0.35
+            UIView.animate(withDuration: 0.18) { view.alpha = alpha }
         }
     }
 
@@ -3337,9 +3340,29 @@ final class MobileViewTreeHost: UIView {
         view.convert(view.bounds, to: scroll).minY - (scroll.contentOffset.y + scroll.adjustedContentInset.top)
     }
 
-    /// The first visible node of the reading area and its distance from the
-    /// area's top, taken before the tree changes.
-    private func captureReadingPlace() -> (id: String, top: CGFloat, scroll: UIScrollView)? {
+    /// What was on screen before the tree changes: every mounted node's distance
+    /// from the area's top, and the order of the tree's nodes.
+    private struct ReadingPlace {
+        let scroll: UIScrollView
+        let ids: [String]
+        let tops: [Double]
+        let heights: [Double]
+        let viewportHeight: Double
+        let order: [String]
+    }
+
+    private static func nodeOrder(_ tree: MobileViewNode?) -> [String] {
+        guard let tree else { return [] }
+        var order: [String] = []
+        var stack = [tree]
+        while let node = stack.popLast() {
+            if let id = node.id, !id.isEmpty { order.append(id) }
+            stack.append(contentsOf: (node.children ?? []).reversed())
+        }
+        return order
+    }
+
+    private func captureReadingPlace() -> ReadingPlace? {
         guard let scroll = readingScrollView(), scroll.bounds.height > 0 else { return nil }
         // At the very top new rows above should show, unless they are an earlier page.
         if scroll.contentOffset.y + scroll.adjustedContentInset.top <= 0.5 && !keepsPlaceAtTop { return nil }
@@ -3354,23 +3377,31 @@ final class MobileViewTreeHost: UIView {
             heights.append(Double(view.bounds.height))
         }
         let inset = scroll.adjustedContentInset
-        guard let anchor = MobileDragBoard.anchorIndex(tops: tops, heights: heights,
-                                                       viewportHeight: Double(scroll.bounds.height - inset.top - inset.bottom)) else { return nil }
-        return (ids[anchor], CGFloat(tops[anchor]), scroll)
+        return ReadingPlace(scroll: scroll, ids: ids, tops: tops, heights: heights,
+                            viewportHeight: Double(scroll.bounds.height - inset.top - inset.bottom), order: Self.nodeOrder(currentTree))
     }
 
-    /// Scrolls so the anchor node is where it was: rows added above it, or rows
-    /// above that changed height, leave what is on screen in place.
-    private func restoreReadingPlace(_ place: (id: String, top: CGFloat, scroll: UIScrollView)?) {
-        guard let place, let mounted = mountedByID[place.id], mounted.rootView.isDescendant(of: place.scroll) else { return }
+    /// Scrolls so the first visible node that kept its order is where it was:
+    /// rows added above it, or rows above that changed height, leave what is on
+    /// screen in place. A node that moved elsewhere does not take the reader along.
+    private func restoreReadingPlace(_ place: ReadingPlace?) {
+        guard let place else { return }
+        let scroll = place.scroll
+        let kept = MobileDragBoard.keptInOrder(before: place.order, after: Self.nodeOrder(currentTree))
+        let rows = place.ids.indices.filter { kept.contains(place.ids[$0]) && mountedByID[place.ids[$0]]?.rootView.isDescendant(of: scroll) == true }
+        guard let anchor = MobileDragBoard.anchorIndex(tops: rows.map { place.tops[$0] }, heights: rows.map { place.heights[$0] },
+                                                       viewportHeight: place.viewportHeight),
+              let mounted = mountedByID[place.ids[rows[anchor]]] else { return }
         // New rows do not mark the scroll view itself, and its old frames would be read.
-        place.scroll.setNeedsLayout()
-        place.scroll.layoutIfNeeded()
-        let delta = readingTop(of: mounted.rootView, in: place.scroll) - place.top
+        scroll.setNeedsLayout()
+        scroll.layoutIfNeeded()
+        let delta = readingTop(of: mounted.rootView, in: scroll) - CGFloat(place.tops[rows[anchor]])
         guard abs(delta) >= 0.5 else { return }
-        var offset = place.scroll.contentOffset
-        offset.y += delta
-        place.scroll.setContentOffset(offset, animated: false)
+        let inset = scroll.adjustedContentInset
+        let highest = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+        var offset = scroll.contentOffset
+        offset.y = min(highest, max(-inset.top, offset.y + delta))
+        scroll.setContentOffset(offset, animated: false)
     }
 
     /// Scrolls a node to the top or the center of its scroll area, and outer
