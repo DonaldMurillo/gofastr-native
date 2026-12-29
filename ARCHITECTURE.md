@@ -75,6 +75,14 @@ live control buffers. For a new platform interaction, implement the
 smallest applicable surface interface and exercise it with the controller
 recorder before checking the native window.
 
+Follow screen dispatch in [app_dispatch.go](nativeui/app_dispatch.go) and
+render validation in [app_render.go](nativeui/app_render.go). Widget checks
+start in [view_validation.go](nativeui/view_validation.go). The frame
+controller keeps lifecycle, navigation, editing and presentation in separate
+files. Keep window callbacks in the platform adapter. Run the shared
+[screen contract](render/internal/renderertest/contract.go) against each
+desktop adapter when changing row or form mapping.
+
 ## Test a change
 
 - Test a request's wire spelling, valid cases and refusals in its device

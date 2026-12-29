@@ -1,6 +1,5 @@
 extension/transfers/transfers.go:29 extension/usb/usb.go:29
 internal/javacheck/lock_unix.go:35 internal/swiftcheck/lock_unix.go:35
-nativeui/view.go:26 nativeui/view.go:26
 render/desktop/accessibility_windows.go:23 render/internal/winhost/clipboard_windows.go:21
 render/desktop/screens.go:21 render/tui/tui.go:21
 render/internal/winhost/media_controls_abi_windows.go:14 render/internal/winhost/share_abi_windows.go:14

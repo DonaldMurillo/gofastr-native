@@ -1,6 +1,8 @@
 package windows
 
 import (
+	"github.com/DonaldMurillo/gofastr-native/render/internal/renderertest"
+
 	"bytes"
 	"context"
 	"debug/pe"
@@ -759,3 +761,5 @@ func TestWindowVisibilityCancelsActiveSpeech(t *testing.T) {
 		t.Fatalf("speech did not start after visible restore: calls=%d speaking=%t", calls, c.SpeakingText())
 	}
 }
+
+func TestSharedScreenContract(t *testing.T) { renderertest.Check(t, renderer) }

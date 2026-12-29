@@ -1,0 +1,408 @@
+package nativeui
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
+)
+
+// Dispatch invokes a registered action directly and validates its effects.
+// Errors preserve the application's original wrapping chain.
+func (app *App) Dispatch(ctx context.Context, destination, action string, values map[string]string) (Response, error) {
+	return app.dispatch(ctx, destination, action, values, nil, true)
+}
+
+func (app *App) dispatch(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Response, error) {
+	route, request, err := app.resolve(destination, values)
+	if err != nil {
+		return Response{}, err
+	}
+	handle := route.Actions[action]
+	if handle == nil {
+		if previous != nil {
+			return Response{}, unavailableAction(action)
+		}
+		return Response{}, fmt.Errorf("%w %q", ErrUnknownAction, action)
+	}
+	screen, request, err := app.actionRequest(ctx, destination, action, request.Values, previous, submitSecure)
+	if err != nil {
+		return Response{}, err
+	}
+	result, err := handle(ctx, request)
+	if err != nil {
+		return Response{}, err
+	}
+	if screen.isReorderAction(action) && result != (Result{Announcement: result.Announcement}) {
+		return Response{}, errors.New("nativeui: list reorder can only return an announcement")
+	}
+	if result.Saved != nil && screen.Form != nil {
+		saved := *result.Saved
+		saved.Values = map[string]string(editorValues(screen, request.Values))
+		for key, value := range result.Saved.Values {
+			saved.Values[key] = value
+		}
+		omitSecureValues(screen, saved.Values)
+		if previous != nil {
+			omitSecureValues(*previous, saved.Values)
+		}
+		result.Saved = &saved
+	}
+	if result.Service != nil && result.Service.Print != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: printing requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.SavePhoto != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: photo save requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.StatusBar != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: status-bar appearance requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.StoreReview != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: store review requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.AudioRoute != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: audio route selection requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.Orientation != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: orientation requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.NFC != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: NFC requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.Passkey != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: passkey requests require a non-committing action")
+		}
+	}
+	if hasWidgetActions(result.Service) {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: widget actions require a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.BluetoothLE != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: Bluetooth LE requires a non-committing action")
+		}
+	}
+	if result.Service != nil && result.Service.MediaControls != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: media controls require a non-committing action")
+		}
+	}
+	if result.Files != nil && result.Files.isBookmark() {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: document bookmarks require a non-committing action")
+		}
+	}
+	if result.Files != nil && result.Files.FolderPick != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: folder import requires a non-committing action")
+		}
+	}
+	if result.Files != nil && result.Files.MediaPick != nil {
+		definition, err := availableAction(screen, action, request.Values)
+		if err != nil || definition.Commit {
+			return Response{}, errors.New("nativeui: media pick requires a non-committing action")
+		}
+	}
+	form := screen.Form
+	if previous != nil {
+		form = previous.Form
+	}
+	return app.result(ctx, route, result, form, true)
+}
+
+func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
+	_, request, err := app.resolve(destination, values)
+	if err != nil {
+		return Screen{}, Request{}, err
+	}
+	var query map[string]string
+	if previous != nil {
+		query = authorizedQuery(*previous)
+	}
+	screen, err := app.Render(ctx, destination, query)
+	if err != nil {
+		return Screen{}, Request{}, err
+	}
+	if previous != nil && previous.isReorderAction(action) != screen.isReorderAction(action) {
+		return Screen{}, Request{}, unavailableAction(action)
+	}
+	request.Values, _, err = submittedComponents(screen, action, request.Values, submitSecure)
+	if previous != nil && errors.Is(err, ErrUnknownAction) {
+		err = unavailableAction(action)
+	}
+	if err == nil {
+		_, request, err = app.resolve(destination, request.Values)
+	}
+	baseline := screen.Form
+	if previous != nil {
+		baseline = previous.Form
+	}
+	if baseline != nil {
+		request.Baseline = make(map[string]string)
+		for _, field := range baseline.Fields {
+			if field.Kind != FieldSecureText {
+				request.Baseline[field.Key] = field.Value
+			}
+		}
+	}
+	request.Viewport = viewportFrom(ctx)
+	return screen, request, err
+}
+
+func unavailableAction(action string) *ActionError {
+	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
+}
+
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+	if result.DraftAppend != nil {
+		return Response{}, errors.New("nativeui: a draft append requires a completed contact picker")
+	}
+	response := Response{Version: 1, Result: result}
+	if result.Service != nil {
+		if err := result.Service.Validate(); err != nil {
+			return Response{}, err
+		}
+		if result.Service.Extension != nil {
+			if err := app.extensions.ValidateService(*result.Service.Extension); err != nil {
+				return Response{}, err
+			}
+		}
+		if route.Services[result.Service.ID] == nil {
+			return Response{}, errors.New("nativeui: service continuation is not registered")
+		}
+		if result.Files != nil || result.Presentation != nil || result.Navigation != nil || result.Share != "" {
+			return Response{}, errors.New("nativeui: a service cannot compete with another foreground effect")
+		}
+		if result.Service.Print != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: printing requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Share != nil && len(result.Service.Share.StreamFiles) != 0 && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: streamed file sharing requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.SavePhoto != nil && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: photo save requires an action that preserves the screen and editor")
+		}
+		if result.Service.StatusBar != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: status-bar appearance requires an explicit action that preserves the editor")
+		}
+		if result.Service.StoreReview != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: store review requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.AudioRoute != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: audio route selection requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Orientation != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: orientation requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.MediaControls != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: media controls require an explicit action that preserves the screen and editor")
+		}
+		if result.Service.BluetoothLE != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: Bluetooth LE requires an explicit action that preserves the screen and editor")
+		}
+		if hasWidgetActions(result.Service) && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: widget actions require an action that preserves the editor")
+		}
+		if result.Service.Widget != nil && result.Service.Widget.Snapshot != nil {
+			if _, err := app.Resolve(result.Service.Widget.Snapshot.Route); err != nil {
+				return Response{}, err
+			}
+			for _, action := range result.Service.Widget.Snapshot.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
+			}
+		}
+		if result.Service.NFC != nil && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: NFC requires an explicit action that preserves the screen and editor")
+		}
+		if result.Service.Passkey != nil && (result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: passkey requests cannot commit or clear editor state")
+		}
+		if result.Service.Notification != nil {
+			if result.Service.Notification.Route != "" {
+				if _, err := app.Resolve(result.Service.Notification.Route); err != nil {
+					return Response{}, err
+				}
+			}
+			for _, action := range result.Service.Notification.Actions {
+				if _, err := app.Resolve(action.Route); err != nil {
+					return Response{}, err
+				}
+			}
+		}
+		response.Service = cloneService(result.Service)
+		if source := result.Service.OCR; source != nil {
+			// Keep the snapshot with the action until the runtime admits it.
+			response.Service.OCR.Image = source.Image
+			response.Service.OCR.Image.Data = slices.Clone(source.Image.Data)
+		}
+		if source := result.Service.Share; source != nil && len(source.StreamFiles) != 0 {
+			// Keep the validated snapshot handles with the action until the runtime admits or refuses it.
+			response.Service.Share.StreamFiles = slices.Clone(source.StreamFiles)
+		}
+	}
+	if result.Files != nil {
+		if err := validateFiles(*result.Files, route.Files, app.extensions); err != nil {
+			return Response{}, err
+		}
+		if result.Presentation != nil || result.Navigation != nil || result.Share != "" {
+			return Response{}, errors.New("nativeui: file operations cannot compete with other presentations")
+		}
+		if result.Files.isBookmark() && (!explicitAction || result.Saved != nil || result.ClearDraft) {
+			return Response{}, errors.New("nativeui: document bookmarks require an explicit action that preserves the editor")
+		}
+		if result.Files.DocumentScan != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: document scanning requires an explicit action that preserves the screen and editor")
+			}
+			frozen, scan := *result.Files, *result.Files.DocumentScan
+			frozen.DocumentScan = &scan
+			response.Files = &frozen
+		}
+		if result.Files.FolderPick != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: folder import requires an explicit action that preserves the screen and editor")
+			}
+			frozen, pick := *result.Files, *result.Files.FolderPick
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.FolderPick = &pick
+			response.Files = &frozen
+		}
+		if result.Files.MediaPick != nil {
+			if !explicitAction || result.Saved != nil || result.ClearDraft {
+				return Response{}, errors.New("nativeui: media pick requires an explicit action that preserves the screen and editor")
+			}
+			frozen, pick := *result.Files, *result.Files.MediaPick
+			pick.Kinds = slices.Clone(pick.Kinds)
+			frozen.MediaPick = &pick
+			response.Files = &frozen
+		}
+		if result.Files.Extension != nil {
+			frozen, operation := *result.Files, *result.Files.Extension
+			frozen.Extension = &operation
+			response.Files = &frozen
+		}
+		if result.Files.StreamPick != nil {
+			frozen, pick := *result.Files, *result.Files.StreamPick
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.StreamPick = &pick
+			response.Files = &frozen
+		}
+		if result.Files.StreamExport != nil {
+			frozen, export := *result.Files, *result.Files.StreamExport
+			frozen.StreamExport = &export
+			response.Files = &frozen
+		}
+		if result.Files.PickBookmark != nil {
+			frozen, pick := *result.Files, *result.Files.PickBookmark
+			pick.Extensions = slices.Clone(pick.Extensions)
+			frozen.PickBookmark = &pick
+			response.Files = &frozen
+		}
+		if result.Files.ReopenBookmark != nil {
+			frozen, reopen := *result.Files, *result.Files.ReopenBookmark
+			frozen.ReopenBookmark = &reopen
+			response.Files = &frozen
+		}
+		if result.Files.ForgetBookmark != nil {
+			frozen, forget := *result.Files, *result.Files.ForgetBookmark
+			frozen.ForgetBookmark = &forget
+			response.Files = &frozen
+		}
+		if result.Files.ListBookmarks != nil {
+			frozen, list := *result.Files, *result.Files.ListBookmarks
+			frozen.ListBookmarks = &list
+			response.Files = &frozen
+		}
+	}
+	if result.Presentation != nil {
+		if err := validatePresentation(*result.Presentation, route.Presentations); err != nil {
+			return Response{}, err
+		}
+		if result.Navigation != nil || result.Share != "" {
+			return Response{}, errors.New("nativeui: a presentation cannot compete with navigation or sharing")
+		}
+	}
+	if result.ComposerInsert != nil {
+		ins := *result.ComposerInsert
+		if strings.TrimSpace(ins.Text) == "" || !uitext.Multiline(ins.Text, 4096) {
+			return Response{}, errors.New("nativeui: invalid composer insert text")
+		}
+		if ins.TokenLabel != "" && (strings.TrimSpace(ins.TokenLabel) == "" || !uitext.Plain(ins.TokenLabel, 96)) {
+			return Response{}, errors.New("nativeui: invalid composer insert tokenLabel")
+		}
+		if ins.Tint != "" && !validHexColorRGB(ins.Tint) {
+			return Response{}, fmt.Errorf("nativeui: invalid composer insert tint %q", ins.Tint)
+		}
+		response.ComposerInsert = &ins
+	}
+	if result.Saved != nil {
+		if form != nil {
+			for _, field := range form.Fields {
+				value, present := result.Saved.Values[field.Key]
+				if present && field.Kind == "slider" &&
+					(fieldValueError(field, value, false) != "" || field.Disabled && value != field.Value) {
+					return Response{}, fmt.Errorf("nativeui: invalid saved slider value for %q", field.Key)
+				}
+			}
+		}
+		if _, err := app.Resolve(result.Saved.Route); err != nil {
+			return Response{}, err
+		}
+		if _, _, err := app.resolve(result.Saved.Route, result.Saved.Values); err != nil {
+			return Response{}, err
+		}
+	}
+	if result.Navigation != nil {
+		switch result.Navigation.Kind {
+		case "push", "sheet":
+			screen, err := app.Render(ctx, result.Navigation.Route, nil)
+			if err != nil {
+				return Response{}, err
+			}
+			response.Screen = &screen
+		case "pop", "dismiss":
+			if result.Navigation.Route != "" {
+				if _, err := app.Resolve(result.Navigation.Route); err != nil {
+					return Response{}, err
+				}
+			}
+		default:
+			return Response{}, errors.New("nativeui: unsupported navigation")
+		}
+	}
+	return response, nil
+}

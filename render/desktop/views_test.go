@@ -1,6 +1,8 @@
 package desktop
 
 import (
+	"github.com/DonaldMurillo/gofastr-native/render/internal/renderertest"
+
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -1854,3 +1856,5 @@ func TestViewAffineInvertsAndBounds(t *testing.T) {
 	b := viewRotate(90).bounds(10, 20)
 	mustErrIf(t, !viewNear(b.W, 20) || !viewNear(b.H, 10), "bounds %+v", b)
 }
+
+func TestSharedScreenContract(t *testing.T) { renderertest.Check(t, screensRenderer) }

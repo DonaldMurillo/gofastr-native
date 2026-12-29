@@ -893,7 +893,7 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 	}
 	winOps := map[string][]string{}
 	fileOps := map[string]string{"FileStreamOperation": nativeui.FileStreamOperation, "FileDropOperation": nativeui.FileDropOperation, "FileMultiImportOperation": nativeui.FileMultiImportOperation, "FileFolderImportOperation": nativeui.FileFolderImportOperation, "FileBookmarkOperation": nativeui.FileBookmarkOperation}
-	for _, m := range regexp.MustCompile(`nativeui\.(File\w+Operation)`).FindAllStringSubmatch(block(read("render/nativeframe/controller.go"), "if _, ok := c.surface.(StreamFileSurface)", "if surface, ok :="), -1) {
+	for _, m := range regexp.MustCompile(`nativeui\.(File\w+Operation)`).FindAllStringSubmatch(block(read("render/nativeframe/controller_lifecycle.go"), "if _, ok := c.surface.(StreamFileSurface)", "if surface, ok :="), -1) {
 		op, ok := fileOps[m[1]]
 		if !ok {
 			t.Fatalf("unexpected %s", m[1])
