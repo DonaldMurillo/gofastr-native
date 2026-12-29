@@ -18,6 +18,18 @@ struct MobileFormChrome {
     let keyboardAppearance: UIKeyboardAppearance
 
     private static let themedContainers = NSHashTable<UIViewController>.weakObjects()
+    private static let themedWindows = NSHashTable<UIWindow>.weakObjects()
+
+    /// Alerts, menus and sheets take their light or dark look from the window.
+    static func applyWindowInterfaceStyle(_ style: UIUserInterfaceStyle, to window: UIWindow) {
+        if style != .unspecified {
+            window.overrideUserInterfaceStyle = style
+            themedWindows.add(window)
+        } else if themedWindows.contains(window) {
+            window.overrideUserInterfaceStyle = .unspecified
+            themedWindows.remove(window)
+        }
+    }
 
     static func applyContainerInterfaceStyle(_ style: UIUserInterfaceStyle, to container: UIViewController?) {
         guard let container else { return }
