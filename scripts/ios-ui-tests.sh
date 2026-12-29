@@ -13,6 +13,11 @@ if ! xcrun simctl list devices booted | grep -Fq "$SIMULATOR_UDID"; then
 fi
 xcrun simctl bootstatus "$SIMULATOR_UDID" -b
 xcrun simctl install "$SIMULATOR_UDID" "$OUT/app/Featuresnative.app"
+scanner_diagnostics() {
+  xcrun simctl spawn "$SIMULATOR_UDID" log show --last 5m --style compact \
+    --predicate 'eventMessage BEGINSWITH "Scanner fixture"' || true
+}
+trap scanner_diagnostics EXIT
 xcodebuild test -project examples/devicefeatures/uitests/ScannerTests.xcodeproj \
   -scheme ScannerTests -destination "platform=iOS Simulator,id=$SIMULATOR_UDID" \
   -derivedDataPath "$OUT/DerivedData" CODE_SIGNING_ALLOWED=NO

@@ -250,10 +250,10 @@ cancellation. No third-party test dependencies are required.
 Only simulator builds recognize launch environment `GOFASTR_SCANNER_FIXTURE`.
 When set, the sheet offers **Scan test code**, renders the environment text
 using `CIQRCodeGenerator`, and decodes the image using Vision's
-`VNDetectBarcodesRequest` on the CPU before returning a normal completed QR result.
-This avoids requiring simulator GPU acceleration. The
-fixture bypasses camera permission and hardware discovery, but not Go result
-validation. Non-QR-only requests cannot complete from this QR fixture. The
+`VNDetectBarcodesRequest`. When Vision returns no usable barcode, the simulator
+tries Core Image's QR detector on the same pixels. Both decoders apply the
+requested symbology and Go result validation. The fixture skips camera
+permission and hardware discovery. Non-QR-only requests cannot complete from this QR fixture. The
 environment hook and test button are compiled out of physical-device builds.
 
 Executable macOS Swift checks exercise a generated QR image through the

@@ -101,10 +101,6 @@ enum MobileScanImage {
 
     static func detect(_ image: CGImage, request: MobileScanRequest) throws -> MobileScanResult? {
         let detection = VNDetectBarcodesRequest()
-        #if targetEnvironment(simulator)
-        // Hosted simulators can lack a Metal device for Vision's default path.
-        detection.usesCPUOnly = true
-        #endif
         let supported = try detection.supportedSymbologies()
         let selected = request.selected.compactMap { types[$0] }.filter(supported.contains)
         guard !selected.isEmpty else { return nil }
@@ -378,6 +374,24 @@ final class MobileScannerController: UIViewController, AVCaptureMetadataOutputOb
     }
 
     #if targetEnvironment(simulator)
+    private func decodeFixture(_ image: CGImage, context: CIContext) -> MobileScanResult? {
+        if let result = try? MobileScanImage.detect(image, request: request) {
+            NSLog("Scanner fixture decoded with Vision")
+            return result
+        }
+        // Vision can be unavailable in a hosted simulator. Decode the same
+        // pixels using Core Image and keep the request's symbology checks.
+        guard let detector = CIDetector(ofType: CIDetectorTypeQRCode, context: context,
+                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]) else { return nil }
+        for case let code as CIQRCodeFeature in detector.features(in: CIImage(cgImage: image)) {
+            if let result = request.accept(code.messageString, symbology: "qr") {
+                NSLog("Scanner fixture decoded with Core Image")
+                return result
+            }
+        }
+        return nil
+    }
+
     @objc private func scanFixture() {
         guard let text = ProcessInfo.processInfo.environment["GOFASTR_SCANNER_FIXTURE"] else { return }
         queue.async { [self] in
@@ -387,8 +401,12 @@ final class MobileScannerController: UIViewController, AVCaptureMetadataOutputOb
                 guard let code = generator.outputImage else { throw MobileServiceFailure.invalid }
                 let background = CIImage(color: .white).cropped(to: code.extent.insetBy(dx: -4, dy: -4))
                 let image = code.composited(over: background).transformed(by: CGAffineTransform(scaleX: 10, y: 10))
-                guard let rendered = CIContext(options: [.useSoftwareRenderer: true]).createCGImage(image, from: image.extent) else { throw MobileServiceFailure.invalid }
-                guard let result = try MobileScanImage.detect(rendered, request: request) else {
+                let context = CIContext(options: [.useSoftwareRenderer: true])
+                guard let rendered = context.createCGImage(image, from: image.extent) else {
+                    NSLog("Scanner fixture could not render QR image")
+                    throw MobileServiceFailure.invalid
+                }
+                guard let result = decodeFixture(rendered, context: context) else {
                     NSLog("Scanner fixture produced no acceptable barcode")
                     throw MobileServiceFailure.invalid
                 }
