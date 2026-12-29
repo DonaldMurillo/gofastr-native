@@ -65,6 +65,7 @@ public final class MainActivity extends GofastrActivity {
     protected boolean calendarProviderEnabled() { return {{if .Calendar}}true{{else}}false{{end}}; }
     protected boolean contactsProviderEnabled() { return {{if .Contacts}}true{{else}}false{{end}}; }
     protected boolean secureStorageEnabled() { return {{.SecureStorage}}; }
+    protected boolean localNetworkEnabled() { return {{.AndroidLocalNetwork}}; }
     protected boolean networkStatusEnabled() { return {{.NetworkStatus}}; }
     protected boolean biometricsEnabled() { return {{if .BiometricUsage}}true{{else}}false{{end}}; }
     protected boolean widgetsEnabled() { return {{.Widgets}}; }

@@ -64,6 +64,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     protected boolean contactsProviderEnabled() { return false; }
     @Override public boolean canUseLocation() { return locationEnabled(); }
     protected boolean secureStorageEnabled() { return false; }
+    protected boolean localNetworkEnabled() { return false; }
     protected boolean networkStatusEnabled() { return false; }
     protected boolean biometricsEnabled() { return false; }
     protected boolean widgetsEnabled() { return false; }
@@ -247,7 +248,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 caps.put("incoming-shares/v1", incomingSharesEnabled() ? "available" : "unavailable");
                 caps.put("location/v1", locationEnabled() ? "available" : "unavailable");
                 caps.put("secure-storage/v1", secureStorageEnabled() ? "available" : "unavailable");
-                if(networkStatusEnabled())caps.put("network/v1", "available");
+                if(networkStatusEnabled() || localNetworkEnabled())caps.put("network/v1", "available");
                 caps.put("widgets/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("widget-actions/v1", widgetsEnabled() ? "available" : "unavailable");
                 caps.put("sign-in-with-apple/v1", "unavailable");
@@ -308,7 +309,10 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     ? Arrays.asList("edit", "status", "read", "calendars", "add", "update", "delete")
                     : Collections.singletonList("edit"));
                 if (!services.iapOperations().isEmpty()) operations.put("iap/v1", services.iapOperations());
-                if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));
+                List<String> networkOperations = new ArrayList<>();
+                if (networkStatusEnabled()) Collections.addAll(networkOperations, "status", "observe");
+                if (localNetworkEnabled()) networkOperations.add("request-local-access");
+                if (!networkOperations.isEmpty()) operations.put("network/v1", networkOperations);
                 boolean geofences = locationEnabled() && geofencesEnabled() && Geofences.available(this);
                 boolean backgroundLocation = locationEnabled() && backgroundLocationEnabled() && BackgroundLocation.available(this);
                 if (locationEnabled()) {
@@ -1306,7 +1310,12 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
                     audioOps = null;
-                    if (operations.containsKey("network/v1")) hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    if (networkStatusEnabled()) {
+                        hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
+                    } else {
+                        advertised.remove("network/v1");
+                        hello.getJSONObject("operations").remove("network/v1");
+                    }
                     if (operations.containsKey("location/v1")) {
                         locationOps = Arrays.asList("status", "authorize", "current", "track");
                         hello.getJSONObject("operations").put("location/v1", new JSONArray(locationOps));

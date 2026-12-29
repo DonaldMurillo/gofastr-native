@@ -211,6 +211,7 @@ func (a app) AndroidExtensionPermissions() []string {
 		"android.permission.RECEIVE_BOOT_COMPLETED":              true,
 		"android.permission.RECORD_AUDIO":                        a.MicrophoneUsage != "",
 		"android.permission.USE_BIOMETRIC":                       a.SecureStorage && a.BiometricUsage != "",
+		"android.permission.ACCESS_LOCAL_NETWORK":                a.AndroidLocalNetwork && a.TargetSDK >= 37,
 		"android.permission.ACCESS_NETWORK_STATE":                a.NetworkStatus || len(a.AndroidBackgroundJobs) > 0,
 		"android.permission.CAMERA":                              a.ARCoreAAR != "",
 		"android.permission.BLUETOOTH_SCAN":                      a.BluetoothLE,
@@ -227,6 +228,9 @@ func (a app) AndroidExtensionPermissions() []string {
 	for _, d := range a.Extensions {
 		if d.manifest.Android != nil {
 			for _, p := range d.manifest.Android.Permissions {
+				if a.TargetSDK < 37 && d.manifest.Name == "gofastr.nearby/v1" && p == "android.permission.ACCESS_LOCAL_NETWORK" {
+					continue
+				}
 				if !seen[p] {
 					seen[p] = true
 					permissions = append(permissions, p)

@@ -100,6 +100,7 @@ Flags (build, run):
   --secure-storage  enable Keychain/Keystore storage and authentication
   --network-status  enable Android one-shot network status
   --bluetooth-le    enable foreground Bluetooth LE discovery and GATT on native Android 12+
+  --android-local-network  enable foreground local network permission requests on native Android
   --android-target-api  Android target SDK (default 35, minimum 24)
   --android-nfc     enable foreground NFC NDEF tag reading and writing on native Android
   --biometric-usage  Face ID purpose text; required for secure storage on iOS

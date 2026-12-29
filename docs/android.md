@@ -151,6 +151,18 @@ trigger/Doze/reboot runs, and TalkBack checks are **NOT RUN**.
   `network.Observe` under `network/v1` with `--network-status`. Changes arrive
   over `lifecycle/v1` while the activity is visible and Go has an active
   subscription.
+- **Local network access** is opt-in on native Android with `--android-local-network`.
+  For targets at API 37 or later this declares `android.permission.ACCESS_LOCAL_NETWORK`.
+  Check `contract.OperationSupport(nativeui.CapabilityNetwork, network.RequestLocalAccess)`
+  and request access from a foreground screen action before opening a LAN socket.
+  Return `nativeui.ServiceRequest{ID: "lan", Network: &network.Request{Operation: network.RequestLocalAccess}}`
+  through the action's service result. On completion check
+  `result.Network.LocalAccessGranted`. Handle `nativeui.EffectDenied` without retrying
+  or opening a socket. Older OS versions or targets complete without prompting.
+  Network status and observation still require `--network-status`.
+  The [Nearby extension](nearby-peers.md) handles this permission automatically.
+  To exercise denial and approval in the device features example, select
+  `android-local-network` in the Mobile acceptance workflow on an API 37 image.
 - [Keep-awake](#keep-awake) lets an explicit screen action prevent the display
   from timing out while that screen is in the foreground.
 - [Bluetooth LE discovery and GATT](#bluetooth-le-discovery) uses `--bluetooth-le`

@@ -15,6 +15,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/keepawake"
+	"github.com/DonaldMurillo/gofastr-native/device/network"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/device/notifications"
 	"github.com/DonaldMurillo/gofastr-native/device/ocr"
@@ -71,6 +72,28 @@ func withholdStreamShare(request *ServiceRequest) bool {
 
 func rendererIn(r string, allowed ...string) bool { return slices.Contains(allowed, r) }
 
+func checkDocumentAdmission(def *ServiceRequest, record *runtimeAction, implicit bool, unavail func(Capability, string) bool) *ActionError {
+	if def.Print != nil {
+		if implicit {
+			return commandFailure("invalid_request", "Printing requires an explicit screen action.")
+		}
+		if unavail(CapabilityPrint, PrintPDFOperation) {
+			return commandFailure("unsupported", "PDF printing is unavailable in this window.")
+		}
+	}
+	if def.SavePhoto != nil {
+		// Never retain raw image bytes on the action record after admission or refusal.
+		defer func() { record.response.Service = nil }()
+		if implicit {
+			return commandFailure("invalid_request", "Saving a photo requires an explicit screen action.")
+		}
+		if unavail(CapabilityPhotos, photos.Save) {
+			return commandFailure("unsupported", "Saving photos to the photo library is unavailable in this renderer.")
+		}
+	}
+	return nil
+}
+
 func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *runtimeAction, def *ServiceRequest) *ActionError {
 	c := session.contract
 	r := c.Renderer
@@ -78,22 +101,15 @@ func (runtime *Runtime) checkServiceAdmission(session *runtimeSession, record *r
 	unavail := func(cap Capability, op string) bool { return c.OperationSupport(cap, op) != SupportAvailable }
 	fail := commandFailure
 
-	if def.Print != nil {
-		if implicit {
-			return fail("invalid_request", "Printing requires an explicit screen action.")
-		}
-		if unavail(CapabilityPrint, PrintPDFOperation) {
-			return fail("unsupported", "PDF printing is unavailable in this window.")
-		}
+	if failure := checkDocumentAdmission(def, record, implicit, unavail); failure != nil {
+		return failure
 	}
-	if def.SavePhoto != nil {
-		// Never retain raw image bytes on the action record after admission or refusal.
-		defer func() { record.response.Service = nil }()
+	if req := def.Network; req != nil && req.Operation == network.RequestLocalAccess {
 		if implicit {
-			return fail("invalid_request", "Saving a photo requires an explicit screen action.")
+			return fail("invalid_request", "Local network access requires an explicit screen action.")
 		}
-		if unavail(CapabilityPhotos, photos.Save) {
-			return fail("unsupported", "Saving photos to the photo library is unavailable in this renderer.")
+		if r != "android" || unavail(CapabilityNetwork, req.Operation) {
+			return fail("unsupported", "Local network access requests are unavailable in this window.")
 		}
 	}
 	if a := def.StatusBar; a != nil && (r != "android" || unavail(CapabilityStatusBar, string(a.Operation))) {

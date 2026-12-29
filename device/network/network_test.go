@@ -42,3 +42,14 @@ func TestStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalAccess(t *testing.T) {
+	req := Request{Operation: RequestLocalAccess}
+	grant := Result{LocalAccessGranted: true}
+	if err := req.Accept(grant); err != nil {
+		t.Fatal(err)
+	}
+	if req.Accept(Result{}) == nil || req.Accept(Result{Transport: "none", LocalAccessGranted: true}) == nil || (Request{Operation: Status}).Accept(grant) == nil {
+		t.Fatal("allowed an invalid network permission result")
+	}
+}

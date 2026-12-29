@@ -2675,6 +2675,9 @@ explicit teardown (`stop-advertise`) backed by Android `NsdManager` (API 24+,
 using `registerServiceInfoCallback` on API 34+ with a serialized
 `resolveService` fallback on API 24 through 33). Capability discovery checks
 `NsdManager` availability without starting network discovery or advertising.
+On Android 17 with target API 37 or later, discovery and advertising require
+local network permission. The JVM tests cover denial, grant, screen departure
+during a prompt and compatibility with older targets.
 Peers use opaque process-scoped `peer-...` identifiers without exposing raw
 MAC addresses or unvalidated hostnames, TXT attributes are bounded and
 sanitized. Explicit actions on the current foreground screen own discovery and

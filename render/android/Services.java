@@ -172,6 +172,32 @@ public final class Services {
         return message;
     }
     public static JSONObject outcome(String status,String message){return JSON.object("status",status,"message",message);}
+    private void network(JSONObject request, boolean admittedAction) throws Exception {
+        if (!"request-local-access".equals(request.optString("operation"))) {
+            if (!host.networkStatusEnabled()) finish(outcome("unsupported", "Network status is disabled."));
+            else finish(NetworkStatus.perform(host, request));
+            return;
+        }
+        if (!host.localNetworkEnabled()) {
+            finish(outcome("unsupported", "Local network requests are disabled."));
+            return;
+        }
+        if (request.length() != 1 || !admittedAction || !foreground || disposed) {
+            finish(outcome("cancelled", "Local network access needs a foreground action."));
+            return;
+        }
+        JSONObject granted = JSON.object("status", "completed", "network", JSON.object("localAccessGranted", true));
+        if (Build.VERSION.SDK_INT < 37 || host.getApplicationInfo().targetSdkVersion < 37) {
+            finish(granted);
+            return;
+        }
+        String permission = "android.permission.ACCESS_LOCAL_NETWORK";
+        Consumer<JSONObject> done = taskCallback(this::finish);
+        host.requestExtensionPermissions(new String[]{permission}, grants ->
+            done.accept(Boolean.TRUE.equals(grants.get(permission)) ? granted :
+                outcome("denied", "Local network access was denied.")));
+    }
+
     private void failed(Exception e){Log.e("gofastr-native","device operation failed",e);releaseCapture();finish(outcome(e instanceof SecurityException?"denied":"failed",e instanceof SecurityException?"Access was denied.":"The device operation failed."));}
     public static byte[] read(InputStream input,int maximum) throws IOException {
         if(input==null)throw new IOException("No file content");
@@ -388,10 +414,7 @@ public final class Services {
             }
             else if(request.has("mediaControls")) mediaControls.perform(request.optJSONObject("mediaControls"), admittedAction && foreground, taskCallback(this::finish));
             else if(request.has("speech")) speech(request.getJSONObject("speech"));
-            else if(request.has("network")) {
-                if(!host.networkStatusEnabled()){finish(outcome("unsupported","Network status is disabled."));return;}
-                finish(NetworkStatus.perform(host,request.getJSONObject("network")));
-            }
+            else if(request.has("network")) network(request.getJSONObject("network"), admittedAction);
             else if(request.has("push")) push(request.getJSONObject("push"));
             else if(request.has("incomingShare")) {
                 if(!host.incomingSharesEnabled()){finish(outcome("unsupported","The share inbox is disabled."));return;}
