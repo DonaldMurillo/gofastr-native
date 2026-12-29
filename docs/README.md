@@ -5,6 +5,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 
 ## Start here
 
+- [Repository architecture and testing](../ARCHITECTURE.md)
 - [Getting started](getting-started.md): from an empty directory to a running app.
 - [Developer workflow](developer-workflow.md): the CLI commands and what each one checks.
 - [Running on a simulator, emulator or device](running-on-devices.md): what `run` does on each platform.

@@ -83,6 +83,9 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 
 ## Layout
 
+See [Architecture](ARCHITECTURE.md) for package boundaries, command handling
+and where to add tests.
+
 | Path | What it is |
 |---|---|
 | `nativeui/` | Screens and actions defined in Go, routing, and the runtime that coordinates drafts and actions. |
@@ -100,7 +103,7 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | `cmd/gofastr-devices/` | The devices companion: a window over devices, installed apps and the build history, whose screens are a `nativeui` app (`devicesnative`). |
 | `tui/` | The terminal UI library, a separate module. |
 | `internal/` | Private file helpers, the Chromium phone simulator used by tests (`browsersim`), the integration tests that drive it (`simtest`), and the repository checks (`repocheck`, and the `release` command that checks and publishes versions). |
-| `scripts/` | Android emulator smoke tests. |
+| `scripts/` | Coverage checks, CI helpers and platform smoke tests. |
 | `docs/` | Guides, indexed in [`docs/README.md`](docs/README.md). Design notes and the project status are in [`docs/design/`](docs/design/). |
 
 ## The gofastr version
@@ -125,27 +128,37 @@ and point it at the checkout. `go.work` is gitignored.
 
 ## Run the tests
 
-CI (`.github/workflows/ci.yml`) runs tidy, gofmt, vet and the tests below for
-each module on Linux, on every pull request and push to `main`. macOS CI
-also runs desktop and selected UIKit tests. Interactive simulator, emulator
-and Android SDK checks stay local. To run the Linux checks
-yourself:
+Run these commands from the repository root. Make uses `GOWORK=off` and
+read-only modules so checks use the versions a fresh clone resolves.
+
+| Command | Scope |
+| --- | --- |
+| `make test` | Short tests for affected root-module packages, including their importers |
+| `make repo-lint` | Package boundaries, release files and repository conventions |
+| `make lint` | Repository checks, gofmt and go vet across all four modules |
+| `make coverage` | All packages with Linux coverage floors |
+| `make test-core` | Affected Linux core packages and their coverage floors |
+| `make test-race` | Affected runtime, behavior, nativeframe and audio race tests |
+| `make test-all` | Uncached Go tests across all four modules and WebView Node tests |
+
+[`cmd/affected`](cmd/affected) compares the working tree with
+`origin/main` or `main`. Set `GOFASTR_AFFECTED_BASE` to choose a base.
+Run `GOFASTR_TEST_ALL=1 make test-core test-race` for the complete Linux
+core and race jobs. [CI](.github/workflows/ci.yml) also checks module
+tidiness, vets cross-platform builds and runs the CLI, extensions, browser
+simulation and selected macOS and UIKit suites separately. Interactive
+simulator, emulator and Android SDK checks stay local.
+
+Without Make, run `GOWORK=off go test ./...` in the root, `tui`,
+`examples/chordharp` and `examples/customcomponent`. Run
+`node --test render/webview/*.test.cjs` in the root for the JavaScript suite.
+
+The root suite includes `internal/simtest`, which drives the WebView
+renderer in headless Chromium as an iOS and an Android phone. To keep
+screenshots from a targeted run, use
 
 ```sh
-go vet ./...
-go test ./...
-node --test render/webview/*.test.cjs
-(cd tui && go vet ./... && go test ./...)
-(cd examples/chordharp && go vet ./... && go test ./...)
-(cd examples/customcomponent && go vet ./... && go test ./...)
-```
-
-`go test ./...` includes `internal/simtest`, which drives the WebView
-renderer in headless Chromium as an iOS and an Android phone. Set
-`SIM_SHOTS` to a directory to keep its screenshots:
-
-```sh
-SIM_SHOTS=/tmp/shots go test ./internal/simtest/ -run TestPhoneWebView -v
+GOWORK=off SIM_SHOTS=/tmp/shots go test ./internal/simtest/ -run TestPhoneWebView -v
 ```
 
 The generated Java is compiled against gobind's Java bindings and
