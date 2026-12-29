@@ -879,6 +879,7 @@ import java.util.*;
 public class DragBoardCheck {
     static void check(boolean ok, String m) { if (!ok) throw new AssertionError(m); }
     static String show(DragBoard.Slot s) { return s.index + ":" + s.before + ":" + s.after + ":" + s.same; }
+    static String flags(boolean[] kept) { StringBuilder b = new StringBuilder(); for (boolean k : kept) b.append(k ? '1' : '0'); return b.toString(); }
     public static void main(String[] args) {
         // Three cards stacked from 40 to 180, 40 tall with a 10 gap.
         float[] starts = {40, 90, 140}, ends = {80, 130, 180};
@@ -922,6 +923,25 @@ public class DragBoardCheck {
         check(!DragBoard.scrollKey("row", "", false, "1").equals(DragBoard.scrollKey("row", "", false, "2"))
             && !DragBoard.scrollKey("row", "center", false, "").equals(DragBoard.scrollKey("row", "", false, ""))
             && !DragBoard.scrollKey("row", "", true, "").equals(DragBoard.scrollKey("row", "", false, "")), "a new value is a new request");
+
+        // Reading place after a reorder: only items that kept their order can anchor it.
+        String[] was = {"a", "b", "c", "d", "e"};
+        check(flags(DragBoard.keptOrder(was, was)).equals("11111") && flags(DragBoard.keptOrder(was, new String[]{"x", "y", "a", "b", "c", "d", "e"})).equals("11111"), "rows added above keep every row");
+        check(flags(DragBoard.keptOrder(was, new String[]{"a", "c", "d", "e", "b"})).equals("10111"), "a row moved to the end: " + flags(DragBoard.keptOrder(was, new String[]{"a", "c", "d", "e", "b"})));
+        check(flags(DragBoard.keptOrder(was, new String[]{"d", "a", "b", "c", "e"})).equals("11101"), "a row moved to the top");
+        check(flags(DragBoard.keptOrder(was, new String[]{"a", "c", "e"})).equals("10101") && flags(DragBoard.keptOrder(was, new String[0])).equals("00000") && DragBoard.keptOrder(new String[0], was).length == 0, "removed rows are not kept");
+        check(flags(DragBoard.keptOrder(was, new String[]{"e", "d", "c", "b", "a"})).chars().filter(ch -> ch == '1').count() == 1, "a full reversal keeps one");
+        int[] seenTops = {-110, -30, 50, 130, 210}, seenHeights = {80, 80, 80, 80, 80};
+        boolean[] all = {true, true, true, true, true};
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, was, all) == 2, "nothing moved: the first row in view");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"a", "b", "d", "e", "c"}, all) == 3
+            && DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"c", "a", "b", "d", "e"}, all) == 3, "the first row in view moved away: the next one anchors");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"x", "a", "b", "d", "e"}, all) == 3, "the first row in view was removed while one was added above");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, was, new boolean[]{true, true, false, true, true}) == 3, "a row with no place on screen now is skipped");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"x"}, all) == -1, "nothing survived");
+        check(DragBoard.compareOrder(new int[]{0, 2}, new int[]{0, 10}) < 0 && DragBoard.compareOrder(new int[]{1}, new int[]{0, 9}) > 0, "siblings in order");
+        check(DragBoard.compareOrder(new int[]{0}, new int[]{0, 0}) < 0 && DragBoard.compareOrder(new int[]{3, 1}, new int[]{3, 1}) == 0, "a container comes before its children");
+        check(DragBoard.clampOffset(700, 400) == 400 && DragBoard.clampOffset(-20, 400) == 0 && DragBoard.clampOffset(120, 400) == 120 && DragBoard.clampOffset(50, -10) == 0, "an offset stays in the scroll range");
     }
 }`,
 	})
