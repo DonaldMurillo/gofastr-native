@@ -1443,9 +1443,12 @@ enum ViewPrimitiveChecks {
         reader.layoutIfNeeded()
         precondition(abs(top("m47") - after) < 0.5, "a row that moved to the top must not take the reader along: \(top("m47")) from \(after)")
         // Rows removed below leave no blank space under the last one.
-        reader.reconcile(thread(21, order: Array(41...49)), components: [])
+        scroll.contentOffset = CGPoint(x: 0, y: scroll.contentSize.height - scroll.bounds.height)
+        let atEnd = scroll.contentOffset.y
+        reader.reconcile(thread(21, tall: 30, order: Array(21...57)), components: [])
         reader.layoutIfNeeded()
-        precondition(scroll.contentOffset.y <= scroll.contentSize.height - scroll.bounds.height + 0.5, "no blank space below: \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
+        precondition(scroll.contentSize.height < atEnd + scroll.bounds.height - 100, "the rows below must be gone: \(scroll.contentSize.height)")
+        precondition(abs(scroll.contentOffset.y - (scroll.contentSize.height - scroll.bounds.height)) < 0.5, "no blank space below: \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
         reader.reconcile(thread(21, tall: 30), components: [])
         reader.layoutIfNeeded()
         // ScrollTo: the center, the top, and an ID that is not there.
@@ -1464,6 +1467,50 @@ enum ViewPrimitiveChecks {
         reader.layoutIfNeeded()
         precondition(abs(top("m11") - first) < 0.5 && scroll.contentOffset.y > 400, "with an earlier page the top row stays: \(top("m11")) from \(first) at \(scroll.contentOffset.y) of \(scroll.contentSize.height)")
         reader.dispose()
+        checkReturnedCardMarksNoPlace()
+    }
+    // A card dropped where the reader is, which Go leaves where it was while it
+    // adds a note above: the rows the reader sees stay where they are.
+    static func checkReturnedCardMarksNoPlace() {
+        for from in [3, 19] {
+            let list = MobileViewTreeHost(frame: CGRect(x: 0, y: 0, width: 320, height: 300))
+            list.reducesMotion = { true }
+            func tree(note: Bool) -> MobileViewNode {
+                let card = #""gestures":{"draggable":{"payload":"p","holdDelayMs":350}},"style":{"height":50}"#
+                var rows: [String] = (0..<40).map { #"{"id":"row-\#($0)","kind":"box",\#(card)}"# }
+                if note { rows.insert(#"{"id":"note","kind":"box","style":{"height":28}}"#, at: 0) }
+                let drop = #""gestures":{"dropTarget":{"action":"move","positions":{"containerId":"rows"}}}"#
+                return node(#"{"id":"page","kind":"scroll","children":[{"id":"rows","kind":"vstack",\#(drop),"children":[\#(rows.joined(separator: ","))]}]}"#)
+            }
+            list.reconcile(tree(note: false), components: [])
+            list.layoutIfNeeded()
+            guard let scroll = list.primaryVerticalScrollView else { fatalError("the list must be a scroll view") }
+            scroll.layoutIfNeeded()
+            scroll.contentOffset = CGPoint(x: 0, y: 500)
+            func view(_ id: String) -> UIView {
+                guard let found = all(list).first(where: { $0.accessibilityIdentifier == id }) else { fatalError("\(id) must mount") }
+                return found
+            }
+            let target = view("row-10")
+            let point = target.convert(CGPoint(x: 100, y: 4), to: list)
+            let source = view("row-\(from)")
+            let src = try! JSONDecoder().decode(MobileViewDragSource.self, from: Data(#"{"payload":"p","holdDelayMs":350}"#.utf8))
+            list.handleDragGesture(src: src, view: source, state: .began, pt: point, touches: 1)
+            list.handleDragGesture(src: src, view: source, state: .changed, pt: point, touches: 1)
+            list.handleDragGesture(src: src, view: source, state: .ended, pt: point, touches: 1)
+            list.layoutIfNeeded()
+            let early = list.arrangedPlace(ofNode: "row-\(from)")
+            precondition(early == (from < 10 ? 9 : 10), "row \(from) sits at the drop: \(String(describing: early))")
+            scroll.contentOffset = CGPoint(x: 0, y: 500)
+            let seen = view("row-12").convert(CGPoint.zero, to: list).y
+            precondition(seen > 0 && seen < 300, "row 12 is in view: \(seen)")
+            list.reconcile(tree(note: true), components: [])
+            list.layoutIfNeeded()
+            precondition(list.arrangedPlace(ofNode: "row-\(from)") == from + 1, "Go left row \(from) where it was")
+            let now = view("row-12").convert(CGPoint.zero, to: list).y
+            precondition(abs(now - seen) < 0.5, "a returned card must not take the reader along: \(now) from \(seen), row \(from), at \(scroll.contentOffset.y)")
+            list.dispose()
+        }
     }
     static func main() {
         checkDrawOverlay()
