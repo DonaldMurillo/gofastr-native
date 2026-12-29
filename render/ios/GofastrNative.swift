@@ -2003,6 +2003,7 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     tab.tabBar.tintColor = accent
                 }
                 if let window = view.window {
+                    MobileFormChrome.applyWindowInterfaceStyle(chrome.interfaceStyle, to: window)
                     window.tintColor = accent
                 }
             }

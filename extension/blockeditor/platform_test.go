@@ -1915,6 +1915,62 @@ func runChecks(_ e: EditorDriver) {
     let clean = "| a | b |  | c \\| d |\n| --- | :---: | --- | --- |\n| last |  |  |  |\n| new |  |  |  |\n|  |  |  |  |"
     check(e.saves.last?.markdown == source.replacingOccurrences(of: table, with: clean) + "\n\nAdded elsewhere.", "edited table: \(String(describing: e.saves.last?.markdown))")
 
+    // The lines of a table follow light and dark.
+    for style in [UIUserInterfaceStyle.dark, .light] {
+        e.window.overrideUserInterfaceStyle = style
+        e.settle(0.2)
+        let line = UIColor.tertiaryLabel.resolvedColor(with: UITraitCollection(userInterfaceStyle: style)).cgColor
+        check(cell(1, 1)?.layer.borderColor == line, "table lines for style \(style.rawValue), got \(String(describing: cell(1, 1)?.layer.borderColor))")
+    }
+    e.window.overrideUserInterfaceStyle = .unspecified
+
+    // The page scrolls to the cell being edited: when it takes focus, when the keyboard
+    // has taken its space and on the next letter. Other cells and readers are left alone.
+    let home = e.views.superview!
+    let frame = e.views.frame
+    let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+    e.window.rootViewController!.view.addSubview(scroll)
+    scroll.addSubview(e.views)
+    e.views.frame = CGRect(x: 0, y: 0, width: 390, height: 1600)
+    scroll.contentSize = CGSize(width: 390, height: 1900)
+    e.window.layoutIfNeeded()
+    func shows(_ row: Int) -> Bool {
+        guard let field = cell(row, 0) else { return false }
+        let place = field.convert(field.bounds, to: scroll)
+        return place.minY >= scroll.bounds.minY && place.maxY <= scroll.bounds.maxY
+    }
+    scroll.contentOffset = .zero
+    e.settle(0.2)
+    check(!shows(2), "the table must start below the visible part")
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(scroll.contentOffset.y == 0, "a keyboard for something else must not scroll to a table")
+    check(cell(2, 0)?.becomeFirstResponder() == true, "the cell must take focus")
+    e.settle(0.2)
+    check(shows(2), "a cell that takes focus is shown, got \(scroll.contentOffset)")
+    if let field = cell(2, 0) { scroll.contentOffset.y = field.convert(field.bounds, to: scroll).maxY - 300 }
+    scroll.frame.size.height = 160
+    e.settle(0.2)
+    check(!shows(2), "the smaller page must cover the cell")
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(shows(2) && scroll.contentOffset.x == 0, "the cell stays above the keyboard, got \(scroll.contentOffset)")
+    scroll.contentOffset = .zero
+    e.settle(0.2)
+    check(!shows(2), "someone can scroll away from the cell")
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(scroll.contentOffset.y == 0, "a keyboard that comes back leaves someone reading elsewhere, got \(scroll.contentOffset)")
+    cell(2, 0)?.insertText("x")
+    e.settle(0.2)
+    check(shows(2), "typing brings the cell back, got \(scroll.contentOffset)")
+    cell(2, 0)?.deleteBackward()
+    e.window.endEditing(true)
+    home.addSubview(e.views)
+    e.views.frame = frame
+    scroll.removeFromSuperview()
+    e.window.layoutIfNeeded()
+
     // A pasted picture is sent as a JPEG of at most 2048 pixels, and written only once it has an address.
     locked { holds = true }
     UIPasteboard.general.image = UIImage(data: png(3000, 1500))
