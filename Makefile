@@ -34,3 +34,15 @@ test-submodules:
 test-all: test-submodules
 	go test -count=1 -timeout=12m ./...
 	node --test render/webview/*.test.cjs
+
+.PHONY: security mod-verify vulncheck secret-scan
+security: mod-verify secret-scan vulncheck
+
+mod-verify:
+	@set -e; for mod in . $(SUBMODULES); do (cd "$$mod" && go mod download && go mod verify); done
+
+secret-scan:
+	go test -count=1 -run '^TestTreeIsClean$$' ./internal/repocheck
+
+vulncheck:
+	@set -e; for mod in . $(SUBMODULES); do (cd "$$mod" && govulncheck ./...); done
