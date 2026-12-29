@@ -1928,7 +1928,11 @@ func runChecks(_ e: EditorDriver) {
     // has taken its space and on the next letter. Other cells and readers are left alone.
     let home = e.views.superview!
     let frame = e.views.frame
-    let scroll = UIScrollView(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
+    final class ReaderScroll: UIScrollView {
+        var held = false
+        override var isDragging: Bool { held }
+    }
+    let scroll = ReaderScroll(frame: CGRect(x: 0, y: 0, width: 390, height: 300))
     e.window.rootViewController!.view.addSubview(scroll)
     scroll.addSubview(e.views)
     e.views.frame = CGRect(x: 0, y: 0, width: 390, height: 1600)
@@ -1955,7 +1959,14 @@ func runChecks(_ e: EditorDriver) {
     NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
     e.settle(0.2)
     check(shows(2) && scroll.contentOffset.x == 0, "the cell stays above the keyboard, got \(scroll.contentOffset)")
+    // A rotation moves the page by itself.
     scroll.contentOffset = .zero
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(shows(2), "the cell comes back after the page moved by itself, got \(scroll.contentOffset)")
+    scroll.held = true
+    scroll.contentOffset = .zero
+    scroll.held = false
     e.settle(0.2)
     check(!shows(2), "someone can scroll away from the cell")
     NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
@@ -1965,6 +1976,24 @@ func runChecks(_ e: EditorDriver) {
     e.settle(0.2)
     check(shows(2), "typing brings the cell back, got \(scroll.contentOffset)")
     cell(2, 0)?.deleteBackward()
+    // A new column can start past the right edge, with its row on screen.
+    scroll.frame.size.width = 300
+    e.views.frame.size.width = 300
+    e.window.layoutIfNeeded()
+    e.window.endEditing(true)
+    for _ in 0..<2 {
+        e.tap("gofastr.blockeditor.table.add_column")
+        e.settle(0.2)
+    }
+    check(cell(2, 2)?.isFirstResponder == true, "the last new column takes focus")
+    scroll.contentOffset = .zero
+    NotificationCenter.default.post(name: UIResponder.keyboardDidShowNotification, object: nil)
+    e.settle(0.2)
+    check(shows(2), "a cell in a new column is shown, got \(scroll.contentOffset)")
+    for _ in 0..<2 {
+        e.tap("gofastr.blockeditor.table.delete_column")
+        e.settle(0.2)
+    }
     e.window.endEditing(true)
     home.addSubview(e.views)
     e.views.frame = frame
