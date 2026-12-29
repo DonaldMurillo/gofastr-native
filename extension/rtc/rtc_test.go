@@ -2402,10 +2402,14 @@ auto.dispose();
   share.dispatch('click');
   await settle();
   assert.equal(screens.length, 2, 'a click during a flip asks for nothing');
+  at('data-gfw-rtc-mute').dispatch('click');
+  at('data-gfw-rtc-mute').dispatch('click');
+  assert.equal(sent().video, false, 'no camera is sent in the middle of a flip');
   flipped(new MockMediaStream([new MockTrack('video')]));
   gumOverride = null;
   await settle();
   assert.equal(at('data-gfw-rtc-camera').disabled, false, 'the camera control works after the flip');
+  assert.deepEqual(sent(), { muted: false, video: true, sharing: false }, 'the others hear that the camera is back after a flip');
   const realDisplay = navigator.mediaDevices.getDisplayMedia;
   let consent;
   navigator.mediaDevices.getDisplayMedia = () => new Promise(resolve => { consent = resolve; });
@@ -2719,6 +2723,24 @@ async function shareRun(code) {
   rtc.stopScreen(3);
   await settle();
   want(again.stopped && asked.filter(c => c.video).length === 3 && status() === '{"muted":false,"video":true,"sharing":false}' && state().sharing === false, 'the camera comes back after a stop');
+  // A status sent in the middle of a camera flip says the camera is off; the end of the flip corrects it.
+  const open = context.navigator.mediaDevices.getUserMedia;
+  context.setTimeout = fn => { fn(); };
+  for (const refused of [0, 2]) {
+    let left = refused, go;
+    const wait = new Promise(resolve => { go = resolve; });
+    context.navigator.mediaDevices.getUserMedia = async c => { await wait; if (left-- > 0) throw new Error('refused'); return open(c); };
+    const flip = rtc.flipCamera(4);
+    await settle();
+    rtc.setMuted(true, 4);
+    rtc.setMuted(false, 4);
+    want(status() === '{"muted":false,"video":false,"sharing":false}', 'status in the middle of a flip');
+    go();
+    await flip;
+    want(status() === '{"muted":false,"video":true,"sharing":false}', 'status after a flip with ' + refused + ' refused cameras');
+  }
+  context.navigator.mediaDevices.getUserMedia = open;
+  context.setTimeout = () => {};
   rtc.startScreen(4);
   await settle();
   const second = tracks.filter(t => t.frames !== undefined || t.requestFrame).filter(t => t.kind === 'video').pop();

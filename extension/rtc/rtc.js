@@ -2094,6 +2094,8 @@
         }
         if (typeof MediaStream === 'function') selfVideoEl.srcObject = new MediaStream([nextTrack]);
         if (typeof selfVideoEl.play === 'function') selfVideoEl.play().catch(() => {});
+        // A status sent during the flip said the camera was off.
+        broadcastStatus();
       };
 
       try {
