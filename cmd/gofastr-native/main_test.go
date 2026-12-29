@@ -672,3 +672,35 @@ func TestNativeHostRunHints(t *testing.T) {
 		t.Fatalf("native renderer advertised WebView inspector or erred: %v\n%s", err, out.String())
 	}
 }
+
+func TestAndroidTargetAPI(t *testing.T) {
+	sdk := t.TempDir()
+	t.Setenv("ANDROID_HOME", sdk)
+	for _, version := range []string{"35", "37"} {
+		must(t, os.MkdirAll(filepath.Join(sdk, "platforms", "android-"+version), 0755))
+		must(t, os.WriteFile(filepath.Join(sdk, "platforms", "android-"+version, "android.jar"), nil, 0600))
+	}
+	platform, err := findAndroidSDK(true)
+	must(t, err)
+	if platform.api != 37 {
+		t.Fatal(platform.api)
+	}
+	for _, tc := range []struct{ platform, flag, target string }{
+		{"android", "", "35"}, {"android-device", "--android-target-api=34", "34"}, {"android-emu", "--android-target-api=37", "37"},
+	} {
+		args := []string{"--platform", tc.platform, "--pkg", notesPkg}
+		if tc.flag != "" {
+			args = append(args, tc.flag)
+		}
+		a := resolveBuildApp(t, args...)
+		assertContainsAll(t, "target", string(mustVal(render("templates/android/AndroidManifest.xml.tmpl", a.forAndroid(a.TargetSDK)))(t)), `android:targetSdkVersion="`+tc.target+`"`)
+	}
+	for _, tc := range []struct{ sub, platform, value, want string }{
+		{"build", "android", "38", "exceeds compile API 37"}, {"run", "android", "23", "at least 24"}, {"dev", "ios-sim", "35", "requires an Android platform"}, {"doctor", "android", "35", "applies only"},
+	} {
+		code, _, stderr := runCLI(t, tc.sub, "--platform", tc.platform, "--pkg", notesPkg, "--android-target-api", tc.value, "--dry-run")
+		if code == 0 || !strings.Contains(stderr, tc.want) {
+			t.Errorf("%+v: %d %s", tc, code, stderr)
+		}
+	}
+}

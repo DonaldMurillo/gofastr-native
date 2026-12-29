@@ -20,6 +20,7 @@ type buildFlags struct {
 	fs                        *flag.FlagSet
 	networkStatus             *bool
 	bluetoothLE               *bool
+	androidTargetAPI          *int
 	androidNFC                *bool
 	androidSteps              *bool
 	location                  *bool
@@ -69,6 +70,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		iosPasskeysRPID:           iosPasskeys,
 		networkStatus:             fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
+		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),
 		androidNFC:                fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading and writing on native Android"),
 		androidSteps:              fs.Bool("android-steps", false, "enable opt-in foreground step counter sensor on native Android"),
 		location:                  fs.Bool("location", false, "enable foreground location services (native iOS and Android)"),
@@ -138,7 +140,7 @@ func (f *buildFlags) given(name string) bool {
 }
 
 var doctorRejectedBuildRunDevFlags = []string{
-	"arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
+	"android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
 	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
@@ -168,21 +170,13 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 		return fail("--ios-privacy-manifest and --ios-non-exempt-encryption apply only to build and run")
 	}
 	if sub == "doctor" {
-		if f.given("icon") {
-			return fail("--icon applies only to build and run")
-		}
-		if f.given("play-billing-config") || f.given("play-billing-libraries") {
-			return fail("Play Billing flags apply only to build, run, and dev")
-		}
-		for _, name := range doctorRejectedBuildRunDevFlags {
-			if f.given(name) {
-				return failf("--%s applies only to build, run, and dev", name)
-			}
-		}
-		if *f.debugTrace {
-			return fail("--debug-trace applies only to build, run, and dev")
-		}
-		return 0
+		return f.validateDoctor(fail)
+	}
+	if f.given("android-target-api") && p != "android-emu" {
+		return fail("--android-target-api requires an Android platform")
+	}
+	if *f.androidTargetAPI < minSDK {
+		return failf("--android-target-api must be at least %d", minSDK)
 	}
 	switch {
 	case sub == "dev":
@@ -320,6 +314,24 @@ func (f *buildFlags) validate(sub string, stderr io.Writer) int {
 	return 0
 }
 
+func (f *buildFlags) validateDoctor(fail func(string) int) int {
+	if f.given("icon") {
+		return fail("--icon applies only to build and run")
+	}
+	if f.given("play-billing-config") || f.given("play-billing-libraries") {
+		return fail("Play Billing flags apply only to build, run, and dev")
+	}
+	for _, name := range doctorRejectedBuildRunDevFlags {
+		if f.given(name) {
+			return fail("--" + name + " applies only to build, run, and dev")
+		}
+	}
+	if *f.debugTrace {
+		return fail("--debug-trace applies only to build, run, and dev")
+	}
+	return 0
+}
+
 // resolveApp asks the go tool for the bind package (read-only, also in a
 // dry run) and builds the validated app identity. It returns the exit code
 // main.go uses for each failure: 1 for go list, 2 for bad identity flags.
@@ -338,6 +350,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Contacts, a.HostTemplate, a.Icon = *f.contacts, *f.hostTemplate, *f.icon
 	a.IOSPrivacyManifest, a.IOSNonExemptEncryption, a.NotificationAreaIcon = *f.iosPrivacyManifest, *f.iosNonExemptEncryption, *f.notifyIcon
+	a.TargetSDK = *f.androidTargetAPI
 	a.Renderer, a.DebugTrace = *f.renderer, *f.debugTrace
 	a.CameraUsage, a.PhotoLibraryUsage = strings.TrimSpace(*f.cameraUsage), strings.TrimSpace(*f.photoLibraryUsage)
 	a.IOSLocalNetworkUsage, a.MicrophoneUsage, a.SpeechUsage = strings.TrimSpace(*f.iosLocalNetworkUsage), strings.TrimSpace(*f.microphoneUsage), strings.TrimSpace(*f.speechUsage)

@@ -40,14 +40,15 @@ var templates embed.FS
 // docs/native-presentation.md for the Go screen-authoring contract.
 
 const (
-	iosScheme          = "gofastr"
-	iosOrigin          = "gofastr://app"
-	androidHost        = "appassets.androidplatform.net"
-	androidOrigin      = "https://" + androidHost
-	minIOS             = "16.0" // NSLock.withLock, WKWebView.isInspectable checks
-	minMacOS           = "14.0" // NSApplication.activate, unified toolbar items
-	minSDK             = 24
-	defaultCameraUsage = "Use the camera when you choose to take a photo."
+	iosScheme               = "gofastr"
+	iosOrigin               = "gofastr://app"
+	androidHost             = "appassets.androidplatform.net"
+	androidOrigin           = "https://" + androidHost
+	minIOS                  = "16.0" // NSLock.withLock, WKWebView.isInspectable checks
+	minMacOS                = "14.0" // NSApplication.activate, unified toolbar items
+	minSDK                  = 24
+	defaultAndroidTargetAPI = 35
+	defaultCameraUsage      = "Use the camera when you choose to take a photo."
 )
 
 // app is everything the templates and steps need to know about the app.
@@ -192,7 +193,7 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 	return app{
 		PkgPath: pkgPath, PkgName: pkgName, Prefix: prefix, JavaPkg: pkgName, JavaClass: prefix,
 		ID: id, Name: name, Exe: prefix, Version: version, Build: "1", VersionCode: 1,
-		MinOS: minIOS, MacMinOS: minMacOS, MinSDK: minSDK, TargetSDK: minSDK,
+		MinOS: minIOS, MacMinOS: minMacOS, MinSDK: minSDK, TargetSDK: defaultAndroidTargetAPI,
 		CameraUsage: defaultCameraUsage, Profile: report.ProfileDebug, Debuggable: true,
 		ABIs: debugOptions().abis, IOSPlatform: "iphonesimulator", IOSSupportedPlatform: "iPhoneSimulator",
 	}, nil

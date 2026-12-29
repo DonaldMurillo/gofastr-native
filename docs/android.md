@@ -15,7 +15,12 @@ go run ./cmd/gofastr-native run --platform android-emu --renderer native --pkg .
 Use an installed AVD name or an attached adb serial for `--device`. The SDK can
 be selected with `ANDROID_HOME` or `ANDROID_SDK_ROOT`. Windows discovery also
 checks `%LOCALAPPDATA%\Android\Sdk`. The JDK comes from `JAVA_HOME` or `PATH`.
-Compile with SDK API 33 or newer; the app's minimum runtime is Android API 24.
+The build compiles against the newest installed SDK platform (API 33 or
+newer). The target defaults to API 35 even when newer platforms are installed.
+Use `--android-target-api 37` with build, run or dev to opt into Android 17
+behavior. Install a compile platform at least as new as the target. With only
+API 33 or 34 installed, select that target explicitly or install API 35.
+The minimum runtime and lowest accepted target remain API 24.
 No global tools, environment variables, SDK packages, drivers, or virtual-device
 settings are changed by a build. Generated tools and compatibility sources stay
 under the selected output directory. Run installs only the selected app package.
