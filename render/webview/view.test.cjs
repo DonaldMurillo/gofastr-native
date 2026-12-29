@@ -2761,7 +2761,8 @@ const boardFixture = async (respond, options = {}) => {
       const failure = respond?.(cmd);
       if (failure) return failure;
     }
-    if (cmd.kind === 'action' || cmd.kind === 'complete') return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Moved' } };
+    if (cmd.kind === 'complete' && options.complete) return options.complete(cmd);
+    if (['action', 'complete', 'respond'].includes(cmd.kind)) return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Moved' } };
     if (cmd.kind === 'refresh-view' && options.refresh) return options.refresh(cmd);
     return {};
   }, { config: { route: '/board', routes: [{ path: '/board', actions: ['move', 'open'] }] }, ...options.connect });
@@ -2866,6 +2867,58 @@ test('a move that Go accepts without changing the board goes back to its place',
   assert.equal(board.fixture.commands.filter((cmd) => cmd.kind === 'refresh-view').length, 1);
   assert.equal(board.order('todo'), 'a b c');
   assert.equal(board.order('done'), '');
+  board.fixture.depart();
+});
+
+test('a move that Go answers with a question stays in place until the board says otherwise', async () => {
+  let opened = null;
+  const refreshes = [];
+  let asks = true;
+  const board = await boardFixture(null, {
+    complete: (cmd) => ({ version: 1, revision: cmd.revision, ...(asks ? { presentationId: 'ask', response: { version: 1, presentation: { kind: 'alert', title: 'Move it?' } } } : { response: { version: 1, announcement: 'Left alone' } }) }),
+    refresh: (cmd) => { refreshes.push(cmd); return { changed: false, viewRevision: cmd.viewRevision }; },
+    connect: { openScreen: { view: { kind: 'hstack', id: 'board', children: [] } }, openReply: { viewRevision: 1 },
+      beforeRuntime: (fx) => { Object.assign(fx.window.__gofastr_presentations ||= {}, { has: () => false, close() {}, open(request) { opened = request; } }); } },
+  });
+  await board.drag('a', 170, 20);
+  await board.drag('b', 50, 399);
+  assert.equal(board.order('done'), 'a', 'the card waits where it was dropped while the question is open');
+  assert.equal(board.order('todo'), 'c b');
+  assert.equal(refreshes.length, 0);
+  // The person says no: Go leaves the board alone and says so.
+  asks = false;
+  await opened.respond('cancel', [], null);
+  await flush();
+  await flush();
+  assert.equal(refreshes.length > 0, true, 'the answer reads the board again');
+  assert.equal(board.order('done'), '');
+  assert.equal(board.order('todo'), 'a b c', 'both cards are back where Go has them');
+  board.fixture.depart();
+});
+
+test('the lifted copy of a card keeps its fixed position when styles are applied again', async () => {
+  const board = await boardFixture();
+  const { a } = board.cards;
+  a.setAttribute('data-gfw-drag-snapshot', 'true');
+  a.setAttribute('data-gfw-vstyle', 'position:relative;padding:4px');
+  board.fixture.mutate();
+  await flush();
+  assert.equal(a.style.position, 'relative');
+  a.cloneNode = () => {
+    const copy = el(board.doc, 'div', { 'data-gfw-draggable': 'a' });
+    for (const name of a.getAttributeNames()) copy.setAttribute(name, a.getAttribute(name));
+    if (a.dataset.gfwVstyleApplied) copy.setAttribute('data-gfw-vstyle-applied', a.dataset.gfwVstyleApplied);
+    copy.style = { ...a.style };
+    return copy;
+  };
+  board.pointer('pointerdown', a, 50, 60);
+  board.pointer('pointermove', a, 60, 90);
+  const copy = board.doc.querySelector('[data-gfw-drag-ghost]');
+  assert.ok(copy, 'the drag lifts a copy');
+  board.fixture.mutate();
+  await flush();
+  assert.equal(copy.style.position, 'fixed');
+  board.pointer('pointercancel', a, 60, 90);
   board.fixture.depart();
 });
 
@@ -3160,6 +3213,11 @@ test('LoadEarlier runs once for each page near the top, quietly, and tries again
   assert.equal(actions.length, 2, 'another query is another screen');
   await show(config);
   assert.equal(actions.length, 3, 'coming back is a new visit');
+  // The same with a screen in between that loads nothing, so no other page replaces the remembered one.
+  await show(JSON.stringify({ ...JSON.parse(config), route: '/about', loadEarlier: undefined }));
+  assert.equal(actions.length, 3, 'a screen without earlier pages asks for nothing');
+  await show(config);
+  assert.equal(actions.length, 4, 'coming back from a screen without earlier pages is a new visit');
   fixture.depart();
 
   // A failed run shows its error and may run again after a pause, not on every scroll.

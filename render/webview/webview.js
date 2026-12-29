@@ -929,6 +929,8 @@
       const visible = [];
       const around = [];
       for (const el of items) {
+        // A dropped node may go back, so it does not mark the place.
+        if (state.placements?.some((placed) => placed.el.contains(el))) continue;
         if (scroller !== pageScroller() && !scroller.contains(el)) continue;
         if (scroller === pageScroller() && scrollParentOf(el) !== scroller) continue;
         const rect = el.getBoundingClientRect?.();
@@ -5749,6 +5751,7 @@
     if (reply.changed === false && reply.viewRevision === baseRevision) {
       if (reply.dataVersion) state.dataVersion = reply.dataVersion;
       state.viewUnchanged = true;
+      for (const placed of [...(state.placements || [])].reverse()) if (placed.answered) undoPlacement(root, state, placed);
       return true;
     }
     // Full snapshots may also change navigation, values or toolbar actions.
@@ -5765,6 +5768,7 @@
     if (curChild) reconcileViewElement(curChild, nextEl);
     else viewRoot.replaceChildren(nextEl);
     state.viewModel = nextModel;
+    state.placements = [];
     if (reply.dataVersion) state.dataVersion = reply.dataVersion;
     if (reply.componentsUpdated) {
       showComponents(root, state, comps);
@@ -6560,7 +6564,8 @@
   };
 
   // The lifted preview is a copy of the source that follows the pointer.
-  const ghostKeeps = new Set(['data-gfw-vkind', 'data-gfw-vstyle', 'data-gfw-image']);
+  // Its styles count as applied: applying them again would undo the fixed position.
+  const ghostKeeps = new Set(['data-gfw-vkind', 'data-gfw-vstyle', 'data-gfw-vstyle-applied', 'data-gfw-image']);
   const stripGhost = (el) => {
     for (const name of Array.from(el.getAttributeNames?.() || [])) {
       if (name === 'id' || name === 'name' || name === 'tabindex' || name === 'role' || name === 'href' || name.startsWith('aria-') ||
@@ -6801,21 +6806,33 @@
   // Sends a drop. On a positional target the node sits in its new place
   // while the action runs; Go's next tree is the authority. A refused or
   // failed action, or one that leaves the tree as it was, puts it back.
+  // An answer can also be a question or a file, with the refresh still to come:
+  // state.placements keeps each undo until then.
+  const undoPlacement = (root, state, placed) => {
+    state.placements = state.placements.filter((other) => other !== placed);
+    const held = placed.el.contains?.(document.activeElement) ? document.activeElement : null;
+    if (!placed.undo()) return false;
+    if (held && document.activeElement !== held) held.focus?.({ preventScroll: true });
+    hydrateViewAccessibility(root.querySelector?.('[data-gfw-view]') || root);
+    return true;
+  };
   const commitDrop = async (root, state, zone, el, payload, count, remove, slot, opener) => {
     if (slot?.same) return 'same';
     const vals = dropValuesFor(zone, payload, count, remove, slot);
     const undo = slot && !remove ? placeOptimistically(el, slot) : null;
+    const placed = undo && { el, undo, answered: false };
+    if (placed) state.placements = [...(state.placements || []), placed];
     // Moving a node blurs what it holds: keep focus on the moved node's button.
     const refocus = () => { if (undo && opener && el.contains?.(opener) && document.activeElement !== opener) opener.focus?.({ preventScroll: true }); };
     refocus();
-    const revision = state.viewRevision;
     state.viewUnchanged = false;
     const outcome = await dispatchViewAction(root, state, zone.dataset.gfwDroptarget, vals, opener);
-    if (undo && (outcome !== 'done' || (state.viewUnchanged && state.viewRevision === revision))) {
-      const restored = undo();
+    if (!placed || !state.placements.includes(placed)) return outcome;
+    placed.answered = true;
+    if (outcome !== 'done' || state.viewUnchanged) {
+      const restored = undoPlacement(root, state, placed);
       refocus();
       if (restored && outcome === 'skipped' && current(state)) status(root, 'That did not move. Try again.', true);
-      if (restored) hydrateViewAccessibility(root.querySelector?.('[data-gfw-view]') || root);
     }
     return outcome;
   };

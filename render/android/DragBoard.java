@@ -1,7 +1,9 @@
 package dev.gofastr.nativeui;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Rules for a drop at a place among items, edge scrolling and the reading
@@ -123,6 +125,75 @@ final class DragBoard {
             }
         }
         return best >= 0 ? best : fallback;
+    }
+
+    /**
+     * Document order of two views, each given as its child indexes from a
+     * shared ancestor down: a view comes after its ancestors and before the
+     * siblings that follow it.
+     */
+    static int compareOrder(int[] a, int[] b) {
+        for (int i = 0; i < a.length && i < b.length; i++) {
+            if (a[i] != b[i]) return a[i] < b[i] ? -1 : 1;
+        }
+        return Integer.compare(a.length, b.length);
+    }
+
+    /**
+     * Which of the items in before kept their order in after: a longest run
+     * of them whose new positions still increase. An item that moved past the
+     * others, to the top or the end, is not in it, and neither is one that
+     * was removed. Both lists are in document order and hold each ID once.
+     */
+    static boolean[] keptOrder(String[] before, String[] after) {
+        Map<String, Integer> places = new HashMap<>();
+        for (int i = 0; i < after.length; i++) places.put(after[i], i);
+        int[] index = new int[before.length];
+        int[] place = new int[before.length];
+        int count = 0;
+        for (int i = 0; i < before.length; i++) {
+            Integer at = places.get(before[i]);
+            if (at == null) continue;
+            index[count] = i;
+            place[count] = at;
+            count++;
+        }
+        // tails[n] is the survivor that ends the best run of n + 1 so far.
+        int[] tails = new int[count];
+        int[] previous = new int[count];
+        int length = 0;
+        for (int k = 0; k < count; k++) {
+            int lo = 0, hi = length;
+            while (lo < hi) {
+                int mid = (lo + hi) >>> 1;
+                if (place[tails[mid]] < place[k]) lo = mid + 1; else hi = mid;
+            }
+            previous[k] = lo > 0 ? tails[lo - 1] : -1;
+            tails[lo] = k;
+            if (lo == length) length++;
+        }
+        boolean[] kept = new boolean[before.length];
+        for (int k = length > 0 ? tails[length - 1] : -1; k >= 0; k = previous[k]) kept[index[k]] = true;
+        return kept;
+    }
+
+    /**
+     * The item that anchors the reading place after a change: anchorIndex
+     * among the items seen before it that kept their order and are still
+     * there. present[i] is false for an item that has no place on screen now.
+     */
+    static int keptAnchorIndex(String[] before, int[] tops, int[] heights, int viewportHeight, String[] after, boolean[] present) {
+        boolean[] kept = keptOrder(before, after);
+        int[] usable = new int[heights.length];
+        for (int i = 0; i < heights.length; i++) {
+            usable[i] = i < kept.length && kept[i] && i < present.length && present[i] ? heights[i] : 0;
+        }
+        return anchorIndex(tops, usable, viewportHeight);
+    }
+
+    /** A scroll offset held inside what the content allows: from zero to range. */
+    static int clampOffset(int offset, int range) {
+        return Math.max(0, Math.min(offset, Math.max(0, range)));
     }
 
     /** The identity of a ScrollTo request; a refresh with the same key moves nothing. */

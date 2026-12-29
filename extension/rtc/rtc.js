@@ -817,7 +817,10 @@
           const hasRemoteVideo = Boolean(
             peer.stream && typeof peer.stream.getVideoTracks === 'function'
             && peer.stream.getVideoTracks().some(t => t.readyState === 'live')
-            && (peer.status?.video || peer.status?.sharing || peer.status?.screen || (peer.videoEl && peer.videoEl.readyState >= 2)),
+            // A stopped picture leaves its last frame behind, so the frame counts
+            // only while the other side has not said whether it sends one.
+            && (peer.status?.video || peer.status?.sharing || peer.status?.screen
+              || (typeof peer.status?.video !== 'boolean' && peer.videoEl && peer.videoEl.readyState >= 2)),
           );
           if (peer.state === 'connected') anyConnected = true;
           if (hasRemoteVideo) anyRemoteVideo = true;
@@ -2091,6 +2094,8 @@
         }
         if (typeof MediaStream === 'function') selfVideoEl.srcObject = new MediaStream([nextTrack]);
         if (typeof selfVideoEl.play === 'function') selfVideoEl.play().catch(() => {});
+        // A status sent during the flip said the camera was off.
+        broadcastStatus();
       };
 
       try {
