@@ -1742,8 +1742,8 @@ class ReadingPlaceFixture {
         JSONObject screen = new JSONObject(); Tree viewTree; final ScrollView scroll = new ScrollView(); final ViewGroup content = scroll.add(new ViewGroup());
         boolean retired, nearBottom, didInitialAutoScroll, composerAutoScrollPending; View fullBleedHost; int scrollY, bottoms; final List<String> revealed = new ArrayList<>();
         final Map<String, View> rowViews = new HashMap<>(); String appliedScrollKey = "", firedEarlierPage = ""; long earlierRetryAt;
-        android.view.ViewTreeObserver.OnScrollChangedListener earlierListener; View.OnAttachStateChangeListener earlierAttach;
-        ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; } View displayRoot() { return scroll; }
+        android.view.ViewTreeObserver.OnScrollChangedListener earlierListener; View.OnAttachStateChangeListener earlierAttach; View earlierRoot;
+        ScrollView activeComposerScrollView() { return scroll; } boolean isScrollNearBottom() { return nearBottom; } View displayRoot() { return fullBleedHost != null ? fullBleedHost : scroll; }
         boolean revealScrollTarget(JSONObject target) { revealed.add(target.optString("id", "")); return true; }
         boolean consumeInitialComposerAutoScroll() { JSONObject c = screen.optJSONObject("composer"); if (didInitialAutoScroll || c == null || !c.optBoolean("autoScroll", false)) return false; didInitialAutoScroll = true; return true; }
         void scrollContentToBottom() { bottoms++; } void releaseComposerSettle() {} void restoreFocus() {}
@@ -1875,6 +1875,18 @@ class ReadingPlaceFixture {
         watched.scroll.attach(w.window); check(w.window.scrolled.isEmpty(), "and does not come back");
         Frame open = w.rows(10); open.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p1\"}")); open.watchEarlier();
         int before = w.window.scrolled.size(); open.unwatchEarlier(); check(before == 1 && w.window.scrolled.isEmpty(), "closed while on display");
+
+        // A full-bleed screen shows another view than its outer scroll area, which never gets a window, and a refresh can switch between the two.
+        ReadingPlaceFixture b = new ReadingPlaceFixture();
+        Frame bleed = b.hidden(10); bleed.fullBleedHost = new View(); bleed.scroll.scrollY = 900;
+        bleed.screen.put("loadEarlier", new JSONObject("{\"action\":\"earlier\",\"page\":\"p1\"}")); bleed.settleReadingPlace(null);
+        b.current = bleed; bleed.fullBleedHost.attach(b.window); bleed.restoreShownState(); b.window.draw();
+        check(b.sent.isEmpty() && b.window.scrolled.size() == 1, "a full-bleed screen is watched: " + b.window.scrolled.size());
+        bleed.scroll.scrollY = 40; b.window.scroll(); check(b.sent.equals(List.of("earlier")), "scrolling it to the top asks for the page: " + b.sent);
+        View host = bleed.fullBleedHost; bleed.fullBleedHost = null; bleed.settleReadingPlace(null);
+        check(b.window.scrolled.isEmpty() && host.attachListeners.isEmpty(), "the view it no longer shows is let go");
+        host.detach(); bleed.scroll.attach(b.window); check(b.window.scrolled.size() == 1, "and the one it shows now is watched");
+        bleed.unwatchEarlier(); check(b.window.scrolled.isEmpty() && bleed.scroll.attachListeners.isEmpty() && bleed.earlierRoot == null, "a closed full-bleed screen is not held");
     }
     static `+board[strings.Index(board, "final class DragBoard"):]+`
 }`)
