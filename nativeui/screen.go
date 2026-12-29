@@ -240,6 +240,9 @@ type Tab struct {
 	Label string `json:"label"`
 	Route string `json:"route"`
 	Icon  Icon   `json:"icon,omitempty"`
+	// HideBarOnPush keeps the UIKit tab bar at this tab's root and hides
+	// it on deeper screens, including those restored at launch.
+	HideBarOnPush bool `json:"hideBarOnPush,omitempty"`
 }
 
 // Action names a Go handler or a secondary-window destination.

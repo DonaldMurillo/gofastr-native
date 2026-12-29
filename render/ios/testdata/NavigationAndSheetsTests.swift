@@ -45,6 +45,48 @@ final class NavigationAndSheetsTests: XCTestCase {
         return (window, navigation, controller)
     }
 
+    func testTabBarVisibilityFollowsStackDepthOnlyWhenRequested() async throws {
+        let reply = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"screen":{"route":"/items","title":"Items","activeTab":"items","tabs":[
+             {"id":"items","label":"Items","route":"/items","hideBarOnPush":true},
+             {"id":"notes","label":"Notes","route":"/notes"}]}}
+            """#.utf8))
+        let root = "/items-\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: "gofastr.native.navigation.v1." + root) }
+        let notes = #"{"version":1,"screen":{"route":"/notes","title":"Notes"}}"#
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { root },
+            render: { _, _ in notes }, dispatch: { _, _, _ in preconditionFailure() }, command: { _ in notes }))
+        let tabs = MobileTabController(screen: try XCTUnwrap(reply.screen), host: host, reply: reply)
+        let window = try await mount(tabs)
+        defer { window.isHidden = true }
+        tabs.restore()
+        try await waitUntil { tabs.view.isUserInteractionEnabled }
+        let navigation = try XCTUnwrap(tabs.activeNavigation)
+        let list = try XCTUnwrap(navigation.topViewController)
+        let detail = UIViewController(), editor = UIViewController()
+        XCTAssertFalse(list.hidesBottomBarWhenPushed)
+        navigation.pushViewController(detail, animated: false)
+        XCTAssertTrue(detail.hidesBottomBarWhenPushed)
+        navigation.pushViewController(editor, animated: false)
+        XCTAssertTrue(editor.hidesBottomBarWhenPushed)
+        navigation.popViewController(animated: false)
+        XCTAssertTrue(navigation.topViewController === detail)
+        XCTAssertTrue(try XCTUnwrap(navigation.interactivePopGestureRecognizer).isEnabled)
+        navigation.popViewController(animated: false)
+        XCTAssertTrue(navigation.topViewController === list)
+        XCTAssertFalse(list.hidesBottomBarWhenPushed)
+        let restored = UIViewController()
+        navigation.setViewControllers([list, restored], animated: false)
+        XCTAssertTrue(restored.hidesBottomBarWhenPushed)
+        navigation.setViewControllers([restored], animated: false)
+        XCTAssertFalse(restored.hidesBottomBarWhenPushed)
+        tabs.selectedIndex = 1
+        let other = try XCTUnwrap(tabs.activeNavigation)
+        let note = UIViewController()
+        other.pushViewController(note, animated: false)
+        XCTAssertFalse(note.hidesBottomBarWhenPushed)
+    }
+
     func testGridSelectionPreservesSystemBackAndPop() async throws {
         let (window, navigation, controller) = try await pushGrid()
         defer { window.isHidden = true }

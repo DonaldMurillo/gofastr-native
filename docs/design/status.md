@@ -1,5 +1,11 @@
 # Status
 
+## Unreleased
+
+- UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
+  to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
+  popping back, replacing a stack and the unchanged default on a second tab.
+
 ## v0.17.0
 
 - **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
