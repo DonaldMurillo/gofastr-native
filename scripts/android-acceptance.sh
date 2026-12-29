@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run only on a disposable hosted Linux runner. Use a fresh AVD and test ID.
+set -euo pipefail
+: "${ANDROID_HOME:?missing Android SDK}"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+image='system-images;android-35;google_apis;x86_64'
+sdkmanager "$image" 'platforms;android-35' 'build-tools;35.0.0' emulator
+go run ./cmd/gofastr-native build --platform android-emu --renderer native \
+  --pkg ./examples/notes/notesnative --id dev.gofastr.androidqa \
+  --microphone-usage 'Record private voice notes.' --url-scheme notes-demo \
+  --out dist/android-acceptance/app
+
+sudo chgrp "$(id -gn)" /dev/kvm
+sudo chmod g+rw /dev/kvm
+export ANDROID_AVD_HOME
+ANDROID_AVD_HOME=$(mktemp -d)
+avdmanager create avd --name notes --package "$image" --device pixel_6 <<<no
+serial=emulator-5554
+adb start-server
+emulator -avd notes -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect &
+pid=$!
+trap 'adb -s "$serial" emu kill || true' EXIT
+for ((i=0; i<150; i++)); do
+  kill -0 "$pid"
+  if [[ $(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
+    adb -s "$serial" shell input keyevent 82
+    adb -s "$serial" install dist/android-acceptance/app/Notesnative.apk
+    python3 scripts/android_smoke.py --serial "$serial" --out dist/android-acceptance/results
+    exit 0
+  fi
+  sleep 2
+done
+echo 'Android emulator did not finish booting' >&2
+exit 1

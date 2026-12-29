@@ -83,8 +83,8 @@ seconds. `git commit --no-verify` skips it.
    go run ./internal/release publish vX.Y.Z
    ```
 
-   publish refuses to run unless `HEAD` is `origin/main` and the CI run for
-   that commit's push to `main` succeeded. It repeats the checks (CI already
+   publish refuses to run unless `HEAD` is `origin/main` and both CI and
+   Verification passed for that commit's push to `main`. It repeats the checks (CI already
    ran the tests), then asks you to type the version. After that it:
 
    - creates an annotated tag per released module at `HEAD`
@@ -98,6 +98,21 @@ seconds. `git commit --no-verify` skips it.
 
    `-yes` skips the prompt. A failure after the push says what is already
    public and what to finish by hand.
+
+## Manual release workflow
+
+From Actions, select [Release](.github/workflows/release.yml) on `main`
+and enter the stable version including the leading `v`. Leave **publish**
+unchecked to run the release check and preview the plan with read access.
+Both CI and Verification must have completed successfully for this push
+to `main`. A pull request check cannot satisfy that requirement.
+
+To publish, dispatch again with **publish** selected. Only the publishing
+job receives write access. It uses the `release` environment and repeats
+the branch, commit, workflow and release checks before creating tags.
+Configure reviewers and deployment branch restrictions in the repository
+environment settings if approval is required. An environment name alone
+does not enforce approval. Use the CLI for prereleases.
 
 ## What the checks cannot see
 

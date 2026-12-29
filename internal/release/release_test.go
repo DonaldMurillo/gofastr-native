@@ -1,6 +1,7 @@
 package main
 
 import (
+	"io"
 	"slices"
 	"strings"
 	"testing"
@@ -73,6 +74,25 @@ func TestConfirm(t *testing.T) {
 	for _, answer := range []string{"y\n", "", "v0.0.2\n"} {
 		if confirm(&out, strings.NewReader(answer), "v0.0.1") {
 			t.Errorf("%q confirmed", answer)
+		}
+	}
+}
+
+func TestReleaseRequiresSuccessfulRun(t *testing.T) {
+	for _, tc := range []struct {
+		result  string
+		allowed bool
+	}{
+		{"invalid", false}, {"[]", false},
+		{`[{"status":"in_progress","conclusion":"success"}]`, false},
+		{`[{"status":"completed","conclusion":"skipped"}]`, false},
+		{`[{"status":"completed","conclusion":"failure"}]`, false},
+		{`[{"status":"completed","conclusion":"success"}]`, true},
+	} {
+		c := &checker{out: io.Discard}
+		checkRunResult(c, "verification", "0123456789abcdef", tc.result)
+		if c.failed == tc.allowed {
+			t.Errorf("result %q allowed=%v", tc.result, !c.failed)
 		}
 	}
 }
