@@ -1,0 +1,47 @@
+name: Mobile acceptance
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * 2'
+
+permissions:
+  contents: read
+env:
+  GOWORK: "off"
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build Notes and exercise native controls
+        run: bash scripts/android-acceptance.sh
+
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Exercise the scanner on an installed iPhone simulator
+        run: |
+          SIMULATOR_UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [d["udid"] for runtime, rows in devices.items() if ".iOS-" in runtime
+                    for d in rows if d["name"].startswith("iPhone")]
+          if not phones:
+              sys.exit("No iPhone simulator installed")
+          print(phones[0])')
+          export SIMULATOR_UDID
+          bash scripts/ios-ui-tests.sh

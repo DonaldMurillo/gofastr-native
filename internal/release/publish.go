@@ -140,27 +140,38 @@ type ghRun struct {
 	URL        string `json:"url"`
 }
 
-// checkCI requires the CI workflow's push run for sha to have succeeded.
+// Only completed push runs on main count. Pull request runs can be scoped.
 func checkCI(c *checker, root, sha string) {
-	out, err := command(root, nil, "gh", "run", "list", "--workflow", "ci.yml", "--commit", sha, "--event", "push", "--limit", "1", "--json", "status,conclusion,url")
+	for _, workflow := range []string{"ci.yml", "verification.yml"} {
+		checkWorkflow(c, root, sha, workflow)
+	}
+}
+
+func checkWorkflow(c *checker, root, sha, workflow string) {
+	label := workflow + " on main"
+	out, err := command(root, nil, "gh", "run", "list", "--workflow", workflow, "--branch", "main", "--commit", sha, "--event", "push", "--limit", "1", "--json", "status,conclusion,url")
 	if err != nil {
-		c.record(fail, "CI on main", firstLine(err.Error()))
+		c.record(fail, label, firstLine(err.Error()))
 		return
 	}
+	checkRunResult(c, label, sha, out)
+}
+
+func checkRunResult(c *checker, label, sha, out string) {
 	var runs []ghRun
 	if err := json.Unmarshal([]byte(out), &runs); err != nil {
-		c.record(fail, "CI on main", "cannot read gh output: "+err.Error())
+		c.record(fail, label, "cannot read gh output: "+err.Error())
 		return
 	}
 	switch {
 	case len(runs) == 0:
-		c.record(fail, "CI on main", "no CI run for "+sha[:12]+" yet; wait for the push to main to start one")
+		c.record(fail, label, "no CI run for "+sha[:12]+" yet; wait for the push to main to start one")
 	case runs[0].Status != "completed":
-		c.record(fail, "CI on main", "still "+runs[0].Status+": "+runs[0].URL)
+		c.record(fail, label, "still "+runs[0].Status+": "+runs[0].URL)
 	case runs[0].Conclusion != "success":
-		c.record(fail, "CI on main", runs[0].Conclusion+": "+runs[0].URL)
+		c.record(fail, label, runs[0].Conclusion+": "+runs[0].URL)
 	default:
-		c.record(pass, "CI on main", runs[0].URL)
+		c.record(pass, label, runs[0].URL)
 	}
 }
 

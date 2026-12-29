@@ -1,0 +1,70 @@
+name: Release
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical version including v
+        type: string
+        required: true
+      publish:
+        description: Publish both module tags and the GitHub release
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: native-release
+  cancel-in-progress: false
+
+env:
+  GOWORK: "off"
+  VERSION: ${{ inputs.version }}
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Verify the two module tags, changelog, tests and licenses
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          go run ./internal/release check "$VERSION"
+      - name: Verify main and preview publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./internal/release publish -dry-run "$VERSION"
+
+  publish:
+    needs: verify
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Recheck the commit and publish both tags atomically
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          go run ./internal/release publish -yes "$VERSION"

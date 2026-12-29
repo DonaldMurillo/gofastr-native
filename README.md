@@ -81,6 +81,9 @@ go run ./cmd/netmon       # the machine's network connections, refreshed live
 | [`examples/stems`](examples/stems) | A stem player for macOS (Windows builds, not yet run): per-track waveforms with a shared playhead, mute, solo, gain and seek. |
 | [`examples/logexplorer`](examples/logexplorer) | A Windows and macOS log viewer that tests a paused viewport and selected record during live replay. |
 
+See the [contributor guide](CONTRIBUTING.md) for local checks and the
+[engineering roadmap](ROADMAP.md) for upcoming work.
+
 ## Layout
 
 See [Architecture](ARCHITECTURE.md) for package boundaries, command handling
@@ -138,7 +141,7 @@ read-only modules so checks use the versions a fresh clone resolves.
 | `make lint` | Repository checks, gofmt and go vet across all four modules |
 | `make coverage` | All packages with Linux coverage floors |
 | `make test-core` | Affected Linux core packages and their coverage floors |
-| `make test-race` | Affected runtime, behavior, nativeframe and audio race tests |
+| `make test-race` | Affected runtime, behavior, frame, audio, mobile host, file transfer and device demo race tests |
 | `make test-all` | Uncached Go tests across all four modules and WebView Node tests |
 
 [`cmd/affected`](cmd/affected) compares the working tree with
@@ -146,8 +149,12 @@ read-only modules so checks use the versions a fresh clone resolves.
 Run `GOFASTR_TEST_ALL=1 make test-core test-race` for the complete Linux
 core and race jobs. [CI](.github/workflows/ci.yml) also checks module
 tidiness, vets cross-platform builds and runs the CLI, extensions, browser
-simulation and selected macOS and UIKit suites separately. Interactive
-simulator, emulator and Android SDK checks stay local.
+simulation and selected macOS and UIKit suites separately.
+[Verification](.github/workflows/verification.yml) runs Windows tests,
+code quality checks, benchmarks, mutation tests and upgrade fixtures.
+[Mobile acceptance](.github/workflows/mobile.yml) exercises an Android
+emulator and an iOS simulator weekly or on manual dispatch. See the
+[contributor guide](CONTRIBUTING.md) for local equivalents and limits.
 
 Without Make, run `GOWORK=off go test ./...` in the root, `tui`,
 `examples/chordharp` and `examples/customcomponent`. Run
