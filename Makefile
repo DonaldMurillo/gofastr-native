@@ -15,7 +15,7 @@ test-core:
 	$(AFFECTED) -exclude 'gofastr-native/(cmd/gofastr-native$$|extension(/|$$)|internal/simtest$$|internal/repocheck$$)' -- scripts/coverage-floors.sh
 
 test-race:
-	$(AFFECTED) -match 'gofastr-native/(behavior$$|nativeui$$|render/nativeframe$$|device/audio(/|$$))' -- go test -race -count=1 -timeout=10m
+	$(AFFECTED) -match 'gofastr-native/(behavior$$|nativeui$$|render/nativeframe$$|mobilehost$$|extension/rtc/files$$|examples/devicefeatures/featuresnative$$|device/audio(/|$$))' -- go test -race -count=1 -timeout=10m
 
 coverage:
 	scripts/coverage-floors.sh
@@ -46,3 +46,12 @@ secret-scan:
 
 vulncheck:
 	@set -e; for mod in . $(SUBMODULES); do (cd "$$mod" && govulncheck ./...); done
+
+.PHONY: quality dupl gocognit test-reads-audit
+quality: dupl gocognit
+
+dupl gocognit:
+	python3 scripts/quality.py $@
+
+test-reads-audit:
+	scripts/test-reads-audit.sh

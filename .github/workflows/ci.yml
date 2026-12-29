@@ -321,7 +321,7 @@ jobs:
           go build -buildvcs=false -o "$RUNNER_TEMP/affected" ./cmd/affected
           make test-core AFFECTED="$RUNNER_TEMP/affected"
 
-      - name: Race detector (runtime, drafts, controller and audio)
+      - name: Race detector (runtime, drafts, controller, audio and transfers)
         run: make test-race AFFECTED="$RUNNER_TEMP/affected"
 
       - name: Prune Go cache (main only)
