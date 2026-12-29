@@ -3363,6 +3363,8 @@ final class MobileViewTreeHost: UIView {
     /// above that changed height, leave what is on screen in place.
     private func restoreReadingPlace(_ place: (id: String, top: CGFloat, scroll: UIScrollView)?) {
         guard let place, let mounted = mountedByID[place.id], mounted.rootView.isDescendant(of: place.scroll) else { return }
+        // New rows do not mark the scroll view itself, and its old frames would be read.
+        place.scroll.setNeedsLayout()
         place.scroll.layoutIfNeeded()
         let delta = readingTop(of: mounted.rootView, in: place.scroll) - place.top
         guard abs(delta) >= 0.5 else { return }
