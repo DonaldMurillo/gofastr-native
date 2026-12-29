@@ -447,6 +447,7 @@ struct MobileTab: Decodable {
     let label: String
     let route: String
     let icon: String?
+    let hideBarOnPush: Bool?
 }
 
 struct MobileRequirement: Decodable {

@@ -118,6 +118,12 @@ sheet block switching and deep-link departure. All tabs share the same host and
 single `MobileForegroundCoordinator`; existing Back/sheet settlement remains in
 `NativeScreenController`. A newer local edit cancels delayed route application.
 
+Set `nativeui.Tab.HideBarOnPush` on each tab whose child screens need the full
+height. UIKit reads this option from the initial tab definitions. It sets
+`hidesBottomBarWhenPushed` before pushing a controller or restoring a stack.
+Back and the interactive back gesture bring the bar back at the root. Popping
+between child screens leaves it hidden. Omit the option to keep the bar visible.
+
 UserDefaults stores only version, active tab ID, and local route arrays under
 `gofastr.native.navigation.v1.<backend root>`. Storage is bounded to 64KiB,
 sixteen tabs (the Go contract limit), and six routes per stack. UIKit's native

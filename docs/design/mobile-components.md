@@ -27,7 +27,9 @@ acceptance evidence is recorded after integration, not implied by this design.
   `Role` is empty or `destructive`; destructive full-swipe is prohibited.
   Every swipe action also has a labelled, non-gesture menu alternative.
 - `Screen.Tabs []Tab` and `Screen.ActiveTab` describe the shell.
-  `Tab{ID, Label, Route, Icon}` uses stable IDs and local registered roots.
+  Tabs use stable IDs, labels, icons and local registered roots. Set
+  `Tab.HideBarOnPush` on a tab to show the UIKit tab bar only at its root.
+  By default the bar stays visible when the tab opens a child screen.
   Each renderer owns its real stacks, scroll/focus, and transition lifecycle;
   only navigation metadata is restored, never replayed writes or OS effects.
 

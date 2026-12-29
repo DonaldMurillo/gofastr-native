@@ -1,5 +1,19 @@
 import UIKit
 
+private final class RootOnlyTabNavigationController: UINavigationController {
+    override func pushViewController(_ viewController: UIViewController, animated: Bool) {
+        viewController.hidesBottomBarWhenPushed = !viewControllers.isEmpty
+        super.pushViewController(viewController, animated: animated)
+    }
+
+    override func setViewControllers(_ viewControllers: [UIViewController], animated: Bool) {
+        for (index, controller) in viewControllers.enumerated() {
+            controller.hidesBottomBarWhenPushed = index > 0
+        }
+        super.setViewControllers(viewControllers, animated: animated)
+    }
+}
+
 final class MobileTabController: UITabBarController, UITabBarControllerDelegate, UINavigationControllerDelegate {
     private let host: MobileHost
     private let tabModels: [MobileTab]
@@ -31,7 +45,9 @@ final class MobileTabController: UITabBarController, UITabBarControllerDelegate,
             placeholder.title = tab.label
             placeholder.navigationItem.largeTitleDisplayMode = .always
             placeholder.view.backgroundColor = .systemBackground
-            let navigation = UINavigationController(rootViewController: placeholder)
+            let navigation = tab.hideBarOnPush == true
+                ? RootOnlyTabNavigationController(rootViewController: placeholder)
+                : UINavigationController(rootViewController: placeholder)
             navigation.navigationBar.prefersLargeTitles = true
             navigation.delegate = self
             let symbol = tab.icon ?? tab.id
