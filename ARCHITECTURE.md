@@ -94,3 +94,21 @@ recorder before checking the native window.
   follow the relevant [device guide](docs/running-on-devices.md) and record
   simulator and hardware evidence separately in the
   [status notes](docs/design/status.md).
+
+## Keep changes reviewable
+
+Install the versions of dupl and gocognit in
+[verification.yml](.github/workflows/verification.yml) and run `make quality`.
+The check compares production Go code outside examples with reviewed
+baselines. It records clone groups at 120 tokens and function scores over
+25. Keep existing scores from increasing and extract shared logic for new
+clones. When moving or simplifying a function, update its entry and remove
+stale entries. Inspect `python3 scripts/quality.py --print gocognit` or
+`--print dupl` before editing a baseline. Explain exceptions in review.
+
+Run `scripts/test-reads-audit.sh ./nativeui ./internal/repocheck` to audit
+a subset, or `make test-reads-audit` for the root module. The weekly job
+checks that changes to files opened by Go tests select their readers.
+Subprocesses and excluded build tags still need explicit input declarations.
+The Windows job runs host tests on Windows. Hardware and interactive tests
+retain their normal opt-ins.

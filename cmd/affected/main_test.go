@@ -1,9 +1,15 @@
+//gofastr:test-reads *_test.go
+
 package main
 
 import (
 	"bytes"
+	"maps"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -137,4 +143,131 @@ func TestCoreTestInputsWidenSelection(t *testing.T) {
 			t.Errorf("changes to %s must exercise the complete package selection", file)
 		}
 	}
+}
+
+func TestRecordedReadsSelectTheirReader(t *testing.T) {
+	logDir := os.Getenv("GOFASTR_TESTLOG_DIR")
+	if logDir == "" {
+		t.Skip("GOFASTR_TESTLOG_DIR is unset; scripts/test-reads-audit.sh records the logs this audits")
+	}
+	root, err := gitOutput(".", "rev-parse", "--show-toplevel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	root = strings.TrimSpace(root)
+	all, err := listPackages(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ls, err := exec.Command("git", "-C", root, "ls-files", "-z").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := map[string]bool{}
+	for _, f := range bytes.Split(ls, []byte{0}) {
+		tracked[string(f)] = true
+	}
+	byDir := map[string]*pkg{}
+	for i := range all {
+		byDir[all[i].Dir] = &all[i]
+	}
+
+	logs, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(logs) == 0 {
+		t.Fatalf("no test logs in %s: the recording run wrote nothing", logDir)
+	}
+	closures := map[string]map[string]bool{}
+	audited := 0
+	for _, log := range logs {
+		dir, err := os.ReadFile(strings.TrimSuffix(log, ".log") + ".dir")
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := strings.TrimSpace(string(dir))
+		p := byDir[d]
+		if p == nil {
+			if real, err := filepath.EvalSymlinks(d); err == nil {
+				p = byDir[real]
+			}
+		}
+		if p == nil {
+			t.Errorf("%s: a test log names a directory go list does not know, so its reads went unaudited", d)
+			continue
+		}
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		status, err := os.ReadFile(strings.TrimSuffix(log, ".log") + ".status")
+		if s := strings.TrimSpace(string(status)); err != nil || s != "0" && s != "1" {
+			t.Errorf("%s: its test binary exited with status %q before Go flushed the log, so its reads went unaudited", p.ImportPath, s)
+			continue
+		}
+		var missed []string
+		for _, f := range recordedReads(root, p.Dir, raw, tracked) {
+			audited++
+			if widensToAll([]string{f}, nil) != "" {
+				continue
+			}
+			owners := ownerDirs(root, []string{f}, all)
+			key := strings.Join(slices.Sorted(maps.Keys(owners)), "\n")
+			if closures[key] == nil {
+				closures[key] = closure(all, owners, nil)
+			}
+			if closures[key][p.ImportPath] {
+				continue
+			}
+			var named map[string]bool
+			if len(p.reads.importersOf) > 0 {
+				named = namedImports(root, "", []string{f}, owners, all)
+			}
+			if !p.reads.matches([]string{f}, owners, all, named) {
+				missed = append(missed, f)
+			}
+		}
+		if len(missed) > 0 {
+			t.Errorf("%s: its tests read %d file(s) whose change does not select it; declare them with //gofastr:test-reads:\n  %s",
+				p.ImportPath, len(missed), strings.Join(missed, "\n  "))
+		}
+	}
+	if audited == 0 {
+		t.Fatal("the logs name no tracked file: the recording run read nothing, or the logs are not Go test logs")
+	}
+}
+
+func recordedReads(root, pkgDir string, log []byte, tracked map[string]bool) []string {
+	pwd := pkgDir
+	seen := map[string]bool{}
+	var out []string
+	for _, line := range strings.Split(string(log), "\n") {
+		op, name, ok := strings.Cut(line, " ")
+		if !ok {
+			continue
+		}
+		switch op {
+		case "chdir":
+			pwd = name
+			continue
+		case "open", "stat":
+		default:
+			continue
+		}
+		if !filepath.IsAbs(name) {
+			name = filepath.Join(pwd, name)
+		}
+		rel, err := filepath.Rel(root, name)
+		if err != nil {
+			continue
+		}
+		rel = filepath.ToSlash(rel)
+		if tracked[rel] && !seen[rel] {
+			seen[rel] = true
+			out = append(out, rel)
+		}
+	}
+	return out
 }
