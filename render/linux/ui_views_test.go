@@ -1,6 +1,8 @@
 package linux
 
 import (
+	"github.com/DonaldMurillo/gofastr-native/render/internal/renderertest"
+
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1255,3 +1257,5 @@ func TestSecondaryWindowSaveGuards(t *testing.T) {
 		mustErr(t, child.Shutdown())
 	}
 }
+
+func TestSharedScreenContract(t *testing.T) { renderertest.Check(t, renderer) }
