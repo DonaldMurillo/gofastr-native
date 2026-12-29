@@ -14,6 +14,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
 const inspectCanary = "zqxcanary7f3a"
@@ -907,12 +908,17 @@ func TestInspectProfilesMatchRendererDeclarations(t *testing.T) {
 		}
 		winOps[consts[m[1]]] = append(winOps[consts[m[1]]], mustMatch(`\b`+m[3]+`(?:\s+\w+)?\s*=\s*"([a-z-]+)"`, read(sp))[1])
 	}
-	for r, f := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go", "gpu": "desktop/screens.go"} {
-		facts := map[string]string{}
-		for _, m := range regexp.MustCompile(`nativeui\.(Capability\w+):\s*nativeui\.Support(\w+),`).FindAllStringSubmatch(block(read("render/"+f), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}"), -1) {
-			facts[consts[m[1]]] = strings.ToLower(m[2])
+	for r, f := range map[string]string{"win32": "windows/windows.go", "gtk": "linux/linux.go"} {
+		assertContainsAll(t, f, read("render/"+f), "Capabilities: nativeframe.DesktopCapabilities()")
+		decls[r] = map[string]string{}
+		for capability, support := range nativeframe.DesktopCapabilities() {
+			decls[r][string(capability)] = string(support)
 		}
-		decls[r] = facts
+	}
+	gpu := block(read("render/desktop/screens.go"), "Capabilities: map[nativeui.Capability]nativeui.Support{", "}}")
+	decls["gpu"] = map[string]string{}
+	for _, m := range regexp.MustCompile(`nativeui\.(Capability\w+):\s*nativeui\.Support(\w+),`).FindAllStringSubmatch(gpu, -1) {
+		decls["gpu"][consts[m[1]]] = strings.ToLower(m[2])
 	}
 	decls["windows-gpu"], decls["linux-gpu-portal"] = maps.Clone(decls["gpu"]), maps.Clone(decls["gpu"])
 	decls["linux-gpu-portal"][string(nativeui.CapabilityFiles)] = "available"
