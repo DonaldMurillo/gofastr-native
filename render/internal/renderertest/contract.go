@@ -1,5 +1,5 @@
 // Package renderertest checks the shared screen contract against the
-// capabilities declared by each desktop adapter, without opening a window.
+// capabilities declared by each native frame adapter, without opening a window.
 package renderertest
 
 import (

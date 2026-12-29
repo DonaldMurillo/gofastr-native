@@ -1136,7 +1136,7 @@ notes" lists each claim and the v0.6.0 issues fixed since.
   and WebView support numeric and secure fields, sliders, progress, rich text,
   sortable tables, sectioned lists, grids and list reordering.
 - The [terminal renderer](#terminal-nativeui-renderer-rendertui) supports the
-  same set except grids and reordering. It is separate from the standalone
+  same set except grids. It is separate from the standalone
   terminal library. The Windows-specific GPU controls are not part of the
   common macOS and Linux GPU profile.
 - UIKit, native Android, WebView, Win32, GTK 4, GPU and TUI advertise
@@ -3067,7 +3067,7 @@ speaks the versioned `nativeui` JSON command contract (`hello`, `open`,
 `service-result`, `disconnect`) with renderer `"tui"`, advertises explicit
 capabilities (`navigation/v1`, `editor/v1`, `drafts/v1`, `sheets/v1`,
 `announcement/v1`, `presentation/v1`, `live/v1`, `table/v1`,
-`sectioned-list/v1`, `number-field/v1`, `secure-text-field/v1`, `slider/v1`,
+`sectioned-list/v1`, `list-reorder/v1`, `number-field/v1`, `secure-text-field/v1`, `slider/v1`,
 `progress/v1`, `rich-text/v1`), and can retry `hello` with fewer capabilities
 when the runtime recognizes `"tui"`. Runtimes that predate `"tui"` require an
 app rebuild. The renderer advertises `clipboard/v1` (`write`/`read`) when host
@@ -3083,7 +3083,7 @@ multi-select presentations, clipboard/OSC 52 callbacks and background refusal,
 unsupported service settlement, wide/narrow resize relayout, and end-to-end
 multi-route flows on the real Notes and Gallery apps (list navigation, search,
 paging, form validation, save, dirty-draft leave prompts, draft recovery across
-reopen, sheets, tabs, tables and sectioned lists). Linux PTY tests verified
+reopen, sheets, tabs, tables, sectioned lists and row reordering). Linux PTY tests verified
 clipboard focus updates through a consuming input hook, mouse copy opt-in and
 focus checks, and terminal restoration before app cleanup on a disconnect
 panic. Interactive real-TTY runs and screen-reader checks are **NOT RUN**.
@@ -5210,11 +5210,12 @@ are **NOT RUN**.
 
 ### List reordering
 
-Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, and WebView advertise `list-reorder/v1`. An opted-in
+Native Android, AppKit, UIKit, Win32, Windows GPU, Linux GTK 4, WebView and TUI advertise `list-reorder/v1`. An opted-in
 ordinary list sends adjacent moves (`moveBefore` / `moveAfter`) through a
 registered Go action. It keeps the moved row selected by ID and restores
 focus to that row without stealing focus from search or filter inputs. An
-open detail keeps its draft.
+open detail keeps its draft. The terminal uses Alt+Up and Alt+Down while
+the list has focus.
 UIKit provides edit-mode drag reordering (`Reorder` /
 `Done` with adjacent-step clamping), VoiceOver `Move up` / `Move down` custom
 actions, and labelled non-drag `Move up` / `Move down` entries in the row

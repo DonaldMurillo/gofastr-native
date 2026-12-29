@@ -11,9 +11,11 @@ import (
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
 	"github.com/DonaldMurillo/gofastr-native/device/sharing"
+	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallerynative"
 	"github.com/DonaldMurillo/gofastr-native/examples/notes/notesnative"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/renderertest"
 	"github.com/DonaldMurillo/gofastr-native/tui/input"
 	"github.com/DonaldMurillo/gofastr-native/tui/view"
 )
@@ -133,7 +135,7 @@ func TestHelloNegotiationAndCapabilityAdvertisement(t *testing.T) {
 			nativeui.CapabilityNavigation, nativeui.CapabilityEditor, nativeui.CapabilityDrafts,
 			nativeui.CapabilitySheets, nativeui.CapabilityAnnouncement, nativeui.CapabilityPresentation,
 			nativeui.CapabilityTable, nativeui.CapabilityNumberField, nativeui.CapabilitySecureTextField,
-			nativeui.CapabilitySlider, nativeui.CapabilityProgress,
+			nativeui.CapabilitySlider, nativeui.CapabilityProgress, nativeui.CapabilityListReorder,
 		} {
 			if contract.Capabilities[capName] != nativeui.SupportAvailable {
 				t.Errorf("capability %s = %q, want available", capName, contract.Capabilities[capName])
@@ -872,4 +874,50 @@ func TestGalleryAppTerminalWorkflow(t *testing.T) {
 	}
 	s.HandleKey(keyCode(input.KeyEnter))
 	mustErrIf(t, len(s.alerts) != 0, "Enter did not dismiss refusal alert")
+}
+
+func TestSharedScreenContract(t *testing.T) { renderertest.Check(t, renderer) }
+
+func TestGalleryListReorder(t *testing.T) {
+	ui, err := gallery.New()
+	mustErr(t, err)
+	app, _, _ := newRuntimeApp(t, ui, nil)
+	app.Root = ui.Root
+	s := startSession(t, app, Options{})
+	s.Render(80, 24)
+	c := s.Controller()
+	c.OpenTab(1)
+	pane := c.Frame(false).Panes[0]
+	for i, row := range pane.List.Rows {
+		if row.ID == "reorder" {
+			c.OpenRow(pane.Level, i)
+			break
+		}
+	}
+	s.Render(80, 24)
+	if !strings.Contains(s.ScreenText(), "Move row") {
+		t.Fatal(s.ScreenText())
+	}
+	move := func(code input.KeyCode) { s.HandleKey(input.Key{Code: code, Mods: input.ModAlt}) }
+	check := func(index int, want string) {
+		t.Helper()
+		list := s.Frame().Panes[0].List
+		if list == nil || list.Selected != index || list.Rows[index].ID != want {
+			t.Fatalf("expected %s at %d, got %+v\n%s", want, index, list, s.ScreenText())
+		}
+	}
+	s.HandleKey(keyCode(input.KeyDown))
+	check(1, "pack")
+	move(input.KeyUp)
+	check(0, "pack")
+	move(input.KeyUp)
+	check(0, "pack")
+	move(input.KeyDown)
+	move(input.KeyDown)
+	check(2, "pack")
+	move(input.KeyDown)
+	check(2, "pack")
+	s.HandleKey(keyCode(input.KeyDown))
+	move(input.KeyUp)
+	check(3, "archived")
 }

@@ -250,7 +250,7 @@ render/nativeframe/services.go (DesktopServices).advertise 34
 render/tui/tui.go Run 46
 render/tui/widgets.go (*Session).buildFieldControl 60
 render/tui/widgets.go (*Session).buildForm 63
-render/tui/widgets.go (*Session).buildList 157
+render/tui/widgets.go (*Session).buildList 148
 render/tui/widgets.go (*Session).buildPresentModal 34
 render/tui/widgets.go (*Session).buildTable 28
 render/webkitgtk/host_linux.go makeHandlers 30
