@@ -1414,6 +1414,7 @@ func TestAndroidViewTreeBoardMoves(t *testing.T) {
 		androidJavaSection(t, source, "    // MARK: - Board drags", "    /** Routes extra finger touchdowns anywhere on the view tree"),
 		readAndroidSource(t, "DragBoard.java")[strings.Index(readAndroidSource(t, "DragBoard.java"), "final class DragBoard"):],
 		androidJavaSection(t, source, "    private void syncContainerChildren(", "    private static final class SpacerView"),
+		androidJavaSection(t, source, "    /** Adds every mounted node's view by ID", "    ScrollView primaryVerticalScrollView() {"),
 	}
 	sections[2] = "static " + sections[2]
 	runAndroidJavaFixture(t, "ViewBoardFixture", `import java.util.*; import java.util.function.*;
@@ -1553,10 +1554,13 @@ class ViewBoardFixture {
         check(f.dispatchedPlacement() == null, "no placement outside a drop");
         f.boardDrop(a, doneZone, "a", false, 170, 300); Object first = handed[0];
         check(first != null && f.dispatchedPlacement() == null && doneStack.order().equals("a"), "a positional drop hands its placement over with the action");
+        Map<String, View> anchors = new HashMap<>(); f.collectNodeViews(anchors);
+        check(!anchors.containsKey("card-a") && anchors.get("card-b") == b, "a card shown early marks no reading place: " + anchors.keySet());
         f.boardDrop(b, doneZone, "b", false, 170, 300); Object later = handed[0];
         check(later != first && todoStack.order().equals("a c") && doneStack.order().equals("b"), "a later drop replaces the earlier placement: " + todoStack.order());
         f.placementRejected(first); check(doneStack.order().equals("b"), "refusing the earlier action leaves the later drop where it is");
         f.placementRejected(later); check(todoStack.order().equals("a b c") && doneStack.order().isEmpty(), "refusing its own action puts it back");
+        anchors.clear(); f.collectNodeViews(anchors); check(anchors.get("card-a") == a && anchors.get("card-b") == b, "a card that went back marks it again");
         f.placementRejected(later); f.placementRejected(null); check(todoStack.order().equals("a b c"), "once");
         // Go kept its tree: the node goes back without a fade.
         f.reduced = false; f.boardDrop(a, doneZone, "a", false, 170, 300); f.settlePlacement();

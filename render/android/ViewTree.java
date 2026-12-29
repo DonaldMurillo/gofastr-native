@@ -323,7 +323,7 @@ final class ViewTree {
     /** Adds every mounted node's view by ID, for the reading place and ScrollTo. */
     void collectNodeViews(Map<String, View> out) {
         for (Map.Entry<String, MountedNode> entry : mountedById.entrySet()) {
-            out.put(entry.getKey(), entry.getValue().view);
+            if (!shownEarly(entry.getValue().view)) out.put(entry.getKey(), entry.getValue().view);
         }
     }
 
@@ -3582,6 +3582,16 @@ final class ViewTree {
         from.removeView(card);
         group.addView(card, Math.max(0, Math.min(at, group.getChildCount())), params);
         pendingPlacement = new PendingPlacement(card, from, index, params, alpha);
+    }
+
+    /** Whether view is, or is inside, a node shown early in a dropped place. It may go back, so it marks no reading place. */
+    private boolean shownEarly(View view) {
+        View placed = pendingPlacement == null ? null : pendingPlacement.view;
+        View at = view;
+        while (placed != null && at != null && at != placed) {
+            at = at.getParent() instanceof View ? (View) at.getParent() : null;
+        }
+        return placed != null && at == placed;
     }
 
     /** Puts an optimistically placed node back where the mounted tree has it. */
