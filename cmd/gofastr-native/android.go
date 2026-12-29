@@ -65,7 +65,6 @@ func findAndroidSDK(dry bool) (androidSDK, error) {
 		s.androidJar = filepath.Join(s.root, "platforms", "android-"+strconv.Itoa(api), "android.jar")
 	} else {
 		missing = append(missing, "an SDK platform (platforms;android-NN)")
-		s.api = minSDK
 		s.androidJar = filepath.Join(s.root, "platforms", "android-<api>", "android.jar")
 	}
 	s.ndk = os.Getenv("ANDROID_NDK_HOME")
@@ -121,7 +120,10 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err != nil {
 		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, o.androidPlatform())
 	}
-	a = a.forAndroid(sdk.api)
+	if sdk.api > 0 && a.TargetSDK > sdk.api {
+		return "", fmt.Errorf("Android target API %d exceeds compile API %d, install platforms;android-%d or lower --android-target-api", a.TargetSDK, sdk.api, a.TargetSDK)
+	}
+	a = a.forAndroid(a.TargetSDK)
 	if a.PlayBillingConfig != "" && !r.dryRun && sdk.api < playBillingCompileSDK {
 		return "", fmt.Errorf("Play Billing dependencies require an Android SDK platform API %d or newer", playBillingCompileSDK)
 	}
@@ -318,30 +320,8 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 	if err := r.run("compile the Java host", sdk.javac, append(javaArgs, sources...)...); err != nil {
 		return "", compileErr(err)
 	}
-	classFiles := []string{filepath.Join(classes, "<class files>")}
-	if !r.dryRun {
-		if classFiles, err = listFiles(classes, ".class"); err != nil {
-			return "", err
-		}
-		if class := a.AndroidHealthRationaleClass(); class != "" {
-			if !slices.Contains(classFiles, filepath.Join(classes, filepath.FromSlash(strings.ReplaceAll(class, ".", "/")+".class"))) {
-				return "", fmt.Errorf("--android-health-rationale must define %s", class)
-			}
-		}
-	}
-	dex := filepath.Join(androidWork, "dex")
-	if err := r.do("clear old dex output", func() error { return projectfs.ResetDir(dex) }); err != nil {
-		return "", err
-	}
-	d8Args := append(append(append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...), classesJar), libraryJars...)
-	if runtime.GOOS == "windows" && !r.dryRun {
-		argsFile := filepath.Join(androidWork, "d8.args")
-		if err := projectfs.WriteOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
-			return "", err
-		}
-		d8Args = []string{"@" + argsFile}
-	}
-	if err := r.runFiltered("convert the Java classes to dex", d8KotlinMetadataNote, "d8 lines about Kotlin metadata newer than it reads, left out; those classes dex unchanged", sdk.tool("d8"), d8Args...); err != nil {
+	dex, err := compileDex(r, sdk, a, androidWork, classes, classesJar, libraryJars)
+	if err != nil {
 		return "", err
 	}
 	if o.release() {
@@ -371,6 +351,37 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		return "", err
 	}
 	return apk, nil
+}
+
+func compileDex(r *runner, sdk androidSDK, a app, androidWork, classes, classesJar string, libraryJars []string) (string, error) {
+	classFiles := []string{filepath.Join(classes, "<class files>")}
+	if !r.dryRun {
+		var err error
+		if classFiles, err = listFiles(classes, ".class"); err != nil {
+			return "", err
+		}
+		if class := a.AndroidHealthRationaleClass(); class != "" {
+			if !slices.Contains(classFiles, filepath.Join(classes, filepath.FromSlash(strings.ReplaceAll(class, ".", "/")+".class"))) {
+				return "", fmt.Errorf("--android-health-rationale must define %s", class)
+			}
+		}
+	}
+	dex := filepath.Join(androidWork, "dex")
+	if err := r.do("clear old dex output", func() error { return projectfs.ResetDir(dex) }); err != nil {
+		return "", err
+	}
+	d8Args := append(append(append([]string{"--release", "--min-api", strconv.Itoa(a.MinSDK), "--lib", sdk.androidJar, "--output", dex}, classFiles...), classesJar), libraryJars...)
+	if runtime.GOOS == "windows" && !r.dryRun {
+		argsFile := filepath.Join(androidWork, "d8.args")
+		if err := projectfs.WriteOwnerOnly(argsFile, []byte(strings.Join(d8Args, "\n")+"\n")); err != nil {
+			return "", err
+		}
+		d8Args = []string{"@" + argsFile}
+	}
+	if err := r.runFiltered("convert the Java classes to dex", d8KotlinMetadataNote, "d8 lines about Kotlin metadata newer than it reads, left out; those classes dex unchanged", sdk.tool("d8"), d8Args...); err != nil {
+		return "", err
+	}
+	return dex, nil
 }
 
 func verifyELFAlignment16K(jniDir string) error {
