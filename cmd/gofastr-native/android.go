@@ -21,6 +21,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/androidsdk"
+
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/redact"
@@ -57,12 +59,12 @@ func findAndroidSDK(dry bool) (androidSDK, error) {
 		missing = append(missing, "build-tools")
 		s.buildTools = filepath.Join(s.root, "build-tools", "<version>")
 	}
-	if api := highestPlatform(filepath.Join(s.root, "platforms")); api > 0 {
+	if jar, api := androidsdk.Highest(s.root); api > 0 {
 		s.api = api
 		if api < 33 {
 			missing = append(missing, "an SDK platform API 33+ (runtime minimum remains API 24)")
 		}
-		s.androidJar = filepath.Join(s.root, "platforms", "android-"+strconv.Itoa(api), "android.jar")
+		s.androidJar = jar
 	} else {
 		missing = append(missing, "an SDK platform (platforms;android-NN)")
 		s.androidJar = filepath.Join(s.root, "platforms", "android-<api>", "android.jar")
@@ -121,7 +123,7 @@ func buildAndroidProfile(r *runner, a app, out string, o releaseOptions) (_ stri
 		return "", fmt.Errorf("%w (run: gofastr-native doctor --platform %s)", err, o.androidPlatform())
 	}
 	if sdk.api > 0 && a.TargetSDK > sdk.api {
-		return "", fmt.Errorf("Android target API %d exceeds compile API %d, install platforms;android-%d or lower --android-target-api", a.TargetSDK, sdk.api, a.TargetSDK)
+		return "", fmt.Errorf("Android target API %d exceeds compile API %d, install a newer SDK platform or lower --android-target-api", a.TargetSDK, sdk.api)
 	}
 	a = a.forAndroid(a.TargetSDK)
 	if a.PlayBillingConfig != "" && !r.dryRun && sdk.api < playBillingCompileSDK {
@@ -847,20 +849,6 @@ func highestVersionDir(dir string) string {
 		}
 		if ok && (best == "" || compareVersions(ver, bestVer) > 0) {
 			best, bestVer = e.Name(), ver
-		}
-	}
-	return best
-}
-
-func highestPlatform(dir string) int {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return 0
-	}
-	best := 0
-	for _, e := range entries {
-		if n, err := strconv.Atoi(strings.TrimPrefix(e.Name(), "android-")); err == nil && n > best && projectfs.FileExists(filepath.Join(dir, e.Name(), "android.jar")) {
-			best = n
 		}
 	}
 	return best

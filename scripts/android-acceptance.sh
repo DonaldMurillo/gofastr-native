@@ -12,7 +12,7 @@ case "${ANDROID_SUITE:-standard}" in
   standard) ;;
   android-services) smoke=(--services) ;;
   android-local-network)
-    api=37
+    api=37.0
     pkg=./examples/devicefeatures/featuresnative
     apk=Featuresnative.apk
     flags=(--android-target-api 37 --android-local-network)

@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/androidsdk"
+
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -117,27 +119,11 @@ func FindAndroidJar(minAPI int) (string, int) {
 			filepath.Join(home, "AppData", "Local", "Android", "Sdk"),
 		)
 	}
-	bestJar, bestAPI := "", 0
-	for _, root := range roots {
-		entries, err := os.ReadDir(filepath.Join(root, "platforms"))
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "android-") {
-				continue
-			}
-			api, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "android-"))
-			if err != nil || api < minAPI || api <= bestAPI {
-				continue
-			}
-			jar := filepath.Join(root, "platforms", entry.Name(), "android.jar")
-			if info, err := os.Stat(jar); err == nil && !info.IsDir() {
-				bestJar, bestAPI = jar, api
-			}
-		}
+	jar, api := androidsdk.Highest(roots...)
+	if api < minAPI {
+		return "", 0
 	}
-	return bestJar, bestAPI
+	return jar, api
 }
 
 // PrecompiledRenderer holds a cached compilation of render/android/*.java
