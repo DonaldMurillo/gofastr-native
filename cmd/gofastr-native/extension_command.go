@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
 	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/extgencmd"
@@ -250,6 +251,7 @@ func compileExtensionAndroid(ctx context.Context, output io.Writer, definitions 
 		}
 		args := append([]string{"--release", "11", "-encoding", "UTF-8", "-nowarn", "-classpath", strings.Join(classpath, string(os.PathListSeparator)), "-d", classes}, sources...)
 		command := exec.CommandContext(ctx, sdk.javac, args...)
+		command.WaitDelay = 5 * time.Second
 		result, err := command.CombinedOutput()
 		if err != nil {
 			failures++

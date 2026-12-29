@@ -69,22 +69,17 @@ func newWatchLoop(r *runner, queries []watchQuery, exclude []string, screenshot 
 func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screenshot string) (devwatch.WatchSet, error) {
 	query := *r
 	query.dryRun = false
-	modCache, _ := query.quietOutput("go", "env", "GOMODCACHE")
+	modCache, err := query.quietOutput("go", "env", "GOMODCACHE")
+	if err != nil {
+		return devwatch.WatchSet{}, fmt.Errorf("locate the Go module cache: %w", err)
+	}
 	modCache = strings.TrimSpace(modCache)
-	dirs, files, embeds := map[string]bool{}, map[string]bool{}, map[devwatch.EmbedTree]bool{}
+	index := watchIndex{dirs: map[string]bool{}, files: map[string]bool{}, embeds: map[devwatch.EmbedTree]bool{}}
 	for _, q := range queries {
-		args := []string{"list", "-e", "-deps", "-json"}
-		if q.test {
-			args = append(args, "-test")
+		decoder, err := watchPackages(query, q)
+		if err != nil {
+			return devwatch.WatchSet{}, err
 		}
-		query.dir = q.dir
-		cmd := query.command("go", append(args, q.pattern)...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		if err := cmd.Run(); err != nil {
-			return devwatch.WatchSet{}, fmt.Errorf("go list %s: %v\n%s", q.pattern, err, strings.TrimSpace(stderr.String()))
-		}
-		decoder := json.NewDecoder(&stdout)
 		for {
 			var p goListPackage
 			if err := decoder.Decode(&p); errors.Is(err, io.EOF) {
@@ -95,24 +90,11 @@ func computeWatchSet(r *runner, queries []watchQuery, exclude []string, screensh
 			if p.Standard || p.Dir == "" || p.Module == nil || !watchLocalModule(p.Module) || devwatch.PathWithin(modCache, p.Dir) || !watchIncludedDir(p.Module.Dir, p.Dir, exclude) {
 				continue
 			}
-			dir := filepath.Clean(p.Dir)
-			dirs[dir] = true
-			for _, embedded := range slices.Concat(p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles) {
-				files[filepath.Join(dir, filepath.FromSlash(embedded))] = true
-			}
-			for _, pattern := range slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns, p.XTestEmbedPatterns) {
-				if tree, ok := devwatch.NewEmbedTree(dir, pattern); ok {
-					embeds[tree] = true
-				}
-			}
-			if p.Module.GoMod != "" {
-				files[filepath.Clean(p.Module.GoMod)] = true
-				files[filepath.Join(filepath.Dir(p.Module.GoMod), "go.sum")] = true
-			}
+			index.add(p)
 		}
 	}
-	set := devwatch.WatchSet{Exclude: exclude, Screenshot: screenshot, Dirs: slices.Sorted(maps.Keys(dirs)), Files: slices.Sorted(maps.Keys(files))}
-	for tree := range embeds {
+	set := devwatch.WatchSet{Exclude: exclude, Screenshot: screenshot, Dirs: slices.Sorted(maps.Keys(index.dirs)), Files: slices.Sorted(maps.Keys(index.files))}
+	for tree := range index.embeds {
 		set.Embeds = append(set.Embeds, tree)
 	}
 	slices.SortFunc(set.Embeds, func(a, b devwatch.EmbedTree) int {
@@ -148,4 +130,41 @@ func watchIncludedDir(moduleDir, dir string, exclude []string) bool {
 		}
 	}
 	return true
+}
+
+func watchPackages(query runner, q watchQuery) (*json.Decoder, error) {
+	args := []string{"list", "-e", "-deps", "-json"}
+	if q.test {
+		args = append(args, "-test")
+	}
+	query.dir = q.dir
+	cmd := query.command("go", append(args, q.pattern)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("go list %s: %v\n%s", q.pattern, err, strings.TrimSpace(stderr.String()))
+	}
+	return json.NewDecoder(&stdout), nil
+}
+
+type watchIndex struct {
+	dirs, files map[string]bool
+	embeds      map[devwatch.EmbedTree]bool
+}
+
+func (index watchIndex) add(p goListPackage) {
+	dir := filepath.Clean(p.Dir)
+	index.dirs[dir] = true
+	for _, embedded := range slices.Concat(p.EmbedFiles, p.TestEmbedFiles, p.XTestEmbedFiles) {
+		index.files[filepath.Join(dir, filepath.FromSlash(embedded))] = true
+	}
+	for _, pattern := range slices.Concat(p.EmbedPatterns, p.TestEmbedPatterns, p.XTestEmbedPatterns) {
+		if tree, ok := devwatch.NewEmbedTree(dir, pattern); ok {
+			index.embeds[tree] = true
+		}
+	}
+	if p.Module.GoMod != "" {
+		index.files[filepath.Clean(p.Module.GoMod)] = true
+		index.files[filepath.Join(filepath.Dir(p.Module.GoMod), "go.sum")] = true
+	}
 }

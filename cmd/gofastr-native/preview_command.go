@@ -320,6 +320,7 @@ func (s *previewSession) iterate(ctx context.Context) error {
 		return err
 	}
 	build := exec.CommandContext(ctx, "go", s.buildArgs()...)
+	build.WaitDelay = 5 * time.Second
 	build.Dir = s.dir
 	var output bytes.Buffer
 	combined := io.MultiWriter(s.out, &output)
