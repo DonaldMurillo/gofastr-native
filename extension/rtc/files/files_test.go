@@ -29,6 +29,7 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr/battery/rtc"
 	"github.com/DonaldMurillo/gofastr/core/router"
+	wsstream "github.com/DonaldMurillo/gofastr/core/stream"
 )
 
 type server struct {
@@ -44,7 +45,9 @@ type server struct {
 func newServer(t *testing.T, ice ...rtc.ICEServer) *server {
 	t.Helper()
 	s := &server{ice: ice}
-	signaler := rtc.New(rtc.Config{Path: "/rtc/signal", MaxPeers: 24, ICEServers: ice, Authorize: func(q *http.Request) (rtc.Join, error) {
+	// The queue holds a peer's whole burst: on a busy core a shorter one makes
+	// the server drop the flooded peer before that peer's own limit acts.
+	signaler := rtc.New(rtc.Config{Path: "/rtc/signal", MaxPeers: 24, ICEServers: ice, WS: wsstream.WSConfig{SendBuffer: 1024}, Authorize: func(q *http.Request) (rtc.Join, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.status != 0 {

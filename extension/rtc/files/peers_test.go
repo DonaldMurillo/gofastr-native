@@ -359,8 +359,8 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		// A slow machine may take longer than the limit needs to refill, so go on
-		// until it acts. That stays under the server's 128 a second.
+		// The server passes on only part of a burst, so go on until the limit acts.
+		// That stays under the server's 128 a second.
 		eventually(t, "Mallory is barred", func() bool {
 			_ = x.signal("ice", candidate)
 			return linkOf(ada, "p-mallory").Link == files.LinkBlocked
