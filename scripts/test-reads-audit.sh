@@ -8,11 +8,10 @@
 # cmd/affected's TestRecordedReadsSelectTheirReader over the logs: every
 # tracked file a package's tests opened must select that package when it
 # changes, through the import graph or a //gofastr:test-reads directive.
-# A miss is a gate the affected run skips; #536's missing timeout reached
-# main through one.
+# An undeclared input can leave a relevant test out of a pull request run.
 #
 #   scripts/test-reads-audit.sh                  # every package
-#   scripts/test-reads-audit.sh ./core-ui/...    # a subset
+#   scripts/test-reads-audit.sh ./cmd/affected  # a subset
 #
 # GOFASTR_TESTLOG_DIR keeps the logs in a directory you choose, which must
 # be empty (default: a fresh temp dir). A failing test still writes its
