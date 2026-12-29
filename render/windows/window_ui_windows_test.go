@@ -1147,10 +1147,17 @@ func TestNotificationAreaMenuUsesDetailAndSubmitsLiveFields(t *testing.T) {
 	f, w := openNotificationMenuWindow(t)
 	showWindow.Call(w.hwnd, 1)
 	resizeEP(w, 1100, 650)
+	pump(t, w)
 	w.controller.OpenRow(0, 0)
 	pump(t, w)
-	mustErrIf(t, len(w.frame.Panes) != 2, "expected a list and its detail pane")
-	p := w.panes[1]
+	// A small desktop can cap the window below the master-detail breakpoint.
+	mustErrIf(t, len(w.controller.Frame(true).Panes) != 2, "expected a list and its detail pane")
+	want := 1
+	if w.wide(len(w.frame.Tabs) > 0) {
+		want = 2
+	}
+	mustErrIf(t, len(w.frame.Panes) != want, "expected %d visible panes, got %d", want, len(w.frame.Panes))
+	p := w.panes[want-1]
 	setText(control(t, p, "title"), "Packing list")
 	setText(control(t, p, "body"), "boots\r\nsocks")
 	showWindow.Call(w.hwnd, 7)
