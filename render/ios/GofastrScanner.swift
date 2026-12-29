@@ -101,6 +101,10 @@ enum MobileScanImage {
 
     static func detect(_ image: CGImage, request: MobileScanRequest) throws -> MobileScanResult? {
         let detection = VNDetectBarcodesRequest()
+        #if targetEnvironment(simulator)
+        // Hosted simulators can lack a Metal device for Vision's default path.
+        detection.usesCPUOnly = true
+        #endif
         let supported = try detection.supportedSymbologies()
         let selected = request.selected.compactMap { types[$0] }.filter(supported.contains)
         guard !selected.isEmpty else { return nil }
@@ -384,9 +388,13 @@ final class MobileScannerController: UIViewController, AVCaptureMetadataOutputOb
                 let background = CIImage(color: .white).cropped(to: code.extent.insetBy(dx: -4, dy: -4))
                 let image = code.composited(over: background).transformed(by: CGAffineTransform(scaleX: 10, y: 10))
                 guard let rendered = CIContext(options: [.useSoftwareRenderer: true]).createCGImage(image, from: image.extent) else { throw MobileServiceFailure.invalid }
-                guard let result = try MobileScanImage.detect(rendered, request: request) else { throw MobileServiceFailure.invalid }
+                guard let result = try MobileScanImage.detect(rendered, request: request) else {
+                    NSLog("Scanner fixture produced no acceptable barcode")
+                    throw MobileServiceFailure.invalid
+                }
                 DispatchQueue.main.async { self.finish(MobileServiceResult(status: "completed", scan: result)) }
             } catch {
+                NSLog("Scanner fixture failed (%@, %ld)", (error as NSError).domain, (error as NSError).code)
                 DispatchQueue.main.async { self.finish(MobileServiceResult(status: "failed")) }
             }
         }
