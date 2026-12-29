@@ -1399,9 +1399,10 @@ enum ViewPrimitiveChecks {
         reader.reconcile(thread(21), components: [])
         reader.layoutIfNeeded()
         precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y > 1000, "rows added above must leave the visible rows in place: \(top("m46")) at \(scroll.contentOffset.y)")
+        let grown = scroll.contentOffset.y
         reader.reconcile(thread(21, tall: 30), components: [])
         reader.layoutIfNeeded()
-        precondition(abs(top("m46") - before) < 0.5, "a row above that changes height must leave them in place: \(top("m46"))")
+        precondition(abs(top("m46") - before) < 0.5 && scroll.contentOffset.y == grown + 40, "a row above that changes height must leave them in place: \(top("m46")) at \(scroll.contentOffset.y) from \(grown)")
         // ScrollTo: the center, the top, and an ID that is not there.
         precondition(reader.reveal(nodeID: "m35", position: "center", highlight: true, tint: nil) && abs(top("m35") + 25 - 150) < 1, "center: \(top("m35"))")
         precondition(reader.reveal(nodeID: "m50", position: nil, highlight: false, tint: nil) && abs(top("m50")) < 1, "top: \(top("m50"))")
