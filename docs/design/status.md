@@ -81,10 +81,13 @@
   file went in through the file bridge as a picked file, over the channel, and
   out as an export. The package compiles for darwin, windows, linux, android
   and ios with CGO off.
-- **NOT RUN** for `extension/rtc/files`: an iOS simulator, an Android emulator
-  and physical phones, so also not the system stopping an app in the
-  background, a real move between Wi-Fi and mobile data, the iOS local network
-  prompt, Android 17, the system pickers and the share sheet.
+  In an app on an iPhone 17 simulator (iOS 26.5) a 5 MB file arrived from
+  another process on the Mac with the same SHA-256, and two photos from the
+  system picker arrived there.
+- **NOT RUN** for `extension/rtc/files`: an Android emulator and physical
+  phones, so also not the system stopping an app in the background, a real move
+  between Wi-Fi and mobile data, the iOS local network prompt, Android 17 and
+  the share sheet.
 - **Screen sharing in calls** (`extension/rtc`): `Session.ScreenShare` adds a
   share control. Native Android shares the whole screen with
   `--android-screen-share`, UIKit shares the app itself, and the WebView adapter
@@ -95,8 +98,10 @@
   Checked: Go, JVM and node tests, the Android sources compiled against the
   Android API, and both engine pages and the WebView adapter in two Chromium
   pages against a `battery/rtc` server, where picture and sound arrived.
-  NOT RUN: an emulator, a simulator or a phone, so MediaProjection, the
-  foreground service, the background call, ReplayKit, TalkBack and VoiceOver.
+  In an app on an iPhone 17 simulator (iOS 26.5) sharing started with ReplayKit
+  and showed its banner. Nobody else was in the call to see the picture.
+  NOT RUN: an Android emulator or a phone, so MediaProjection, the foreground
+  service and the background call, and TalkBack and VoiceOver.
 - **Choosing the microphone** (`extension/rtc`): with `Session.MicrophoneChoice`
   the stage lists microphones by
   name, switches during a call without dropping it or unmuting, remembers the
@@ -134,8 +139,12 @@ native Android and WebView:
 - **Checked on macOS CI:** the Swift codec against the same vectors
   (`TestIOSFoundationMarkdownAndDecode`), the UIKit sources against the iOS
   Simulator SDK, and `TestUIKitEditorPicturesAndTables` under Mac Catalyst.
-- **NOT RUN:** an iOS Simulator, an Android emulator, a physical phone, the
-  system photo picker and the camera on any device, HEIC photos, a WKWebView or
+- **Checked in an app on an iPhone 17 simulator (iOS 26.5):** a photo from the
+  system picker was uploaded and saved, and a table was added, typed in and
+  saved as Markdown. The cell being typed in stayed above the keyboard, and the
+  block menu, the photo choice and the alt text alert were dark in a dark app.
+- **NOT RUN:** an Android emulator, a physical phone, the camera on any device,
+  HEIC photos, a WKWebView or
   Android WebView host, VoiceOver, TalkBack, a hardware keyboard on a device,
   rotation, and input method composition in a table cell.
 

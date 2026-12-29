@@ -9,9 +9,10 @@ This repository holds two Go modules, tagged separately:
 
 Card boards, screen sharing in calls, pictures and tables in the block editor,
 and files sent straight between devices. The board, `ScrollTo` and `LoadEarlier`
-ran in the native gallery on an iPhone 17 simulator. Screen sharing, the block
-editor and file sending ran in Chromium and in tests, not in an app on a
-simulator. Nothing in this release has run on an Android emulator or a physical
+ran in the native gallery on an iPhone 17 simulator. In an app on that
+simulator, a picture and a table were added to a document and saved, files were
+sent and received, and a call shared the app, without anyone else in the call to
+see it. Nothing in this release has run on an Android emulator or a physical
 phone. [Status](docs/design/status.md#v0170) lists what was checked.
 
 ### Upgrading
@@ -118,6 +119,12 @@ phone. [Status](docs/design/status.md#v0170) lists what was checked.
 - `gofastr-native preview`: the app's own scripts and styles under
   `/__gofastr/` reach the app. They answered 404, so screens had no styling. A
   phone frame larger than the window is drawn smaller.
+- UIKit: alerts, menus and sheets are dark in a dark app and light in a light
+  one. They followed the phone's setting instead.
+- `extension/rtc`: a call no longer keeps the last picture of someone who turned
+  the camera off, and others see the camera again after it is flipped.
+- WebView: the lifted copy of a dragged node with a tap flash stays under the
+  pointer.
 - WebView: a reload no longer asks about a form that was just saved when the
   action did not set `ClearDraft`, except on a screen with components. A reload
   does ask after someone picks another combobox option.
