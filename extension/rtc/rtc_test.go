@@ -1706,6 +1706,12 @@ assert.equal(joinVideoBtn.hidden, false);
 assert.equal(leaveBtn.textContent, 'Decline');
 assert.equal(fetchCalls.length, 0, 'ringing session must NOT connect signaling before Answer');
 
+// Install the native transport after the component has loaded.
+const bridged = [];
+window.__gofastr_transport = (url, opts) => {
+  bridged.push(JSON.parse(opts.body).op);
+  return fetch(url, opts);
+};
 // Queue a snapshot message for the relay poll and click Answer Video!
 pollMessagesQueue.push(JSON.stringify({
   type: 'snapshot',
@@ -1735,6 +1741,9 @@ instance.update({
   destinations: { leave_call: '/calls/ring/leave' },
 });
 assert.ok(fetchCalls.some(c => c.opts.keepalive === true && JSON.parse(c.opts.body).op === 'close' && JSON.parse(c.opts.body).session === 'rtc-0123456789abcdef'));
+
+for (const op of ['connect', 'poll', 'close']) assert.ok(bridged.includes(op), 'missing bridged ' + op);
+delete window.__gofastr_transport;
 
 // Destination check before open(eventKey): clicking End All when end_all_call is missing from both destinations and actions must NOT emit!
 endAllBtn.dispatch('click');
