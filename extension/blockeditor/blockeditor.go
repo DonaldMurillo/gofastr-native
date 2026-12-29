@@ -58,6 +58,12 @@ const (
 	KindCode      = "code"
 	KindCallout   = "callout"
 	KindDivider   = "divider"
+	// KindPicture is a picture alone in its paragraph. Text holds its
+	// Markdown, which ParsePicture reads.
+	KindPicture = "picture"
+	// KindTable is a pipe table. Text holds its Markdown, which ParseTable
+	// reads.
+	KindTable = "table"
 )
 
 // Validation limits enforced by Validate, ValidateBlocks, and Save.
@@ -148,6 +154,11 @@ type Document struct {
 	ReadOnly    bool   `json:"readOnly,omitempty"`
 	Placeholder string `json:"placeholder,omitempty"`
 	SaveSession string `json:"saveSession,omitempty"`
+	// PictureSession is the optional token of RegisterPictures. With it the
+	// editor shows the pictures of the text and, when the session has an
+	// uploader, lets people add pictures. Without it pictures show as their
+	// alt text and nothing is fetched.
+	PictureSession string `json:"pictureSession,omitempty"`
 	// AutoSave also saves a second after the last change, when the app goes to
 	// the background and when the editor closes. It needs a SaveSession.
 	AutoSave bool `json:"autoSave,omitempty"`
@@ -374,6 +385,9 @@ func Validate(doc Document) error {
 	if doc.SaveSession != "" && !validSaveSession(doc.SaveSession) {
 		return errors.New("blockeditor: invalid saveSession")
 	}
+	if doc.PictureSession != "" && !validPictureSession(doc.PictureSession) {
+		return errors.New("blockeditor: invalid pictureSession")
+	}
 	seenPrefixes, err := validateTriggers(doc.Triggers)
 	if err != nil {
 		return err
@@ -521,6 +535,16 @@ func ValidateBlock(b ContentBlock) error {
 	if b.Kind == KindDivider && b.Text != "" {
 		return errors.New("blockeditor: divider block must not carry text")
 	}
+	if b.Kind == KindPicture {
+		if _, ok := ParsePicture(b.Text); !ok || strings.ContainsAny(b.Text, "\r\n") {
+			return errors.New("blockeditor: picture block must hold one picture")
+		}
+	}
+	if b.Kind == KindTable {
+		if _, ok := ParseTable(b.Text); !ok {
+			return errors.New("blockeditor: table block must hold a table")
+		}
+	}
 	return nil
 }
 
@@ -545,12 +569,12 @@ func ValidateBlocks(blocks []ContentBlock) error {
 	return nil
 }
 
-// ValidKind reports whether kind is one of the 11 supported block kinds.
+// ValidKind reports whether kind is one of the 13 supported block kinds.
 func ValidKind(kind string) bool {
 	switch kind {
 	case KindHeading1, KindHeading2, KindHeading3, KindParagraph,
 		KindTodo, KindBullet, KindNumbered,
-		KindQuote, KindCode, KindCallout, KindDivider:
+		KindQuote, KindCode, KindCallout, KindDivider, KindPicture, KindTable:
 		return true
 	}
 	return false
@@ -654,9 +678,24 @@ func parseMarkdownLimited(raw string, limit int) []ContentBlock {
 			}
 			paraLines = append(paraLines, lines[i])
 		}
-		blocks = append(blocks, ContentBlock{Kind: KindParagraph, Text: strings.Join(paraLines, "\n")})
+		text := strings.Join(paraLines, "\n")
+		blocks = append(blocks, ContentBlock{Kind: standaloneKind(text, len(paraLines)), Text: text})
 	}
 	return blocks
+}
+
+// standaloneKind tells a picture or a table from other paragraphs. Their
+// blocks keep the Markdown as it is, so a block nobody edits is stored
+// unchanged.
+func standaloneKind(text string, lines int) string {
+	if lines == 1 {
+		if _, ok := ParsePicture(text); ok {
+			return KindPicture
+		}
+	} else if _, ok := ParseTable(text); ok {
+		return KindTable
+	}
+	return KindParagraph
 }
 
 func prefixedLine(prefix, own string) string {

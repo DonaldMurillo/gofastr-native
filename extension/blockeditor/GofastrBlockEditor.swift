@@ -8,6 +8,14 @@ struct IOSBlockEditorBridge {
     /// Saves the unsaved text of an editor that has closed.
     let leave: (String, String, String, String) -> String
     let cancel: (String) -> Void
+    /// Session, request and address. Returns the bytes of the picture, a PNG,
+    /// JPEG, GIF or WebP file, or none set when the app serves no picture for
+    /// the address.
+    var loadPicture: ((String, String, String) -> (data: Data?, none: Bool))? = nil
+    /// Session, request, file name and JPEG. Returns JSON with "ok", "address" and "alt".
+    var uploadPicture: ((String, String, String, Data) -> String)? = nil
+    /// Cancels the load or upload that the request names.
+    var cancelPicture: ((String, String) -> Void)? = nil
 }
 
 struct GofastrBlockEditorSaveResult: Decodable {
@@ -387,7 +395,7 @@ struct GofastrBlockEditorTextBase {
         let known = Set(old.map { $0.id })
         var best = 0
         var found: Int?
-        for (at, block) in next.enumerated() where block.kind != .divider && !known.contains(block.id) {
+        for (at, block) in next.enumerated() where block.kind.takesText && !known.contains(block.id) {
             let like = likeness(text, Array(block.storedText.utf16))
             if like > best || (like == best && like > 0 && abs(at - index) < abs((found ?? at) - index)) {
                 best = like
@@ -462,7 +470,7 @@ struct GofastrBlockEditorTextBase {
             }
         }
         target = min(target, next.count - 1)
-        return next.indices.filter { next[$0].kind != .divider }.min { abs($0 - target) < abs($1 - target) }
+        return next.indices.filter { next[$0].kind.takesText }.min { abs($0 - target) < abs($1 - target) }
     }
 
     /// Where a UTF-16 offset in a text is after the text around it changed.
@@ -647,6 +655,8 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     let readOnly: Bool?
     let placeholder: String?
     let saveSession: String?
+    /// The token of the Go picture session.
+    var pictureSession: String?
     let autoSave: Bool?
     let draft: GofastrBlockEditorDraft?
     let tokens: [GofastrBlockEditorToken]?
@@ -656,6 +666,12 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
     var isReadOnly: Bool { readOnly ?? false }
     var canSave: Bool { !isReadOnly && !(saveSession ?? "").isEmpty }
     var savesItself: Bool { canSave && autoSave == true }
+    /// Whether people may add pictures: the session has an uploader.
+    var canAddPictures: Bool { !isReadOnly && (pictureSession ?? "").hasPrefix("blu-") }
+
+    static func isValidPictureSession(_ session: String) -> Bool {
+        (session.hasPrefix("blp-") || session.hasPrefix("blu-")) && session.utf8.count > 4 && isSafeToken(session)
+    }
 
     static func isSafeToken(_ token: String) -> Bool {
         let utf8 = token.utf8
@@ -713,6 +729,11 @@ struct GofastrBlockEditorDocument: Decodable, Equatable {
         }
         if let session = doc.saveSession, !session.isEmpty {
             guard Self.isValidSaveSession(session) else {
+                throw MobileComponentFailure.invalidPayload
+            }
+        }
+        if let session = doc.pictureSession, !session.isEmpty {
+            guard Self.isValidPictureSession(session) else {
                 throw MobileComponentFailure.invalidPayload
             }
         }
@@ -1251,6 +1272,13 @@ enum GofastrBlockKind: String, CaseIterable {
     case code
     case callout
     case divider
+    /// A picture alone in its paragraph. Its text is its Markdown.
+    case picture
+    /// A pipe table. Its text is its Markdown.
+    case table
+
+    /// Whether a block of this kind has a text field of its own.
+    var takesText: Bool { self != .divider && self != .picture && self != .table }
 
     var menuTitle: String {
         switch self {
@@ -1265,6 +1293,8 @@ enum GofastrBlockKind: String, CaseIterable {
         case .callout:   return "Callout"
         case .code:      return "Code block"
         case .divider:   return "Divider"
+        case .picture:   return "Picture"
+        case .table:     return "Table"
         }
     }
 
@@ -1281,6 +1311,8 @@ enum GofastrBlockKind: String, CaseIterable {
         case .callout:   return "Highlighted note callout"
         case .code:      return "Monospace code snippet"
         case .divider:   return "Horizontal section rule"
+        case .picture:   return "Photo from the library or camera"
+        case .table:     return "Three by three table"
         }
     }
 
@@ -1297,6 +1329,8 @@ enum GofastrBlockKind: String, CaseIterable {
         case .callout:   return "!>"
         case .code:      return "```"
         case .divider:   return "---"
+        case .picture:   return "![]"
+        case .table:     return "|-|"
         }
     }
 
@@ -1313,6 +1347,8 @@ enum GofastrBlockKind: String, CaseIterable {
         case .callout:   return "lightbulb"
         case .code:      return "chevron.left.forwardslash.chevron.right"
         case .divider:   return "minus"
+        case .picture:   return "photo"
+        case .table:     return "tablecells"
         }
     }
 
@@ -1359,8 +1395,472 @@ struct GofastrEditorBlock: Equatable {
     }
 }
 
+// MARK: - Pictures and tables
+
+/// The codecs work on UTF-8 bytes and cut only at ASCII characters, so every
+/// language reads the same Markdown the same way.
+enum GofastrBlockBytes {
+    /// Drops ASCII spaces and tabs from both ends.
+    static func trimBlank<Bytes: Collection>(_ bytes: Bytes) -> [UInt8] where Bytes.Element == UInt8 {
+        let all = Array(bytes)
+        var start = 0
+        var end = all.count
+        while start < end, all[start] == 0x20 || all[start] == 0x09 { start += 1 }
+        while end > start, all[end - 1] == 0x20 || all[end - 1] == 0x09 { end -= 1 }
+        return Array(all[start..<end])
+    }
+
+    static func skipBlank(_ bytes: [UInt8], _ from: Int) -> Int {
+        var i = from
+        while i < bytes.count, bytes[i] == 0x20 || bytes[i] == 0x09 { i += 1 }
+        return i
+    }
+
+    static func isPunctuation(_ c: UInt8) -> Bool {
+        (c >= 0x21 && c <= 0x2F) || (c >= 0x3A && c <= 0x40) || (c >= 0x5B && c <= 0x60) || (c >= 0x7B && c <= 0x7E)
+    }
+
+    /// Drops the backslash in front of ASCII punctuation.
+    static func unescape(_ bytes: ArraySlice<UInt8>) -> String {
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var i = bytes.startIndex
+        while i < bytes.endIndex {
+            if bytes[i] == 0x5C, i + 1 < bytes.endIndex, isPunctuation(bytes[i + 1]) { i += 1 }
+            out.append(bytes[i])
+            i += 1
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// Writes text with a backslash before each special byte and a space for each control character.
+    static func escape(_ text: String, special: [UInt8], into out: inout [UInt8]) {
+        for byte in text.utf8 {
+            let c: UInt8 = byte < 0x20 || byte == 0x7F ? 0x20 : byte
+            if special.contains(c) { out.append(0x5C) }
+            out.append(c)
+        }
+    }
+}
+
+/// The parts of a picture block, with the backslash escapes of Markdown removed.
+struct GofastrBlockPicture: Equatable {
+    static let maximumAddressBytes = 2048
+    static let maximumAltBytes = 1024
+    static let maximumTitleBytes = 1024
+
+    var alt: String
+    var address: String
+    var title: String
+
+    /// Reads the Markdown of a picture that stands alone.
+    static func parse(_ text: String) -> GofastrBlockPicture? {
+        let t = GofastrBlockBytes.trimBlank(text.utf8)
+        let n = t.count
+        guard n >= 2, t[0] == 0x21, t[1] == 0x5B else { return nil }
+        var i = 2
+        var depth = 0
+        while i < n {
+            let c = t[i]
+            if c == 0x5C {
+                i += 1
+            } else if c == 0x5B {
+                depth += 1
+            } else if c == 0x5D {
+                if depth == 0 { break }
+                depth -= 1
+            } else if c < 0x20 && c != 0x09 {
+                return nil
+            }
+            i += 1
+        }
+        guard i + 1 < n, t[i + 1] == 0x28 else { return nil }
+        let alt = t[2..<i]
+        i = GofastrBlockBytes.skipBlank(t, i + 2)
+        let address: ArraySlice<UInt8>
+        if i < n, t[i] == 0x3C {
+            let start = i + 1
+            i = start
+            while i < n, t[i] != 0x3E {
+                if t[i] == 0x5C {
+                    i += 1
+                } else if t[i] == 0x3C || t[i] < 0x20 {
+                    return nil
+                }
+                i += 1
+            }
+            guard i < n else { return nil }
+            address = t[start..<i]
+            i += 1
+        } else {
+            let start = i
+            var open = 0
+            scan: while i < n {
+                let c = t[i]
+                if c == 0x5C {
+                    i += 1
+                } else if c == 0x28 {
+                    open += 1
+                } else if c == 0x29 {
+                    if open == 0 { break scan }
+                    open -= 1
+                } else if c == 0x20 || c == 0x09 {
+                    break scan
+                } else if c < 0x20 {
+                    return nil
+                }
+                i += 1
+            }
+            guard open == 0 else { return nil }
+            address = t[start..<min(i, n)]
+        }
+        let afterAddress = i
+        i = GofastrBlockBytes.skipBlank(t, i)
+        var title = t[0..<0]
+        if i < n, t[i] == 0x22 || t[i] == 0x27 || t[i] == 0x28 {
+            guard i != afterAddress else { return nil }
+            let opening = t[i]
+            let closing: UInt8 = opening == 0x28 ? 0x29 : opening
+            let start = i + 1
+            i = start
+            while i < n, t[i] != closing {
+                if t[i] == 0x5C {
+                    i += 1
+                } else if (opening == 0x28 && t[i] == 0x28) || (t[i] < 0x20 && t[i] != 0x09) {
+                    return nil
+                }
+                i += 1
+            }
+            guard i < n else { return nil }
+            title = t[start..<i]
+            i = GofastrBlockBytes.skipBlank(t, i + 1)
+        }
+        guard i == n - 1, t[i] == 0x29 else { return nil }
+        let picture = GofastrBlockPicture(
+            alt: GofastrBlockBytes.unescape(alt), address: GofastrBlockBytes.unescape(address), title: GofastrBlockBytes.unescape(title))
+        guard !picture.address.isEmpty, picture.address.utf8.count <= maximumAddressBytes,
+              picture.alt.utf8.count <= maximumAltBytes, picture.title.utf8.count <= maximumTitleBytes else { return nil }
+        return picture
+    }
+
+    /// The picture in its clean form.
+    var markdown: String {
+        var out: [UInt8] = [0x21, 0x5B]
+        GofastrBlockBytes.escape(alt, special: [0x5C, 0x5B, 0x5D], into: &out)
+        out += [0x5D, 0x28]
+        let angled = address.isEmpty || address.utf8.contains { [0x20, 0x09, 0x28, 0x29, 0x3C, 0x3E, 0x0D, 0x0A].contains($0) }
+        if angled {
+            out.append(0x3C)
+            GofastrBlockBytes.escape(address, special: [0x5C, 0x3C, 0x3E], into: &out)
+            out.append(0x3E)
+        } else {
+            GofastrBlockBytes.escape(address, special: [0x5C], into: &out)
+        }
+        if !title.isEmpty {
+            out += [0x20, 0x22]
+            GofastrBlockBytes.escape(title, special: [0x5C, 0x22], into: &out)
+            out.append(0x22)
+        }
+        out.append(0x29)
+        return String(decoding: out, as: UTF8.self)
+    }
+}
+
+/// The cells of a table block. Header, align and every row have the same length.
+struct GofastrBlockTable: Equatable {
+    static let maximumRows = 200
+    static let maximumColumns = 20
+    static let maximumCellBytes = 2048
+
+    var header: [String]
+    /// "", "left", "center" or "right" per column.
+    var align: [String]
+    var rows: [[String]]
+
+    var columns: Int { header.count }
+
+    /// Cuts a row at its pipes. A backslash keeps the character after it.
+    private static func split(_ line: ArraySlice<UInt8>) -> (cells: [String], piped: Bool) {
+        var t = GofastrBlockBytes.trimBlank(line)
+        var piped = false
+        if t.first == 0x7C {
+            t.removeFirst()
+            piped = true
+        }
+        func cell(_ raw: ArraySlice<UInt8>) -> String {
+            let trimmed = GofastrBlockBytes.trimBlank(raw)
+            var out: [UInt8] = []
+            var k = 0
+            while k < trimmed.count {
+                if trimmed[k] == 0x5C, k + 1 < trimmed.count, trimmed[k + 1] == 0x7C {
+                    out.append(0x7C)
+                    k += 2
+                } else {
+                    out.append(trimmed[k])
+                    k += 1
+                }
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
+        var cells: [String] = []
+        var start = 0
+        var i = 0
+        while i < t.count {
+            if t[i] == 0x5C {
+                i += 1
+            } else if t[i] == 0x7C {
+                cells.append(cell(t[start..<i]))
+                start = i + 1
+                piped = true
+            }
+            i += 1
+        }
+        let rest = t[start...]
+        if !GofastrBlockBytes.trimBlank(rest).isEmpty || cells.isEmpty { cells.append(cell(rest)) }
+        return (cells, piped)
+    }
+
+    private static func alignment(_ mark: String) -> String? {
+        var bytes = Array(mark.utf8)
+        let left = bytes.first == 0x3A
+        if left { bytes.removeFirst() }
+        let right = bytes.last == 0x3A
+        if right { bytes.removeLast() }
+        guard !bytes.isEmpty, bytes.allSatisfy({ $0 == 0x2D }) else { return nil }
+        return left && right ? "center" : left ? "left" : right ? "right" : ""
+    }
+
+    /// Reads the Markdown of a pipe table within the bounds.
+    static func parse(_ text: String) -> GofastrBlockTable? {
+        let lines = Array(text.utf8).split(separator: 0x0A, omittingEmptySubsequences: false)
+        guard lines.count >= 2, lines.count - 1 <= maximumRows else { return nil }
+        let head = split(lines[0])
+        let marks = split(lines[1])
+        guard head.piped, marks.piped, head.cells.count == marks.cells.count else { return nil }
+        var align: [String] = []
+        for mark in marks.cells {
+            guard let a = alignment(mark) else { return nil }
+            align.append(a)
+        }
+        var rows = lines.dropFirst(2).map { split($0).cells }
+        let width = max(head.cells.count, rows.map { $0.count }.max() ?? 0)
+        guard width <= maximumColumns else { return nil }
+        func pad(_ row: [String]) -> [String] { row + Array(repeating: "", count: width - row.count) }
+        let header = pad(head.cells)
+        rows = rows.map(pad)
+        guard ([header] + rows).allSatisfy({ row in row.allSatisfy { $0.utf8.count <= maximumCellBytes } }) else { return nil }
+        return GofastrBlockTable(header: header, align: pad(align), rows: rows)
+    }
+
+    /// The table in its clean form.
+    var markdown: String {
+        let width = max(header.count, rows.map { $0.count }.max() ?? 0)
+        guard width > 0 else { return "" }
+        func line(_ cells: [String]) -> [UInt8] {
+            var out: [UInt8] = [0x7C]
+            for i in 0..<width {
+                out.append(0x20)
+                if i < cells.count {
+                    // A cell stands on one line. A pipe behind an odd number of backslashes is escaped already.
+                    var flat: [UInt8] = []
+                    let raw = Array(cells[i].utf8)
+                    var k = 0
+                    while k < raw.count {
+                        if raw[k] == 0x0D, k + 1 < raw.count, raw[k + 1] == 0x0A { k += 1 }
+                        flat.append(raw[k] == 0x0D || raw[k] == 0x0A ? 0x20 : raw[k])
+                        k += 1
+                    }
+                    var slashes = 0
+                    for c in GofastrBlockBytes.trimBlank(flat) {
+                        if c == 0x7C && slashes % 2 == 0 { out.append(0x5C) }
+                        slashes = c == 0x5C ? slashes + 1 : 0
+                        out.append(c)
+                    }
+                }
+                out += [0x20, 0x7C]
+            }
+            return out
+        }
+        var out = line(header)
+        out += [0x0A, 0x7C]
+        for i in 0..<width {
+            let a = i < align.count ? align[i] : ""
+            out += Array((" " + (a == "left" ? ":---" : a == "center" ? ":---:" : a == "right" ? "---:" : "---") + " |").utf8)
+        }
+        for row in rows {
+            out.append(0x0A)
+            out += line(row)
+        }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    /// The Markdown of the empty table a person inserts: three columns, a header and two rows.
+    static var empty: String {
+        let blank = ["", "", ""]
+        return GofastrBlockTable(header: blank, align: blank, rows: [blank, blank]).markdown
+    }
+
+    /// The text of a cell. Row 0 is the header.
+    func cell(_ row: Int, _ column: Int) -> String {
+        row == 0 ? header[column] : rows[row - 1][column]
+    }
+
+    mutating func setCell(_ row: Int, _ column: Int, _ text: String) {
+        if row == 0 { header[column] = text } else { rows[row - 1][column] = text }
+    }
+
+    mutating func addRow(at index: Int) -> Bool {
+        guard rows.count + 1 < Self.maximumRows else { return false }
+        rows.insert(Array(repeating: "", count: columns), at: max(0, min(index, rows.count)))
+        return true
+    }
+
+    mutating func deleteRow(_ row: Int) -> Bool {
+        guard row >= 1, row <= rows.count else { return false }
+        rows.remove(at: row - 1)
+        return true
+    }
+
+    mutating func addColumn(at index: Int) -> Bool {
+        guard columns < Self.maximumColumns else { return false }
+        let to = max(0, min(index, columns))
+        header.insert("", at: to)
+        align.insert("", at: to)
+        for r in rows.indices { rows[r].insert("", at: to) }
+        return true
+    }
+
+    mutating func deleteColumn(_ column: Int) -> Bool {
+        guard columns > 1, column >= 0, column < columns else { return false }
+        header.remove(at: column)
+        align.remove(at: column)
+        for r in rows.indices { rows[r].remove(at: column) }
+        return true
+    }
+
+    /// What a screen reader says for a cell: its place and the name of its column.
+    func cellLabel(_ row: Int, _ column: Int) -> String {
+        if row == 0 { return "Column \(column + 1) header" }
+        let name = header[column]
+        return "Row \(row + 1), column \(column + 1)" + (name.isEmpty ? "" : ", \(name)")
+    }
+}
+
+/// Which pictures stay in memory. Those on screen always do. Of the others
+/// the ones used longest ago go first once more than maxCount or maxBytes are
+/// kept.
+struct GofastrPictureMemory<Value> {
+    let maxCount: Int
+    let maxBytes: Int
+    private var order: [String] = []
+    private var kept: [String: (value: Value, bytes: Int)] = [:]
+    private(set) var bytes = 0
+
+    init(maxCount: Int, maxBytes: Int) {
+        self.maxCount = maxCount
+        self.maxBytes = maxBytes
+    }
+
+    var count: Int { kept.count }
+
+    func peek(_ address: String) -> Value? { kept[address]?.value }
+
+    /// Returns a picture and notes that it was used.
+    mutating func get(_ address: String) -> Value? {
+        guard let found = kept[address] else { return nil }
+        order.removeAll { $0 == address }
+        order.append(address)
+        return found.value
+    }
+
+    /// Keeps a picture and returns the addresses dropped to make room.
+    mutating func put(_ address: String, _ value: Value, bytes size: Int, onScreen: Set<String>) -> [String] {
+        remove(address)
+        kept[address] = (value, size)
+        order.append(address)
+        bytes += size
+        return trim(onScreen: onScreen)
+    }
+
+    mutating func trim(onScreen: Set<String>) -> [String] {
+        var dropped: [String] = []
+        for address in order {
+            if kept.count <= maxCount && bytes <= maxBytes { break }
+            if onScreen.contains(address) { continue }
+            remove(address)
+            dropped.append(address)
+        }
+        return dropped
+    }
+
+    mutating func remove(_ address: String) {
+        guard let found = kept.removeValue(forKey: address) else { return }
+        bytes -= found.bytes
+        order.removeAll { $0 == address }
+    }
+
+    mutating func clear() {
+        kept.removeAll()
+        order.removeAll()
+        bytes = 0
+    }
+}
+
+/// Bounds and names for the pictures an editor loads and adds.
+enum GofastrBlockPictureRules {
+    /// Either edge of a picture someone adds, and the bytes of its JPEG.
+    static let maximumUploadDimension = 2048
+    static let maximumUploadBytes = 4 * 1024 * 1024
+    /// A picked file is read only below this size.
+    static let maximumSourceBytes = 40 * 1024 * 1024
+    /// Either edge of a picture as it is decoded for the screen.
+    static let maximumShownDimension = 2048
+    /// Pictures that load at once, and what stays in memory when off screen.
+    static let maximumLoads = 4
+    static let maximumKept = 24
+    static let maximumBytesKept = 48 * 1024 * 1024
+
+    /// The size of a picture shrunk to fit limit on its longer edge. It is never enlarged.
+    static func fit(width: Int, height: Int, within limit: Int) -> (width: Int, height: Int) {
+        let longer = max(width, height)
+        guard longer > limit, longer > 0 else { return (max(1, width), max(1, height)) }
+        let scale = Double(limit) / Double(longer)
+        return (max(1, Int((Double(width) * scale).rounded())), max(1, Int((Double(height) * scale).rounded())))
+    }
+
+    /// A plain file name ending in ".jpg" for a picked picture.
+    static func name(_ raw: String?) -> String {
+        var stem = raw ?? ""
+        if let dot = stem.lastIndex(of: ".") { stem = String(stem[..<dot]) }
+        // At most 80 characters and 200 bytes, so the name fits the bound Go checks.
+        var kept = ""
+        for scalar in stem.unicodeScalars.prefix(80) {
+            let plain = scalar.value < 0x20 || scalar.value == 0x7F || scalar == "/" || scalar == "\\" || scalar == ":"
+            let next = plain ? " " : String(Character(scalar))
+            if kept.utf8.count + next.utf8.count > 200 { break }
+            kept += next
+        }
+        let cleaned = kept.trimmingCharacters(in: .whitespaces)
+        return (cleaned.isEmpty || cleaned.hasPrefix(".") ? "picture" : cleaned) + ".jpg"
+    }
+
+    /// Reads Go's answer to an upload: the address and the alt text, or nil when the picture was not added.
+    static func uploaded(_ answer: String) -> (address: String, alt: String)? {
+        guard let object = try? JSONSerialization.jsonObject(with: Data(answer.utf8)) as? [String: Any],
+              object["ok"] as? Bool == true, let address = object["address"] as? String,
+              !address.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+        return (address, object["alt"] as? String ?? "")
+    }
+}
+
 enum GofastrBlockMarkdown {
     static let maximumBlocks = 2000
+
+    /// A picture or a table keeps its Markdown as its text, so a block nobody edits is stored unchanged.
+    static func standaloneKind(_ text: String, lines: Int) -> GofastrBlockKind {
+        if lines == 1 { return GofastrBlockPicture.parse(text) != nil ? .picture : .paragraph }
+        return GofastrBlockTable.parse(text) != nil ? .table : .paragraph
+    }
 
     static func parse(_ raw: String, ensureNonEmpty: Bool = false, maxBlocks: Int = maximumBlocks) -> [GofastrEditorBlock] {
         let normalized = raw
@@ -1488,7 +1988,8 @@ enum GofastrBlockMarkdown {
                 paraLines.append(next)
                 i += 1
             }
-            blocks.append(GofastrEditorBlock(kind: .paragraph, text: paraLines.joined(separator: "\n")))
+            let paraText = paraLines.joined(separator: "\n")
+            blocks.append(GofastrEditorBlock(kind: standaloneKind(paraText, lines: paraLines.count), text: paraText))
         }
 
         if ensureNonEmpty && blocks.isEmpty {
@@ -1511,7 +2012,7 @@ enum GofastrBlockMarkdown {
             let own = block.storedText
             let rendered: String
             switch block.kind {
-            case .paragraph:
+            case .paragraph, .picture, .table:
                 if own.isEmpty {
                     continue
                 }
@@ -1675,7 +2176,10 @@ enum GofastrBlockMarkdown {
 // MARK: - UIKit Component Adapter
 
 #if canImport(UIKit)
+import ImageIO
+import PhotosUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Keeps the app running until a save ends.
 private final class GofastrBlockEditorBackgroundTask {
@@ -1727,7 +2231,7 @@ private enum GofastrInlineStyler {
         case .heading3: return UIFont.systemFont(ofSize: 17, weight: .semibold)
         case .code:     return UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
         case .quote:    return UIFont.italicSystemFont(ofSize: 15.5)
-        case .paragraph, .todo, .bullet, .numbered, .callout, .divider:
+        case .paragraph, .todo, .bullet, .numbered, .callout, .divider, .picture, .table:
             return UIFont.systemFont(ofSize: 16, weight: .regular)
         }
     }
@@ -1946,7 +2450,28 @@ private final class GofastrBorderedContainerView: UIView {
 private final class GofastrBlockTextView: UITextView {
     var onBackspaceAtStart: (() -> Void)?
     var onAtomicTokenDelete: ((NSRange) -> Bool)?
+    /// Takes a picture from the clipboard. It returns whether it added it.
+    var onPastePicture: ((UIImage) -> Bool)?
+    /// Whether the document takes pictures now.
+    var canPastePicture: (() -> Bool)?
     private let placeholderLabel = UILabel()
+
+    /// A picture on the clipboard that the document takes, unless text came with it.
+    private var hasPictureToPaste: Bool {
+        canPastePicture?() == true && UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings
+    }
+
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(paste(_:)) && hasPictureToPaste { return true }
+        return super.canPerformAction(action, withSender: sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        if hasPictureToPaste, let image = UIPasteboard.general.image, onPastePicture?(image) == true {
+            return
+        }
+        super.paste(sender)
+    }
 
     var placeholderText: String? {
         didSet {
@@ -2012,8 +2537,11 @@ private final class GofastrSlashMenuController: UIViewController {
     private let onSelect: (GofastrBlockKind) -> Void
     private let onCancel: () -> Void
     private var didComplete = false
+    /// Kinds that are inserted and never turned into: a table, and a picture when the app takes pictures.
+    private let insertKinds: [GofastrBlockKind]
 
-    init(currentKind: GofastrBlockKind, onSelect: @escaping (GofastrBlockKind) -> Void, onCancel: @escaping () -> Void) {
+    init(currentKind: GofastrBlockKind, insertKinds: [GofastrBlockKind] = [], onSelect: @escaping (GofastrBlockKind) -> Void, onCancel: @escaping () -> Void) {
+        self.insertKinds = insertKinds
         self.currentKind = currentKind
         self.onSelect = onSelect
         self.onCancel = onCancel
@@ -2095,7 +2623,7 @@ private final class GofastrSlashMenuController: UIViewController {
             .heading1, .heading2, .heading3, .todo, .bullet, .numbered,
             .quote, .callout, .code, .divider, .paragraph
         ]
-        for kind in order {
+        for kind in order + insertKinds {
             list.addArrangedSubview(makeOptionRow(kind: kind))
         }
     }
@@ -2874,6 +3402,789 @@ private final class GofastrBlockEditorToolbar: UIInputView {
     }
 }
 
+// MARK: - Picture and table blocks
+
+/// Decodes pictures off the main thread, no larger than they are shown.
+private enum GofastrPictureCodec {
+    /// Decodes bytes the right way up, at most limit pixels on either edge.
+    static func decode(_ data: Data, limit: Int) -> UIImage? {
+        let lazy = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, lazy) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, limit)
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
+
+    /// Turns a picked photo the right way up, shrinks it and writes it as a
+    /// JPEG without the data a camera adds, such as the place.
+    static func prepare(_ data: Data) -> (jpeg: Data, image: UIImage)? {
+        guard data.count <= GofastrBlockPictureRules.maximumSourceBytes,
+              let decoded = decode(data, limit: GofastrBlockPictureRules.maximumUploadDimension),
+              let pixels = decoded.cgImage, pixels.width > 0, pixels.height > 0 else { return nil }
+        let size = CGSize(width: pixels.width, height: pixels.height)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        // JPEG has no see-through parts, so the picture is drawn on white.
+        format.opaque = true
+        let flat = UIGraphicsImageRenderer(size: size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+            decoded.draw(in: CGRect(origin: .zero, size: size))
+        }
+        let qualities: [CGFloat] = [0.86, 0.7, 0.5]
+        for quality in qualities {
+            if let jpeg = flat.jpegData(compressionQuality: quality), jpeg.count <= GofastrBlockPictureRules.maximumUploadBytes {
+                return (jpeg, flat)
+            }
+        }
+        return nil
+    }
+
+    static func bytes(of image: UIImage) -> Int {
+        guard let pixels = image.cgImage else { return 0 }
+        return pixels.bytesPerRow * pixels.height
+    }
+}
+
+/// A picture someone is adding.
+private final class GofastrPictureUpload {
+    var state = "uploading"
+    var preview: UIImage?
+    var jpeg: Data?
+    var source: Data?
+    /// A picture from the clipboard that has no bytes yet.
+    var pasted: UIImage?
+    var name = "picture.jpg"
+    var request = ""
+    private let lock = NSLock()
+    private var isEnded = false
+
+    /// Set when the person cancels, so a picture that is still being prepared is not sent.
+    var ended: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return isEnded
+        }
+        set {
+            lock.lock()
+            isEnded = newValue
+            lock.unlock()
+        }
+    }
+}
+
+private func gofastrBlockChip(_ title: String, label: String, identifier: String, action: @escaping () -> Void) -> UIButton {
+    var config = UIButton.Configuration.tinted()
+    config.title = title
+    config.cornerStyle = .capsule
+    config.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 11, bottom: 7, trailing: 11)
+    config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+        var out = incoming
+        out.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        return out
+    }
+    let button = UIButton(configuration: config)
+    button.accessibilityLabel = label
+    button.accessibilityIdentifier = identifier
+    button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+    return button
+}
+
+/// A row of small buttons that scrolls sideways when it does not fit.
+private final class GofastrBlockActionBar: UIView {
+    private let scroll = UIScrollView()
+    private let stack = UIStackView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.spacing = 6
+        stack.alignment = .center
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        scroll.addSubview(stack)
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 34)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func add(_ button: UIButton) {
+        stack.addArrangedSubview(button)
+    }
+}
+
+/// What a picture block shows.
+private struct GofastrPictureBlockState {
+    var image: UIImage?
+    /// ready, idle, loading, failed, none, uploading or refused.
+    var status = "none"
+    var alt = ""
+    /// The size of the picture in pixels, once known.
+    var size: CGSize?
+    var editable = false
+    var hasPicture = false
+    var canReplace = false
+    var canMoveUp = false
+    var canMoveDown = false
+}
+
+private final class GofastrPictureBlockView: UIView {
+    var onOpen: (() -> Void)?
+    var onRetry: (() -> Void)?
+    var onStop: (() -> Void)?
+    var onAlt: (() -> Void)?
+    var onReplace: (() -> Void)?
+    var onMove: ((Int) -> Void)?
+    var onDelete: (() -> Void)?
+    /// Called when the view may have come on screen.
+    var onLayout: (() -> Void)?
+
+    private let frameView = UIControl()
+    private let imageView = UIImageView()
+    private let noteLabel = UILabel()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let bar = GofastrBlockActionBar()
+    private var frameWidth: NSLayoutConstraint!
+    private var frameHeight: NSLayoutConstraint!
+    private var state = GofastrPictureBlockState()
+    private var retryButton: UIButton!
+    private var cancelButton: UIButton!
+    private var removeButton: UIButton!
+    private var altButton: UIButton!
+    private var replaceButton: UIButton!
+    private var upButton: UIButton!
+    private var downButton: UIButton!
+    private var deleteButton: UIButton!
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        frameView.translatesAutoresizingMaskIntoConstraints = false
+        frameView.backgroundColor = .secondarySystemFill
+        frameView.layer.cornerRadius = 10
+        frameView.layer.cornerCurve = .continuous
+        frameView.clipsToBounds = true
+        frameView.isAccessibilityElement = true
+        frameView.accessibilityIdentifier = "gofastr.blockeditor.picture"
+        frameView.addAction(UIAction { [weak self] _ in self?.onOpen?() }, for: .touchUpInside)
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = false
+        noteLabel.translatesAutoresizingMaskIntoConstraints = false
+        noteLabel.font = GofastrInlineStyler.baseFont(for: .paragraph).withSize(14.5)
+        noteLabel.textColor = .secondaryLabel
+        noteLabel.numberOfLines = 0
+        noteLabel.textAlignment = .center
+        noteLabel.isUserInteractionEnabled = false
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.hidesWhenStopped = true
+        spinner.isUserInteractionEnabled = false
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(frameView)
+        frameView.addSubview(imageView)
+        frameView.addSubview(noteLabel)
+        frameView.addSubview(spinner)
+        addSubview(bar)
+
+        retryButton = gofastrBlockChip("Try again", label: "Try again", identifier: "gofastr.blockeditor.picture.retry") { [weak self] in self?.onRetry?() }
+        cancelButton = gofastrBlockChip("Cancel", label: "Cancel adding picture", identifier: "gofastr.blockeditor.picture.cancel") { [weak self] in self?.onStop?() }
+        removeButton = gofastrBlockChip("Remove", label: "Remove picture", identifier: "gofastr.blockeditor.picture.remove") { [weak self] in self?.onStop?() }
+        altButton = gofastrBlockChip("Alt text", label: "Edit alt text", identifier: "gofastr.blockeditor.picture.alt") { [weak self] in self?.onAlt?() }
+        replaceButton = gofastrBlockChip("Replace", label: "Replace picture", identifier: "gofastr.blockeditor.picture.replace") { [weak self] in self?.onReplace?() }
+        upButton = gofastrBlockChip("\u{2191}", label: "Move picture up", identifier: "gofastr.blockeditor.picture.up") { [weak self] in self?.onMove?(-1) }
+        downButton = gofastrBlockChip("\u{2193}", label: "Move picture down", identifier: "gofastr.blockeditor.picture.down") { [weak self] in self?.onMove?(1) }
+        deleteButton = gofastrBlockChip("Delete", label: "Delete picture", identifier: "gofastr.blockeditor.picture.delete") { [weak self] in self?.onDelete?() }
+        for button in [retryButton, cancelButton, removeButton, altButton, replaceButton, upButton, downButton, deleteButton] {
+            if let button { bar.add(button) }
+        }
+
+        frameWidth = frameView.widthAnchor.constraint(equalToConstant: 100)
+        frameWidth.priority = UILayoutPriority(999)
+        frameHeight = frameView.heightAnchor.constraint(equalToConstant: 100)
+        frameHeight.priority = UILayoutPriority(999)
+        NSLayoutConstraint.activate([
+            frameView.topAnchor.constraint(equalTo: topAnchor),
+            frameView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            frameView.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            frameWidth,
+            frameHeight,
+            imageView.topAnchor.constraint(equalTo: frameView.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: frameView.bottomAnchor),
+            imageView.leadingAnchor.constraint(equalTo: frameView.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: frameView.trailingAnchor),
+            noteLabel.centerYAnchor.constraint(equalTo: frameView.centerYAnchor),
+            noteLabel.leadingAnchor.constraint(equalTo: frameView.leadingAnchor, constant: 12),
+            noteLabel.trailingAnchor.constraint(equalTo: frameView.trailingAnchor, constant: -12),
+            spinner.centerXAnchor.constraint(equalTo: frameView.centerXAnchor),
+            spinner.bottomAnchor.constraint(equalTo: frameView.bottomAnchor, constant: -10),
+            bar.topAnchor.constraint(equalTo: frameView.bottomAnchor, constant: 6),
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    func show(_ next: GofastrPictureBlockState) {
+        state = next
+        imageView.image = next.image
+        imageView.isHidden = next.image == nil
+        imageView.alpha = next.status == "uploading" ? 0.55 : 1
+        var text = ""
+        switch next.status {
+        case "failed": text = "Picture could not be loaded"
+        case "refused": text = "Picture could not be added"
+        case "uploading": text = next.image == nil ? "Preparing picture\u{2026}" : ""
+        case "loading", "idle": text = "Loading picture\u{2026}"
+        case "none": text = next.alt.isEmpty ? "Picture without description" : next.alt
+        default: text = ""
+        }
+        noteLabel.text = text
+        noteLabel.isHidden = text.isEmpty
+        noteLabel.backgroundColor = next.image != nil && !text.isEmpty ? UIColor.systemBackground.withAlphaComponent(0.85) : .clear
+        if next.status == "uploading" { spinner.startAnimating() } else { spinner.stopAnimating() }
+
+        let opens = next.status == "ready"
+        let described = next.alt.isEmpty ? "no description" : next.alt
+        let said = text.isEmpty || text == next.alt ? "" : ", " + text.replacingOccurrences(of: "\u{2026}", with: "").lowercased()
+        frameView.accessibilityLabel = opens ? described : "Picture: \(described)\(said)"
+        frameView.accessibilityTraits = opens ? [.image, .button] : [.image]
+        frameView.accessibilityHint = opens ? "Opens the picture" : nil
+
+        let failed = next.status == "failed" || next.status == "refused"
+        let adding = next.status == "uploading" || next.status == "refused"
+        let edits = next.editable && next.hasPicture && !adding
+        retryButton.isHidden = !failed
+        cancelButton.isHidden = next.status != "uploading"
+        removeButton.isHidden = next.status != "refused"
+        altButton.isHidden = !edits
+        replaceButton.isHidden = !(edits && next.canReplace)
+        upButton.isHidden = !next.editable
+        downButton.isHidden = !next.editable
+        deleteButton.isHidden = !next.editable || adding
+        upButton.isEnabled = next.canMoveUp
+        downButton.isEnabled = next.canMoveDown
+        bar.isHidden = !next.editable && !failed
+        setNeedsLayout()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { onLayout?() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let available = bounds.width
+        guard available > 0 else { return }
+        // About the right size before the picture is there, so the text below does not jump.
+        var width = available
+        var height = available * 9 / 16
+        if state.status == "none" {
+            height = max(44, noteLabel.sizeThatFits(CGSize(width: available - 24, height: .greatestFiniteMagnitude)).height + 20)
+        } else if let size = state.size, size.width > 0, size.height > 0 {
+            let scale = max(1, window?.screen.scale ?? traitCollection.displayScale)
+            // A small picture is not blown up to the width of the page.
+            width = min(available, max(48, size.width / scale))
+            height = width * size.height / size.width
+        }
+        let limit = (window?.bounds.height ?? 800) * 0.8
+        if height > limit {
+            if let size = state.size, size.height > 0, state.status != "none" { width = max(1, limit * size.width / size.height) }
+            height = limit
+        }
+        if abs(frameWidth.constant - width) > 0.5 { frameWidth.constant = width }
+        if abs(frameHeight.constant - height) > 0.5 { frameHeight.constant = height }
+        onLayout?()
+    }
+}
+
+/// Shows one picture large. Two fingers zoom, a double tap enlarges, and the
+/// buttons do the same without a gesture.
+private final class GofastrPictureViewerController: UIViewController, UIScrollViewDelegate {
+    private let image: UIImage
+    private let alt: String
+    private let scroll = UIScrollView()
+    private let imageView = UIImageView()
+    private var zoomOut: UIButton!
+    private var zoomIn: UIButton!
+
+    init(image: UIImage, alt: String) {
+        self.image = image
+        self.alt = alt
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .fullScreen
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.delegate = self
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 5
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        imageView.image = image
+        imageView.contentMode = .scaleAspectFit
+        imageView.translatesAutoresizingMaskIntoConstraints = false
+        imageView.isAccessibilityElement = true
+        imageView.accessibilityTraits = .image
+        imageView.accessibilityLabel = alt.isEmpty ? "Picture, no description" : alt
+        imageView.accessibilityIdentifier = "gofastr.blockeditor.viewer.picture"
+        view.addSubview(scroll)
+        scroll.addSubview(imageView)
+
+        func button(_ symbol: String, _ label: String, _ identifier: String, _ action: @escaping () -> Void) -> UIButton {
+            var config = UIButton.Configuration.filled()
+            config.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .semibold))
+            config.baseBackgroundColor = UIColor.white.withAlphaComponent(0.2)
+            config.baseForegroundColor = .white
+            config.cornerStyle = .capsule
+            let made = UIButton(configuration: config)
+            made.accessibilityLabel = label
+            made.accessibilityIdentifier = identifier
+            made.addAction(UIAction { _ in action() }, for: .touchUpInside)
+            made.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([made.widthAnchor.constraint(equalToConstant: 44), made.heightAnchor.constraint(equalToConstant: 44)])
+            return made
+        }
+        zoomOut = button("minus.magnifyingglass", "Zoom out", "gofastr.blockeditor.viewer.zoom_out") { [weak self] in self?.zoom(by: 1 / 1.5) }
+        zoomIn = button("plus.magnifyingglass", "Zoom in", "gofastr.blockeditor.viewer.zoom_in") { [weak self] in self?.zoom(by: 1.5) }
+        let close = button("xmark", "Close picture", "gofastr.blockeditor.viewer.close") { [weak self] in self?.dismiss(animated: true) }
+        let bar = UIStackView(arrangedSubviews: [zoomOut, zoomIn, close])
+        bar.axis = .horizontal
+        bar.spacing = 10
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bar)
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: view.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            imageView.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            imageView.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            imageView.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            imageView.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            imageView.widthAnchor.constraint(equalTo: scroll.frameLayoutGuide.widthAnchor),
+            imageView.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+            bar.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
+            bar.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12)
+        ])
+
+        let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        updateButtons()
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { updateButtons() }
+
+    override func accessibilityPerformEscape() -> Bool {
+        dismiss(animated: true)
+        return true
+    }
+
+    @objc private func handleDoubleTap() {
+        scroll.setZoomScale(scroll.zoomScale > 1 ? 1 : 2.5, animated: true)
+    }
+
+    private func zoom(by factor: CGFloat) {
+        scroll.setZoomScale(min(scroll.maximumZoomScale, max(scroll.minimumZoomScale, scroll.zoomScale * factor)), animated: true)
+    }
+
+    private func updateButtons() {
+        zoomOut?.isEnabled = scroll.zoomScale > scroll.minimumZoomScale + 0.01
+        zoomIn?.isEnabled = scroll.zoomScale < scroll.maximumZoomScale - 0.01
+    }
+}
+
+/// Takes the result of the photo picker and of the camera.
+private final class GofastrPicturePickerDelegate: NSObject, PHPickerViewControllerDelegate, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+    private let use: (Data, String?) -> Void
+
+    init(use: @escaping (Data, String?) -> Void) {
+        self.use = use
+    }
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+        let type = UTType.image.identifier
+        guard let provider = results.first?.itemProvider, provider.hasItemConformingToTypeIdentifier(type) else { return }
+        let name = provider.suggestedName
+        let use = self.use
+        // The bytes are read inside the callback, while the provider still has them.
+        _ = provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+            guard let data else { return }
+            DispatchQueue.main.async { use(data, name) }
+        }
+    }
+
+    func imagePickerController(_ picker: UIImagePickerController, didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+        picker.dismiss(animated: true)
+        // The photo is not saved to the library. It only goes to the app.
+        guard let image = info[.originalImage] as? UIImage, let data = image.jpegData(compressionQuality: 0.95) else { return }
+        use(data, nil)
+    }
+
+    func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+        picker.dismiss(animated: true)
+    }
+}
+
+/// A cell of a table block.
+private final class GofastrTableCellField: UITextField {
+    var row = 0
+    var column = 0
+    /// The last text of the field that was within the size of a cell.
+    var fitting = ""
+
+    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 8, dy: 6) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 8, dy: 6) }
+    override func placeholderRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 8, dy: 6) }
+}
+
+/// A table that scrolls sideways inside its block, with cells edited in place.
+private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
+    private(set) var table: GofastrBlockTable
+    /// Called with the table after every change to it.
+    var onChange: ((GofastrBlockTable) -> Void)?
+    var onMove: ((Int) -> Void)?
+    var onDelete: (() -> Void)?
+    var onFocus: (() -> Void)?
+    var onBlur: (() -> Void)?
+
+    private var editable: Bool
+    private let scroll = UIScrollView()
+    private let grid = UIStackView()
+    private let bar = GofastrBlockActionBar()
+    private var fields: [[GofastrTableCellField]] = []
+    private var active = (row: 0, column: 0)
+    private var rowAdd: UIButton!
+    private var columnAdd: UIButton!
+    private var rowDelete: UIButton!
+    private var columnDelete: UIButton!
+    private var alignButton: UIButton!
+    private var upButton: UIButton!
+    private var downButton: UIButton!
+    private var deleteButton: UIButton!
+
+    init(table: GofastrBlockTable, editable: Bool) {
+        self.table = table
+        self.editable = editable
+        super.init(frame: .zero)
+        accessibilityIdentifier = "gofastr.blockeditor.table"
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.alwaysBounceHorizontal = false
+        scroll.layer.cornerRadius = 8
+        scroll.layer.borderWidth = 0.5
+        scroll.layer.borderColor = UIColor.separator.cgColor
+        grid.axis = .vertical
+        grid.spacing = 0
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        bar.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scroll)
+        scroll.addSubview(grid)
+        addSubview(bar)
+
+        rowAdd = gofastrBlockChip("Add row", label: "Add row", identifier: "gofastr.blockeditor.table.add_row") { [weak self] in self?.addRow() }
+        columnAdd = gofastrBlockChip("Add column", label: "Add column", identifier: "gofastr.blockeditor.table.add_column") { [weak self] in self?.addColumn() }
+        rowDelete = gofastrBlockChip("Delete row", label: "Delete row", identifier: "gofastr.blockeditor.table.delete_row") { [weak self] in self?.deleteRow() }
+        columnDelete = gofastrBlockChip("Delete column", label: "Delete column", identifier: "gofastr.blockeditor.table.delete_column") { [weak self] in self?.deleteColumn() }
+        alignButton = gofastrBlockChip("Align", label: "Column alignment", identifier: "gofastr.blockeditor.table.align") {}
+        alignButton.showsMenuAsPrimaryAction = true
+        upButton = gofastrBlockChip("\u{2191}", label: "Move table up", identifier: "gofastr.blockeditor.table.up") { [weak self] in self?.onMove?(-1) }
+        downButton = gofastrBlockChip("\u{2193}", label: "Move table down", identifier: "gofastr.blockeditor.table.down") { [weak self] in self?.onMove?(1) }
+        deleteButton = gofastrBlockChip("Delete table", label: "Delete table", identifier: "gofastr.blockeditor.table.delete") { [weak self] in self?.onDelete?() }
+        for button in [rowAdd, columnAdd, rowDelete, columnDelete, alignButton, upButton, downButton, deleteButton] {
+            if let button { bar.add(button) }
+        }
+
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: topAnchor),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
+            grid.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            grid.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            grid.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            grid.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            // The table is as high as its rows and scrolls only sideways.
+            scroll.heightAnchor.constraint(equalTo: grid.heightAnchor),
+            bar.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 6),
+            bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            bar.bottomAnchor.constraint(equalTo: bottomAnchor)
+        ])
+        rebuild()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
+
+    var isEditingCell: Bool { fields.contains { $0.contains { $0.isFirstResponder } } }
+    var isComposing: Bool { fields.contains { $0.contains { $0.markedTextRange != nil } } }
+
+    /// Shows what the document says, unless someone is typing in it.
+    func update(table next: GofastrBlockTable, editable nextEditable: Bool, canMoveUp: Bool, canMoveDown: Bool) {
+        upButton.isEnabled = canMoveUp
+        downButton.isEnabled = canMoveDown
+        // The view holds what was typed. Only a table that reads differently replaces it.
+        guard next.markdown != table.markdown || nextEditable != editable else { return }
+        table = next
+        editable = nextEditable
+        rebuild()
+    }
+
+    func focusCell(_ row: Int, _ column: Int) {
+        guard editable, !fields.isEmpty else { return }
+        let r = min(max(0, row), fields.count - 1)
+        guard !fields[r].isEmpty else { return }
+        fields[r][min(max(0, column), fields[r].count - 1)].becomeFirstResponder()
+    }
+
+    private func rebuild() {
+        // A field that goes away must not write into the new shape of the table.
+        for field in fields.joined() {
+            field.delegate = nil
+            field.removeTarget(self, action: #selector(cellChanged(_:)), for: .editingChanged)
+        }
+        for row in grid.arrangedSubviews {
+            grid.removeArrangedSubview(row)
+            row.removeFromSuperview()
+        }
+        fields = []
+        let done = UIToolbar()
+        done.items = [
+            UIBarButtonItem(systemItem: .flexibleSpace),
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak self] _ in self?.endEditing(true) })
+        ]
+        done.sizeToFit()
+        for r in 0...table.rows.count {
+            let line = UIStackView()
+            line.axis = .horizontal
+            line.spacing = 0
+            var made: [GofastrTableCellField] = []
+            for c in 0..<table.columns {
+                let field = GofastrTableCellField()
+                field.row = r
+                field.column = c
+                field.text = table.cell(r, c)
+                field.fitting = table.cell(r, c)
+                field.font = r == 0 ? UIFont.systemFont(ofSize: 16, weight: .semibold) : GofastrInlineStyler.baseFont(for: .paragraph)
+                field.textColor = .label
+                field.backgroundColor = r == 0 ? .secondarySystemFill : .clear
+                field.layer.borderWidth = 0.25
+                field.layer.borderColor = UIColor.separator.cgColor
+                switch table.align[c] {
+                case "center": field.textAlignment = .center
+                case "right": field.textAlignment = .right
+                default: field.textAlignment = .natural
+                }
+                field.returnKeyType = .next
+                field.autocorrectionType = .default
+                field.delegate = self
+                field.isUserInteractionEnabled = editable
+                field.inputAccessoryView = editable ? done : nil
+                field.accessibilityLabel = table.cellLabel(r, c)
+                field.accessibilityIdentifier = "gofastr.blockeditor.table.cell.\(r).\(c)"
+                if !editable { field.accessibilityTraits = r == 0 ? [.staticText, .header] : .staticText }
+                field.addTarget(self, action: #selector(cellChanged(_:)), for: .editingChanged)
+                field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+                NSLayoutConstraint.activate([
+                    field.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+                    field.widthAnchor.constraint(lessThanOrEqualToConstant: 280),
+                    field.heightAnchor.constraint(greaterThanOrEqualToConstant: 40)
+                ])
+                line.addArrangedSubview(field)
+                made.append(field)
+            }
+            grid.addArrangedSubview(line)
+            fields.append(made)
+        }
+        // Every column is as wide as its header cell.
+        for r in fields.indices.dropFirst() {
+            for c in fields[r].indices {
+                fields[r][c].widthAnchor.constraint(equalTo: fields[0][c].widthAnchor).isActive = true
+            }
+        }
+        accessibilityLabel = nil
+        scroll.accessibilityLabel = "Table with \(table.rows.count + 1) rows and \(table.columns) columns"
+        bar.isHidden = !editable
+        refreshActions()
+    }
+
+    private func place() -> (row: Int, column: Int) {
+        (min(active.row, table.rows.count), min(active.column, table.columns - 1))
+    }
+
+    private func refreshActions() {
+        let at = place()
+        rowAdd.isEnabled = table.rows.count + 1 < GofastrBlockTable.maximumRows
+        columnAdd.isEnabled = table.columns < GofastrBlockTable.maximumColumns
+        rowDelete.isEnabled = at.row > 0
+        columnDelete.isEnabled = table.columns > 1
+        rowAdd.accessibilityLabel = "Add row below row \(at.row + 1)"
+        columnAdd.accessibilityLabel = "Add column after column \(at.column + 1)"
+        rowDelete.accessibilityLabel = at.row == 0 ? "Delete row. The header row stays." : "Delete row \(at.row + 1)"
+        columnDelete.accessibilityLabel = "Delete column \(at.column + 1)"
+        alignButton.accessibilityLabel = "Column \(at.column + 1) alignment"
+        let current = table.align[at.column]
+        let choices = [("", "No alignment"), ("left", "Left"), ("center", "Center"), ("right", "Right")]
+        alignButton.menu = UIMenu(title: "Column \(at.column + 1) alignment", children: choices.map { key, title in
+            UIAction(title: title, state: key == current ? .on : .off) { [weak self] _ in self?.align(key) }
+        })
+    }
+
+    /// Redraws the table after its shape changed and says what happened.
+    private func changed(focus row: Int, _ column: Int, said: String) {
+        active = (row, column)
+        rebuild()
+        focusCell(row, column)
+        onChange?(table)
+        UIAccessibility.post(notification: .announcement, argument: "\(said). \(table.rows.count + 1) rows, \(table.columns) columns.")
+    }
+
+    private func addRow() {
+        commitEditing()
+        let at = place()
+        if table.addRow(at: at.row) { changed(focus: at.row + 1, 0, said: "Row added") }
+    }
+
+    private func addColumn() {
+        commitEditing()
+        let at = place()
+        if table.addColumn(at: at.column + 1) { changed(focus: at.row, at.column + 1, said: "Column added") }
+    }
+
+    private func deleteRow() {
+        commitEditing()
+        let at = place()
+        if table.deleteRow(at.row) { changed(focus: min(at.row, table.rows.count), at.column, said: "Row deleted") }
+    }
+
+    private func deleteColumn() {
+        commitEditing()
+        let at = place()
+        if table.deleteColumn(at.column) { changed(focus: at.row, min(at.column, table.columns - 1), said: "Column deleted") }
+    }
+
+    private func align(_ key: String) {
+        commitEditing()
+        let at = place()
+        table.align[at.column] = key
+        changed(focus: at.row, at.column, said: "Column \(at.column + 1) alignment changed")
+    }
+
+    @objc private func cellChanged(_ sender: UITextField) {
+        store(sender, final: sender.markedTextRange == nil)
+    }
+
+    /// Stores what a field shows, text that is still being composed included,
+    /// so nothing typed is lost when the table is redrawn or the editor closes.
+    /// Only text that is final is held to the size of a cell.
+    private func store(_ sender: UITextField, final: Bool) {
+        guard let field = sender as? GofastrTableCellField,
+              field.row <= table.rows.count, field.column < table.columns else { return }
+        var text = (field.text ?? "").replacingOccurrences(of: "\n", with: " ")
+        if text.utf8.count <= GofastrBlockTable.maximumCellBytes {
+            field.fitting = text
+        } else if final {
+            // A cell over the limit goes back to the last text that fit.
+            text = field.fitting
+            field.text = text
+        }
+        guard text != table.cell(field.row, field.column) else { return }
+        table.setCell(field.row, field.column, text)
+        if field.row == 0 {
+            for r in fields.indices.dropFirst() { fields[r][field.column].accessibilityLabel = table.cellLabel(r, field.column) }
+        }
+        onChange?(table)
+    }
+
+    /// Moves the focus to the cell before or after. Past the last cell is a new row.
+    private func move(from field: GofastrTableCellField, by step: Int) {
+        let next = field.row * table.columns + field.column + step
+        // Shift+Tab in the first cell stays there.
+        guard next >= 0 else { return }
+        if next >= fields.count * table.columns {
+            commitEditing()
+            if table.addRow(at: table.rows.count) { changed(focus: table.rows.count, 0, said: "Row added") }
+            return
+        }
+        fields[next / table.columns][next % table.columns].becomeFirstResponder()
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) {
+        guard let field = textField as? GofastrTableCellField else { return }
+        active = (field.row, field.column)
+        refreshActions()
+        onFocus?()
+    }
+
+    func textFieldDidEndEditing(_ textField: UITextField) {
+        // A composition that ended with the focus is text now.
+        store(textField, final: true)
+        onBlur?()
+    }
+
+    /// Takes over what the focused cell shows before the table changes shape or the editor closes.
+    func commitEditing() {
+        if let field = editingField() { store(field, final: true) }
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        if let field = textField as? GofastrTableCellField { move(from: field, by: 1) }
+        return false
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        let next = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(nextCell))
+        let previous = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(previousCell))
+        // Tab moves between cells before the system moves the focus elsewhere.
+        next.wantsPriorityOverSystemBehavior = true
+        previous.wantsPriorityOverSystemBehavior = true
+        return [next, previous]
+    }
+
+    private func editingField() -> GofastrTableCellField? {
+        for row in fields {
+            if let field = row.first(where: { $0.isFirstResponder }) { return field }
+        }
+        return nil
+    }
+
+    @objc private func nextCell() {
+        if let field = editingField() { move(from: field, by: 1) }
+    }
+
+    @objc private func previousCell() {
+        if let field = editingField() { move(from: field, by: -1) }
+    }
+}
+
 private final class GofastrBlockRowView: UIView {
     let blockID: UUID
     private(set) var kind: GofastrBlockKind
@@ -2891,6 +4202,10 @@ private final class GofastrBlockRowView: UIView {
     private var onBackspaceAtStart: () -> Void
     private var onAtomicTokenDelete: (NSRange) -> Bool
     private let tokens: () -> [GofastrBlockEditorToken]
+    private let onPastePicture: (UIImage) -> Bool
+    private let canPastePicture: () -> Bool
+    /// The view of a picture or table block.
+    private let customContent: (GofastrEditorBlock) -> UIView?
 
     init(
         block: GofastrEditorBlock,
@@ -2904,9 +4219,15 @@ private final class GofastrBlockRowView: UIView {
         onDeleteDivider: @escaping () -> Void,
         onBackspaceAtStart: @escaping () -> Void,
         onAtomicTokenDelete: @escaping (NSRange) -> Bool,
-        tokens: @escaping () -> [GofastrBlockEditorToken]
+        tokens: @escaping () -> [GofastrBlockEditorToken],
+        onPastePicture: @escaping (UIImage) -> Bool = { _ in false },
+        canPastePicture: @escaping () -> Bool = { false },
+        customContent: @escaping (GofastrEditorBlock) -> UIView? = { _ in nil }
     ) {
         self.tokens = tokens
+        self.onPastePicture = onPastePicture
+        self.canPastePicture = canPastePicture
+        self.customContent = customContent
         self.blockID = block.id
         self.kind = block.kind
         self.onToggleCheck = onToggleCheck
@@ -2961,6 +4282,32 @@ private final class GofastrBlockRowView: UIView {
             return
         }
 
+        if !block.kind.takesText {
+            // A picture or a table brings its own view.
+            if cardView.superview != nil {
+                cardView.removeFromSuperview()
+            }
+            cardTopConstraint = nil
+            cardBottomConstraint = nil
+            textView = nil
+            for sub in subviews {
+                sub.removeFromSuperview()
+            }
+            if let content = customContent(block) {
+                content.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(content)
+                dynamicConstraints = [
+                    content.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+                    content.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+                    content.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    content.trailingAnchor.constraint(equalTo: trailingAnchor)
+                ]
+                NSLayoutConstraint.activate(dynamicConstraints)
+            }
+            invalidateIntrinsicContentSize()
+            return
+        }
+
         if cardView.superview !== self {
             for sub in subviews {
                 sub.removeFromSuperview()
@@ -3007,6 +4354,8 @@ private final class GofastrBlockRowView: UIView {
         tv.inputAccessoryView = editable ? toolbar : nil
         tv.onBackspaceAtStart = onBackspaceAtStart
         tv.onAtomicTokenDelete = onAtomicTokenDelete
+        tv.onPastePicture = editable ? onPastePicture : nil
+        tv.canPastePicture = editable ? canPastePicture : nil
         tv.accessibilityIdentifier = "gofastr.blockeditor.block.\(block.kind.rawValue)"
         tv.accessibilityLabel = block.kind.menuTitle
         if block.kind == .heading1 || block.kind == .heading2 || block.kind == .heading3 {
@@ -3194,7 +4543,7 @@ private final class GofastrBlockRowView: UIView {
                 tv.bottomAnchor.constraint(equalTo: cardView.bottomAnchor, constant: -11)
             ]
 
-        case .divider:
+        case .divider, .picture, .table:
             break
         }
 
@@ -3340,7 +4689,7 @@ private final class GofastrBlockRowView: UIView {
         case .callout:   return "Write a callout note…"
         case .code:      return "Paste or type code…"
         case .paragraph: return (customParagraphPlaceholder?.isEmpty == false) ? customParagraphPlaceholder! : "Type '/' for commands…"
-        case .divider:   return ""
+        case .divider, .picture, .table: return ""
         }
     }
 }
@@ -3391,6 +4740,25 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private var caretWasShown = false
     private var isKeepingCaret = false
     private var renderedCustomActions: [GofastrBlockToolbarAction] = []
+    private var pictureViews: [UUID: GofastrPictureBlockView] = [:]
+    private var tableViews: [UUID: GofastrTableBlockView] = [:]
+    private var pictureMemory = GofastrPictureMemory<UIImage>(
+        maxCount: GofastrBlockPictureRules.maximumKept, maxBytes: GofastrBlockPictureRules.maximumBytesKept)
+    /// Addresses that are loading, failed or have no picture. A loaded one is in pictureMemory.
+    private var pictureStates: [String: String] = [:]
+    private var pictureRequests: [String: String] = [:]
+    private var pictureSizes: [String: CGSize] = [:]
+    private var pictureQueue: [String] = []
+    private var nearAddresses: Set<String> = []
+    private var pictureLoads = 0
+    private var pictureGeneration = 0
+    private var requestCounter = 0
+    private var uploads: [UUID: GofastrPictureUpload] = [:]
+    private var visibleCheckPending = false
+    private var pictureScrollWatch: NSKeyValueObservation?
+    private weak var watchedPictureScroll: UIScrollView?
+    private weak var pictureViewer: GofastrPictureViewerController?
+    private var picturePicker: GofastrPicturePickerDelegate?
 
     var view: UIView { root }
 
@@ -3501,6 +4869,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func isComposing() -> Bool {
         ([titleView] + rowViews.values.compactMap { $0.textView }).contains { $0.markedTextRange != nil }
+            || tableViews.values.contains { $0.isComposing }
     }
 
     func update(payload: String, emit: @escaping (String) -> Void) throws {
@@ -3512,6 +4881,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
         let modeChanged = next.isReadOnly != document.isReadOnly
         let sessionChanged = (next.saveSession ?? "") != (document.saveSession ?? "")
+        if !sameDocument || modeChanged { tableViews.values.forEach { $0.commitEditing() } }
 
         if !sameDocument || modeChanged || (next.saveSession ?? "").isEmpty {
             leaveText()
@@ -3519,7 +4889,12 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             owesSave = true
         }
         autoSave.retry()
+        // Leaving a document, or losing the right to add to it, ends what is being sent.
+        let previousPictures = document.pictureSession ?? ""
+        let picturesChanged = (next.pictureSession ?? "") != previousPictures
         document = next
+        if !sameDocument || modeChanged || picturesChanged { cancelUploads(session: previousPictures) }
+        if !sameDocument || picturesChanged { dropPictures(session: previousPictures) }
         saveCoordinator.memory = memory
         if sessionChanged && saveCoordinator.isSaving {
             cancelInFlightSave()
@@ -3528,6 +4903,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         keepCaretInView()
 
         showText(replacing: !sameDocument || modeChanged)
+        if sameDocument && !modeChanged && picturesChanged { pruneCustomViews() }
     }
 
     /// Notes whether the cursor is on screen, so a change in the page's height
@@ -3642,7 +5018,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             rebuildBlockViews(focusID: nil)
         } else {
             let typing = next.isReadOnly ? nil : blocks.firstIndex { rowViews[$0.id]?.textView?.isFirstResponder == true }
-            replaceChangedRows(with: GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks, typing: typing))
+            replaceChangedRows(with: withUploads(GofastrBlockEditorTextBase.keep(blocks, in: nextBlocks, typing: typing)))
             // Suggestions stay open while the cursor is still behind their prefix.
             if suggesting, let idx = activeBlockIndex(), let textView = rowViews[blocks[idx].id]?.textView {
                 evaluateTriggers(for: textView, blockIndex: idx, allowSideEffects: false)
@@ -3699,11 +5075,26 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             toolbar.setBlockControlsEnabled(false)
         }
         stale.forEach { $0.removeFromSuperview() }
+        pruneCustomViews()
     }
 
     func dispose() {
         guard !disposed else { return }
+        // Text that is still being composed in a table cell is part of what is left.
+        tableViews.values.forEach { $0.commitEditing() }
         leaveText()
+        // An upload that still runs ends here: its picture is not added.
+        let pictures = document.pictureSession ?? ""
+        for upload in uploads.values {
+            upload.ended = true
+            let request = upload.request
+            if !pictures.isEmpty, !request.isEmpty, let cancel = GofastrBlockEditorComponent.bridge?.cancelPicture {
+                Self.pictureWork.async { cancel(pictures, request) }
+            }
+        }
+        uploads.removeAll()
+        dropPictures(session: pictures)
+        pictureScrollWatch = nil
         disposed = true
         NotificationCenter.default.removeObserver(self)
         saveCoordinator.dispose(bridge: GofastrBlockEditorComponent.bridge)
@@ -3764,6 +5155,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private func isActivelyEditing() -> Bool {
         if titleView.isFirstResponder { return true }
         return rowViews.values.contains { $0.textView?.isFirstResponder == true }
+            || tableViews.values.contains { $0.isEditingCell }
     }
 
     private func isDirty() -> Bool {
@@ -4109,9 +5501,551 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             onAtomicTokenDelete: { [weak self] tokenRange in
                 self?.deleteTokenRange(blockID: block.id, range: tokenRange) ?? false
             },
-            tokens: { [weak self] in self?.document.tokens ?? [] }
+            tokens: { [weak self] in self?.document.tokens ?? [] },
+            onPastePicture: { [weak self] image in self?.pastePicture(blockID: block.id, image: image) ?? false },
+            canPastePicture: { [weak self] in self?.document.canAddPictures ?? false },
+            customContent: { [weak self] current in self?.customContent(for: current) }
         )
     }
+
+    // MARK: - Pictures and tables
+
+    private static let pictureWork = DispatchQueue(label: "gofastr.blockeditor.pictures", qos: .userInitiated, attributes: .concurrent)
+
+    private func nextPictureRequest() -> String {
+        requestCounter += 1
+        return "i\(UInt64(Date().timeIntervalSince1970 * 1000))-\(requestCounter)"
+    }
+
+    private func announce(_ text: String) {
+        UIAccessibility.post(notification: .announcement, argument: text)
+    }
+
+    /// The view of a picture or table block, kept across redraws so nothing flickers.
+    private func customContent(for block: GofastrEditorBlock) -> UIView? {
+        switch block.kind {
+        case .picture:
+            let view = pictureViews[block.id] ?? makePictureView(block.id)
+            pictureViews[block.id] = view
+            showPicture(block.id)
+            return view
+        case .table:
+            guard let table = GofastrBlockTable.parse(block.text) else {
+                let label = UILabel()
+                label.numberOfLines = 0
+                label.font = UIFont.monospacedSystemFont(ofSize: 13.5, weight: .regular)
+                label.text = block.text
+                return label
+            }
+            let idx = blocks.firstIndex { $0.id == block.id }
+            let up = (idx ?? 0) > 0
+            let down = (idx ?? blocks.count) < blocks.count - 1
+            if let view = tableViews[block.id] {
+                view.update(table: table, editable: !document.isReadOnly, canMoveUp: up, canMoveDown: down)
+                return view
+            }
+            let view = GofastrTableBlockView(table: table, editable: !document.isReadOnly)
+            view.update(table: table, editable: !document.isReadOnly, canMoveUp: up, canMoveDown: down)
+            let id = block.id
+            view.onChange = { [weak self] table in
+                guard let self, !self.disposed, !self.document.isReadOnly,
+                      let at = self.blocks.firstIndex(where: { $0.id == id }) else { return }
+                self.blocks[at].text = table.markdown
+                self.updateDirtyStatus()
+            }
+            view.onMove = { [weak self] delta in self?.moveBlock(blockID: id, delta: delta) }
+            view.onDelete = { [weak self] in self?.deleteBlock(blockID: id) }
+            view.onFocus = { [weak self] in
+                guard let self else { return }
+                self.activeBlockID = nil
+                self.toolbar.setBlockControlsEnabled(false)
+                self.dismissTriggerUI(rememberDismissed: false)
+            }
+            view.onBlur = { [weak self] in self?.showWaitingText() }
+            tableViews[block.id] = view
+            return view
+        default:
+            return nil
+        }
+    }
+
+    private func makePictureView(_ id: UUID) -> GofastrPictureBlockView {
+        let view = GofastrPictureBlockView()
+        view.onLayout = { [weak self] in self?.scheduleVisibleCheck() }
+        view.onOpen = { [weak self] in self?.openPicture(id) }
+        view.onRetry = { [weak self] in self?.retryPicture(id) }
+        view.onStop = { [weak self] in
+            self?.endUpload(id, removeEmpty: true)
+            self?.announce("Picture not added")
+        }
+        view.onAlt = { [weak self] in self?.editAlt(id) }
+        view.onReplace = { [weak self] in
+            self?.pickPicture { data, name in
+                guard let self, self.blocks.contains(where: { $0.id == id }) else { return }
+                self.startUpload(id, source: data, name: name)
+            }
+        }
+        view.onMove = { [weak self] delta in self?.moveBlock(blockID: id, delta: delta) }
+        view.onDelete = { [weak self] in self?.deleteBlock(blockID: id) }
+        return view
+    }
+
+    /// Forgets the views of blocks that are gone.
+    private func pruneCustomViews() {
+        let pictures = Set(blocks.filter { $0.kind == .picture }.map { $0.id })
+        let tables = Set(blocks.filter { $0.kind == .table }.map { $0.id })
+        pictureViews = pictureViews.filter { pictures.contains($0.key) }
+        tableViews = tableViews.filter { tables.contains($0.key) }
+        for (index, block) in blocks.enumerated() {
+            if block.kind == .picture { showPicture(block.id) }
+            if block.kind == .table, let table = GofastrBlockTable.parse(block.text) {
+                tableViews[block.id]?.update(
+                    table: table, editable: !document.isReadOnly, canMoveUp: index > 0, canMoveDown: index < blocks.count - 1)
+            }
+        }
+        scheduleVisibleCheck()
+    }
+
+    private func showPicture(_ id: UUID) {
+        guard let view = pictureViews[id], let idx = blocks.firstIndex(where: { $0.id == id }) else { return }
+        let picture = GofastrBlockPicture.parse(blocks[idx].text)
+        let upload = uploads[id]
+        let address = picture?.address ?? ""
+        var state = GofastrPictureBlockState()
+        state.alt = picture?.alt ?? ""
+        state.editable = !document.isReadOnly
+        state.hasPicture = picture != nil
+        state.canReplace = document.canAddPictures
+        state.canMoveUp = idx > 0
+        state.canMoveDown = idx < blocks.count - 1
+        state.image = upload?.preview ?? (address.isEmpty ? nil : pictureMemory.peek(address))
+        if let upload {
+            state.status = upload.state
+        } else if state.image != nil {
+            state.status = "ready"
+        } else if address.isEmpty || (document.pictureSession ?? "").isEmpty || GofastrBlockEditorComponent.bridge?.loadPicture == nil {
+            state.status = "none"
+        } else {
+            state.status = pictureStates[address] ?? "idle"
+        }
+        if let image = state.image, let pixels = image.cgImage {
+            state.size = CGSize(width: pixels.width, height: pixels.height)
+        } else {
+            state.size = pictureSizes[address]
+        }
+        view.show(state)
+    }
+
+    private func showPictures(address: String) {
+        for block in blocks where block.kind == .picture && GofastrBlockPicture.parse(block.text)?.address == address {
+            showPicture(block.id)
+        }
+    }
+
+    private func scheduleVisibleCheck() {
+        guard !visibleCheckPending, !disposed else { return }
+        visibleCheckPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.visibleCheckPending = false
+            if !self.disposed { self.loadVisiblePictures() }
+        }
+    }
+
+    /// Loads the pictures within a screen of what shows, and frees others once too many are kept.
+    private func loadVisiblePictures() {
+        guard let window = root.window else { return }
+        if watchedPictureScroll == nil, let scroll = enclosingScrollView() {
+            watchedPictureScroll = scroll
+            pictureScrollWatch = scroll.observe(\.contentOffset) { [weak self] _, _ in self?.scheduleVisibleCheck() }
+        }
+        let screen = window.bounds.height
+        var near = Set<String>()
+        for block in blocks where block.kind == .picture {
+            guard let view = pictureViews[block.id], view.window != nil,
+                  let picture = GofastrBlockPicture.parse(block.text) else { continue }
+            let frame = view.convert(view.bounds, to: nil)
+            guard frame.maxY >= -screen, frame.minY <= 2 * screen else { continue }
+            near.insert(picture.address)
+            if uploads[block.id] == nil { wantPicture(picture.address) }
+        }
+        nearAddresses = near
+        for dropped in pictureMemory.trim(onScreen: near) { showPictures(address: dropped) }
+    }
+
+    /// Asks Go for a picture unless it is there, on its way or known to be missing.
+    private func wantPicture(_ address: String) {
+        guard !disposed, !address.isEmpty, !(document.pictureSession ?? "").isEmpty,
+              GofastrBlockEditorComponent.bridge?.loadPicture != nil else { return }
+        if pictureMemory.get(address) != nil || pictureStates[address] != nil { return }
+        pictureStates[address] = "loading"
+        pictureQueue.append(address)
+        showPictures(address: address)
+        pumpPictures()
+    }
+
+    private func pumpPictures() {
+        while !disposed, pictureLoads < GofastrBlockPictureRules.maximumLoads, !pictureQueue.isEmpty {
+            let address = pictureQueue.removeFirst()
+            guard let session = document.pictureSession, let load = GofastrBlockEditorComponent.bridge?.loadPicture else { return }
+            let request = nextPictureRequest()
+            let generation = pictureGeneration
+            let screen = root.window?.screen ?? UIScreen.main
+            let limit = min(GofastrBlockPictureRules.maximumShownDimension, Int(max(screen.bounds.width, screen.bounds.height) * screen.scale))
+            pictureLoads += 1
+            pictureRequests[address] = request
+            Self.pictureWork.async { [weak self] in
+                // Go resolves the address. Nothing here talks to another server.
+                let answer = load(session, request, address)
+                let image = answer.data.flatMap { GofastrPictureCodec.decode($0, limit: limit) }
+                DispatchQueue.main.async {
+                    // The editor closed or shows another document.
+                    guard let self, generation == self.pictureGeneration else { return }
+                    self.pictureLoads -= 1
+                    self.pictureRequests[address] = nil
+                    if let image {
+                        self.pictureStates[address] = nil
+                        if let pixels = image.cgImage { self.pictureSizes[address] = CGSize(width: pixels.width, height: pixels.height) }
+                        let dropped = self.pictureMemory.put(address, image, bytes: GofastrPictureCodec.bytes(of: image), onScreen: self.nearAddresses)
+                        for other in dropped { self.showPictures(address: other) }
+                    } else {
+                        self.pictureStates[address] = answer.none ? "none" : "failed"
+                    }
+                    self.showPictures(address: address)
+                    self.pumpPictures()
+                }
+            }
+        }
+    }
+
+    /// Forgets every picture, for another document or another session.
+    private func dropPictures(session: String) {
+        pictureGeneration += 1
+        pictureLoads = 0
+        let running = Array(pictureRequests.values)
+        if !running.isEmpty, !session.isEmpty, let cancel = GofastrBlockEditorComponent.bridge?.cancelPicture {
+            Self.pictureWork.async { running.forEach { cancel(session, $0) } }
+        }
+        pictureRequests.removeAll()
+        pictureQueue.removeAll()
+        pictureStates.removeAll()
+        pictureSizes.removeAll()
+        pictureMemory.clear()
+        nearAddresses.removeAll()
+        if let viewer = pictureViewer, viewer.presentingViewController != nil { viewer.dismiss(animated: false) }
+        pictureViewer = nil
+    }
+
+    private func openPicture(_ id: UUID) {
+        guard !disposed, uploads[id] == nil, let block = blocks.first(where: { $0.id == id }),
+              let picture = GofastrBlockPicture.parse(block.text), let image = pictureMemory.get(picture.address),
+              let presenter = nearestViewController(), presenter.presentedViewController == nil else { return }
+        let viewer = GofastrPictureViewerController(image: image, alt: picture.alt)
+        pictureViewer = viewer
+        presenter.present(viewer, animated: true)
+    }
+
+    private func retryPicture(_ id: UUID) {
+        if let upload = uploads[id] {
+            runUpload(id, upload)
+            return
+        }
+        guard let block = blocks.first(where: { $0.id == id }), let picture = GofastrBlockPicture.parse(block.text),
+              pictureStates[picture.address] == "failed" else { return }
+        pictureStates[picture.address] = nil
+        wantPicture(picture.address)
+    }
+
+    private func editAlt(_ id: UUID) {
+        guard !disposed, !document.isReadOnly, let block = blocks.first(where: { $0.id == id }),
+              let picture = GofastrBlockPicture.parse(block.text),
+              let presenter = nearestViewController(), presenter.presentedViewController == nil else { return }
+        let alert = UIAlertController(title: "Alt text", message: "Describe the picture for people who cannot see it.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = picture.alt
+            field.placeholder = "Describe the picture"
+            field.accessibilityLabel = "Alt text"
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            guard let self, !self.disposed, !self.document.isReadOnly,
+                  let at = self.blocks.firstIndex(where: { $0.id == id }),
+                  var now = GofastrBlockPicture.parse(self.blocks[at].text) else { return }
+            let typed = alert?.textFields?.first?.text ?? ""
+            let alt = String(typed.unicodeScalars.map { $0.value < 0x20 || $0.value == 0x7F ? " " : Character($0) })
+            guard alt.utf8.count <= GofastrBlockPicture.maximumAltBytes else {
+                self.announce("Alt text is too long")
+                return
+            }
+            now.alt = alt
+            self.blocks[at].text = now.markdown
+            self.showPicture(id)
+            self.updateDirtyStatus()
+        })
+        presenter.present(alert, animated: true)
+    }
+
+    /// Lets the person pick a photo from the library, or take one where the app may use the camera.
+    private func pickPicture(_ use: @escaping (Data, String?) -> Void) {
+        guard !disposed, document.canAddPictures, let presenter = nearestViewController(),
+              presenter.presentedViewController == nil else { return }
+        let id = document.id
+        let session = document.pictureSession
+        let delegate = GofastrPicturePickerDelegate { [weak self] data, name in
+            // A picture picked for another document, or another session, is not added here.
+            guard let self, !self.disposed, self.document.canAddPictures,
+                  self.document.id == id, self.document.pictureSession == session else { return }
+            use(data, name)
+        }
+        picturePicker = delegate
+        let library = {
+            // The system picker needs no permission.
+            var config = PHPickerConfiguration()
+            config.filter = .images
+            config.selectionLimit = 1
+            let picker = PHPickerViewController(configuration: config)
+            picker.delegate = delegate
+            presenter.present(picker, animated: true)
+        }
+        // The camera is offered only to apps built with a camera purpose text.
+        let camera = UIImagePickerController.isSourceTypeAvailable(.camera)
+            && Bundle.main.object(forInfoDictionaryKey: "NSCameraUsageDescription") != nil
+        guard camera else {
+            library()
+            return
+        }
+        let sheet = UIAlertController(title: nil, message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Photo library", style: .default) { _ in library() })
+        sheet.addAction(UIAlertAction(title: "Take photo", style: .default) { _ in
+            let picker = UIImagePickerController()
+            picker.sourceType = .camera
+            picker.delegate = delegate
+            presenter.present(picker, animated: true)
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = root
+        sheet.popoverPresentationController?.sourceRect = CGRect(x: root.bounds.midX, y: root.bounds.maxY, width: 1, height: 1)
+        presenter.present(sheet, animated: true)
+    }
+
+    /// Puts a new picture block at an index, or in place of an empty block, and starts sending it.
+    private func addPicture(_ data: Data?, pasted: UIImage? = nil, name: String?, at index: Int, inPlaceOf place: UUID? = nil) {
+        guard !disposed, document.canAddPictures else { return }
+        var at = min(max(0, index), blocks.count)
+        if let place, let found = blocks.firstIndex(where: { $0.id == place }),
+           blocks[found].kind.takesText, blocks[found].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            removeRowInPlace(at: found)
+            at = found
+        } else if blocks.count >= GofastrBlockMarkdown.maximumBlocks {
+            announce("This document cannot take more blocks")
+            return
+        }
+        let block = GofastrEditorBlock(kind: .picture, text: "")
+        insertRowInPlace(block: block, at: at, focus: false)
+        pruneCustomViews()
+        startUpload(block.id, source: data, pasted: pasted, name: name)
+        updateDirtyStatus()
+    }
+
+    private func pastePicture(blockID: UUID, image: UIImage) -> Bool {
+        guard !disposed, document.canAddPictures, let idx = blocks.firstIndex(where: { $0.id == blockID }) else { return false }
+        // A pasted picture becomes a block below the one typed in. It is encoded off the main thread.
+        addPicture(nil, pasted: image, name: nil, at: idx + 1)
+        return true
+    }
+
+    private func startUpload(_ id: UUID, source: Data?, pasted: UIImage? = nil, name: String?) {
+        endUpload(id, removeEmpty: false)
+        let upload = GofastrPictureUpload()
+        upload.source = source
+        upload.pasted = pasted
+        upload.name = GofastrBlockPictureRules.name(name)
+        uploads[id] = upload
+        runUpload(id, upload)
+    }
+
+    private func runUpload(_ id: UUID, _ upload: GofastrPictureUpload) {
+        upload.state = "uploading"
+        upload.request = nextPictureRequest()
+        showPicture(id)
+        let request = upload.request
+        let ready = upload.jpeg
+        let source = upload.source
+        let pasted = upload.pasted
+        let name = upload.name
+        guard let session = document.pictureSession, let send = GofastrBlockEditorComponent.bridge?.uploadPicture else {
+            finishUpload(id, upload, request: request, answer: "")
+            return
+        }
+        Self.pictureWork.async { [weak self] in
+            let bytes = ready == nil ? (source ?? pasted?.jpegData(compressionQuality: 0.95)) : nil
+            let prepared = bytes.flatMap({ GofastrPictureCodec.prepare($0) })
+            if let prepared {
+                DispatchQueue.main.async {
+                    guard let self, self.uploads[id] === upload else { return }
+                    upload.jpeg = prepared.jpeg
+                    upload.preview = prepared.image
+                    upload.source = nil
+                    upload.pasted = nil
+                    self.showPicture(id)
+                }
+            }
+            let jpeg = ready ?? prepared?.jpeg
+            let answer = upload.ended ? "" : (jpeg.map({ send(session, request, name, $0) }) ?? "")
+            DispatchQueue.main.async { self?.finishUpload(id, upload, request: request, answer: answer) }
+        }
+    }
+
+    private func finishUpload(_ id: UUID, _ upload: GofastrPictureUpload, request: String, answer: String) {
+        guard !disposed, uploads[id] === upload, upload.request == request,
+              let idx = blocks.firstIndex(where: { $0.id == id }) else { return }
+        let old = GofastrBlockPicture.parse(blocks[idx].text)
+        var written: GofastrBlockPicture?
+        if let stored = GofastrBlockPictureRules.uploaded(answer) {
+            let alt = (old?.alt.isEmpty == false ? old?.alt : nil) ?? stored.alt
+            let picture = GofastrBlockPicture(alt: alt, address: stored.address, title: old?.title ?? "")
+            // Only an address that reads back as it was given is written.
+            if GofastrBlockPicture.parse(picture.markdown)?.address == stored.address { written = picture }
+        }
+        guard let written, let preview = upload.preview else {
+            upload.state = "refused"
+            showPicture(id)
+            announce("Picture could not be added")
+            return
+        }
+        uploads[id] = nil
+        // The picture that was sent is the one to show. It is not loaded again.
+        pictureStates[written.address] = nil
+        nearAddresses.insert(written.address)
+        let dropped = pictureMemory.put(written.address, preview, bytes: GofastrPictureCodec.bytes(of: preview), onScreen: nearAddresses)
+        for other in dropped { showPictures(address: other) }
+        blocks[idx].text = written.markdown
+        showPicture(id)
+        announce("Picture added")
+        updateDirtyStatus()
+    }
+
+    /// Stops the upload of a block. A block that never got a picture can go away with it.
+    private func endUpload(_ id: UUID, removeEmpty: Bool) {
+        guard let upload = uploads.removeValue(forKey: id) else { return }
+        upload.ended = true
+        let request = upload.request
+        if let session = document.pictureSession, !session.isEmpty, !request.isEmpty,
+           let cancel = GofastrBlockEditorComponent.bridge?.cancelPicture {
+            Self.pictureWork.async { cancel(session, request) }
+        }
+        if removeEmpty, let idx = blocks.firstIndex(where: { $0.id == id }), blocks[idx].text.isEmpty {
+            if blocks.count == 1 {
+                deleteBlock(blockID: id)
+            } else {
+                removeRowInPlace(at: idx)
+                pruneCustomViews()
+                updateDirtyStatus()
+            }
+        } else {
+            showPicture(id)
+        }
+    }
+
+    /// Ends every upload, as when the document is left.
+    private func cancelUploads(session: String) {
+        let cancel = GofastrBlockEditorComponent.bridge?.cancelPicture
+        for (id, upload) in uploads {
+            upload.ended = true
+            let request = upload.request
+            if !session.isEmpty, !request.isEmpty, let cancel {
+                Self.pictureWork.async { cancel(session, request) }
+            }
+            guard let idx = blocks.firstIndex(where: { $0.id == id }), blocks[idx].text.isEmpty else { continue }
+            if blocks.count > 1 {
+                removeRowInPlace(at: idx)
+            } else {
+                // The last block stays, as an empty paragraph.
+                blocks[idx].kind = .paragraph
+                reconfigureRowInPlace(at: idx, cursorLocation: 0, focus: false)
+            }
+        }
+        uploads.removeAll()
+        pruneCustomViews()
+    }
+
+    /// Keeps the place of a picture that is still being sent when newer text arrives.
+    private func withUploads(_ next: [GofastrEditorBlock]) -> [GofastrEditorBlock] {
+        guard !uploads.isEmpty else { return next }
+        var out = next
+        for (i, block) in blocks.enumerated() where uploads[block.id] != nil && !out.contains(where: { $0.id == block.id }) {
+            if !block.text.isEmpty {
+                // Its picture changed elsewhere while it was being replaced here.
+                uploads[block.id]?.ended = true
+                uploads[block.id] = nil
+                continue
+            }
+            var at = 0
+            for k in stride(from: i - 1, through: 0, by: -1) {
+                if let found = out.firstIndex(where: { $0.id == blocks[k].id }) {
+                    at = found + 1
+                    break
+                }
+            }
+            out.insert(block, at: at)
+        }
+        return out
+    }
+
+    private func moveBlock(blockID: UUID, delta: Int) {
+        guard !document.isReadOnly, let idx = blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        let target = idx + delta
+        guard target >= 0 && target < blocks.count else { return }
+        blocks.swapAt(idx, target)
+        if let row = rowViews[blockID] {
+            triggerTray.hide()
+            blocksStack.insertArrangedSubview(row, at: target)
+            refreshNumbers()
+        } else {
+            rebuildBlockViews(focusID: nil)
+        }
+        pruneCustomViews()
+        announce("Moved to place \(target + 1) of \(blocks.count)")
+        updateDirtyStatus()
+    }
+
+    /// Puts a table or a picture where the block menu was opened.
+    private func insertStandalone(_ kind: GofastrBlockKind, targetIndex: Int?, replacingSlash: Bool) {
+        var place: UUID?
+        var at = blocks.count
+        if let idx = targetIndex, blocks.indices.contains(idx) {
+            at = idx + 1
+            if replacingSlash && blocks[idx].text == "/" {
+                blocks[idx].text = ""
+                reconfigureRowInPlace(at: idx, cursorLocation: 0, focus: false)
+            }
+            // A table or picture takes the place of a block that holds nothing.
+            if blocks[idx].kind.takesText && blocks[idx].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                place = blocks[idx].id
+            }
+        }
+        if kind == .picture {
+            let index = at
+            let target = place
+            root.endEditing(true)
+            pickPicture { [weak self] data, name in self?.addPicture(data, name: name, at: index, inPlaceOf: target) }
+            return
+        }
+        if let place, let found = blocks.firstIndex(where: { $0.id == place }) {
+            removeRowInPlace(at: found)
+            at = found
+        } else if blocks.count >= GofastrBlockMarkdown.maximumBlocks {
+            return
+        }
+        let block = GofastrEditorBlock(kind: .table, text: GofastrBlockTable.empty)
+        insertRowInPlace(block: block, at: min(at, blocks.count), focus: false)
+        pruneCustomViews()
+        activeBlockID = nil
+        toolbar.setBlockControlsEnabled(false)
+        tableViews[block.id]?.focusCell(0, 0)
+        updateDirtyStatus()
+    }
+
 
     private func focusRow(blockID: UUID, cursorLocation: Int? = nil, scroll: Bool = true) {
         guard let tv = rowViews[blockID]?.textView else { return }
@@ -4207,6 +6141,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             blocksStack.addArrangedSubview(row)
         }
 
+        pruneCustomViews()
         if let focusID {
             focusRow(blockID: focusID, cursorLocation: cursorLocation)
         }
@@ -4279,7 +6214,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         if textView === titleView && text == "\n" && textView.markedTextRange == nil {
             if let first = blocks.first {
-                if first.kind == .divider {
+                if !first.kind.takesText {
                     guard blocks.count < GofastrBlockMarkdown.maximumBlocks else {
                         return false
                     }
@@ -4430,6 +6365,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             updateDirtyStatus()
             return
         }
+        // Text does not run into a picture or a table. They have their own Delete.
+        if !blocks[idx - 1].kind.takesText { return }
 
         let prevID = blocks[idx - 1].id
         let prevAttr = rowViews[prevID]?.textView?.attributedText ?? NSAttributedString(string: blocks[idx - 1].text)
@@ -4504,6 +6441,14 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
 
     private func deleteBlock(blockID: UUID) {
         guard let idx = blocks.firstIndex(where: { $0.id == blockID }) else { return }
+        if let upload = uploads.removeValue(forKey: blockID) {
+            upload.ended = true
+            let request = upload.request
+            if let session = document.pictureSession, !request.isEmpty, let cancel = GofastrBlockEditorComponent.bridge?.cancelPicture {
+                Self.pictureWork.async { cancel(session, request) }
+            }
+        }
+        defer { pruneCustomViews() }
         if blocks.count == 1 {
             blocks[0].kind = .paragraph
             blocks[0].text = ""
@@ -4515,7 +6460,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         }
         let neighborIdx = idx > 0 ? idx - 1 : idx + 1
         let neighborID = blocks[neighborIdx].id
-        if blocks[neighborIdx].kind != .divider {
+        // Deleting a picture or a table does not bring up the keyboard.
+        if blocks[neighborIdx].kind.takesText, blocks[idx].kind != .picture, blocks[idx].kind != .table {
             focusRow(blockID: neighborID)
         }
         removeRowInPlace(at: idx)
@@ -4600,7 +6546,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         if let idx = activeBlockIndex(), let tv = rowViews[blocks[idx].id]?.textView {
             return (idx, tv)
         }
-        if let idx = blocks.lastIndex(where: { $0.kind != .divider }),
+        if let idx = blocks.lastIndex(where: { $0.kind.takesText }),
            let tv = rowViews[blocks[idx].id]?.textView {
             focusRow(blockID: blocks[idx].id, cursorLocation: (tv.text as NSString?)?.length ?? 0)
             return (idx, tv)
@@ -4890,6 +6836,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             rebuildBlockViews(focusID: blockID)
             refreshNumbers()
         }
+        pruneCustomViews()
         updateDirtyStatus()
     }
 
@@ -4902,6 +6849,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         let curKind = targetIdx.map { blocks[$0].kind } ?? .paragraph
         let menu = GofastrSlashMenuController(
             currentKind: curKind,
+            insertKinds: document.canAddPictures ? [.table, .picture] : [.table],
             onSelect: { [weak self] chosenKind in
                 guard let self, !self.disposed else { return }
                 self.isPresentingSlash = false
@@ -4923,6 +6871,10 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     private func applySlashChoice(_ chosen: GofastrBlockKind, targetIndex: Int?, replacingSlash: Bool) {
+        if !chosen.takesText && chosen != .divider {
+            insertStandalone(chosen, targetIndex: targetIndex, replacingSlash: replacingSlash)
+            return
+        }
         if let idx = targetIndex, blocks.indices.contains(idx) {
             if replacingSlash && blocks[idx].text == "/" {
                 blocks[idx].text = ""

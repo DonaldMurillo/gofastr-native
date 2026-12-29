@@ -23,6 +23,111 @@ struct GofastrRTCParticipant: Decodable, Equatable {
     let joinedAt: Int64?
 }
 
+/// Decides which captured screen frames go to the engine. Frames are never
+/// queued: one that comes too early, or while the engine still has the one
+/// before, is dropped.
+struct GofastrRTCFrameGate {
+    /// The longest side of a shared frame, frames a second, and bytes of one encoded frame.
+    static let maximumEdge = 1280
+    static let maximumFPS = 8
+    static let maximumFrameBytes = 512 * 1024
+    /// A frame the engine has not taken after this long counts as lost.
+    static let lostAfterMilliseconds: Int64 = 2000
+
+    private var any = false
+    private var lastMilliseconds: Int64 = 0
+    private var inFlight = false
+    private(set) var dropped = 0
+
+    /// True if the frame captured now should be encoded and sent.
+    mutating func offer(nowMilliseconds now: Int64) -> Bool {
+        if inFlight && now - lastMilliseconds < Self.lostAfterMilliseconds {
+            dropped += 1
+            return false
+        }
+        if any && now - lastMilliseconds < Int64(1000 / Self.maximumFPS) {
+            dropped += 1
+            return false
+        }
+        any = true
+        inFlight = true
+        lastMilliseconds = now
+        return true
+    }
+
+    /// The engine has drawn the frame, or it could not be encoded within the limits.
+    mutating func done() {
+        inFlight = false
+    }
+
+    /// The screen scaled to fit `maximumEdge` with its shape kept. Never scaled up.
+    static func frameSize(width: Int, height: Int) -> (width: Int, height: Int) {
+        var w = max(2, width)
+        var h = max(2, height)
+        let longest = max(w, h)
+        if longest > maximumEdge {
+            w = max(2, w * maximumEdge / longest)
+            h = max(2, h * maximumEdge / longest)
+        }
+        return (w & ~1, h & ~1)
+    }
+}
+
+/// One microphone the person can choose.
+struct GofastrRTCMicrophone: Equatable {
+    let id: String
+    let name: String
+    /// The phone's own microphone, which the speaker uses.
+    let isBuiltIn: Bool
+}
+
+/// The microphones of this phone and the one the person chose. The choice is
+/// kept while that microphone is gone, so it is used again when it returns.
+final class GofastrRTCMicrophoneChoice {
+    static let maximumMicrophones = 16
+    static let goneNotice = "The microphone you chose is not available. Using the default microphone."
+
+    private(set) var microphones: [GofastrRTCMicrophone] = []
+    private(set) var chosenID: String
+
+    init(rememberedID: String) {
+        chosenID = GofastrRTCSession.isPlainLine(rememberedID, maxBytes: 512) ? rememberedID : ""
+    }
+
+    /// One microphone leaves nothing to choose.
+    var isVisible: Bool { microphones.count > 1 }
+    var chosen: GofastrRTCMicrophone? { microphones.first { $0.id == chosenID } }
+    /// The person chose a microphone that the phone does not have now.
+    var chosenMissing: Bool { !chosenID.isEmpty && chosen == nil }
+
+    /// Takes the microphones the phone has now. Returns true if the chosen one
+    /// was there before and is gone.
+    @discardableResult
+    func setMicrophones(_ next: [GofastrRTCMicrophone]) -> Bool {
+        let had = chosen != nil
+        var seen: Set<String> = []
+        microphones = next.filter { !$0.id.isEmpty && seen.insert($0.id).inserted }
+            .prefix(Self.maximumMicrophones).map { $0 }
+        return had && chosen == nil
+    }
+
+    /// Whether a call that would start on the speaker still does. A remembered
+    /// headset that is connected beats the speaker, which uses the phone's own
+    /// microphone.
+    func speakerAtCallStart(_ speakerOn: Bool) -> Bool {
+        if let microphone = chosen, !microphone.isBuiltIn { return false }
+        return speakerOn
+    }
+
+    /// The person picks a microphone. False if it is not in the list.
+    @discardableResult
+    func choose(_ id: String) -> Bool {
+        guard microphones.contains(where: { $0.id == id }) else { return false }
+        chosenID = id
+        return true
+    }
+}
+
 struct GofastrRTCOrigin: Equatable {
     static let opaqueEngineURL = URL(string: "https://rtc.gofastr.local/")!
     static let opaqueEngine = GofastrRTCOrigin(url: opaqueEngineURL)!
@@ -110,6 +215,10 @@ struct GofastrRTCSession: Decodable, Equatable {
     let leaveEvent: String?
     let endAllEvent: String?
     let participants: [GofastrRTCParticipant]?
+    /// The app lets the person share their screen.
+    let screenShare: Bool?
+    /// The app lets the person choose the microphone.
+    let microphoneChoice: Bool?
 
     var isHuddle: Bool { (mode ?? "direct").lowercased() == "huddle" }
     var isVideo: Bool { (startVideo == true) || (kind ?? "audio").lowercased() == "video" }
@@ -401,6 +510,33 @@ final class GofastrRTCStageCoordinator {
     private(set) var activeRelaySession = ""
     private(set) var signalingStarted = false
     private(set) var disposed = false
+    /// The person asked to share and the system is asking for consent.
+    private(set) var sharePending = false
+    private(set) var isSharing = false
+    /// What the stage itself has to say. The engine page reports its own
+    /// notice with every state, mostly an empty one, which must not erase it.
+    private(set) var stageNotice = ""
+
+    /// The system is asking the person something, which makes the app
+    /// inactive for a moment. The stage must not be removed meanwhile.
+    var waitsForSystemQuestion: Bool { awaitingSystemPermission || sharePending }
+
+    /// A notice of the stage itself. It stays until the stage replaces it or the engine has one.
+    func setStageNotice(_ value: String) {
+        stageNotice = value
+        noticeText = value
+    }
+
+    /// The notice of the engine page. An empty one leaves the stage's notice.
+    func setEngineNotice(_ value: String) {
+        noticeText = value.isEmpty ? stageNotice : value
+    }
+
+    /// The person used a control, so the stage's last notice has been read.
+    func clearStageNotice() {
+        if !stageNotice.isEmpty && noticeText == stageNotice { noticeText = "" }
+        stageNotice = ""
+    }
     /// Join tokens this app has seen, oldest first. It outlives the stage, so
     /// opening a call again never joins it again. Main thread only.
     private static var seenJoinTokens: [String] = []
@@ -427,6 +563,34 @@ final class GofastrRTCStageCoordinator {
     func setPhase(_ value: String) { phase = value }
     func setNoticeText(_ value: String) { noticeText = value }
     func setAwaitingSystemPermission(_ value: Bool) { awaitingSystemPermission = value }
+
+    /// Whether the stage offers its share control now.
+    func canShare(deviceCanShare: Bool) -> Bool {
+        deviceCanShare && !disposed && !isSuspended && userJoined && session.screenShare == true
+            && phase != "ended" && phase != "disconnected"
+    }
+
+    /// The person tapped the share control. True if the system may now ask for consent.
+    func beginShare(deviceCanShare: Bool) -> Bool {
+        guard canShare(deviceCanShare: deviceCanShare), !sharePending, !isSharing else { return false }
+        sharePending = true
+        return true
+    }
+
+    /// The system gave consent and frames are coming.
+    func shareStarted() -> Bool {
+        // Consent may come after the room closed the call.
+        guard sharePending, !disposed, userJoined, !isSuspended, phase != "ended", phase != "disconnected" else { return false }
+        sharePending = false
+        isSharing = true
+        return true
+    }
+
+    /// The share ended, was refused or never started.
+    func shareEnded() {
+        sharePending = false
+        isSharing = false
+    }
 
     /// Applies an updated session snapshot. Returns true when a new session started.
     /// Never joins media or signaling automatically on mount or update.
@@ -580,6 +744,9 @@ final class GofastrRTCStageCoordinator {
         userJoined = false
         signalingStarted = false
         awaitingSystemPermission = false
+        sharePending = false
+        isSharing = false
+        stageNotice = ""
         if !activeRelaySession.isEmpty {
             let closing = activeRelaySession
             activeRelaySession = ""
@@ -634,6 +801,9 @@ final class GofastrRTCStageCoordinator {
 import UIKit
 import WebKit
 import AVFoundation
+import CoreImage
+import ImageIO
+import ReplayKit
 
 enum GofastrRTCComponent: MobileComponentExtensionFactory {
     static let name = "gofastr.rtc/v1"
@@ -665,6 +835,180 @@ private enum GofastrRTCPalette {
     static let crimson     = UIColor(red: 0.878, green: 0.251, blue: 0.294, alpha: 1.0)
     static let buttonOff   = UIColor(white: 1.0, alpha: 0.13)
     static let buttonOn    = UIColor(white: 1.0, alpha: 0.94)
+}
+
+/// Captures this app's own screen with ReplayKit while it is in front, and
+/// hands bounded JPEG frames to the stage. It cannot see other apps.
+private final class GofastrRTCScreenCapture {
+    /// A new frame as base64 JPEG. Main thread.
+    var onFrame: ((String) -> Void)?
+    /// The system ended the capture. Main thread.
+    var onStopped: (() -> Void)?
+
+    private let recorder = RPScreenRecorder.shared()
+    private let context = CIContext()
+    private let lock = NSLock()
+    private var gate = GofastrRTCFrameGate()
+    private var running = false
+    private var generation = 0
+    private var waiting: CMSampleBuffer?
+    private var retryScheduled = false
+    private let retryQueue = DispatchQueue(label: "gofastr.rtc.screen")
+
+    static var isAvailable: Bool { RPScreenRecorder.shared().isAvailable }
+
+    /// Asks the system and starts. The answer arrives on the main thread.
+    func start(completion: @escaping (Bool) -> Void) {
+        lock.lock()
+        gate = GofastrRTCFrameGate()
+        generation += 1
+        let mine = generation
+        lock.unlock()
+        recorder.isMicrophoneEnabled = false
+        // Held strongly: an answer that comes after the stage is gone must
+        // still stop the capture it started.
+        let recorder = self.recorder
+        recorder.startCapture(handler: { [weak self] sample, type, error in
+            guard let self else { return }
+            if error != nil {
+                DispatchQueue.main.async { self.ended(mine) }
+                return
+            }
+            if type == .video {
+                self.handle(sample, generation: mine)
+            }
+        }, completionHandler: { [weak self] error in
+            DispatchQueue.main.async {
+                guard let self else {
+                    if error == nil { recorder.stopCapture { _ in } }
+                    return
+                }
+                self.lock.lock()
+                let current = self.generation == mine
+                if current { self.running = error == nil }
+                self.lock.unlock()
+                if current {
+                    completion(error == nil)
+                } else if error == nil {
+                    // Stopped while the system was still asking.
+                    self.recorder.stopCapture { _ in }
+                }
+            }
+        })
+    }
+
+    func stop() {
+        lock.lock()
+        generation += 1
+        let wasRunning = running
+        running = false
+        waiting = nil
+        retryScheduled = false
+        lock.unlock()
+        // Only a capture this stage started. One that is still being asked
+        // for is stopped when its answer arrives.
+        if wasRunning {
+            recorder.stopCapture { _ in }
+        }
+    }
+
+    /// The engine has drawn the last frame.
+    func frameDone() {
+        lock.lock()
+        gate.done()
+        lock.unlock()
+    }
+
+    private func ended(_ mine: Int) {
+        lock.lock()
+        let current = generation == mine && running
+        if current { running = false }
+        lock.unlock()
+        if current { onStopped?() }
+    }
+
+    // ReplayKit's own queue.
+    private func handle(_ sample: CMSampleBuffer, generation mine: Int) {
+        let now = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+        lock.lock()
+        let live = generation == mine && running
+        let take = live && gate.offer(nowMilliseconds: now)
+        // A frame the gate refuses waits, so the last picture of a screen
+        // that then stops changing still goes out.
+        waiting = (live && !take) ? sample : nil
+        let schedule = live && !take && !retryScheduled
+        if schedule { retryScheduled = true }
+        lock.unlock()
+        if take {
+            send(sample, generation: mine)
+        } else if schedule {
+            scheduleRetry(generation: mine)
+        }
+    }
+
+    private func scheduleRetry(generation mine: Int) {
+        retryQueue.asyncAfter(deadline: .now() + .milliseconds(1000 / GofastrRTCFrameGate.maximumFPS)) { [weak self] in
+            guard let self else { return }
+            let now = Int64(ProcessInfo.processInfo.systemUptime * 1000)
+            self.lock.lock()
+            let live = self.generation == mine && self.running
+            var frame: CMSampleBuffer?
+            if live, self.waiting != nil, self.gate.offer(nowMilliseconds: now) {
+                frame = self.waiting
+                self.waiting = nil
+            }
+            let again = live && self.waiting != nil
+            self.retryScheduled = again
+            if !live { self.waiting = nil }
+            self.lock.unlock()
+            if let frame {
+                self.send(frame, generation: mine)
+            } else if again {
+                self.scheduleRetry(generation: mine)
+            }
+        }
+    }
+
+    // The gate has taken this frame.
+    private func send(_ sample: CMSampleBuffer, generation mine: Int) {
+        guard let jpeg = encode(sample) else {
+            frameDone()
+            return
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let current = self.generation == mine && self.running
+            self.lock.unlock()
+            if current {
+                self.onFrame?(jpeg)
+            }
+        }
+    }
+
+    // Returns nil for a frame that does not fit the limits.
+    private func encode(_ sample: CMSampleBuffer) -> String? {
+        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return nil }
+        var image = CIImage(cvPixelBuffer: pixels)
+        let extent = image.extent
+        guard extent.width >= 2, extent.height >= 2 else { return nil }
+        let size = GofastrRTCFrameGate.frameSize(width: Int(extent.width), height: Int(extent.height))
+        let scale = min(CGFloat(size.width) / extent.width, CGFloat(size.height) / extent.height)
+        if scale < 1 {
+            image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        for quality in [0.6, 0.35] {
+            let options: [CIImageRepresentationOption: Any] = [
+                CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): quality
+            ]
+            if let data = context.jpegRepresentation(of: image, colorSpace: space, options: options),
+               data.count <= GofastrRTCFrameGate.maximumFrameBytes {
+                return data.base64EncodedString()
+            }
+        }
+        return nil
+    }
 }
 
 private final class GofastrRTCScriptProxy: NSObject, WKScriptMessageHandler {
@@ -892,7 +1236,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     private var lastAnnouncedPhase = ""
     private var lastAnnouncedNotice = ""
 
-    var awaitingSystemPermission: Bool { core.awaitingSystemPermission }
+    // The engine page clears the permission flag with its next state, so the
+    // pending share is counted too while ReplayKit asks.
+    var awaitingSystemPermission: Bool { core.waitsForSystemQuestion }
 
     private weak var hostViewController: UIViewController?
     private var previousNavBarHidden = false
@@ -929,6 +1275,20 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     private let cameraButton = UIButton(type: .system)
     private let flipButton = UIButton(type: .system)
     private let hangupButton = UIButton(type: .system)
+    private let extrasRow = UIStackView()
+    private let shareButton = UIButton(type: .system)
+    private let micButton = UIButton(type: .system)
+    private let sharingBanner = UIView()
+
+    private static let microphoneDefaultsKey = "gofastr.rtc.microphone"
+    private let micChoice = GofastrRTCMicrophoneChoice(
+        rememberedID: UserDefaults.standard.string(forKey: GofastrRTCStageView.microphoneDefaultsKey) ?? ""
+    )
+    private var micMenuKey = ""
+    private let screenCapture = GofastrRTCScreenCapture()
+    // The engine has confirmed that it sends the screen.
+    private var engineSharing = false
+    private var sharingPeerName = ""
 
     private var clockTimer: Timer?
     private var pollTimer: Timer?
@@ -958,7 +1318,16 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             name: UIScene.didActivateNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleAudioRouteChange(_:)),
+            name: AVAudioSession.routeChangeNotification,
+            object: nil
+        )
+        screenCapture.onFrame = { [weak self] jpeg in self?.deliverScreenFrame(jpeg) }
+        screenCapture.onStopped = { [weak self] in self?.stopShare(notice: "Screen sharing stopped") }
 
+        refreshMicrophones()
         seedInitialPeers()
         buildStageOverlay()
         updateChrome()
@@ -980,7 +1349,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         let prevBg = previousBackgroundColor
         let wasMounted = overlayMounted
         let wasAudioActive = audioSessionActive
+        let capture = screenCapture
         let cleanup = {
+            capture.stop()
             timer?.invalidate()
             poll?.invalidate()
             if let wv {
@@ -1041,6 +1412,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         if let scene = note.object as? UIScene, let myScene = window?.windowScene, scene !== myScene {
             return
         }
+        // ReplayKit captures this app only while it is in front.
+        stopShare(notice: "")
         core.suspend(bridge: bridge)
         resetWebViewOnly()
         updateChrome()
@@ -1074,6 +1447,10 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             if !hasReceivedLiveRoster {
                 seedInitialPeers()
             }
+            if next.screenShare != true {
+                stopShare(notice: "")
+            }
+            refreshMicrophones()
             updateChrome()
             syncGrid()
             joinWithToken()
@@ -1101,6 +1478,12 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func resetWebViewOnly() {
+        // The share ends with the call.
+        screenCapture.stop()
+        core.shareEnded()
+        engineSharing = false
+        sharingPeerName = ""
+        webVideoHost.isUserInteractionEnabled = false
         clockTimer?.invalidate()
         clockTimer = nil
         pollTimer?.invalidate()
@@ -1206,7 +1589,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 self?.updateTimerLabel()
             }
         }
-        configureAudioSession()
+        configureAudioSession(callStarts: true)
         startWebRTCEngine()
         seedInitialPeers()
         updateChrome()
@@ -1305,7 +1688,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         peers = list
     }
 
-    private func configureAudioSession() {
+    private func configureAudioSession(callStarts: Bool = false) {
         let av = AVAudioSession.sharedInstance()
         do {
             try av.setCategory(
@@ -1315,9 +1698,146 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             )
             try av.setActive(true)
             audioSessionActive = true
+            refreshMicrophones()
+            if callStarts && microphoneChoiceOn {
+                // A remembered headset that is connected beats the speaker.
+                core.setSpeakerOn(micChoice.speakerAtCallStart(core.isSpeakerOn))
+            }
             try av.overrideOutputAudioPort(core.isSpeakerOn ? .speaker : .none)
         } catch {
             // Simulator or restricted audio route: proceed gracefully.
+        }
+        applyChosenMicrophone(callStarts: callStarts)
+    }
+
+    // MARK: - Microphone choice
+
+    /// Choosing the microphone is the app's decision. Without it the stage
+    /// has no control and leaves the input to iOS as it always did.
+    private var microphoneChoiceOn: Bool { core.session.microphoneChoice == true }
+
+    /// Lists the inputs iOS offers. It opens none of them. iOS lists inputs
+    /// only while the audio session has a recording category, which the stage
+    /// sets when the person joins.
+    private func refreshMicrophones() {
+        guard microphoneChoiceOn else {
+            micChoice.setMicrophones([])
+            return
+        }
+        let av = AVAudioSession.sharedInstance()
+        let inputs = (av.availableInputs ?? []).map {
+            GofastrRTCMicrophone(id: $0.uid, name: $0.portName, isBuiltIn: $0.portType == .builtInMic)
+        }
+        let gone = micChoice.setMicrophones(inputs)
+        if gone && core.userJoined {
+            try? av.setPreferredInput(nil)
+            core.setStageNotice(GofastrRTCMicrophoneChoice.goneNotice)
+        }
+    }
+
+    /// Uses the remembered microphone for this call, or says that it is gone.
+    private func applyChosenMicrophone(callStarts: Bool) {
+        guard microphoneChoiceOn, core.userJoined, !micChoice.chosenID.isEmpty else { return }
+        let av = AVAudioSession.sharedInstance()
+        guard let chosen = micChoice.chosen,
+              let port = av.availableInputs?.first(where: { $0.uid == chosen.id }) else {
+            if callStarts {
+                core.setStageNotice(GofastrRTCMicrophoneChoice.goneNotice)
+            }
+            return
+        }
+        if av.preferredInput?.uid != port.uid {
+            try? av.setPreferredInput(port)
+        }
+    }
+
+    // Changes the route only. The call and its mute stay as they are.
+    private func chooseMicrophone(_ microphone: GofastrRTCMicrophone) {
+        guard !core.disposed, microphoneChoiceOn, micChoice.choose(microphone.id) else { return }
+        UserDefaults.standard.set(microphone.id, forKey: Self.microphoneDefaultsKey)
+        let av = AVAudioSession.sharedInstance()
+        if let port = av.availableInputs?.first(where: { $0.uid == microphone.id }) {
+            if !microphone.isBuiltIn && core.isSpeakerOn && core.userJoined {
+                // The speaker uses the phone's own microphone.
+                core.setSpeakerOn(false)
+                try? av.overrideOutputAudioPort(.none)
+            }
+            try? av.setPreferredInput(port)
+        }
+        core.clearStageNotice()
+        UIAccessibility.post(notification: .announcement, argument: "Microphone: \(microphone.name)")
+        updateChrome()
+    }
+
+    @objc private func handleAudioRouteChange(_ note: Notification) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.core.disposed else { return }
+            self.refreshMicrophones()
+            self.updateChrome()
+        }
+    }
+
+    // MARK: - Screen sharing
+
+    private func toggleShare() {
+        guard !core.disposed else { return }
+        if core.isSharing || core.sharePending {
+            stopShare(notice: "")
+            return
+        }
+        guard core.beginShare(deviceCanShare: GofastrRTCScreenCapture.isAvailable) else { return }
+        core.clearStageNotice()
+        // The system's question makes the app inactive for a moment.
+        core.setAwaitingSystemPermission(true)
+        updateChrome()
+        screenCapture.start { [weak self] started in
+            guard let self, !self.core.disposed else { return }
+            self.core.setAwaitingSystemPermission(false)
+            guard started, self.core.shareStarted() else {
+                let refused = self.core.sharePending
+                self.screenCapture.stop()
+                self.core.shareEnded()
+                if refused {
+                    self.core.setStageNotice("Screen sharing was not allowed")
+                }
+                self.updateChrome()
+                return
+            }
+            self.controlSeq += 1
+            let seq = self.controlSeq
+            self.pendingControlSeq = seq
+            self.sendEngineControl(seq: seq, call: "startScreen(\(seq))")
+            UIAccessibility.post(notification: .announcement, argument: "You are sharing this app")
+            self.updateChrome()
+        }
+    }
+
+    /// Ends a share or a pending one. The camera comes back if it was on.
+    private func stopShare(notice: String) {
+        guard core.isSharing || core.sharePending else { return }
+        screenCapture.stop()
+        core.shareEnded()
+        engineSharing = false
+        if webView != nil && core.userJoined {
+            controlSeq += 1
+            let seq = controlSeq
+            pendingControlSeq = seq
+            sendEngineControl(seq: seq, call: "stopScreen(\(seq))")
+        }
+        if !notice.isEmpty {
+            core.setStageNotice(notice)
+        }
+        updateChrome()
+    }
+
+    private func deliverScreenFrame(_ jpeg: String) {
+        guard !core.disposed, core.isSharing, let wv = webView else {
+            screenCapture.frameDone()
+            return
+        }
+        // Base64 has no character that could end the string.
+        wv.evaluateJavaScript("window.__gofastrRTC && window.__gofastrRTC.screenFrame('\(jpeg)');") { [weak self] _, error in
+            if error != nil { self?.screenCapture.frameDone() }
         }
     }
 
@@ -1474,6 +1994,31 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         headerStack.addArrangedSubview(headerRow)
         headerStack.addArrangedSubview(subRow)
 
+        // Shown for as long as the others see this app.
+        let sharingLabel = UILabel()
+        sharingLabel.text = "You are sharing this app. Others can see it."
+        sharingLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont.systemFont(ofSize: 12.5, weight: .bold))
+        sharingLabel.adjustsFontForContentSizeCategory = true
+        sharingLabel.textColor = GofastrRTCPalette.bg
+        sharingLabel.textAlignment = .center
+        sharingLabel.numberOfLines = 0
+        sharingLabel.translatesAutoresizingMaskIntoConstraints = false
+        sharingBanner.backgroundColor = GofastrRTCPalette.amber
+        sharingBanner.layer.cornerRadius = 12
+        sharingBanner.layer.cornerCurve = .continuous
+        sharingBanner.isHidden = true
+        sharingBanner.isAccessibilityElement = true
+        sharingBanner.accessibilityLabel = sharingLabel.text
+        sharingBanner.accessibilityIdentifier = "gofastr.rtc.sharing"
+        sharingBanner.addSubview(sharingLabel)
+        NSLayoutConstraint.activate([
+            sharingLabel.topAnchor.constraint(equalTo: sharingBanner.topAnchor, constant: 7),
+            sharingLabel.bottomAnchor.constraint(equalTo: sharingBanner.bottomAnchor, constant: -7),
+            sharingLabel.leadingAnchor.constraint(equalTo: sharingBanner.leadingAnchor, constant: 12),
+            sharingLabel.trailingAnchor.constraint(equalTo: sharingBanner.trailingAnchor, constant: -12)
+        ])
+        headerStack.addArrangedSubview(sharingBanner)
+
         noticeBanner.backgroundColor = GofastrRTCPalette.tileSoft.withAlphaComponent(0.92)
         noticeBanner.layer.cornerRadius = 12
         noticeBanner.layer.cornerCurve = .continuous
@@ -1594,6 +2139,25 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             for: .normal
         )
 
+        // Share and Microphone sit in a row of their own above the dock.
+        extrasRow.axis = .horizontal
+        extrasRow.alignment = .center
+        extrasRow.distribution = .equalSpacing
+        extrasRow.spacing = 10
+        extrasRow.translatesAutoresizingMaskIntoConstraints = false
+        stageOverlay.addSubview(extrasRow)
+        configureExtraButton(micButton, identifier: "gofastr.rtc.microphone", title: "Microphone", symbol: "mic.badge.plus")
+        micButton.showsMenuAsPrimaryAction = true
+        micButton.accessibilityLabel = "Microphone"
+        configureExtraButton(shareButton, identifier: "gofastr.rtc.share", title: "Share this app", symbol: "rectangle.on.rectangle")
+        shareButton.addAction(UIAction { [weak self] _ in self?.toggleShare() }, for: .touchUpInside)
+        extrasRow.addArrangedSubview(micButton)
+        extrasRow.addArrangedSubview(shareButton)
+        // With both controls hidden the row takes no room.
+        let emptyRow = extrasRow.heightAnchor.constraint(equalToConstant: 0)
+        emptyRow.priority = .defaultLow
+        emptyRow.isActive = true
+
         dockRow.addArrangedSubview(joinButton)
         dockRow.addArrangedSubview(joinVideoButton)
         dockRow.addArrangedSubview(muteButton)
@@ -1615,7 +2179,12 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             stageFrame.topAnchor.constraint(equalTo: noticeBanner.bottomAnchor, constant: 14),
             stageFrame.leadingAnchor.constraint(equalTo: stageOverlay.leadingAnchor, constant: 16),
             stageFrame.trailingAnchor.constraint(equalTo: stageOverlay.trailingAnchor, constant: -16),
-            stageFrame.bottomAnchor.constraint(equalTo: dockBlur.topAnchor, constant: -18),
+            stageFrame.bottomAnchor.constraint(equalTo: extrasRow.topAnchor, constant: -12),
+
+            extrasRow.centerXAnchor.constraint(equalTo: stageOverlay.centerXAnchor),
+            extrasRow.leadingAnchor.constraint(greaterThanOrEqualTo: stageOverlay.leadingAnchor, constant: 16),
+            extrasRow.trailingAnchor.constraint(lessThanOrEqualTo: stageOverlay.trailingAnchor, constant: -16),
+            extrasRow.bottomAnchor.constraint(equalTo: dockBlur.topAnchor, constant: -10),
 
             dockBlur.centerXAnchor.constraint(equalTo: stageOverlay.centerXAnchor),
             dockBlur.bottomAnchor.constraint(equalTo: stageOverlay.safeAreaLayoutGuide.bottomAnchor, constant: -16),
@@ -1720,6 +2289,28 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         }, for: .touchUpInside)
     }
 
+    private func configureExtraButton(_ button: UIButton, identifier: String, title: String, symbol: String) {
+        var cfg = UIButton.Configuration.filled()
+        cfg.title = title
+        cfg.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+        cfg.imagePadding = 6
+        cfg.cornerStyle = .capsule
+        cfg.baseBackgroundColor = GofastrRTCPalette.buttonOff
+        cfg.baseForegroundColor = GofastrRTCPalette.ink
+        cfg.contentInsets = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        cfg.titleLineBreakMode = .byTruncatingTail
+        cfg.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+            var out = incoming
+            out.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .semibold))
+            return out
+        }
+        button.configuration = cfg
+        button.translatesAutoresizingMaskIntoConstraints = false
+        button.isHidden = true
+        button.accessibilityIdentifier = identifier
+        button.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+    }
+
     // MARK: - Controls & UI State Updates
 
     private func sendEngineControl(seq: Int, call: String) {
@@ -1743,6 +2334,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func toggleMute() {
+        core.clearStageNotice()
         let nextMuted = !core.isMuted
         core.setMuted(nextMuted)
         for i in peers.indices where peers[i].isSelf {
@@ -1761,6 +2353,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func toggleSpeaker() {
+        core.clearStageNotice()
         let nextSpeaker = !core.isSpeakerOn
         core.setSpeakerOn(nextSpeaker)
         if core.userJoined {
@@ -1771,7 +2364,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
     }
 
     private func toggleCamera() {
-        guard !isFlippingCamera, (core.userJoined || core.session.isOffline) else { return }
+        guard !isFlippingCamera, !core.isSharing, !core.sharePending, (core.userJoined || core.session.isOffline) else { return }
+        core.clearStageNotice()
         let nextCam = !core.isCameraOn
         if nextCam && !core.session.isOffline && !GofastrRTCSession.hasPurpose("NSCameraUsageDescription") {
             core.setNoticeText("Camera permission requires NSCameraUsageDescription in Info.plist")
@@ -1966,8 +2560,39 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
         cameraButton.backgroundColor = cam ? GofastrRTCPalette.buttonOn : GofastrRTCPalette.buttonOff
         cameraButton.tintColor = cam ? GofastrRTCPalette.bg : GofastrRTCPalette.ink
         cameraButton.accessibilityValue = cam ? "On" : "Off"
-        cameraButton.isEnabled = !isFlippingCamera
+        let sharing = core.isSharing
+        let sharePending = core.sharePending
+        cameraButton.isEnabled = !isFlippingCamera && !sharing && !sharePending
         cameraButton.alpha = cameraButton.isEnabled ? 1.0 : 0.65
+        if sharing {
+            cameraButton.accessibilityValue = "Off while you share this app"
+        }
+
+        // ReplayKit shares this app and nothing else, and the control says so.
+        let showShare = sharing || sharePending || core.canShare(deviceCanShare: GofastrRTCScreenCapture.isAvailable)
+        shareButton.isHidden = !showShare
+        shareButton.configuration?.title = sharing ? "Stop sharing" : "Share this app"
+        shareButton.configuration?.baseBackgroundColor = sharing ? GofastrRTCPalette.buttonOn : GofastrRTCPalette.buttonOff
+        shareButton.configuration?.baseForegroundColor = sharing ? GofastrRTCPalette.bg : GofastrRTCPalette.ink
+        shareButton.accessibilityLabel = sharing ? "Stop sharing this app" : "Share this app with the call"
+        shareButton.isEnabled = !sharePending
+        sharingBanner.isHidden = !sharing
+
+        let showMic = microphoneChoiceOn && micChoice.isVisible && phase != "ended" && !session.isOffline
+        micButton.isHidden = !showMic
+        let route = AVAudioSession.sharedInstance()
+        let currentMic = route.currentRoute.inputs.first?.uid ?? route.preferredInput?.uid ?? ""
+        let key = currentMic + "\n" + micChoice.microphones.map { $0.id + "\n" + $0.name }.joined(separator: "\n")
+        if key != micMenuKey {
+            micMenuKey = key
+            micButton.menu = UIMenu(title: "Microphone", children: micChoice.microphones.map { microphone in
+                UIAction(title: microphone.name, state: microphone.id == currentMic ? .on : .off) { [weak self] _ in
+                    self?.chooseMicrophone(microphone)
+                }
+            })
+            micButton.accessibilityValue = micChoice.microphones.first { $0.id == currentMic }?.name
+        }
+        extrasRow.isHidden = !(showShare || showMic)
 
         flipButton.setImage(UIImage(systemName: "camera.rotate.fill", withConfiguration: symCfg), for: .normal)
         flipButton.backgroundColor = GofastrRTCPalette.buttonOff
@@ -2196,6 +2821,27 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             return
         }
 
+        if (body["screenFrameDone"] as? Bool) == true {
+            screenCapture.frameDone()
+            return
+        }
+        if (body["screenFailed"] as? Bool) == true {
+            stopShare(notice: "Screen sharing is not available")
+            return
+        }
+        if let nowSharing = body["sharing"] as? Bool {
+            if nowSharing {
+                engineSharing = true
+            } else if engineSharing && core.isSharing {
+                // The engine let go of the screen, as when the room closed the call.
+                stopShare(notice: "")
+            }
+        }
+        if let peer = body["sharingPeer"] as? String {
+            sharingPeerName = peer
+            // A shared screen can be zoomed and moved with the fingers.
+            webVideoHost.isUserInteractionEnabled = !peer.isEmpty
+        }
         if let pending = body["permissionPending"] as? Bool {
             core.setAwaitingSystemPermission(pending)
         }
@@ -2226,7 +2872,11 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             core.setPhase(nextPhase)
         }
         if let notice = body["notice"] as? String {
-            core.setNoticeText(notice)
+            core.setEngineNotice(notice)
+        }
+        // The room closed the call while the system was still asking.
+        if (core.phase == "disconnected" || core.phase == "ended") && (core.isSharing || core.sharePending) {
+            stopShare(notice: "")
         }
         if let liveVideo = body["hasVideo"] as? Bool {
             hasAnyLiveWebVideo = liveVideo
@@ -2289,6 +2939,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
           #pip { position: fixed; right: 10px; bottom: 10px; width: 108px; height: 148px; border-radius: 16px; overflow: hidden; border: 1.5px solid rgba(127,136,248,0.65); background: #1E2030; display: none; box-shadow: 0 8px 20px rgba(0,0,0,0.45); z-index: 20; }
           #pip video { width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
           #pip.rear video { transform: none; }
+          .tile.share { background: #000; touch-action: none; }
+          .tile.share video { object-fit: contain; transform-origin: center; }
         </style>
         </head>
         <body>
@@ -2306,6 +2958,9 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
           const MAX_PENDING_ICE = 64;
           const MAX_SIG_Q = 64;
           const MAX_RETRIES = 5;
+          const MAX_EDGE = 1280;
+          const MAX_FRAME_CHARS = 699060;
+          const MAX_ZOOM = 4;
           const TERMINAL = new Set([1000, 4003, 4401, 4403, 4404, 4409, 4410]);
           const closedNotice = (code) => ({
             1000: 'You are no longer in this call', 4404: 'This call has ended',
@@ -2344,7 +2999,11 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             audioCtx: null,
             localLevel: null,
             levelTimer: 0,
-            phase: 'connecting'
+            phase: 'connecting',
+            screen: null,
+            camBeforeShare: false,
+            sharingPeer: '',
+            shareNotice: ''
           };
 
           const gridEl = document.getElementById('grid');
@@ -2434,11 +3093,138 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               data: {
                 muted: S.suspended || S.muted || !S.micTrack,
                 video: !S.suspended && !!S.camTrack,
-                sharing: false,
-                screen: false,
-                speaking: !S.suspended && !S.muted && !!S.micTrack && S.speaking
+                sharing: !S.suspended && !!S.screen
               }
             });
+          }
+
+          // Pinch, drag and double tap on a screen someone else shares.
+          function attachZoom(tile, target) {
+            const z = { s: 1, x: 0, y: 0, on: false }, pts = new Map();
+            let pinch = null, lastTap = 0;
+            const apply = () => {
+              const mx = (tile.clientWidth || 0) * (z.s - 1) / 2, my = (tile.clientHeight || 0) * (z.s - 1) / 2;
+              z.x = Math.max(-mx, Math.min(mx, z.x));
+              z.y = Math.max(-my, Math.min(my, z.y));
+              target.style.transform = z.s === 1 ? '' : 'translate(' + z.x + 'px,' + z.y + 'px) scale(' + z.s + ')';
+            };
+            const set = (v) => { z.s = Math.max(1, Math.min(MAX_ZOOM, v)); if (z.s === 1) z.x = z.y = 0; apply(); };
+            const spread = () => { const v = [...pts.values()]; return Math.hypot(v[0].x - v[1].x, v[0].y - v[1].y) || 1; };
+            tile.addEventListener('pointerdown', (e) => {
+              if (!z.on || pts.size >= 2) return;
+              pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+              if (pts.size === 2) {
+                pinch = { d: spread(), s: z.s };
+              } else {
+                const now = Date.now();
+                if (now - lastTap < 300) set(z.s > 1 ? 1 : 2);
+                lastTap = now;
+              }
+            });
+            tile.addEventListener('pointermove', (e) => {
+              const p = pts.get(e.pointerId);
+              if (!z.on || !p) return;
+              const dx = e.clientX - p.x, dy = e.clientY - p.y;
+              p.x = e.clientX;
+              p.y = e.clientY;
+              if (pts.size === 2 && pinch) set(pinch.s * spread() / pinch.d);
+              else if (pts.size === 1 && z.s > 1) { z.x += dx; z.y += dy; apply(); }
+            });
+            for (const t of ['pointerup', 'pointercancel', 'pointerleave']) {
+              tile.addEventListener(t, (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; });
+            }
+            return { enable(on) { if (z.on === on) return; z.on = on; pts.clear(); pinch = null; if (!on) set(1); } };
+          }
+
+          // Puts one video track on the wire in place of another. A browser
+          // peer sends the screen while sharing, else the camera, else nothing.
+          function swapVideo(from, to) {
+            if (from) { try { S.localStream.removeTrack(from); } catch (_) {} }
+            if (to) S.localStream.addTrack(to);
+            S.peers.forEach((p) => {
+              const pc = p.pc;
+              if (!pc) return;
+              const add = () => { if (to) { try { pc.addTrack(to, S.localStream); } catch (_) {} } };
+              const sd = from ? pc.getSenders().find((x) => x.track === from) : null;
+              if (sd && to) {
+                Promise.resolve(sd.replaceTrack(to)).catch(() => {
+                  if (S.dead || p.pc !== pc) return;
+                  try { pc.removeTrack(sd); } catch (_) {}
+                  add();
+                });
+              } else {
+                if (sd) { try { pc.removeTrack(sd); } catch (_) {} }
+                add();
+              }
+            });
+          }
+
+          // Turns the frames the app captures into a video track.
+          function makeSink() {
+            const c = document.createElement('canvas');
+            c.width = c.height = 2;
+            const g = c.getContext('2d');
+            let w = null, track = null, req = null;
+            if (typeof MediaStreamTrackGenerator === 'function' && typeof VideoFrame === 'function') {
+              try {
+                const gen = new MediaStreamTrackGenerator({ kind: 'video' });
+                w = gen.writable.getWriter();
+                track = gen;
+              } catch (_) { w = null; track = null; }
+            }
+            if (!track) {
+              const st = c.captureStream(0);
+              track = st.getVideoTracks()[0];
+              req = () => {
+                if (typeof track.requestFrame === 'function') track.requestFrame();
+                else if (typeof st.requestFrame === 'function') st.requestFrame();
+              };
+            }
+            if (!track) throw new Error('no sink');
+            return {
+              c, g, track, busy: false, drawn: false, last: 0,
+              emit() {
+                this.last = Date.now();
+                try {
+                  if (w) {
+                    const f = new VideoFrame(c, { timestamp: Math.round(performance.now() * 1000) });
+                    const done = () => { try { f.close(); } catch (_) {} };
+                    w.write(f).then(done, done);
+                  } else req();
+                } catch (_) {}
+              },
+              close() {
+                try { track.stop(); } catch (_) {}
+                try { if (w) w.close().catch(() => {}); } catch (_) {}
+              }
+            };
+          }
+
+          function frameDone() { postNative({ screenFrameDone: true }); }
+
+          // One frame at a time. A frame outside the limits is dropped.
+          async function drawFrame(b64) {
+            const k = S.screen;
+            if (!k || S.dead || k.busy) return;
+            if (typeof b64 !== 'string' || !b64 || b64.length > MAX_FRAME_CHARS) { frameDone(); return; }
+            k.busy = true;
+            try {
+              const bin = atob(b64);
+              const u = new Uint8Array(bin.length);
+              for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
+              const bmp = await createImageBitmap(new Blob([u], { type: 'image/jpeg' }));
+              try {
+                if (S.screen === k && bmp.width > 0 && bmp.height > 0 && bmp.width <= MAX_EDGE && bmp.height <= MAX_EDGE) {
+                  if (k.c.width !== bmp.width || k.c.height !== bmp.height) { k.c.width = bmp.width; k.c.height = bmp.height; }
+                  k.g.drawImage(bmp, 0, 0);
+                  k.drawn = true;
+                  k.emit();
+                }
+              } finally { bmp.close(); }
+            } catch (_) {} finally {
+              k.busy = false;
+              frameDone();
+            }
           }
 
           function syncLayoutAndNotify() {
@@ -2475,8 +3261,25 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               });
             }
 
-            gridEl.replaceChildren(...videoPeers.map(p => p.tileEl));
-            gridEl.className = videoPeers.length > 1 ? 'multi' : '';
+            // A shared screen is shown alone: whole, large and never mirrored.
+            const sharer = videoPeers.find(p => p.status?.sharing || p.status?.screen) || null;
+            const shown = sharer ? [sharer] : videoPeers;
+            S.peers.forEach((p) => {
+              const on = p === sharer;
+              p.tileEl.className = on ? 'tile share' : 'tile';
+              p.capEl.textContent = on ? p.name + ' is sharing their screen' : p.name;
+              if (!p.zoom) p.zoom = attachZoom(p.tileEl, p.videoEl);
+              p.zoom.enable(on);
+            });
+            const sharerId = sharer ? sharer.id : '';
+            if (sharerId !== S.sharingPeer) {
+              if (S.shareNotice && S.notice === S.shareNotice) S.notice = '';
+              S.sharingPeer = sharerId;
+              S.shareNotice = sharer ? sharer.name + ' is sharing their screen. Pinch to zoom.' : '';
+              if (sharer) S.notice = S.shareNotice;
+            }
+            gridEl.replaceChildren(...shown.map(p => p.tileEl));
+            gridEl.className = shown.length > 1 ? 'multi' : '';
 
             const showLocalPip = !!S.camTrack;
             pipEl.style.display = showLocalPip ? 'block' : 'none';
@@ -2504,6 +3307,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               localMuted: S.mediaInitialized ? (S.muted || !S.micTrack) : S.muted,
               localCamera: effectiveLocalCamera,
               facingMode: S.facingMode,
+              sharing: !!S.screen,
+              sharingPeer: sharer ? sharer.name : '',
               peers: summary
             });
           }
@@ -2880,6 +3685,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             S.speaking = false;
             S.muted = true;
             S.video = false;
+            if (S.screen) { S.screen.close(); S.screen = null; }
+            S.camBeforeShare = false;
             selfVideoEl.srcObject = null;
             S.peers.forEach((_, id) => removePeer(id));
           }
@@ -2949,7 +3756,49 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               broadcastStatus();
               syncLayoutAndNotify();
             },
+            startScreen(seq) {
+              ackControl(seq);
+              // A call that is over shares nothing, and says so.
+              if (S.dead || S.suspended) { postNative({ screenFailed: true }); return; }
+              if (S.screen) { syncLayoutAndNotify(); return; }
+              let k;
+              try { k = makeSink(); } catch (_) {
+                S.notice = 'Screen sharing is not available here';
+                postNative({ screenFailed: true });
+                syncLayoutAndNotify();
+                return;
+              }
+              // The camera rests while the screen is shared and comes back after.
+              const cam = S.camTrack;
+              S.camBeforeShare = !!cam || S.camBusy > 0;
+              S.camOpSeq++;
+              S.camTrack = null;
+              S.video = false;
+              S.screen = k;
+              swapVideo(cam, k.track);
+              if (cam) { try { cam.stop(); } catch (_) {} selfVideoEl.srcObject = null; }
+              S.notice = '';
+              broadcastStatus();
+              syncLayoutAndNotify();
+            },
+            screenFrame(b64) {
+              return drawFrame(b64);
+            },
+            stopScreen(seq, restore) {
+              ackControl(seq);
+              const k = S.screen;
+              if (!k) { syncLayoutAndNotify(); return; }
+              S.screen = null;
+              swapVideo(k.track, null);
+              k.close();
+              const back = restore !== false && S.camBeforeShare && !S.suspended && !S.dead;
+              S.camBeforeShare = false;
+              broadcastStatus();
+              syncLayoutAndNotify();
+              if (back) window.__gofastrRTC.setCamera(true, seq);
+            },
             async setCamera(on, seq) {
+              if (on && S.screen) { ackControl(seq); syncLayoutAndNotify(); return; }
               const opSeq = ++S.camOpSeq;
               if (!on) {
                 S.video = false;
@@ -3129,6 +3978,7 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
               try { ws && ws.close(1000, 'hangup'); } catch (_) {}
               S.peers.forEach((_, id) => removePeer(id));
               for (const t of S.localStream.getTracks()) { try { t.stop(); } catch (_) {} }
+              if (S.screen) { S.screen.close(); S.screen = null; }
               S.micTrack = null;
               S.camTrack = null;
               S.localLevel = null;
@@ -3143,9 +3993,10 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             const localNow = !S.muted && !!S.micTrack && isLoud(S.localLevel);
             if (localNow !== S.speaking) {
               S.speaking = localNow;
-              broadcastStatus();
               changed = true;
             }
+            // A screen that does not change still reaches people who join late.
+            if (S.screen && S.screen.drawn && Date.now() - S.screen.last > 900) S.screen.emit();
             S.peers.forEach((peer) => {
               const loud = !peer.status?.muted && isLoud(peer.level);
               if (loud !== peer.speaking) {

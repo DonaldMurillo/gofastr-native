@@ -30,7 +30,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />{{end}}
 {{if .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />{{end}}
 {{if and .SecureStorage .BiometricUsage}}    <uses-permission android:name="android.permission.USE_BIOMETRIC" />{{end}}
-{{if or .AndroidBackgroundAudio .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />{{end}}
+{{if or .AndroidBackgroundAudio .AndroidBackgroundLocation .AndroidScreenShare}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />{{end}}
+{{if .AndroidScreenShare}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />{{end}}
 {{if .AndroidBackgroundAudio}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />{{end}}
 {{if .AndroidBackgroundLocation}}    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />{{end}}
 {{with .AndroidUSBReceiverPermission}}    <permission android:name="{{xml .}}" android:protectionLevel="signature" />
@@ -197,6 +199,8 @@
         </service>
 {{end}}{{if .AndroidBackgroundAudio}}        <service android:name="dev.gofastr.nativeui.MediaPlaybackService" android:exported="false" android:foregroundServiceType="mediaPlayback" />
 {{end}}{{if .AndroidBackgroundLocation}}        <service android:name="dev.gofastr.nativeui.BackgroundLocationService" android:exported="false" android:foregroundServiceType="location" />
+{{end}}{{if .AndroidRTCScreenShare}}        <service android:name="dev.gofastr.rtc.GofastrRTCScreen$CaptureService" android:exported="false" android:foregroundServiceType="mediaProjection|microphone" />
+        <activity android:name="dev.gofastr.rtc.GofastrRTCScreen$ConsentActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 {{end}}{{.LibraryComponents}}{{range .AndroidExtensionServices}}        <service android:name="{{xml (javaClass .Class)}}" android:exported="false"{{if .ForegroundServiceType}} android:foregroundServiceType="{{xml .ForegroundServiceType}}"{{end}} />
 {{end}}{{with .AndroidHealthRationaleClass}}        <activity android:name="{{xml .}}" android:exported="false" />
         <activity-alias android:name=".ViewHealthPermissionUsage" android:targetActivity="{{xml .}}"

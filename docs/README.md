@@ -27,6 +27,7 @@ own guide in [`tui/README.md`](../tui/README.md).
 - [Opening at an item and keeping the reading place](reading-place.md): `Screen.ScrollTo`, `Screen.LoadEarlier` and stable scrolling on refresh.
 - [Block rich-text editor](blockeditor.md): `gofastr.blockeditor/v1` across UIKit, native Android and WebView with Go-owned saves.
 - [WebRTC call and huddle stage](rtc.md): `gofastr.rtc/v1` across UIKit, native Android and WebView with explicit join and Go-owned signaling, and voice calls from Go programs such as terminal apps.
+- [Sending files straight between devices](rtc-files.md): `extension/rtc/files` moves files between phones, browsers and terminals in a `battery/rtc` room over WebRTC data channels, without the server seeing them.
 - [Editor behavior](editor-behavior.md): checkpoints and drafts with the `behavior` package.
 - [Image previews](image-previews.md)
 - [Maps](maps.md): MapKit on iOS, Android raster maps and routes, and WebView tiles.

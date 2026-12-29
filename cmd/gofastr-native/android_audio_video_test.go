@@ -979,3 +979,55 @@ public class MediaSession {
 		},
 	), "dev.gofastr.nativeui.AndroidMediaControlsFixture")
 }
+
+func TestAndroidScreenShareBuildGating(t *testing.T) {
+	t.Parallel()
+	decls := []string{
+		`<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />`,
+		`<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />`,
+		`<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />`,
+	}
+	components := []string{
+		`<service android:name="dev.gofastr.rtc.GofastrRTCScreen$CaptureService" android:exported="false" android:foregroundServiceType="mediaProjection|microphone" />`,
+		`<activity android:name="dev.gofastr.rtc.GofastrRTCScreen$ConsentActivity" android:exported="false"`,
+	}
+	rtcExt := []compiledExtension{{manifest: extension.Manifest{Name: "gofastr.rtc/v1", Android: &extension.Android{
+		Permissions: []string{"android.permission.RECORD_AUDIO"}}}}}
+	for _, c := range []struct {
+		flag, rtc bool
+	}{{false, true}, {true, false}, {true, true}} {
+		a := nativeApp(t).forAndroid(34)
+		a.AndroidScreenShare = c.flag
+		if c.rtc {
+			a.Extensions = rtcExt
+		}
+		if err := validateDeviceFeatures(a, "android-emu"); err != nil {
+			t.Fatalf("%+v: %v", c, err)
+		}
+		manifest := renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)
+		wellFormed(t, "Android screen share manifest", manifest)
+		for _, decl := range decls {
+			if bytes.Contains(manifest, []byte(decl)) != c.flag {
+				t.Errorf("%+v: unexpected %s", c, decl)
+			}
+		}
+		for _, decl := range components {
+			if bytes.Contains(manifest, []byte(decl)) != (c.flag && c.rtc) {
+				t.Errorf("%+v: unexpected %s", c, decl)
+			}
+		}
+		if bytes.Contains(manifest, []byte("mediaProjection")) != (c.flag && c.rtc) || bytes.Contains(manifest, []byte("MEDIA_PROJECTION")) != c.flag {
+			t.Errorf("%+v: an app that does not share its screen must not declare media projection", c)
+		}
+	}
+	on := nativeApp(t).forAndroid(34)
+	on.AndroidScreenShare = true
+	if validateDeviceFeatures(on, "ios-sim") == nil {
+		t.Fatal("iOS accepted --android-screen-share")
+	}
+	on.Renderer = "webview"
+	if validateDeviceFeatures(on, "android-emu") == nil {
+		t.Fatal("WebView accepted --android-screen-share")
+	}
+	assertAndroidFeatureCLIGating(t, "../../examples/gallery/gallerynative", "--android-screen-share")
+}

@@ -12,6 +12,23 @@
   const MAX_TOKEN_LABEL_BYTES = 96;
   const MAX_TOOLBAR_ACTIONS = 8;
   const MAX_TOOLBAR_ACTION_LABEL_BYTES = 32;
+  const PICTURE_PATH = '/_blockeditor/picture';
+  const MAX_PICTURE_ADDRESS_BYTES = 2048;
+  const MAX_PICTURE_ALT_BYTES = 1024;
+  const MAX_PICTURE_TITLE_BYTES = 1024;
+  const MAX_PICTURE_BYTES = 8 * 1024 * 1024;
+  const MAX_PICTURE_UPLOAD_BYTES = 4 * 1024 * 1024;
+  const MAX_PICTURE_UPLOAD_DIMENSION = 2048;
+  // A file someone picks is decoded only below this size.
+  const MAX_PICTURE_SOURCE_BYTES = 40 * 1024 * 1024;
+  // Pictures that load at once, and what stays in memory when off screen.
+  const MAX_PICTURE_LOADS = 4;
+  const MAX_PICTURES_KEPT = 24;
+  const MAX_PICTURE_BYTES_KEPT = 32 * 1024 * 1024;
+  const MAX_TABLE_ROWS = 200;
+  const MAX_TABLE_COLUMNS = 20;
+  const MAX_TABLE_CELL_BYTES = 2048;
+  const PICTURE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
   const SINGLE_LINE_KINDS = new Set(['heading1', 'heading2', 'heading3', 'todo', 'bullet', 'numbered']);
   const KINDS = [
     { kind: 'heading1', label: 'Heading 1', shortcut: '#' },
@@ -40,7 +57,11 @@
     callout: 'Callout note',
     code: 'Code block',
     divider: 'Divider',
+    picture: 'Picture',
+    table: 'Table',
   };
+  // Blocks without a text field of their own.
+  const takesText = block => block.kind !== 'divider' && block.kind !== 'picture' && block.kind !== 'table';
   const CALLOUT_MARKERS = ['[!NOTE]', '[!CALLOUT]', '[!TIP]', '[!INFO]', '[!IMPORTANT]', '[!WARNING]', '[!CAUTION]'];
 
   const stylesheet = `
@@ -88,6 +109,40 @@
     [data-gfw-blockeditor] .gfw-be-trigger-sheet-backdrop { position: fixed; inset: 0; z-index: 999; display: flex; align-items: flex-end; justify-content: center; background: rgba(0,0,0,.35); padding: .75rem; }
     [data-gfw-blockeditor] .gfw-be-trigger-sheet { width: min(520px, 100%); max-height: 75vh; display: grid; gap: .55rem; padding: .85rem; border-radius: 1rem; border: 1px solid var(--color-border, rgba(127,127,127,.25)); background: var(--color-surface, #fff); color: var(--color-text, inherit); }
     [data-gfw-blockeditor] .gfw-be-trigger-sheet-search { width: 100%; box-sizing: border-box; padding: .45rem .65rem; border-radius: .55rem; border: 1px solid var(--color-border, rgba(127,127,127,.3)); background: transparent; color: inherit; font: 400 .9rem/1.3 inherit; }
+    [data-gfw-blockeditor] .gfw-be-sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    [data-gfw-blockeditor] .gfw-be-picture { flex: 1 1 auto; min-width: 0; display: grid; gap: .35rem; justify-items: start; }
+    [data-gfw-blockeditor] .gfw-be-picture-frame { display: grid; place-items: center; width: 100%; max-height: 80vh; padding: 0; overflow: hidden; border: 0; border-radius: .65rem; background: var(--color-surface-soft, rgba(127,127,127,.14)); color: var(--color-text-muted, inherit); font: inherit; cursor: zoom-in; }
+    [data-gfw-blockeditor] .gfw-be-picture-frame:disabled { cursor: default; }
+    [data-gfw-blockeditor] .gfw-be-picture[data-state="none"] .gfw-be-picture-frame { aspect-ratio: auto !important; max-width: none !important; justify-items: start; padding: .6rem .75rem; border: 1px dashed var(--color-border, rgba(127,127,127,.4)); text-align: left; }
+    [data-gfw-blockeditor] .gfw-be-picture[data-state="uploading"] .gfw-be-picture-img { opacity: .55; }
+    [data-gfw-blockeditor] .gfw-be-picture-img { grid-area: 1 / 1; width: 100%; height: 100%; object-fit: contain; display: block; }
+    [data-gfw-blockeditor] .gfw-be-picture-note { grid-area: 1 / 1; padding: .5rem .75rem; font-size: .875rem; line-height: 1.4; overflow-wrap: anywhere; }
+    [data-gfw-blockeditor] .gfw-be-picture[data-state="failed"] .gfw-be-picture-note { background: var(--color-surface, #fff); color: var(--color-text, inherit); border-radius: .5rem; }
+    [data-gfw-blockeditor] .gfw-be-picture-progress { width: 100%; height: .35rem; border-radius: 999px; overflow: hidden; background: var(--color-surface-soft, rgba(127,127,127,.2)); }
+    [data-gfw-blockeditor] .gfw-be-picture-progress > span { display: block; height: 100%; background: var(--color-primary, #2563eb); transition: width .15s; }
+    [data-gfw-blockeditor] .gfw-be-picture-progress[data-progress="unknown"] > span { animation: gfw-be-sending 1.2s ease-in-out infinite alternate; }
+    @keyframes gfw-be-sending { from { opacity: .35; } to { opacity: 1; } }
+    @media (prefers-reduced-motion: reduce) { [data-gfw-blockeditor] .gfw-be-picture-progress[data-progress="unknown"] > span { animation: none; } }
+    [data-gfw-blockeditor] .gfw-be-picture-actions, [data-gfw-blockeditor] .gfw-be-table-actions { display: flex; gap: .35rem; flex-wrap: wrap; align-items: center; }
+    [data-gfw-blockeditor] .gfw-be-picture-alt { width: 100%; box-sizing: border-box; padding: .4rem .6rem; border-radius: .5rem; border: 1px solid var(--color-border, rgba(127,127,127,.35)); background: transparent; color: inherit; font: 400 .9rem/1.3 inherit; }
+    [data-gfw-blockeditor] .gfw-be-viewer { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: rgba(0,0,0,.92); }
+    [data-gfw-blockeditor] .gfw-be-viewer-bar { display: flex; justify-content: flex-end; gap: .5rem; padding: .5rem; padding-top: max(.5rem, env(safe-area-inset-top)); }
+    [data-gfw-blockeditor] .gfw-be-viewer-btn { min-width: 2.75rem; min-height: 2.75rem; border: 1px solid rgba(255,255,255,.35); border-radius: 999px; background: rgba(255,255,255,.12); color: #fff; font: 600 1.25rem/1 inherit; cursor: pointer; }
+    [data-gfw-blockeditor] .gfw-be-viewer-btn:disabled { opacity: .4; }
+    [data-gfw-blockeditor] .gfw-be-viewer-stage { flex: 1 1 auto; min-height: 0; overflow: auto; display: grid; place-items: safe center; touch-action: none; }
+    [data-gfw-blockeditor] .gfw-be-viewer-img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+    [data-gfw-blockeditor] .gfw-be-table-col { flex: 1 1 auto; min-width: 0; display: grid; gap: .35rem; }
+    [data-gfw-blockeditor] .gfw-be-table-scroll { max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; -webkit-overflow-scrolling: touch; border: 1px solid var(--color-border, rgba(127,127,127,.3)); border-radius: .55rem; }
+    [data-gfw-blockeditor] .gfw-be-table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: .9375rem; }
+    [data-gfw-blockeditor] .gfw-be-table th, [data-gfw-blockeditor] .gfw-be-table td { padding: 0; min-width: 4.5rem; max-width: 18rem; border: 1px solid var(--color-border, rgba(127,127,127,.3)); vertical-align: top; overflow-wrap: anywhere; }
+    [data-gfw-blockeditor] .gfw-be-table tr:first-child th { border-top: 0; }
+    [data-gfw-blockeditor] .gfw-be-table tr:last-child td { border-bottom: 0; }
+    [data-gfw-blockeditor] .gfw-be-table th:first-child, [data-gfw-blockeditor] .gfw-be-table td:first-child { border-left: 0; }
+    [data-gfw-blockeditor] .gfw-be-table th:last-child, [data-gfw-blockeditor] .gfw-be-table td:last-child { border-right: 0; }
+    [data-gfw-blockeditor] .gfw-be-table th { background: var(--color-surface-soft, rgba(127,127,127,.12)); font-weight: 600; }
+    [data-gfw-blockeditor] .gfw-be-table th:not(:has(input)), [data-gfw-blockeditor] .gfw-be-table td:not(:has(input)) { padding: .4rem .55rem; }
+    [data-gfw-blockeditor] .gfw-be-cell { display: block; width: 100%; min-width: 4.5rem; box-sizing: border-box; border: 0; padding: .4rem .55rem; background: transparent; color: inherit; font: inherit; outline-offset: -2px; }
+    [data-gfw-blockeditor] .gfw-be-table-source { margin: 0; overflow-x: auto; font: 400 .875rem/1.45 ui-monospace, monospace; }
   `;
 
   const el = (tag, text = '', attrs = {}) => {
@@ -96,6 +151,13 @@
     for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
     return node;
   };
+
+  // The native shells carry requests to Go over their own channel, because a
+  // WebView's request interception loses bodies: Android has none at all and
+  // WebKit drops Blob and File bodies. Elsewhere this is the page's fetch.
+  const hasTransport = () => typeof window.__gofastr_transport === 'function';
+  const canSend = () => hasTransport() || typeof fetch === 'function';
+  const send = (input, init) => (hasTransport() ? window.__gofastr_transport : fetch)(input, init);
 
   const isSafeToken = token => {
     if (typeof token !== 'string' || !token || token.length > 128 || token === '.' || token === '..') return false;
@@ -463,6 +525,186 @@
     stripNumbered(trimmed) !== null
   );
 
+
+  const trimBlank = s => s.replace(/^[ \t]+|[ \t]+$/g, '');
+  const skipBlank = (s, i) => {
+    while (i < s.length && (s[i] === ' ' || s[i] === '\t')) i++;
+    return i;
+  };
+  const isControl = (c, tabToo) => c < ' ' && (tabToo || c !== '\t');
+  const unescapeMarkdown = s => s.replace(/\\([!-/:-@[-`{-~])/g, '$1');
+  // Writes s with a backslash before each character of special and a space for each control character.
+  const writeEscaped = (s, special) => {
+    let out = '';
+    for (const ch of s) {
+      const c = ch < ' ' || ch === '\x7f' ? ' ' : ch;
+      out += special.includes(c) ? '\\' + c : c;
+    }
+    return out;
+  };
+
+  // Reads the Markdown of a picture that stands alone, or returns null.
+  const parsePicture = text => {
+    const t = trimBlank(typeof text === 'string' ? text : '');
+    if (!t.startsWith('![')) return null;
+    let i = 2;
+    for (let depth = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === '\\') i++;
+      else if (c === '[') depth++;
+      else if (c === ']') {
+        if (depth === 0) break;
+        depth--;
+      } else if (isControl(c, false)) return null;
+    }
+    if (i + 1 >= t.length || t[i + 1] !== '(') return null;
+    const alt = t.slice(2, i);
+    i = skipBlank(t, i + 2);
+    let address = '';
+    if (i < t.length && t[i] === '<') {
+      const start = i + 1;
+      for (i = start; i < t.length && t[i] !== '>'; i++) {
+        if (t[i] === '\\') i++;
+        else if (t[i] === '<' || isControl(t[i], true)) return null;
+      }
+      if (i >= t.length) return null;
+      address = t.slice(start, i);
+      i++;
+    } else {
+      const start = i;
+      let depth = 0;
+      for (; i < t.length; i++) {
+        const c = t[i];
+        if (c === '\\') i++;
+        else if (c === '(') depth++;
+        else if (c === ')') {
+          if (depth === 0) break;
+          depth--;
+        } else if (c === ' ' || c === '\t') break;
+        else if (isControl(c, true)) return null;
+      }
+      address = t.slice(start, Math.min(i, t.length));
+      if (depth !== 0) return null;
+    }
+    const afterAddress = i;
+    i = skipBlank(t, i);
+    let title = '';
+    if (i < t.length && (t[i] === '"' || t[i] === "'" || t[i] === '(')) {
+      if (i === afterAddress) return null;
+      const open = t[i];
+      const end = open === '(' ? ')' : open;
+      const start = i + 1;
+      for (i = start; i < t.length && t[i] !== end; i++) {
+        if (t[i] === '\\') i++;
+        else if ((open === '(' && t[i] === '(') || isControl(t[i], false)) return null;
+      }
+      if (i >= t.length) return null;
+      title = t.slice(start, i);
+      i = skipBlank(t, i + 1);
+    }
+    if (i !== t.length - 1 || t[i] !== ')') return null;
+    const picture = { alt: unescapeMarkdown(alt), address: unescapeMarkdown(address), title: unescapeMarkdown(title) };
+    if (!picture.address || utf8ByteLen(picture.address) > MAX_PICTURE_ADDRESS_BYTES ||
+        utf8ByteLen(picture.alt) > MAX_PICTURE_ALT_BYTES || utf8ByteLen(picture.title) > MAX_PICTURE_TITLE_BYTES) return null;
+    return picture;
+  };
+
+  // Writes a picture in its clean form.
+  const renderPicture = picture => {
+    const address = picture.address || '';
+    const angled = !address || /[ \t()<>\r\n]/.test(address);
+    return '![' + writeEscaped(picture.alt || '', '\\[]') + '](' +
+      (angled ? '<' + writeEscaped(address, '\\<>') + '>' : writeEscaped(address, '\\')) +
+      (picture.title ? ' "' + writeEscaped(picture.title, '\\"') + '"' : '') + ')';
+  };
+
+  // Cuts a table row at its pipes. A backslash keeps the character after it.
+  const splitTableRow = line => {
+    let t = trimBlank(line);
+    let piped = false;
+    if (t.startsWith('|')) {
+      t = t.slice(1);
+      piped = true;
+    }
+    const cells = [];
+    const cell = raw => trimBlank(raw).split('\\|').join('|');
+    let start = 0;
+    for (let i = 0; i < t.length; i++) {
+      if (t[i] === '\\') i++;
+      else if (t[i] === '|') {
+        cells.push(cell(t.slice(start, i)));
+        start = i + 1;
+        piped = true;
+      }
+    }
+    const rest = t.slice(start);
+    if (trimBlank(rest) !== '' || cells.length === 0) cells.push(cell(rest));
+    return { cells, piped };
+  };
+
+  const TABLE_MARKS = { '': '---', left: ':---', center: ':---:', right: '---:' };
+  const tableAlignment = mark => {
+    const match = /^(:?)-+(:?)$/.exec(mark);
+    if (!match) return null;
+    return match[1] && match[2] ? 'center' : match[1] ? 'left' : match[2] ? 'right' : '';
+  };
+
+  // Reads the Markdown of a pipe table within the bounds, or returns null.
+  const parseTable = text => {
+    const lines = (typeof text === 'string' ? text : '').split('\n');
+    if (lines.length < 2 || lines.length - 1 > MAX_TABLE_ROWS) return null;
+    const head = splitTableRow(lines[0]);
+    const marks = splitTableRow(lines[1]);
+    if (!head.piped || !marks.piped || head.cells.length !== marks.cells.length) return null;
+    const align = marks.cells.map(tableAlignment);
+    if (align.includes(null)) return null;
+    const rows = lines.slice(2).map(line => splitTableRow(line).cells);
+    const width = Math.max(head.cells.length, ...rows.map(row => row.length));
+    if (width > MAX_TABLE_COLUMNS) return null;
+    const pad = row => {
+      while (row.length < width) row.push('');
+      return row;
+    };
+    const table = { header: pad(head.cells), align: pad(align), rows: rows.map(pad) };
+    for (const row of [table.header, ...table.rows]) {
+      if (row.some(c => utf8ByteLen(c) > MAX_TABLE_CELL_BYTES)) return null;
+    }
+    return table;
+  };
+
+  const escapeTableCell = cell => {
+    const flat = trimBlank(String(cell).replace(/\r\n|\n|\r/g, ' '));
+    let out = '';
+    let slashes = 0;
+    for (const c of flat) {
+      if (c === '|' && slashes % 2 === 0) out += '\\';
+      slashes = c === '\\' ? slashes + 1 : 0;
+      out += c;
+    }
+    return out;
+  };
+
+  // Writes a table in its clean form.
+  const renderTable = table => {
+    const width = Math.max(table.header.length, ...table.rows.map(row => row.length));
+    if (!width) return '';
+    const line = cells => {
+      let out = '|';
+      for (let i = 0; i < width; i++) out += ' ' + (i < cells.length ? escapeTableCell(cells[i]) : '') + ' |';
+      return out;
+    };
+    let marks = '|';
+    for (let i = 0; i < width; i++) marks += ' ' + (TABLE_MARKS[table.align[i] || ''] || '---') + ' |';
+    return [line(table.header), marks, ...table.rows.map(line)].join('\n');
+  };
+
+  // A picture or a table keeps its Markdown as its text, so a block nobody edits is stored unchanged.
+  const standaloneKind = lines => {
+    const text = lines.join('\n');
+    if (lines.length === 1) return parsePicture(text) ? 'picture' : 'paragraph';
+    return parseTable(text) ? 'table' : 'paragraph';
+  };
+
   const parseMarkdown = (raw, maxBlocks = MAX_BLOCKS) => {
     if (typeof raw !== 'string' || !raw) return [];
     const lines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
@@ -542,7 +784,7 @@
         para.push(lines[i]);
         i++;
       }
-      blocks.push({ kind: 'paragraph', text: para.join('\n'), checked: false, language: '' });
+      blocks.push({ kind: standaloneKind(para), text: para.join('\n'), checked: false, language: '' });
     }
     return blocks;
   };
@@ -641,6 +883,10 @@
     }
     const revision = typeof doc.revision === 'string' ? doc.revision : '';
     if (revision && !isSafeToken(revision)) throw new Error('Invalid blockeditor revision.');
+    const pictureSession = typeof doc.pictureSession === 'string' ? doc.pictureSession : '';
+    if (pictureSession && !(/^bl[pu]-./.test(pictureSession) && isSafeToken(pictureSession))) {
+      throw new Error('Invalid blockeditor pictureSession.');
+    }
     const triggers = [];
     const declaredPrefixes = new Set();
     if (doc.triggers !== undefined && doc.triggers !== null) {
@@ -749,6 +995,7 @@
       readOnly: Boolean(doc.readOnly),
       placeholder: typeof doc.placeholder === 'string' ? doc.placeholder : '',
       saveSession,
+      pictureSession,
       revision,
       autoSave: Boolean(doc.autoSave),
       tokens,
@@ -831,7 +1078,8 @@
       text: b.text || '',
       checked: Boolean(b.checked),
       language: b.language || '',
-      ...(b.kind === 'code' ? { displayText: b.text || '', tokens: [] } : tokenize(b.text || '', doc.tokens)),
+      // Code, pictures and tables keep their text as it is written.
+      ...(b.kind === 'code' || !takesText(b) ? { displayText: b.text || '', tokens: [] } : tokenize(b.text || '', doc.tokens)),
     });
     let blocks = parseMarkdown(doc.markdown).map(initBlock);
     if (!doc.readOnly && blocks.length === 0) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
@@ -935,7 +1183,11 @@
       'data-gfw-be-toolbar': '',
     });
 
-    root.append(style, header, titleInput, subtitleEl, rule, blocksEl, triggerPopover, slashMenu, toolbar, sheetHost);
+    const viewerHost = el('div', '', { 'data-gfw-be-viewer-host': '', hidden: '' });
+    // Tells screen readers what a button did to a picture or a table.
+    const announcer = el('div', '', { class: 'gfw-be-sr', role: 'status', 'aria-live': 'polite', 'data-gfw-be-announce': '' });
+
+    root.append(style, header, titleInput, subtitleEl, rule, blocksEl, triggerPopover, slashMenu, toolbar, sheetHost, viewerHost, announcer);
 
     const isDirty = () => (unsure && !waiting) || currentTitle.trim() !== savedTitle.trim() || renderMarkdown(blocks) !== savedMarkdown;
     const canSave = () => !doc.readOnly && Boolean(doc.saveSession);
@@ -972,7 +1224,7 @@
     // Resolves with Go's answer, or null when there is none.
     const postSave = async (body, options = {}) => {
       const json = JSON.stringify(body);
-      const resp = await fetch(SAVE_PATH, {
+      const resp = await send(SAVE_PATH, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: json,
@@ -1088,6 +1340,8 @@
       saveBtn.hidden = !canSave();
       saveBtn.disabled = !canSave() || saving;
       toolbar.hidden = doc.readOnly;
+      pictureAdd.hidden = !canAddPictures();
+      pictureSlash.hidden = !canAddPictures();
       rebuildToolbar();
       if (doc.readOnly) closeTriggerUI(false);
       updateStatus();
@@ -1478,7 +1732,7 @@
         return activeBlockIndex;
       }
       for (let i = blocks.length - 1; i >= 0; i--) {
-        if (blocks[i].kind !== 'divider' && blockInputs[i]) {
+        if (takesText(blocks[i]) && blockInputs[i]) {
           focusBlockInput(i);
           return i;
         }
@@ -1561,9 +1815,9 @@
       saving = false;
       autoSaveText = null;
       saveBtn.disabled = !canSave();
-      if (sessionToCancel && typeof fetch === 'function') {
+      if (sessionToCancel && canSend()) {
         try {
-          const req = fetch(SAVE_PATH, {
+          const req = send(SAVE_PATH, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ session: sessionToCancel, cancel: true }),
@@ -1590,6 +1844,7 @@
         closeSlash(true);
       }
     });
+
 
     for (const spec of KINDS) {
       const slashBtn = el('button', `${spec.shortcut} ${spec.label}`, {
@@ -1643,6 +1898,873 @@
       });
       builtInToolbarButtons.push(addBtn);
     }
+
+    // ---- Pictures ----
+
+    const announce = text => {
+      announcer.textContent = '';
+      announcer.textContent = text;
+    };
+    const canAddPictures = () => !doc.readOnly && doc.pictureSession.startsWith('blu-');
+    // What is known of each address: idle, loading, ready, failed or none.
+    const pictures = new Map();
+    const pictureViews = new Map();
+    const viewOfFigure = new Map();
+    let pictureQueue = [];
+    let pictureLoads = 0;
+    let pictureClock = 0;
+    // The picture shown large, which stays in memory.
+    let viewing = null;
+    let closeViewer = () => {};
+    // The cell or alt text field that has the focus, to give it back after a redraw.
+    let auxActive = null;
+    let afterRender = [];
+    const objectURL = blob => (typeof URL === 'function' && typeof URL.createObjectURL === 'function' ? URL.createObjectURL(blob) : '');
+    const revokeURL = url => {
+      if (url && typeof URL === 'function' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
+    };
+    const pictureOf = address => {
+      let entry = pictures.get(address);
+      if (!entry) {
+        entry = { address, state: 'idle', url: '', bytes: 0, width: 0, height: 0, abort: null, used: 0 };
+        pictures.set(address, entry);
+      }
+      return entry;
+    };
+    const showPicture = entry => {
+      for (const view of pictureViews.values()) if (view.entry === entry) view.show();
+    };
+
+    // Frees pictures that are off screen once too many or too heavy ones are kept.
+    const trimPictures = () => {
+      const kept = [...pictures.values()].filter(entry => entry.state === 'ready');
+      let count = kept.length;
+      let bytes = kept.reduce((sum, entry) => sum + entry.bytes, 0);
+      if (count <= MAX_PICTURES_KEPT && bytes <= MAX_PICTURE_BYTES_KEPT) return;
+      const seen = new Set();
+      for (const view of pictureViews.values()) if (view.visible || view.block.upload) seen.add(view.entry);
+      for (const entry of kept.filter(e => !seen.has(e) && e !== viewing).sort((a, b) => a.used - b.used)) {
+        if (count <= MAX_PICTURES_KEPT && bytes <= MAX_PICTURE_BYTES_KEPT) break;
+        revokeURL(entry.url);
+        count--;
+        bytes -= entry.bytes;
+        entry.url = '';
+        entry.bytes = 0;
+        entry.state = 'idle';
+        showPicture(entry);
+      }
+    };
+
+    const loadPicture = async entry => {
+      pictureLoads++;
+      const abort = typeof AbortController === 'function' ? new AbortController() : null;
+      entry.abort = abort;
+      let state = 'failed';
+      let blob = null;
+      try {
+        // Go resolves the address. The page never asks another server for it.
+        entry.request = newID();
+        const resp = await send(PICTURE_PATH, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session: doc.pictureSession, request: entry.request, address: entry.address }),
+          credentials: 'same-origin',
+          redirect: 'manual',
+          ...(abort ? { signal: abort.signal } : {}),
+        });
+        const mark = resp && resp.headers ? resp.headers.get('Gofastr-Block-Editor') : '';
+        if (mark === 'no-picture') {
+          state = 'none';
+        } else if (mark && resp.ok && typeof resp.blob === 'function') {
+          const type = String(resp.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+          const body = await resp.blob();
+          if (PICTURE_TYPES.has(type) && body && body.size > 0 && body.size <= MAX_PICTURE_BYTES) {
+            blob = body;
+            state = 'ready';
+          }
+        }
+      } catch {
+        // Shown as a picture that could not be loaded.
+      }
+      pictureLoads--;
+      // The editor closed or shows another document.
+      if (disposed || pictures.get(entry.address) !== entry || entry.abort !== abort) {
+        pumpPictures();
+        return;
+      }
+      entry.abort = null;
+      if (blob && entry.state === 'loading') {
+        entry.url = objectURL(blob);
+        entry.bytes = blob.size;
+        if (!entry.url) state = 'failed';
+      }
+      if (entry.state === 'loading') entry.state = state;
+      showPicture(entry);
+      trimPictures();
+      pumpPictures();
+    };
+    const pumpPictures = () => {
+      while (!disposed && pictureLoads < MAX_PICTURE_LOADS && pictureQueue.length) void loadPicture(pictureQueue.shift());
+    };
+    const wantPicture = entry => {
+      entry.used = ++pictureClock;
+      if (entry.state !== 'idle') return;
+      if (!doc.pictureSession || !canSend()) {
+        entry.state = 'none';
+        showPicture(entry);
+        return;
+      }
+      // A page that cannot tell what is on screen loads no more than it may keep.
+      if (!observer && [...pictures.values()].filter(e => e.state === 'ready' || e.state === 'loading').length >= MAX_PICTURES_KEPT) {
+        entry.state = 'none';
+        showPicture(entry);
+        return;
+      }
+      entry.state = 'loading';
+      pictureQueue.push(entry);
+      showPicture(entry);
+      pumpPictures();
+    };
+    // Tells Go to stop a load or an upload. Closing the request is not enough
+    // where the shell carries it, since Go then never learns of it.
+    const cancelRequest = (session, request) => {
+      if (!session || !request || !canSend()) return;
+      try {
+        const sent = send(PICTURE_PATH, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session, request, cancel: true }),
+          credentials: 'same-origin',
+          redirect: 'manual',
+          keepalive: true,
+        });
+        if (sent && typeof sent.catch === 'function') sent.catch(() => {});
+      } catch {
+        // Go ends the request with its session at the latest.
+      }
+    };
+
+    // Forgets every picture, for another document or another session.
+    const dropPictures = (session = doc.pictureSession) => {
+      closeViewer();
+      for (const entry of pictures.values()) {
+        if (entry.abort) {
+          entry.abort.abort();
+          cancelRequest(session, entry.request);
+        }
+        revokeURL(entry.url);
+      }
+      pictures.clear();
+      pictureQueue = [];
+    };
+
+    const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+      for (const seen of entries) {
+        const view = viewOfFigure.get(seen.target);
+        if (!view) continue;
+        view.visible = Boolean(seen.isIntersecting);
+        if (view.visible && view.entry && !view.block.upload) wantPicture(view.entry);
+      }
+      trimPictures();
+    }, { rootMargin: '800px 0px' }) : null;
+
+    const openViewer = (entry, alt, opener) => {
+      closeViewer();
+      let zoom = 1;
+      const label = `Picture: ${alt || 'no description'}`;
+      const dialog = el('div', '', { class: 'gfw-be-viewer', role: 'dialog', 'aria-modal': 'true', 'aria-label': label, 'data-gfw-be-viewer': '' });
+      const bar = el('div', '', { class: 'gfw-be-viewer-bar' });
+      const out = el('button', '\u2212', { type: 'button', class: 'gfw-be-viewer-btn', 'aria-label': 'Zoom out' });
+      const zin = el('button', '+', { type: 'button', class: 'gfw-be-viewer-btn', 'aria-label': 'Zoom in' });
+      const close = el('button', '\u00d7', { type: 'button', class: 'gfw-be-viewer-btn', 'aria-label': 'Close picture' });
+      const stage = el('div', '', { class: 'gfw-be-viewer-stage', 'data-gfw-be-viewer-stage': '' });
+      const big = el('img', '', { class: 'gfw-be-viewer-img', draggable: 'false' });
+      big.src = entry.url;
+      big.alt = alt;
+      const setZoom = next => {
+        zoom = Math.max(1, Math.min(5, next));
+        big.style.width = zoom === 1 ? '' : `${zoom * 100}%`;
+        big.style.maxWidth = zoom === 1 ? '100%' : 'none';
+        big.style.maxHeight = zoom === 1 ? '100%' : 'none';
+        out.disabled = zoom <= 1;
+        zin.disabled = zoom >= 5;
+        dialog.setAttribute('data-zoom', String(Math.round(zoom * 100)));
+      };
+      out.addEventListener('click', () => setZoom(zoom / 1.5));
+      zin.addEventListener('click', () => setZoom(zoom * 1.5));
+      close.addEventListener('click', () => closeViewer());
+      // One finger moves the picture and two fingers zoom it.
+      const points = new Map();
+      let spread = 0;
+      let spreadZoom = 1;
+      const distance = () => {
+        const [a, b] = [...points.values()];
+        return Math.hypot(a.x - b.x, a.y - b.y);
+      };
+      stage.addEventListener('pointerdown', e => {
+        points.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (points.size === 2) {
+          spread = distance();
+          spreadZoom = zoom;
+        }
+      });
+      stage.addEventListener('pointermove', e => {
+        const point = points.get(e.pointerId);
+        if (!point) return;
+        if (points.size === 1) {
+          stage.scrollLeft -= e.clientX - point.x;
+          stage.scrollTop -= e.clientY - point.y;
+        }
+        point.x = e.clientX;
+        point.y = e.clientY;
+        if (points.size === 2 && spread > 0) setZoom(spreadZoom * distance() / spread);
+      });
+      for (const type of ['pointerup', 'pointercancel', 'pointerleave']) {
+        stage.addEventListener(type, e => {
+          points.delete(e.pointerId);
+          spread = 0;
+        });
+      }
+      stage.addEventListener('dblclick', () => setZoom(zoom > 1 ? 1 : 2.5));
+      dialog.addEventListener('keydown', e => {
+        if (!e) return;
+        const stop = () => { if (typeof e.preventDefault === 'function') e.preventDefault(); };
+        if (e.key === 'Escape') { stop(); closeViewer(); }
+        else if (e.key === '+' || e.key === '=') { stop(); setZoom(zoom * 1.5); }
+        else if (e.key === '-') { stop(); setZoom(zoom / 1.5); }
+        else if (e.key === 'Tab') {
+          // Keeps the focus inside the open picture.
+          const order = [out, zin, close].filter(button => !button.disabled);
+          const at = order.indexOf(document.activeElement);
+          stop();
+          order[(at + (e.shiftKey ? order.length - 1 : 1)) % order.length].focus();
+        }
+      });
+      bar.append(out, zin, close);
+      stage.append(big);
+      dialog.append(bar, stage);
+      setZoom(1);
+      viewing = entry;
+      closeViewer = () => {
+        viewing = null;
+        closeViewer = () => {};
+        viewerHost.replaceChildren();
+        viewerHost.hidden = true;
+        if (opener && !disposed && typeof opener.focus === 'function') opener.focus();
+        trimPictures();
+      };
+      viewerHost.replaceChildren(dialog);
+      viewerHost.hidden = false;
+      close.focus();
+    };
+
+    const removeBlock = block => {
+      const at = blocks.indexOf(block);
+      if (at < 0) return;
+      blocks.splice(at, 1);
+      if (!blocks.length) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
+      renderBlocks();
+      updateStatus();
+    };
+
+    // Stops the upload of a block. A block that never got a picture goes away.
+    const endUpload = block => {
+      const upload = block.upload;
+      if (!upload) return;
+      block.upload = null;
+      if (upload.abort) upload.abort();
+      const kept = [...pictures.values()].some(entry => entry.url === upload.preview);
+      if (!kept) revokeURL(upload.preview);
+    };
+    const cancelUploads = () => {
+      const before = blocks.length;
+      for (const block of blocks) endUpload(block);
+      blocks = blocks.filter(block => block.kind !== 'picture' || block.text);
+      if (!blocks.length && !doc.readOnly) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
+      return blocks.length !== before;
+    };
+
+    // Turns a picked file the right way up, shrinks it and writes it as a JPEG
+    // without the data a camera adds, such as the place.
+    const preparePicture = async file => {
+      if (!file || typeof file.size !== 'number' || file.size <= 0 || file.size > MAX_PICTURE_SOURCE_BYTES) throw new Error('size');
+      let source = null;
+      if (typeof createImageBitmap === 'function') {
+        try { source = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { source = null; }
+      }
+      let temporary = '';
+      if (!source) {
+        temporary = objectURL(file);
+        if (!temporary) throw new Error('decode');
+        const img = document.createElement('img');
+        try {
+          await new Promise((resolve, reject) => {
+            img.addEventListener('load', resolve);
+            img.addEventListener('error', reject);
+            img.src = temporary;
+          });
+        } catch {
+          revokeURL(temporary);
+          throw new Error('decode');
+        }
+        source = img;
+      }
+      const width = source.naturalWidth || source.width;
+      const height = source.naturalHeight || source.height;
+      const scale = Math.min(1, MAX_PICTURE_UPLOAD_DIMENSION / Math.max(width, height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      const ctx = width > 0 && height > 0 && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (ctx) {
+        // JPEG has no see-through parts.
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      }
+      if (typeof source.close === 'function') source.close();
+      revokeURL(temporary);
+      if (!ctx) throw new Error('decode');
+      for (const quality of [0.86, 0.7, 0.5]) {
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+        if (blob && blob.size > 0 && blob.size <= MAX_PICTURE_UPLOAD_BYTES) return { blob, width: canvas.width, height: canvas.height };
+      }
+      throw new Error('size');
+    };
+
+    const pictureName = file => {
+      const raw = file && typeof file.name === 'string' ? file.name : '';
+      const stem = raw.replace(/\.[^.]*$/, '').replace(/[\u0000-\u001f\u007f/\\:]/g, ' ').trim().slice(0, 80);
+      const name = (stem && !stem.startsWith('.') ? stem : 'picture') + '.jpg';
+      try { return encodeURIComponent(name); } catch { return 'picture.jpg'; }
+    };
+
+    // Sends the JPEG to Go and resolves with {address, alt}.
+    const sendPicture = (upload, onProgress) => new Promise((resolve, reject) => {
+      const headers = {
+        'Content-Type': 'image/jpeg',
+        'Gofastr-Picture-Session': doc.pictureSession,
+        'Gofastr-Picture-Request': newID(),
+        'Gofastr-Picture-Name': upload.name,
+      };
+      const session = doc.pictureSession;
+      const stopped = () => cancelRequest(session, headers['Gofastr-Picture-Request']);
+      const done = (status, mark, text) => {
+        let result = null;
+        try { result = JSON.parse(text); } catch { result = null; }
+        if (mark && status === 200 && result && result.ok === true && typeof result.address === 'string') resolve(result);
+        else reject(new Error('refused'));
+      };
+      if (!hasTransport() && typeof XMLHttpRequest === 'function') {
+        const xhr = new XMLHttpRequest();
+        xhr.open('POST', PICTURE_PATH);
+        for (const [key, value] of Object.entries(headers)) xhr.setRequestHeader(key, value);
+        if (xhr.upload) {
+          xhr.upload.onprogress = e => {
+            if (e && e.lengthComputable && e.total > 0) onProgress(Math.min(99, Math.round(e.loaded / e.total * 100)));
+          };
+        }
+        xhr.onload = () => done(xhr.status, xhr.getResponseHeader('Gofastr-Block-Editor'), xhr.responseText);
+        xhr.onerror = () => reject(new Error('network'));
+        xhr.onabort = () => reject(new Error('aborted'));
+        upload.abort = () => xhr.abort();
+        xhr.send(upload.blob);
+      } else if (canSend()) {
+        // The shell's channel tells nothing about how far an upload is.
+        onProgress(null);
+        const abort = typeof AbortController === 'function' ? new AbortController() : null;
+        upload.abort = () => {
+          if (abort) abort.abort();
+          stopped();
+        };
+        send(PICTURE_PATH, {
+          method: 'POST', headers, body: upload.blob, credentials: 'same-origin', redirect: 'manual',
+          ...(abort ? { signal: abort.signal } : {}),
+        }).then(async resp => done(resp.status, resp.headers && resp.headers.get('Gofastr-Block-Editor'), await resp.text()), reject);
+      } else {
+        reject(new Error('network'));
+      }
+    });
+
+    const runUpload = async (block, upload) => {
+      const show = () => { const view = pictureViews.get(block); if (view) view.show(); };
+      upload.state = 'uploading';
+      upload.progress = 0;
+      show();
+      try {
+        if (!upload.blob) {
+          const prepared = await preparePicture(upload.file);
+          if (block.upload !== upload) return;
+          upload.blob = prepared.blob;
+          upload.width = prepared.width;
+          upload.height = prepared.height;
+          upload.preview = objectURL(prepared.blob);
+          show();
+        }
+        const result = await sendPicture(upload, progress => {
+          if (block.upload !== upload) return;
+          upload.progress = progress;
+          show();
+        });
+        if (block.upload !== upload) return;
+        const old = parsePicture(block.text);
+        const alt = old && old.alt ? old.alt : typeof result.alt === 'string' ? result.alt : '';
+        const text = renderPicture({ alt, address: result.address, title: old ? old.title : '' });
+        const written = result.address.trim() ? parsePicture(text) : null;
+        if (!written || written.address !== result.address) throw new Error('address');
+        // The picture that was sent is the one to show. It is not loaded again.
+        const entry = pictureOf(written.address);
+        if (entry.abort) entry.abort.abort();
+        entry.abort = null;
+        if (entry.url !== upload.preview) revokeURL(entry.url);
+        Object.assign(entry, { state: upload.preview ? 'ready' : 'idle', url: upload.preview, bytes: upload.blob.size, width: upload.width, height: upload.height, used: ++pictureClock });
+        pictureQueue = pictureQueue.filter(queued => queued !== entry);
+        block.upload = null;
+        block.text = text;
+        block.displayText = text;
+        show();
+        announce('Picture added');
+        updateStatus();
+      } catch {
+        if (block.upload !== upload) return;
+        upload.abort = null;
+        upload.state = 'failed';
+        show();
+        announce('Picture could not be added');
+      }
+    };
+    const startUpload = (block, file) => {
+      endUpload(block);
+      block.upload = { state: 'uploading', progress: 0, preview: '', width: 0, height: 0, file, blob: null, name: pictureName(file), abort: null };
+      void runUpload(block, block.upload);
+    };
+
+    // One file field serves every way to pick a picture.
+    const filePicker = el('input', '', { type: 'file', accept: 'image/*', hidden: '', 'aria-hidden': 'true', tabindex: '-1', 'data-gfw-be-picture-file': '' });
+    let picked = null;
+    filePicker.addEventListener('change', () => {
+      const file = filePicker.files && filePicker.files[0];
+      const use = picked;
+      picked = null;
+      filePicker.value = '';
+      // A file picked for another document, or another session, is not added here.
+      if (file && use && !disposed && canAddPictures() && use.id === doc.id && use.session === doc.pictureSession) use.take(file);
+    });
+    root.append(filePicker);
+    const pickPicture = use => {
+      if (!canAddPictures()) return;
+      picked = { take: use, id: doc.id, session: doc.pictureSession };
+      if (typeof filePicker.click === 'function') filePicker.click();
+    };
+
+    // Puts a new picture block at an index and starts sending its file.
+    const addPicture = (file, at, replace = false) => {
+      if (!canAddPictures()) return;
+      if (!replace && blocks.length >= MAX_BLOCKS) {
+        announce('This document cannot take more blocks');
+        return;
+      }
+      const block = initBlock({ kind: 'picture', text: '' });
+      blocks.splice(Math.max(0, Math.min(at, blocks.length)), replace ? 1 : 0, block);
+      closeSlash();
+      closeTriggerUI(false, false);
+      renderBlocks();
+      startUpload(block, file);
+      updateStatus();
+    };
+
+    // A picture on the clipboard, unless text came with it.
+    const pastedPicture = data => {
+      if (!data || !canAddPictures()) return null;
+      if (typeof data.getData === 'function' && data.getData('text/plain')) return null;
+      for (const file of data.files || []) {
+        if (file && typeof file.type === 'string' && file.type.startsWith('image/')) return file;
+      }
+      return null;
+    };
+
+    const pictureView = block => {
+      const known = pictureViews.get(block);
+      if (known) return known;
+      const figure = el('div', '', { class: 'gfw-be-picture', 'data-gfw-be-picture': '' });
+      const frame = el('button', '', { type: 'button', class: 'gfw-be-picture-frame', 'data-gfw-be-picture-open': '' });
+      const img = el('img', '', { class: 'gfw-be-picture-img', decoding: 'async', draggable: 'false' });
+      const note = el('span', '', { class: 'gfw-be-picture-note' });
+      const progress = el('div', '', { class: 'gfw-be-picture-progress', role: 'progressbar', 'aria-label': 'Adding picture', 'aria-valuemin': '0', 'aria-valuemax': '100', hidden: '' });
+      const bar = el('span', '');
+      const actions = el('div', '', { class: 'gfw-be-picture-actions' });
+      const button = (text, key, label = text) => el('button', text, { type: 'button', class: 'gfw-be-btn', 'aria-label': label, [key]: '' });
+      const retry = button('Try again', 'data-gfw-be-picture-retry');
+      const cancel = button('Cancel', 'data-gfw-be-picture-cancel', 'Cancel adding picture');
+      const remove = button('Remove', 'data-gfw-be-picture-remove', 'Remove picture');
+      const altButton = button('Alt text', 'data-gfw-be-picture-alt', 'Edit alt text');
+      const replace = button('Replace', 'data-gfw-be-picture-replace', 'Replace picture');
+      const altInput = el('input', '', { type: 'text', class: 'gfw-be-picture-alt', 'aria-label': 'Alt text', placeholder: 'Describe the picture', hidden: '', 'data-gfw-be-picture-alt-input': '' });
+      progress.append(bar);
+      frame.append(img, note);
+      actions.append(retry, cancel, remove, altButton, replace);
+      figure.append(frame, progress, actions, altInput);
+      const view = { block, figure, frame, entry: null, visible: !observer, url: '', show: null };
+
+      view.show = () => {
+        const picture = parsePicture(block.text);
+        const upload = block.upload || null;
+        const entry = picture ? pictureOf(picture.address) : null;
+        view.entry = entry;
+        // Without a session the alt text shows at once, on screen or not.
+        if (entry && entry.state === 'idle' && !doc.pictureSession) entry.state = 'none';
+        if (entry && view.visible && !upload) wantPicture(entry);
+        const alt = picture ? picture.alt : '';
+        const url = upload && upload.preview ? upload.preview : entry && entry.state === 'ready' ? entry.url : '';
+        const state = upload ? upload.state : entry ? entry.state : 'none';
+        figure.setAttribute('data-state', state);
+        if (view.url !== url) {
+          view.url = url;
+          if (url) img.src = url;
+        }
+        img.hidden = !url;
+        img.alt = alt;
+        const size = upload && upload.width ? upload : entry && entry.width ? entry : null;
+        // About the right size before the picture is there, so the text below does not jump.
+        frame.style.aspectRatio = size ? `${size.width} / ${size.height}` : '16 / 9';
+        frame.style.maxWidth = size ? `${size.width}px` : '';
+        const editable = !doc.readOnly;
+        let text = '';
+        if (state === 'failed') text = upload ? 'Picture could not be added' : 'Picture could not be loaded';
+        else if (state === 'uploading') text = url ? '' : 'Preparing picture\u2026';
+        else if (state === 'loading' || state === 'idle') text = 'Loading picture\u2026';
+        else if (state === 'none') text = alt || 'Picture without description';
+        note.textContent = text;
+        note.hidden = !text;
+        const described = alt || 'no description';
+        frame.disabled = !url || Boolean(upload);
+        frame.setAttribute('aria-label', !frame.disabled ? `Open picture: ${described}`
+          : `Picture: ${described}${text && text !== alt ? `, ${text.replace('\u2026', '').toLowerCase()}` : ''}`);
+        progress.hidden = state !== 'uploading';
+        // Without a number the bar only shows that the upload runs.
+        const known = upload && typeof upload.progress === 'number';
+        if (known) progress.setAttribute('aria-valuenow', String(upload.progress));
+        else if (typeof progress.removeAttribute === 'function') progress.removeAttribute('aria-valuenow');
+        progress.setAttribute('aria-valuetext', known ? `${upload.progress} percent` : 'Sending');
+        progress.setAttribute('data-progress', known ? 'known' : 'unknown');
+        bar.style.width = known ? `${upload.progress}%` : '100%';
+        retry.hidden = state !== 'failed';
+        cancel.hidden = state !== 'uploading';
+        remove.hidden = !(upload && state === 'failed');
+        altButton.hidden = !editable || !picture || Boolean(upload);
+        replace.hidden = altButton.hidden || !canAddPictures();
+        if (altButton.hidden) altInput.hidden = true;
+        altInput.disabled = !editable;
+        if (document.activeElement !== altInput) altInput.value = alt;
+        actions.hidden = [retry, cancel, remove, altButton, replace].every(b => b.hidden);
+      };
+
+      img.addEventListener('load', () => {
+        const entry = view.entry;
+        if (!entry || view.url !== entry.url || !img.naturalWidth || (entry.width === img.naturalWidth && entry.height === img.naturalHeight)) return;
+        entry.width = img.naturalWidth;
+        entry.height = img.naturalHeight;
+        showPicture(entry);
+      });
+      img.addEventListener('error', () => {
+        const entry = view.entry;
+        if (!entry || entry.state !== 'ready' || view.url !== entry.url || block.upload) return;
+        revokeURL(entry.url);
+        Object.assign(entry, { state: 'failed', url: '', bytes: 0 });
+        showPicture(entry);
+      });
+      frame.addEventListener('click', () => {
+        const picture = parsePicture(block.text);
+        if (view.entry && view.entry.state === 'ready' && !block.upload) openViewer(view.entry, picture ? picture.alt : '', frame);
+      });
+      retry.addEventListener('click', () => {
+        if (block.upload) {
+          void runUpload(block, block.upload);
+        } else if (view.entry && view.entry.state === 'failed') {
+          view.entry.state = 'idle';
+          wantPicture(view.entry);
+        }
+      });
+      const stop = () => {
+        endUpload(block);
+        if (block.text) view.show();
+        else removeBlock(block);
+        announce('Picture not added');
+      };
+      cancel.addEventListener('click', stop);
+      remove.addEventListener('click', stop);
+      replace.addEventListener('click', () => pickPicture(file => { if (blocks.includes(block)) startUpload(block, file); }));
+      altButton.addEventListener('click', () => {
+        altInput.hidden = !altInput.hidden;
+        if (!altInput.hidden) altInput.focus();
+      });
+      altInput.addEventListener('focus', () => {
+        auxActive = { block, input: altInput, again: () => altInput };
+      });
+      altInput.addEventListener('input', () => {
+        const picture = parsePicture(block.text);
+        if (!picture || doc.readOnly) return;
+          const alt = altInput.value.replace(/[\u0000-\u001f\u007f]/g, ' ');
+        if (utf8ByteLen(alt) > MAX_PICTURE_ALT_BYTES) {
+          altInput.value = picture.alt;
+          return;
+        }
+        block.text = renderPicture({ ...picture, alt });
+        block.displayText = block.text;
+        img.alt = alt;
+        frame.setAttribute('aria-label', `${frame.disabled ? 'Picture' : 'Open picture'}: ${alt || 'no description'}`);
+        updateStatus();
+      });
+      pictureViews.set(block, view);
+      viewOfFigure.set(figure, view);
+      if (observer) observer.observe(figure);
+      return view;
+    };
+
+    // Forgets the views of blocks that are gone.
+    const dropPictureViews = () => {
+      const live = new Set(blocks);
+      for (const [block, view] of pictureViews) {
+        if (live.has(block)) continue;
+        if (observer) observer.unobserve(view.figure);
+        pictureViews.delete(block);
+        viewOfFigure.delete(view.figure);
+      }
+      trimPictures();
+    };
+
+    // ---- Tables ----
+
+    const newTable = () => renderTable({ header: ['', '', ''], align: ['', '', ''], rows: [['', '', ''], ['', '', '']] });
+    // The cell to focus after the next redraw.
+    let tableFocus = null;
+    // A column is as wide as its longest cell, within reason.
+    const cellSize = text => Math.max(5, Math.min(28, text.length + 1));
+    const ALIGNMENTS = [['', 'No alignment'], ['left', 'Left'], ['center', 'Center'], ['right', 'Right']];
+
+    const tableView = block => {
+      const col = el('div', '', { class: 'gfw-be-table-col' });
+      const table = parseTable(block.text);
+      if (!table) {
+        col.append(el('pre', block.text, { class: 'gfw-be-table-source' }));
+        return col;
+      }
+      const editable = !doc.readOnly;
+      const columns = table.header.length;
+      const size = () => `${table.rows.length + 1} rows and ${columns} columns`;
+      const scroller = el('div', '', {
+        class: 'gfw-be-table-scroll', role: 'region', tabindex: '0',
+        'aria-label': `Table with ${size()}`, 'data-gfw-be-table': '',
+      });
+      const tableEl = el('table', '', { class: 'gfw-be-table' });
+      const head = el('thead', '');
+      const body = el('tbody', '');
+      const cells = [];
+      const value = (r, c) => (r === 0 ? table.header[c] : table.rows[r - 1][c]);
+      const label = (r, c) => (r === 0 ? `Column ${c + 1} header`
+        : `Row ${r + 1}, column ${c + 1}${table.header[c] ? `, ${table.header[c]}` : ''}`);
+      const commit = () => {
+        block.text = renderTable(table);
+        block.displayText = block.text;
+        updateStatus();
+      };
+      const active = () => {
+        const at = block.active || { row: 0, col: 0 };
+        return { row: Math.min(at.row, table.rows.length), col: Math.min(at.col, columns - 1) };
+      };
+      const redraw = (row, column, said) => {
+        commit();
+        block.active = { row, col: column };
+        tableFocus = { block, row, col: column };
+        renderBlocks();
+        announce(`${said}. ${table.rows.length + 1} rows, ${table.header.length} columns.`);
+      };
+      const addRow = at => {
+        if (table.rows.length + 1 >= MAX_TABLE_ROWS) return false;
+        table.rows.splice(at, 0, table.header.map(() => ''));
+        redraw(at + 1, 0, 'Row added');
+        return true;
+      };
+      let refresh = () => {};
+
+      for (let r = 0; r <= table.rows.length; r++) {
+        const tr = el('tr', '');
+        const line = [];
+        for (let c = 0; c < columns; c++) {
+          const cell = el(r === 0 ? 'th' : 'td', '', r === 0 ? { scope: 'col' } : {});
+          cell.style.textAlign = table.align[c] || '';
+          if (!editable) {
+            cell.textContent = value(r, c);
+            tr.append(cell);
+            continue;
+          }
+          const input = el('input', '', {
+            type: 'text', class: 'gfw-be-cell', enterkeyhint: 'next', autocomplete: 'off',
+            'aria-label': label(r, c), 'data-gfw-be-cell': `${r}:${c}`,
+          });
+          input.value = value(r, c);
+          input.size = cellSize(input.value);
+          input.style.textAlign = table.align[c] || '';
+          input.addEventListener('focus', () => {
+            block.active = { row: r, col: c };
+            activeBlockIndex = -1;
+            auxActive = { block, input, again: () => { tableFocus = { block, row: r, col: c, start: input.selectionStart, end: input.selectionEnd }; return null; } };
+            closeTriggerUI(false, false);
+            refresh();
+          });
+          input.addEventListener('input', () => {
+            if (utf8ByteLen(input.value) > MAX_TABLE_CELL_BYTES) {
+              input.value = value(r, c);
+              return;
+            }
+            input.size = cellSize(input.value);
+            if (r === 0) {
+              table.header[c] = input.value;
+              for (let row = 1; row < cells.length; row++) cells[row][c].setAttribute('aria-label', label(row, c));
+            } else {
+              table.rows[r - 1][c] = input.value;
+            }
+            commit();
+          });
+          input.addEventListener('keydown', e => {
+            if (!e || e.isComposing || (e.key !== 'Tab' && e.key !== 'Enter')) return;
+            const back = e.key === 'Tab' && e.shiftKey;
+            const next = r * columns + c + (back ? -1 : 1);
+            // Shift+Tab in the first cell leaves the table.
+            if (next < 0) return;
+            if (next >= cells.length * columns) {
+              // Past the last cell is a new row, or the way out of a full table.
+              if (!addRow(table.rows.length)) return;
+            } else {
+              const target = cells[Math.floor(next / columns)][next % columns];
+              target.focus();
+              if (typeof target.select === 'function') target.select();
+            }
+            if (typeof e.preventDefault === 'function') e.preventDefault();
+          });
+          line.push(input);
+          cell.append(input);
+          tr.append(cell);
+        }
+        cells.push(line);
+        (r === 0 ? head : body).append(tr);
+      }
+      tableEl.append(head, body);
+      scroller.append(tableEl);
+      col.append(scroller);
+
+      if (editable) {
+        const bar = el('div', '', { class: 'gfw-be-table-actions', role: 'toolbar', 'aria-label': 'Table actions' });
+        const button = (text, key) => el('button', text, { type: 'button', class: 'gfw-be-btn', 'data-gfw-be-table-action': key });
+        const rowAdd = button('Add row', 'add-row');
+        const columnAdd = button('Add column', 'add-column');
+        const rowDelete = button('Delete row', 'delete-row');
+        const columnDelete = button('Delete column', 'delete-column');
+        const align = el('select', '', { class: 'gfw-be-btn', 'aria-label': 'Column alignment', 'data-gfw-be-table-action': 'align' });
+        for (const [key, text] of ALIGNMENTS) {
+          const option = el('option', text, { value: key });
+          option.value = key;
+          align.append(option);
+        }
+        refresh = () => {
+          const at = active();
+          rowAdd.disabled = table.rows.length + 1 >= MAX_TABLE_ROWS;
+          columnAdd.disabled = columns >= MAX_TABLE_COLUMNS;
+          rowDelete.disabled = at.row === 0;
+          columnDelete.disabled = columns <= 1;
+          rowAdd.setAttribute('aria-label', `Add row below row ${at.row + 1}`);
+          columnAdd.setAttribute('aria-label', `Add column after column ${at.col + 1}`);
+          rowDelete.setAttribute('aria-label', at.row === 0 ? 'Delete row. The header row stays.' : `Delete row ${at.row + 1}`);
+          columnDelete.setAttribute('aria-label', `Delete column ${at.col + 1}`);
+          align.value = table.align[at.col] || '';
+        };
+        rowAdd.addEventListener('click', () => { addRow(active().row); });
+        columnAdd.addEventListener('click', () => {
+          const at = active();
+          if (columns >= MAX_TABLE_COLUMNS) return;
+          table.header.splice(at.col + 1, 0, '');
+          table.align.splice(at.col + 1, 0, '');
+          for (const row of table.rows) row.splice(at.col + 1, 0, '');
+          redraw(at.row, at.col + 1, 'Column added');
+        });
+        rowDelete.addEventListener('click', () => {
+          const at = active();
+          if (at.row === 0) return;
+          table.rows.splice(at.row - 1, 1);
+          redraw(Math.min(at.row, table.rows.length), at.col, 'Row deleted');
+        });
+        columnDelete.addEventListener('click', () => {
+          const at = active();
+          if (columns <= 1) return;
+          table.header.splice(at.col, 1);
+          table.align.splice(at.col, 1);
+          for (const row of table.rows) row.splice(at.col, 1);
+          redraw(at.row, Math.min(at.col, columns - 2), 'Column deleted');
+        });
+        align.addEventListener('change', () => {
+          const at = active();
+          if (!ALIGNMENTS.some(([key]) => key === align.value)) return;
+          table.align[at.col] = align.value;
+          redraw(at.row, at.col, `Column ${at.col + 1} alignment changed`);
+        });
+        bar.append(rowAdd, columnAdd, rowDelete, columnDelete, align);
+        col.append(bar);
+        refresh();
+        if (tableFocus && tableFocus.block === block) {
+          const want = tableFocus;
+          tableFocus = null;
+          afterRender.push(() => {
+            const target = (cells[Math.min(want.row, cells.length - 1)] || [])[Math.min(want.col, columns - 1)];
+            if (!target) return;
+            target.focus();
+            if (typeof want.start === 'number' && typeof target.setSelectionRange === 'function') target.setSelectionRange(want.start, want.end);
+          });
+        }
+      }
+      return col;
+    };
+
+    // Puts a table at an index, in place of the block there or before it.
+    const addTable = (at, replace = false) => {
+      if (doc.readOnly || (!replace && blocks.length >= MAX_BLOCKS)) return;
+      const block = initBlock({ kind: 'table', text: newTable() });
+      blocks.splice(Math.max(0, Math.min(at, blocks.length)), replace ? 1 : 0, block);
+      tableFocus = { block, row: 0, col: 0 };
+      closeSlash();
+      closeTriggerUI(false, false);
+      renderBlocks();
+      updateStatus();
+    };
+
+    // Where a picture or table from the block menu goes: in place of a block
+    // that holds nothing but the slash, else below it.
+    const slashPlace = () => {
+      const at = slashTargetIndex;
+      const block = blocks[at];
+      if (!block) return [blocks.length, false];
+      const empty = takesText(block) && !block.tokens.length && (block.displayText === '/' || !block.displayText.trim());
+      return empty ? [at, true] : [at + 1, false];
+    };
+    const tableSlash = el('button', '\u25a6 Table', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Insert table', 'data-slash-insert': 'table' });
+    tableSlash.addEventListener('click', () => addTable(...slashPlace()));
+    const pictureSlash = el('button', '\u25a3 Picture', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Insert picture', 'data-slash-insert': 'picture' });
+    pictureSlash.addEventListener('click', () => {
+      const [at, replace] = slashPlace();
+      const target = blocks[at];
+      closeSlash();
+      // The block may have moved while the file was picked.
+      pickPicture(file => {
+        const now = replace ? blocks.indexOf(target) : at;
+        if (replace && now < 0) addPicture(file, blocks.length);
+        else addPicture(file, now, replace);
+      });
+    });
+    const tableAdd = el('button', '+ Table', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Add Table', 'data-insert-kind': 'table' });
+    tableAdd.addEventListener('click', () => addTable(blocks.length));
+    const pictureAdd = el('button', '+ Picture', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Add Picture', 'data-insert-kind': 'picture' });
+    pictureAdd.addEventListener('click', () => pickPicture(file => addPicture(file, blocks.length)));
+    slashMenu.append(tableSlash, pictureSlash);
+    builtInToolbarButtons.push(tableAdd, pictureAdd);
 
     const slashCancelBtn = el('button', 'Cancel', {
       type: 'button',
@@ -1757,6 +2879,12 @@
     };
 
     const renderBlocks = (focusOptions = null) => {
+      // A cell or an alt text field keeps the focus through a redraw.
+      const aux = !focusOptions && !tableFocus && auxActive && auxActive.input === document.activeElement &&
+        blocks.includes(auxActive.block) ? auxActive : null;
+      const auxRange = aux ? [aux.input.selectionStart, aux.input.selectionEnd] : null;
+      const refocus = aux ? aux.again() : null;
+      afterRender = [];
       const rows = [];
       blockInputs = [];
       blockTokenBars = [];
@@ -1775,6 +2903,16 @@
 
         if (block.kind === 'divider') {
           body.append(el('hr', '', { class: 'gfw-be-rule' }));
+          blockInputs.push(null);
+          blockTokenBars.push(null);
+        } else if (block.kind === 'picture') {
+          const view = pictureView(block);
+          view.show();
+          body.append(view.figure);
+          blockInputs.push(null);
+          blockTokenBars.push(null);
+        } else if (block.kind === 'table') {
+          body.append(tableView(block));
           blockInputs.push(null);
           blockTokenBars.push(null);
         } else {
@@ -1898,7 +3036,18 @@
             e.preventDefault();
             document.execCommand('delete');
           });
-          input.addEventListener('paste', e => { pasted = block.kind === 'code' ? null : linksIn(e.clipboardData); });
+          input.addEventListener('paste', e => {
+            const file = pastedPicture(e.clipboardData);
+            if (file) {
+              // A pasted picture becomes a block below the one typed in.
+              const at = input.selectionStart;
+              e.preventDefault();
+              addPicture(file, i + 1);
+              focusBlockInput(i, at);
+              return;
+            }
+            pasted = block.kind === 'code' ? null : linksIn(e.clipboardData);
+          });
           input.addEventListener('drop', e => { pasted = block.kind === 'code' ? null : linksIn(e.dataTransfer); });
           const tokenHistory = { states: [], index: -1 };
           input.addEventListener('input', e => {
@@ -1965,6 +3114,7 @@
           }
           const del = el('button', '\u00d7', { type: 'button', class: 'gfw-be-btn', 'aria-label': 'Delete block' });
           del.addEventListener('click', () => {
+            endUpload(block);
             blocks.splice(i, 1);
             if (!blocks.length) blocks.push(initBlock({ kind: 'paragraph', text: '' }));
             closeSlash();
@@ -1978,6 +3128,13 @@
         rows.push(row);
       }
       blocksEl.replaceChildren(...rows);
+      dropPictureViews();
+      for (const run of afterRender) run();
+      afterRender = [];
+      if (refocus && typeof refocus.focus === 'function') {
+        refocus.focus();
+        if (typeof refocus.setSelectionRange === 'function') refocus.setSelectionRange(...auxRange);
+      }
       if (focusOptions && typeof focusOptions.index === 'number') {
         focusBlockInput(focusOptions.index, focusOptions.cursor);
       }
@@ -1986,7 +3143,7 @@
     titleInput.addEventListener('keydown', e => {
       if (!e || e.key !== 'Enter' || e.isComposing) return;
       if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (!blocks.length || blocks[0].kind === 'divider') {
+      if (!blocks.length || !takesText(blocks[0])) {
         if (blocks.length < MAX_BLOCKS) {
           blocks.splice(0, 0, initBlock({ kind: 'paragraph', text: '' }));
           renderBlocks({ index: 0, cursor: 0 });
@@ -2190,7 +3347,7 @@
       let best = 0;
       let found = -1;
       next.forEach((block, at) => {
-        if (block.kind === 'divider' || old.includes(block)) return;
+        if (!takesText(block) || old.includes(block)) return;
         const like = likeness(storedText(old[index]), storedText(block));
         if (like > best || (like === best && like > 0 && Math.abs(at - index) < Math.abs(found - index))) {
           best = like;
@@ -2217,7 +3374,7 @@
       target = Math.min(target, next.length - 1);
       for (let d = 0; d < next.length; d++) {
         for (const at of [target - d, target + d]) {
-          if (next[at] && next[at].kind !== 'divider') return at;
+          if (next[at] && takesText(next[at])) return at;
         }
       }
       return -1;
@@ -2381,6 +3538,14 @@
       cancelInFlightSave();
       const focused = replacing || doc.readOnly ? -1 : blockInputs.findIndex(input => input && input === document.activeElement);
       const shown = replacing ? nextBlocks : keepTyping(blocks, nextBlocks, focused);
+      if (!replacing) {
+        // A picture that is still being sent keeps its place beside the newer text.
+        blocks.forEach((block, at) => {
+          if (!block.upload || shown.includes(block)) return;
+          if (block.text) endUpload(block);
+          else shown.splice(placeBelow(at, blocks, shown), 0, block);
+        });
+      }
       const target = followBlock(focused, blocks, shown);
       let start = null;
       let end = null;
@@ -2444,16 +3609,29 @@
         if (!sameDoc || modeChanged || !parsed.saveSession) leaveText();
         else if (savesItself() && !parsed.autoSave && (saving || isDirty())) owesSave = true;
         if (saveError) autoSaveText = null;
+        // Leaving a document, or losing the right to add to it, ends what is being sent.
+        const picturesChanged = parsed.pictureSession !== doc.pictureSession;
+        const stopUploads = !sameDoc || modeChanged || picturesChanged;
+        const oldPictures = doc.pictureSession;
         doc = parsed;
+        const fewer = stopUploads && cancelUploads();
+        if (!sameDoc || picturesChanged) {
+          dropPictures(oldPictures);
+          picked = null;
+        }
         if (sessionChanged && saving) {
           cancelInFlightSave();
         }
         applyChrome();
+        if (sameDoc && !modeChanged && (picturesChanged || fewer)) renderBlocks();
 
         showText(!sameDoc || modeChanged);
       },
       dispose() {
         leaveText();
+        cancelUploads();
+        dropPictures();
+        if (observer) observer.disconnect();
         disposed = true;
         document.removeEventListener('visibilitychange', saveWhenHidden);
         cancelInFlightSave();
@@ -2467,5 +3645,7 @@
     name,
     capabilities: () => ({ [name]: 'available' }),
     mount,
+    // The Markdown codec, for checks against the Go, Java and Swift ones.
+    codec: { parseMarkdown, renderMarkdown, parsePicture, renderPicture, parseTable, renderTable },
   });
 })();

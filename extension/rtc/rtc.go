@@ -93,6 +93,19 @@ const (
 	MaxErrorBytes              = 256
 )
 
+// Limits every adapter keeps while the person shares their screen. A frame
+// that is larger than the limits or arrives too early is dropped, never queued.
+const (
+	// MaxScreenShareEdge is the longest side of a shared frame, in pixels.
+	// Larger screens are scaled down.
+	MaxScreenShareEdge = 1280
+	// MaxScreenShareFPS is the most frames a phone sends each second.
+	MaxScreenShareFPS = 8
+	// MaxScreenShareFrameBytes is the largest encoded frame the native capture
+	// hands to the media engine.
+	MaxScreenShareFrameBytes = 512 << 10
+)
+
 var forbiddenCredentialQueryKeys = map[string]struct{}{
 	"token":        {},
 	"access_token": {},
@@ -141,13 +154,33 @@ type Session struct {
 	// camera. Get one from [NewJoinToken] when the person starts or answers this
 	// call with a button in your app. Without one the stage shows its own Join
 	// or Answer button.
-	JoinToken    string        `json:"joinToken,omitempty"`
-	LeaveEvent   string        `json:"leaveEvent,omitempty"`
-	EndAllEvent  string        `json:"endAllEvent,omitempty"`
-	Participants []Participant `json:"participants,omitempty"`
+	JoinToken string `json:"joinToken,omitempty"`
+	// ScreenShare adds a Share screen control to the call dock. It is off by
+	// default. The person starts and stops sharing, and the system asks for
+	// consent each time. While they share, the others get the screen in place
+	// of the camera, and the camera comes back afterwards if it was on.
+	//
+	// Native Android shares the whole screen and needs a build with
+	// --android-screen-share. UIKit shares this app only. The WebView adapter
+	// uses the browser's getDisplayMedia. Where sharing is not possible the
+	// control is not shown. Frames stay within [MaxScreenShareEdge],
+	// [MaxScreenShareFPS] and [MaxScreenShareFrameBytes].
+	ScreenShare bool `json:"screenShare,omitempty"`
+	// MicrophoneChoice adds a control that lists the microphones by name and
+	// switches between them, before joining and during a call. It is off by
+	// default. The choice is kept on the phone for the next call, and a call
+	// falls back to the default microphone when the chosen one is gone. With
+	// one microphone the control is not shown.
+	//
+	// With it off the stage has no such control and uses the system's own
+	// routing: on Android the speaker switch alone, as in earlier versions.
+	MicrophoneChoice bool          `json:"microphoneChoice,omitempty"`
+	LeaveEvent       string        `json:"leaveEvent,omitempty"`
+	EndAllEvent      string        `json:"endAllEvent,omitempty"`
+	Participants     []Participant `json:"participants,omitempty"`
 }
 
-//go:embed gofastr-native.extension.json GofastrRTC.swift RTCCore.java GofastrRTC.java rtc.js
+//go:embed gofastr-native.extension.json GofastrRTC.swift RTCCore.java GofastrRTCScreen.java GofastrRTC.java rtc.js
 var assets embed.FS
 
 func init() { webassets.Register(Definition()) }
