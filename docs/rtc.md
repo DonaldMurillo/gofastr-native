@@ -194,6 +194,8 @@ browser client:
 - The status is exactly `{"muted":bool,"video":bool,"sharing":bool}`. `video`
   means the camera is on and `sharing` means the screen is shared. Earlier
   versions also sent `screen` and `speaking`, which nobody read.
+- A picture is shown while the status says that `video` or `sharing` is on. Only
+  someone whose status has no `video` is judged by the frames that arrive.
 - The camera rests while the screen is shared and comes back after a stop if it
   was on. Its button is disabled meanwhile.
 

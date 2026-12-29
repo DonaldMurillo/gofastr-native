@@ -2481,6 +2481,13 @@ auto.dispose();
   assert.equal(tile.attributes['data-sharing'], 'false', 'a camera is not shown as a screen');
   assert.equal(video.style.transform, '', 'the zoom ends with the share');
   assert.equal(at('data-gfw-rtc-notice').textContent, '');
+  video.readyState = 4;
+  const shown = () => box.findAll(n => n.attributes['data-peer-id'] === 'p-2')[0].findAll(n => n.tagName === 'VIDEO').length === 1;
+  for (const [status, want] of [[{ muted: false, video: false, sharing: false }, false], [{ muted: false }, true], [{ muted: false, video: true, sharing: false }, true]]) {
+    ws.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status } }) });
+    await settle();
+    assert.equal(shown(), want, 'the last frame of a stopped picture is not a picture: ' + JSON.stringify(status));
+  }
 
   // The share ends with the call, and with the component.
   share.dispatch('click');
@@ -2640,7 +2647,7 @@ async function shareRun(code) {
   let acks = 0, drawn = 0, pending = [];
   const track = kind => { const t = { kind, enabled: true, readyState: 'live', stopped: false, stop() { t.stopped = true; }, addEventListener() {}, requestFrame() { t.frames = (t.frames || 0) + 1; } }; tracks.push(t); return t; };
   const stream = list => ({ getTracks: () => list, getAudioTracks: () => list.filter(t => t.kind === 'audio'), getVideoTracks: () => list.filter(t => t.kind === 'video') });
-  const element = () => ({ style: {}, listeners: {}, className: '', append() {}, remove() {}, replaceChildren(...kids) { this.kids = kids; }, play: () => Promise.resolve(),
+  const element = () => ({ style: {}, listeners: {}, className: '', readyState: 4, append() {}, remove() {}, replaceChildren(...kids) { this.kids = kids; }, play: () => Promise.resolve(),
     addEventListener(type, fn) { this.listeners[type] = fn; }, getContext: () => ({ drawImage() { drawn++; } }), captureStream: () => stream([track('video')]) });
   const grid = element();
   const note = m => { if (m.screenFrameDone) acks++; posted.push(m); };
@@ -2695,6 +2702,13 @@ async function shareRun(code) {
   context.socket.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status: peer(false).status } }) });
   await settle();
   want(state().sharingPeer === '' && grid.kids[0].className === 'tile' && state().notice === '', 'a camera is not shown as a screen');
+  // The video element keeps the last frame of a picture that stopped.
+  const seen = () => state().peers.find(p => p.id === 'p-2').video;
+  for (const [status, shown] of [[{ muted: false, video: false, sharing: false }, false], [{ muted: false }, true], [peer(false).status, true]]) {
+    context.socket.onmessage({ data: JSON.stringify({ type: 'status', payload: { id: 'p-2', status } }) });
+    await settle();
+    want(seen() === shown, 'the picture of someone whose status is ' + JSON.stringify(status));
+  }
   rtc.stopScreen(3, false);
   await settle();
   want(screen.stopped && asked.filter(c => c.video).length === 1 && status() === '{"muted":false,"video":false,"sharing":false}', 'a stop behind another app does not open the camera');
