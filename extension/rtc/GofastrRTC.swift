@@ -3234,8 +3234,10 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
             let anyConnected = false;
 
             S.peers.forEach((peer) => {
+              // A stopped picture leaves its last frame behind, so the frame counts
+              // only while the other side has not said whether it sends one.
               const hasRemoteVideo = peer.stream.getVideoTracks().some(t => t.readyState === 'live')
-                && (peer.status?.video || peer.status?.sharing || peer.status?.screen || peer.videoEl.readyState >= 2);
+                && (peer.status?.video || peer.status?.sharing || peer.status?.screen || (typeof peer.status?.video !== 'boolean' && peer.videoEl.readyState >= 2));
               if (peer.state === 'connected') anyConnected = true;
               if (hasRemoteVideo) videoPeers.push(peer);
               summary.push({
@@ -3912,6 +3914,8 @@ private final class GofastrRTCStageView: UIView, WKUIDelegate, WKNavigationDeleg
                 }
                 selfVideoEl.srcObject = new MediaStream([nextTrack]);
                 selfVideoEl.play().catch(() => {});
+                // A status sent during the flip said the camera was off.
+                broadcastStatus();
               };
 
               try {
