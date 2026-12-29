@@ -3902,7 +3902,6 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         scroll.alwaysBounceHorizontal = false
         scroll.layer.cornerRadius = 8
         scroll.layer.borderWidth = 0.5
-        scroll.layer.borderColor = UIColor.separator.cgColor
         grid.axis = .vertical
         grid.spacing = 0
         grid.translatesAutoresizingMaskIntoConstraints = false
@@ -3996,8 +3995,7 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
                 field.font = r == 0 ? UIFont.systemFont(ofSize: 16, weight: .semibold) : GofastrInlineStyler.baseFont(for: .paragraph)
                 field.textColor = .label
                 field.backgroundColor = r == 0 ? .secondarySystemFill : .clear
-                field.layer.borderWidth = 0.25
-                field.layer.borderColor = UIColor.separator.cgColor
+                field.layer.borderWidth = 0.5
                 switch table.align[c] {
                 case "center": field.textAlignment = .center
                 case "right": field.textAlignment = .right
@@ -4030,10 +4028,23 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
                 fields[r][c].widthAnchor.constraint(equalTo: fields[0][c].widthAnchor).isActive = true
             }
         }
+        colorLines()
         accessibilityLabel = nil
         scroll.accessibilityLabel = "Table with \(table.rows.count + 1) rows and \(table.columns) columns"
         bar.isHidden = !editable
         refreshActions()
+    }
+
+    /// A layer keeps the color it was given, so the lines follow light and dark here.
+    private func colorLines() {
+        let line = UIColor.tertiaryLabel.resolvedColor(with: traitCollection).cgColor
+        scroll.layer.borderColor = line
+        for field in fields.joined() { field.layer.borderColor = line }
+    }
+
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        colorLines()
     }
 
     private func place() -> (row: Int, column: Int) {
@@ -4152,7 +4163,7 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
 
     /// Takes over what the focused cell shows before the table changes shape or the editor closes.
     func commitEditing() {
-        if let field = editingField() { store(field, final: true) }
+        if let field = editingCell() { store(field, final: true) }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
@@ -4169,7 +4180,9 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
         return [next, previous]
     }
 
-    private func editingField() -> GofastrTableCellField? {
+    func editingField() -> UITextField? { editingCell() }
+
+    private func editingCell() -> GofastrTableCellField? {
         for row in fields {
             if let field = row.first(where: { $0.isFirstResponder }) { return field }
         }
@@ -4177,11 +4190,11 @@ private final class GofastrTableBlockView: UIView, UITextFieldDelegate {
     }
 
     @objc private func nextCell() {
-        if let field = editingField() { move(from: field, by: 1) }
+        if let field = editingCell() { move(from: field, by: 1) }
     }
 
     @objc private func previousCell() {
-        if let field = editingField() { move(from: field, by: -1) }
+        if let field = editingCell() { move(from: field, by: -1) }
     }
 }
 
@@ -4738,6 +4751,8 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private weak var watchedScroll: UIScrollView?
     private var scrollWatches: [NSKeyValueObservation] = []
     private var caretWasShown = false
+    /// Whether some of the table cell being edited was on screen after the reader last scrolled or typed in it.
+    private var cellWasShown = false
     private var isKeepingCaret = false
     private var renderedCustomActions: [GofastrBlockToolbarAction] = []
     private var pictureViews: [UUID: GofastrPictureBlockView] = [:]
@@ -4792,6 +4807,45 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
             name: UIScene.didEnterBackgroundNotification,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(keyboardDidShow(_:)),
+            name: UIResponder.keyboardDidShowNotification,
+            object: nil
+        )
+    }
+
+    /// The keyboard also comes back with the app and after a rotation. Someone
+    /// who scrolled away from the cell stays where they are.
+    @objc private func keyboardDidShow(_ notice: Notification) {
+        if cellWasShown { scrollCellIntoView() }
+    }
+
+    private func editedCell() -> UITextField? {
+        tableViews.values.lazy.compactMap { $0.editingField() }.first
+    }
+
+    /// Only the reader's own scroll leaves the cell. A rotation or a shorter
+    /// page also moves the offset, and the cell must come back after those.
+    private func noteCell() {
+        guard let scroll = enclosingScrollView(), let cell = editedCell(),
+              scroll.isTracking || scroll.isDragging || scroll.isDecelerating else { return }
+        let place = cell.convert(cell.bounds, to: scroll)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        cellWasShown = place.maxY > visible.minY && place.minY < visible.maxY
+    }
+
+    /// Shows the table cell being edited. The system scrolls only the nearest
+    /// scroll view, which for a cell is the table's own and goes sideways.
+    private func scrollCellIntoView() {
+        guard !disposed, let scroll = enclosingScrollView(), let cell = editedCell() else { return }
+        cellWasShown = true
+        scroll.window?.layoutIfNeeded()
+        let place = cell.convert(cell.bounds, to: scroll)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        guard place.minY < visible.minY || place.maxY > visible.maxY else { return }
+        // Only up or down: the table takes care of the sideways place.
+        scroll.scrollRectToVisible(CGRect(x: visible.minX, y: place.minY - 28, width: 1, height: place.height + 56), animated: false)
     }
 
     @objc private func handleSceneDidEnterBackground(_ notice: Notification) {
@@ -4925,6 +4979,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     }
 
     private func noteCaret() {
+        noteCell()
         guard !isKeepingCaret else { return }
         caretWasShown = focusedTextView().map { showsCaret($0, whole: false) } ?? false
     }
@@ -5552,6 +5607,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                       let at = self.blocks.firstIndex(where: { $0.id == id }) else { return }
                 self.blocks[at].text = table.markdown
                 self.updateDirtyStatus()
+                self.scrollCellIntoView()
             }
             view.onMove = { [weak self] delta in self?.moveBlock(blockID: id, delta: delta) }
             view.onDelete = { [weak self] in self?.deleteBlock(blockID: id) }
@@ -5560,6 +5616,11 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 self.activeBlockID = nil
                 self.toolbar.setBlockControlsEnabled(false)
                 self.dismissTriggerUI(rememberDismissed: false)
+                // The cell takes focus and its place after this.
+                DispatchQueue.main.async { [weak self] in
+                    self?.watchCaret()
+                    self?.scrollCellIntoView()
+                }
             }
             view.onBlur = { [weak self] in self?.showWaitingText() }
             tableViews[block.id] = view
