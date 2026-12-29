@@ -6,7 +6,6 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
-import android.hardware.fingerprint.FingerprintManager;
 import android.os.Build;
 import android.os.CancellationSignal;
 import android.security.keystore.KeyGenParameterSpec;
@@ -50,11 +49,16 @@ public final class SecureStorage {
         }
         // API 28/29 expose no reliable strong-face availability check. Report
         // the conservative enrolled-fingerprint result; crypto remains final.
-        if(Build.VERSION.SDK_INT>=28) {
-            FingerprintManager manager=context.getSystemService(FingerprintManager.class);
-            return manager!=null && manager.isHardwareDetected() && manager.hasEnrolledFingerprints();
+        // API 37 removed FingerprintManager from the compile SDK.
+        try {
+            Object manager = context.getSystemService("fingerprint");
+            if (manager == null) return false;
+            Class<?> type = manager.getClass();
+            return Boolean.TRUE.equals(type.getMethod("isHardwareDetected").invoke(manager))
+                && Boolean.TRUE.equals(type.getMethod("hasEnrolledFingerprints").invoke(manager));
+        } catch (ReflectiveOperationException | SecurityException unavailable) {
+            return false;
         }
-        return false;
     }
 
     public void perform(JSONObject request, Consumer<JSONObject> callback) {

@@ -129,6 +129,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
     private final Runnable viewportReport = this::sendViewport;
     private long foregroundGeneration;
     private Extensions.ForegroundScope extensionScope;
+    private Extensions.PermissionReturn permissionReturn;
     private int watchGeneration;
     private int privacyGeneration;
     private boolean privacyLockPending;
@@ -439,6 +440,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     @Override protected void onStop() {
         appVisible = false;
+        departPermissionScreen();
         if (inPictureInPictureMode || pipOwner != null) {
             handlePictureInPictureModeChanged(false);
         }
@@ -464,6 +466,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
             if(current!=null)current.resumeComponents();
             if(!frame.busy)watch(frame);
         }
+        resumePermissionScreen();
     }
 
     private void maintainGeofences() {
@@ -732,6 +735,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         this.topResumed = topResumed;
         if (!topResumed) releaseOrientation();
         if (!topResumed) endForegroundScreen();
+        else resumePermissionScreen();
     }
 
     private void endForegroundScreen() {
@@ -749,8 +753,22 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
 
     Extensions.ForegroundScope foregroundExtensionScope(Object owner) {
         if (destroyed || current == null || owner != current || current.retired || !orientationForeground(current)) return null;
-        if (extensionScope == null) extensionScope = new Extensions.ForegroundScope();
+        if (extensionScope == null) {
+            if (permissionReturn == null) permissionReturn = new Extensions.PermissionReturn();
+            extensionScope = new Extensions.ForegroundScope(permissionReturn);
+            permissionReturn.resume(extensionScope);
+        }
         return extensionScope;
+    }
+
+    private void resumePermissionScreen() {
+        if (permissionReturn != null && !isFinishing()) foregroundExtensionScope(current);
+    }
+
+    private void departPermissionScreen() {
+        Extensions.PermissionReturn previous = permissionReturn;
+        permissionReturn = null;
+        if (previous != null) previous.depart();
     }
 
     private boolean orientationForeground(Frame frame) {
@@ -1047,6 +1065,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         destroyed=true; stopWatch();
         statusBar.clearOverride();
         endExtensionScope();
+        departPermissionScreen();
         releaseOrientation();
         inPictureInPictureMode = false;
         pipOwner = null;
@@ -1310,7 +1329,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                     advertised.remove("lifecycle/v1");
                     downgradeAudio(hello, operations);
                     audioOps = null;
-                    if (networkStatusEnabled()) {
+                    if (operations.containsKey("network/v1") && operations.get("network/v1").contains("status")) {
                         hello.getJSONObject("operations").put("network/v1", new JSONArray(Collections.singletonList("status")));
                     } else {
                         advertised.remove("network/v1");
@@ -1591,6 +1610,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
         if(current!=null && current!=frame) cancelRefresh();
         if(current!=frame)clipboardGeneration++;
         if(current != frame) endForegroundScreen();
+        if(current != frame) departPermissionScreen();
         if (current != frame) releaseOrientation();
         if(frame.screen.has("protection"))getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);

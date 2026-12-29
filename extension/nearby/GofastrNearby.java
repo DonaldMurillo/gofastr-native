@@ -78,15 +78,15 @@ public final class GofastrNearby implements Extensions.ScopedServiceFactory {
         if (!NearbyPolicy.OP_STOP_ADVERTISE.equals(parsed.operation)
                 && Build.VERSION.SDK_INT >= 37 && host.activity().getApplicationInfo().targetSdkVersion >= 37) {
             String permission = "android.permission.ACCESS_LOCAL_NETWORK";
-            host.requestExtensionPermissions(new String[]{permission}, grants -> {
-                if (!scope.isActive()) {
+            host.requestExtensionPermissions(new String[]{permission}, grants -> scope.afterPermission(resumed -> {
+                if (resumed == null) {
                     result.accept(errorJson("cancelled", "The requesting screen is no longer active."));
                 } else if (!Boolean.TRUE.equals(grants.get(permission))) {
                     result.accept(errorJson("denied", "Local network access was denied."));
                 } else {
-                    start(host, manager, scope, parsed, result);
+                    start(host, manager, resumed, parsed, result);
                 }
-            });
+            }));
             return;
         }
         start(host, manager, scope, parsed, result);
