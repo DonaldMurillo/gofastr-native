@@ -450,11 +450,17 @@ type Request struct {
 	Viewport Viewport
 }
 
-// Navigation requests one native stack operation. Push and sheet destinations
-// are rendered in Go before the renderer receives the result.
+// Navigation requests push, sheet, replace, pop or dismiss. Replace opens a
+// destination in place of the current screen. Runtime hosts without the replace
+// operation receive push. Hosts advertising deferred-open load the destination
+// after the action settles. Other hosts receive it with the action response.
 type Navigation struct {
 	Kind  string `json:"kind"`
 	Route string `json:"route,omitempty"`
+}
+
+func (n Navigation) opensScreen() bool {
+	return n.Kind == "push" || n.Kind == "sheet" || n.Kind == "replace"
 }
 
 // ComposerInsert inserts plain text or a styled inline token directly into

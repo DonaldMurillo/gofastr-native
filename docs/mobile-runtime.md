@@ -24,6 +24,22 @@ Nil storage means memory-only editor sessions. The negotiated draft capability
 is unavailable in that case; sessionStorage is only a renderer backup.
 Notes uses `mobile-drafts/` in each app's existing data directory.
 
+## Leaving a completed form
+
+Return `Navigation{Kind: "replace", Route: "/items/42"}` to open an item
+in place of the form that created it. Back then returns to the preceding
+screen. A replacement removes the current editor, so pending, unknown or
+unsaved changes prevent it even when the renderer has a durable draft.
+
+UIKit and Android advertise two operations on `navigation/v1`. With
+`replace`, the host replaces only the top entry. Older command hosts get
+a push instead. With `deferred-open`, Go checks the destination route during
+the action and loads the screen only when the host sends `open` after
+`complete`. This applies to push, sheet and replace. Destination checks
+and reads still run during open. An open failure after a successful write
+must never repeat that write. Direct `App.Dispatch` still returns the
+rendered destination.
+
 ## Compiled renderer protocol
 
 `Runtime.CommandJSON(ctx, payload)` is the local gomobile boundary. Its typed

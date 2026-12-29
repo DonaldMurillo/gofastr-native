@@ -286,6 +286,7 @@ public abstract class GofastrActivity extends Activity implements ExtensionHost 
                 boolean nfc = NfcReader.available(this);
                 caps.put(NfcReader.CAPABILITY, nfc ? "available" : "unavailable");
                 Map<String,List<String>> operations = extensions.operations;
+                operations.put("navigation/v1", Arrays.asList("deferred-open", "replace"));
                 List<String> photoOperations = PhotoLibrary.mergeOperations(
                         operations.get(PhotoLibrary.CAPABILITY), pickPhotos, savePhotos, pickMedia);
                 if (!photoOperations.isEmpty()) operations.put(PhotoLibrary.CAPABILITY, photoOperations);

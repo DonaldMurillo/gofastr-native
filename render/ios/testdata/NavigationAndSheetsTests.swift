@@ -87,6 +87,62 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertFalse(note.hidesBottomBarWhenPushed)
     }
 
+    func testSlowCreateReplacesOnlyTheFormAndKeepsItsTitleUntilReady() async throws {
+        let parent = UIViewController()
+        parent.title = "Items"
+        let navigation = UINavigationController(rootViewController: parent)
+        let window = try await mount(navigation)
+        defer { window.isHidden = true }
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"form","revision":0,"screen":{"route":"/new","title":"Create",
+             "actions":[{"id":"save","label":"Save","commit":true}],"form":{"fields":[
+             {"key":"share","kind":"toggle","label":"Share with the whole engineering team and external collaborators (optional)","value":"0"}]}}}
+            """#.utf8))
+        let release = DispatchSemaphore(value: 0)
+        let closed = expectation(description: "Retired the form")
+        let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                switch command["kind"] as? String {
+                case "complete":
+                    return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"replace","route":"/items/1"}}}"#
+                case "open":
+                    XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+                    return #"{"version":1,"instance":"item","screen":{"route":"/items/1","title":"New item","text":"Saved"}}"#
+                case "close":
+                    if command["instance"] as? String == "form" { closed.fulfill() }
+                default: break
+                }
+                return #"{"version":1,"revision":0}"#
+            })
+        let host = MobileHost(backend)
+        let form = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+        navigation.pushViewController(form, animated: false)
+        window.layoutIfNeeded()
+        let toggle = try XCTUnwrap(descendants(form.view).compactMap { $0 as? UISwitch }.first)
+        let label = try XCTUnwrap(descendants(form.view).compactMap { $0 as? UILabel }.first { $0.text?.hasPrefix("Share with") == true })
+        let frame = toggle.convert(toggle.bounds, to: form.view)
+        XCTAssertLessThanOrEqual(frame.maxX, form.view.bounds.maxX - 14)
+        XCTAssertGreaterThanOrEqual(frame.width, toggle.intrinsicContentSize.width - 1)
+        XCTAssertGreaterThan(label.bounds.height, label.font.lineHeight * 1.5)
+        XCTAssertLessThanOrEqual(label.convert(label.bounds, to: form.view).maxX, frame.minX)
+        form.perform("save")
+        try await waitUntil { form.view.subviews.contains { $0.accessibilityIdentifier == "native.action.progress" } }
+        XCTAssertTrue(form.navigationBlocked)
+        XCTAssertEqual(navigation.navigationBar.topItem?.title, "Create")
+        release.signal()
+        try await waitUntil { navigation.topViewController?.title == "New item" && navigation.transitionCoordinator == nil }
+        XCTAssertEqual(navigation.viewControllers.count, 2)
+        XCTAssertEqual(navigation.navigationBar.backItem?.title, "Items")
+        XCTAssertEqual(navigation.navigationBar.topItem?.title, "New item")
+        XCTAssertEqual(host.mutationRevision, 1)
+        XCTAssertFalse(form.view.subviews.contains { $0.accessibilityIdentifier == "native.action.progress" })
+        navigation.popViewController(animated: false)
+        XCTAssertTrue(navigation.topViewController === parent)
+        await fulfillment(of: [closed], timeout: 2)
+    }
+
     func testGridSelectionPreservesSystemBackAndPop() async throws {
         let (window, navigation, controller) = try await pushGrid()
         defer { window.isHidden = true }

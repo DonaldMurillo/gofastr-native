@@ -697,7 +697,15 @@ func adaptScreenForContract(contract Contract, screen *Screen) {
 }
 
 func adaptResponseForContract(contract Contract, response *Response) {
-	if response == nil || response.Screen == nil {
+	if response == nil {
+		return
+	}
+	if nav := response.Navigation; nav != nil && nav.Kind == "replace" && contract.OperationSupport(CapabilityNavigation, "replace") != SupportAvailable {
+		fallback := *nav
+		fallback.Kind = "push"
+		response.Navigation = &fallback
+	}
+	if response.Screen == nil {
 		return
 	}
 	screen := *response.Screen

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
+  and load an action destination once. UIKit shows progress during slow
+  actions without changing the title. Long grouped labels wrap beside switches.
+- In the UIKit [block editor](../blockeditor-uikit-pictures.md), picture
+  actions sit on the picture. The full-screen viewer keeps its zoom and
+  stays open through ordinary refreshes. Multiline composers can opt in to
+  [pasting an image](../../render/ios/docs/components.md) from the edit menu.
+
 - UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
   to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
   popping back, replacing a stack and the unchanged default on a second tab.

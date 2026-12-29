@@ -21,6 +21,7 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         pasteboard: GofastrSystemPasteboard(),
         isForeground: { [weak self] in self?.clipboardForegroundActive ?? false }
     )
+    private var imagePasteProgress: Progress?
     private var settlement = MobileServiceSettlement()
     private var completion: ((String) -> Void)?
     private var controller: UIViewController?
@@ -346,6 +347,20 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
         }
         if let notification = request.notification { performNotification(notification, token: token); return }
         if let clipboard = request.clipboard {
+            if request.id == MobileComposerImagePaste.id, clipboard.operation == "read-files" {
+                guard nativeServices, canPresent, clipboardForegroundActive,
+                      let screen = presenter as? NativeScreenController, let paste = screen.takeComposerImagePaste() else {
+                    finish(token, MobileServiceResult(status: "cancelled"))
+                    return
+                }
+                imagePasteProgress = paste.load { [weak self, weak screen] result in
+                    guard let self, self.settlement.active == token else { return }
+                    // A permission prompt can briefly deactivate the scene. Backgrounding cancels the clipboard task.
+                    let active = self.clipboardForegroundActive && screen?.canAcceptComposerImagePaste == true
+                    self.finish(token, active ? result : MobileServiceResult(status: "cancelled"))
+                }
+                return
+            }
             performClipboard(clipboard, token: token)
             return
         }
@@ -688,6 +703,8 @@ public final class GofastrServiceRunner: NSObject, CNContactPickerDelegate, SFSa
     private func finish(_ token: UUID, _ result: MobileServiceResult) {
         precondition(Thread.isMainThread)
         guard settlement.finish(token) else { return }
+        imagePasteProgress?.cancel()
+        imagePasteProgress = nil
         networkSnapshot?.cancel()
         networkSnapshot = nil
         printController = nil

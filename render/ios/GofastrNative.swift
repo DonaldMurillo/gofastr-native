@@ -360,12 +360,12 @@ enum MobileComposerScrollPolicy {
 
 /// Decides which revealed screens re-read after navigation. Only committing
 /// actions (declared `commit` actions and composer sends) mark other screens
-/// stale when they pop or dismiss; a Cancel or other non-committing dismissal
+/// stale when they pop, dismiss or replace a screen. A non-committing dismissal
 /// leaves revealed screens as they are. Inline actions without navigation
 /// keep marking screens stale as before.
 enum MobileRevealRefresh {
     static func navigationMarksMutation(_ kind: String, committing: Bool) -> Bool {
-        committing && (kind == "pop" || kind == "dismiss")
+        committing && (kind == "pop" || kind == "dismiss" || kind == "replace")
     }
 
     /// Plain text/component screens re-read their whole screen with
@@ -716,6 +716,7 @@ final class MobileHost {
         if #available(iOS 15.0, *) { Task { @MainActor in GofastrStoreKit.shared.start() } }
         let capabilities = advertisedCapabilities
         var operations = MobileComponentExtensions.operations()
+        operations["navigation/v1"] = ["deferred-open", "replace"]
         operations["clipboard/v1"] = ["write", "read-image", "write-image", "read-files", "write-files"]
         if backend.fileStreams != nil { operations["files/v1"] = ["stream", "multi-import", "bookmarks", "folder-import"] }
         if backend.fileStreams != nil { operations["photos/v1"] = ["pick-media"] }
@@ -1205,6 +1206,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
     private var revision = 0
     private var appeared = false
     private var busy = false
+    private var busyIndicator: UIActivityIndicatorView?
+    private var busyGeneration = 0
     private lazy var leaveButton = UIBarButtonItem(title: nil, style: .plain, target: self, action: #selector(close))
     private var inputs: [String: UIView] = [:]
     private var baseline: [String: String] = [:]
@@ -3365,7 +3368,8 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
             label.adjustsFontForContentSizeCategory = true
             label.textColor = chrome.textColor
             label.numberOfLines = 0
-            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.setContentCompressionResistancePriority(.required, for: .vertical)
             label.setContentHuggingPriority(.defaultLow, for: .horizontal)
             typed.setContentHuggingPriority(.required, for: .horizontal)
 
@@ -4101,6 +4105,15 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         bar.onMenuAction = { [weak self] actionID, values in
             self?.performViewAction(actionID, extraValues: values)
         }
+        bar.onImagePaste = { [weak self, weak bar] action, values in
+            guard let self, let bar, self.composerBar === bar, self.canAcceptComposerImagePaste else {
+                bar?.cancelImagePaste()
+                return
+            }
+            self.perform(action, extraValues: values) { [weak bar] accepted in
+                if !accepted { bar?.cancelImagePaste() }
+            }
+        }
         bar.onDictationStatus = { [weak self] message in
             guard let self, !message.isEmpty else { return }
             if self.screen.form == nil { self.status.text = message }
@@ -4144,6 +4157,16 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         ])
         composerBar = bar
         return bar.topAnchor
+    }
+
+    var canAcceptComposerImagePaste: Bool {
+        host.active && !host.privacyShielded && !ownerClosed && !privacyRevoked && !hasUncertainEditor
+            && liveVisible && composerBar?.window != nil && instance != nil
+            && (navigationController == nil || navigationController?.topViewController === self)
+    }
+
+    func takeComposerImagePaste() -> MobileComposerImagePaste? {
+        canAcceptComposerImagePaste ? composerBar?.takeImagePaste() : nil
     }
 
     private func hideComposerTriggerUI() {
@@ -4637,7 +4660,40 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         present(alert, animated: true)
     }
 
+    private func updateBusyIndicator(_ value: Bool) {
+        guard value != busy else { return }
+        busyGeneration += 1
+        guard value else {
+            busyIndicator?.removeFromSuperview()
+            busyIndicator = nil
+            return
+        }
+        let generation = busyGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+            guard let self, self.busy, self.busyGeneration == generation, !self.ownerClosed,
+                  !self.privacyRevoked, self.host.active, self.viewIfLoaded?.window != nil,
+                  self.presentedViewController == nil, !self.host.foreground.isActive else { return }
+            let indicator = UIActivityIndicatorView(style: .medium)
+            indicator.accessibilityIdentifier = "native.action.progress"
+            indicator.accessibilityLabel = "Working"
+            indicator.isUserInteractionEnabled = false
+            indicator.backgroundColor = .secondarySystemBackground
+            indicator.layer.cornerRadius = 17
+            indicator.translatesAutoresizingMaskIntoConstraints = false
+            self.view.addSubview(indicator)
+            NSLayoutConstraint.activate([
+                indicator.centerXAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.centerXAnchor),
+                indicator.topAnchor.constraint(equalTo: self.view.safeAreaLayoutGuide.topAnchor, constant: 6),
+                indicator.widthAnchor.constraint(equalToConstant: 34),
+                indicator.heightAnchor.constraint(equalToConstant: 34)
+            ])
+            self.busyIndicator = indicator
+            indicator.startAnimating()
+        }
+    }
+
     private func setBusy(_ value: Bool) {
+        updateBusyIndicator(value)
         busy = value
         configureInputs()
         table?.isUserInteractionEnabled = !value
@@ -5256,31 +5312,51 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
         guard let navigation = response.navigation else { return }
         let committed = actionCommits
         actionCommits = false
+        if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
         if instance != nil {
             switch navigation.kind {
-            case "push", "sheet":
+            case "push", "sheet", "replace":
                 guard let route = navigation.route else { return }
                 let openingRevision = bufferRevision
-                host.open(route) { [weak self] result in
-                    guard let self else { return }
-                    guard openingRevision == self.bufferRevision, !self.hasUncertainEditor else {
-                        self.host.closeStale(result)
+                setBusy(true)
+                host.open(route) { [weak self, host] result in
+                    guard let self else { host.closeStale(result); return }
+                    self.discardQueuedViewActions()
+                    self.setBusy(false)
+                    guard openingRevision == self.bufferRevision, !self.hasUncertainEditor,
+                          !self.ownerClosed, !self.privacyRevoked, !host.privacyShielded,
+                          self.navigationController?.topViewController === self else {
+                        host.closeStale(result)
+                        if self.ownerClosed { self.closeInstance() }
                         self.receipt("navigation", request: request, ids: effectIDs, outcome: "cancelled")
                         return
                     }
+                    func failed(_ error: Error) {
+                        self.receipt("navigation", request: request, ids: effectIDs, outcome: "failed")
+                        if navigation.kind == "replace" && committed {
+                            self.showSavedDestinationFailure(error)
+                        } else {
+                            self.showFailure(error)
+                        }
+                    }
                     let reply: MobileReply
                     switch result {
-                    case .failure(let error): self.showFailure(error); return
+                    case .failure(let error): failed(error); return
                     case .success(let value): reply = value
                     }
                     guard reply.error == nil, let model = reply.screen else {
-                        self.showFailure(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.error?.message ?? "The destination could not be opened."]))
+                        host.closeStale(result)
+                        failed(NSError(domain: "GoFastrMobile", code: 1, userInfo: [NSLocalizedDescriptionKey: reply.error?.message ?? "The destination could not be opened."]))
                         return
                     }
                     let controller = NativeScreenController(model, host: self.host, reply: reply)
                     // The action may have changed this screen, such as closing the menu it came from.
                     if self.screen.view != nil { self.viewNeedsRefresh = true }
-                    if navigation.kind == "push" {
+                    if navigation.kind == "replace" {
+                        self.replaceTop(with: controller)
+                        self.receipt("navigation", request: request, ids: effectIDs, outcome: "completed")
+                        self.closeSession()
+                    } else if navigation.kind == "push" {
                         self.navigationController?.pushViewController(controller, animated: true)
                         self.navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
                             self.receipt("navigation", request: request, ids: effectIDs, outcome: context.isCancelled ? "cancelled" : "completed")
@@ -5293,23 +5369,25 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                     }
                 }
             case "pop":
-                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 navigationController?.popViewController(animated: true)
                 navigationController?.transitionCoordinator?.animate(alongsideTransition: nil) { context in
                     self.receipt("navigation", request: request, ids: effectIDs, outcome: context.isCancelled ? "cancelled" : "completed")
                 }
             case "dismiss":
-                if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
                 dismiss(animated: true) { self.receipt("navigation", request: request, ids: effectIDs, outcome: "completed") }
             default: showFailure(MobileHost.failure(nil))
             }
             return
         }
         switch navigation.kind {
+        case "replace":
+            if let model = response.screen {
+                replaceTop(with: NativeScreenController(model, host: host))
+                closeSession()
+            }
         case "push":
             if let model = response.screen { navigationController?.pushViewController(NativeScreenController(model, host: host), animated: true) }
         case "pop":
-            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
             navigationController?.popViewController(animated: true)
         case "sheet":
             if let model = response.screen {
@@ -5319,10 +5397,30 @@ final class NativeScreenController: UIViewController, UITableViewDataSource, UIT
                 present(sheet, animated: true)
             }
         case "dismiss":
-            if MobileRevealRefresh.navigationMarksMutation(navigation.kind, committing: committed) { host.mutationRevision += 1 }
             dismiss(animated: true)
         default: showFailure(MobileHost.failure(nil))
         }
+    }
+
+    private func replaceTop(with controller: NativeScreenController) {
+        guard let navigation = navigationController, navigation.topViewController === self else {
+            controller.closeSession()
+            return
+        }
+        navigation.setViewControllers(Array(navigation.viewControllers.dropLast()) + [controller], animated: true)
+    }
+
+    private func showSavedDestinationFailure(_ error: Error) {
+        let alert = UIAlertController(title: "Saved, but couldn’t open", message: error.localizedDescription, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            guard let self, let navigation = self.navigationController, navigation.topViewController === self else { return }
+            if navigation.viewControllers.count > 1 {
+                navigation.popViewController(animated: true)
+            } else if navigation.presentingViewController != nil {
+                navigation.dismiss(animated: true)
+            }
+        })
+        present(alert, animated: true)
     }
 }
 
@@ -5334,8 +5432,32 @@ extension UIViewController {
     }
 }
 
-final class ComposerTextView: UITextView {
+final class ComposerTextView: UITextView, UITextPasteDelegate {
     var onCommandReturn: (() -> Void)?
+    var onImagePaste: ((NSItemProvider) -> Void)? {
+        didSet {
+            guard (oldValue == nil) != (onImagePaste == nil) else { return }
+            if onImagePaste == nil {
+                pasteDelegate = nil
+                pasteConfiguration = nil
+            } else {
+                let types = UIPasteConfiguration(forAccepting: NSString.self)
+                types.addAcceptableTypeIdentifiers([MobileComposerImagePaste.imageType])
+                pasteConfiguration = types
+                pasteDelegate = self
+            }
+        }
+    }
+
+    func textPasteConfigurationSupporting(_ control: UITextPasteConfigurationSupporting, transform item: UITextPasteItem) {
+        let provider = item.itemProvider
+        guard let onImagePaste, provider.hasItemConformingToTypeIdentifier(MobileComposerImagePaste.imageType) else {
+            item.setDefaultResult()
+            return
+        }
+        item.setNoResult()
+        onImagePaste(provider)
+    }
 
     override var keyCommands: [UIKeyCommand]? {
         let send = UIKeyCommand(input: "\r", modifierFlags: .command, action: #selector(handleCommandReturn))
@@ -5353,6 +5475,7 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     var onFocus: (() -> Void)?
     var onAction: ((String) -> Void)?
     var onMenuAction: ((String, [String: String]) -> Void)?
+    var onImagePaste: ((String, [String: String]) -> Void)?
     var onDictationStatus: ((String) -> Void)?
     var dictationProviderFactory: (() -> MobileSpeechProviding)?
     var dictationIsActiveOverride: (() -> Bool)?
@@ -5392,6 +5515,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     private var currentHeader: MobileViewNode?
     private var leadingActions: [MobileComposerAction] = []
     private var trailingActions: [MobileComposerAction] = []
+    private var pasteItem: MobileComposerMenuItem?
+    private var pendingPaste: MobileComposerImagePaste?
+    private var imagePasteGeneration = 0
     private var triggers: [MobileComposerTrigger] = []
     private var actionButtons: [(action: MobileComposerAction, button: UIButton)] = []
     private var lastReportedTextViewHeight: CGFloat = 36
@@ -5607,6 +5733,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     func dispose() {
+        cancelImagePaste()
+        pasteItem = nil
+        textView.onImagePaste = nil
         stopDictationIfActive()
         queryDebounceWorkItem?.cancel()
         queryDebounceWorkItem = nil
@@ -5801,6 +5930,17 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
 
         let newLeading = model.leadingActions ?? []
         let newTrailing = model.trailingActions ?? []
+        let paste = (newLeading + newTrailing).filter { $0.disabled != true }.flatMap { $0.menu ?? [] }.first {
+            $0.id == MobileComposerImagePaste.id && $0.disabled != true && $0.action?.isEmpty == false && $0.action != model.action
+        }
+        let enabledPaste = isMultiline && !isDisabled && model.edit == nil ? paste : nil
+        if pasteItem != enabledPaste {
+            cancelImagePaste()
+            pasteItem = enabledPaste
+            textView.onImagePaste = enabledPaste == nil ? nil : { [weak self] provider in
+                self?.requestImagePaste(provider)
+            }
+        }
         if newLeading != leadingActions || newTrailing != trailingActions || previousLayout != usesCardLayout {
             leadingActions = newLeading
             trailingActions = newTrailing
@@ -5833,6 +5973,35 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
         let enabled = !isDisabled && !sending && !isBusy
         headerHost.isUserInteractionEnabled = enabled
         headerHost.alpha = isDisabled ? 0.5 : 1.0
+    }
+
+    private func requestImagePaste(_ provider: NSItemProvider?) {
+        guard let item = pasteItem, let action = item.action, let onImagePaste, !isHidden, !isDisabled,
+              !sending, !isBusy, editID == nil else { return }
+        stopDictationIfActive()
+        imagePasteGeneration += 1
+        let generation = imagePasteGeneration
+        pendingPaste = MobileComposerImagePaste(provider: provider) { [weak self] in
+            guard let self else { return false }
+            return self.imagePasteGeneration == generation && self.pasteItem == item
+                && !self.isDisabled && !self.sending && !self.isHidden && self.editID == nil
+        }
+        onImagePaste(action, item.values ?? [:])
+    }
+
+    func takeImagePaste() -> MobileComposerImagePaste? {
+        defer { pendingPaste = nil }
+        return pendingPaste
+    }
+
+    func cancelImagePaste() {
+        imagePasteGeneration += 1
+        pendingPaste = nil
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { cancelImagePaste() }
     }
 
     private func rebuildAccessoryButtons() {
@@ -5881,7 +6050,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
                     let attrs: UIMenuElement.Attributes = item.disabled == true ? .disabled : []
                     return UIAction(title: item.label, image: itemImage, attributes: attrs) { [weak self] _ in
                         guard let self, !self.sending, !self.isBusy, !self.isDisabled, action.disabled != true, item.disabled != true else { return }
-                        if let prefix = item.activateTrigger, !prefix.isEmpty {
+                        if item.id == MobileComposerImagePaste.id {
+                            if self.pasteItem == item { self.requestImagePaste(nil) }
+                        } else if let prefix = item.activateTrigger, !prefix.isEmpty {
                             self.activateTrigger(prefix: prefix)
                         } else if let actionID = item.action, !actionID.isEmpty {
                             self.stopDictationIfActive()
@@ -5973,6 +6144,9 @@ final class MobileComposerBar: UIView, UITextFieldDelegate, UITextViewDelegate {
     }
 
     func setUnavailable() {
+        cancelImagePaste()
+        pasteItem = nil
+        textView.onImagePaste = nil
         stopDictationIfActive()
         isDisabled = true
         sending = false

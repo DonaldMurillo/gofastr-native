@@ -282,6 +282,35 @@ on every screen kind. Authoring rules are in
 committing action, and clears the field only when `complete` confirms the
 send; a handler validation error keeps the text.
 
+### Pasting an image into a multiline composer
+
+For UIKit with `clipboard/v1` operation `read-files`, a multiline composer can
+offer a menu item with ID `composer_paste_image`. Give it a declared action
+other than Send. That action must return a noncommitting `read-files` clipboard
+service with the same **ID** as the menu item. Both the system Paste command
+and the menu item dispatch the action with its declared values. Include a
+stable draft identifier in the values and check it again in the continuation.
+
+UIKit handles text paste normally. For an image, the text view holds the
+system-provided item until the foreground action is admitted. Only an explicit
+tap on the accessory menu item needs to read the pasteboard directly. A
+provider file must be regular and at most 20 MiB. The media picker normalizes
+the still image off the main thread, strips source metadata and returns one
+PNG or JPEG up to 2048 pixels per side and 1 MiB. A large PNG can become a
+JPEG. A changed draft, detached bar or dismissed screen invalidates the
+pending paste. The continuation can stage the file for review. Paste leaves text,
+selection and sending to the composer. Disable or omit the item when editing
+an existing message or when attachments are unavailable.
+
+`TestUIKitComposerRuntime` checks text selection, image paste, large PNGs, HEIC
+conversion where available, and stale menu targets.
+`TestUIKitComposerImagePasteService` uses a Catalyst scene and Go runtime to
+check clipboard admission and dismissal while an item provider is loading.
+Cross-app permission prompts and physical-device Photos paste are **NOT RUN**
+by these checks.
+
+### Refreshing a revealed screen
+
 Screens without a list, table, form, view, rich text or file preview, but with
 component views (plain text screens with images, attachments, progress or
 components), re-read the whole screen with v1 `render-screen` instead of
@@ -291,9 +320,10 @@ on re-appear, on `resumeVisibleReads()`, and after their own inline action.
 Without a mutation they keep the old `render-media` image refresh. File
 preview screens always keep `render-media`, so their PDF preview resumes.
 
-`host.mutationRevision` moves after an inline action with no navigation (as
-before) and after a pop or dismiss returned by a committing action: an
-`Action` with `commit: true` or a composer send. A pop or dismiss from a
+`host.mutationRevision` moves after an inline action with no navigation
+and after a pop, dismiss or [replacement](../../../docs/mobile-runtime.md#leaving-a-completed-form)
+returned by a committing action (an `Action` with `commit: true` or a
+composer send). A pop, dismiss or replacement from a
 non-committing action, such as Cancel, does not move it, so revealed lists
 (including `skipRefreshOnAppear` lists), tables, rich text and view trees do
 not reload for it. `MobileRevealRefresh` holds both decisions, and

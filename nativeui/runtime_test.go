@@ -249,6 +249,75 @@ func TestActionOriginIsScopedToTheAdmittedHandler(t *testing.T) {
 	}
 }
 
+func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
+	for _, kind := range []string{"push", "sheet", "replace"} {
+		t.Run(kind, func(t *testing.T) {
+			var reads, writes int
+			app, err := New("/new",
+				Route{Path: "/new", Screen: func(context.Context, Request) (Screen, error) {
+					return Screen{Title: "New", Form: &Form{Fields: []Field{{Key: "name", Label: "Name", Kind: "text"}}}, Actions: []Action{{ID: "save", Label: "Save", Commit: true}}}, nil
+				}, Actions: map[string]Handle{"save": func(context.Context, Request) (Result, error) {
+					writes++
+					return Result{Navigation: &Navigation{Kind: kind, Route: "/items/42"}}, nil
+				}}},
+				Route{Path: "/items/{id}", Screen: func(context.Context, Request) (Screen, error) {
+					reads++
+					return Screen{Title: "Item", Text: "Created"}, nil
+				}},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rt, err := NewRuntime(app, RuntimeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			hello := serviceHello("uikit")
+			hello.Operations = map[Capability][]string{CapabilityNavigation: {"deferred-open", "replace"}}
+			conn := connectServiceFixture(t, rt, hello)
+			open := Command{Version: 1, Kind: "open", Connection: conn, Route: "/new"}
+			first := rt.Handle(t.Context(), open)
+			cmd := Command{Version: 1, Kind: "action", Connection: conn, Instance: first.Instance, RequestID: "save-1", Action: "save", Revision: 1, Values: map[string]string{"name": "New item"}}
+			if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Screen != nil {
+				t.Fatalf("action must leave loading to open: %+v", r)
+			}
+			cmd.Kind = "complete"
+			for range 2 {
+				r := rt.Handle(t.Context(), cmd)
+				if r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil || reads != 0 || writes != 1 {
+					t.Fatalf("completion with %d reads and %d writes: %+v", reads, writes, r)
+				}
+				open.Route = r.Response.Navigation.Route
+			}
+			if r := rt.Handle(t.Context(), open); r.Error != nil || r.Screen == nil || r.Screen.Title != "Item" || reads != 1 {
+				t.Fatalf("open with %d reads: %+v", reads, r)
+			}
+			if r, err := app.Dispatch(t.Context(), "/new", "save", cmd.Values); err != nil || r.Screen == nil || r.Screen.Title != "Item" || reads != 2 {
+				t.Fatalf("legacy dispatch did not include the destination: %+v %v", r, err)
+			}
+			if kind == "replace" {
+				legacy := connectServiceFixture(t, rt, serviceHello("uikit"))
+				open.Connection, open.Route = legacy, "/new"
+				cmd.Connection, cmd.Instance, cmd.Kind = legacy, rt.Handle(t.Context(), open).Instance, "action"
+				if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != "push" || reads != 3 {
+					t.Fatalf("older renderer did not get an eager push: %+v", r)
+				}
+				cmd.Kind = "complete"
+				if r := rt.Handle(t.Context(), cmd); r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != "push" {
+					t.Fatalf("older renderer completed with unsupported navigation: %+v", r)
+				}
+			}
+			contract, err := Negotiate(*hello)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := app.result(withRendererContract(t.Context(), &contract), Route{}, Result{Navigation: &Navigation{Kind: kind, Route: "/missing"}}, nil, true); err == nil {
+				t.Fatal("deferred open accepted an unregistered destination")
+			}
+		})
+	}
+}
+
 func TestRuntimePreservesNewerInputAndAdoptsCreatedIdentity(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
@@ -306,6 +375,7 @@ func TestRuntimeForwardNavigationRequiresPreservedDraft(t *testing.T) {
 		{"sheet with stored draft", "sheet", true, true},
 		{"push without draft storage", "push", false, false},
 		{"pop does not abandon dirty editor", "pop", true, false},
+		{"replace does not abandon dirty editor", "replace", true, false},
 	} {
 		t.Run(sc.name, func(t *testing.T) {
 			app, err := New("/editor",

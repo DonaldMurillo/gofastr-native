@@ -394,12 +394,19 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 	}
 	if result.Navigation != nil {
 		switch result.Navigation.Kind {
-		case "push", "sheet":
-			screen, err := app.Render(ctx, result.Navigation.Route, nil)
-			if err != nil {
-				return Response{}, err
+		case "push", "sheet", "replace":
+			contract, _ := RendererContract(ctx)
+			if contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable {
+				if _, err := app.Resolve(result.Navigation.Route); err != nil {
+					return Response{}, err
+				}
+			} else {
+				screen, err := app.Render(ctx, result.Navigation.Route, nil)
+				if err != nil {
+					return Response{}, err
+				}
+				response.Screen = &screen
 			}
-			response.Screen = &screen
 		case "pop", "dismiss":
 			if result.Navigation.Route != "" {
 				if _, err := app.Resolve(result.Navigation.Route); err != nil {
