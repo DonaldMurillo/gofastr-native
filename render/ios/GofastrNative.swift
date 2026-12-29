@@ -1188,7 +1188,10 @@ public final class GofastrNativeRenderer {
 }
 
 final class NativeScreenController: UIViewController, UITableViewDataSource, UITableViewDelegate, UISearchResultsUpdating, UITextFieldDelegate, UITextViewDelegate {
-    private var screen: MobileScreen
+    private var screen: MobileScreen {
+        // A new ScrollTo is applied after a layout pass, which a refresh that changes nothing else does not cause.
+        didSet { if isViewLoaded, hasNewScrollTarget { view.setNeedsLayout() } }
+    }
     private var listHasMovableRows: Bool
     private let host: MobileHost
     private var table: UITableView?

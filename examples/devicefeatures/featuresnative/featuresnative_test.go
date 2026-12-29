@@ -500,6 +500,11 @@ func TestSendFileScreenMovesAFileBothWays(t *testing.T) {
 			mustErrIf(t, time.Now().After(end), "never happened: %s", what)
 		}
 	}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("laptop: %+v\nphone: %s", other.State(), fileSender.text())
+		}
+	})
 	wait("the devices are linked", func() bool {
 		peers := other.State().Peers
 		return len(peers) == 1 && peers[0].Link == rtcfiles.LinkReady && strings.Contains(fileSender.text(), "laptop: ready")
