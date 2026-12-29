@@ -55,6 +55,7 @@ var renderer = nativeframe.Renderer{
 		nativeui.CapabilityPresentation:    nativeui.SupportAvailable,
 		nativeui.CapabilityLive:            nativeui.SupportAvailable,
 		nativeui.CapabilityTable:           nativeui.SupportAvailable,
+		nativeui.CapabilityListReorder:     nativeui.SupportAvailable,
 		nativeui.CapabilitySectionedList:   nativeui.SupportAvailable,
 		nativeui.CapabilityNumberField:     nativeui.SupportAvailable,
 		nativeui.CapabilitySecureTextField: nativeui.SupportAvailable,

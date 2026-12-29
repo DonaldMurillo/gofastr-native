@@ -14,7 +14,7 @@ service flows through the versioned `nativeui` JSON command contract
 
 - `hello` identifies the renderer as `"tui"` and advertises `navigation/v1`,
   `editor/v1`, `drafts/v1`, `sheets/v1`, `announcement/v1`, `presentation/v1`,
-  `live/v1`, `table/v1`, `sectioned-list/v1`, `number-field/v1`,
+  `live/v1`, `table/v1`, `sectioned-list/v1`, `list-reorder/v1`, `number-field/v1`,
   `secure-text-field/v1`, `slider/v1`, `progress/v1` and `rich-text/v1`.
 - The backend must run a `nativeui` runtime that recognizes renderer `"tui"`.
   Protocol version 1 predates that renderer ID. If the runtime rejects it,
@@ -79,6 +79,9 @@ caller explicitly configures `Options.ClipboardWrite`, `Options.OSC52Write`,
 - `Enter`: activate the focused button or enabled row; submit single-line form
   inputs when the pane declares a default action; insert a newline in
   multiline text areas.
+- `Alt+Up` and `Alt+Down` move a highlighted row on lists that declare
+  a reorder action. The cursor follows the moved row. Disabled rows and
+  section boundaries restrict which moves the app can accept.
 - `Space`: toggle checkboxes, switches, presentation options and multi-select
   list rows.
 - `Esc` / `Alt+Left`: dismiss cancellable modals/sheets, clear an active search

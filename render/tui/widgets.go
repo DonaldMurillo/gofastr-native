@@ -337,6 +337,10 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 	// List rows or empty state.
 	items := buildDisplayItems(list)
 	cursorKey := s.listCursorKey(pane)
+	if list.Reorder && list.Selected >= 0 {
+		// A completed move or refresh may put the selected ID at a new index.
+		delete(s.selectedRow, cursorKey)
+	}
 	selected := s.resolveListCursor(cursorKey, items, list.Selected)
 
 	if len(list.Rows) == 0 {
@@ -365,26 +369,7 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 					return widget.Styled("── "+it.header+" ──", widget.Theme.Header)
 				}
 				row := list.Rows[it.rowIndex]
-				var prefix string
-				if list.Multiple {
-					if slices.Contains(list.Chosen, it.rowIndex) {
-						prefix = "[x] "
-					} else {
-						prefix = "[ ] "
-					}
-				}
-				titleStyle := widget.Theme.Text
-				if !row.Enabled && !row.Selectable {
-					titleStyle = widget.Theme.Muted
-				}
-				spans := []widget.Span{{Text: prefix + row.Title, Style: titleStyle}}
-				if row.Detail != "" {
-					spans = append(spans, widget.Span{Text: "  " + row.Detail, Style: widget.Theme.Muted})
-				}
-				if !row.Enabled && !row.Selectable {
-					spans = append(spans, widget.Span{Text: "  [disabled]", Style: widget.Theme.Muted})
-				}
-				return widget.Line(spans...)
+				return listRowLabel(list, it.rowIndex, row)
 			},
 			OnSelect: func(next int) {
 				if next < 0 || next >= len(items) {
@@ -404,6 +389,9 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 					}
 				}
 				if next >= 0 && next < len(items) && items[next].rowIndex >= 0 {
+					if list.Reorder && !s.controller.PickReorderRow(level, pane.Key, list.Rows[items[next].rowIndex].ID) {
+						return
+					}
 					s.selectedRow[cursorKey] = next
 				}
 			},
@@ -424,6 +412,9 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 			},
 		}).WithKey("list-rows-" + pane.Route)
 
+		if list.Reorder {
+			listWidget = s.reorderKeys(listWidget, list, items, selected)
+		}
 		// Space toggles multi-selection when list.Multiple is enabled.
 		if list.Multiple {
 			listWidget = widget.OnKey(func(k input.Key) bool {
@@ -478,6 +469,9 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 		}
 	}
 
+	if list.Reorder {
+		parts = append(parts, widget.Fixed(1, widget.Styled("Alt+Up / Alt+Down  Move row", widget.Theme.Muted).WithKey("list-reorder")))
+	}
 	if list.More != "" {
 		parts = append(parts, widget.Fixed(1, view.E(widget.Button{
 			Label:    list.More,
@@ -496,6 +490,51 @@ func (s *Session) buildList(pane nativeframe.PaneView, busy, autoFocus bool) vie
 	}
 
 	return widget.Column(parts...)
+}
+
+func listRowLabel(list *nativeframe.ListView, index int, row nativeframe.RowView) view.Element {
+	_, movable := list.RowMoves[row.ID]
+	disabled := !row.Enabled && !row.Selectable && !movable
+	var prefix string
+	if list.Multiple {
+		if slices.Contains(list.Chosen, index) {
+			prefix = "[x] "
+		} else {
+			prefix = "[ ] "
+		}
+	}
+	titleStyle := widget.Theme.Text
+	if disabled {
+		titleStyle = widget.Theme.Muted
+	}
+	spans := []widget.Span{{Text: prefix + row.Title, Style: titleStyle}}
+	if row.Detail != "" {
+		spans = append(spans, widget.Span{Text: "  " + row.Detail, Style: widget.Theme.Muted})
+	}
+	if disabled {
+		spans = append(spans, widget.Span{Text: "  [disabled]", Style: widget.Theme.Muted})
+	}
+	return widget.Line(spans...)
+}
+
+func (s *Session) reorderKeys(rows view.Element, list *nativeframe.ListView, items []listDisplayItem, selected int) view.Element {
+	if selected < 0 || selected >= len(items) || items[selected].rowIndex < 0 {
+		return rows
+	}
+	moves := list.RowMoves[list.Rows[items[selected].rowIndex].ID]
+	return widget.OnKey(func(k input.Key) bool {
+		if k.Mods != input.ModAlt || (k.Code != input.KeyUp && k.Code != input.KeyDown) {
+			return false
+		}
+		target := moves.Up
+		if k.Code == input.KeyDown {
+			target = moves.Down
+		}
+		if target != nil && !s.controller.Busy() {
+			s.controller.MoveAnyRow(*target)
+		}
+		return true
+	}, rows)
 }
 
 func (s *Session) resolveListCursor(cursorKey string, items []listDisplayItem, fallbackRow int) int {
