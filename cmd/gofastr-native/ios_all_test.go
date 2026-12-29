@@ -27,6 +27,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -108,7 +111,7 @@ func TestMergePlistDict(t *testing.T) {
 	a.Icon = "/tmp/icon.png"
 	partial := []byte(`<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>CFBundleIcons</key><dict><key>CFBundlePrimaryIcon</key><dict><key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array><key>CFBundleIconName</key><string>AppIcon</string></dict></dict></dict></plist>`)
 	merged := mustVal(mergePlistDict(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a), partial))(t)
-	if root, err := plistRoot(merged); err != nil || root.field("CFBundleIconName").Text != "AppIcon" || root.field("CFBundleIcons").XMLName.Local != "dict" {
+	if root, err := provision.PlistRoot(merged); err != nil || root.Field("CFBundleIconName").Text != "AppIcon" || root.Field("CFBundleIcons").XMLName.Local != "dict" {
 		t.Fatalf("merged plist err=%v", err)
 	}
 	if _, err := mergePlistDict(merged, partial); err == nil || !strings.Contains(err.Error(), "duplicates") {
@@ -119,7 +122,7 @@ func TestMergePlistDict(t *testing.T) {
 func TestIOSPrivacyManifestDefaultAndCustom(t *testing.T) {
 	a := mustVal(newApp("example.com/app", "demo", "dev.example.demo", "Demo", "1.0.0"))(t)
 	content := renderAndroidTemplate(t, "templates/ios/PrivacyInfo.xcprivacy.tmpl", a)
-	mustVal(plistRoot(content))(t)
+	mustVal(provision.PlistRoot(content))(t)
 	assertContainsAll(t, "privacy", string(content), "NSPrivacyAccessedAPICategoryUserDefaults", "CA92.1", "NSPrivacyAccessedAPICategoryFileTimestamp", "C617.1", "3B52.1", "NSPrivacyAccessedAPICategorySystemBootTime", "35F9.1")
 	assertNotContainsAny(t, "privacy", string(content), "1C8F.1")
 	a.AppGroup = "group.dev.example.demo"
@@ -156,9 +159,9 @@ func TestIOSDeviceEncryptionPlist(t *testing.T) {
 				args = append(args, tc.opt)
 			}
 			a := resolveBuildApp(t, args...)
-			a.applyProfile(releaseOptions{profile: profileRelease, buildNumber: 7}, "ios-device")
-			if root := mustVal(plistRoot(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a.forIOS())))(t); root.field("ITSAppUsesNonExemptEncryption").XMLName.Local != tc.want {
-				t.Fatalf("got %q", root.field("ITSAppUsesNonExemptEncryption").XMLName.Local)
+			a.applyProfile(releaseOptions{profile: report.ProfileRelease, buildNumber: 7}, "ios-device")
+			if root := mustVal(provision.PlistRoot(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a.forIOS())))(t); root.Field("ITSAppUsesNonExemptEncryption").XMLName.Local != tc.want {
+				t.Fatalf("got %q", root.Field("ITSAppUsesNonExemptEncryption").XMLName.Local)
 			}
 		})
 	}
@@ -168,24 +171,24 @@ func TestAppStoreEntitlementsAndInspectProvisioning(t *testing.T) {
 	now, store := time.Now(), newFakeProfile("dev.gofastr.store")
 	store.devices, store.getTaskAllow, store.betaReportsActive = nil, false, true
 	p := parsedFake(t, store)
-	if p.kind() != profileAppStore {
-		t.Fatalf("kind = %s", p.kind())
+	if p.Kind() != provision.ProfileAppStore {
+		t.Fatalf("kind = %s", p.Kind())
 	}
-	must(t, p.check(profileRequirement{bundleID: "dev.gofastr.store", teamID: testTeam, wantKind: profileAdHoc, identitySHA1: store.sha1()}, now))
-	ent := deviceEntitlements(p, "dev.gofastr.store", testTeam, "", false)
-	if got, ok := ent[entBetaReportsActive].(bool); !ok || !got {
+	must(t, p.Check(provision.ProfileRequirement{BundleID: "dev.gofastr.store", TeamID: testTeam, WantKind: provision.ProfileAdHoc, IdentitySHA1: store.sha1()}, now))
+	ent := provision.DeviceEntitlements(p, "dev.gofastr.store", testTeam, "", false)
+	if got, ok := ent[provision.EntBetaReportsActive].(bool); !ok || !got {
 		t.Fatalf("ent=%v", ent)
 	}
-	must(t, ent.allowedBy(p))
+	must(t, ent.AllowedBy(p))
 	noBeta := store
 	noBeta.betaReportsActive = false
-	if err := ent.allowedBy(parsedFake(t, noBeta)); err == nil || !strings.Contains(err.Error(), "beta-reports-active=true not granted") {
+	if err := ent.AllowedBy(parsedFake(t, noBeta)); err == nil || !strings.Contains(err.Error(), "beta-reports-active=true not granted") {
 		t.Fatalf("noBeta: %v", err)
 	}
-	if _, err := inspectProvisioning(store.xml(), "dev.gofastr.store", testTeam, nil, now); err == nil {
+	if _, err := provision.InspectProvisioning(store.xml(), "dev.gofastr.store", testTeam, nil, now); err == nil {
 		t.Fatal("doctor accepted App Store profile")
 	}
-	if msg, err := inspectProvisioningMode(store.xml(), "dev.gofastr.store", testTeam, nil, now, true); err != nil || !strings.Contains(msg, "App Store distribution profile") {
+	if msg, err := provision.InspectProvisioningMode(store.xml(), "dev.gofastr.store", testTeam, nil, now, true); err != nil || !strings.Contains(msg, "App Store distribution profile") {
 		t.Fatalf("mode: %q %v", msg, err)
 	}
 }
@@ -264,7 +267,7 @@ func TestIOSAppStoreRealActoolAndBundleVerification(t *testing.T) {
 			t.Fatalf("plutil %s: %v\n%s", f, err, out)
 		}
 	}
-	if root := mustVal(plistRoot(mustRead(t, filepath.Join(appDir, "Info.plist"))))(t); root.field("ITSAppUsesNonExemptEncryption").XMLName.Local != "false" {
+	if root := mustVal(provision.PlistRoot(mustRead(t, filepath.Join(appDir, "Info.plist"))))(t); root.Field("ITSAppUsesNonExemptEncryption").XMLName.Local != "false" {
 		t.Fatalf("plist encryption mismatch")
 	}
 	rep := newReleaseReport(a, "ios-device")
@@ -323,7 +326,7 @@ func (f fakeProfile) xml() []byte {
 	if f.betaReportsActive {
 		b.WriteString("<key>beta-reports-active</key><true/>")
 	}
-	for k, vals := range map[string][]string{"keychain-access-groups": f.keychain, "com.apple.security.application-groups": f.groups, "com.apple.developer.applesignin": f.appleSignIn, entAssociatedDomains: f.associatedDomains} {
+	for k, vals := range map[string][]string{"keychain-access-groups": f.keychain, "com.apple.security.application-groups": f.groups, "com.apple.developer.applesignin": f.appleSignIn, provision.EntAssociatedDomains: f.associatedDomains} {
 		if vals != nil {
 			fmt.Fprintf(&b, "<key>%s</key>%s", k, arr(vals))
 		}
@@ -331,9 +334,9 @@ func (f fakeProfile) xml() []byte {
 	return []byte(b.String() + "</dict></dict></plist>")
 }
 
-func parsedFake(t *testing.T, f fakeProfile) provisioningProfile {
+func parsedFake(t *testing.T, f fakeProfile) provision.ProvisioningProfile {
 	t.Helper()
-	return mustVal(parseProvisioningProfile(f.xml()))(t)
+	return mustVal(provision.ParseProvisioningProfile(f.xml()))(t)
 }
 
 func TestProvisioningProfileKinds(t *testing.T) {
@@ -347,8 +350,8 @@ func TestProvisioningProfileKinds(t *testing.T) {
 	for _, tc := range []struct {
 		f    fakeProfile
 		want string
-	}{{dev, profileDevelopment}, {adhoc, profileAdHoc}, {store, profileAppStore}, {ent, profileEnterprise}} {
-		if got := parsedFake(t, tc.f).kind(); got != tc.want {
+	}{{dev, provision.ProfileDevelopment}, {adhoc, provision.ProfileAdHoc}, {store, provision.ProfileAppStore}, {ent, provision.ProfileEnterprise}} {
+		if got := parsedFake(t, tc.f).Kind(); got != tc.want {
 			t.Errorf("kind %s want %s", got, tc.want)
 		}
 	}
@@ -360,15 +363,15 @@ func TestProvisioningProfileKinds(t *testing.T) {
 func TestProvisioningProfileCheck(t *testing.T) {
 	now, base := time.Now(), newFakeProfile("dev.gofastr.x")
 	base.groups = []string{"group.dev.gofastr.x"}
-	req := profileRequirement{bundleID: "dev.gofastr.x", teamID: testTeam, wantKind: profileDevelopment, identitySHA1: base.sha1()}
-	must(t, parsedFake(t, base).check(req, now))
-	mut := func(fn func(*fakeProfile)) provisioningProfile { f := base; fn(&f); return parsedFake(t, f) }
-	withReq := func(fn func(*profileRequirement)) profileRequirement { r := req; fn(&r); return r }
-	rel := withReq(func(r *profileRequirement) { r.wantKind = profileAdHoc })
+	req := provision.ProfileRequirement{BundleID: "dev.gofastr.x", TeamID: testTeam, WantKind: provision.ProfileDevelopment, IdentitySHA1: base.sha1()}
+	must(t, parsedFake(t, base).Check(req, now))
+	mut := func(fn func(*fakeProfile)) provision.ProvisioningProfile { f := base; fn(&f); return parsedFake(t, f) }
+	withReq := func(fn func(*provision.ProfileRequirement)) provision.ProfileRequirement { r := req; fn(&r); return r }
+	rel := withReq(func(r *provision.ProfileRequirement) { r.WantKind = provision.ProfileAdHoc })
 	for _, tc := range []struct {
 		name string
-		p    provisioningProfile
-		req  profileRequirement
+		p    provision.ProvisioningProfile
+		req  provision.ProfileRequirement
 		want string
 	}{
 		{"ad hoc for debug", mut(func(f *fakeProfile) { f.getTaskAllow = false }), req, "needs a development profile"},
@@ -380,41 +383,41 @@ func TestProvisioningProfileCheck(t *testing.T) {
 		{"expired", mut(func(f *fakeProfile) { f.expiry = now.AddDate(0, 0, -1) }), req, "expired"},
 		{"wrong team", mut(func(f *fakeProfile) { f.team = "ZZZZZ99999" }), req, "does not match --team-id"},
 		{"other app", mut(func(f *fakeProfile) { f.appID = testTeam + ".dev.other" }), req, "does not cover"},
-		{"wildcard with group", mut(func(f *fakeProfile) { f.appID = testTeam + ".*" }), withReq(func(r *profileRequirement) { r.exact = true }), "wildcard App ID"},
-		{"missing group", parsedFake(t, base), withReq(func(r *profileRequirement) { r.appGroup = "group.dev.other" }), "does not allow app group"},
-		{"missing keychain", mut(func(f *fakeProfile) { f.keychain = []string{testTeam + ".dev.other"} }), withReq(func(r *profileRequirement) { r.keychain = true }), "keychain-access-groups do not cover"},
-		{"cert mismatch", parsedFake(t, base), withReq(func(r *profileRequirement) { r.identitySHA1 = strings.Repeat("A", 40) }), "is not one of the profile's certificates"},
+		{"wildcard with group", mut(func(f *fakeProfile) { f.appID = testTeam + ".*" }), withReq(func(r *provision.ProfileRequirement) { r.Exact = true }), "wildcard App ID"},
+		{"missing group", parsedFake(t, base), withReq(func(r *provision.ProfileRequirement) { r.AppGroup = "group.dev.other" }), "does not allow app group"},
+		{"missing keychain", mut(func(f *fakeProfile) { f.keychain = []string{testTeam + ".dev.other"} }), withReq(func(r *provision.ProfileRequirement) { r.Keychain = true }), "keychain-access-groups do not cover"},
+		{"cert mismatch", parsedFake(t, base), withReq(func(r *provision.ProfileRequirement) { r.IdentitySHA1 = strings.Repeat("A", 40) }), "is not one of the profile's certificates"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := tc.p.check(tc.req, now); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := tc.p.Check(tc.req, now); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v want %q", err, tc.want)
 			}
 		})
 	}
-	must(t, mut(func(f *fakeProfile) { f.appID = testTeam + ".*" }).check(req, now))
+	must(t, mut(func(f *fakeProfile) { f.appID = testTeam + ".*" }).Check(req, now))
 }
 
 func TestDeviceEntitlementRules(t *testing.T) {
 	a := newFakeProfile("dev.gofastr.x")
 	a.groups = []string{"group.dev.gofastr.x"}
 	p := parsedFake(t, a)
-	appEnt := deviceEntitlements(p, "dev.gofastr.x", testTeam, "group.dev.gofastr.x", true)
-	if fmt.Sprint(appEnt[entKeychainGroups]) != "["+testTeam+".dev.gofastr.x]" || appEnt.allowedBy(p) != nil {
+	appEnt := provision.DeviceEntitlements(p, "dev.gofastr.x", testTeam, "group.dev.gofastr.x", true)
+	if fmt.Sprint(appEnt[provision.EntKeychainGroups]) != "["+testTeam+".dev.gofastr.x]" || appEnt.AllowedBy(p) != nil {
 		t.Fatalf("appEnt %v", appEnt)
 	}
-	if _, ok := deviceEntitlements(p, "dev.gofastr.x.Share", testTeam, "group.dev.gofastr.x", false)[entKeychainGroups]; ok {
+	if _, ok := provision.DeviceEntitlements(p, "dev.gofastr.x.Share", testTeam, "group.dev.gofastr.x", false)[provision.EntKeychainGroups]; ok {
 		t.Fatal("extension got keychain group")
 	}
 	p.AppGroups = nil
-	if err := appEnt.allowedBy(p); err == nil || !strings.Contains(err.Error(), "application-groups") {
+	if err := appEnt.AllowedBy(p); err == nil || !strings.Contains(err.Error(), "application-groups") {
 		t.Fatalf("ungranted group: %v", err)
 	}
-	round := mustVal(parseEntitlements(append([]byte("Executable=/x\n"), appEnt.plist()...)))(t)
-	if !round.equal(appEnt) || !bytes.Equal(appEnt.plist(), round.plist()) {
+	round := mustVal(provision.ParseEntitlements(append([]byte("Executable=/x\n"), appEnt.Plist()...)))(t)
+	if !round.Equal(appEnt) || !bytes.Equal(appEnt.Plist(), round.Plist()) {
 		t.Fatalf("round trip: %v", round)
 	}
-	delete(round, entGetTaskAllow)
-	if round.equal(appEnt) {
+	delete(round, provision.EntGetTaskAllow)
+	if round.Equal(appEnt) {
 		t.Fatal("equal ignored missing key")
 	}
 }
@@ -422,13 +425,13 @@ func TestDeviceEntitlementRules(t *testing.T) {
 func TestParseFindIdentity(t *testing.T) {
 	a, b := strings.Repeat("a", 40), strings.Repeat("B", 40)
 	listing := fmt.Sprintf("  1) %s \"Apple Development: Dev (X)\"\n  2) %s \"Apple Distribution: Co (Y)\"\n  3) %s \"Apple Distribution: Co (Y)\"\n     3 valid identities found\n", a, b, strings.Repeat("c", 40))
-	if got, err := parseFindIdentity(listing, "Apple Development: Dev (X)"); err != nil || got != strings.ToUpper(a) {
+	if got, err := provision.ParseFindIdentity(listing, "Apple Development: Dev (X)"); err != nil || got != strings.ToUpper(a) {
 		t.Fatal(got, err)
 	}
-	if _, err := parseFindIdentity(listing, "Apple Development"); err == nil {
+	if _, err := provision.ParseFindIdentity(listing, "Apple Development"); err == nil {
 		t.Fatal("partial matched")
 	}
-	if _, err := parseFindIdentity(listing, "Apple Distribution: Co (Y)"); err == nil || !strings.Contains(err.Error(), "2 identities") {
+	if _, err := provision.ParseFindIdentity(listing, "Apple Distribution: Co (Y)"); err == nil || !strings.Contains(err.Error(), "2 identities") {
 		t.Fatalf("ambiguous: %v", err)
 	}
 }
@@ -442,7 +445,7 @@ func TestPackIPA(t *testing.T) {
 	first, second, execs := filepath.Join(dir, "a.ipa"), filepath.Join(dir, "b.ipa"), []string{"Notes", "PlugIns/Share.appex/Share"}
 	must(t, packIPA(appDir, first, execs))
 	must(t, packIPA(appDir, second, execs))
-	if !bytes.Equal(mustRead(t, first), mustRead(t, second)) || fileExists(first+".partial") {
+	if !bytes.Equal(mustRead(t, first), mustRead(t, second)) || projectfs.FileExists(first+".partial") {
 		t.Fatal("non-deterministic or partial left")
 	}
 	zr := mustVal(zip.OpenReader(first))(t)
@@ -464,7 +467,7 @@ func TestPackIPA(t *testing.T) {
 	if err := os.Symlink("Notes", filepath.Join(appDir, "link")); err != nil {
 		return
 	}
-	if err := packIPA(appDir, filepath.Join(dir, "c.ipa"), execs); err == nil || !strings.Contains(err.Error(), "symlink") || fileExists(filepath.Join(dir, "c.ipa")) || fileExists(filepath.Join(dir, "c.ipa.partial")) {
+	if err := packIPA(appDir, filepath.Join(dir, "c.ipa"), execs); err == nil || !strings.Contains(err.Error(), "symlink") || projectfs.FileExists(filepath.Join(dir, "c.ipa")) || projectfs.FileExists(filepath.Join(dir, "c.ipa.partial")) {
 		t.Fatalf("symlink: %v", err)
 	}
 }
@@ -544,7 +547,7 @@ func TestIOSUniversalLinkProfileGrants(t *testing.T) {
 	for _, grants := range [][]string{nil, {"applinks:links.example.org"}, {"applinks:links.example.org", "applinks:links.example.net"}, {"*"}} {
 		prof.associatedDomains = grants
 		code, _, stderr := runCLI(t, args...)
-		if accepted := len(grants) == 2 || slices.Contains(grants, "*"); accepted != (code == 0) || (!accepted && !strings.Contains(stderr, entAssociatedDomains+" applinks:links.example.net not granted")) {
+		if accepted := len(grants) == 2 || slices.Contains(grants, "*"); accepted != (code == 0) || (!accepted && !strings.Contains(stderr, provision.EntAssociatedDomains+" applinks:links.example.net not granted")) {
 			t.Fatalf("%v: exit %d %s", grants, code, stderr)
 		}
 	}
@@ -729,8 +732,8 @@ func TestIOSPasskeysEntitlementsMergingAndHostOptIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := nativeApp(t).forIOS()
 			a.Renderer, a.AppLinkHosts, a.IOSPasskeysRPIDs = tc.renderer, tc.appLinkHosts, tc.passkeyRPIDs
-			ent := mustVal(parseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)))(t)
-			gotRaw, present := ent[entAssociatedDomains]
+			ent := mustVal(provision.ParseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)))(t)
+			gotRaw, present := ent[provision.EntAssociatedDomains]
 			if got, _ := gotRaw.([]string); present != (len(tc.wantAD) != 0) || !slices.Equal(got, tc.wantAD) {
 				t.Fatalf("domains=%v want=%v", got, tc.wantAD)
 			}
@@ -757,8 +760,8 @@ func TestIOSPasskeysDeviceProfileGrants(t *testing.T) {
 		wantOK   bool
 		wantText string
 	}{
-		{"missing", nil, false, entAssociatedDomains + " webcredentials:example.com not granted"},
-		{"applinks only", []string{"applinks:links.example.org"}, false, entAssociatedDomains + " webcredentials:example.com not granted"},
+		{"missing", nil, false, provision.EntAssociatedDomains + " webcredentials:example.com not granted"},
+		{"applinks only", []string{"applinks:links.example.org"}, false, provision.EntAssociatedDomains + " webcredentials:example.com not granted"},
 		{"exact", []string{"applinks:links.example.org", "webcredentials:example.com", "webcredentials:auth.example.com"}, true, ""},
 		{"wildcard", []string{"*"}, true, ""},
 	} {

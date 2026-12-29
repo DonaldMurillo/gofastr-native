@@ -1,4 +1,4 @@
-// The preview shell (cmd/gofastr-native/preview/shell.js) runs here against
+// The preview shell (cmd/gofastr-native/internal/previewhost/preview/shell.js) runs here against
 // a small stand-in for its page: a phone frame taller or wider than the
 // window is drawn smaller, so the bottom of the app is on screen.
 const assert = require('node:assert/strict');
@@ -7,7 +7,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { runInNewContext } = require('node:vm');
 
-const shell = readFileSync(join(__dirname, '..', '..', 'cmd', 'gofastr-native', 'preview', 'shell.js'), 'utf8');
+const shell = readFileSync(join(__dirname, '..', '..', 'cmd', 'gofastr-native', 'internal', 'previewhost', 'preview', 'shell.js'), 'utf8');
 
 const open = (stageWidth, stageHeight, frame = 'iphone') => {
   const listeners = {};

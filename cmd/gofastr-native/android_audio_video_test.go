@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
 	"github.com/DonaldMurillo/gofastr-native/device/audio"
 	"github.com/DonaldMurillo/gofastr-native/device/video"
 	"github.com/DonaldMurillo/gofastr-native/extension"
@@ -426,8 +427,8 @@ func TestAndroidVideoPictureInPictureBuildGatingAndManifest(t *testing.T) {
 			}
 		}
 	}
-	profiles := inspectProfiles()
-	idx := slices.IndexFunc(profiles, func(p inspectProfile) bool { return p.Name == "android" })
+	profiles := inspectcmd.InspectProfiles()
+	idx := slices.IndexFunc(profiles, func(p inspectcmd.InspectProfile) bool { return p.Name == "android" })
 	if idx < 0 || !slices.Equal(profiles[idx].Operations[string(nativeui.CapabilityVideo)], []string{video.PlayLocal, video.PlayStream, video.Seek}) {
 		t.Fatalf("baseline android video ops mismatch")
 	}

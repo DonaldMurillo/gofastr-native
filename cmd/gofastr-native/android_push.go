@@ -17,9 +17,13 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
-func (l pushLibrary) file() string { return l.group + "_" + l.name + "-" + l.version + "." + l.ext }
+func (l pushLibrary) file() string {
+	return l.group + "_" + l.name + "-" + l.version + "." + l.ext
+}
 
 func (l pushLibrary) url() string {
 	return string(l.repo) + strings.ReplaceAll(l.group, ".", "/") + "/" + l.name + "/" + l.version + "/" + l.name + "-" + l.version + "." + l.ext
@@ -104,7 +108,7 @@ func fetchAndroidLibraries(ctx context.Context, dir string, libraries []pushLibr
 		if response.StatusCode != http.StatusOK {
 			return fmt.Errorf("download %s: %s", library.url(), response.Status)
 		}
-		if bytesSHA256(body) != library.sha256 {
+		if projectfs.BytesSHA256(body) != library.sha256 {
 			return fmt.Errorf("download %s: SHA-256 does not match the pinned value", library.url())
 		}
 		if err := os.WriteFile(dst, body, 0o644); err != nil {
@@ -119,7 +123,7 @@ func verifyPushLibrary(file string, library pushLibrary) error {
 	if err != nil {
 		return err
 	}
-	if bytesSHA256(b) != library.sha256 {
+	if projectfs.BytesSHA256(b) != library.sha256 {
 		return fmt.Errorf("%s does not match the pinned SHA-256", file)
 	}
 	return nil
@@ -205,7 +209,7 @@ func unpackLibraryAAR(aar, dst string) ([]byte, []string, error) {
 		}
 		switch {
 		case name == "AndroidManifest.xml":
-			if manifest, err = readZipEntryLimited(f, 1<<20); err != nil {
+			if manifest, err = projectfs.ReadZipEntryLimited(f, 1<<20); err != nil {
 				return nil, nil, err
 			}
 		case name == "classes.jar" || strings.HasPrefix(name, "libs/") && strings.HasSuffix(name, ".jar"):

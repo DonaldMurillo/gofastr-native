@@ -112,3 +112,23 @@ checks that changes to files opened by Go tests select their readers.
 Subprocesses and excluded build tags still need explicit input declarations.
 The Windows job runs host tests on Windows. Hardware and interactive tests
 retain their normal opt-ins.
+
+## Command packages
+
+`cmd/gofastr-native` owns command dispatch, build orchestration and the
+platform tool runner. Its Go `internal` boundary keeps the implementation
+private to this executable.
+
+- `inspectcmd` and `sharecmd` own their argument handling and execution.
+  `extgencmd` handles extension binding generation.
+- `previewhost` owns the local HTTP server and embedded shell. `devwatch`
+  handles polling, input fingerprints and change coalescing.
+- `projectfs` owns generated file writes, path containment and module mode.
+  `cmdflags` holds shared flag parsing and validation.
+- `androidcfg` parses platform input. `provision` checks Apple profiles and
+  entitlements. `redact` filters sensitive output and `report` owns the
+  release report format.
+
+Keep command integration tests at the entry point. The sharded job tests
+that package. The core job includes its internal packages and the import
+graph selects command tests when a helper changes.

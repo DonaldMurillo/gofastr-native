@@ -12,6 +12,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/devwatch"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"golang.org/x/mod/modfile"
 )
 
@@ -133,7 +137,7 @@ func doctorGo(r *runner, add func(check), info func(string, string), warn func(s
 		lines = append(lines, "")
 	}
 	goVersion, toolchain, work, gomod := strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1]), strings.TrimSpace(lines[2]), strings.TrimSpace(lines[3])
-	info("Go environment", fmt.Sprintf("GOVERSION=%s GOTOOLCHAIN=%s GOWORK=%s GOMOD=%s", goVersion, toolchain, firstNonEmpty(work, "(none)"), firstNonEmpty(gomod, "(none)")))
+	info("Go environment", fmt.Sprintf("GOVERSION=%s GOTOOLCHAIN=%s GOWORK=%s GOMOD=%s", goVersion, toolchain, cmdflags.FirstNonEmpty(work, "(none)"), cmdflags.FirstNonEmpty(gomod, "(none)")))
 	if gomod == "" || gomod == os.DevNull || strings.EqualFold(gomod, "NUL") {
 		warn("Go module", "not inside a Go module", "run gofastr-native init, or cd into your app")
 		return false
@@ -161,7 +165,7 @@ func doctorGo(r *runner, add func(check), info func(string, string), warn func(s
 			case m.Main:
 				info("gofastr-native", "this checkout is the main module ("+m.Dir+")")
 			case m.Replace != nil && m.Replace.Version == "":
-				info("gofastr-native", "local replace "+firstNonEmpty(m.Replace.Dir, m.Replace.Path))
+				info("gofastr-native", "local replace "+cmdflags.FirstNonEmpty(m.Replace.Dir, m.Replace.Path))
 			case m.Replace != nil:
 				info("gofastr-native", m.Version+" replaced by "+m.Replace.Path+" "+m.Replace.Version)
 			default:
@@ -207,24 +211,24 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	if err != nil {
 		missing = err.Error()
 	}
-	add(check{name: "Android SDK, build-tools, platform, NDK, JDK", ok: err == nil, got: firstNonEmpty(missing, sdk.root), fix: fix})
+	add(check{name: "Android SDK, build-tools, platform, NDK, JDK", ok: err == nil, got: cmdflags.FirstNonEmpty(missing, sdk.root), fix: fix})
 	if sdk.root != "" && sdk.root != "$ANDROID_HOME" {
 		info("Android SDK root", sdk.root+" (from "+source+")")
 	}
 	if ndkHome := r.envValue("ANDROID_NDK_HOME"); ndkHome != "" {
-		add(check{name: "ANDROID_NDK_HOME points at an existing directory", ok: isDir(ndkHome), got: ndkHome,
+		add(check{name: "ANDROID_NDK_HOME points at an existing directory", ok: projectfs.IsDir(ndkHome), got: ndkHome,
 			fix: "unset ANDROID_NDK_HOME to use the newest NDK under the SDK, or point it at an installed NDK"})
-	} else if isDir(sdk.ndk) {
+	} else if projectfs.IsDir(sdk.ndk) {
 		info("NDK", filepath.Base(sdk.ndk)+" ("+sdk.ndk+")")
 	}
 	if err != nil {
 		return
 	}
 	for _, t := range []string{"d8", "aapt2", "zipalign", "apksigner"} {
-		add(check{name: "build-tools " + t, ok: fileExists(sdk.tool(t)), got: sdk.tool(t), fix: fix})
+		add(check{name: "build-tools " + t, ok: projectfs.FileExists(sdk.tool(t)), got: sdk.tool(t), fix: fix})
 	}
-	add(check{name: "adb", ok: fileExists(sdk.adb), got: sdk.adb, fix: "sdkmanager \"platform-tools\""})
-	hasEmu := fileExists(sdk.emulator)
+	add(check{name: "adb", ok: projectfs.FileExists(sdk.adb), got: sdk.adb, fix: "sdkmanager \"platform-tools\""})
+	hasEmu := projectfs.FileExists(sdk.emulator)
 	if o.phone {
 		info("emulator", map[bool]string{true: sdk.emulator, false: "not installed (not needed for --platform android-device)"}[hasEmu])
 	} else {
@@ -239,7 +243,7 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 			if err == nil {
 				info("emulator acceleration", summary)
 			} else {
-				warn("emulator acceleration", firstNonEmpty(summary, err.Error()),
+				warn("emulator acceleration", cmdflags.FirstNonEmpty(summary, err.Error()),
 					"enable hardware virtualization; on Windows turn on Windows Hypervisor Platform. The emulator runs without it, very slowly")
 			}
 		}
@@ -247,10 +251,10 @@ func doctorAndroid(r *runner, o doctorOptions, add func(check), info func(string
 	jv, err := r.query(sdk.javac, "-version")
 	jv = strings.TrimSpace(jv)
 	from := "PATH"
-	if jh := r.envValue("JAVA_HOME"); jh != "" && pathWithin(jh, sdk.javac) {
+	if jh := r.envValue("JAVA_HOME"); jh != "" && devwatch.PathWithin(jh, sdk.javac) {
 		from = "JAVA_HOME"
 	}
-	add(check{name: "javac 17 or newer", ok: err == nil && javacMajor(jv) >= 17, got: firstNonEmpty(jv, "version unknown") + " (" + sdk.javac + ", from " + from + ")", fix: "install JDK 17+ and point JAVA_HOME at it"})
+	add(check{name: "javac 17 or newer", ok: err == nil && javacMajor(jv) >= 17, got: cmdflags.FirstNonEmpty(jv, "version unknown") + " (" + sdk.javac + ", from " + from + ")", fix: "install JDK 17+ and point JAVA_HOME at it"})
 	doctorAndroidRelease(r, sdk, add, info, warn)
 	if o.phone {
 		doctorPhones(r, sdk, add, info, warn)
@@ -271,10 +275,10 @@ func doctorAndroidRelease(r *runner, sdk androidSDK, add func(check), info func(
 		warn("build-tools for release builds", filepath.Base(sdk.buildTools),
 			"install build-tools 35 or newer; with older ones, release builds report the 16 KiB page alignment check (zipalign -P 16) as NOT RUN")
 	}
-	if path := r.envValue(bundletoolEnv); path != "" {
-		add(check{name: bundletoolEnv + " names a file", ok: fileExists(path), got: path, fix: "point it at your bundletool.jar, or unset it"})
+	if path := r.envValue(report.BundletoolEnv); path != "" {
+		add(check{name: report.BundletoolEnv + " names a file", ok: projectfs.FileExists(path), got: path, fix: "point it at your bundletool.jar, or unset it"})
 	} else {
-		info("bundletool", "not configured; only --package aab needs it (--bundletool or "+bundletoolEnv+"; the CLI never downloads it)")
+		info("bundletool", "not configured; only --package aab needs it (--bundletool or "+report.BundletoolEnv+"; the CLI never downloads it)")
 	}
 }
 
@@ -372,13 +376,4 @@ func avdABI() string {
 		return "arm64-v8a"
 	}
 	return "x86_64"
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

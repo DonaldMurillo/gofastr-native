@@ -1,4 +1,4 @@
-package main
+package androidcfg
 
 import (
 	"fmt"
@@ -6,9 +6,9 @@ import (
 	"strings"
 )
 
-var appLinkLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+var AppLinkLabel = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 
-func parseAppLinkHosts(value string) ([]string, error) {
+func ParseAppLinkHosts(value string) ([]string, error) {
 	if value == "" {
 		return nil, nil
 	}
@@ -22,7 +22,7 @@ func parseAppLinkHosts(value string) ([]string, error) {
 			return nil, fmt.Errorf("--app-link-hosts expects lowercase DNS hosts, got %q", host)
 		}
 		for _, label := range labels {
-			if !appLinkLabel.MatchString(label) {
+			if !AppLinkLabel.MatchString(label) {
 				return nil, fmt.Errorf("--app-link-hosts expects lowercase DNS hosts, got %q", host)
 			}
 		}

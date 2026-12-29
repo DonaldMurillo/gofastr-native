@@ -20,16 +20,19 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/previewhost"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
-func startTestPreview(t *testing.T) (*previewServer, string) {
+func startTestPreview(t *testing.T) (*previewhost.PreviewServer, string) {
 	t.Helper()
-	ln := mustVal(listenPreview(0))(t)
-	s := mustVal(newPreviewServer(ln.Addr(), previewShellOptions{Name: "Notes", Frame: "iphone", Appearance: "dark", SafeTop: 59, SafeBottom: 34, Start: "/"}))(t)
+	ln := mustVal(previewhost.ListenPreview(0))(t)
+	s := mustVal(previewhost.NewPreviewServer(ln.Addr(), previewhost.PreviewShellOptions{Name: "Notes", Frame: "iphone", Appearance: "dark", SafeTop: 59, SafeBottom: 34, Start: "/"}))(t)
 	srv := &http.Server{Handler: s}
 	go srv.Serve(ln)
-	t.Cleanup(func() { _ = shutdownPreview(srv, s) })
-	return s, s.origin
+	t.Cleanup(func() { _ = previewhost.ShutdownPreview(srv, s) })
+	return s, s.Origin
 }
 
 func previewRequest(t *testing.T, method, url string, header map[string]string, body string) (*http.Response, string) {
@@ -169,18 +172,18 @@ func TestPreviewRebuildsReloadsAndStopsCleanly(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("preview did not listen")
 	}
-	origin := strings.TrimSuffix(shell, previewShellPath)
+	origin := strings.TrimSuffix(shell, previewhost.PreviewShellPath)
 	if !strings.HasPrefix(origin, "http://127.0.0.1:") {
 		t.Fatalf("preview URL %s is not on 127.0.0.1", shell)
 	}
-	status := func() (s previewStatus) {
+	status := func() (s previewhost.PreviewStatus) {
 		if resp, err := http.Get(origin + "/__gofastr/status"); err == nil {
 			defer resp.Body.Close()
 			_ = json.NewDecoder(resp.Body).Decode(&s)
 		}
 		return s
 	}
-	waitFor := func(what string, ok func(previewStatus) bool) previewStatus {
+	waitFor := func(what string, ok func(previewhost.PreviewStatus) bool) previewhost.PreviewStatus {
 		t.Helper()
 		for deadline := time.Now().Add(90 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
 			if s := status(); ok(s) {
@@ -188,7 +191,7 @@ func TestPreviewRebuildsReloadsAndStopsCleanly(t *testing.T) {
 			}
 		}
 		t.Fatalf("timed out waiting for %s; status %+v\n%s", what, status(), logs.String())
-		return previewStatus{}
+		return previewhost.PreviewStatus{}
 	}
 	page := func(path string) string {
 		t.Helper()
@@ -200,20 +203,20 @@ func TestPreviewRebuildsReloadsAndStopsCleanly(t *testing.T) {
 	}
 	childPID := func() int { session.mu.Lock(); defer session.mu.Unlock(); return session.child.cmd.Process.Pid }
 
-	waitFor("first build", func(s previewStatus) bool { return s.State == "ready" && s.Build == 1 })
+	waitFor("first build", func(s previewhost.PreviewStatus) bool { return s.State == "ready" && s.Build == 1 })
 	if got := page("/items?x=1"); got != "version-one GET "+origin+"/items?x=1" {
 		t.Fatalf("first page %q", got)
 	}
 	first := childPID()
 
 	writePreviewFixture(t, source, "version-two")
-	waitFor("rebuild", func(s previewStatus) bool { return s.State == "ready" && s.Build == 2 })
+	waitFor("rebuild", func(s previewhost.PreviewStatus) bool { return s.State == "ready" && s.Build == 2 })
 	if got := page("/"); !strings.HasPrefix(got, "version-two ") || processAlive(first) {
 		t.Fatalf("after edit: page=%q alive=%v", got, processAlive(first))
 	}
 
 	mustWrite(t, source, "package app\nfunc Start(dataDir, o string) error { return \"</pre><script>\" }\n")
-	if failed := waitFor("failed build", func(s previewStatus) bool { return s.State == "failed" }); failed.Build != 2 || !strings.Contains(failed.Error, "</pre><script>") {
+	if failed := waitFor("failed build", func(s previewhost.PreviewStatus) bool { return s.State == "failed" }); failed.Build != 2 || !strings.Contains(failed.Error, "</pre><script>") {
 		t.Fatalf("failed status %+v", failed)
 	}
 	if got := page("/"); !strings.HasPrefix(got, "version-two ") {
@@ -224,7 +227,7 @@ func TestPreviewRebuildsReloadsAndStopsCleanly(t *testing.T) {
 	}
 
 	writePreviewFixture(t, source, "version-three")
-	waitFor("recovery", func(s previewStatus) bool { return s.State == "ready" && s.Build == 3 })
+	waitFor("recovery", func(s previewhost.PreviewStatus) bool { return s.State == "ready" && s.Build == 3 })
 	if got := page("/"); !strings.HasPrefix(got, "version-three ") {
 		t.Fatalf("page after fix %q", got)
 	}
@@ -257,7 +260,7 @@ func TestPreviewChildStopsWhenStdinCloses(t *testing.T) {
 	work := filepath.Join(t.TempDir(), "work")
 	source := mustVal(previewChildSource("example.com/previewfixture/app", "app", false))(t)
 	overlay := mustVal(writePreviewChild(source, filepath.Join(dir, "app"), work))(t)
-	exe := filepath.Join(work, executableName("app"))
+	exe := filepath.Join(work, projectfs.ExecutableName("app"))
 	build := exec.Command("go", "build", "-overlay", overlay, "-o", exe, "example.com/previewfixture/app/"+previewMainDir)
 	build.Dir = dir
 	if out, err := build.CombinedOutput(); err != nil {
@@ -275,10 +278,10 @@ func TestPreviewChildStopsWhenStdinCloses(t *testing.T) {
 		want               int
 	}{
 		{"unauthenticated GET", "GET", "/", nil, http.StatusForbidden},
-		{"unauthenticated bridge POST", "POST", previewBridgePath, map[string]string{"Content-Type": "text/plain"}, http.StatusForbidden},
-		{"wrong token", "GET", "/", map[string]string{previewTokenHeader: "wrong-token"}, http.StatusForbidden},
-		{"authenticated GET", "GET", "/", map[string]string{previewTokenHeader: child.token}, http.StatusOK},
-		{"authenticated bridge POST", "POST", previewBridgePath, map[string]string{previewTokenHeader: child.token, "Content-Type": "application/json"}, http.StatusOK},
+		{"unauthenticated bridge POST", "POST", previewhost.PreviewBridgePath, map[string]string{"Content-Type": "text/plain"}, http.StatusForbidden},
+		{"wrong token", "GET", "/", map[string]string{previewhost.PreviewTokenHeader: "wrong-token"}, http.StatusForbidden},
+		{"authenticated GET", "GET", "/", map[string]string{previewhost.PreviewTokenHeader: child.token}, http.StatusOK},
+		{"authenticated bridge POST", "POST", previewhost.PreviewBridgePath, map[string]string{previewhost.PreviewTokenHeader: child.token, "Content-Type": "application/json"}, http.StatusOK},
 	} {
 		if resp, body := previewRequest(t, tc.method, childBase+tc.path, tc.header, `{"id":"1"}`); resp.StatusCode != tc.want {
 			t.Errorf("%s: got %d (%q), want %d", tc.name, resp.StatusCode, body, tc.want)
@@ -294,12 +297,12 @@ func TestPreviewChildStopsWhenStdinCloses(t *testing.T) {
 }
 
 func TestPreviewListensOnLoopbackOnly(t *testing.T) {
-	ln := mustVal(listenPreview(0))(t)
+	ln := mustVal(previewhost.ListenPreview(0))(t)
 	defer ln.Close()
 	if addr := ln.Addr().(*net.TCPAddr); !addr.IP.Equal(net.IPv4(127, 0, 0, 1)) || addr.Port == 0 {
 		t.Fatalf("listening on %s", addr)
 	}
-	if _, err := listenPreview(70000); err == nil {
+	if _, err := previewhost.ListenPreview(70000); err == nil {
 		t.Fatal("out-of-range port accepted")
 	}
 	for _, addr := range []net.Addr{
@@ -307,7 +310,7 @@ func TestPreviewListensOnLoopbackOnly(t *testing.T) {
 		&net.TCPAddr{IP: net.ParseIP("192.168.1.20"), Port: 8080},
 		&net.TCPAddr{IP: net.IPv6loopback, Port: 8080},
 	} {
-		if _, err := newPreviewServer(addr, previewShellOptions{}); err == nil {
+		if _, err := previewhost.NewPreviewServer(addr, previewhost.PreviewShellOptions{}); err == nil {
 			t.Errorf("preview server on %s allowed", addr)
 		}
 	}
@@ -320,15 +323,15 @@ func TestPreviewRefusesOtherHostsAndOrigins(t *testing.T) {
 		header             map[string]string
 		want               int
 	}{
-		{"rebinding host", "GET", "/", map[string]string{"Host": "attacker.example:" + s.port}, http.StatusForbidden},
-		{"other port", "GET", previewShellPath, map[string]string{"Host": "127.0.0.1:1"}, http.StatusForbidden},
-		{"localhost redirect", "GET", "/notes", map[string]string{"Host": "localhost:" + s.port}, http.StatusTemporaryRedirect},
-		{"localhost post", "POST", "/notes", map[string]string{"Host": "localhost:" + s.port}, http.StatusForbidden},
+		{"rebinding host", "GET", "/", map[string]string{"Host": "attacker.example:" + s.Port}, http.StatusForbidden},
+		{"other port", "GET", previewhost.PreviewShellPath, map[string]string{"Host": "127.0.0.1:1"}, http.StatusForbidden},
+		{"localhost redirect", "GET", "/notes", map[string]string{"Host": "localhost:" + s.Port}, http.StatusTemporaryRedirect},
+		{"localhost post", "POST", "/notes", map[string]string{"Host": "localhost:" + s.Port}, http.StatusForbidden},
 		{"events other origin", "GET", "/__gofastr/events", map[string]string{"Origin": "https://attacker.example"}, http.StatusForbidden},
 		{"status cross-site", "GET", "/__gofastr/status", map[string]string{"Sec-Fetch-Site": "cross-site"}, http.StatusForbidden},
-		{"bridge no origin", "POST", previewBridgePath, nil, http.StatusForbidden},
-		{"bridge other origin", "POST", previewBridgePath, map[string]string{"Origin": "http://localhost:" + s.port}, http.StatusForbidden},
-		{"bridge GET", "GET", previewBridgePath, map[string]string{"Origin": origin}, http.StatusMethodNotAllowed},
+		{"bridge no origin", "POST", previewhost.PreviewBridgePath, nil, http.StatusForbidden},
+		{"bridge other origin", "POST", previewhost.PreviewBridgePath, map[string]string{"Origin": "http://localhost:" + s.Port}, http.StatusForbidden},
+		{"bridge GET", "GET", previewhost.PreviewBridgePath, map[string]string{"Origin": origin}, http.StatusMethodNotAllowed},
 		{"app post other origin", "POST", "/_mobile/actions", map[string]string{"Origin": "https://attacker.example"}, http.StatusForbidden},
 		// Only the preview's own endpoints are answered here. The rest of the prefix is the app's, which has not started in this test.
 		{"app asset before the first build", "GET", "/__gofastr/runtime.js", nil, http.StatusServiceUnavailable},
@@ -348,8 +351,8 @@ func TestPreviewRefusesOtherHostsAndOrigins(t *testing.T) {
 func TestPreviewShellRendersChoicesAndEscapesErrors(t *testing.T) {
 	s, origin := startTestPreview(t)
 	evil := "screens.go:3:1: </pre><script>alert(1)</script> & \"quoted\""
-	s.setStatus(previewStatus{State: "failed", Build: 2, Error: evil})
-	resp, page := previewRequest(t, "GET", origin+previewShellPath, nil, "")
+	s.SetStatus(previewhost.PreviewStatus{State: "failed", Build: 2, Error: evil})
+	resp, page := previewRequest(t, "GET", origin+previewhost.PreviewShellPath, nil, "")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("shell: %d", resp.StatusCode)
 	}
@@ -362,8 +365,8 @@ func TestPreviewShellRendersChoicesAndEscapesErrors(t *testing.T) {
 	_, after, ok1 := strings.Cut(page, `id="gofastr-preview-config">`)
 	raw, _, ok2 := strings.Cut(after, "</script>")
 	var config struct {
-		Frames []previewFrame
-		Status previewStatus
+		Frames []previewhost.PreviewFrame
+		Status previewhost.PreviewStatus
 		Build  int
 	}
 	if !ok1 || !ok2 || json.Unmarshal([]byte(raw), &config) != nil || config.Status.Error != evil || config.Build != 2 || len(config.Frames) != 3 {
@@ -383,14 +386,14 @@ func TestPreviewShellRendersChoicesAndEscapesErrors(t *testing.T) {
 }
 
 func TestPreviewShellUpdatesBuildErrorsAsText(t *testing.T) {
-	script := string(mustVal(previewAssets.ReadFile("preview/shell.js"))(t))
+	script := string(mustVal(previewhost.PreviewAssets.ReadFile("preview/shell.js"))(t))
 	assertContainsAll(t, "shell.js", script, "errorText.textContent = s.error || ''")
 	assertNotContainsAny(t, "shell.js", script, "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write")
 }
 
 func TestPreviewEventsNotifyOpenPages(t *testing.T) {
 	s, origin := startTestPreview(t)
-	s.setStatus(previewStatus{State: "ready", Build: 1})
+	s.SetStatus(previewhost.PreviewStatus{State: "ready", Build: 1})
 	req, _ := http.NewRequest("GET", origin+"/__gofastr/events", nil)
 	req.Header.Set("Origin", origin)
 	resp := mustVal(http.DefaultClient.Do(req))(t)
@@ -398,19 +401,19 @@ func TestPreviewEventsNotifyOpenPages(t *testing.T) {
 	if resp.Header.Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("content type %q", resp.Header.Get("Content-Type"))
 	}
-	events := make(chan previewStatus, 8)
+	events := make(chan previewhost.PreviewStatus, 8)
 	go func() {
 		defer close(events)
 		for sc := bufio.NewScanner(resp.Body); sc.Scan(); {
 			if data, ok := strings.CutPrefix(sc.Text(), "data: "); ok {
-				var st previewStatus
+				var st previewhost.PreviewStatus
 				if json.Unmarshal([]byte(data), &st) == nil {
 					events <- st
 				}
 			}
 		}
 	}()
-	next := func() previewStatus {
+	next := func() previewhost.PreviewStatus {
 		t.Helper()
 		select {
 		case st, ok := <-events:
@@ -420,21 +423,21 @@ func TestPreviewEventsNotifyOpenPages(t *testing.T) {
 			return st
 		case <-time.After(5 * time.Second):
 			t.Fatal("no event")
-			return previewStatus{}
+			return previewhost.PreviewStatus{}
 		}
 	}
 	if got := next(); got.State != "ready" || got.Build != 1 {
 		t.Fatalf("first event %+v", got)
 	}
-	s.setStatus(previewStatus{State: "building", Build: 1})
+	s.SetStatus(previewhost.PreviewStatus{State: "building", Build: 1})
 	if got := next(); got.State != "building" {
 		t.Fatalf("got %+v", got)
 	}
-	s.setStatus(previewStatus{State: "ready", Build: 2})
+	s.SetStatus(previewhost.PreviewStatus{State: "ready", Build: 2})
 	if got := next(); got.State != "ready" || got.Build != 2 {
 		t.Fatalf("reload event %+v", got)
 	}
-	s.close()
+	s.Close()
 	select {
 	case _, ok := <-events:
 		for ok {
@@ -449,11 +452,11 @@ func TestPreviewProxiesTheAppAndRelaysTheBridge(t *testing.T) {
 	s, origin := startTestPreview(t)
 	const secret = "test-session-secret"
 	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(previewTokenHeader) != secret {
+		if r.Header.Get(previewhost.PreviewTokenHeader) != secret {
 			http.Error(w, "missing token", http.StatusForbidden)
 			return
 		}
-		if r.URL.Path == previewBridgePath {
+		if r.URL.Path == previewhost.PreviewBridgePath {
 			body, _ := io.ReadAll(r.Body)
 			io.WriteString(w, `{"id":"r1","echo":`+string(body)+`}`)
 			return
@@ -464,17 +467,17 @@ func TestPreviewProxiesTheAppAndRelaysTheBridge(t *testing.T) {
 		io.WriteString(w, "page "+r.URL.RequestURI()+" host "+r.Host)
 	}))
 	defer appSrv.Close()
-	s.setTarget(strings.TrimPrefix(appSrv.URL, "http://"), secret)
+	s.SetTarget(strings.TrimPrefix(appSrv.URL, "http://"), secret)
 	resp, body := previewRequest(t, "GET", origin+"/notes?q=1", nil, "")
-	if body != "page /notes?q=1 host "+s.host || resp.Header.Get("Content-Security-Policy") != "default-src 'self'; frame-ancestors 'self'; base-uri 'self'" ||
+	if body != "page /notes?q=1 host "+s.Host || resp.Header.Get("Content-Security-Policy") != "default-src 'self'; frame-ancestors 'self'; base-uri 'self'" ||
 		resp.Header.Get("X-Frame-Options") != "SAMEORIGIN" || resp.Header.Get("Strict-Transport-Security") != "" {
 		t.Fatalf("proxy: %q %v", body, resp.Header)
 	}
-	if resp, body = previewRequest(t, "POST", origin+previewBridgePath, map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"}, `{"id":"r1"}`); resp.StatusCode != http.StatusOK || body != `{"id":"r1","echo":{"id":"r1"}}` {
+	if resp, body = previewRequest(t, "POST", origin+previewhost.PreviewBridgePath, map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"}, `{"id":"r1"}`); resp.StatusCode != http.StatusOK || body != `{"id":"r1","echo":{"id":"r1"}}` {
 		t.Fatalf("bridge: %d %q", resp.StatusCode, body)
 	}
-	s.setTarget("", "")
-	if resp, _ := previewRequest(t, "POST", origin+previewBridgePath, map[string]string{"Origin": origin}, `{}`); resp.StatusCode != http.StatusServiceUnavailable {
+	s.SetTarget("", "")
+	if resp, _ := previewRequest(t, "POST", origin+previewhost.PreviewBridgePath, map[string]string{"Origin": origin}, `{}`); resp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("bridge without app: %d", resp.StatusCode)
 	}
 }
@@ -483,7 +486,7 @@ func TestPreviewBridgeNavigationReplyServesReturnedDocument(t *testing.T) {
 	s, origin := startTestPreview(t)
 	appHits, html := 0, "<!doctype html><p>Title is required</p>"
 	appSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == previewBridgePath {
+		if r.URL.Path == previewhost.PreviewBridgePath {
 			var req struct{ ID, URL string }
 			_ = json.NewDecoder(r.Body).Decode(&req)
 			replyURL := origin + "/notes/new?e=1"
@@ -501,9 +504,9 @@ func TestPreviewBridgeNavigationReplyServesReturnedDocument(t *testing.T) {
 		io.WriteString(w, "live-get "+r.URL.RequestURI())
 	}))
 	defer appSrv.Close()
-	s.setTarget(strings.TrimPrefix(appSrv.URL, "http://"), "tok")
+	s.SetTarget(strings.TrimPrefix(appSrv.URL, "http://"), "tok")
 	hdr := map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"}
-	resp, body := previewRequest(t, "POST", origin+previewBridgePath, hdr, `{"id":"r9","navigate":true}`)
+	resp, body := previewRequest(t, "POST", origin+previewhost.PreviewBridgePath, hdr, `{"id":"r9","navigate":true}`)
 	var nav struct {
 		ID, URL, Error string
 		Navigate       bool
@@ -524,7 +527,7 @@ func TestPreviewBridgeNavigationReplyServesReturnedDocument(t *testing.T) {
 			t.Fatalf("app asset %s: %d %q", asset, resp.StatusCode, live)
 		}
 	}
-	if resp, body = previewRequest(t, "POST", origin+previewBridgePath, hdr, `{"id":"r10","url":"off-origin","navigate":true}`); resp.StatusCode != http.StatusOK || !strings.Contains(body, "off-origin navigation reply refused") {
+	if resp, body = previewRequest(t, "POST", origin+previewhost.PreviewBridgePath, hdr, `{"id":"r10","url":"off-origin","navigate":true}`); resp.StatusCode != http.StatusOK || !strings.Contains(body, "off-origin navigation reply refused") {
 		t.Fatalf("off-origin nav reply not rejected: %d %s", resp.StatusCode, body)
 	}
 }
@@ -537,7 +540,7 @@ func TestSameOriginFrameAncestors(t *testing.T) {
 		"script-src 'self';frame-ancestors 'none';":    "script-src 'self'; frame-ancestors 'self';",
 		"frame-ancestors https://a.example; img-src *": "frame-ancestors 'self'; img-src *",
 	} {
-		if got := sameOriginFrameAncestors(policy); got != want {
+		if got := previewhost.SameOriginFrameAncestors(policy); got != want {
 			t.Errorf("%q -> %q, want %q", policy, got, want)
 		}
 	}

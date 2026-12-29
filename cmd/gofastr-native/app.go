@@ -12,6 +12,11 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/uitext"
 )
@@ -115,7 +120,7 @@ type app struct {
 	// BackgroundRefresh(timeoutMillis int64) error, cancelled by
 	// CancelBackgroundRefresh().
 	BackgroundRefresh     bool
-	AndroidBackgroundJobs []androidJobDeclaration
+	AndroidBackgroundJobs []androidcfg.AndroidJobDeclaration
 	Extensions            []compiledExtension
 	// NotificationAreaIcon enables the Windows host's shell icon.
 	NotificationAreaIcon bool
@@ -188,7 +193,7 @@ func newApp(pkgPath, pkgName, id, name, version string) (app, error) {
 		PkgPath: pkgPath, PkgName: pkgName, Prefix: prefix, JavaPkg: pkgName, JavaClass: prefix,
 		ID: id, Name: name, Exe: prefix, Version: version, Build: "1", VersionCode: 1,
 		MinOS: minIOS, MacMinOS: minMacOS, MinSDK: minSDK, TargetSDK: minSDK,
-		CameraUsage: defaultCameraUsage, Profile: profileDebug, Debuggable: true,
+		CameraUsage: defaultCameraUsage, Profile: report.ProfileDebug, Debuggable: true,
 		ABIs: debugOptions().abis, IOSPlatform: "iphonesimulator", IOSSupportedPlatform: "iPhoneSimulator",
 	}, nil
 }
@@ -244,7 +249,7 @@ func render(path string, a app) ([]byte, error) {
 	}
 	t, err := template.New(filepath.Base(path)).Option("missingkey=error").Funcs(template.FuncMap{
 		"javaClass": extension.JavaClass,
-		"xml":       xmlEscapeString,
+		"xml":       provision.XmlEscapeString,
 	}).Parse(string(src))
 	if err != nil {
 		return nil, err
@@ -265,14 +270,7 @@ func writeRendered(tmpl, dst string, a app) error {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return err
 	}
-	return writeOwnerOnly(dst, b)
-}
-
-// writeOwnerOnly writes b to path as 0600 even when path already exists
-// with a wider mode (os.WriteFile's mode applies only at create).
-func writeOwnerOnly(path string, b []byte) error {
-	_, err := writeFileIfChanged(path, b, 0o600)
-	return err
+	return projectfs.WriteOwnerOnly(dst, b)
 }
 
 // resolvePkg asks the go tool which package --pkg names, so a relative
@@ -315,7 +313,7 @@ func checkBindExports(r *runner, pkg, renderer, hostTemplate, goos string) error
 		return nil // resolvePkg already reported a broken package
 	}
 	fields := strings.Split(out, "\t")
-	exported, _, err := scanPackageExports(fields[0], fields[1:], true)
+	exported, _, err := inspectcmd.ScanPackageExports(fields[0], fields[1:], true)
 	if err != nil {
 		return nil
 	}

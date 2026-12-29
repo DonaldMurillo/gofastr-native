@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
@@ -216,7 +218,7 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 	add("arm64 Mach-O executable", validExecutable, executable, "supply the existing physical arm64 product; doctor will not compile or replace it")
 	for _, purpose := range []struct{ name, value string }{{"camera", info.Camera}, {"microphone", info.Microphone}} {
 		declared := strings.TrimSpace(purpose.value) != ""
-		add(purpose.name+" purpose string", declared || !required[purpose.name], firstNonEmpty(map[bool]string{true: purpose.value}[declared], "not declared; feature not checked unless --require includes it"), "add a specific purpose string in your normal build before enabling this feature; doctor does not edit bundles or request permission")
+		add(purpose.name+" purpose string", declared || !required[purpose.name], cmdflags.FirstNonEmpty(map[bool]string{true: purpose.value}[declared], "not declared; feature not checked unless --require includes it"), "add a specific purpose string in your normal build before enabling this feature; doctor does not edit bundles or request permission")
 	}
 	if options.scheme != "" {
 		found := false
@@ -228,7 +230,7 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 	_, err = execute("codesign", "--verify", "--deep", "--strict", options.app)
 	add("existing code signature verification", err == nil, fmt.Sprint(err), "provide an already signed, unmodified authorized development build; doctor never signs")
 	signature, err := execute("codesign", "-d", "--verbose=4", options.app)
-	team := signatureTeam(string(signature))
+	team := provision.SignatureTeam(string(signature))
 	add("non-ad-hoc team signature", err == nil && team != "" && !strings.Contains(string(signature), "Signature=adhoc"), team, "ad-hoc/simulator signing does not establish physical deployment readiness")
 	if _, err := extensionAsset(options.app, "embedded.mobileprovision", 4<<20); err != nil {
 		add("development provisioning profile", false, err.Error(), "supply an existing development/ad-hoc device-test build with embedded provisioning; distribution workflows are outside this gate")
@@ -239,7 +241,7 @@ func inspectDeviceApp(options deviceDoctorOptions, required map[string]bool, dev
 		add("provisioning profile decode", false, err.Error(), "inspect the existing profile in Xcode; doctor never changes it")
 		return checks
 	}
-	profileCheck, err := inspectProvisioningMode(profile, info.Identifier, team, devices, now, options.allowAppStore)
+	profileCheck, err := provision.InspectProvisioningMode(profile, info.Identifier, team, devices, now, options.allowAppStore)
 	add("provisioning expiry/team/app/device match", err == nil, profileCheck, "use an unexpired matching existing profile allowing the selected device; provisioning/signing changes require the owner outside doctor")
 	return checks
 }

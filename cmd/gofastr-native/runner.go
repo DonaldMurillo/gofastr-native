@@ -11,6 +11,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 // runner executes (or, with dryRun, only prints) the build's steps.
@@ -30,7 +32,7 @@ func (r *runner) query(name string, args ...string) (string, error) {
 		return r.probe(name, args...)
 	}
 	if (strings.EqualFold(filepath.Base(name), "go") || strings.EqualFold(filepath.Base(name), "go.exe")) && len(args) > 0 && args[0] == "list" {
-		args = append([]string{"list", readOnlyModuleFlag(r.ctx, r.dir)}, args[1:]...)
+		args = append([]string{"list", projectfs.ReadOnlyModuleFlag(r.ctx, r.dir)}, args[1:]...)
 	}
 	return r.quietOutput(name, args...)
 }

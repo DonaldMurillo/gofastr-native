@@ -12,6 +12,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 )
 
 type iosBuildMetadata struct {
@@ -181,11 +185,11 @@ func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 		if err := os.MkdirAll(iconset, 0o700); err != nil {
 			return err
 		}
-		if err := writeOwnerOnly(filepath.Join(xcassets, "Contents.json"), []byte("{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")); err != nil {
+		if err := projectfs.WriteOwnerOnly(filepath.Join(xcassets, "Contents.json"), []byte("{\"info\":{\"author\":\"xcode\",\"version\":1}}\n")); err != nil {
 			return err
 		}
 		appIconJSON := []byte("{\n  \"images\": [\n    {\n      \"filename\": \"AppIcon-1024.png\",\n      \"idiom\": \"universal\",\n      \"platform\": \"ios\",\n      \"size\": \"1024x1024\"\n    }\n  ],\n  \"info\": {\n    \"author\": \"xcode\",\n    \"version\": 1\n  }\n}\n")
-		if err := writeOwnerOnly(filepath.Join(iconset, "Contents.json"), appIconJSON); err != nil {
+		if err := projectfs.WriteOwnerOnly(filepath.Join(iconset, "Contents.json"), appIconJSON); err != nil {
 			return err
 		}
 		return writeOpaque1024PNG(a.Icon, filepath.Join(iconset, "AppIcon-1024.png"))
@@ -212,16 +216,16 @@ func addIOSIcon(r *runner, a app, work, appDir string, t iosTarget) error {
 		if err != nil {
 			return err
 		}
-		return writeOwnerOnly(infoPath, merged)
+		return projectfs.WriteOwnerOnly(infoPath, merged)
 	})
 }
 
 func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
-	baseRoot, err := plistRoot(baseXML)
+	baseRoot, err := provision.PlistRoot(baseXML)
 	if err != nil {
 		return nil, fmt.Errorf("base Info.plist: %w", err)
 	}
-	partialRoot, err := plistRoot(partialXML)
+	partialRoot, err := provision.PlistRoot(partialXML)
 	if err != nil {
 		return nil, fmt.Errorf("partial Info.plist: %w", err)
 	}
@@ -232,7 +236,7 @@ func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
 		if partialRoot.Children[i].XMLName.Local != "key" {
 			return nil, errors.New("partial Info.plist has malformed dictionary")
 		}
-		if key := partialRoot.Children[i].Text; baseRoot.field(key).XMLName.Local != "" {
+		if key := partialRoot.Children[i].Text; baseRoot.Field(key).XMLName.Local != "" {
 			return nil, fmt.Errorf("partial Info.plist duplicates existing Info.plist key %q", key)
 		}
 	}
@@ -258,7 +262,7 @@ func mergePlistDict(baseXML, partialXML []byte) ([]byte, error) {
 	out.WriteByte('\n')
 	out.Write(baseXML[baseClose:])
 	merged := out.Bytes()
-	if _, err := plistRoot(merged); err != nil {
+	if _, err := provision.PlistRoot(merged); err != nil {
 		return nil, fmt.Errorf("merged Info.plist invalid: %w", err)
 	}
 	return merged, nil
@@ -280,7 +284,7 @@ func checkIOSPrivacyManifest(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--ios-privacy-manifest: %w", err)
 	}
-	if _, err := plistRoot(content); err != nil {
+	if _, err := provision.PlistRoot(content); err != nil {
 		return "", fmt.Errorf("--ios-privacy-manifest %s: %w", path, err)
 	}
 	return resolved, nil
@@ -294,10 +298,10 @@ func addIOSPrivacyManifest(r *runner, a app, bundleDir string) error {
 			if err != nil {
 				return err
 			}
-			if _, err := plistRoot(content); err != nil {
+			if _, err := provision.PlistRoot(content); err != nil {
 				return fmt.Errorf("PrivacyInfo.xcprivacy: %w", err)
 			}
-			return writeOwnerOnly(dst, content)
+			return projectfs.WriteOwnerOnly(dst, content)
 		})
 	}
 	return r.do("write PrivacyInfo.xcprivacy into "+filepath.Base(bundleDir), func() error {
@@ -305,19 +309,19 @@ func addIOSPrivacyManifest(r *runner, a app, bundleDir string) error {
 	})
 }
 
-func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
+func verifyAppStoreBundle(appDir string, rep *report.ReleaseReport) error {
 	record := func(name string, err error, detail string) error {
 		if rep != nil {
-			rep.check(name, err, detail)
+			rep.Check(name, err, detail)
 		}
 		return err
 	}
-	readPlist := func(file string) (provisioningNode, error) {
+	readPlist := func(file string) (provision.ProvisioningNode, error) {
 		b, err := os.ReadFile(filepath.Join(appDir, file))
 		if err != nil {
-			return provisioningNode{}, err
+			return provision.ProvisioningNode{}, err
 		}
-		return plistRoot(b)
+		return provision.PlistRoot(b)
 	}
 	info, err := os.Stat(filepath.Join(appDir, "Assets.car"))
 	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
@@ -332,7 +336,7 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	if err != nil {
 		return record("App Store privacy manifest (PrivacyInfo.xcprivacy)", err, "")
 	}
-	if privacyRoot.field("NSPrivacyAccessedAPITypes").XMLName.Local != "array" {
+	if privacyRoot.Field("NSPrivacyAccessedAPITypes").XMLName.Local != "array" {
 		return record("App Store privacy manifest (PrivacyInfo.xcprivacy)", errors.New("PrivacyInfo.xcprivacy lacks NSPrivacyAccessedAPITypes array"), "")
 	}
 	_ = record("App Store privacy manifest (PrivacyInfo.xcprivacy)", nil, "valid plist")
@@ -343,26 +347,26 @@ func verifyAppStoreBundle(appDir string, rep *releaseReport) error {
 	}
 	var missing []string
 	for _, key := range []string{"CFBundleIconName", "DTCompiler", "DTPlatformBuild", "DTPlatformName", "DTPlatformVersion", "DTSDKBuild", "DTSDKName", "DTXcode", "DTXcodeBuild"} {
-		if strings.TrimSpace(root.field(key).Text) == "" {
+		if strings.TrimSpace(root.Field(key).Text) == "" {
 			missing = append(missing, key)
 		}
 	}
-	if root.field("CFBundleIcons").XMLName.Local != "dict" {
+	if root.Field("CFBundleIcons").XMLName.Local != "dict" {
 		missing = append(missing, "CFBundleIcons")
 	}
-	if enc := root.field("ITSAppUsesNonExemptEncryption").XMLName.Local; enc != "true" && enc != "false" {
+	if enc := root.Field("ITSAppUsesNonExemptEncryption").XMLName.Local; enc != "true" && enc != "false" {
 		missing = append(missing, "ITSAppUsesNonExemptEncryption")
 	}
-	if len(root.field("UISupportedInterfaceOrientations~ipad").strings()) < 4 {
+	if len(root.Field("UISupportedInterfaceOrientations~ipad").Strings()) < 4 {
 		missing = append(missing, "UISupportedInterfaceOrientations~ipad")
 	}
 	if len(missing) > 0 {
 		return record("App Store Info.plist metadata", fmt.Errorf("Info.plist missing required App Store keys: %s", strings.Join(missing, ", ")), "")
 	}
 	summary, _ := json.Marshal(map[string]string{
-		"sdk":   strings.TrimSpace(root.field("DTSDKName").Text),
-		"xcode": strings.TrimSpace(root.field("DTXcode").Text),
-		"icon":  strings.TrimSpace(root.field("CFBundleIconName").Text),
+		"sdk":   strings.TrimSpace(root.Field("DTSDKName").Text),
+		"xcode": strings.TrimSpace(root.Field("DTXcode").Text),
+		"icon":  strings.TrimSpace(root.Field("CFBundleIconName").Text),
 	})
 	return record("App Store Info.plist metadata", nil, string(summary))
 }

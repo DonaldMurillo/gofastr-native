@@ -232,4 +232,4 @@ A harness build failure prints `go build`'s own diagnostics, capped at 64 KiB, w
 
 Exit 0 means the walk finished, even with refusals. Exit 1 means resolution or the build failed, the harness stopped early, or the timeout hit. Exit 2 means a usage error.
 
-The subcommand lives in `cmd/gofastr-native/inspect_command.go`, and the harness template in `inspect_harness.txt`.
+The subcommand lives in `cmd/gofastr-native/internal/inspectcmd/inspect_command.go`, and the harness template in `inspect_harness.txt`.

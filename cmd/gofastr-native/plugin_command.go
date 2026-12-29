@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
 )
 
 const pluginUsage = `Usage:
@@ -24,7 +26,7 @@ screens/plugins.go.
 var pluginNamePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}(\.[a-z][a-z0-9-]{0,39}){0,5}$`)
 
 func pluginCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || isHelpArg(args) {
+	if len(args) == 0 || cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, pluginUsage)
 		return 0
 	}
@@ -32,12 +34,12 @@ func pluginCommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 		fmt.Fprintf(stderr, "unknown plugin command %q\n%s", args[0], pluginUsage)
 		return 2
 	}
-	flags := newCmdFlagSet("plugin init", pluginUsage, stderr)
+	flags := cmdflags.NewCmdFlagSet("plugin init", pluginUsage, stderr)
 	dry := flags.Bool("dry-run", false, "list the files without writing them")
 	name := flags.String("name", "", "the plugin's unique name, such as example.feedback")
 	directory := flags.String("out", "", "new package directory")
 	goPackage := flags.String("package", "", "Go package name (default: the --out directory name)")
-	if code, done := parseCmdFlags(flags, args[1:], stderr, false); done {
+	if code, done := cmdflags.ParseCmdFlags(flags, args[1:], stderr, false); done {
 		return code
 	}
 	if flags.NArg() != 0 {

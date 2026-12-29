@@ -1,4 +1,4 @@
-package main
+package projectfs
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 
 // readOnlyModuleFlag keeps diagnostic queries from updating go.mod or go.sum,
 // while respecting a consuming app's vendor directory outside workspace mode.
-func readOnlyModuleFlag(ctx context.Context, dir string) string {
+func ReadOnlyModuleFlag(ctx context.Context, dir string) string {
 	query := exec.CommandContext(ctx, "go", "env", "-json", "GOMOD", "GOWORK")
 	query.Dir = dir
 	out, err := query.Output()

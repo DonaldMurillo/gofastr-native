@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 type androidLibraryBuild struct {
@@ -78,7 +80,7 @@ func prepareAndroidLibraries(r *runner, a *app, dir string) (androidLibraryBuild
 			build.jars = append(build.jars, jars...)
 			manifests = append(manifests, manifest)
 			res := filepath.Join(dst, "res")
-			if isDir(res) {
+			if projectfs.IsDir(res) {
 				pkg, err := manifestPackage(manifest)
 				if err != nil {
 					return fmt.Errorf("%s: %w", library.filePath, err)

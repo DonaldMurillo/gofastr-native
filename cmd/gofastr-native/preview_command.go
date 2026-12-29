@@ -17,6 +17,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/previewhost"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 )
 
 const previewUsage = `Usage:
@@ -68,7 +73,7 @@ type previewOptions struct {
 }
 
 func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if isHelpArg(args) {
+	if cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, previewUsage)
 		return 0
 	}
@@ -81,7 +86,7 @@ func previewCommand(ctx context.Context, args []string, stdout, stderr io.Writer
 }
 
 func parsePreviewFlags(args []string, stderr io.Writer) (previewOptions, int) {
-	fs := newCmdFlagSet("preview", previewUsage, stderr)
+	fs := cmdflags.NewCmdFlagSet("preview", previewUsage, stderr)
 	var o previewOptions
 	fs.StringVar(&o.pkg, "pkg", "", "bind package")
 	fs.IntVar(&o.port, "port", 0, "port on 127.0.0.1")
@@ -95,27 +100,27 @@ func parsePreviewFlags(args []string, stderr io.Writer) (previewOptions, int) {
 	fs.DurationVar(&o.poll, "poll", 500*time.Millisecond, "file check interval")
 	fs.DurationVar(&o.settle, "settle", 400*time.Millisecond, "quiet time before a build")
 	fs.BoolVar(&o.dry, "dry-run", false, "print the plan")
-	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+	if code, done := cmdflags.ParseCmdFlags(fs, args, stderr, true); done {
 		return o, code
 	}
 	fs.Visit(func(f *flag.Flag) {
 		o.frameGiven = o.frameGiven || f.Name == "frame"
 		o.appearanceGiven = o.appearanceGiven || f.Name == "appearance"
 	})
-	frame, ok := previewFrameByID(o.frame)
+	frame, ok := previewhost.PreviewFrameByID(o.frame)
 	if o.style == "" {
 		o.style = map[bool]string{true: "android", false: "ios"}[o.frame == "pixel"]
 	}
-	if err := firstCheckErr(
-		checkRule{o.pkg == "", "--pkg is required (the bind package, such as ./examples/starter/starter)"},
-		checkRule{!ok, "--frame must be iphone, pixel or responsive"},
-		checkRule{o.appearance != "system" && o.appearance != "light" && o.appearance != "dark", "--appearance must be system, light or dark"},
-		checkRule{o.style != "ios" && o.style != "android", "--style must be ios or android"},
-		checkRule{o.port < 0 || o.port > 65535, "--port must be between 0 and 65535"},
-		checkRule{o.safeTop > 200 || o.safeBottom > 200, "--safe-top and --safe-bottom must be between 0 and 200"},
-		checkRule{!strings.HasPrefix(o.route, "/") || strings.HasPrefix(o.route, "//") || strings.HasPrefix(o.route, "/__gofastr"), "--route must be an app path starting with a single /"},
-		checkRule{o.poll < 50*time.Millisecond || o.poll > 10*time.Second, "--poll must be between 50ms and 10s"},
-		checkRule{o.settle < 0 || o.settle > 10*time.Second, "--settle must be between 0 and 10s"},
+	if err := cmdflags.FirstCheckErr(
+		cmdflags.CheckRule{Bad: o.pkg == "", Msg: "--pkg is required (the bind package, such as ./examples/starter/starter)"},
+		cmdflags.CheckRule{Bad: !ok, Msg: "--frame must be iphone, pixel or responsive"},
+		cmdflags.CheckRule{Bad: o.appearance != "system" && o.appearance != "light" && o.appearance != "dark", Msg: "--appearance must be system, light or dark"},
+		cmdflags.CheckRule{Bad: o.style != "ios" && o.style != "android", Msg: "--style must be ios or android"},
+		cmdflags.CheckRule{Bad: o.port < 0 || o.port > 65535, Msg: "--port must be between 0 and 65535"},
+		cmdflags.CheckRule{Bad: o.safeTop > 200 || o.safeBottom > 200, Msg: "--safe-top and --safe-bottom must be between 0 and 200"},
+		cmdflags.CheckRule{Bad: !strings.HasPrefix(o.route, "/") || strings.HasPrefix(o.route, "//") || strings.HasPrefix(o.route, "/__gofastr"), Msg: "--route must be an app path starting with a single /"},
+		cmdflags.CheckRule{Bad: o.poll < 50*time.Millisecond || o.poll > 10*time.Second, Msg: "--poll must be between 50ms and 10s"},
+		cmdflags.CheckRule{Bad: o.settle < 0 || o.settle > 10*time.Second, Msg: "--settle must be between 0 and 10s"},
 	); err != nil {
 		fmt.Fprintln(stderr, err)
 		return o, 2
@@ -159,7 +164,7 @@ type previewTarget struct {
 }
 
 func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, error) {
-	info, _, diag, err := listInspectPackage(ctx, dir, pkg, 16<<10)
+	info, _, diag, err := inspectcmd.ListInspectPackage(ctx, dir, pkg, 16<<10)
 	if err != nil {
 		if diag != "" || !strings.HasPrefix(err.Error(), "decode go list output:") {
 			return previewTarget{}, fmt.Errorf("go list %s: %v\n%s", pkg, err, diag)
@@ -175,7 +180,7 @@ func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, 
 	if info.Module == nil || !info.Module.Main || info.Module.Dir == "" {
 		return previewTarget{}, fmt.Errorf("%s is not in the current module; run preview from the module that contains it", info.ImportPath)
 	}
-	exports, inspectApp, err := scanPackageExports(info.Dir, info.GoFiles, true)
+	exports, inspectApp, err := inspectcmd.ScanPackageExports(info.Dir, info.GoFiles, true)
 	if err != nil {
 		return previewTarget{}, err
 	}
@@ -197,7 +202,7 @@ func resolvePreviewTarget(ctx context.Context, dir, pkg string) (previewTarget, 
 	case inspectApp == "invalid":
 		return previewTarget{}, fmt.Errorf("%s exports InspectApp with the wrong signature; want func InspectApp() *nativeui.App", info.ImportPath)
 	case has("Start", "Stop", "Root", "Command"):
-		return previewTarget{}, fmt.Errorf("%s is a native bind package without InspectApp; add func InspectApp() *nativeui.App (behind the %s build tag if you like) returning the started app, as gofastr-native init does", info.ImportPath, inspectTag)
+		return previewTarget{}, fmt.Errorf("%s is a native bind package without InspectApp; add func InspectApp() *nativeui.App (behind the %s build tag if you like) returning the started app, as gofastr-native init does", info.ImportPath, inspectcmd.InspectTag)
 	}
 	return previewTarget{}, fmt.Errorf("%s exports neither the WebView contract (Start, Stop, Open, Bridge) nor Start, Stop and InspectApp", info.ImportPath)
 }
@@ -212,7 +217,7 @@ type previewSession struct {
 	dataDir    string
 	work       string
 	exe        string
-	server     *previewServer
+	server     *previewhost.PreviewServer
 	httpServer *http.Server
 
 	mu           sync.Mutex
@@ -231,7 +236,7 @@ func (s *previewSession) run() error {
 	if s.outDir, err = filepath.Abs(s.resolve(s.o.out)); err != nil {
 		return err
 	}
-	s.dataDir, s.work, s.exe = filepath.Join(s.outDir, "data"), filepath.Join(s.outDir, "work"), filepath.Join(s.outDir, executableName("preview-app"))
+	s.dataDir, s.work, s.exe = filepath.Join(s.outDir, "data"), filepath.Join(s.outDir, "work"), filepath.Join(s.outDir, projectfs.ExecutableName("preview-app"))
 	if s.startTimeout == 0 {
 		s.startTimeout = 60 * time.Second
 	}
@@ -249,11 +254,11 @@ func (s *previewSession) run() error {
 	if err := os.MkdirAll(s.dataDir, 0o700); err != nil {
 		return err
 	}
-	ln, err := listenPreview(s.o.port)
+	ln, err := previewhost.ListenPreview(s.o.port)
 	if err != nil {
 		return err
 	}
-	s.server, err = newPreviewServer(ln.Addr(), previewShellOptions{
+	s.server, err = previewhost.NewPreviewServer(ln.Addr(), previewhost.PreviewShellOptions{
 		Name: s.target.name, Frame: s.o.frame, FrameFixed: s.o.frameGiven,
 		Appearance: s.o.appearance, AppearanceFixed: s.o.appearanceGiven,
 		SafeTop: s.o.safeTop, SafeBottom: s.o.safeBottom, Start: s.o.route,
@@ -296,15 +301,15 @@ func (s *previewSession) resolve(path string) string {
 func (s *previewSession) buildArgs() []string {
 	args := []string{"build", "-overlay", filepath.Join(s.work, "overlay.json")}
 	if s.target.native {
-		args = append(args, "-tags", inspectTag)
+		args = append(args, "-tags", inspectcmd.InspectTag)
 	}
 	return append(args, "-o", s.exe+".next", s.target.importPath+"/"+previewMainDir)
 }
 
 func (s *previewSession) iterate(ctx context.Context) error {
 	started := time.Now()
-	current := s.server.currentStatus()
-	s.server.setStatus(previewStatus{State: "building", Build: current.Build})
+	current := s.server.CurrentStatus()
+	s.server.SetStatus(previewhost.PreviewStatus{State: "building", Build: current.Build})
 	s.attempts++
 	fmt.Fprintf(s.out, "\n== build %d ==\n", s.attempts)
 	source, err := previewChildSource(s.target.importPath, s.target.name, s.target.native)
@@ -323,20 +328,20 @@ func (s *previewSession) iterate(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.server.setStatus(previewStatus{State: "failed", Build: current.Build, Error: firstNonEmpty(strings.TrimSpace(output.String()), err.Error())})
+		s.server.SetStatus(previewhost.PreviewStatus{State: "failed", Build: current.Build, Error: cmdflags.FirstNonEmpty(strings.TrimSpace(output.String()), err.Error())})
 		return fmt.Errorf("build failed; the running app was left as it is")
 	}
 	s.stopChild()
 	if err := os.Rename(s.exe+".next", s.exe); err != nil {
-		s.server.setStatus(previewStatus{State: "failed", Build: current.Build, Error: err.Error()})
+		s.server.SetStatus(previewhost.PreviewStatus{State: "failed", Build: current.Build, Error: err.Error()})
 		return err
 	}
-	child, err := startPreviewChild(ctx, s.exe, []string{"-data", s.dataDir, "-origin", s.server.origin, "-platform", s.o.style}, s.dir, s.out, s.startTimeout)
+	child, err := startPreviewChild(ctx, s.exe, []string{"-data", s.dataDir, "-origin", s.server.Origin, "-platform", s.o.style}, s.dir, s.out, s.startTimeout)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		s.server.setStatus(previewStatus{State: "failed", Build: current.Build, Error: err.Error()})
+		s.server.SetStatus(previewhost.PreviewStatus{State: "failed", Build: current.Build, Error: err.Error()})
 		return err
 	}
 	s.mu.Lock()
@@ -344,8 +349,8 @@ func (s *previewSession) iterate(ctx context.Context) error {
 	s.build++
 	number := s.build
 	s.mu.Unlock()
-	s.server.setTarget(child.addr, child.token)
-	s.server.setStatus(previewStatus{State: "ready", Build: number})
+	s.server.SetTarget(child.addr, child.token)
+	s.server.SetStatus(previewhost.PreviewStatus{State: "ready", Build: number})
 	go s.watchChild(child)
 	fmt.Fprintf(s.out, "\nready in %s: %s\n", time.Since(started).Round(10*time.Millisecond), s.server.URL())
 	return nil
@@ -362,13 +367,13 @@ func (s *previewSession) watchChild(child *previewChild) {
 	if !current || child.stopping() {
 		return
 	}
-	s.server.setTarget("", "")
+	s.server.SetTarget("", "")
 	message := "the app process exited: " + child.exitErr()
 	if tail := strings.TrimSpace(child.output.String()); tail != "" {
 		message += "\n\n" + tail
 	}
 	fmt.Fprintf(s.out, "\n%s\n", message)
-	s.server.setStatus(previewStatus{State: "failed", Build: s.server.currentStatus().Build, Error: message})
+	s.server.SetStatus(previewhost.PreviewStatus{State: "failed", Build: s.server.CurrentStatus().Build, Error: message})
 }
 
 func (s *previewSession) stopChild() {
@@ -377,7 +382,7 @@ func (s *previewSession) stopChild() {
 	s.child = nil
 	s.mu.Unlock()
 	if child != nil {
-		s.server.setTarget("", "")
+		s.server.SetTarget("", "")
 		child.stop()
 	}
 }
@@ -385,7 +390,7 @@ func (s *previewSession) stopChild() {
 func (s *previewSession) shutdown() {
 	s.stopChild()
 	if s.httpServer != nil {
-		_ = shutdownPreview(s.httpServer, s.server)
+		_ = previewhost.ShutdownPreview(s.httpServer, s.server)
 	}
 }
 

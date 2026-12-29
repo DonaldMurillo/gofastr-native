@@ -1,14 +1,9 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,17 +11,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode"
-)
 
-const (
-	profileDebug   = "debug"
-	profileRelease = "release"
-	maxBuildNumber = 2100000000
-	reportName     = "release-report.json"
-	bundletoolEnv  = "GOFASTR_BUNDLETOOL"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/redact"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 )
 
 var supportedABIs = []struct{ abi, gomobile string }{
@@ -55,11 +45,11 @@ func addReleaseFlags(fs *flag.FlagSet) *releaseFlags {
 		dst              *string
 		name, def, usage string
 	}{
-		{&f.profile, "profile", profileDebug, "debug or release"},
+		{&f.profile, "profile", report.ProfileDebug, "debug or release"},
 		{&f.buildNumber, "build-number", "", "Android versionCode / iOS CFBundleVersion (required for release)"},
 		{&f.abi, "abi", "", "Android ABIs: arm64-v8a,x86_64"},
 		{&f.packages, "package", "", "Android artifacts: apk, aab, or apk,aab"},
-		{&f.bundletool, "bundletool", "", "owner-supplied bundletool.jar (or " + bundletoolEnv + ")"},
+		{&f.bundletool, "bundletool", "", "owner-supplied bundletool.jar (or " + report.BundletoolEnv + ")"},
 		{&f.keystore, "keystore", "", "Android release keystore"},
 		{&f.keyAlias, "key-alias", "", "Android release key alias"},
 		{&f.storePassEnv, "keystore-pass-env", "", "environment variable holding the keystore password"},
@@ -130,38 +120,31 @@ type releaseOptions struct {
 	phone bool
 }
 
-func (o releaseOptions) release() bool { return o.profile == profileRelease }
+func (o releaseOptions) release() bool { return o.profile == report.ProfileRelease }
 
 func debugOptions() releaseOptions {
-	o := releaseOptions{profile: profileDebug, buildNumber: 1, apk: true}
+	o := releaseOptions{profile: report.ProfileDebug, buildNumber: 1, apk: true}
 	for _, s := range supportedABIs {
 		o.abis = append(o.abis, s.abi)
 	}
 	return o
 }
 
-func normalizePlatform(p string) string {
-	if p == "android" || p == "android-device" {
-		return "android-emu"
-	}
-	return p
-}
-
 func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string, error) {
 	given := f.given()
 	o := debugOptions()
-	if f.profile != profileDebug && f.profile != profileRelease {
+	if f.profile != report.ProfileDebug && f.profile != report.ProfileRelease {
 		return o, "", errors.New("--profile must be debug or release")
 	}
 	o.profile, o.phone = f.profile, c.platform == "android-device"
-	android := normalizePlatform(c.platform) == "android-emu"
+	android := report.NormalizePlatform(c.platform) == "android-emu"
 	if c.platform == "ios-sim" && o.release() {
 		return o, "", errors.New("--profile release needs a signed device build: use --platform ios-device; a simulator build is never a release artifact")
 	}
 	if f.buildNumber != "" {
 		n, err := strconv.Atoi(f.buildNumber)
-		if err != nil || n < 1 || n > maxBuildNumber || strconv.Itoa(n) != f.buildNumber {
-			return o, "", fmt.Errorf("--build-number must be an integer from 1 to %d", maxBuildNumber)
+		if err != nil || n < 1 || n > report.MaxBuildNumber || strconv.Itoa(n) != f.buildNumber {
+			return o, "", fmt.Errorf("--build-number must be an integer from 1 to %d", report.MaxBuildNumber)
 		}
 		o.buildNumber = n
 	} else if o.release() {
@@ -202,20 +185,20 @@ func (f *releaseFlags) resolve(c releaseContext, a *app) (releaseOptions, string
 	if err != nil {
 		return o, "", err
 	}
-	if android && o.release() && inside(dir, o.android.keystore) {
+	if android && o.release() && projectfs.Inside(dir, o.android.keystore) {
 		return o, "", errors.New("--keystore must not live inside --out: output directories get cleaned and shared")
 	}
 	if c.platform == "ios-sim" || c.platform == "ios-device" {
-		if a.Icon != "" && inside(dir, a.Icon) {
+		if a.Icon != "" && projectfs.Inside(dir, a.Icon) {
 			return o, "", errors.New("--icon must not live inside --out: output directories get cleaned and shared")
 		}
-		if a.IOSPrivacyManifest != "" && inside(dir, a.IOSPrivacyManifest) {
+		if a.IOSPrivacyManifest != "" && projectfs.Inside(dir, a.IOSPrivacyManifest) {
 			return o, "", errors.New("--ios-privacy-manifest must not live inside --out: output directories get cleaned and shared")
 		}
 	}
 	if c.platform == "ios-device" {
 		for _, p := range []string{o.ios.appProfile, o.ios.shareProfile, o.ios.widgetProfile, o.ios.keychain} {
-			if p != "" && inside(dir, p) {
+			if p != "" && projectfs.Inside(dir, p) {
 				return o, "", errors.New("signing inputs must not live inside --out: output directories get cleaned and shared")
 			}
 		}
@@ -272,22 +255,22 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 		return nil
 	}
 	if o.aab {
-		o.bundletool = firstNonEmpty(f.bundletool, os.Getenv(bundletoolEnv))
+		o.bundletool = cmdflags.FirstNonEmpty(f.bundletool, os.Getenv(report.BundletoolEnv))
 		if o.bundletool == "" {
-			return fmt.Errorf("--package aab needs bundletool: pass --bundletool <bundletool.jar> or set %s (gofastr-native never downloads it)", bundletoolEnv)
+			return fmt.Errorf("--package aab needs bundletool: pass --bundletool <bundletool.jar> or set %s (gofastr-native never downloads it)", report.BundletoolEnv)
 		}
 		abs, err := filepath.Abs(o.bundletool)
 		if err != nil {
 			return err
 		}
 		o.bundletool = abs
-		if !c.dryRun && !fileExists(abs) {
+		if !c.dryRun && !projectfs.FileExists(abs) {
 			return fmt.Errorf("--bundletool %s does not exist", abs)
 		}
 	} else if given["bundletool"] {
 		return errors.New("--bundletool applies only with --package aab")
 	}
-	s := androidSigning{keystore: f.keystore, alias: f.keyAlias, storePassEnv: f.storePassEnv, keyPassEnv: firstNonEmpty(f.keyPassEnv, f.storePassEnv)}
+	s := androidSigning{keystore: f.keystore, alias: f.keyAlias, storePassEnv: f.storePassEnv, keyPassEnv: cmdflags.FirstNonEmpty(f.keyPassEnv, f.storePassEnv)}
 	switch {
 	case s.keystore == "":
 		return errors.New("--profile release on Android requires --keystore <owner-created keystore>")
@@ -329,19 +312,19 @@ func (f *releaseFlags) resolveAndroid(c releaseContext, o *releaseOptions, given
 func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) error {
 	s := iosSigning{teamID: f.teamID, identity: f.signIdentity, keychain: f.keychain,
 		appProfile: f.appProfile, shareProfile: f.shareProfile, widgetProfile: f.widgetProfile, forRun: c.sub == "run"}
-	if err := firstCheckErr(
-		checkRule{!teamIDRe.MatchString(s.teamID), "--platform ios-device requires --team-id (10 uppercase letters and digits)"},
-		checkRule{s.identity == "", "--platform ios-device requires --sign-identity (the certificate SHA-1 from security find-identity, or its exact name)"},
-		checkRule{s.appProfile == "", "--platform ios-device requires --provisioning-profile <app .mobileprovision>"},
-		checkRule{!sha1HexRe.MatchString(s.identity) && (strings.ContainsFunc(s.identity, unicode.IsControl) || len(s.identity) > 200 || strings.HasPrefix(s.identity, "-")), "--sign-identity must be a 40-hex SHA-1 or an exact identity name"},
-		checkRule{(a.ReceiveShares || a.Widgets) && a.AppGroup == "", "iOS share and widget extensions require --app-group"},
-		checkRule{a.SecureStorage && a.BiometricUsage == "", "iOS secure storage requires --biometric-usage for Face ID authentication"},
-		checkRule{a.ReceiveShares && s.shareProfile == "", "--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share"},
-		checkRule{!a.ReceiveShares && s.shareProfile != "", "--share-provisioning-profile requires --receive-shares"},
-		checkRule{a.Widgets && s.widgetProfile == "", "--widgets on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
-		checkRule{!a.Widgets && s.widgetProfile != "", "--widget-provisioning-profile requires --widgets"},
-		checkRule{c.sub == "run" && c.device == "", "run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick"},
-		checkRule{c.screenshot != "", "--screenshot is not supported on ios-device"},
+	if err := cmdflags.FirstCheckErr(
+		cmdflags.CheckRule{Bad: !teamIDRe.MatchString(s.teamID), Msg: "--platform ios-device requires --team-id (10 uppercase letters and digits)"},
+		cmdflags.CheckRule{Bad: s.identity == "", Msg: "--platform ios-device requires --sign-identity (the certificate SHA-1 from security find-identity, or its exact name)"},
+		cmdflags.CheckRule{Bad: s.appProfile == "", Msg: "--platform ios-device requires --provisioning-profile <app .mobileprovision>"},
+		cmdflags.CheckRule{Bad: !sha1HexRe.MatchString(s.identity) && (strings.ContainsFunc(s.identity, unicode.IsControl) || len(s.identity) > 200 || strings.HasPrefix(s.identity, "-")), Msg: "--sign-identity must be a 40-hex SHA-1 or an exact identity name"},
+		cmdflags.CheckRule{Bad: (a.ReceiveShares || a.Widgets) && a.AppGroup == "", Msg: "iOS share and widget extensions require --app-group"},
+		cmdflags.CheckRule{Bad: a.SecureStorage && a.BiometricUsage == "", Msg: "iOS secure storage requires --biometric-usage for Face ID authentication"},
+		cmdflags.CheckRule{Bad: a.ReceiveShares && s.shareProfile == "", Msg: "--receive-shares on ios-device requires --share-provisioning-profile for " + a.ID + ".Share"},
+		cmdflags.CheckRule{Bad: !a.ReceiveShares && s.shareProfile != "", Msg: "--share-provisioning-profile requires --receive-shares"},
+		cmdflags.CheckRule{Bad: a.Widgets && s.widgetProfile == "", Msg: "--widgets on ios-device requires --widget-provisioning-profile for " + a.ID + ".Widget"},
+		cmdflags.CheckRule{Bad: !a.Widgets && s.widgetProfile != "", Msg: "--widget-provisioning-profile requires --widgets"},
+		cmdflags.CheckRule{Bad: c.sub == "run" && c.device == "", Msg: "run --platform ios-device requires --device <exact CoreDevice identifier or UDID>; there is no default pick"},
+		cmdflags.CheckRule{Bad: c.screenshot != "", Msg: "--screenshot is not supported on ios-device"},
 	); err != nil {
 		return err
 	}
@@ -356,7 +339,7 @@ func (f *releaseFlags) resolveIOS(c releaseContext, o *releaseOptions, a app) er
 	}
 	if !c.dryRun {
 		for _, p := range []string{s.appProfile, s.shareProfile, s.widgetProfile} {
-			if p != "" && !fileExists(p) {
+			if p != "" && !projectfs.FileExists(p) {
 				return fmt.Errorf("provisioning profile %s does not exist", p)
 			}
 		}
@@ -430,294 +413,23 @@ func isDebugKeystore(path string) bool {
 	return errA == nil && errB == nil && os.SameFile(a, b)
 }
 
-// inside reports whether path is dir or below it, lexically or after
-// resolving symlinks. Missing suffixes must use the same resolved ancestors
-// as existing paths (notably /var -> /private/var on macOS). Resolution errors
-// fail closed because this guards signing inputs from output cleanup.
-func inside(dir, path string) bool {
-	within := func(dir, path string) bool {
-		rel, err := filepath.Rel(dir, path)
-		return err == nil && (rel == "." || rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel))
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return true
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return true
-	}
-	if within(dir, path) {
-		return true
-	}
-	if dir, err = resolveExistingPath(dir); err != nil {
-		return true
-	}
-	path, err = resolveExistingPath(path)
-	return err != nil || within(dir, path)
-}
-
-// resolveExistingPath resolves the deepest existing ancestor and preserves any
-// missing suffix. A dangling link or inaccessible ancestor is an error, rather
-// than evidence that an input is safely outside the output directory.
-func resolveExistingPath(path string) (string, error) {
-	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved, nil
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
-	} else if _, statErr := os.Lstat(path); !errors.Is(statErr, os.ErrNotExist) {
-		return "", err
-	} else if parent := filepath.Dir(path); parent == path {
-		return "", err
-	} else if resolved, err := resolveExistingPath(parent); err != nil {
-		return "", err
-	} else {
-		return filepath.Join(resolved, filepath.Base(path)), nil
-	}
-}
-
-// redactWriter replaces secret values in everything a release build
-// prints. The tools never echo passwords; this is the backstop.
-//
-// Child processes write in arbitrary chunks, so a secret can arrive split
-// across Write calls. The writer holds back only the bytes that could still
-// be the start of a secret, plus up to longest-1 bytes of already decided
-// context so an occurrence that began in an earlier chunk is still found.
-// Every byte covered by any occurrence of any secret, overlapping ones
-// included, is replaced; each covered run prints as one "[redacted]".
-// Call Flush when the output ends to release the held-back tail.
-// It is safe for concurrent use by a command's stdout and stderr.
-type redactWriter struct {
-	mu      sync.Mutex
-	w       io.Writer
-	secrets []string // nonempty, distinct, longest first
-	maxLen  int
-	buf     []byte // context (already decided) followed by undecided bytes
-	decided int    // buf[:decided] is context that was already written
-	inRun   bool   // the last decided byte was redacted
-}
-
-const redactedMark = "[redacted]"
-
-func newRedactWriter(w io.Writer, secrets []string) *redactWriter {
-	rw := &redactWriter{w: w, secrets: normalizeSecrets(secrets)}
-	for _, s := range rw.secrets {
-		rw.maxLen = max(rw.maxLen, len(s))
-	}
-	return rw
-}
-
-func normalizeSecrets(secrets []string) []string {
-	var out []string
-	for _, s := range secrets {
-		if s != "" && !slices.Contains(out, s) {
-			out = append(out, s)
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool { return len(out[i]) > len(out[j]) })
-	return out
-}
-
-func (w *redactWriter) Write(p []byte) (int, error) {
-	if len(w.secrets) == 0 {
-		return w.w.Write(p)
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.buf = append(w.buf, p...)
-	if err := w.emit(false); err != nil {
-		return 0, err
-	}
-	return len(p), nil
-}
-
-func (w *redactWriter) Flush() error {
-	if len(w.secrets) == 0 {
-		return nil
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.emit(true)
-}
-
-func (w *redactWriter) emit(final bool) error {
-	hold := len(w.buf)
-	if !final {
-		hold = holdFrom(w.buf, w.decided, w.secrets)
-	}
-	var out []byte
-	out, w.inRun = redactRange(nil, w.buf, w.decided, hold, w.secrets, w.inRun)
-	// Keep longest-1 bytes of decided context before the undecided tail.
-	start := max(0, hold-(w.maxLen-1))
-	w.buf = append(w.buf[:0], w.buf[start:]...)
-	w.decided = hold - start
-	if len(out) == 0 {
-		return nil
-	}
-	_, err := w.w.Write(out)
-	return err
-}
-
-// holdFrom returns the first index at or after from where buf's remainder
-// is a proper prefix of some secret: those bytes could still become one.
-func holdFrom(buf []byte, from int, secrets []string) int {
-	for j := max(from, len(buf)-len(secrets[0])+1); j < len(buf); j++ {
-		rest := buf[j:]
-		for _, s := range secrets {
-			if len(rest) < len(s) && strings.HasPrefix(s, string(rest)) {
-				return j
-			}
-		}
-	}
-	return len(buf)
-}
-
-// redactRange appends buf[from:to] to dst with every byte that any secret
-// occurrence in buf covers replaced. inRun says whether the byte before
-// from was redacted, so a run split across calls prints one marker.
-func redactRange(dst, buf []byte, from, to int, secrets []string, inRun bool) ([]byte, bool) {
-	if from >= to {
-		return dst, inRun
-	}
-	covered := make([]bool, to-from)
-	for _, s := range secrets {
-		for i := 0; i+len(s) <= len(buf); {
-			k := bytes.Index(buf[i:], []byte(s))
-			if k < 0 {
-				break
-			}
-			start := i + k
-			for p := max(start, from); p < min(start+len(s), to); p++ {
-				covered[p-from] = true
-			}
-			i = start + 1
-		}
-	}
-	for p := from; p < to; p++ {
-		if covered[p-from] {
-			if !inRun {
-				dst = append(dst, redactedMark...)
-			}
-			inRun = true
-			continue
-		}
-		dst = append(dst, buf[p])
-		inRun = false
-	}
-	return dst, inRun
-}
-
-func redactString(s string, secrets []string) (string, bool) {
-	secrets = normalizeSecrets(secrets)
-	if !slices.ContainsFunc(secrets, func(secret string) bool { return strings.Contains(s, secret) }) {
-		return s, false
-	}
-	out, _ := redactRange(nil, []byte(s), 0, len(s), secrets, false)
-	return string(out), true
-}
-
-func secretValues(names ...string) []string {
-	var values []string
-	for _, name := range names {
-		if v := os.Getenv(name); v != "" && !slices.Contains(values, v) {
-			values = append(values, v)
-		}
-	}
-	return values
-}
-
-// redactedError is an error whose text had a secret removed. It answers
-// errors.Is for the original chain (so context.Canceled still maps to
-// exit 130) but has no Unwrap, so errors.As cannot reach the original text.
-type redactedError struct {
-	msg  string
-	orig error
-}
-
-func (e *redactedError) Error() string        { return e.msg }
-func (e *redactedError) Is(target error) bool { return errors.Is(e.orig, target) }
-
-func redactError(err error, secrets []string) error {
-	if err == nil {
-		return nil
-	}
-	msg, changed := redactString(err.Error(), secrets)
-	if !changed {
-		return err
-	}
-	return &redactedError{msg: msg, orig: err}
-}
-
 func redactOutput(r *runner, secrets []string) func(*error) {
 	orig := r.out
-	rw := newRedactWriter(orig, secrets)
+	rw := redact.NewRedactWriter(orig, secrets)
 	r.out = rw
 	return func(errp *error) {
 		r.out = orig
 		if ferr := rw.Flush(); ferr != nil {
 			*errp = errors.Join(*errp, ferr)
 		}
-		*errp = redactError(*errp, rw.secrets)
+		*errp = redact.RedactError(*errp, rw.Secrets)
 	}
 }
 
-type reportCheck struct {
-	Name   string `json:"name"`
-	Status string `json:"status"` // PASS, FAIL, NOT RUN
-	Detail string `json:"detail,omitempty"`
-}
-
-type reportArtifact struct {
-	Name   string `json:"name"`
-	SHA256 string `json:"sha256"`
-	Bytes  int64  `json:"bytes"`
-}
-
-type reportAndroid struct {
-	SignerCertificateSHA256 string `json:"signerCertificateSha256"`
-	MinSDK                  int    `json:"minSdk"`
-	TargetSDK               int    `json:"targetSdk"`
-}
-
-type reportIOSProfile struct {
-	Bundle string `json:"bundle"`
-	UUID   string `json:"uuid"`
-	Name   string `json:"name"`
-	Kind   string `json:"kind"`
-	Expiry string `json:"expiry"`
-}
-
-type reportIOS struct {
-	TeamID          string                    `json:"teamId"`
-	CertificateSHA1 string                    `json:"certificateSha1"`
-	MinimumOS       string                    `json:"minimumOs"`
-	Profiles        []reportIOSProfile        `json:"profiles"`
-	Entitlements    map[string]map[string]any `json:"entitlements"`
-}
-
-type releaseReport struct {
-	Schema       int              `json:"schema"`
-	GeneratedAt  string           `json:"generatedAt"`
-	Platform     string           `json:"platform"`
-	Profile      string           `json:"profile"`
-	ID           string           `json:"id"`
-	Name         string           `json:"name"`
-	Version      string           `json:"version"`
-	BuildNumber  int              `json:"buildNumber"`
-	Renderer     string           `json:"renderer"`
-	HostTemplate bool             `json:"callerHostTemplate,omitempty"`
-	ABIs         []string         `json:"abis,omitempty"`
-	Features     []string         `json:"features"`
-	Artifacts    []reportArtifact `json:"artifacts"`
-	Android      *reportAndroid   `json:"android,omitempty"`
-	IOS          *reportIOS       `json:"ios,omitempty"`
-	Checks       []reportCheck    `json:"checks"`
-}
-
-func newReleaseReport(a app, platform string) *releaseReport {
-	rep := &releaseReport{Schema: 1, Platform: platform, Profile: a.Profile, ID: a.ID, Name: a.Name,
+func newReleaseReport(a app, platform string) *report.ReleaseReport {
+	rep := &report.ReleaseReport{Schema: 1, Platform: platform, Profile: a.Profile, ID: a.ID, Name: a.Name,
 		Version: a.Version, BuildNumber: a.VersionCode, Renderer: a.Renderer, HostTemplate: a.HostTemplate != "", Features: []string{}}
-	if normalizePlatform(platform) == "android-emu" {
+	if report.NormalizePlatform(platform) == "android-emu" {
 		rep.ABIs = a.ABIs
 	}
 	for _, f := range []struct {
@@ -744,61 +456,9 @@ func newReleaseReport(a app, platform string) *releaseReport {
 	return rep
 }
 
-func (rep *releaseReport) check(name string, err error, detail string) {
-	c := reportCheck{Name: name, Status: "PASS", Detail: detail}
-	if err != nil {
-		c.Status, c.Detail = "FAIL", err.Error()
-	}
-	rep.Checks = append(rep.Checks, c)
-}
-
-func (rep *releaseReport) notRun(name, why string) {
-	rep.Checks = append(rep.Checks, reportCheck{Name: name, Status: "NOT RUN", Detail: why})
-}
-
-func (rep *releaseReport) addArtifact(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	h := sha256.New()
-	n, err := io.Copy(h, f)
-	if err != nil {
-		return err
-	}
-	rep.Artifacts = append(rep.Artifacts, reportArtifact{Name: filepath.Base(path), SHA256: hex.EncodeToString(h.Sum(nil)), Bytes: n})
-	return nil
-}
-
-func (rep *releaseReport) write(dir string, now time.Time) error {
-	rep.GeneratedAt = now.UTC().Format(time.RFC3339)
-	for _, c := range rep.Checks {
-		if c.Status == "FAIL" {
-			return fmt.Errorf("release check %q failed: %s", c.Name, c.Detail)
-		}
-	}
-	b, err := json.MarshalIndent(rep, "", "  ")
-	if err != nil {
-		return err
-	}
-	return writeOwnerOnly(filepath.Join(dir, reportName), append(b, '\n'))
-}
-
-func (rep *releaseReport) printChecks(w io.Writer) {
-	fmt.Fprintln(w, "\nRelease checks:")
-	for _, c := range rep.Checks {
-		if c.Detail != "" {
-			fmt.Fprintf(w, "  %s: %s (%s)\n", c.Status, c.Name, c.Detail)
-		} else {
-			fmt.Fprintf(w, "  %s: %s\n", c.Status, c.Name)
-		}
-	}
-}
-
 func removeStale(r *runner, dir string, names ...string) error {
 	return r.do("remove previous release artifacts and report", func() error {
-		for _, name := range append(names, reportName) {
+		for _, name := range append(names, report.ReportName) {
 			if err := removeIfExists(filepath.Join(dir, name)); err != nil {
 				return err
 			}

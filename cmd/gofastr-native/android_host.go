@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/extension/maps"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
@@ -359,9 +360,11 @@ func discoverWebViewFeatures(r *runner, packagePath string) ([]string, error) {
 	return features, nil
 }
 
-func (a app) WebViewCamera() bool      { return slices.Contains(a.WebViewFeatures, "camera") }
+func (a app) WebViewCamera() bool { return slices.Contains(a.WebViewFeatures, "camera") }
+
 func (a app) WebViewGeolocation() bool { return slices.Contains(a.WebViewFeatures, "geolocation") }
-func (a app) WebViewMicrophone() bool  { return a.MicrophoneUsage != "" }
+
+func (a app) WebViewMicrophone() bool { return a.MicrophoneUsage != "" }
 
 func (a app) AndroidWebViewPermissions() []string {
 	var permissions []string
@@ -391,7 +394,7 @@ func writeSource(path string, content []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	return writeOwnerOnly(path, content)
+	return projectfs.WriteOwnerOnly(path, content)
 }
 
 func prepareAndroidFeatureResources(r *runner, sdk androidSDK, a app, dir string) ([]string, error) {

@@ -21,6 +21,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/devwatch"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/redact"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/sharecmd"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
@@ -117,7 +123,7 @@ func TestInstallFailureMarkerAcrossWrites(t *testing.T) {
 
 func TestDoctorPhoneNeedsNoEmulator(t *testing.T) {
 	sdk, _ := fakeAndroidSDK(t)
-	must(t, os.Remove(filepath.Join(sdk, "emulator", executableName("emulator"))))
+	must(t, os.Remove(filepath.Join(sdk, "emulator", projectfs.ExecutableName("emulator"))))
 	if code, out, _ := runDoctor(t, "javac 17.0.9", doctorOptions{platform: "android-emu", goos: "linux"}); code != 1 || !strings.Contains(out, "[MISS] emulator") || !strings.Contains(out, "--platform android-device") {
 		t.Fatalf("android-emu: %d\n%s", code, out)
 	}
@@ -479,7 +485,7 @@ func TestDevInstallAndroidFailures(t *testing.T) {
 		s := session(&out)
 		s.launched = true
 		err := s.installAndroid(context.Background(), &runner{ctx: context.Background(), out: &out}, apk)
-		if !errors.Is(err, errStopDev) {
+		if !errors.Is(err, devwatch.ErrStopDev) {
 			t.Fatalf("err %v", err)
 		}
 		assertContainsAll(t, "sig", err.Error(), signingMismatch, "original signing key", "different --id", "deletes its data", "-s R58M uninstall dev.example.notes")
@@ -554,7 +560,7 @@ func TestNativeAndroidCompilesAgainstSDKAndGeneratedBindings(t *testing.T) {
 	a := nativeApp(t).forAndroid(sdk.api)
 	a.Calendar, a.Contacts, a.AndroidDocumentScan, a.AndroidBackgroundAudio, a.PictureInPicture, a.BluetoothLE, a.AndroidNFC, a.AndroidSteps = true, true, true, true, true, true, true, true
 	a.OAuthRedirect = mustVal(parseAndroidOAuthRedirect(testAndroidOAuthRedirect, a.URLScheme))(t)
-	a.AndroidPasskeysRPIDs = mustVal(parseAndroidPasskeysRPIDs("example.com"))(t)
+	a.AndroidPasskeysRPIDs = mustVal(androidcfg.ParseAndroidPasskeysRPIDs("example.com"))(t)
 	dir, sources := androidHostSources(t, &a)
 	for _, kind := range []string{"file", "component", "service"} {
 		for name, content := range mustVal(scaffoldFiles("example.android-"+kind+"/v1", kind, "adapter"))(t) {
@@ -816,7 +822,7 @@ func releaseApp(t *testing.T, sdk androidSDK, abis []string) app {
 	t.Helper()
 	a := nativeApp(t)
 	a.ID, a.Version = "dev.gofastr.releasetest", "1.2.3"
-	a.applyProfile(releaseOptions{profile: profileRelease, buildNumber: 77, abis: abis, apk: true}, "android-emu")
+	a.applyProfile(releaseOptions{profile: report.ProfileRelease, buildNumber: 77, abis: abis, apk: true}, "android-emu")
 	return a.forAndroid(sdk.api)
 }
 
@@ -825,7 +831,7 @@ func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
 	a := releaseApp(t, sdk, abis)
 	ks, pw := testKeystore(t, sdk, "GOFASTR_TEST_RELEASE_PASS", "upload", "CN=gofastr test")
 	var log bytes.Buffer
-	redact := newRedactWriter(&log, []string{pw})
+	redact := redact.NewRedactWriter(&log, []string{pw})
 	r := &runner{ctx: context.Background(), out: redact}
 	signing := androidSigning{keystore: ks, alias: "upload", storePassEnv: "GOFASTR_TEST_RELEASE_PASS", keyPassEnv: "GOFASTR_TEST_RELEASE_PASS"}
 	cert, err := preflightKeystore(r, sdk, signing, time.Now())
@@ -833,8 +839,8 @@ func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
 		t.Fatalf("preflight: %v %q\n%s", err, cert.sha256, &log)
 	}
 	in, out := minimalReleaseInputs(t, sdk, a, abis), t.TempDir()
-	apk, err := releaseAndroid(r, sdk, a, releaseOptions{profile: profileRelease, buildNumber: 77, abis: abis, apk: true, android: signing}, out, in, cert)
-	if err != nil || apk != filepath.Join(out, a.Exe+".apk") || !fileExists(apk) {
+	apk, err := releaseAndroid(r, sdk, a, releaseOptions{profile: report.ProfileRelease, buildNumber: 77, abis: abis, apk: true, android: signing}, out, in, cert)
+	if err != nil || apk != filepath.Join(out, a.Exe+".apk") || !projectfs.FileExists(apk) {
 		t.Fatalf("release: %q %v\n%s", apk, err, &log)
 	}
 	if err := redact.Flush(); err != nil || strings.Contains(log.String(), pw) {
@@ -848,17 +854,17 @@ func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
 	if b := parseBadging(string(badgingOut)); b.debuggable || b.versionCode != "77" || !sameSet(b.nativeCode, abis) {
 		t.Fatalf("badging %+v", b)
 	}
-	content := mustRead(t, filepath.Join(out, reportName))
-	if info, _ := os.Stat(filepath.Join(out, reportName)); info != nil && info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
+	content := mustRead(t, filepath.Join(out, report.ReportName))
+	if info, _ := os.Stat(filepath.Join(out, report.ReportName)); info != nil && info.Mode().Perm()&0o077 != 0 && os.PathSeparator == '/' {
 		t.Fatalf("report mode %v", info.Mode())
 	}
-	var rep releaseReport
+	var rep report.ReleaseReport
 	if err := json.Unmarshal(content, &rep); err != nil || rep.Android == nil || rep.Android.SignerCertificateSHA256 != cert.sha256 || rep.BuildNumber != 77 || len(rep.Artifacts) != 1 {
 		t.Fatalf("report %+v %v", rep, err)
 	}
-	share := mustPrepareShare(t, shareOptions{platform: "android", out: out, host: "127.0.0.1"})
-	if m := share.meta; share.file != apk || m.ID != a.ID || m.Version != a.Version || m.BuildNumber != "77" || m.SHA256 != rep.Artifacts[0].SHA256 {
-		t.Fatalf("share %s %+v", share.file, m)
+	share := mustPrepareShare(t, sharecmd.ShareOptions{Platform: "android", Out: out, Host: "127.0.0.1"})
+	if m := share.Meta; share.File != apk || m.ID != a.ID || m.Version != a.Version || m.BuildNumber != "77" || m.SHA256 != rep.Artifacts[0].SHA256 {
+		t.Fatalf("share %s %+v", share.File, m)
 	}
 	assertNotContainsAny(t, "report", string(content), pw, "GOFASTR_TEST_RELEASE_PASS", ks, filepath.Base(ks))
 	notRun := 0
@@ -870,7 +876,7 @@ func TestAndroidReleaseSignsAndVerifiesWithOwnerKey(t *testing.T) {
 			notRun++
 		}
 	}
-	if notRun == 0 || fileExists(filepath.Join(in.work, "android", "signed.apk")) {
+	if notRun == 0 || projectfs.FileExists(filepath.Join(in.work, "android", "signed.apk")) {
 		t.Fatalf("notRun=%d signed left over", notRun)
 	}
 }
@@ -906,7 +912,7 @@ func TestAndroidReleaseCLIStopsBeforeBindOnBadKey(t *testing.T) {
 	t.Setenv("GOFASTR_TEST_CLI_WRONG", pw+"-nope")
 	out := t.TempDir()
 	code, stdout, stderr := runCLI(t, "build", "--platform", "android", "--pkg", nativePkg, "--renderer", "native", "--profile", "release", "--build-number", "2", "--out", out, "--keystore", ks, "--key-alias", "upload", "--keystore-pass-env", "GOFASTR_TEST_CLI_WRONG")
-	if code != 1 || strings.Contains(stdout+stderr, pw) || strings.Contains(stdout, "gomobile") || fileExists(filepath.Join(out, "Notesnative.apk")) || fileExists(filepath.Join(out, reportName)) {
+	if code != 1 || strings.Contains(stdout+stderr, pw) || strings.Contains(stdout, "gomobile") || projectfs.FileExists(filepath.Join(out, "Notesnative.apk")) || projectfs.FileExists(filepath.Join(out, report.ReportName)) {
 		t.Fatalf("exit %d\n%s\n%s", code, stdout, stderr)
 	}
 }
@@ -1003,9 +1009,9 @@ func TestBundleModuleFromRealProtoLink(t *testing.T) {
 }
 
 func TestAndroidBundleWithOwnerBundletool(t *testing.T) {
-	sdk, bt := releaseSDK(t), os.Getenv(bundletoolEnv)
-	if bt == "" || !fileExists(bt) {
-		t.Skip("set " + bundletoolEnv + " to an owner-supplied bundletool.jar to run the bundle path (never downloaded)")
+	sdk, bt := releaseSDK(t), os.Getenv(report.BundletoolEnv)
+	if bt == "" || !projectfs.FileExists(bt) {
+		t.Skip("set " + report.BundletoolEnv + " to an owner-supplied bundletool.jar to run the bundle path (never downloaded)")
 	}
 	abis := []string{"arm64-v8a", "x86_64"}
 	a := releaseApp(t, sdk, abis)
@@ -1014,8 +1020,8 @@ func TestAndroidBundleWithOwnerBundletool(t *testing.T) {
 	var log bytes.Buffer
 	r := &runner{ctx: context.Background(), out: &log}
 	cert := mustVal(preflightKeystore(r, sdk, signing, time.Now()))(t)
-	aab, err := releaseAndroid(r, sdk, a, releaseOptions{profile: profileRelease, buildNumber: 77, abis: abis, aab: true, bundletool: bt, android: signing}, t.TempDir(), minimalReleaseInputs(t, sdk, a, abis), cert)
-	if err != nil || !strings.HasSuffix(aab, ".aab") || !fileExists(aab) {
+	aab, err := releaseAndroid(r, sdk, a, releaseOptions{profile: report.ProfileRelease, buildNumber: 77, abis: abis, aab: true, bundletool: bt, android: signing}, t.TempDir(), minimalReleaseInputs(t, sdk, a, abis), cert)
+	if err != nil || !strings.HasSuffix(aab, ".aab") || !projectfs.FileExists(aab) {
 		t.Fatalf("%q %v\n%s", aab, err, &log)
 	}
 }

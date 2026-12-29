@@ -16,14 +16,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
 type deviceBundle struct {
 	label, id, profilePath string
 	keychain               bool
-	profile                *provisioningProfile
-	entitlements           entitlementSet
+	profile                *provision.ProvisioningProfile
+	entitlements           provision.EntitlementSet
 }
 
 type deviceSigner struct {
@@ -39,7 +42,7 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 		return fmt.Errorf("no provisioning profile configured for %s", bundleID)
 	}
 	if err := r.do("embed the "+label+" provisioning profile as embedded.mobileprovision", func() error {
-		return copyFileOwnerOnly(b.profilePath, filepath.Join(bundle, "embedded.mobileprovision"))
+		return projectfs.CopyFileOwnerOnly(b.profilePath, filepath.Join(bundle, "embedded.mobileprovision"))
 	}); err != nil {
 		return err
 	}
@@ -48,7 +51,7 @@ func (s *deviceSigner) sign(r *runner, label, bundleID, bundle string) error {
 		if b.entitlements == nil {
 			return errors.New("entitlements were not generated")
 		}
-		return writeSource(entitlements, b.entitlements.plist())
+		return writeSource(entitlements, b.entitlements.Plist())
 	}); err != nil {
 		return err
 	}
@@ -87,9 +90,9 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		return "", err
 	}
 	signer.identity = identity
-	wantKind := map[bool]string{true: profileAdHoc, false: profileDevelopment}[o.release()]
+	wantKind := map[bool]string{true: provision.ProfileAdHoc, false: provision.ProfileDevelopment}[o.release()]
 	rep := newReleaseReport(a, "ios-device")
-	rep.IOS = &reportIOS{TeamID: s.teamID, MinimumOS: a.MinOS, Entitlements: map[string]map[string]any{}}
+	rep.IOS = &report.ReportIOS{TeamID: s.teamID, MinimumOS: a.MinOS, Entitlements: map[string]map[string]any{}}
 	if sha1HexRe.MatchString(identity) {
 		rep.IOS.CertificateSHA1 = identity
 	}
@@ -106,31 +109,31 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		if err != nil {
 			return "", fmt.Errorf("decode the %s provisioning profile: %w", b.label, err)
 		}
-		profile, err := parseProvisioningProfile(content)
+		profile, err := provision.ParseProvisioningProfile(content)
 		if err != nil {
 			return "", fmt.Errorf("%s provisioning profile: %w", b.label, err)
 		}
 		associatedDomains := id == a.ID && len(a.IOSAssociatedDomains()) != 0
-		req := profileRequirement{bundleID: id, teamID: s.teamID, appGroup: a.AppGroup, wantKind: wantKind, exact: exact || associatedDomains, keychain: b.keychain}
+		req := provision.ProfileRequirement{BundleID: id, TeamID: s.teamID, AppGroup: a.AppGroup, WantKind: wantKind, Exact: exact || associatedDomains, Keychain: b.keychain}
 		if sha1HexRe.MatchString(identity) {
-			req.identitySHA1 = identity
+			req.IdentitySHA1 = identity
 		}
-		if err := profile.check(req, time.Now()); err != nil {
+		if err := profile.Check(req, time.Now()); err != nil {
 			return "", err
 		}
-		kind := profile.kind()
+		kind := profile.Kind()
 		if distributionKind == "" {
 			distributionKind = kind
 		} else if kind != distributionKind {
 			return "", fmt.Errorf("all provisioning profiles in one build must have the same kind (got %s and %s)", distributionKind, kind)
 		}
 		b.profile = &profile
-		b.entitlements = deviceEntitlements(profile, id, s.teamID, a.AppGroup, b.keychain)
+		b.entitlements = provision.DeviceEntitlements(profile, id, s.teamID, a.AppGroup, b.keychain)
 		if id == a.ID && a.SignInWithApple {
-			b.entitlements[entSignInWithApple] = []string{"Default"}
+			b.entitlements[provision.EntSignInWithApple] = []string{"Default"}
 		}
 		if associatedDomains {
-			b.entitlements[entAssociatedDomains] = a.IOSAssociatedDomains()
+			b.entitlements[provision.EntAssociatedDomains] = a.IOSAssociatedDomains()
 		}
 		if id == a.ID && a.Push {
 			if env := profile.APSEnvironment; env != "development" && env != "production" {
@@ -140,18 +143,18 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 			}
 		}
 		if id != a.ID {
-			if _, leaked := b.entitlements[entKeychainGroups]; leaked {
+			if _, leaked := b.entitlements[provision.EntKeychainGroups]; leaked {
 				return "", fmt.Errorf("%s would carry keychain-access-groups; extensions must never share the app's private Keychain group", id)
 			}
 		}
-		if err := b.entitlements.allowedBy(profile); err != nil {
+		if err := b.entitlements.AllowedBy(profile); err != nil {
 			return "", fmt.Errorf("%s entitlements exceed its profile: %w", b.label, err)
 		}
-		rep.IOS.Profiles = append(rep.IOS.Profiles, reportIOSProfile{Bundle: id, UUID: profile.UUID, Name: profile.Name, Kind: kind, Expiry: profile.Expiry.UTC().Format(time.RFC3339)})
+		rep.IOS.Profiles = append(rep.IOS.Profiles, report.ReportIOSProfile{Bundle: id, UUID: profile.UUID, Name: profile.Name, Kind: kind, Expiry: profile.Expiry.UTC().Format(time.RFC3339)})
 		rep.IOS.Entitlements[id] = b.entitlements
-		rep.check(b.label+" profile kind, team, expiry, App ID, groups and certificate", nil, kind)
+		rep.Check(b.label+" profile kind, team, expiry, App ID, groups and certificate", nil, kind)
 	}
-	if distributionKind == profileAppStore {
+	if distributionKind == provision.ProfileAppStore {
 		if s.forRun {
 			return "", errors.New("App Store builds install only through TestFlight or App Store Connect; use build --platform ios-device instead of run")
 		}
@@ -183,27 +186,27 @@ func buildIOSDevice(r *runner, a app, out string, o releaseOptions) (string, err
 		if err := packIPA(appDir, ipa, executables); err != nil {
 			return err
 		}
-		return rep.addArtifact(ipa)
+		return rep.AddArtifact(ipa)
 	}); err != nil {
 		return "", err
 	}
 	if signer.appStore {
-		rep.notRun("upload to App Store Connect", "validate and upload with xcrun altool or Apple Transporter")
+		rep.NotRun("upload to App Store Connect", "validate and upload with xcrun altool or Apple Transporter")
 	} else {
-		rep.notRun("install and launch on a registered iPhone", "run --platform ios-device --device <id>, then check the app by hand")
+		rep.NotRun("install and launch on a registered iPhone", "run --platform ios-device --device <id>, then check the app by hand")
 	}
 	if a.ReceiveShares || a.Widgets {
-		rep.notRun("share extension and widget on device through the app-group container", "manual device gate")
+		rep.NotRun("share extension and widget on device through the app-group container", "manual device gate")
 	}
 	if a.SecureStorage {
-		rep.notRun("Keychain isolation on device (extension cannot read the app's item)", "manual device gate")
+		rep.NotRun("Keychain isolation on device (extension cannot read the app's item)", "manual device gate")
 	}
-	if err := r.do("write "+reportName, func() error {
-		rep.printChecks(r.out)
+	if err := r.do("write "+report.ReportName, func() error {
+		rep.PrintChecks(r.out)
 		if !o.release() {
 			return nil
 		}
-		return rep.write(out, time.Now())
+		return rep.Write(out, time.Now())
 	}); err != nil {
 		return "", err
 	}
@@ -229,14 +232,14 @@ func resolveSigningIdentity(r *runner, s iosSigning) (string, error) {
 		fmt.Fprintln(r.out, "    NOT CHECKED: identity name resolves to exactly one certificate (dry run)")
 		return s.identity, nil
 	}
-	return parseFindIdentity(listing, s.identity)
+	return provision.ParseFindIdentity(listing, s.identity)
 }
 
-func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep *releaseReport) error {
+func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep *report.ReleaseReport) error {
 	if err := r.run("verify the signature", "codesign", "--verify", "--deep", "--strict", appDir); err != nil {
 		return err
 	}
-	rep.check("codesign --verify --deep --strict", nil, "")
+	rep.Check("codesign --verify --deep --strict", nil, "")
 	for _, id := range signer.order {
 		b, bundle := signer.bundles[id], appDir
 		if id != a.ID {
@@ -249,19 +252,19 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 		if r.dryRun {
 			continue
 		}
-		got, err := parseEntitlements(dumped)
+		got, err := provision.ParseEntitlements(dumped)
 		if err != nil {
 			return fmt.Errorf("%s: %w", b.label, err)
 		}
-		if !got.equal(b.entitlements) {
+		if !got.Equal(b.entitlements) {
 			return fmt.Errorf("the signed %s carries entitlements %v, want %v", b.label, got, b.entitlements)
 		}
-		rep.check(b.label+" signed entitlements equal the generated set", nil, "")
+		rep.Check(b.label+" signed entitlements equal the generated set", nil, "")
 	}
 	if r.dryRun {
-		rep.notRun("doctor inspection of the signed app", "dry run")
+		rep.NotRun("doctor inspection of the signed app", "dry run")
 		if signer.appStore {
-			rep.notRun("App Store bundle checks (Assets.car, PrivacyInfo.xcprivacy, DT* metadata)", "dry run")
+			rep.NotRun("App Store bundle checks (Assets.car, PrivacyInfo.xcprivacy, DT* metadata)", "dry run")
 		}
 		return nil
 	}
@@ -282,7 +285,7 @@ func verifyDeviceApp(r *runner, a app, appDir string, signer *deviceSigner, rep 
 		if !c.ok {
 			err = fmt.Errorf("%s (fix: %s)", c.got, c.fix)
 		}
-		rep.check("doctor: "+c.name, err, "")
+		rep.Check("doctor: "+c.name, err, "")
 		if err != nil {
 			return fmt.Errorf("self-check %s failed: %w", c.name, err)
 		}

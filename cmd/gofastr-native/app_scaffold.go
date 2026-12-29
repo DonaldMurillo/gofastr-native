@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
@@ -93,7 +94,7 @@ type goListModule struct {
 // gofastr-native the current module uses.
 func resolveNativeSource(r *runner, flagValue string) (nativeSource, error) {
 	if flagValue != "" {
-		if isDir(flagValue) {
+		if projectfs.IsDir(flagValue) {
 			dir, err := filepath.Abs(flagValue)
 			if err != nil {
 				return nativeSource{}, err

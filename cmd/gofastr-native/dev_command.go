@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
 )
 
 const devUsage = `Usage:
@@ -73,18 +75,18 @@ func exitLoopCommand(cmd string, stderr io.Writer, err error) int {
 }
 
 func devCommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if isHelpArg(args) {
+	if cmdflags.IsHelpArg(args) {
 		fmt.Fprint(stdout, devUsage)
 		return 0
 	}
-	fs := newCmdFlagSet("dev", devUsage, stderr)
+	fs := cmdflags.NewCmdFlagSet("dev", devUsage, stderr)
 	f := registerBuildFlags(fs)
 	poll := fs.Duration("poll", 500*time.Millisecond, "file check interval")
 	settle := fs.Duration("settle", 400*time.Millisecond, "quiet time before a build")
 	test := fs.Bool("test", false, "run go test ./... before each build")
 	noCheckpoint := fs.Bool("no-checkpoint", false, "do not background the app before reinstalling")
 	logs := fs.Bool("logs", false, "stream Android phone logs")
-	if code, done := parseCmdFlags(fs, args, stderr, true); done {
+	if code, done := cmdflags.ParseCmdFlags(fs, args, stderr, true); done {
 		return code
 	}
 	if code := f.validate("dev", stderr); code != 0 {

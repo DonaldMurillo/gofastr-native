@@ -1,4 +1,4 @@
-package main
+package extgencmd
 
 import (
 	"bytes"
@@ -13,30 +13,30 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/extgen"
 )
 
-type extensionGenFlags struct {
-	pkg, out, lang, types, namespace, javaPackage string
-	skeleton, check, dryRun                       bool
+type ExtensionGenFlags struct {
+	Pkg, Out, Lang, Types, Namespace, JavaPackage string
+	Skeleton, Check, DryRun                       bool
 }
 
 // extensionGen runs "extension gen": it generates wire types for a Go
 // package directory and writes them, or with --check compares them.
-func extensionGen(flags extensionGenFlags, stdout, stderr io.Writer) int {
-	if flags.pkg == "" {
+func ExtensionGen(flags ExtensionGenFlags, stdout, stderr io.Writer) int {
+	if flags.Pkg == "" {
 		fmt.Fprintln(stderr, "extension gen requires --pkg <directory>")
 		return 2
 	}
-	if info, err := os.Stat(flags.pkg); err != nil || !info.IsDir() {
-		fmt.Fprintf(stderr, "extension gen: --pkg %s is not a directory\n", flags.pkg)
+	if info, err := os.Stat(flags.Pkg); err != nil || !info.IsDir() {
+		fmt.Fprintf(stderr, "extension gen: --pkg %s is not a directory\n", flags.Pkg)
 		return 2
 	}
-	cfg := extgen.Config{Dir: flags.pkg, Namespace: flags.namespace, JavaPackage: flags.javaPackage, Skeleton: flags.skeleton}
-	languages, err := parseExtGenLanguages(flags.lang)
+	cfg := extgen.Config{Dir: flags.Pkg, Namespace: flags.Namespace, JavaPackage: flags.JavaPackage, Skeleton: flags.Skeleton}
+	languages, err := ParseExtGenLanguages(flags.Lang)
 	if err != nil {
 		fmt.Fprintf(stderr, "extension gen: %v\n", err)
 		return 2
 	}
 	cfg.Languages = languages
-	for _, name := range strings.Split(flags.types, ",") {
+	for _, name := range strings.Split(flags.Types, ",") {
 		if name = strings.TrimSpace(name); name != "" {
 			cfg.Types = append(cfg.Types, name)
 		}
@@ -46,14 +46,14 @@ func extensionGen(flags extensionGenFlags, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	out := flags.out
+	out := flags.Out
 	if out == "" {
-		out = flags.pkg
+		out = flags.Pkg
 	}
-	if flags.check {
+	if flags.Check {
 		return checkGenerated(out, files, stdout)
 	}
-	if flags.dryRun {
+	if flags.DryRun {
 		for _, file := range files {
 			fmt.Fprintf(stdout, "would write %s\n", filepath.Join(out, file.Name))
 		}
@@ -122,7 +122,7 @@ func checkGenerated(out string, files []extgen.File, stdout io.Writer) int {
 // parseExtGenLanguages reads --lang: empty for the default (Swift plus the
 // manifest's Android language), all, or a comma list of swift, kotlin and
 // java.
-func parseExtGenLanguages(value string) ([]extgen.Language, error) {
+func ParseExtGenLanguages(value string) ([]extgen.Language, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
 		return nil, nil

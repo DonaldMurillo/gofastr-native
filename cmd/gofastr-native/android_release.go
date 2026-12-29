@@ -16,6 +16,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/cmdflags"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 )
 
 // The Android release path. Passwords never appear in an argument, the
@@ -56,7 +60,7 @@ func parseKeystoreListing(listing []byte, now time.Time) (keystoreCert, error) {
 		if now.Before(cert.NotBefore) {
 			return keystoreCert{}, fmt.Errorf("the signing certificate is not valid until %s", cert.NotBefore.UTC().Format("2006-01-02"))
 		}
-		return keystoreCert{sha256: bytesSHA256(cert.Raw), subject: cert.Subject.String(), expires: cert.NotAfter}, nil
+		return keystoreCert{sha256: projectfs.BytesSHA256(cert.Raw), subject: cert.Subject.String(), expires: cert.NotAfter}, nil
 	}
 }
 
@@ -117,15 +121,15 @@ func parseBadging(text string) badging {
 
 func checkBadging(b badging, a app) error {
 	var problems []string
-	for _, c := range []checkRule{
-		{b.pkg != a.ID, fmt.Sprintf("package %q, want %q", b.pkg, a.ID)},
-		{b.versionCode != strconv.Itoa(a.VersionCode), fmt.Sprintf("versionCode %q, want %d", b.versionCode, a.VersionCode)},
-		{b.versionName != a.Version, fmt.Sprintf("versionName %q, want %q", b.versionName, a.Version)},
-		{!sameSet(b.nativeCode, a.ABIs), fmt.Sprintf("native-code %v, want %v", b.nativeCode, a.ABIs)},
-		{b.debuggable, "the APK is debuggable"},
+	for _, c := range []cmdflags.CheckRule{
+		{Bad: b.pkg != a.ID, Msg: fmt.Sprintf("package %q, want %q", b.pkg, a.ID)},
+		{Bad: b.versionCode != strconv.Itoa(a.VersionCode), Msg: fmt.Sprintf("versionCode %q, want %d", b.versionCode, a.VersionCode)},
+		{Bad: b.versionName != a.Version, Msg: fmt.Sprintf("versionName %q, want %q", b.versionName, a.Version)},
+		{Bad: !sameSet(b.nativeCode, a.ABIs), Msg: fmt.Sprintf("native-code %v, want %v", b.nativeCode, a.ABIs)},
+		{Bad: b.debuggable, Msg: "the APK is debuggable"},
 	} {
-		if c.bad {
-			problems = append(problems, c.msg)
+		if c.Bad {
+			problems = append(problems, c.Msg)
 		}
 	}
 	if len(problems) > 0 {
@@ -204,8 +208,8 @@ func (o releaseOptions) androidPlatform() string {
 
 func releaseAndroid(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert) (string, error) {
 	rep := newReleaseReport(a, o.androidPlatform())
-	rep.Android = &reportAndroid{SignerCertificateSHA256: cert.sha256, MinSDK: a.MinSDK, TargetSDK: a.TargetSDK}
-	rep.check("release key is not the debug key and has not expired", nil, "expires "+cert.expires.UTC().Format("2006-01-02"))
+	rep.Android = &report.ReportAndroid{SignerCertificateSHA256: cert.sha256, MinSDK: a.MinSDK, TargetSDK: a.TargetSDK}
+	rep.Check("release key is not the debug key and has not expired", nil, "expires "+cert.expires.UTC().Format("2006-01-02"))
 	var primary string
 	if o.apk {
 		apk, err := releaseAndroidAPK(r, sdk, a, o, out, in, cert, rep)
@@ -223,32 +227,32 @@ func releaseAndroid(r *runner, sdk androidSDK, a app, o releaseOptions, out stri
 			primary = aab
 		}
 	}
-	rep.notRun("ARM64 hardware launch", "install the APK on an owner test phone")
+	rep.NotRun("ARM64 hardware launch", "install the APK on an owner test phone")
 	if o.aab {
-		rep.notRun("Play Console internal-track upload and pre-launch review", "owner uploads manually; gofastr-native never uploads")
+		rep.NotRun("Play Console internal-track upload and pre-launch review", "owner uploads manually; gofastr-native never uploads")
 	}
-	if err := r.do("write "+reportName, func() error {
-		rep.printChecks(r.out)
-		return rep.write(out, time.Now())
+	if err := r.do("write "+report.ReportName, func() error {
+		rep.PrintChecks(r.out)
+		return rep.Write(out, time.Now())
 	}); err != nil {
 		return "", err
 	}
 	return primary, nil
 }
 
-func moveVerifiedArtifact(r *runner, label, src, dst string, rep *releaseReport) (string, error) {
+func moveVerifiedArtifact(r *runner, label, src, dst string, rep *report.ReleaseReport) (string, error) {
 	if err := r.do("move the verified "+label+" to "+dst, func() error {
 		if err := os.Rename(src, dst); err != nil {
 			return err
 		}
-		return rep.addArtifact(dst)
+		return rep.AddArtifact(dst)
 	}); err != nil {
 		return "", err
 	}
 	return dst, nil
 }
 
-func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert, rep *releaseReport) (string, error) {
+func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, cert keystoreCert, rep *report.ReleaseReport) (string, error) {
 	dir := filepath.Join(in.work, "android")
 	base, unsigned, aligned, signed := filepath.Join(dir, "base.apk"), filepath.Join(dir, "unsigned.apk"), filepath.Join(dir, "aligned.apk"), filepath.Join(dir, "signed.apk")
 	if err := r.run("link the manifest into a base APK", sdk.tool("aapt2"), aapt2LinkArgs(sdk, a, in.manifest, base, in.resourceArgs, false)...); err != nil {
@@ -280,9 +284,9 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		if err := r.run("check zip and 16 KiB page alignment", sdk.tool("zipalign"), "-c", "-P", "16", "-v", "4", signed); err != nil {
 			return "", err
 		}
-		rep.check("zipalign -c -P 16 4", nil, "")
+		rep.Check("zipalign -c -P 16 4", nil, "")
 	} else {
-		rep.notRun("zipalign -c -P 16 4", "build-tools "+filepath.Base(sdk.buildTools)+" predates -P; install build-tools 35 or newer")
+		rep.NotRun("zipalign -c -P 16 4", "build-tools "+filepath.Base(sdk.buildTools)+" predates -P; install build-tools 35 or newer")
 	}
 	verify, err := r.output("verify the APK signature", "", sdk.tool("apksigner"), "verify", "--print-certs", "-Werr", signed)
 	if err != nil {
@@ -293,7 +297,7 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 			return "", fmt.Errorf("apksigner reports signer digests %v, want the release key %s; apksigner printed:\n%s", digests, cert.sha256, verify)
 		}
 	}
-	rep.check("apksigner verify --print-certs -Werr; signer is the release key", nil, "")
+	rep.Check("apksigner verify --print-certs -Werr; signer is the release key", nil, "")
 	dump, err := r.output("read the APK's package, version, ABIs and debuggable flag", "", sdk.tool("aapt2"), "dump", "badging", signed)
 	if err != nil {
 		return "", err
@@ -307,11 +311,11 @@ func releaseAndroidAPK(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 			rep.Android.TargetSDK, _ = strconv.Atoi(b.targetSDK)
 		}
 	}
-	rep.check("aapt2 badging: package, versionCode, versionName, native-code, not debuggable", nil, strings.Join(a.ABIs, ","))
+	rep.Check("aapt2 badging: package, versionCode, versionName, native-code, not debuggable", nil, strings.Join(a.ABIs, ","))
 	return moveVerifiedArtifact(r, "APK", signed, filepath.Join(out, a.Exe+".apk"), rep)
 }
 
-func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, rep *releaseReport) (string, error) {
+func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out string, in androidReleaseInputs, rep *report.ReleaseReport) (string, error) {
 	dir := filepath.Join(in.work, "android")
 	java, jarsigner := jdkTool("java"), jdkTool("jarsigner")
 	if java == "" || jarsigner == "" {
@@ -330,7 +334,7 @@ func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 		return "", err
 	}
 	if err := r.do("write BundleConfig.json (uncompressed, 16 KiB-aligned native libraries)", func() error {
-		return writeOwnerOnly(config, []byte(bundleConfigJSON))
+		return projectfs.WriteOwnerOnly(config, []byte(bundleConfigJSON))
 	}); err != nil {
 		return "", err
 	}
@@ -358,11 +362,11 @@ func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 	if !r.dryRun && !strings.Contains(verified, "jar verified.") {
 		return "", fmt.Errorf("jarsigner -verify did not report \"jar verified.\":\n%s", verified)
 	}
-	rep.check("jarsigner -verify", nil, "")
+	rep.Check("jarsigner -verify", nil, "")
 	if err := r.run("validate the bundle", java, append(bt, "validate", "--bundle="+signed)...); err != nil {
 		return "", err
 	}
-	rep.check("bundletool validate", nil, "")
+	rep.Check("bundletool validate", nil, "")
 	dumped, err := r.output("read the bundle config", "", java, append(bt, "dump", "config", "--bundle="+signed)...)
 	if err != nil {
 		return "", err
@@ -370,14 +374,14 @@ func releaseAndroidAAB(r *runner, sdk androidSDK, a app, o releaseOptions, out s
 	if !r.dryRun && !strings.Contains(dumped, "PAGE_ALIGNMENT_16K") {
 		return "", errors.New("bundletool dump config shows no PAGE_ALIGNMENT_16K: this bundletool ignored the 16 KiB native-library alignment")
 	}
-	rep.check("bundle config keeps PAGE_ALIGNMENT_16K", nil, "")
+	rep.Check("bundle config keeps PAGE_ALIGNMENT_16K", nil, "")
 	return moveVerifiedArtifact(r, "bundle", signed, filepath.Join(out, a.Exe+".aab"), rep)
 }
 
 const bundleConfigJSON = `{"optimizations":{"uncompressNativeLibraries":{"enabled":true,"alignment":"PAGE_ALIGNMENT_16K"}}}` + "\n"
 
 func localBundleAPK(r *runner, o releaseOptions, aab string) (string, error) {
-	java := firstNonEmpty(jdkTool("java"), "java")
+	java := cmdflags.FirstNonEmpty(jdkTool("java"), "java")
 	dir := filepath.Join(filepath.Dir(aab), "work", "android")
 	apks, apk := filepath.Join(dir, "universal.apks"), filepath.Join(dir, "universal.apk")
 	if err := r.do("clear the previous universal APK set", func() error { return removeIfExists(apks) }); err != nil {

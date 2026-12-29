@@ -18,6 +18,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/devwatch"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/projectfs"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/report"
 	"github.com/DonaldMurillo/gofastr-native/internal/devicekit"
 )
 
@@ -33,6 +37,7 @@ func repoRoot(t *testing.T) string {
 func runInit(t *testing.T, args ...string) (int, string, string) {
 	return runCommand(t, initCommand, args...)
 }
+
 func runDev(t *testing.T, args ...string) (int, string, string) {
 	return runCommand(t, devCommand, args...)
 }
@@ -49,19 +54,19 @@ func fakeAndroidSDK(t *testing.T) (sdk, jdk string) {
 	}
 	for _, p := range []string{
 		filepath.Join(sdk, "build-tools", "35.0.0", bat("d8")),
-		filepath.Join(sdk, "build-tools", "35.0.0", executableName("aapt2")),
-		filepath.Join(sdk, "build-tools", "35.0.0", executableName("zipalign")),
+		filepath.Join(sdk, "build-tools", "35.0.0", projectfs.ExecutableName("aapt2")),
+		filepath.Join(sdk, "build-tools", "35.0.0", projectfs.ExecutableName("zipalign")),
 		filepath.Join(sdk, "build-tools", "35.0.0", bat("apksigner")),
 		filepath.Join(sdk, "platforms", "android-35", "android.jar"),
 		filepath.Join(sdk, "ndk", "27.2.12479018", "source.properties"),
-		filepath.Join(sdk, "platform-tools", executableName("adb")),
-		filepath.Join(sdk, "emulator", executableName("emulator")),
-		filepath.Join(jdk, "bin", executableName("javac")),
-		filepath.Join(jdk, "bin", executableName("keytool")),
+		filepath.Join(sdk, "platform-tools", projectfs.ExecutableName("adb")),
+		filepath.Join(sdk, "emulator", projectfs.ExecutableName("emulator")),
+		filepath.Join(jdk, "bin", projectfs.ExecutableName("javac")),
+		filepath.Join(jdk, "bin", projectfs.ExecutableName("keytool")),
 	} {
 		testWriteFile(t, p, nil, 0o700)
 	}
-	for k, v := range map[string]string{"ANDROID_HOME": sdk, "ANDROID_SDK_ROOT": "", "ANDROID_NDK_HOME": "", "JAVA_HOME": jdk, bundletoolEnv: ""} {
+	for k, v := range map[string]string{"ANDROID_HOME": sdk, "ANDROID_SDK_ROOT": "", "ANDROID_NDK_HOME": "", "JAVA_HOME": jdk, report.BundletoolEnv: ""} {
 		t.Setenv(k, v)
 	}
 	return sdk, jdk
@@ -156,7 +161,7 @@ func provisioningFixture(expiry, application, team, device string) []byte {
 type fakeTree struct {
 	t       *testing.T
 	clock   time.Time
-	files   map[string]stamp
+	files   map[string]devwatch.Stamp
 	tick    func(now time.Duration)
 	start   time.Time
 	cancel  context.CancelFunc
@@ -170,22 +175,22 @@ func newFakeTree(t *testing.T) (*fakeTree, context.Context) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	start := time.Unix(1_000_000, 0)
-	return &fakeTree{t: t, clock: start, start: start, files: map[string]stamp{"a.go": {size: 1}}, cancel: cancel, limit: 10 * time.Second}, ctx
+	return &fakeTree{t: t, clock: start, start: start, files: map[string]devwatch.Stamp{"a.go": {Size: 1}}, cancel: cancel, limit: 10 * time.Second}, ctx
 }
 
 func (f *fakeTree) touch(path string) {
 	f.edits++
 	s := f.files[path]
-	s.size++
-	s.mod = f.clock.UnixNano()
+	s.Size++
+	s.Mod = f.clock.UnixNano()
 	f.files[path] = s
 }
 
-func (f *fakeTree) loop(out *bytes.Buffer, poll, settle time.Duration) *devLoop {
-	return &devLoop{
-		poll: poll, settle: settle, maxSettle: devMaxSettle, out: out,
-		now: func() time.Time { return f.clock },
-		sleep: func(ctx context.Context, d time.Duration) error {
+func (f *fakeTree) loop(out *bytes.Buffer, poll, settle time.Duration) *devwatch.DevLoop {
+	return &devwatch.DevLoop{
+		Poll: poll, Settle: settle, MaxSettle: devMaxSettle, Out: out,
+		Now: func() time.Time { return f.clock },
+		Sleep: func(ctx context.Context, d time.Duration) error {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -199,14 +204,14 @@ func (f *fakeTree) loop(out *bytes.Buffer, poll, settle time.Duration) *devLoop 
 			}
 			return nil
 		},
-		scan: func() map[string]stamp {
-			cp := make(map[string]stamp, len(f.files))
+		Scan: func() map[string]devwatch.Stamp {
+			cp := make(map[string]devwatch.Stamp, len(f.files))
 			for k, v := range f.files {
 				cp[k] = v
 			}
 			return cp
 		},
-		build: func(ctx context.Context) error {
+		Build: func(ctx context.Context) error {
 			f.builds = append(f.builds, f.clock.Sub(f.start))
 			if f.onBuild != nil {
 				return f.onBuild(len(f.builds))
@@ -283,8 +288,8 @@ func TestDevLoopBuildsWithinTheSettleCapUnderConstantChanges(t *testing.T) {
 
 func TestDevLoopStopsOnErrStopDevAndCancellation(t *testing.T) {
 	f, ctx := newFakeTree(t)
-	f.onBuild = func(int) error { return errStopDev }
-	if err := f.loop(&bytes.Buffer{}, 10*time.Millisecond, 0).Run(ctx); !errors.Is(err, errStopDev) {
+	f.onBuild = func(int) error { return devwatch.ErrStopDev }
+	if err := f.loop(&bytes.Buffer{}, 10*time.Millisecond, 0).Run(ctx); !errors.Is(err, devwatch.ErrStopDev) {
 		t.Fatalf("want errStopDev, got %v", err)
 	}
 	f, ctx = newFakeTree(t)
@@ -297,15 +302,15 @@ func TestDevLoopStopsOnErrStopDevAndCancellation(t *testing.T) {
 func TestRebaseKeepsEditsMadeDuringTheBuild(t *testing.T) {
 	dir, modDir := t.TempDir(), t.TempDir()
 	mustWrite(t, filepath.Join(dir, "a.go"), "package a")
-	old := watchSet{dirs: []string{dir}}
-	base := old.fingerprint()
+	old := devwatch.WatchSet{Dirs: []string{dir}}
+	base := old.Fingerprint()
 	mustWrite(t, filepath.Join(dir, "a.go"), "package a // edited")
 	mustWrite(t, filepath.Join(dir, "b.go"), "package a")
-	next := watchSet{dirs: []string{dir}, files: []string{filepath.Join(modDir, "go.mod")}}
+	next := devwatch.WatchSet{Dirs: []string{dir}, Files: []string{filepath.Join(modDir, "go.mod")}}
 	mustWrite(t, filepath.Join(modDir, "go.mod"), "module a")
-	adjusted := rebase(base, old, next)
-	changed := strings.Join(changedPaths(adjusted, next.fingerprint(), 10), " ")
-	if sameFingerprint(adjusted, next.fingerprint()) || !strings.Contains(changed, "a.go") || !strings.Contains(changed, "b.go") || strings.Contains(changed, "go.mod") {
+	adjusted := devwatch.Rebase(base, old, next)
+	changed := strings.Join(devwatch.ChangedPaths(adjusted, next.Fingerprint(), 10), " ")
+	if devwatch.SameFingerprint(adjusted, next.Fingerprint()) || !strings.Contains(changed, "a.go") || !strings.Contains(changed, "b.go") || strings.Contains(changed, "go.mod") {
 		t.Fatalf("changed after rebase: %s", changed)
 	}
 }
@@ -449,14 +454,14 @@ func TestDeviceProvisioningGate(t *testing.T) {
 		{"wrong-device", "2027-11-05T12:00:00Z", "TEAM.dev.example.test", "TEAM", "another-udid", []devicekit.Device{readyDevice()}, false},
 		{"no-usable-device", "2027-11-05T12:00:00Z", "TEAM.dev.example.test", "TEAM", "test-udid", nil, false},
 	} {
-		if _, err := inspectProvisioning(provisioningFixture(sc.exp, sc.app, sc.team, sc.dev), "dev.example.test", "TEAM", sc.devices, now); (err == nil) != sc.ok {
+		if _, err := provision.InspectProvisioning(provisioningFixture(sc.exp, sc.app, sc.team, sc.dev), "dev.example.test", "TEAM", sc.devices, now); (err == nil) != sc.ok {
 			t.Fatalf("%s: %v", sc.name, err)
 		}
 	}
-	if _, err := inspectProvisioning([]byte(`<plist><array/></plist>`), "app", "TEAM", nil, now); err == nil {
+	if _, err := provision.InspectProvisioning([]byte(`<plist><array/></plist>`), "app", "TEAM", nil, now); err == nil {
 		t.Fatal("invalid profile accepted")
 	}
-	if signatureTeam("TeamIdentifier=not set\n") != "" || signatureTeam("TeamIdentifier=TEAM\n") != "TEAM" {
+	if provision.SignatureTeam("TeamIdentifier=not set\n") != "" || provision.SignatureTeam("TeamIdentifier=TEAM\n") != "TEAM" {
 		t.Fatal("signatureTeam failed")
 	}
 }
@@ -710,16 +715,16 @@ func TestInitScaffoldBuildsAndTests(t *testing.T) {
 		return false
 	}
 	for _, want := range []string{filepath.Join(evaluated, "screens"), filepath.Join(evaluated, "gfnhello"), filepath.Join(repoRoot(t), "nativeui")} {
-		if !has(set.dirs, want) {
-			t.Errorf("watch set lacks %s: %v", want, set.dirs)
+		if !has(set.Dirs, want) {
+			t.Errorf("watch set lacks %s: %v", want, set.Dirs)
 		}
 	}
-	if !has(set.files, filepath.Join(evaluated, "go.mod")) {
-		t.Errorf("watch set lacks go.mod: %v", set.files)
+	if !has(set.Files, filepath.Join(evaluated, "go.mod")) {
+		t.Errorf("watch set lacks go.mod: %v", set.Files)
 	}
 	cache, _ := exec.Command("go", "env", "GOMODCACHE").Output()
-	for _, dir := range set.dirs {
-		if pathWithin(strings.TrimSpace(string(cache)), dir) || strings.Contains(dir, string(filepath.Separator)+"dist") {
+	for _, dir := range set.Dirs {
+		if devwatch.PathWithin(strings.TrimSpace(string(cache)), dir) || strings.Contains(dir, string(filepath.Separator)+"dist") {
 			t.Errorf("watch set includes %s", dir)
 		}
 	}
@@ -731,9 +736,9 @@ func TestDoctorReleaseToolsNeverFailADebugSetup(t *testing.T) {
 	if code, out, _ := runDoctor(t, "javac 17.0.9", doctorOptions{platform: "android-emu", goos: "windows"}); code != 0 || !strings.Contains(out, "[warn] jarsigner") || !strings.Contains(out, "[info] bundletool: not configured") {
 		t.Fatalf("code %d\n%s", code, out)
 	}
-	testWriteFile(t, filepath.Join(jdk, "bin", executableName("jarsigner")), nil, 0o700)
-	t.Setenv(bundletoolEnv, filepath.Join(jdk, "missing-bundletool.jar"))
-	if code, out, _ := runDoctor(t, "javac 17.0.9", doctorOptions{platform: "android-emu", goos: "windows"}); code != 1 || !strings.Contains(out, "[info] jarsigner") || !strings.Contains(out, "[MISS] "+bundletoolEnv+" names a file") {
+	testWriteFile(t, filepath.Join(jdk, "bin", projectfs.ExecutableName("jarsigner")), nil, 0o700)
+	t.Setenv(report.BundletoolEnv, filepath.Join(jdk, "missing-bundletool.jar"))
+	if code, out, _ := runDoctor(t, "javac 17.0.9", doctorOptions{platform: "android-emu", goos: "windows"}); code != 1 || !strings.Contains(out, "[info] jarsigner") || !strings.Contains(out, "[MISS] "+report.BundletoolEnv+" names a file") {
 		t.Fatalf("missing bundletool: code %d\n%s", code, out)
 	}
 }
@@ -775,7 +780,7 @@ func TestDoctorStartsNoADBServerWithoutDevices(t *testing.T) {
 	fakeAndroidSDK(t)
 	_, out, probe := runDoctor(t, "javac 17.0.9", doctorOptions{platform: "android-emu", goos: "windows"})
 	for _, call := range probe.calls {
-		if strings.HasPrefix(call, executableName("adb")) {
+		if strings.HasPrefix(call, projectfs.ExecutableName("adb")) {
 			t.Errorf("doctor ran %q without --devices", call)
 		}
 	}

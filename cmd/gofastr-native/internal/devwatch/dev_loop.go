@@ -1,4 +1,4 @@
-package main
+package devwatch
 
 import (
 	"context"
@@ -11,7 +11,7 @@ import (
 
 // errStopDev ends the loop for a condition a rebuild cannot fix, such as
 // a signing mismatch that requires restoring a key or changing the app ID.
-var errStopDev = errors.New("dev stopped")
+var ErrStopDev = errors.New("dev stopped")
 
 // devLoop schedules rebuilds. It has no file system, clock, or process
 // access of its own, so the coalescing rules are tested with fakes:
@@ -23,45 +23,45 @@ var errStopDev = errors.New("dev stopped")
 //     number of edits during that build cause exactly one follow-up build;
 //   - nothing interrupts a running build except ctx (Ctrl+C);
 //   - a failed iteration is reported and the loop keeps watching.
-type devLoop struct {
-	poll, settle, maxSettle time.Duration
-	now                     func() time.Time
-	sleep                   func(context.Context, time.Duration) error
-	scan                    func() map[string]stamp
+type DevLoop struct {
+	Poll, Settle, MaxSettle time.Duration
+	Now                     func() time.Time
+	Sleep                   func(context.Context, time.Duration) error
+	Scan                    func() map[string]Stamp
 	// build runs one iteration. Its error is printed, except errStopDev,
 	// which ends the loop.
-	build func(context.Context) error
+	Build func(context.Context) error
 	// refresh, if set, recomputes the watch set after an iteration and
 	// carries the build-start snapshot over to it.
-	refresh func(base map[string]stamp) map[string]stamp
-	out     io.Writer
+	Refresh func(base map[string]Stamp) map[string]Stamp
+	Out     io.Writer
 }
 
-func (l *devLoop) Run(ctx context.Context) error {
-	base := l.scan()
+func (l *DevLoop) Run(ctx context.Context) error {
+	base := l.Scan()
 	if err := l.iterate(ctx, &base); err != nil {
 		return err
 	}
 	for {
-		current := l.scan()
-		if sameFingerprint(current, base) {
-			if err := l.sleep(ctx, l.poll); err != nil {
+		current := l.Scan()
+		if SameFingerprint(current, base) {
+			if err := l.Sleep(ctx, l.Poll); err != nil {
 				return err
 			}
 			continue
 		}
-		start := l.now()
+		start := l.Now()
 		quietSince, last := start, current
-		for l.now().Sub(quietSince) < l.settle && l.now().Sub(start) < l.maxSettle {
-			if err := l.sleep(ctx, l.poll); err != nil {
+		for l.Now().Sub(quietSince) < l.Settle && l.Now().Sub(start) < l.MaxSettle {
+			if err := l.Sleep(ctx, l.Poll); err != nil {
 				return err
 			}
-			if next := l.scan(); !sameFingerprint(next, last) {
-				last, quietSince = next, l.now()
+			if next := l.Scan(); !SameFingerprint(next, last) {
+				last, quietSince = next, l.Now()
 			}
 		}
-		next := l.scan()
-		fmt.Fprintf(l.out, "\nchanged: %s\n", strings.Join(changedPaths(base, next, 5), ", "))
+		next := l.Scan()
+		fmt.Fprintf(l.Out, "\nchanged: %s\n", strings.Join(ChangedPaths(base, next, 5), ", "))
 		base = next
 		if err := l.iterate(ctx, &base); err != nil {
 			return err
@@ -69,25 +69,25 @@ func (l *devLoop) Run(ctx context.Context) error {
 	}
 }
 
-func (l *devLoop) iterate(ctx context.Context, base *map[string]stamp) error {
-	err := l.build(ctx)
+func (l *DevLoop) iterate(ctx context.Context, base *map[string]Stamp) error {
+	err := l.Build(ctx)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	if errors.Is(err, errStopDev) {
+	if errors.Is(err, ErrStopDev) {
 		return err
 	}
 	if err != nil {
-		fmt.Fprintf(l.out, "\n%v\n", err)
+		fmt.Fprintf(l.Out, "\n%v\n", err)
 	}
-	if l.refresh != nil {
-		*base = l.refresh(*base)
+	if l.Refresh != nil {
+		*base = l.Refresh(*base)
 	}
-	fmt.Fprintln(l.out, "\nwatching for changes (Ctrl+C stops)")
+	fmt.Fprintln(l.Out, "\nwatching for changes (Ctrl+C stops)")
 	return nil
 }
 
-func sleepContext(ctx context.Context, d time.Duration) error {
+func SleepContext(ctx context.Context, d time.Duration) error {
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {

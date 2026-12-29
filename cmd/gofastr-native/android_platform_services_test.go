@@ -19,6 +19,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
 	"github.com/DonaldMurillo/gofastr-native/device/iap"
 	"github.com/DonaldMurillo/gofastr-native/device/nfc"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
@@ -26,11 +27,11 @@ import (
 
 func TestAndroidPasskeysRPIDFlag(t *testing.T) {
 	t.Parallel()
-	got, err := parseAndroidPasskeysRPIDs("example.com, auth.example.com, example.com, xn--bcher-kva.example")
+	got, err := androidcfg.ParseAndroidPasskeysRPIDs("example.com, auth.example.com, example.com, xn--bcher-kva.example")
 	if err != nil || !slices.Equal(got, []string{"example.com", "auth.example.com", "xn--bcher-kva.example"}) {
 		t.Fatalf("parseAndroidPasskeysRPIDs valid = %v, %v", got, err)
 	}
-	if empty, err := parseAndroidPasskeysRPIDs(""); err != nil || len(empty) != 0 {
+	if empty, err := androidcfg.ParseAndroidPasskeysRPIDs(""); err != nil || len(empty) != 0 {
 		t.Fatalf("parseAndroidPasskeysRPIDs empty = %v, %v", empty, err)
 	}
 	for _, invalid := range []string{
@@ -38,7 +39,7 @@ func TestAndroidPasskeysRPIDFlag(t *testing.T) {
 		"*.example.com", "https://example.com", "example.com/login", "example.com:443", "user@example.com", "Example.com",
 		".example.com", "example.com.", "-example.com", "example-.com", "example.com\n", "example.com\x00", "example.123", strings.Repeat("a", 64) + ".example.com",
 	} {
-		if _, err := parseAndroidPasskeysRPIDs(invalid); err == nil {
+		if _, err := androidcfg.ParseAndroidPasskeysRPIDs(invalid); err == nil {
 			t.Errorf("accepted invalid --android-passkeys-rp-id %q", invalid)
 		}
 	}
@@ -74,7 +75,7 @@ func TestAndroidPasskeysActivityOptIn(t *testing.T) {
 			a := nativeApp(t).forAndroid(34)
 			a.Renderer = tc.renderer
 			var err error
-			if a.AndroidPasskeysRPIDs, err = parseAndroidPasskeysRPIDs(tc.rpIDs); err != nil {
+			if a.AndroidPasskeysRPIDs, err = androidcfg.ParseAndroidPasskeysRPIDs(tc.rpIDs); err != nil {
 				t.Fatal(err)
 			}
 			activity := renderAndroidTemplate(t, "templates/android/MainActivity.java.tmpl", a)

@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/androidcfg"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/inspectcmd"
+	"github.com/DonaldMurillo/gofastr-native/cmd/gofastr-native/internal/provision"
 	"github.com/DonaldMurillo/gofastr-native/extension"
 )
 
@@ -32,12 +35,12 @@ func TestSignInWithAppleRequiresNativeIOSAndProvisionedEntitlement(t *testing.T)
 		t.Fatalf("validate failed: %v", err)
 	}
 	assertContainsAll(t, "Info.plist", string(renderAndroidTemplate(t, "templates/ios/Info.plist.tmpl", a)), "<key>GofastrSignInWithApple</key><true/>")
-	signed, f := entitlementSet{entSignInWithApple: []string{"Default"}}, newFakeProfile(a.ID)
-	if signed.allowedBy(parsedFake(t, f)) == nil {
+	signed, f := provision.EntitlementSet{provision.EntSignInWithApple: []string{"Default"}}, newFakeProfile(a.ID)
+	if signed.AllowedBy(parsedFake(t, f)) == nil {
 		t.Fatal("profile without Sign in with Apple granted entitlement")
 	}
 	f.appleSignIn = []string{"Default"}
-	must(t, signed.allowedBy(parsedFake(t, f)))
+	must(t, signed.AllowedBy(parsedFake(t, f)))
 }
 
 func TestDeviceFeaturesAreOptInAndValidatePlatformConfiguration(t *testing.T) {
@@ -129,9 +132,9 @@ func TestPushOptIn(t *testing.T) {
 		t.Fatal("native push accepted on WebView")
 	}
 	for _, env := range []string{"development", "production"} {
-		must(t, (entitlementSet{"aps-environment": env}).allowedBy(provisioningProfile{APSEnvironment: env}))
+		must(t, (provision.EntitlementSet{"aps-environment": env}).AllowedBy(provision.ProvisioningProfile{APSEnvironment: env}))
 	}
-	if (entitlementSet{"aps-environment": "development"}).allowedBy(provisioningProfile{}) == nil {
+	if (provision.EntitlementSet{"aps-environment": "development"}).AllowedBy(provision.ProvisioningProfile{}) == nil {
 		t.Fatal("ungranted APNs entitlement accepted")
 	}
 }
@@ -292,13 +295,13 @@ func TestAndroidAppLinkPackaging(t *testing.T) {
 }
 
 func TestAppLinkHostValidation(t *testing.T) {
-	if hosts, err := parseAppLinkHosts("links.example.org, xn--bcher-kva.example,links.example.org"); err != nil || !slices.Equal(hosts, []string{"links.example.org", "xn--bcher-kva.example"}) {
+	if hosts, err := androidcfg.ParseAppLinkHosts("links.example.org, xn--bcher-kva.example,links.example.org"); err != nil || !slices.Equal(hosts, []string{"links.example.org", "xn--bcher-kva.example"}) {
 		t.Fatalf("hosts = %v, %v", hosts, err)
 	}
 	for _, invalid := range []string{"HTTPS://example.org", "EXAMPLE.org", "*.example.org", "example.org.", "example.org:443",
 		"example.org/path", "example..org", "bad-.org", "user@example.org", `"injected.org`, "localhost", "127.0.0.1", "example.1org",
 		"example.org,", strings.Repeat("a", 64) + ".org"} {
-		if _, err := parseAppLinkHosts(invalid); err == nil {
+		if _, err := androidcfg.ParseAppLinkHosts(invalid); err == nil {
 			t.Errorf("accepted invalid host %q", invalid)
 		}
 	}
@@ -319,12 +322,12 @@ func TestIOSUniversalLinkPackaging(t *testing.T) {
 	a.URLScheme = "notes-demo"
 	for _, hosts := range [][]string{nil, {"links.example.org", "xn--bcher-kva.example"}} {
 		a.AppLinkHosts = hosts
-		ent := mustVal(parseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)))(t)
+		ent := mustVal(provision.ParseEntitlements(renderAndroidTemplate(t, "templates/ios/DeviceFeatures.entitlements.tmpl", a)))(t)
 		var want []string
 		for _, h := range hosts {
 			want = append(want, "applinks:"+h)
 		}
-		got, present := ent[entAssociatedDomains]
+		got, present := ent[provision.EntAssociatedDomains]
 		if domains, _ := got.([]string); !slices.Equal(domains, want) || present != (len(hosts) != 0) {
 			t.Fatalf("associated domains = %v, want %v", got, want)
 		}
@@ -348,10 +351,10 @@ func TestURLSchemeCLIValidation(t *testing.T) {
 }
 
 func TestInspectRecognizesOpenURLCapability(t *testing.T) {
-	if !slices.Contains(inspectCapabilities, "open-url/v1") {
+	if !slices.Contains(inspectcmd.InspectCapabilities, "open-url/v1") {
 		t.Fatal("inspect drops open-url capability")
 	}
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		want := ""
 		if slices.Contains([]string{"android", "android-webview", "uikit", "appkit", "win32", "gtk", "windows-gpu"}, p.Name) {
 			want = "available"
@@ -450,10 +453,10 @@ func TestLocationPlistAndReleaseReport(t *testing.T) {
 }
 
 func TestInspectRecognizesLocationCapability(t *testing.T) {
-	if !slices.Contains(inspectCapabilities, "location/v1") {
+	if !slices.Contains(inspectcmd.InspectCapabilities, "location/v1") {
 		t.Fatal("inspect drops location capability")
 	}
-	for _, p := range inspectProfiles() {
+	for _, p := range inspectcmd.InspectProfiles() {
 		if p.Caps["location/v1"] == "available" {
 			t.Fatal("default profile advertises opt-in location")
 		}
