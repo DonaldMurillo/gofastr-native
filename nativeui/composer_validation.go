@@ -101,36 +101,8 @@ func validateComposerTriggers(screen Screen, composer *Composer, actions map[str
 	seenPrefixes := make(map[string]bool, len(composer.Triggers))
 	totalItems := 0
 	for _, trig := range composer.Triggers {
-		if !validComposerTriggerPrefix(trig.Prefix) {
-			return fmt.Errorf("nativeui: invalid composer trigger prefix %q", trig.Prefix)
-		}
-		if seenPrefixes[trig.Prefix] {
-			return fmt.Errorf("nativeui: duplicate composer trigger prefix %q", trig.Prefix)
-		}
-		seenPrefixes[trig.Prefix] = true
-		if trig.Label != "" && !uitext.Plain(trig.Label, 64) {
-			return fmt.Errorf("nativeui: invalid composer trigger label for %q", trig.Prefix)
-		}
-		switch trig.Presentation {
-		case "", "popover", "sheet", "action":
-		default:
-			return fmt.Errorf("nativeui: unsupported composer trigger presentation %q for %q", trig.Presentation, trig.Prefix)
-		}
-		if trig.Presentation == "action" && trig.Action == "" {
-			return fmt.Errorf("nativeui: composer trigger %q with action presentation requires action", trig.Prefix)
-		}
-		if trig.Action != "" {
-			if err := validateComposerTriggerAction("action", trig.Action, screen, composer, actions); err != nil {
-				return err
-			}
-		}
-		if trig.QueryAction != "" {
-			if err := validateComposerTriggerAction("queryAction", trig.QueryAction, screen, composer, actions); err != nil {
-				return err
-			}
-		}
-		if len(trig.Items) > MaxComposerTriggerItems {
-			return fmt.Errorf("nativeui: composer trigger %q allows at most %d items", trig.Prefix, MaxComposerTriggerItems)
+		if err := validateComposerTrigger(screen, composer, actions, trig, seenPrefixes); err != nil {
+			return err
 		}
 		totalItems += len(trig.Items)
 		if totalItems > MaxComposerTotalTriggerItems {
@@ -142,44 +114,274 @@ func validateComposerTriggers(screen Screen, composer *Composer, actions map[str
 				return fmt.Errorf("nativeui: invalid or duplicate composer trigger item id %q on %q", item.ID, trig.Prefix)
 			}
 			seenItems[item.ID] = true
-			if strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, 128) {
-				return fmt.Errorf("nativeui: invalid composer trigger item label for %q", item.ID)
+			if err := validateTriggerItemLabel(item); err != nil {
+				return err
 			}
-			if item.Subtitle != "" && !uitext.Plain(item.Subtitle, 160) {
-				return fmt.Errorf("nativeui: invalid composer trigger item subtitle for %q", item.ID)
+			if err := validateTriggerItemAction(screen, composer, actions, item); err != nil {
+				return err
 			}
-			if item.Badge != "" && !uitext.Plain(item.Badge, 32) {
-				return fmt.Errorf("nativeui: invalid composer trigger item badge for %q", item.ID)
+		}
+	}
+	return nil
+}
+
+func validateComposerTrigger(screen Screen, composer *Composer, actions map[string]Handle, trig ComposerTrigger, seenPrefixes map[string]bool) error {
+	if !validComposerTriggerPrefix(trig.Prefix) {
+		return fmt.Errorf("nativeui: invalid composer trigger prefix %q", trig.Prefix)
+	}
+	if seenPrefixes[trig.Prefix] {
+		return fmt.Errorf("nativeui: duplicate composer trigger prefix %q", trig.Prefix)
+	}
+	seenPrefixes[trig.Prefix] = true
+	if trig.Label != "" && !uitext.Plain(trig.Label, 64) {
+		return fmt.Errorf("nativeui: invalid composer trigger label for %q", trig.Prefix)
+	}
+	switch trig.Presentation {
+	case "", "popover", "sheet", "action":
+	default:
+		return fmt.Errorf("nativeui: unsupported composer trigger presentation %q for %q", trig.Presentation, trig.Prefix)
+	}
+	if trig.Presentation == "action" && trig.Action == "" {
+		return fmt.Errorf("nativeui: composer trigger %q with action presentation requires action", trig.Prefix)
+	}
+	if trig.Action != "" {
+		if err := validateComposerTriggerAction("action", trig.Action, screen, composer, actions); err != nil {
+			return err
+		}
+	}
+	if trig.QueryAction != "" {
+		if err := validateComposerTriggerAction("queryAction", trig.QueryAction, screen, composer, actions); err != nil {
+			return err
+		}
+	}
+	if len(trig.Items) > MaxComposerTriggerItems {
+		return fmt.Errorf("nativeui: composer trigger %q allows at most %d items", trig.Prefix, MaxComposerTriggerItems)
+	}
+	return nil
+}
+
+func validateTriggerItemLabel(item ComposerTriggerItem) error {
+	if strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, 128) {
+		return fmt.Errorf("nativeui: invalid composer trigger item label for %q", item.ID)
+	}
+	if item.Subtitle != "" && !uitext.Plain(item.Subtitle, 160) {
+		return fmt.Errorf("nativeui: invalid composer trigger item subtitle for %q", item.ID)
+	}
+	if item.Badge != "" && !uitext.Plain(item.Badge, 32) {
+		return fmt.Errorf("nativeui: invalid composer trigger item badge for %q", item.ID)
+	}
+	if item.Icon != "" && knownIcon(item.Icon) == "" {
+		return fmt.Errorf("nativeui: unsupported icon %q on composer trigger item %q", item.Icon, item.ID)
+	}
+	if item.Tint != "" && !validHexColorRGB(item.Tint) {
+		return fmt.Errorf("nativeui: invalid tint %q on composer trigger item %q", item.Tint, item.ID)
+	}
+	if item.Keywords != "" && !uitext.Plain(item.Keywords, 160) {
+		return fmt.Errorf("nativeui: invalid composer trigger item keywords for %q", item.ID)
+	}
+	if item.InsertText != "" && !uitext.Multiline(item.InsertText, 512) {
+		return fmt.Errorf("nativeui: invalid composer trigger item insertText for %q", item.ID)
+	}
+	if item.TokenLabel != "" && (strings.TrimSpace(item.TokenLabel) == "" || !uitext.Plain(item.TokenLabel, 96)) {
+		return fmt.Errorf("nativeui: invalid composer trigger item tokenLabel for %q", item.ID)
+	}
+	return nil
+}
+
+func validateTriggerItemAction(screen Screen, composer *Composer, actions map[string]Handle, item ComposerTriggerItem) error {
+	if item.Action != "" {
+		if err := validateComposerTriggerAction("item action", item.Action, screen, composer, actions); err != nil {
+			return err
+		}
+	}
+	if len(item.Values) > 0 {
+		if err := validateActionValues(item.Values); err != nil {
+			return fmt.Errorf("nativeui: invalid composer trigger item values for %q: %w", item.ID, err)
+		}
+		for k, v := range item.Values {
+			if k == "row" || k == "_csrf" || k == "_gfw_selection" || !utf8.ValidString(v) {
+				return fmt.Errorf("nativeui: invalid composer trigger item value %q for %q", k, item.ID)
 			}
-			if item.Icon != "" && knownIcon(item.Icon) == "" {
-				return fmt.Errorf("nativeui: unsupported icon %q on composer trigger item %q", item.Icon, item.ID)
+		}
+	}
+	return nil
+}
+
+func validateComposerConfig(screen Screen, actions map[string]Handle) error {
+	composer := screen.Composer
+	if !behavior.SafeToken(composer.Action) || actions[composer.Action] == nil {
+		return definitionPart("composer", errors.New("nativeui: composer requires a declared route action"))
+	}
+	if !behavior.SafeToken(composer.ValueKey) || composer.ValueKey == "row" || composer.ValueKey == "_csrf" || composer.ValueKey == "_gfw_selection" || composer.ValueKey == ComposerEditValueKey {
+		return definitionPart("composer", errors.New("nativeui: invalid composer value key"))
+	}
+	if strings.TrimSpace(composer.SendLabel) == "" || !uitext.Plain(composer.SendLabel, 64) {
+		return definitionPart("composer", errors.New("nativeui: invalid composer send label"))
+	}
+	if composer.Placeholder != "" && !uitext.Plain(composer.Placeholder, 256) {
+		return definitionPart("composer", errors.New("nativeui: invalid composer placeholder"))
+	}
+	if composer.MaxLength < 0 || composer.MaxLength > MaxComposerLength {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer maxLength must be 0..%d", MaxComposerLength))
+	}
+	if screen.List != nil && composer.Action == screen.List.ReorderAction {
+		return definitionPart("composer", errors.New("nativeui: composer action cannot be the list reorder action"))
+	}
+	if screen.FileDropAction != "" && composer.Action == screen.FileDropAction {
+		return definitionPart("composer", errors.New("nativeui: composer action cannot be the file drop action"))
+	}
+	if len(composer.LeadingActions) > MaxComposerActions {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer leadingActions allows at most %d actions", MaxComposerActions))
+	}
+	if len(composer.TrailingActions) > MaxComposerActions {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer trailingActions allows at most %d actions", MaxComposerActions))
+	}
+	if err := validateComposerTriggers(screen, composer, actions); err != nil {
+		return definitionPart("composer", err)
+	}
+	if err := validateComposerEdit(composer); err != nil {
+		return definitionPart("composer", err)
+	}
+	return nil
+}
+
+func validateComposerActions(screen Screen, actions map[string]Handle) error {
+	composer := screen.Composer
+	triggerPrefixes := make(map[string]bool, len(composer.Triggers))
+	for _, trig := range composer.Triggers {
+		triggerPrefixes[trig.Prefix] = true
+	}
+	composerActionIDs := map[string]bool{composer.Action: true}
+	for _, list := range [][]ComposerAction{composer.LeadingActions, composer.TrailingActions} {
+		for _, act := range list {
+			if err := validateComposerAction(act, composerActionIDs); err != nil {
+				return err
 			}
-			if item.Tint != "" && !validHexColorRGB(item.Tint) {
-				return fmt.Errorf("nativeui: invalid tint %q on composer trigger item %q", item.Tint, item.ID)
+			if err := validateComposerMode(screen, actions, act, triggerPrefixes); err != nil {
+				return err
 			}
-			if item.Keywords != "" && !uitext.Plain(item.Keywords, 160) {
-				return fmt.Errorf("nativeui: invalid composer trigger item keywords for %q", item.ID)
-			}
-			if item.InsertText != "" && !uitext.Multiline(item.InsertText, 512) {
-				return fmt.Errorf("nativeui: invalid composer trigger item insertText for %q", item.ID)
-			}
-			if item.TokenLabel != "" && (strings.TrimSpace(item.TokenLabel) == "" || !uitext.Plain(item.TokenLabel, 96)) {
-				return fmt.Errorf("nativeui: invalid composer trigger item tokenLabel for %q", item.ID)
-			}
-			if item.Action != "" {
-				if err := validateComposerTriggerAction("item action", item.Action, screen, composer, actions); err != nil {
-					return err
-				}
-			}
-			if len(item.Values) > 0 {
-				if err := validateActionValues(item.Values); err != nil {
-					return fmt.Errorf("nativeui: invalid composer trigger item values for %q: %w", item.ID, err)
-				}
-				for k, v := range item.Values {
-					if k == "row" || k == "_csrf" || k == "_gfw_selection" || !utf8.ValidString(v) {
-						return fmt.Errorf("nativeui: invalid composer trigger item value %q for %q", k, item.ID)
-					}
-				}
+			composerActionIDs[act.ID] = true
+		}
+	}
+	return nil
+}
+
+func validateComposerAction(act ComposerAction, composerActionIDs map[string]bool) error {
+	if !behavior.SafeToken(act.ID) {
+		return definitionPart("composer", fmt.Errorf("nativeui: invalid composer action id %q", act.ID))
+	}
+	if composerActionIDs[act.ID] {
+		return definitionPart("composer", fmt.Errorf("nativeui: duplicate composer action %q", act.ID))
+	}
+	if strings.TrimSpace(act.Label) == "" || !uitext.Plain(act.Label, 64) {
+		return definitionPart("composer", fmt.Errorf("nativeui: invalid composer action label for %q", act.ID))
+	}
+	if act.Icon != "" && knownIcon(act.Icon) == "" {
+		return definitionPart("composer", fmt.Errorf("nativeui: unsupported icon %q on composer action %q", act.Icon, act.ID))
+	}
+	modeCount := 0
+	if act.Dictate != nil {
+		modeCount++
+	}
+	if act.ActivateTrigger != "" {
+		modeCount++
+	}
+	if len(act.Menu) > 0 {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer action %q may set at most one of dictate, activateTrigger, or menu", act.ID))
+	}
+	return nil
+}
+
+func validateComposerMode(screen Screen, actions map[string]Handle, act ComposerAction, triggerPrefixes map[string]bool) error {
+	switch {
+	case act.Dictate != nil:
+		policy := act.Dictate.Policy
+		if policy == "" {
+			policy = speech.PreferOnDevice
+		}
+		if err := (speech.Request{
+			Operation: speech.Recognize,
+			Policy:    policy,
+			Language:  act.Dictate.Language,
+		}).Validate(); err != nil {
+			return definitionPart("composer", fmt.Errorf("nativeui: invalid composer dictation on %q: %w", act.ID, err))
+		}
+	case act.ActivateTrigger != "":
+		if !triggerPrefixes[act.ActivateTrigger] {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer action %q references unknown trigger %q", act.ID, act.ActivateTrigger))
+		}
+	case len(act.Menu) > 0:
+		return validateComposerMenu(screen, actions, act, triggerPrefixes)
+	default:
+		if actions[act.ID] == nil {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer action %q requires a declared route action", act.ID))
+		}
+		if screen.List != nil && act.ID == screen.List.ReorderAction {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the list reorder action", act.ID))
+		}
+		if screen.FileDropAction != "" && act.ID == screen.FileDropAction {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer action %q cannot be the file drop action", act.ID))
+		}
+	}
+	return nil
+}
+
+func validateComposerMenu(screen Screen, actions map[string]Handle, act ComposerAction, triggerPrefixes map[string]bool) error {
+	if len(act.Menu) > MaxComposerMenuItems {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer action %q menu allows at most %d items", act.ID, MaxComposerMenuItems))
+	}
+	seenMenu := make(map[string]bool, len(act.Menu))
+	for _, item := range act.Menu {
+		if !behavior.SafeToken(item.ID) || seenMenu[item.ID] {
+			return definitionPart("composer", fmt.Errorf("nativeui: invalid or duplicate composer menu item id %q on %q", item.ID, act.ID))
+		}
+		seenMenu[item.ID] = true
+		if strings.TrimSpace(item.Label) == "" || !uitext.Plain(item.Label, 64) {
+			return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item label for %q", item.ID))
+		}
+		if item.Icon != "" && knownIcon(item.Icon) == "" {
+			return definitionPart("composer", fmt.Errorf("nativeui: unsupported icon %q on composer menu item %q", item.Icon, item.ID))
+		}
+		if err := validateComposerMenuItem(screen, actions, item, triggerPrefixes); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateComposerMenuItem(screen Screen, actions map[string]Handle, item ComposerMenuItem, triggerPrefixes map[string]bool) error {
+	hasAction := item.Action != ""
+	hasTrigger := item.ActivateTrigger != ""
+	if hasAction == hasTrigger {
+		return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q must set either action or activateTrigger", item.ID))
+	}
+	if hasAction {
+		if err := validateComposerTriggerAction("menu item action", item.Action, screen, screen.Composer, actions); err != nil {
+			return definitionPart("composer", err)
+		}
+		return validateComposerMenuValues(item)
+	} else {
+		if !triggerPrefixes[item.ActivateTrigger] {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q references unknown trigger %q", item.ID, item.ActivateTrigger))
+		}
+		if len(item.Values) > 0 {
+			return definitionPart("composer", fmt.Errorf("nativeui: composer menu item %q with activateTrigger cannot set values", item.ID))
+		}
+	}
+	return nil
+}
+
+func validateComposerMenuValues(item ComposerMenuItem) error {
+	if len(item.Values) > 0 {
+		if err := validateActionValues(item.Values); err != nil {
+			return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item values for %q: %w", item.ID, err))
+		}
+		for k, v := range item.Values {
+			if k == "row" || k == "_csrf" || k == "_gfw_selection" || !utf8.ValidString(v) {
+				return definitionPart("composer", fmt.Errorf("nativeui: invalid composer menu item value %q for %q", k, item.ID))
 			}
 		}
 	}
