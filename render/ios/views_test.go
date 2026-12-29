@@ -1430,11 +1430,16 @@ enum ViewPrimitiveChecks {
         // The first row that starts in view moves to the end, then the next one to the top: the rows that did not move stay.
         let after = top("m47")
         precondition(top("m45") >= 0 && top("m45") < 50, "m45 is the first row that starts in view: \(top("m45"))")
-        reader.reconcile(thread(21, tall: 30, order: Array(21...60).filter { $0 != 45 } + [45]), components: [])
+        var moved: [Int] = Array(21...60)
+        moved.removeAll { $0 == 45 }
+        moved.append(45)
+        reader.reconcile(thread(21, tall: 30, order: moved), components: [])
         reader.layoutIfNeeded()
         precondition(abs(top("m47") - after) < 0.5, "a row that moved to the end must not take the reader along: \(top("m47")) from \(after)")
         precondition(top("m44") >= 0 && top("m44") < 50, "m44 is now the first row that starts in view: \(top("m44"))")
-        reader.reconcile(thread(21, tall: 30, order: [44] + Array(21...60).filter { $0 != 44 && $0 != 45 } + [45]), components: [])
+        moved.removeAll { $0 == 44 }
+        moved.insert(44, at: 0)
+        reader.reconcile(thread(21, tall: 30, order: moved), components: [])
         reader.layoutIfNeeded()
         precondition(abs(top("m47") - after) < 0.5, "a row that moved to the top must not take the reader along: \(top("m47")) from \(after)")
         // Rows removed below leave no blank space under the last one.

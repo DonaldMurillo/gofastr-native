@@ -393,6 +393,10 @@ final class BoardBackend {
             if action == "slow" { precondition(release.wait(timeout: .now() + 12) == .success, "the fixture did not release the slow action") }
             return #"{"version":1,"revision":0,"response":{"version":1}}"#
         case "refresh-view":
+            if actions.contains("find") {
+                return Self.screen.replacingOccurrences(of: #""title":"Board","#, with: #""title":"Board","scrollTo":{"id":"card-b"},"#)
+                    .replacingOccurrences(of: #""viewRevision":1"#, with: #""changed":true,"viewRevision":2"#)
+            }
             return #"{"version":1,"changed":false,"viewRevision":1}"#
         default:
             return #"{"version":1}"#
@@ -403,7 +407,7 @@ final class BoardBackend {
             #"{"id":"card-\#($0)","kind":"box","accessibilityLabel":"\#($0)","style":{"height":40},"gestures":{"draggable":{"payload":"\#($0)","moveLabel":"Move card"}}}"#
         }.joined(separator: ",")
         return #"""
-        {"version":1,"instance":"board","viewRevision":1,"screen":{"route":"/board","title":"Board","actions":[{"id":"slow","label":"Slow"}],
+        {"version":1,"instance":"board","viewRevision":1,"screen":{"route":"/board","title":"Board","actions":[{"id":"slow","label":"Slow"},{"id":"find","label":"Find"}],
          "view":{"id":"column","kind":"vstack","accessibilityLabel":"To do","gestures":{"dropTarget":{"action":"move","positions":{"containerId":"cards","beforeLabel":"Before"}}},
           "children":[{"id":"cards","kind":"vstack","children":[\#(cards)]}]}}}
         """#
@@ -498,6 +502,27 @@ enum ComposerChecks {
         backend.finishSlow()
         settle()
         precondition(backend.actions == ["move", "slow"], "the waiting move must not reach Go: \(backend.actions)")
+        controller.viewWillDisappear(false)
+        controller.viewDidDisappear(false)
+        try checkScrollTargetAlone(decoder)
+    }
+    /// A refresh that changes only ScrollTo asks for the layout pass that applies it.
+    static func checkScrollTargetAlone(_ decoder: JSONDecoder) throws {
+        let backend = BoardBackend()
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/board" }, render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }, command: backend.command))
+        var connected = false
+        host.connect(MobileHelloNegotiation(capabilities: ["view/v1": "available", "view-patch/v1": "available"], operations: [:])) { _ in connected = true }
+        wait("The board backend did not connect") { connected }
+        let reply = try decoder.decode(MobileReply.self, from: Data(BoardBackend.screen.utf8))
+        let controller = NativeScreenController(reply.screen!, host: host, reply: reply)
+        controller.loadViewIfNeeded()
+        controller.viewWillAppear(false)
+        controller.viewDidAppear(false)
+        settle()
+        controller.view.layoutIfNeeded()
+        precondition(!controller.view.layer.needsLayout(), "the board must be laid out first")
+        controller.perform("find")
+        wait("a new ScrollTo must ask for a layout pass") { backend.count("refresh-view") >= 1 && controller.view.layer.needsLayout() }
         controller.viewWillDisappear(false)
         controller.viewDidDisappear(false)
     }
