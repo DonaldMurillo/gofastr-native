@@ -485,6 +485,16 @@ func (t *Transfer) SettleMultiImport(id string) bool {
 	return true
 }
 
+// ReadExportChunk supplies the buffer for bindings that cannot fill a caller's slice.
+func ReadExportChunk(id string) ([]byte, error) {
+	data := make([]byte, ChunkSize)
+	n, err := ReadExport(id, data)
+	if err != nil {
+		return nil, err
+	}
+	return data[:n], nil
+}
+
 // ReadExport fills a buffer supplied by the host. Zero bytes with no error
 // means the source reached EOF and closed successfully.
 func ReadExport(id string, data []byte) (int, error) {

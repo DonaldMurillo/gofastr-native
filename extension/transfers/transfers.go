@@ -21,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/DonaldMurillo/gofastr-native/extension"
+	"github.com/DonaldMurillo/gofastr-native/extension/internal/service"
 )
 
 //go:embed gofastr-native.extension.json GofastrTransfers.java TransferPolicy.java GofastrTransfers.swift
@@ -523,31 +524,5 @@ func decodeRequest(operation extension.ServiceOperation) (Request, error) {
 // Definition returns the compiled extension definition with embedded native
 // adapter sources and authoritative Go request/result validation callbacks.
 func Definition() extension.Definition {
-	content, err := assets.ReadFile(extension.ManifestName)
-	if err != nil {
-		panic(err)
-	}
-	manifest, err := extension.ParseManifest(content)
-	if err != nil {
-		panic(err)
-	}
-	return extension.Definition{
-		Manifest: manifest,
-		Assets:   assets,
-		ValidateService: func(operation extension.ServiceOperation) error {
-			_, err := decodeRequest(operation)
-			return err
-		},
-		AcceptService: func(operation extension.ServiceOperation, result string) error {
-			req, err := decodeRequest(operation)
-			if err != nil {
-				return err
-			}
-			res, err := DecodeResult(result)
-			if err != nil {
-				return err
-			}
-			return req.Accept(res)
-		},
-	}
+	return service.Definition(assets, decodeRequest, DecodeResult)
 }

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -15,9 +14,9 @@ import (
 	"github.com/DonaldMurillo/gofastr-native/extension/media"
 	"github.com/DonaldMurillo/gofastr-native/internal/filebridge"
 	"github.com/DonaldMurillo/gofastr-native/nativeui"
+	"github.com/DonaldMurillo/gofastr-native/render/internal/appdata"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/winhost"
 	"github.com/DonaldMurillo/gofastr-native/render/internal/wintray"
-	"github.com/DonaldMurillo/gofastr-native/render/internal/xdg"
 	"github.com/DonaldMurillo/gofastr-native/render/nativeframe"
 )
 
@@ -154,25 +153,7 @@ func (w *screens) runWindow(ctx context.Context, run func(context.Context, func(
 // Linux, the same directory the GTK renderer uses, and the user
 // configuration directory elsewhere.
 func ScreensDataDir(id string) (string, error) {
-	if id == "" || id != filepath.Base(id) || id == "." || id == ".." {
-		return "", fmt.Errorf("desktop: app ID %q is not a directory name", id)
-	}
-	if runtime.GOOS == "linux" {
-		dir, err := xdg.DataDir(id)
-		if err != nil {
-			return "", fmt.Errorf("desktop: %w", err)
-		}
-		return dir, nil
-	}
-	base := os.Getenv("LOCALAPPDATA")
-	if runtime.GOOS != "windows" || base == "" {
-		var err error
-		if base, err = os.UserConfigDir(); err != nil {
-			return "", err
-		}
-	}
-	dir := filepath.Join(base, id)
-	return dir, os.MkdirAll(dir, 0o700)
+	return appdata.Dir("desktop", id)
 }
 
 // screens draws a nativeframe.Controller's frames with desktop nodes. Its

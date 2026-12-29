@@ -38,26 +38,7 @@ const RendererName = "gtk"
 // and presentations modal dialogs. Screens can show progress bars, and
 // the controller watches a live list's data and reads it again when it
 // changes.
-var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, FileDrop: true, Capabilities: map[nativeui.Capability]nativeui.Support{
-	nativeui.CapabilitySecondaryWindows: nativeui.SupportAvailable,
-	nativeui.CapabilityNavigation:       nativeui.SupportAvailable,
-	nativeui.CapabilityEditor:           nativeui.SupportAvailable,
-	nativeui.CapabilityDrafts:           nativeui.SupportAvailable,
-	nativeui.CapabilityAnnouncement:     nativeui.SupportAvailable,
-	nativeui.CapabilityPresentation:     nativeui.SupportAvailable,
-	nativeui.CapabilitySheets:           nativeui.SupportAvailable,
-	nativeui.CapabilityFiles:            nativeui.SupportAvailable,
-	nativeui.CapabilityLive:             nativeui.SupportAvailable,
-	nativeui.CapabilityNumberField:      nativeui.SupportAvailable,
-	nativeui.CapabilitySecureTextField:  nativeui.SupportAvailable,
-	nativeui.CapabilitySlider:           nativeui.SupportAvailable,
-	nativeui.CapabilityProgress:         nativeui.SupportAvailable,
-	nativeui.CapabilityGrid:             nativeui.SupportAvailable,
-	nativeui.CapabilityRichText:         nativeui.SupportAvailable,
-	nativeui.CapabilityTable:            nativeui.SupportAvailable,
-	nativeui.CapabilitySectionedList:    nativeui.SupportAvailable,
-	nativeui.CapabilityListReorder:      nativeui.SupportAvailable,
-}}
+var renderer = nativeframe.Renderer{Name: RendererName, Label: "GTK", MediaComponent: media.Name, FileDrop: true, Capabilities: nativeframe.DesktopCapabilities()}
 
 // rendererFor returns the renderer declaration with files/v1 included only
 // when a native file chooser binding is available.
