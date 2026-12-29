@@ -4751,7 +4751,7 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
     private weak var watchedScroll: UIScrollView?
     private var scrollWatches: [NSKeyValueObservation] = []
     private var caretWasShown = false
-    /// Whether some of the table cell being edited was on screen after the last scroll.
+    /// Whether some of the table cell being edited was on screen after the reader last scrolled or typed in it.
     private var cellWasShown = false
     private var isKeepingCaret = false
     private var renderedCustomActions: [GofastrBlockToolbarAction] = []
@@ -4825,15 +4825,21 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
         tableViews.values.lazy.compactMap { $0.editingField() }.first
     }
 
+    /// Only the reader's own scroll leaves the cell. A rotation or a shorter
+    /// page also moves the offset, and the cell must come back after those.
     private func noteCell() {
-        guard let scroll = enclosingScrollView(), let cell = editedCell() else { return cellWasShown = false }
-        cellWasShown = cell.convert(cell.bounds, to: scroll).intersects(scroll.bounds.inset(by: scroll.adjustedContentInset))
+        guard let scroll = enclosingScrollView(), let cell = editedCell(),
+              scroll.isTracking || scroll.isDragging || scroll.isDecelerating else { return }
+        let place = cell.convert(cell.bounds, to: scroll)
+        let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
+        cellWasShown = place.maxY > visible.minY && place.minY < visible.maxY
     }
 
     /// Shows the table cell being edited. The system scrolls only the nearest
     /// scroll view, which for a cell is the table's own and goes sideways.
     private func scrollCellIntoView() {
         guard !disposed, let scroll = enclosingScrollView(), let cell = editedCell() else { return }
+        cellWasShown = true
         scroll.window?.layoutIfNeeded()
         let place = cell.convert(cell.bounds, to: scroll)
         let visible = scroll.bounds.inset(by: scroll.adjustedContentInset)
@@ -5614,7 +5620,6 @@ private final class GofastrBlockEditorController: NSObject, MobileComponentExten
                 DispatchQueue.main.async { [weak self] in
                     self?.watchCaret()
                     self?.scrollCellIntoView()
-                    self?.noteCell()
                 }
             }
             view.onBlur = { [weak self] in self?.showWaitingText() }
