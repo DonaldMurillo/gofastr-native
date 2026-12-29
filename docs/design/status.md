@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- [Chord Harp](../../examples/chordharp/README.md#phone) mounts the instrument
+  in a declarative screen with local playing tips. Android and UIKit share
+  generated bindings, adaptive control geometry and multi-touch chord handling.
+  Android exposes rhythm, tempo and latch actions to TalkBack. Physical device
+  playback and screen reader checks for this revision are **NOT RUN**.
+
 - UIKit tabs can set [`Tab.HideBarOnPush`](../../render/ios/docs/components.md#tabs-restoration-and-pending-policy)
   to hide the tab bar below the root. Mounted UIKit tests cover nested pushes,
   popping back, replacing a stack and the unchanged default on a second tab.
