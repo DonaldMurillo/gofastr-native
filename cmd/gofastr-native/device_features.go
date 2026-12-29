@@ -28,6 +28,7 @@ func validateDeviceFeatures(a app, platform string) error {
 		{a.PictureInPicture, "--picture-in-picture"},
 		{a.ARCoreAAR != "", "--arcore-aar"},
 		{a.BluetoothLE, "--bluetooth-le"},
+		{a.AndroidLocalNetwork, "--android-local-network"},
 		{a.AndroidNFC, "--android-nfc"},
 		{a.AndroidSteps, "--android-steps"},
 		{a.Contacts, "--contacts"},

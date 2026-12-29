@@ -676,13 +676,13 @@ func TestNativeHostRunHints(t *testing.T) {
 func TestAndroidTargetAPI(t *testing.T) {
 	sdk := t.TempDir()
 	t.Setenv("ANDROID_HOME", sdk)
-	for _, version := range []string{"35", "37"} {
+	for _, version := range []string{"35", "37.0", "37.1", "37.2-beta1", "37.2-ext25"} {
 		must(t, os.MkdirAll(filepath.Join(sdk, "platforms", "android-"+version), 0755))
 		must(t, os.WriteFile(filepath.Join(sdk, "platforms", "android-"+version, "android.jar"), nil, 0600))
 	}
 	platform, err := findAndroidSDK(true)
 	must(t, err)
-	if platform.api != 37 {
+	if platform.api != 37 || filepath.Base(filepath.Dir(platform.androidJar)) != "android-37.1" {
 		t.Fatal(platform.api)
 	}
 	for _, tc := range []struct{ platform, flag, target string }{

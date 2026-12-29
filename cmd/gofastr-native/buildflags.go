@@ -20,6 +20,7 @@ type buildFlags struct {
 	fs                        *flag.FlagSet
 	networkStatus             *bool
 	bluetoothLE               *bool
+	androidLocalNetwork       *bool
 	androidTargetAPI          *int
 	androidNFC                *bool
 	androidSteps              *bool
@@ -70,6 +71,7 @@ func registerBuildFlags(fs *flag.FlagSet) *buildFlags {
 		iosPasskeysRPID:           iosPasskeys,
 		networkStatus:             fs.Bool("network-status", false, "enable Android network status queries"),
 		bluetoothLE:               fs.Bool("bluetooth-le", false, "enable foreground Bluetooth LE discovery and GATT on native Android 12+"),
+		androidLocalNetwork:       fs.Bool("android-local-network", false, "enable local network permission requests on native Android"),
 		androidTargetAPI:          fs.Int("android-target-api", defaultAndroidTargetAPI, "Android target SDK version"),
 		androidNFC:                fs.Bool("android-nfc", false, "enable foreground NFC NDEF tag reading and writing on native Android"),
 		androidSteps:              fs.Bool("android-steps", false, "enable opt-in foreground step counter sensor on native Android"),
@@ -140,7 +142,7 @@ func (f *buildFlags) given(name string) bool {
 }
 
 var doctorRejectedBuildRunDevFlags = []string{
-	"android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
+	"android-local-network", "android-target-api", "arcore-aar", "android-document-scan", "android-background-audio", "android-screen-share", "picture-in-picture", "contacts",
 	"android-health-rationale", "app-link-hosts", "android-oauth-redirect-uri", "android-passkeys-rp-id",
 	"ios-passkeys-rp-id", "android-background-jobs", "android-geofences", "android-background-location", "android-steps",
 }
@@ -350,6 +352,7 @@ func (f *buildFlags) resolveApp(r *runner, stderr io.Writer) (app, int) {
 	}
 	a.Contacts, a.HostTemplate, a.Icon = *f.contacts, *f.hostTemplate, *f.icon
 	a.IOSPrivacyManifest, a.IOSNonExemptEncryption, a.NotificationAreaIcon = *f.iosPrivacyManifest, *f.iosNonExemptEncryption, *f.notifyIcon
+	a.AndroidLocalNetwork = *f.androidLocalNetwork
 	a.TargetSDK = *f.androidTargetAPI
 	a.Renderer, a.DebugTrace = *f.renderer, *f.debugTrace
 	a.CameraUsage, a.PhotoLibraryUsage = strings.TrimSpace(*f.cameraUsage), strings.TrimSpace(*f.photoLibraryUsage)

@@ -84,6 +84,7 @@ type app struct {
 	CameraUsage, MicrophoneUsage, SpeechUsage, URLScheme     string
 	AppLinkHosts                                             []string
 	ReceiveShares, SecureStorage, NetworkStatus, BluetoothLE bool
+	AndroidLocalNetwork                                      bool
 	AndroidNFC, AndroidSteps, Calendar, Location, Widgets    bool
 	SignInWithApple, Push, AndroidGeofences                  bool
 	AndroidBackgroundLocation, Contacts                      bool

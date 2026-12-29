@@ -67,7 +67,11 @@ if res.Status == nativeui.EffectCompleted {
 ## Android adapter and lifecycle
 
 `gofastr-native.extension.json` declares `android.permission.INTERNET` and
-`android.permission.ACCESS_NETWORK_STATE`.
+`android.permission.ACCESS_NETWORK_STATE`. For targets at API 37 or later
+the build also includes its `android.permission.ACCESS_LOCAL_NETWORK` declaration.
+On Android 17 and later these targets request access before discovery or
+advertising. Denial returns `denied`. Leaving the screen while the prompt is
+open cancels the operation. Stopping an advertisement never prompts.
 
 - **Capability discovery**: checks `Context.NSD_SERVICE` availability and
   reports operations `discover`, `advertise`, and `stop-advertise` under

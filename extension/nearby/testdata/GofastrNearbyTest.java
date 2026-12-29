@@ -19,6 +19,7 @@ public final class GofastrNearbyTest {
 
     public static void main(String[] args) throws Exception {
         switch (args[0]) {
+            case "local-access": localAccess(); break;
             case "queued-cancel": queuedCancel(); break;
             case "stop-confirmation": stopConfirmation(); break;
             case "async-stop-failure": asyncStopFailure(); break;
@@ -30,6 +31,42 @@ public final class GofastrNearbyTest {
             case "screen-departure": screenDeparture(); break;
             default: throw new AssertionError(args[0]);
         }
+    }
+
+    private static void localAccess() throws Exception {
+        android.os.Build.VERSION.SDK_INT = 37;
+        GofastrNearby adapter = new GofastrNearby();
+        Host host = new Host();
+        Extensions.PermissionReturn screen = new Extensions.PermissionReturn();
+        Extensions.ForegroundScope owner = new Extensions.ForegroundScope(screen);
+        screen.resume(owner);
+        List<JSONObject> scan = perform(adapter, host, owner, discover());
+        check(host.nsd().discoveryStarts == 0, "discovery before grant");
+        owner.end();
+        host.answer(false);
+        check(scan.isEmpty(), "settled before resuming");
+        owner = new Extensions.ForegroundScope(screen);
+        screen.resume(owner);
+        status(scan, "denied");
+        List<JSONObject> ad = perform(adapter, host, owner, advertise());
+        endScope(owner);
+        host.answer(true);
+        screen.depart();
+        status(ad, "cancelled");
+        check(host.nsd().registrationStarts == 0, "advertised after departure");
+        screen = new Extensions.PermissionReturn();
+        owner = new Extensions.ForegroundScope(screen);
+        screen.resume(owner);
+        perform(adapter, host, owner, discover());
+        owner.end();
+        host.answer(true);
+        check(host.nsd().discoveryStarts == 0, "started while paused");
+        screen.resume(new Extensions.ForegroundScope(screen));
+        check(host.nsd().discoveryStarts == 1, "grant did not start discovery");
+        Host legacy = new Host();
+        legacy.activity.targetSdkVersion = 36;
+        perform(new GofastrNearby(), legacy, newScope(), discover());
+        check(legacy.nsd().discoveryStarts == 1 && legacy.pending == null, "legacy target prompted");
     }
 
     private static void queuedCancel() throws Exception {
@@ -262,6 +299,16 @@ public final class GofastrNearbyTest {
         final ArrayDeque<Runnable> main = new ArrayDeque<>();
         final Map<Runnable, Long> timers = new LinkedHashMap<>();
 
+        Consumer<Map<String, Boolean>> pending;
+        @Override public void requestExtensionPermissions(String[] names, Consumer<Map<String, Boolean>> done) {
+            check(names.length == 1 && names[0].equals("android.permission.ACCESS_LOCAL_NETWORK"), "wrong permission");
+            pending = done;
+        }
+        void answer(boolean granted) {
+            Consumer<Map<String, Boolean>> done = pending;
+            pending = null;
+            done.accept(Map.of("android.permission.ACCESS_LOCAL_NETWORK", granted));
+        }
         @Override public Activity activity() { return activity; }
         @Override public void post(Runnable task) { main.add(task); }
         @Override public void postDelayed(Runnable task, long delayMillis) { timers.put(task, delayMillis); }

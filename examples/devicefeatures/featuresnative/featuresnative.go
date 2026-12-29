@@ -239,6 +239,8 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 				if request.Service.KeepAwake.Enabled {
 					message = "Keep-awake requested."
 				}
+			case result.Network != nil && result.Network.LocalAccessGranted:
+				message = "Local network access granted."
 			case result.Network != nil:
 				message = networkMessage(*result.Network)
 			case result.DeviceInfo != nil:
@@ -334,10 +336,18 @@ func newApp(observations *deviceObservations) (*nativeui.App, error) {
 	networkRoute := nativeui.Route{
 		Path: "/features/network",
 		Screen: func(ctx context.Context, _ nativeui.Request) (nativeui.Screen, error) {
-			return nativeui.Screen{Title: "Network status", Text: observations.text(ctx),
-				Actions: []nativeui.Action{{ID: "status", Label: "Check network status", Primary: true}}}, nil
+			screen := nativeui.Screen{Title: "Network status", Text: observations.text(ctx)}
+			contract, _ := nativeui.RendererContract(ctx)
+			if contract.OperationSupport(nativeui.CapabilityNetwork, network.RequestLocalAccess) == nativeui.SupportAvailable {
+				screen.Actions = append(screen.Actions, nativeui.Action{ID: "local-access", Label: "Request local network access", Primary: true})
+			}
+			if len(screen.Actions) == 0 || contract.OperationSupport(nativeui.CapabilityNetwork, network.Status) == nativeui.SupportAvailable {
+				screen.Actions = append(screen.Actions, nativeui.Action{ID: "status", Label: "Check network status", Primary: len(screen.Actions) == 0})
+			}
+			return screen, nil
 		},
-		Actions:  map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}})},
+		Actions: map[string]nativeui.Handle{"status": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.Status}}),
+			"local-access": service(nativeui.ServiceRequest{Network: &network.Request{Operation: network.RequestLocalAccess}})},
 		Services: map[string]nativeui.ServiceRespond{"device": respond},
 	}
 	localeRoute := nativeui.Route{

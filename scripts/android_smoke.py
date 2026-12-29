@@ -302,6 +302,22 @@ def contacts_smoke(a):
     a.check("Contact picker Back cancellation retains selection and allows reopening")
 
 
+def local_network_smoke(a: Android):
+    api = int(a.adb("shell", "getprop", "ro.build.version.sdk"))
+    assert api >= 37, api
+    a.adb("shell", "am", "start", "-W", "-n", a.package + "/.MainActivity")
+    a.tap("native.row.network")
+    a.tap("native.action.local-access")
+    a.tap("com.android.permissioncontroller:id/permission_deny_button")
+    a.find("Device result: denied. Local network access was denied.")
+    a.check("A denied local network request returns to Go")
+    a.tap("native.action.local-access")
+    a.tap("com.android.permissioncontroller:id/permission_allow_button")
+    a.find("Local network access granted.")
+    a.check("Local network access granted after a new explicit action")
+    a.summary()
+
+
 def deviceinfo_smoke(a: Android):
     a.adb("shell", "am", "start", "-W", "-n", a.package + "/.MainActivity")
     a.tap("native.row.device")
@@ -335,16 +351,21 @@ if __name__ == "__main__":
     parser.add_argument("--package", default="dev.gofastr.androidqa")
     parser.add_argument("--out", default="dist/android-acceptance")
     parser.add_argument("--services", action="store_true", help="Also test SAF, photos, recording, sharing and reminder status.")
+    parser.add_argument("--local-network", action="store_true", help="Test Android 17 local network permission in devicefeatures.")
     parser.add_argument("--deviceinfo", action="store_true", help="Test device snapshots in the devicefeatures app instead of Notes.")
     parser.add_argument("--contacts", action="store_true", help="Test Gallery contacts instead of Notes (use the Gallery package).")
     args = parser.parse_args()
+    if args.local_network and (args.deviceinfo or args.services or args.contacts):
+        parser.error("--local-network runs on its own")
     if args.deviceinfo and args.services:
         parser.error("--deviceinfo and --services target different apps")
     if args.contacts and (args.deviceinfo or args.services):
         parser.error("--contacts targets Gallery, a different app")
     android = Android(args.serial, args.package, args.out)
     try:
-        if args.deviceinfo:
+        if args.local_network:
+            local_network_smoke(android)
+        elif args.deviceinfo:
             deviceinfo_smoke(android)
         elif args.contacts:
             contacts_smoke(android)

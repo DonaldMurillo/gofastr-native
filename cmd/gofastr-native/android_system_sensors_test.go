@@ -231,6 +231,7 @@ const androidWindowActivityCommon = `    final class Frame { boolean retired; vo
     final KeepAwake keepAwake = new KeepAwake();
     private final PdfPreviewCoordinator pdfPreviews = new PdfPreviewCoordinator();
     private Extensions.ForegroundScope extensionScope;
+    private Extensions.PermissionReturn permissionReturn;
     void cancelRefresh() {} void stopWatch() {} void checkpoint(Frame f, Object d) {} void lockProtectedFrames() {}
     static void check(boolean ok, String m) { if (!ok) throw new AssertionError(m); }
 `

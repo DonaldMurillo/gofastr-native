@@ -98,48 +98,6 @@ func JavaArgs(args ...string) []string {
 	return out
 }
 
-// FindAndroidJar locates the highest installed Android SDK platform android.jar
-// with API level >= minAPI.
-func FindAndroidJar(minAPI int) (string, int) {
-	var roots []string
-	for _, env := range []string{"ANDROID_SDK_ROOT", "ANDROID_HOME"} {
-		if value := strings.TrimSpace(os.Getenv(env)); value != "" {
-			roots = append(roots, value)
-		}
-	}
-	if local := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); local != "" {
-		roots = append(roots, filepath.Join(local, "Android", "Sdk"))
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		roots = append(roots,
-			filepath.Join(home, "Library", "Android", "sdk"),
-			filepath.Join(home, "Android", "Sdk"),
-			filepath.Join(home, "AppData", "Local", "Android", "Sdk"),
-		)
-	}
-	bestJar, bestAPI := "", 0
-	for _, root := range roots {
-		entries, err := os.ReadDir(filepath.Join(root, "platforms"))
-		if err != nil {
-			continue
-		}
-		for _, entry := range entries {
-			if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "android-") {
-				continue
-			}
-			api, err := strconv.Atoi(strings.TrimPrefix(entry.Name(), "android-"))
-			if err != nil || api < minAPI || api <= bestAPI {
-				continue
-			}
-			jar := filepath.Join(root, "platforms", entry.Name(), "android.jar")
-			if info, err := os.Stat(jar); err == nil && !info.IsDir() {
-				bestJar, bestAPI = jar, api
-			}
-		}
-	}
-	return bestJar, bestAPI
-}
-
 // PrecompiledRenderer holds a cached compilation of render/android/*.java
 // against a specific Android SDK platform jar.
 type PrecompiledRenderer struct {

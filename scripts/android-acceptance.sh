@@ -3,12 +3,27 @@
 set -euo pipefail
 : "${ANDROID_HOME:?missing Android SDK}"
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-image='system-images;android-35;google_apis;x86_64'
-sdkmanager "$image" 'platforms;android-35' 'build-tools;35.0.0' emulator
+api=35
+pkg=./examples/notes/notesnative
+apk=Notesnative.apk
+flags=(--microphone-usage 'Record private voice notes.' --url-scheme notes-demo)
+smoke=()
+case "${ANDROID_SUITE:-standard}" in
+  standard) ;;
+  android-services) smoke=(--services) ;;
+  android-local-network)
+    api=37.0
+    pkg=./examples/devicefeatures/featuresnative
+    apk=Featuresnative.apk
+    flags=(--android-target-api 37 --android-local-network)
+    smoke=(--local-network)
+    ;;
+  *) echo 'Unknown Android acceptance suite' >&2; exit 2 ;;
+esac
+image="system-images;android-$api;google_apis;x86_64"
+sdkmanager "$image" "platforms;android-$api" 'build-tools;35.0.0' emulator
 go run ./cmd/gofastr-native build --platform android-emu --renderer native \
-  --pkg ./examples/notes/notesnative --id dev.gofastr.androidqa \
-  --microphone-usage 'Record private voice notes.' --url-scheme notes-demo \
-  --out dist/android-acceptance/app
+  --pkg "$pkg" --id dev.gofastr.androidqa "${flags[@]}" --out dist/android-acceptance/app
 
 sudo chgrp "$(id -gn)" /dev/kvm
 sudo chmod g+rw /dev/kvm
@@ -24,8 +39,8 @@ for ((i=0; i<150; i++)); do
   kill -0 "$pid"
   if [[ $(adb -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r') == 1 ]]; then
     adb -s "$serial" shell input keyevent 82
-    adb -s "$serial" install dist/android-acceptance/app/Notesnative.apk
-    python3 scripts/android_smoke.py --serial "$serial" --out dist/android-acceptance/results
+    adb -s "$serial" install dist/android-acceptance/app/"$apk"
+    python3 scripts/android_smoke.py --serial "$serial" --out dist/android-acceptance/results "${smoke[@]}"
     exit 0
   fi
   sleep 2

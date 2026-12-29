@@ -1212,3 +1212,18 @@ func TestNotificationAttachmentCompleteReplayAndPendingInvariants(t *testing.T) 
 		}
 	})
 }
+
+func TestLocalAccessAdmission(t *testing.T) {
+	req := &ServiceRequest{ID: "device", Network: &network.Request{Operation: network.RequestLocalAccess}}
+	var runtime Runtime
+	for _, tc := range []struct{ renderer, op, resolves, want string }{
+		{"android", network.RequestLocalAccess, "", ""}, {"android", network.Status, "", "unsupported"},
+		{"uikit", network.RequestLocalAccess, "", "unsupported"}, {"android", network.RequestLocalAccess, "pending", "invalid_request"},
+	} {
+		session := &runtimeSession{contract: Contract{Renderer: tc.renderer, Capabilities: map[Capability]Support{CapabilityNetwork: SupportAvailable}, Operations: map[Capability][]string{CapabilityNetwork: {tc.op}}}}
+		failure := runtime.checkServiceAdmission(session, &runtimeAction{resolves: tc.resolves}, req)
+		if (failure == nil) != (tc.want == "") || failure != nil && failure.Code != tc.want {
+			t.Errorf("%+v: %+v", tc, failure)
+		}
+	}
+}

@@ -14,8 +14,8 @@ func TestAndroidAppEventWiring(t *testing.T) {
 	activity, services := readAndroidSource(t, "GofastrActivity.java"), readAndroidSource(t, "Services.java")
 	hello := androidJavaSection(t, activity, "Map<String,String> caps =", "JSONObject reply = connect(caps, operations);")
 	assertContainsAll(t, "hello", hello,
-		`"deviceinfo", "lifecycle"`, `if(networkStatusEnabled())caps.put("network/v1", "available");`,
-		`if (networkStatusEnabled()) operations.put("network/v1", Arrays.asList("status", "observe"));`,
+		`"deviceinfo", "lifecycle"`, `if(networkStatusEnabled() || localNetworkEnabled())caps.put("network/v1", "available");`,
+		`if (networkStatusEnabled()) Collections.addAll(networkOperations, "status", "observe");`, `if (localNetworkEnabled()) networkOperations.add("request-local-access");`,
 		`operations.put("deviceinfo/v1", ThermalStatus.available(this)`,
 		`? Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale", "thermal", "observe-thermal")`,
 		`: Arrays.asList("info", "battery", "locale", "observe-battery", "observe-locale"));`)

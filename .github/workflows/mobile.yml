@@ -1,6 +1,12 @@
 name: Mobile acceptance
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Mobile acceptance suite
+        type: choice
+        options: [standard, android-services, android-local-network]
+        default: standard
   schedule:
     - cron: '17 7 * * 2'
 
@@ -20,10 +26,13 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Build Notes and exercise native controls
+      - name: Exercise native controls on Android
+        env:
+          ANDROID_SUITE: ${{ inputs.suite }}
         run: bash scripts/android-acceptance.sh
 
   ios:
+    if: github.event_name == 'schedule' || inputs.suite == 'standard'
     runs-on: macos-latest
     timeout-minutes: 50
     steps:

@@ -241,6 +241,7 @@ func manifestPackage(manifest []byte) (string, error) {
 func androidHostPermissions(a app) map[string]bool {
 	seen := map[string]bool{
 		"android.permission.INTERNET": true, "android.permission.POST_NOTIFICATIONS": true, "android.permission.RECEIVE_BOOT_COMPLETED": true,
+		"android.permission.ACCESS_LOCAL_NETWORK": a.AndroidLocalNetwork && a.TargetSDK >= 37,
 		"android.permission.ACCESS_NETWORK_STATE": a.NetworkStatus,
 		"android.permission.RECORD_AUDIO":         a.MicrophoneUsage != "",
 		"android.permission.USE_BIOMETRIC":        a.SecureStorage && a.BiometricUsage != "",

@@ -812,3 +812,29 @@ func TestExtensionDiscoveryDryRunDoesNotReadOrWrite(t *testing.T) {
 		t.Fatalf("dry-run: %v", err)
 	}
 }
+
+func TestLocalNetworkManifest(t *testing.T) {
+	const perm = "android.permission.ACCESS_LOCAL_NETWORK"
+	for _, tc := range []struct {
+		target       int
+		flag, nearby bool
+		count        int
+	}{
+		{36, true, true, 0}, {37, false, false, 0}, {37, true, false, 1}, {37, false, true, 1}, {37, true, true, 1},
+	} {
+		a := nativeApp(t).forAndroid(tc.target)
+		a.AndroidLocalNetwork = tc.flag
+		if tc.nearby {
+			a.Extensions = []compiledExtension{{manifest: extension.Manifest{Name: "gofastr.nearby/v1", Android: &extension.Android{Permissions: []string{perm}}}}}
+		}
+		manifest := renderAndroidTemplate(t, "templates/android/AndroidManifest.xml.tmpl", a)
+		if got := bytes.Count(manifest, []byte(perm)); got != tc.count {
+			t.Errorf("%+v: permission count %d", tc, got)
+		}
+	}
+	a := resolveBuildApp(t, "--platform", "android", "--renderer", "native", "--pkg", notesPkg, "--android-local-network")
+	if !a.AndroidLocalNetwork {
+		t.Fatal("local network flag was ignored")
+	}
+	assertCLI(t, 2, "requires Android and --renderer native", "build", "--platform", "android", "--pkg", notesPkg, "--renderer", "webview", "--android-local-network", "--dry-run")
+}

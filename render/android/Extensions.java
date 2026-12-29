@@ -98,12 +98,52 @@ public final class Extensions {
                      Consumer<JSONObject> result) throws Exception;
     }
 
+    // A system permission prompt can end the foreground scope without
+    // retiring its screen. Only the same visible screen may resume the task.
+    static final class PermissionReturn {
+        private ForegroundScope current;
+        private Consumer<ForegroundScope> pending;
+        private boolean departed;
+
+        void resume(ForegroundScope scope) {
+            if (departed) return;
+            current = scope;
+            Consumer<ForegroundScope> callback = pending;
+            pending = null;
+            if (callback != null) callback.accept(scope);
+        }
+
+        void depart() {
+            departed = true;
+            current = null;
+            Consumer<ForegroundScope> callback = pending;
+            pending = null;
+            if (callback != null) callback.accept(null);
+        }
+
+        void deliver(Consumer<ForegroundScope> callback) {
+            if (departed) callback.accept(null);
+            else if (current != null && current.isActive()) callback.accept(current);
+            else if (pending == null) pending = callback;
+            else callback.accept(null);
+        }
+    }
+
     /** Foreground ownership of one screen. All methods run on main. */
     public static final class ForegroundScope {
         private final List<Runnable> listeners = new ArrayList<>();
         private boolean active = true;
 
-        ForegroundScope() {}
+        private final PermissionReturn permissionReturn;
+
+        ForegroundScope() { this(null); }
+        ForegroundScope(PermissionReturn permissionReturn) { this.permissionReturn = permissionReturn; }
+
+        /** Deliver a permission answer when the requesting screen regains the foreground, or null on departure. */
+        public void afterPermission(Consumer<ForegroundScope> callback) {
+            if (permissionReturn == null) callback.accept(active ? this : null);
+            else permissionReturn.deliver(callback);
+        }
 
         public boolean isActive() { return active; }
 
