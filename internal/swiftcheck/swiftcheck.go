@@ -22,6 +22,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/cachelock"
 )
 
 const (
@@ -438,7 +440,7 @@ func Prepare(ctx context.Context, t *testing.T, spec BaseSpec) (*Precompiled, er
 	}
 	sdkMu.Unlock()
 
-	unlock, err := lockFile(ctx, filepath.Join(objectsRoot, key+".lock"))
+	unlock, err := cachelock.Acquire(ctx, filepath.Join(objectsRoot, key+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock Swift object cache: %w", err)
 	}

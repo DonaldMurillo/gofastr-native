@@ -125,7 +125,6 @@ nativeui/components.go fieldValueError 47
 nativeui/components.go submittedComponents 39
 nativeui/components.go validateFields 67
 nativeui/components.go validateList 77
-nativeui/composer_validation.go validateComposerTriggers 91
 nativeui/files.go validateFiles 34
 nativeui/inspect.go Outline 49
 nativeui/media_controls_events.go (*AppEvents).handleMediaControls 31
@@ -148,7 +147,6 @@ nativeui/runtime_refresh.go (*Runtime).refreshScreen 57
 nativeui/runtime_services.go (*Runtime).checkServiceAdmission 188
 nativeui/runtime_services.go (*Runtime).presentService 37
 nativeui/runtime_services.go (*Runtime).serviceResult 95
-nativeui/screen_validation.go validateScreen 319
 nativeui/services.go (ServiceRequest).accept 51
 nativeui/table.go validateTable 32
 nativeui/view_gesture_validation.go validateViewGestures 220

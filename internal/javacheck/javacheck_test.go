@@ -3,11 +3,15 @@ package javacheck
 import (
 	"archive/zip"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"github.com/DonaldMurillo/gofastr-native/internal/cachelock"
 )
 
 func mustErr(tb testing.TB, err error) {
@@ -156,4 +160,29 @@ func TestPrepareRendererCacheKeyCoversSourcesAndInvalidates(t *testing.T) {
 	err = pre1.compileExtras(ctx, dupOut, nil, dupExt)
 	mustErrIf(t, err == nil, "compileExtras did not reject duplicate ViewTree class")
 	mustErrIf(t, !strings.Contains(err.Error(), "duplicate class") || !strings.Contains(err.Error(), "dev.gofastr.nativeui.ViewTree"), "unexpected duplicate class error: %v", err)
+}
+
+func TestCompilerCacheExclusion(t *testing.T) {
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows", "freebsd", "netbsd", "openbsd", "dragonfly":
+	default:
+		t.Skip("no file locking on this platform")
+	}
+	path := filepath.Join(t.TempDir(), "entry.lock")
+	release, err := cachelock.Acquire(t.Context(), path)
+	mustErr(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	second, err := cachelock.Acquire(ctx, path)
+	release()
+	if second != nil {
+		second()
+		t.Fatal("acquired a locked cache entry")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	release, err = cachelock.Acquire(t.Context(), path)
+	mustErr(t, err)
+	release()
 }

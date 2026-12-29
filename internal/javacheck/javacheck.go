@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/DonaldMurillo/gofastr-native/internal/cachelock"
+
 	renderandroid "github.com/DonaldMurillo/gofastr-native/render/android"
 )
 
@@ -290,7 +292,7 @@ func prepareRendererFromFS(ctx context.Context, javac, ver, androidJar string, a
 	}
 	failMu.Unlock()
 
-	unlock, err := lockFile(ctx, filepath.Join(root, key+".lock"))
+	unlock, err := cachelock.Acquire(ctx, filepath.Join(root, key+".lock"))
 	if err != nil {
 		return nil, fmt.Errorf("lock Java compile cache: %w", err)
 	}

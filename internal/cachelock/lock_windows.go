@@ -1,6 +1,6 @@
 //go:build windows
 
-package javacheck
+package cachelock
 
 import (
 	"context"
@@ -23,7 +23,8 @@ var (
 	procUnlock   = kernel32DLL.NewProc("UnlockFileEx")
 )
 
-func lockFile(ctx context.Context, path string) (func(), error) {
+// Acquire holds the cache entry until the returned release function is called.
+func Acquire(ctx context.Context, path string) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
