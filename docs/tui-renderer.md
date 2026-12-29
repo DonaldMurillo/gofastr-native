@@ -80,8 +80,7 @@ caller explicitly configures `Options.ClipboardWrite`, `Options.OSC52Write`,
   inputs when the pane declares a default action; insert a newline in
   multiline text areas.
 - `Alt+Up` and `Alt+Down` move a highlighted row on lists that declare
-  a reorder action. The cursor follows the moved row. Disabled rows and
-  section boundaries restrict which moves the app can accept.
+  a reorder action. The cursor follows the moved row. Moves stop at disabled rows and the ends of the list.
 - `Space`: toggle checkboxes, switches, presentation options and multi-select
   list rows.
 - `Esc` / `Alt+Left`: dismiss cancellable modals/sheets, clear an active search
