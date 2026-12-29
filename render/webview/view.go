@@ -131,6 +131,7 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			attrs["data-gfw-scroll-id"] = ""
 		}
 		if node.Axis == "horizontal" {
+			attrs["data-gfw-scroll-axis"] = "horizontal"
 			styles = append(styles, "display:flex", "flex-direction:row", "overflow-x:auto")
 		} else {
 			styles = append(styles, "display:flex", "flex-direction:column", "overflow-y:auto")
@@ -241,6 +242,24 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			if node.Gestures.Draggable.PreviewTintHex != "" {
 				attrs["data-gfw-preview-tint"] = node.Gestures.Draggable.PreviewTintHex
 			}
+			if delay := node.Gestures.Draggable.HoldDelayMs; delay > 0 {
+				attrs["data-gfw-drag-hold"] = fmt.Sprintf("%d", delay)
+			}
+			if node.Gestures.Draggable.SnapshotSource {
+				attrs["data-gfw-drag-snapshot"] = "true"
+			}
+			if node.Gestures.Draggable.EdgeScroll {
+				attrs["data-gfw-drag-edge-scroll"] = "true"
+			}
+			if node.Gestures.Draggable.MoveLabel != "" {
+				attrs["data-gfw-move-label"] = node.Gestures.Draggable.MoveLabel
+			}
+			if node.Gestures.Draggable.CancelLabel != "" {
+				attrs["data-gfw-cancel-label"] = node.Gestures.Draggable.CancelLabel
+			}
+			if node.Gestures.Draggable.MoveHint != "" {
+				attrs["data-gfw-move-hint"] = node.Gestures.Draggable.MoveHint
+			}
 		}
 		if node.Gestures.DropTarget != nil {
 			attrs["data-gfw-droptarget"] = node.Gestures.DropTarget.Action
@@ -257,6 +276,11 @@ func renderViewNode(node nativeui.View, comps map[string]extension.Component, sl
 			}
 			if node.Gestures.DropTarget.HighlightTintHex != "" {
 				attrs["data-gfw-drop-tint"] = node.Gestures.DropTarget.HighlightTintHex
+			}
+			if positions := node.Gestures.DropTarget.Positions; positions != nil {
+				if raw, err := json.Marshal(positions); err == nil {
+					attrs["data-gfw-drop-positions"] = string(raw)
+				}
 			}
 		}
 		if node.Gestures.Motion != nil {

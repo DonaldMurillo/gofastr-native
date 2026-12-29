@@ -74,7 +74,10 @@ go run ./cmd/gofastr-native preview --pkg ./examples/notes/notesmobile --frame p
 The page puts the app in a same-origin frame. The toolbar picks an iPhone
 (393 × 852), Pixel (412 × 915) or full-window frame, edits the top and
 bottom safe areas, and switches between system, light and dark appearance
-by setting `data-color-scheme` on the app's root element. `--frame`,
+by setting `data-color-scheme` on the app's root element. A phone frame
+taller or wider than the window is drawn smaller, down to 40%, so the
+bottom of the app (tab bar, composer, menus) is on screen; the page inside
+keeps the frame's size in CSS pixels. `--frame`,
 `--appearance`, `--safe-top` and `--safe-bottom` set the starting values.
 The frame draws the safe areas around the page; `env(safe-area-inset-*)`
 still reads 0 inside it.
@@ -94,6 +97,11 @@ the page shows the compiler output over it as text; the next successful
 build removes it. Ctrl+C or SIGTERM stops the app process and the server.
 The app process also exits when its standard input closes, so it does not
 outlive a preview that is killed.
+
+The preview answers only its own endpoints under `/__gofastr/`
+(`preview`, `preview.js`, `preview.css`, `events`, `status` and `bridge`).
+Every other path, including the app's runtime scripts and component styles
+under `/__gofastr/`, goes to the app.
 
 Security: the server binds 127.0.0.1 only and refuses any `Host` other
 than `127.0.0.1:<port>` (a `localhost` GET is redirected), which blocks DNS

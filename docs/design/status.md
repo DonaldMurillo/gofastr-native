@@ -2,6 +2,63 @@
 
 ## Unreleased
 
+- **A place among items** (`nativeui`, UIKit, Android, WebView): a `DropZone`
+  with `Positions` takes a drop between its items and sends `dropBefore` and
+  `dropAfter`. The dropped node is shown in its new place while the action
+  runs, the next tree from Go decides where it is, and a failed action puts it
+  back. Dropping a node where it is sends nothing. See
+  [Dragging to a place among items](../board-drag.md).
+- **Hold to drag in a WebView**: `DragSource.HoldDelayMs` lifts the node after
+  a still touch, so a touch on a draggable node scrolls and a quick touch is
+  its `OnTap`. A mouse drags after it moves 6 px. `SnapshotSource` drags a
+  picture of the node there.
+- **Edge scrolling** (`DragSource.EdgeScroll`): a held drag scrolls the areas
+  under it near their edges, innermost first, and stops at their end.
+- **Ending a drag**: a second finger, the app leaving the foreground, a
+  rotation or change of width and navigation end a held drag without a drop. A
+  refresh from Go does not; the place under the finger is read again.
+- **Moving without dragging**: VoiceOver, TalkBack and the WebView actions bar
+  offer Move, then Drop before and Drop after on every other item, next to
+  Drop on. The app names them.
+- **Opening at an item** (`Screen.ScrollTo`), **keeping the reading place** on
+  a refresh, and **loading earlier content** (`Screen.LoadEarlier`), for lists,
+  composer screens and view scroll views. UIKit lists already kept their first
+  visible row. See
+  [Opening at an item and keeping the reading place](../reading-place.md).
+- **Sideways scroll in a WebView**: the content of a horizontal `ViewScroll`
+  keeps its own width and scrolls. It was squeezed to the screen before.
+- **Pictures in a WebView**: a `ViewImage` that finished loading before the
+  page's scripts ran, from the cache or a data URI, is shown. It stayed a
+  placeholder before.
+- **List pages in a WebView**: a page or query that replaces every row starts
+  at its top. A page that adds rows keeps the reader where they are.
+- **Preview** (`cmd/gofastr-native`): the app's own scripts and styles under
+  `/__gofastr/` reach the app. They answered 404 before, so screens had no
+  styling. A phone frame taller or wider than the window is drawn smaller, so
+  the tab bar, composer and bottom menus are on screen. A form that was saved
+  does not ask before leaving; that fix was already in place and was checked.
+- **Verification**: Go tests for the new fields, their bounds and the wire.
+  The WebView was run in Chromium at 390 by 844 with touch input through the
+  gallery's `/lists/board`, `/lists/history` and `/lists/thread`: scrolling
+  and tapping on a card before the lift, the lift, the insertion line, drops
+  between cards and into an empty column, a drop in place, both edges, a second
+  finger, a refused move, the centered and top `ScrollTo`, rows staying in place
+  while earlier ones load, and one `LoadEarlier` run per page. Screenshots taken
+  during a drag showed the lifted card, the dimmed source, the column highlight
+  and the line. Android ran its board, reading-place and drag fixtures on the
+  JVM and compiled against an Android API jar. UIKit compiled for the simulator
+  and ran positional drops, the early placement and its undo, moves without
+  dragging, the reading place and `reveal` in the macOS UIKit CI job. The
+  preview was run in Chromium for the missing assets, the scaled frame and
+  leaving a saved form.
+- **NOT RUN**: anything on an iOS simulator, an Android emulator or a phone.
+  That covers finger drags, haptics, edge scrolling, the insertion line and the
+  optimistic placement as drawn by UIKit and native Android, cancelling on a
+  call, rotation or background, VoiceOver and TalkBack, `ScrollTo`,
+  `LoadEarlier` and the highlight on those platforms, WKWebView and Android
+  WebView (only Chromium ran), and right-to-left layouts on every platform.
+  On native Android a node placed early keeps its old spacing until the next
+  tree arrives.
 - **Files straight between devices** (`extension/rtc/files`): a Go library that
   sends files between the devices of a `battery/rtc` room over WebRTC data
   channels, in the format browsers already speak. Files of up to 4 GiB by
@@ -1134,7 +1191,11 @@ sources whose content changed.
   | `ViewGestures.OnSwipe` | Directional swipe with one to four fingers and a VoiceOver custom action | Directional swipe with one to four fingers and a TalkBack custom action | Ignored |
   | `ScrubAction.InstantDrag` | Immediate touch-drag scrub | Immediate touch-drag scrub | Press-and-hold scrub |
   | `DragSource.TapMultiply` | Extra finger touchdowns increase the drop count | Extra finger touchdowns increase the drop count | Ignored |
-  | `DragSource.HoldDelayMs` / `ExtractFromID` | Press-and-hold drag lift (50–3000 ms; 14 pt of movement first cancels it); the extracted node dims, shrinks and moves toward the finger, its image lifts into a circular preview, and its own opacity and transform return when the drag ends; skipped with `SnapshotSource` | Press-and-hold drag lift (50–3000 ms; 14 dp of movement first cancels it); the extracted node dims and shrinks in place, without an image preview, and returns to its resting opacity and scale; a pending lift is cancelled when the node's gestures are rebound or the layout is rebuilt | Ignored |
+  | `DragSource.HoldDelayMs` / `ExtractFromID` | Press-and-hold drag lift (50–3000 ms; 14 pt of movement first cancels it); the extracted node dims, shrinks and moves toward the finger, its image lifts into a circular preview, and its own opacity and transform return when the drag ends; skipped with `SnapshotSource` | Press-and-hold drag lift (50–3000 ms; 14 dp of movement first cancels it); the extracted node dims and shrinks in place, without an image preview, and returns to its resting opacity and scale; a pending lift is cancelled when the node's gestures are rebound or the layout is rebuilt | `HoldDelayMs`: a still touch lifts the node and a mouse drags after 6 px; `ExtractFromID` ignored |
+  | `DropZone.Positions` (a place among items, insertion line, early placement) | Supported | Supported | Supported |
+  | `DragSource.EdgeScroll` | Supported | Supported | Supported |
+  | Move, Drop before and Drop after without dragging | VoiceOver actions | TalkBack actions | Actions bar |
+  | `Screen.ScrollTo`, reading place kept on refresh, `Screen.LoadEarlier` | Supported | Supported | Supported |
   | `ViewGestures.OnDraw` | Freehand multi-stroke drawing | Freehand multi-stroke drawing | Ignored |
   | `ViewGestures.OnMultiTap` | Simultaneous 2–4 finger tap; a VoiceOver custom action beside `OnTap`/`OnHold`, default activation alone | Simultaneous 2–4 finger tap; a TalkBack custom action beside `OnTap`/`OnHold`, default activation alone | Ignored |
 

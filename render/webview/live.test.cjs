@@ -493,3 +493,23 @@ test('live screen refresh syncs theme attributes and clears stale inline vstyle 
   assert.equal(fixture.root.dataset.gfwVstyleApplied, undefined);
   fixture.depart();
 });
+
+test('a next page that replaces the rows starts at its top, and one that adds to them keeps the scroll position', async () => {
+  const pageOne = { ...list(), paging: { key: 'page', next: '2', label: 'Next' } };
+  const run = async (nextRows) => {
+    const fixture = await connected(async command => {
+      if (command.kind === 'leave') return { editor: { canLeave: true } };
+      if (command.kind === 'open-collection') return { instance: 'fresh', screen: { route: '/items?page=2', list: { ...pageOne, rows: nextRows, paging: { key: 'page', next: '' } }, values: { page: '2' } } };
+      return { response: {} };
+    }, { list: pageOne, config: { route: '/items?page=1' }, openScreen: { route: '/items?page=1', values: { page: '1' } }, beforeRuntime(value) {
+      const page = value.document.createElement('input'); page.setAttribute('type', 'hidden'); page.setAttribute('data-gfw-field', 'page'); page.value = '1'; value.form.append(page);
+    } });
+    fixture.root.querySelector('[data-gfw-load-more]').click(); await flush();
+    const top = fixture.scrolls.at(-1).top;
+    fixture.depart();
+    return top;
+  };
+  const other = [{ id: 'p2-a', title: 'Second page', destination: '/items' }, { id: 'p2-b', title: 'Second page too', destination: '/items' }];
+  assert.equal(await run(other), 0, 'rows that are all new start at the top');
+  assert.equal(await run([...pageOne.rows, ...other]), 345, 'rows added below keep the reader in place');
+});

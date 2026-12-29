@@ -330,7 +330,9 @@ func TestPreviewRefusesOtherHostsAndOrigins(t *testing.T) {
 		{"bridge other origin", "POST", previewBridgePath, map[string]string{"Origin": "http://localhost:" + s.port}, http.StatusForbidden},
 		{"bridge GET", "GET", previewBridgePath, map[string]string{"Origin": origin}, http.StatusMethodNotAllowed},
 		{"app post other origin", "POST", "/_mobile/actions", map[string]string{"Origin": "https://attacker.example"}, http.StatusForbidden},
-		{"unknown control", "GET", "/__gofastr/anything", nil, http.StatusNotFound},
+		// Only the preview's own endpoints are answered here. The rest of the prefix is the app's, which has not started in this test.
+		{"app asset before the first build", "GET", "/__gofastr/runtime.js", nil, http.StatusServiceUnavailable},
+		{"app asset post other origin", "POST", "/__gofastr/anything", map[string]string{"Origin": "https://attacker.example"}, http.StatusForbidden},
 		{"status", "GET", "/__gofastr/status", map[string]string{"Origin": origin, "Sec-Fetch-Site": "same-origin"}, http.StatusOK},
 	} {
 		resp, body := previewRequest(t, c.method, origin+c.path, c.header, "{}")
@@ -515,6 +517,12 @@ func TestPreviewBridgeNavigationReplyServesReturnedDocument(t *testing.T) {
 	}
 	if resp, live := previewRequest(t, "GET", origin+nav.URL, nil, ""); resp.StatusCode != http.StatusOK || live != "live-get /notes/new?e=1" || appHits != 1 {
 		t.Fatalf("second GET: %d %q hits=%d", resp.StatusCode, live, appHits)
+	}
+	// The app serves its own scripts and styles under /__gofastr/: they reach it, with its status.
+	for _, asset := range []string{"/__gofastr/runtime.js?v=1", "/__gofastr/runtime/gfm-webview.js?v=2", "/__gofastr/comp/ui-confirm-dialog.css?v=3", "/__gofastr/manifest.js"} {
+		if resp, live := previewRequest(t, "GET", origin+asset, nil, ""); resp.StatusCode != http.StatusOK || live != "live-get "+asset {
+			t.Fatalf("app asset %s: %d %q", asset, resp.StatusCode, live)
+		}
 	}
 	if resp, body = previewRequest(t, "POST", origin+previewBridgePath, hdr, `{"id":"r10","url":"off-origin","navigate":true}`); resp.StatusCode != http.StatusOK || !strings.Contains(body, "off-origin navigation reply refused") {
 		t.Fatalf("off-origin nav reply not rejected: %d %s", resp.StatusCode, body)

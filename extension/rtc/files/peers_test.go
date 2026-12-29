@@ -359,7 +359,12 @@ func TestAHostilePeerDamagesNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		eventually(t, "Mallory is barred", func() bool { return linkOf(ada, "p-mallory").Link == files.LinkBlocked })
+		// The server passes on only part of a burst, so go on until the limit acts.
+		// That stays under the server's 128 a second.
+		eventually(t, "Mallory is barred", func() bool {
+			_ = x.signal("ice", candidate)
+			return linkOf(ada, "p-mallory").Link == files.LinkBlocked
+		})
 	})
 	t.Run("offers that are cancelled again do not fill the room", func(t *testing.T) {
 		t.Parallel()

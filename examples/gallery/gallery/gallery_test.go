@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -83,6 +84,7 @@ func everything() map[nativeui.Capability]nativeui.Support {
 	capabilities["gofastr.maps/v1"] = nativeui.SupportAvailable
 	capabilities["gofastr.arkit/v1"] = nativeui.SupportAvailable
 	capabilities[nativeui.CapabilityContacts] = nativeui.SupportAvailable
+	capabilities[nativeui.CapabilityView] = nativeui.SupportAvailable
 	for _, capability := range KnownCapabilities {
 		capabilities[capability] = nativeui.SupportAvailable
 	}
@@ -131,7 +133,7 @@ func reachable(t *testing.T, app *nativeui.App) []string {
 			}
 		}
 	}
-	return append(queue, "/feedback/navigation/pushed", "/feedback/sheet/open")
+	return append(queue, "/feedback/navigation/pushed", "/feedback/sheet/open", "/lists/board/cards/t01")
 }
 
 func TestEveryRouteRendersAndIsReachable(t *testing.T) {
@@ -272,6 +274,44 @@ func TestEveryDeclaredActionDispatchesAndCompletes(t *testing.T) {
 					}
 				}
 			}
+		}
+		if hook := screen.LoadEarlier; hook != nil {
+			attempts = append(attempts, attempt{id: hook.Action, form: map[string]string{nativeui.LoadEarlierPageKey: hook.Page}})
+		}
+		if screen.Composer != nil {
+			attempts = append(attempts, attempt{id: screen.Composer.Action, form: map[string]string{"body": "Hello"}})
+		}
+		if screen.View != nil {
+			// One of each action a view node can send, with the values its renderer adds.
+			tried := map[string]bool{}
+			var walk func(nativeui.View)
+			walk = func(node nativeui.View) {
+				add := func(id string, values map[string]string) {
+					if id != "" && !tried[id] {
+						tried[id] = true
+						attempts = append(attempts, attempt{id: id, form: values})
+					}
+				}
+				add(node.Action, node.Values)
+				if gestures := node.Gestures; gestures != nil {
+					if gestures.OnTap != nil {
+						add(gestures.OnTap.Action, gestures.OnTap.Values)
+					}
+					if gestures.DropTarget != nil {
+						values := maps.Clone(gestures.DropTarget.Values)
+						values["dragPayload"], values["dropTarget"], values[nativeui.DropBeforeKey], values[nativeui.DropAfterKey] = "t02", node.ID, "card-t01", ""
+						// Drops run first: a demo control may refuse the move after it.
+						if !tried[gestures.DropTarget.Action] {
+							tried[gestures.DropTarget.Action] = true
+							attempts = append([]attempt{{id: gestures.DropTarget.Action, form: values}}, attempts...)
+						}
+					}
+				}
+				for _, child := range node.Children {
+					walk(child)
+				}
+			}
+			walk(*screen.View)
 		}
 		for index, try := range attempts {
 			fresh := s.send(nativeui.Command{Kind: "open", Route: destination})

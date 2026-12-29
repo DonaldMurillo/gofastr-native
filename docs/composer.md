@@ -175,6 +175,10 @@ show/hide, composer focus, and composer growth, even when `AutoScroll` is set.
 
 The scroll never moves keyboard focus.
 
+To open a conversation at a chosen message, keep the reader's place while
+older messages load above them, and load those messages near the top, see
+[Opening at an item and keeping the reading place](reading-place.md).
+
 ## Renderer coverage
 
 | Renderer | Composer |

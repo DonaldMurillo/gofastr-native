@@ -175,6 +175,7 @@ final class MobileViewTreeHost: UIView {
     private let dragPuckBadge = UILabel()
     private let dragSnapshotView = UIImageView()
     private weak var dragHiddenSourceView: UIView?
+    private var dragHiddenSourceAlpha: CGFloat = 1
     private weak var dragExtractedView: UIView?
     private var dragExtractedOriginTransform: CGAffineTransform = .identity
     private var dragExtractedOriginAlpha: CGFloat = 1
@@ -258,6 +259,8 @@ final class MobileViewTreeHost: UIView {
         let compMap = Dictionary(uniqueKeysWithValues: components.map { ($0.id, $0) })
         let compsChanged = compMap != currentComponents
         if tree == serverTree && rootRenderedView != nil {
+            // Go kept its tree: a node still shown in a dropped place goes back.
+            restorePendingPlacement(animated: false)
             guard compsChanged else { return }
             currentComponents = compMap
             for (compID, host) in slotHostsByID {
@@ -325,6 +328,9 @@ final class MobileViewTreeHost: UIView {
     }
 
     private func mountTree(_ tree: MobileViewNode?, componentsChanged: Bool) {
+        // What the reader sees now, before a node shown early in a dropped place goes back: Go's tree is the authority.
+        let readingPlace = captureReadingPlace()
+        restorePendingPlacement(animated: false)
         currentTree = tree
 
         // Preserve scroll offsets by node ID for any scroll view that gets replaced structurally.
@@ -385,7 +391,11 @@ final class MobileViewTreeHost: UIView {
                 }
             }
             syncOverlayLayers()
+            restoreReadingPlace(readingPlace)
+            if let picked = pickedUpID, mountedByID[picked] == nil { pickedUpID = nil }
             refreshAccessibility()
+            // A held drag survives the refresh and reads the place under the finger again.
+            if let src = activeDragSource { retrackDrag(src) }
         } else {
             rootMounted?.rootView.removeFromSuperview()
             rootMounted = nil
@@ -406,6 +416,10 @@ final class MobileViewTreeHost: UIView {
     }
 
     func dispose() {
+        cancelDrag()
+        boardEnd()
+        pendingPlacement = nil
+        pickedUpID = nil
         active = false
         stopSequences()
         cancelActiveScrub()
@@ -2631,10 +2645,18 @@ final class MobileViewTreeHost: UIView {
     }
 
     @objc private func handleDragPan(_ gr: MobileDragSourcePanRecognizer) {
+        if gr.state == .began { activeDragRecognizer = gr }
         handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
     }
 
     @objc private func handleDragHold(_ gr: MobileDragSourceHoldRecognizer) {
+        if gr.state == .began { activeDragRecognizer = gr }
+        // A second finger ends a held drag that does not count fingers.
+        if gr.state == .changed, gr.source.multiTouchRemove != true, gr.source.tapMultiply != true,
+           touchCounter.activeTouchCount >= 2 {
+            cancelDrag()
+            return
+        }
         handleDragGesture(src: gr.source, view: gr.view, state: gr.state, pt: gr.location(in: self), touches: gr.numberOfTouches)
     }
 
@@ -2649,6 +2671,7 @@ final class MobileViewTreeHost: UIView {
             interactiveHoldViews.forEach { $0.cancelPendingTouch() }
             restoreExtractedView(animated: false)
             activeDragSource = src
+            boardBegin(src, sourceView: srcView, point: pt)
             dragIsRemove = src.multiTouchRemove == true && (touches >= 2 || touchCounter.activeTouchCount >= 2)
             let maxCount = max(1, min(99, src.swirlMax ?? 20))
             dragTapCount = src.tapMultiply == true ? min(maxCount, max(1, touchCounter.activeTouchCount)) : 1
@@ -2674,6 +2697,7 @@ final class MobileViewTreeHost: UIView {
                 dragSnapshotView.isHidden = false
                 dragPuck.isHidden = true
                 dragHiddenSourceView = srcView
+                if srcView.alpha > 0 { dragHiddenSourceAlpha = srcView.alpha }
                 srcView.alpha = 0
                 bringSubviewToFront(dragSnapshotView)
                 animateMotion(0.16, damping: 0.72, velocity: 0.6) {
@@ -2798,6 +2822,7 @@ final class MobileViewTreeHost: UIView {
                 refreshDragPuck(src)
             }
             refreshDropHighlights(src)
+            boardTrack(point: pt)
         case .ended, .cancelled, .failed:
             let dropID = hoveredDropID
             let wasRemove = dragIsRemove
@@ -2816,13 +2841,14 @@ final class MobileViewTreeHost: UIView {
             restoreExtractedView(animated: true)
             if let hiddenSrc = dragHiddenSourceView {
                 dragHiddenSourceView = nil
+                let alpha = dragHiddenSourceAlpha
                 if !didDropOnTarget {
-                    hiddenSrc.alpha = 1
+                    hiddenSrc.alpha = alpha
                 } else {
                     // Keep the old source hidden until the drop action reconciles the new tree,
                     // with a fallback restore only if the tree did not move/replace this view.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak hiddenSrc] in
-                        hiddenSrc?.alpha = 1
+                        if hiddenSrc?.alpha == 0 { hiddenSrc?.alpha = alpha }
                     }
                 }
             }
@@ -2853,9 +2879,19 @@ final class MobileViewTreeHost: UIView {
                 dz.bannerLabel.alpha = 0
             }
             if state == .ended, let dropID, let target = dropZones.first(where: { $0.id == dropID }) {
-                Self.fireHaptic(wasRemove ? "medium" : "heavy")
-                dispatchDrop(src, on: dropID, zone: target.zone, count: count, remove: wasRemove)
+                let slot = wasRemove ? nil : boardSlot(dropID: dropID, zone: target.zone, source: srcView, point: pt, index: nil)
+                if let slot {
+                    // A place among the target's items; the same place sends nothing.
+                    if !slot.same {
+                        Self.fireHaptic("heavy")
+                        commitPositional(src, dropID: dropID, zone: target.zone, source: srcView, slot: slot)
+                    }
+                } else {
+                    Self.fireHaptic(wasRemove ? "medium" : "heavy")
+                    dispatchDrop(src, on: dropID, zone: target.zone, count: count, remove: wasRemove)
+                }
             }
+            boardEnd()
         default:
             break
         }
@@ -2884,6 +2920,547 @@ final class MobileViewTreeHost: UIView {
         }
     }
 
+    // MARK: - Board drags: a place among items, edge scrolling, moving without dragging
+
+    /// A dropped node shown in its new place while its action runs.
+    private struct PendingPlacement {
+        let view: UIView
+        let from: UIStackView
+        let index: Int
+    }
+
+    private var pendingPlacement: PendingPlacement?
+    private let dropLine = UIView()
+    private var boardLink: CADisplayLink?
+    private var boardLastFrame: CFTimeInterval = 0
+    /// The finger in window coordinates: it stays put while areas scroll under it.
+    private var boardWindowPoint: CGPoint = .zero
+    private var boardWidth: CGFloat = 0
+    private weak var boardSourceView: UIView?
+    private weak var activeDragRecognizer: UIGestureRecognizer?
+    /// The node picked up with its Move action, waiting for a Drop before or Drop after.
+    private var pickedUpID: String?
+
+    /// The node whose children are the items: the target, or its ContainerID node.
+    private func positionContainer(_ dropID: String, _ positions: MobileViewDropPositions) -> MountedNode? {
+        let id = positions.containerId ?? ""
+        return mountedByID[id.isEmpty ? dropID : id]
+    }
+
+    /// The items of a positional target: children with an ID and a drag source.
+    private func positionItems(_ container: MountedNode) -> [MountedNode] {
+        container.children.filter { !($0.node.id ?? "").isEmpty && $0.node.gestures?.draggable != nil }
+    }
+
+    private func mountedNode(for view: UIView?) -> MountedNode? {
+        guard let view else { return nil }
+        return mountedByID.values.first { $0.rootView === view }
+    }
+
+    /// The place `source` takes in a positional target: under `point`, in this
+    /// view's coordinates, or at `index` (nil for the end). Nil for a plain target.
+    private func boardSlot(dropID: String, zone: MobileViewDropZone, source: UIView?, point: CGPoint?, index: Int?) -> MobileDragBoard.Slot? {
+        guard let positions = zone.positions, let container = positionContainer(dropID, positions) else { return nil }
+        let items = positionItems(container)
+        let dragged = mountedNode(for: source)
+        var place = index
+        if let point {
+            let horizontal = positions.axis == "horizontal"
+            let frames = items.filter { $0 !== dragged }.map { $0.rootView.convert($0.rootView.bounds, to: self) }
+            let reversed = horizontal && container.rootView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            place = MobileDragBoard.index(starts: frames.map { Double(horizontal ? $0.minX : $0.minY) },
+                                          ends: frames.map { Double(horizontal ? $0.maxX : $0.maxY) },
+                                          position: Double(horizontal ? point.x : point.y), reversed: reversed)
+        }
+        return MobileDragBoard.slot(itemIDs: items.map { $0.node.id ?? "" }, dragID: dragged?.node.id ?? "", index: place)
+    }
+
+    /// Draws the insertion line in the gap the dropped node would open. VoiceOver never sees it.
+    private func showDropLine(dropID: String, zone: MobileViewDropZone, slot: MobileDragBoard.Slot?) {
+        guard let positions = zone.positions, let slot, !slot.same, let container = positionContainer(dropID, positions) else {
+            dropLine.isHidden = true
+            return
+        }
+        let box = container.rootView.convert(container.rootView.bounds, to: self)
+        let before = mountedByID[slot.before].map { $0.rootView.convert($0.rootView.bounds, to: self) }
+        let after = mountedByID[slot.after].map { $0.rootView.convert($0.rootView.bounds, to: self) }
+        let thick: CGFloat = 3
+        let gap: CGFloat = 8
+        let inset: CGFloat = 4
+        let frame: CGRect
+        if positions.axis == "horizontal" {
+            let rtl = container.rootView.effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let sign: CGFloat = rtl ? -1 : 1
+            let x: CGFloat
+            if let before, let after {
+                x = ((rtl ? after.minX : after.maxX) + (rtl ? before.maxX : before.minX)) / 2
+            } else if let before {
+                x = (rtl ? before.maxX : before.minX) - sign * gap / 2
+            } else if let after {
+                x = (rtl ? after.minX : after.maxX) + sign * gap / 2
+            } else {
+                x = rtl ? box.maxX - thick : box.minX + thick
+            }
+            frame = CGRect(x: x - thick / 2, y: box.minY + inset, width: thick, height: max(8, box.height - inset * 2))
+        } else {
+            let y: CGFloat
+            if let before, let after {
+                y = (after.maxY + before.minY) / 2
+            } else if let before {
+                y = before.minY - gap / 2
+            } else if let after {
+                y = after.maxY + gap / 2
+            } else {
+                y = box.minY + thick
+            }
+            frame = CGRect(x: box.minX + inset, y: y - thick / 2, width: max(8, box.width - inset * 2), height: thick)
+        }
+        if dropLine.superview == nil {
+            dropLine.isUserInteractionEnabled = false
+            dropLine.isAccessibilityElement = false
+            dropLine.accessibilityElementsHidden = true
+            dropLine.layer.cornerRadius = thick / 2
+            addSubview(dropLine)
+        }
+        dropLine.backgroundColor = Self.color(hex: positions.indicatorHex ?? zone.highlightTintHex ?? "#2F6FED")
+        dropLine.frame = frame
+        dropLine.isHidden = false
+        bringSubviewToFront(dropLine)
+    }
+
+    /// Starts the board side of a drag: a new drag settles the last drop's placement first.
+    private func boardBegin(_ src: MobileViewDragSource, sourceView: UIView?, point: CGPoint) {
+        restorePendingPlacement(animated: false)
+        boardSourceView = sourceView
+        boardWidth = bounds.width
+        boardWindowPoint = convert(point, to: nil)
+        // A call, the home gesture or another app ends a held drag without a drop.
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(boardAppWillResignActive),
+                                               name: UIApplication.willResignActiveNotification, object: nil)
+        if src.edgeScroll == true, boardLink == nil {
+            let link = CADisplayLink(target: self, selector: #selector(boardFrame(_:)))
+            link.add(to: .main, forMode: .common)
+            boardLink = link
+            boardLastFrame = 0
+        }
+    }
+
+    /// Follows the finger: the place among the hovered target's items and its line.
+    private func boardTrack(point: CGPoint) {
+        boardWindowPoint = convert(point, to: nil)
+        if abs(bounds.width - boardWidth) > 0.5 {
+            // A rotation or a resize moved everything under the finger.
+            cancelDrag()
+            return
+        }
+        guard !dragIsRemove, let dropID = hoveredDropID, let target = dropZones.first(where: { $0.id == dropID }) else {
+            dropLine.isHidden = true
+            return
+        }
+        let slot = boardSlot(dropID: dropID, zone: target.zone, source: boardSourceView, point: point, index: nil)
+        showDropLine(dropID: dropID, zone: target.zone, slot: slot)
+    }
+
+    private func boardEnd() {
+        boardLink?.invalidate()
+        boardLink = nil
+        dropLine.isHidden = true
+        boardSourceView = nil
+        activeDragRecognizer = nil
+        NotificationCenter.default.removeObserver(self, name: UIApplication.willResignActiveNotification, object: nil)
+    }
+
+    @objc private func boardAppWillResignActive() {
+        cancelDrag()
+    }
+
+    /// Ends a drag in progress without a drop: the app left the foreground,
+    /// rotated or navigated, or a second finger landed on a held drag.
+    func cancelDrag() {
+        guard activeDragSource != nil, let recognizer = activeDragRecognizer, recognizer.isEnabled else { return }
+        // A disabled recognizer cancels the gesture it is recognizing.
+        recognizer.isEnabled = false
+        recognizer.isEnabled = true
+    }
+
+    /// After the tree changed or an area scrolled under a held drag: read what is under the finger again.
+    private func retrackDrag(_ src: MobileViewDragSource) {
+        let point = convert(boardWindowPoint, from: nil)
+        let hit = dropZones.first { dz in
+            if let ex = src.excludeTargetId, !ex.isEmpty, dz.id == ex { return false }
+            return dz.view.convert(dz.view.bounds, to: self).contains(point)
+        }?.id
+        hoveredDropID = hit
+        let isHoldBubble = (src.holdDelayMs ?? 0) > 0 || !(src.extractFromId ?? "").isEmpty
+        if src.snapshotSource == true && !dragSnapshotView.isHidden {
+            dragSnapshotView.center = CGPoint(x: point.x, y: point.y - 16)
+        } else {
+            dragPuck.center = CGPoint(x: point.x, y: point.y - (isHoldBubble ? 26 : 22))
+        }
+        refreshDropHighlights(src)
+        boardTrack(point: point)
+    }
+
+    @objc private func boardFrame(_ link: CADisplayLink) {
+        guard let src = activeDragSource else {
+            boardEnd()
+            return
+        }
+        let now = link.timestamp
+        let elapsed = boardLastFrame == 0 ? 1.0 / 60.0 : min(0.05, max(0, now - boardLastFrame))
+        boardLastFrame = now
+        if edgeScrollStep(elapsed: elapsed) {
+            retrackDrag(src)
+        }
+    }
+
+    /// The scroll areas a held drag can drive, innermost first: the tree's own and the screen's.
+    private func edgeScrollAreas() -> [UIScrollView] {
+        var areas: [UIScrollView] = []
+        func collect(_ mounted: MountedNode) {
+            if let scroll = mounted.innerView as? UIScrollView { areas.append(scroll) }
+            mounted.children.forEach(collect)
+        }
+        if let rootMounted { collect(rootMounted) }
+        var ancestor = superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView { areas.append(scroll) }
+            ancestor = view.superview
+        }
+        func depth(_ view: UIView) -> Int {
+            var count = 0
+            var up = view.superview
+            while let next = up {
+                count += 1
+                up = next.superview
+            }
+            return count
+        }
+        return areas.sorted { depth($0) > depth($1) }
+    }
+
+    /// One frame of edge scrolling. On each axis the innermost area the finger is at the
+    /// edge of, and that can still move that way, scrolls; at its end an outer one takes over.
+    private func edgeScrollStep(elapsed: Double) -> Bool {
+        guard let window else { return false }
+        let finger = boardWindowPoint
+        let screen = window.bounds
+        var moved = false
+        let areas = edgeScrollAreas()
+        for axis in 0..<2 {
+            let horizontal = axis == 0
+            for area in areas where area.isScrollEnabled {
+                let inset = area.adjustedContentInset
+                let lowest = horizontal ? -inset.left : -inset.top
+                let highest = horizontal ? area.contentSize.width + inset.right - area.bounds.width
+                                         : area.contentSize.height + inset.bottom - area.bounds.height
+                if highest - lowest < 0.5 { continue }
+                let box = area.convert(area.bounds, to: nil)
+                let cross = horizontal ? finger.y : finger.x
+                if cross < (horizontal ? box.minY : box.minX) || cross > (horizontal ? box.maxY : box.maxX) { continue }
+                let low = max(horizontal ? box.minX : box.minY, horizontal ? screen.minX : screen.minY)
+                let high = min(horizontal ? box.maxX : box.maxY, horizontal ? screen.maxX : screen.maxY)
+                let velocity = MobileDragBoard.edgeVelocity(position: Double(horizontal ? finger.x : finger.y), low: Double(low), high: Double(high),
+                                                            zoneLimit: MobileDragBoard.edgeZone, maxSpeed: MobileDragBoard.edgeSpeed)
+                if velocity == 0 { continue }
+                var offset = area.contentOffset
+                let current = horizontal ? offset.x : offset.y
+                let next = min(highest, max(lowest, current + CGFloat(velocity * elapsed)))
+                // At its end: an outer area may take over.
+                if abs(next - current) < 0.25 { continue }
+                if horizontal {
+                    offset.x = next
+                } else {
+                    offset.y = next
+                }
+                area.setContentOffset(offset, animated: false)
+                moved = true
+                break
+            }
+        }
+        return moved
+    }
+
+    /// Sends a drop at a place, with dropBefore and dropAfter, and shows the node there
+    /// while the action runs. The next tree from Go decides where the node is; a
+    /// rejected action puts it back. The same place sends nothing.
+    private func commitPositional(_ src: MobileViewDragSource, dropID: String, zone: MobileViewDropZone, source: UIView?, slot: MobileDragBoard.Slot) {
+        guard !slot.same else { return }
+        var vals = zone.values ?? [:]
+        vals["dragPayload"] = src.payload
+        vals["dropTarget"] = dropID
+        vals["count"] = "1"
+        vals["remove"] = "false"
+        vals["dropBefore"] = slot.before
+        vals["dropAfter"] = slot.after
+        placeOptimistically(dropID: dropID, zone: zone, source: source, slot: slot)
+        onAction?(zone.action, vals)
+    }
+
+    private func placeOptimistically(dropID: String, zone: MobileViewDropZone, source: UIView?, slot: MobileDragBoard.Slot) {
+        restorePendingPlacement(animated: false)
+        guard let positions = zone.positions, let container = positionContainer(dropID, positions),
+              let card = source, let from = card.superview as? UIStackView,
+              let index = from.arrangedSubviews.firstIndex(of: card) else { return }
+        let target: UIStackView
+        var place: Int
+        if let before = mountedByID[slot.before]?.rootView, let stack = before.superview as? UIStackView,
+           let found = stack.arrangedSubviews.firstIndex(of: before) {
+            target = stack
+            place = found
+        } else if let after = mountedByID[slot.after]?.rootView, let stack = after.superview as? UIStackView,
+                  let found = stack.arrangedSubviews.firstIndex(of: after) {
+            target = stack
+            place = found + 1
+        } else if let stack = container.stackHost {
+            target = stack
+            place = stack.arrangedSubviews.count
+        } else {
+            return
+        }
+        if target === from, index < place { place -= 1 }
+        from.removeArrangedSubview(card)
+        target.insertArrangedSubview(card, at: min(max(0, place), target.arrangedSubviews.count))
+        if card.alpha == 0 { card.alpha = dragHiddenSourceAlpha }
+        pendingPlacement = PendingPlacement(view: card, from: from, index: index)
+    }
+
+    /// Puts an optimistically placed node back where the mounted tree has it.
+    private func restorePendingPlacement(animated: Bool) {
+        guard let placed = pendingPlacement else { return }
+        pendingPlacement = nil
+        guard let current = placed.view.superview as? UIStackView else { return }
+        // Moved without leaving the window, which would end a touch that lifts it again.
+        current.removeArrangedSubview(placed.view)
+        placed.from.insertArrangedSubview(placed.view, at: min(placed.index, placed.from.arrangedSubviews.count))
+        if animated, !reducesMotion() {
+            let view = placed.view
+            let alpha = view.alpha
+            view.alpha = alpha * 0.35
+            UIView.animate(withDuration: 0.18) { view.alpha = alpha }
+        }
+    }
+
+    /// The screen calls this when a view action was refused or failed: a dropped node goes back.
+    func actionRejected() {
+        restorePendingPlacement(animated: true)
+    }
+
+    /// Where an optimistically placed node sits now, by node ID: the stack's
+    /// node ID and the index among its arranged views. For tests.
+    func arrangedPlace(ofNode id: String) -> Int? {
+        guard let view = mountedByID[id]?.rootView, let stack = view.superview as? UIStackView else { return nil }
+        return stack.arrangedSubviews.firstIndex(of: view)
+    }
+
+    /// Moving without dragging: a drag source offers "Move" (its MoveLabel) while a
+    /// positional target exists. Once a node is picked up, every other item of a
+    /// positional target offers "Drop before" and "Drop after" (the target's labels),
+    /// and the picked-up node offers the way back.
+    private func moveAccessibilityActions(_ m: MountedNode) -> [UIAccessibilityCustomAction] {
+        var actions: [UIAccessibilityCustomAction] = []
+        let id = m.node.id ?? ""
+        if let src = m.node.gestures?.draggable, !id.isEmpty,
+           dropZones.contains(where: { !$0.disabled && $0.zone.positions != nil }) {
+            let picked = pickedUpID == id
+            let name = Self.spokenName(picked ? src.cancelLabel : src.moveLabel) ?? (picked ? "Cancel move" : "Move")
+            actions.append(UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                guard let self, self.active else { return false }
+                self.pickedUpID = picked ? nil : id
+                if !picked, let hint = Self.spokenName(src.moveHint) {
+                    UIAccessibility.post(notification: .announcement, argument: hint)
+                }
+                self.refreshAccessibility()
+                return true
+            })
+        }
+        guard let pickedID = pickedUpID, pickedID != id, !id.isEmpty, let source = mountedByID[pickedID],
+              source.node.disabled != true, let sourceDrag = source.node.gestures?.draggable else { return actions }
+        for dz in dropZones where !dz.disabled {
+            guard let positions = dz.zone.positions else { continue }
+            if let excluded = sourceDrag.excludeTargetId, !excluded.isEmpty, dz.id == excluded { continue }
+            guard let container = positionContainer(dz.id, positions),
+                  positionItems(container).contains(where: { $0 === m }) else { continue }
+            let dropID = dz.id
+            for after in [false, true] {
+                let name = Self.spokenName(after ? positions.afterLabel : positions.beforeLabel) ?? (after ? "Drop after" : "Drop before")
+                actions.append(UIAccessibilityCustomAction(name: name) { [weak self] _ in
+                    guard let self, self.active else { return false }
+                    return self.dropPicked(on: dropID, besideID: id, after: after)
+                })
+            }
+            break
+        }
+        return actions
+    }
+
+    /// Drops the picked-up node before or after an item. Internal so runtime
+    /// checks can move a node without VoiceOver.
+    @discardableResult
+    func dropPicked(on dropID: String, besideID: String, after: Bool) -> Bool {
+        let picked = pickedUpID
+        pickedUpID = nil
+        defer { refreshAccessibility() }
+        guard let picked, let source = mountedByID[picked], source.node.disabled != true,
+              let src = source.node.gestures?.draggable,
+              let target = dropZones.first(where: { $0.id == dropID }), !target.disabled,
+              let positions = target.zone.positions, let container = positionContainer(dropID, positions) else { return false }
+        let others = positionItems(container).map { $0.node.id ?? "" }.filter { $0 != picked }
+        guard let place = others.firstIndex(of: besideID),
+              let slot = boardSlot(dropID: dropID, zone: target.zone, source: source.rootView, point: nil, index: place + (after ? 1 : 0)) else { return false }
+        commitPositional(src, dropID: dropID, zone: target.zone, source: source.rootView, slot: slot)
+        return true
+    }
+
+    /// Picks a node up, or puts it back with nil, as its Move action does. For tests.
+    func pickUp(nodeID: String?) {
+        pickedUpID = nodeID
+        refreshAccessibility()
+    }
+
+    // MARK: - Reading place
+
+    /// The screen sets this when an earlier page can load: rows added above the
+    /// very top then keep the top row in place too.
+    var keepsPlaceAtTop = false
+
+    /// The area whose place is kept: the tree's own vertical scroll when it
+    /// scrolls, otherwise the screen's scroll around the tree.
+    private func readingScrollView() -> UIScrollView? {
+        if let own = primaryVerticalScrollView, own.contentSize.height > own.bounds.height + 1 { return own }
+        var ancestor = superview
+        while let view = ancestor {
+            if let scroll = view as? UIScrollView { return scroll }
+            ancestor = view.superview
+        }
+        return primaryVerticalScrollView
+    }
+
+    private func readingTop(of view: UIView, in scroll: UIScrollView) -> CGFloat {
+        view.convert(view.bounds, to: scroll).minY - (scroll.contentOffset.y + scroll.adjustedContentInset.top)
+    }
+
+    /// What was on screen before the tree changes: every mounted node's distance
+    /// from the area's top, and the order of the tree's nodes.
+    private struct ReadingPlace {
+        let scroll: UIScrollView
+        let ids: [String]
+        let tops: [Double]
+        let heights: [Double]
+        let viewportHeight: Double
+        let order: [String]
+    }
+
+    private static func nodeOrder(_ tree: MobileViewNode?) -> [String] {
+        guard let tree else { return [] }
+        var order: [String] = []
+        var stack = [tree]
+        while let node = stack.popLast() {
+            if let id = node.id, !id.isEmpty { order.append(id) }
+            stack.append(contentsOf: (node.children ?? []).reversed())
+        }
+        return order
+    }
+
+    /// A node shown early in a dropped place is about to go back, so it marks nothing.
+    private func captureReadingPlace() -> ReadingPlace? {
+        guard let scroll = readingScrollView(), scroll.bounds.height > 0 else { return nil }
+        // At the very top new rows above should show, unless they are an earlier page.
+        if scroll.contentOffset.y + scroll.adjustedContentInset.top <= 0.5 && !keepsPlaceAtTop { return nil }
+        var ids: [String] = []
+        var tops: [Double] = []
+        var heights: [Double] = []
+        for (id, mounted) in mountedByID {
+            let view = mounted.rootView
+            if view === scroll || mounted.innerView === scroll || view.isHidden || !view.isDescendant(of: scroll) { continue }
+            if let placed = pendingPlacement?.view, view.isDescendant(of: placed) { continue }
+            ids.append(id)
+            tops.append(Double(readingTop(of: view, in: scroll)))
+            heights.append(Double(view.bounds.height))
+        }
+        let inset = scroll.adjustedContentInset
+        return ReadingPlace(scroll: scroll, ids: ids, tops: tops, heights: heights,
+                            viewportHeight: Double(scroll.bounds.height - inset.top - inset.bottom), order: Self.nodeOrder(currentTree))
+    }
+
+    /// Scrolls so the first visible node that kept its order is where it was:
+    /// rows added above it, or rows above that changed height, leave what is on
+    /// screen in place. A node that moved elsewhere does not take the reader along.
+    private func restoreReadingPlace(_ place: ReadingPlace?) {
+        guard let place else { return }
+        let scroll = place.scroll
+        let kept = MobileDragBoard.keptInOrder(before: place.order, after: Self.nodeOrder(currentTree))
+        let rows = place.ids.indices.filter { kept.contains(place.ids[$0]) && mountedByID[place.ids[$0]]?.rootView.isDescendant(of: scroll) == true }
+        guard let anchor = MobileDragBoard.anchorIndex(tops: rows.map { place.tops[$0] }, heights: rows.map { place.heights[$0] },
+                                                       viewportHeight: place.viewportHeight),
+              let mounted = mountedByID[place.ids[rows[anchor]]] else { return }
+        // New rows do not mark the scroll view itself, and its old frames would be read.
+        scroll.setNeedsLayout()
+        scroll.layoutIfNeeded()
+        let delta = readingTop(of: mounted.rootView, in: scroll) - CGFloat(place.tops[rows[anchor]])
+        guard abs(delta) >= 0.5 else { return }
+        let inset = scroll.adjustedContentInset
+        let highest = max(-inset.top, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+        var offset = scroll.contentOffset
+        offset.y = min(highest, max(-inset.top, offset.y + delta))
+        scroll.setContentOffset(offset, animated: false)
+    }
+
+    /// Scrolls a node to the top or the center of its scroll area, and outer
+    /// or sideways areas far enough to show it. False when the node is not mounted.
+    @discardableResult
+    func reveal(nodeID: String, position: String?, highlight: Bool, tint: UIColor?) -> Bool {
+        guard active, let mounted = mountedByID[nodeID] else { return false }
+        layoutIfNeeded()
+        let view = mounted.rootView
+        var aligned = false
+        var ancestor = view.superview
+        while let current = ancestor {
+            ancestor = current.superview
+            guard let scroll = current as? UIScrollView else { continue }
+            scroll.layoutIfNeeded()
+            let frame = view.convert(view.bounds, to: scroll)
+            let inset = scroll.adjustedContentInset
+            let lowest = -inset.top
+            let highest = max(lowest, scroll.contentSize.height + inset.bottom - scroll.bounds.height)
+            if !aligned, highest - lowest > 0.5 {
+                let delta = MobileDragBoard.revealDelta(position: position, itemTop: Double(readingTop(of: view, in: scroll)),
+                                                        itemHeight: Double(frame.height),
+                                                        viewportHeight: Double(scroll.bounds.height - inset.top - inset.bottom))
+                var offset = scroll.contentOffset
+                offset.y = min(highest, max(lowest, offset.y + CGFloat(delta)))
+                scroll.setContentOffset(offset, animated: false)
+                aligned = true
+            } else {
+                scroll.scrollRectToVisible(frame, animated: false)
+            }
+        }
+        if highlight {
+            Self.flashHighlight(view, tint: tint, reduceMotion: reducesMotion())
+        }
+        return true
+    }
+
+    /// Tints a view briefly after a ScrollTo. With Reduce Motion the tint
+    /// appears and leaves without a fade.
+    static func flashHighlight(_ view: UIView, tint: UIColor?, reduceMotion: Bool) {
+        let wash = UIView(frame: view.bounds)
+        wash.backgroundColor = (tint ?? .systemBlue).withAlphaComponent(0.24)
+        wash.isUserInteractionEnabled = false
+        wash.isAccessibilityElement = false
+        wash.accessibilityElementsHidden = true
+        wash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        wash.layer.cornerRadius = view.layer.cornerRadius
+        view.addSubview(wash)
+        if reduceMotion {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak wash] in wash?.removeFromSuperview() }
+        } else {
+            UIView.animate(withDuration: 0.7, delay: 0.8, options: [], animations: { wash.alpha = 0 },
+                           completion: { _ in wash.removeFromSuperview() })
+        }
+    }
+
     // MARK: - VoiceOver actions
 
     /// Recomputes each styled or gestured node's accessibility after a reconcile:
@@ -2901,6 +3478,7 @@ final class MobileViewTreeHost: UIView {
                 if let src = node.gestures?.draggable {
                     actions += dropAccessibilityActions(src, from: wrapper)
                 }
+                actions += moveAccessibilityActions(m)
                 if let motion = node.gestures?.motion {
                     actions += snapAccessibilityActions(m, motion: motion)
                 }
@@ -2937,8 +3515,14 @@ final class MobileViewTreeHost: UIView {
             let modes = src.multiTouchRemove == true ? [false, true] : [false]
             for remove in modes {
                 let title = remove ? "Remove from \(name)" : "Drop on \(name)"
-                actions.append(UIAccessibilityCustomAction(name: title) { [weak self] _ in
+                actions.append(UIAccessibilityCustomAction(name: title) { [weak self, weak source] _ in
                     guard let self, self.active, let target = self.dropZones.first(where: { $0.id == dropID }) else { return false }
+                    // On a positional target this is a drop at its end.
+                    if !remove, let slot = self.boardSlot(dropID: dropID, zone: target.zone, source: source, point: nil, index: nil) {
+                        self.pickedUpID = nil
+                        self.commitPositional(src, dropID: dropID, zone: target.zone, source: source, slot: slot)
+                        return true
+                    }
                     self.dispatchDrop(src, on: dropID, zone: target.zone, count: 1, remove: remove)
                     return true
                 })

@@ -34,7 +34,30 @@
     }
     applyInsets();
     store('frame', f.id);
+    fitDevice();
   };
+  // A phone frame taller or wider than the window is drawn smaller, so the
+  // bottom of the app (tab bar, composer, menus) is on screen. The page
+  // inside keeps the frame's real size in CSS pixels.
+  const stage = device.parentElement;
+  const fitDevice = () => {
+    const f = frames.get(device.dataset.frame);
+    if (!f || !f.width || !f.height) {
+      device.style.transform = '';
+      device.style.marginBottom = '';
+      delete device.dataset.scale;
+      return;
+    }
+    const width = f.width + 24;
+    const height = f.height + 24;
+    const room = 48;
+    const scale = Math.max(0.4, Math.min(1, (stage.clientHeight - room) / height, (stage.clientWidth - room) / width));
+    device.dataset.scale = scale.toFixed(3);
+    device.style.transform = scale < 1 ? 'scale(' + scale.toFixed(4) + ')' : '';
+    // The frame keeps its full layout box; take the unused part back.
+    device.style.marginBottom = scale < 1 ? (-(1 - scale) * height).toFixed(1) + 'px' : '';
+  };
+  window.addEventListener('resize', fitDevice);
   const clamp = (input) => Math.max(0, Math.min(200, Number(input.value) || 0));
   const applyInsets = () => {
     device.style.setProperty('--safe-top', clamp(safeTop) + 'px');
