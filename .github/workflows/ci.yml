@@ -19,6 +19,21 @@ env:
   GOFLAGS: -mod=readonly
 
 jobs:
+  security:
+    name: Dependency integrity and vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: go install golang.org/x/vuln/cmd/govulncheck@v1.7.0
+      - run: make security
+
   scope:
     # Computes the affected Go package closure once on pull requests so heavy
     # downstream jobs skip before restoring caches or spinning up runners when
@@ -42,7 +57,7 @@ jobs:
       macos_blockeditor: ${{ steps.list.outputs.macos_blockeditor }}
       macos_extensions: ${{ steps.list.outputs.macos_extensions }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name == 'pull_request'
 
       - name: Fetch pull request base
@@ -51,7 +66,7 @@ jobs:
 
       - name: Go cache (restore only)
         if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -60,7 +75,7 @@ jobs:
           restore-keys: |
             go-lint-${{ runner.os }}-
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: github.event_name == 'pull_request'
         with:
           go-version-file: go.mod
@@ -127,7 +142,7 @@ jobs:
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch pull request base
         if: github.event_name == 'pull_request'
@@ -135,7 +150,7 @@ jobs:
 
       - name: Go cache (restore)
         id: go-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -148,7 +163,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/.cache/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -193,7 +208,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -212,7 +227,7 @@ jobs:
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch pull request base
         if: github.event_name == 'pull_request'
@@ -220,7 +235,7 @@ jobs:
 
       - name: Go cache (restore)
         id: go-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -233,7 +248,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/.cache/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -254,7 +269,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -270,7 +285,7 @@ jobs:
       GOFASTR_AFFECTED_BASE: ${{ github.event.pull_request.base.sha }}
       GOFASTR_AFFECTED_DIFF_BASE: "1"
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Fetch pull request base
         if: github.event_name == 'pull_request'
@@ -278,7 +293,7 @@ jobs:
 
       - name: Go cache (restore)
         id: go-cache
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -291,7 +306,7 @@ jobs:
         if: github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/.cache/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: false
@@ -315,7 +330,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -359,7 +374,7 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Fetch pull request base
@@ -369,7 +384,7 @@ jobs:
       - name: Go cache (restore)
         id: go-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -389,7 +404,7 @@ jobs:
       - name: Java renderer cache (restore)
         id: java-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
           key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
@@ -398,7 +413,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/.cache/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -416,7 +431,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -429,7 +444,7 @@ jobs:
 
       - name: Save Java renderer cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.java-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-java/renderer
           key: java-renderer-v2-${{ runner.os }}-${{ steps.java-ver.outputs.key }}-${{ hashFiles('render/android/*.java') }}
@@ -473,12 +488,12 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Go cache (restore only)
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -487,7 +502,7 @@ jobs:
           restore-keys: |
             go-test-${{ runner.os }}-
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -534,12 +549,12 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Go cache (restore only)
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -548,7 +563,7 @@ jobs:
           restore-keys: |
             go-test-${{ runner.os }}-
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -592,13 +607,13 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Go cache (restore)
         id: go-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -617,7 +632,7 @@ jobs:
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}
@@ -627,7 +642,7 @@ jobs:
       - name: Swift SDK module cache (restore)
         id: swift-modcache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
           key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}
@@ -638,7 +653,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -659,7 +674,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -691,14 +706,14 @@ jobs:
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-macos-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/macos/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/macosx
           key: swift-modcache-v1-${{ runner.os }}-macosx-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
@@ -737,12 +752,12 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Go cache (restore only)
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -761,14 +776,14 @@ jobs:
       - name: Swift SDK module cache (restore)
         id: swift-modcache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
           key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}
           restore-keys: |
             swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}-partial-
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -800,7 +815,7 @@ jobs:
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/iphonesimulator
           key: swift-modcache-v1-${{ runner.os }}-iphonesimulator-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
@@ -850,13 +865,13 @@ jobs:
             echo "::notice::render/ios, extension/canvas, and extension/blockeditor are outside this change's closure; skipped (runs on main)."
           fi
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Go cache (restore)
         id: go-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -875,7 +890,7 @@ jobs:
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
@@ -885,7 +900,7 @@ jobs:
       - name: Swift SDK module cache (restore)
         id: swift-modcache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
           key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}
@@ -896,7 +911,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -923,7 +938,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -955,14 +970,14 @@ jobs:
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-uikit-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache/maccatalyst
           key: swift-modcache-v1-${{ runner.os }}-maccatalyst-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
@@ -1006,7 +1021,7 @@ jobs:
               ;;
           esac
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.gate.outputs.run == 'true'
 
       - name: Fetch pull request base
@@ -1016,7 +1031,7 @@ jobs:
       - name: Go cache (restore)
         id: go-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -1036,7 +1051,7 @@ jobs:
       - name: Swift object cache (restore)
         id: swift-cache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}
@@ -1046,7 +1061,7 @@ jobs:
       - name: Swift SDK module cache (restore)
         id: swift-modcache
         if: steps.gate.outputs.run == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
           key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}
@@ -1057,7 +1072,7 @@ jobs:
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main'
         run: scripts/go-cache-prune.sh age ~/Library/Caches/go-build
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: steps.gate.outputs.run == 'true'
         with:
           go-version-file: go.mod
@@ -1125,7 +1140,7 @@ jobs:
 
       - name: Save Go cache (main only)
         if: steps.gate.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/go/pkg/mod
@@ -1157,14 +1172,14 @@ jobs:
 
       - name: Save Swift object cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_obj == 'true' && steps.swift-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/objects
           key: swift-obj-ext-v2-${{ runner.os }}-${{ steps.swift-ver.outputs.key }}-${{ hashFiles('render/ios/*.swift') }}${{ steps.swift-save.outputs.key_suffix }}
 
       - name: Save Swift SDK module cache (main only)
         if: ${{ !cancelled() && steps.swift-save.outputs.has_mod == 'true' && steps.swift-modcache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gofastr-swift/module-cache
           key: swift-modcache-v1-${{ runner.os }}-ios-${{ steps.swift-ver.outputs.key }}${{ steps.swift-save.outputs.key_suffix }}
