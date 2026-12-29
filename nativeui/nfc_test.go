@@ -173,7 +173,7 @@ func TestNFCRequiresExplicitNonCommittingAction(t *testing.T) {
 					} else if err == nil || err.Error() != tc.want {
 						t.Fatalf("Dispatch error = %v, want %q", err, tc.want)
 					}
-					if _, err := app.result(t.Context(), route, Result{Service: op.req}, nil, false); err == nil ||
+					if _, err := app.commandResult(t.Context(), route, Result{Service: op.req}, nil, false); err == nil ||
 						err.Error() != "nativeui: NFC requires an explicit action that preserves the screen and editor" {
 						t.Fatalf("continuation NFC request was not refused: %v", err)
 					}

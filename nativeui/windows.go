@@ -34,9 +34,12 @@ func (session *runtimeSession) draftOwner(instance string) draftOwner {
 	return draftOwner{instance: instance, connection: session.connection, win32: session.contract.Capabilities[CapabilitySecondaryWindows] == SupportAvailable}
 }
 
-func (owner draftOwner) admit(next draftOwner, replacing string) (draftOwner, *ActionError) {
+func (owner draftOwner) admit(next draftOwner, replacing string, retaining bool) (draftOwner, *ActionError) {
 	if owner.instance != "" && owner.connection != next.connection && (owner.win32 || next.win32) {
 		return draftOwner{}, commandFailure("conflict", "This draft is open in another window. Close that editor before opening it here.")
+	}
+	if retaining && owner.instance != "" {
+		return draftOwner{}, commandFailure("conflict", "This draft is already open. Return to that screen to continue editing it.")
 	}
 	if replacing == "" || owner.instance == "" {
 		return next, nil
@@ -49,11 +52,11 @@ func (owner draftOwner) admit(next draftOwner, replacing string) (draftOwner, *A
 }
 
 // A replacement sharing its source's key only takes ownership when mounted.
-func (runtime *Runtime) restoreDraft(ctx context.Context, session *runtimeSession, instance, replacing string) (string, *ActionError) {
+func (runtime *Runtime) restoreDraft(ctx context.Context, session *runtimeSession, instance string, command Command) (string, *ActionError) {
 	runtime.draftWrites.Lock()
 	defer runtime.draftWrites.Unlock()
 	owner := runtime.draftOwners[session.draftKey]
-	next, failure := owner.admit(session.draftOwner(instance), replacing)
+	next, failure := owner.admit(session.draftOwner(instance), command.Instance, command.Retaining != "")
 	if failure != nil {
 		return "", failure
 	}

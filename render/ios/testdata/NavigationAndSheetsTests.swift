@@ -1,6 +1,29 @@
 import UIKit
 import XCTest
 
+private final class CompletedFile: MobileFileExtensionFactory, MobileForegroundTask {
+    static let name = "fixture.file/v1"
+    static func capabilities() -> [String: String] { [name: "available"] }
+    static func valid(_ operation: MobileFileExtension) -> Bool { operation.name == name }
+    static func make(_ operation: MobileFileExtension, identifier: String, source: UIViewController,
+                     focus: MobileForegroundFocus, queue: DispatchQueue, respond: @escaping (MobileFileResult) -> Void) -> MobileForegroundTask? {
+        CompletedFile(identifier, respond)
+    }
+
+    let identifier: String
+    private let respond: (MobileFileResult) -> Void
+    init(_ identifier: String, _ respond: @escaping (MobileFileResult) -> Void) {
+        self.identifier = identifier
+        self.respond = respond
+    }
+
+    func show() {
+        respond(MobileFileResult(status: .completed, file: MobileFilePayload(name: "item.txt", mediaType: "text/plain", data: "YQ==")))
+    }
+
+    func finish(restoreFocus: Bool, completion: @escaping () -> Void) { completion() }
+}
+
 @MainActor
 final class NavigationAndSheetsTests: XCTestCase {
     private let grid = #"""
@@ -99,6 +122,7 @@ final class NavigationAndSheetsTests: XCTestCase {
              {"key":"share","kind":"toggle","label":"Share with the whole engineering team and external collaborators (optional)","value":"0"}]}}}
             """#.utf8))
         let release = DispatchSemaphore(value: 0)
+        let acknowledged = expectation(description: "Acknowledged the replacement")
         let closed = expectation(description: "Retired the form")
         let backend = GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
             render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
@@ -106,11 +130,17 @@ final class NavigationAndSheetsTests: XCTestCase {
                 let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
                 switch command["kind"] as? String {
                 case "complete":
-                    return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"replace","route":"/items/1"}}}"#
+                    return #"{"version":1,"revision":0,"effectIds":{"navigation":"replace"},"response":{"version":1,"navigation":{"kind":"replace","route":"/items/1"}}}"#
                 case "open":
                     XCTAssertEqual(command["instance"] as? String, "form")
+                    XCTAssertNil(command["retaining"])
                     XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
                     return #"{"version":1,"instance":"item","screen":{"route":"/items/1","title":"New item","text":"Saved"}}"#
+                case "ack":
+                    XCTAssertEqual(command["instance"] as? String, "form")
+                    XCTAssertEqual(command["receipt"] as? [String: String], [
+                        "id":"replace", "capability":"navigation/v1", "status":"completed"])
+                    acknowledged.fulfill()
                 case "close":
                     if command["instance"] as? String == "form" { closed.fulfill() }
                 default: break
@@ -141,7 +171,7 @@ final class NavigationAndSheetsTests: XCTestCase {
         XCTAssertFalse(form.view.subviews.contains { $0.accessibilityIdentifier == "native.action.progress" })
         navigation.popViewController(animated: false)
         XCTAssertTrue(navigation.topViewController === parent)
-        await fulfillment(of: [closed], timeout: 2)
+        await fulfillment(of: [acknowledged, closed], timeout: 2, enforceOrder: true)
     }
 
     func testDelayedReplacementAfterBackgroundClosesOnlyTheStaleDestination() async throws {
@@ -242,10 +272,21 @@ final class NavigationAndSheetsTests: XCTestCase {
         }
     }
 
-    func testCheckpointDoesNotWaitForReplacementRead() async throws {
+    func testCheckpointDoesNotWaitForDestinationRead() async throws {
+        for kind in ["push", "sheet", "replace"] {
+            try await checkCheckpointDuringOpen(kind)
+        }
+    }
+
+    private func checkCheckpointDuringOpen(_ kind: String) async throws {
         let held = expectation(description: "Reading destination")
         let stored = expectation(description: "Checkpointed newer text")
+        let writing = expectation(description: "Another checkpoint is in flight")
+        let confirmed = expectation(description: "Receipt preserved the checkpoint")
+        let cancelled = expectation(description: "Cancelled \(kind)")
         let release = DispatchSemaphore(value: 0)
+        let finishWrite = DispatchSemaphore(value: 0)
+        var checkpoints = 0
         let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
             {"version":1,"instance":"form","revision":0,"screen":{"route":"/new","title":"Create",
             "actions":[{"id":"save","label":"Save","commit":true}],
@@ -256,13 +297,26 @@ final class NavigationAndSheetsTests: XCTestCase {
             command: { encoded in
                 let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
                 switch command["kind"] as? String {
-                case "complete": return #"{"version":1,"revision":0,"response":{"version":1,"navigation":{"kind":"replace","route":"/item"}}}"#
+                case "complete": return #"{"version":1,"revision":0,"effectIds":{"navigation":"open"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/item"}}}"#
                 case "open":
+                    XCTAssertEqual(command["instance"] as? String, kind == "replace" ? "form" : nil)
+                    XCTAssertEqual(command["retaining"] as? String, kind == "replace" ? nil : "form")
                     held.fulfill()
                     XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
                     return #"{"version":1,"instance":"other","screen":{"route":"/item","title":"Item"}}"#
+                case "ack":
+                    XCTAssertNil(command["values"])
+                    XCTAssertEqual((command["receipt"] as? [String: String])?["status"], "cancelled")
+                    cancelled.fulfill()
+                    return #"{"version":1}"#
                 case "checkpoint":
+                    XCTAssertEqual(command["instance"] as? String, "form")
                     XCTAssertEqual((command["values"] as? [String: String])?["body"], "Newer")
+                    checkpoints += 1
+                    if checkpoints == 2 {
+                        writing.fulfill()
+                        XCTAssertEqual(finishWrite.wait(timeout: .now() + 6), .success)
+                    }
                     return #"""
                         {"version":1,"revision":1,"editor":{"values":{"body":"Newer"},"baseline":{"body":"Original"},"dirty":true,
                          "pending":false,"unknown":false,"restored":false,"draftStored":true,"canLeave":false,"canNavigate":false}}
@@ -281,10 +335,161 @@ final class NavigationAndSheetsTests: XCTestCase {
         form.textViewDidChange(input)
         form.checkpointForBackground { ok in XCTAssertTrue(ok); stored.fulfill() }
         await fulfillment(of: [stored], timeout: 2)
+        form.checkpointForBackground { ok in XCTAssertTrue(ok); confirmed.fulfill() }
+        await fulfillment(of: [writing], timeout: 2)
         release.signal()
         try await waitUntil { !form.navigationBlocked }
+        finishWrite.signal()
+        await fulfillment(of: [confirmed, cancelled], timeout: 2)
         XCTAssertTrue(nav.topViewController === form)
         XCTAssertEqual(input.text, "Newer")
+        let retained = await withCheckedContinuation { completion in
+            form.checkpointForBackground { completion.resume(returning: $0) }
+        }
+        XCTAssertTrue(retained)
+        form.closeSession()
+    }
+
+    func testAuthenticationReturnRequiresTheSamePromptAndAConfirmedResult() async throws {
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() }))
+        let unlock = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(#"""
+            {"id":"unlock","secureStorage":{"operation":"get","protection":"biometric","key":"note","reason":"Unlock"}}
+            """#.utf8))
+        let info = try JSONDecoder().decode(MobileServiceRequest.self, from: Data(#"{"id":"lookup","deviceInfo":{"operation":"info"}}"#.utf8))
+        let accepted = MobileServiceResult(status: "completed", secureStorage: MobileSecureStorageResult(found: true))
+        host.foregroundGeneration = 2
+        host.interruptedServiceID = "prompt"
+        XCTAssertTrue(host.authenticatedReturn("prompt", service: unlock, result: accepted, origin: 1))
+        XCTAssertFalse(host.authenticatedReturn("prompt", service: info, result: accepted, origin: 1))
+        XCTAssertFalse(host.authenticatedReturn("other", service: unlock, result: accepted, origin: 1))
+        XCTAssertFalse(host.authenticatedReturn("prompt", service: unlock, result: accepted, origin: 0))
+        XCTAssertFalse(host.authenticatedReturn("prompt", service: unlock, result: MobileServiceResult(status: "cancelled"), origin: 1))
+        host.interruptedServiceID = nil
+        XCTAssertFalse(host.authenticatedReturn("prompt", service: unlock, result: accepted, origin: 1))
+    }
+
+    func testContinuationKeepsForegroundAndCommitThroughRecovery() async throws {
+        for kind in ["push", "sheet", "replace"] {
+            for interrupted in [true, false] {
+                try await checkContinuation(kind, result: "service-result", interrupted: interrupted)
+            }
+        }
+    }
+
+    func testConfirmedChoiceAndFileKeepOriginalSubmission() async throws {
+        let installed = Array(MobileFileExtensions.factories.values)
+        MobileFileExtensions.install([CompletedFile.self])
+        defer { MobileFileExtensions.install(installed) }
+        for interrupted in [true, false] {
+            try await checkContinuation("sheet", result: "respond", interrupted: interrupted)
+            try await checkContinuation("replace", result: "file-result", interrupted: interrupted)
+        }
+    }
+
+    private func checkContinuation(_ kind: String, result: String, interrupted: Bool) async throws {
+        let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"""
+            {"version":1,"instance":"source","revision":0,"screen":{"route":"/new","title":"Create",
+             "actions":[{"id":"start","label":"Start"}],
+             "form":{"fields":[{"key":"name","kind":"text","label":"Name","value":"First"}]}}}
+            """#.utf8))
+        let held = expectation(description: "Completing the original action")
+        let release = DispatchSemaphore(value: 0)
+        let received = expectation(description: "Settled \(kind)")
+        var requests: [String] = []
+        var recovered = false
+        let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+            render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+            command: { encoded in
+                let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                let request = command["requestId"] as? String
+                switch command["kind"] as? String {
+                case "action", "service-result", "respond", "file-result":
+                    XCTAssertEqual(command["instance"] as? String, "source")
+                    requests.append(try XCTUnwrap(request))
+                    if requests.count == 2 {
+                        XCTAssertEqual(command["kind"] as? String, result)
+                        if result == "respond" {
+                            XCTAssertEqual(command["choice"] as? String, "yes")
+                        } else {
+                            let key = result == "file-result" ? "fileResult" : "serviceResult"
+                            XCTAssertEqual((command[key] as? [String: Any])?["status"] as? String, "completed")
+                        }
+                        throw URLError(.networkConnectionLost)
+                    }
+                case "complete":
+                    XCTAssertEqual(request, requests.last)
+                    if requests.count == 1 {
+                        held.fulfill()
+                        XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+                        if result == "respond" {
+                            return #"""
+                                {"version":1,"revision":0,"presentationId":"one","response":{"version":1,
+                                 "presentation":{"id":"confirm","kind":"sheet","title":"Confirm","commit":true,
+                                  "dismissible":false,"choices":[{"id":"yes","label":"Yes","disabled":false}]}}}
+                                """#
+                        }
+                        if result == "file-result" {
+                            return #"{"version":1,"revision":0,"fileId":"one","response":{"version":1,"files":{"id":"pick","commit":true,"extension":{"name":"fixture.file/v1","payload":"{}"}}}}"#
+                        }
+                        return #"{"version":1,"revision":0,"serviceId":"one","response":{"version":1,"service":{"id":"lookup","commit":true,"deviceInfo":{"operation":"info"}}}}"#
+                    }
+                    if !recovered {
+                        recovered = true
+                        return #"{"version":1,"error":{"code":"stale","message":"Read again"}}"#
+                    }
+                    if requests.count == 2 && kind != "push" {
+                        return #"{"version":1,"revision":0,"committed":true,"serviceId":"two","response":{"version":1,"service":{"id":"check","deviceInfo":{"operation":"info"}}}}"#
+                    }
+                    let commit = kind == "push" ? #""committed":true,"# : ""
+                    return #"{"version":1,"revision":0,\#(commit)"effectIds":{"navigation":"forward"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/private"}}}"#
+                case "open":
+                    XCTAssertFalse(interrupted, "The continuation revived the original action")
+                    return #"{"version":1,"error":{"code":"offline","message":"Offline"}}"#
+                case "ack":
+                    XCTAssertEqual(request, requests.last)
+                    XCTAssertEqual(command["instance"] as? String, "source")
+                    XCTAssertEqual(command["receipt"] as? [String: String], [
+                        "id":"forward", "capability":"navigation/v1", "status":interrupted ? "cancelled" : "failed"])
+                    received.fulfill()
+                default: break
+                }
+                return #"{"version":1,"revision":0}"#
+            }))
+        let form = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+        let nav = UINavigationController(rootViewController: form)
+        let window = try await mount(nav)
+        defer { window.isHidden = true }
+        form.perform("start")
+        await fulfillment(of: [held], timeout: 3)
+        if interrupted {
+            host.active = false
+            host.foregroundGeneration += 1
+            host.active = true
+        }
+        release.signal()
+        if result == "respond" {
+            try await waitUntil { form.presentedViewController is UINavigationController && form.presentedViewController?.transitionCoordinator == nil }
+            let sheet = try XCTUnwrap(form.presentedViewController as? UINavigationController)
+            let table = try XCTUnwrap((sheet.topViewController as? UITableViewController)?.tableView)
+            table.delegate?.tableView?(table, didSelectRowAt: IndexPath(row: 0, section: table.numberOfSections - 1))
+        }
+        await fulfillment(of: [received], timeout: 4)
+        XCTAssertEqual(requests.count, kind == "push" ? 2 : 3)
+        XCTAssertEqual(Set(requests).count, requests.count)
+        XCTAssertTrue(nav.topViewController === form)
+        XCTAssertFalse(form.navigationBlocked)
+        if !interrupted {
+            let alert = try XCTUnwrap(form.presentedViewController as? UIAlertController)
+            XCTAssertEqual(alert.title, "Saved, but couldn’t open")
+            try await waitUntil { alert.transitionCoordinator == nil }
+            alert.dismiss(animated: false)
+            try await waitUntil { form.presentedViewController == nil }
+        }
+        XCTAssertNil(form.presentedViewController)
+        var accepted: Bool?
+        form.perform("start") { accepted = $0 }
+        XCTAssertEqual(accepted, false, "A committed continuation must guard the action that started it")
         form.closeSession()
     }
 
@@ -351,6 +556,87 @@ final class NavigationAndSheetsTests: XCTestCase {
             XCTAssertEqual(accepted, false, "Unexpected repeat after \(kind)")
             XCTAssertEqual(writes, 1)
             form.closeSession()
+        }
+    }
+
+    func testNextMessageSurvivesDeferredOpenAndRemainsSendable() async throws {
+        for (kind, gate) in [("push", "complete"), ("push", "open"), ("replace", "open"), ("sheet", "failed")] {
+            let multiline = kind != "push"
+            let held = expectation(description: "Waiting for \(gate) after send")
+            let release = DispatchSemaphore(value: 0)
+            let settled = expectation(description: "Settled the destination")
+            let screen = #"{"route":"/chat","title":"Chat","text":"Welcome","composer":{"action":"send","multiline":\#(multiline)}}"#
+            let opened = try JSONDecoder().decode(MobileReply.self, from: Data(#"{"version":1,"instance":"chat","revision":0,"screen":\#(screen)}"#.utf8))
+            var sent: [String] = []
+            let host = MobileHost(GofastrNativeBackend(start: { _ in }, stop: {}, root: { "/" },
+                render: { _, _ in preconditionFailure() }, dispatch: { _, _, _ in preconditionFailure() },
+                command: { encoded in
+                    let command = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(encoded.utf8)) as? [String: Any])
+                    switch command["kind"] as? String {
+                    case "action":
+                        sent.append(try XCTUnwrap((command["values"] as? [String: String])?["body"]))
+                    case "complete":
+                        XCTAssertEqual(command["revision"] as? Int, 0)
+                        if sent.count > 1 { return #"{"version":1,"revision":0,"response":{"version":1}}"# }
+                        if gate == "complete" {
+                            held.fulfill()
+                            XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+                        }
+                        return #"{"version":1,"revision":0,"effectIds":{"navigation":"sent"},"response":{"version":1,"navigation":{"kind":"\#(kind)","route":"/sent"}}}"#
+                    case "open":
+                        XCTAssertNotEqual(gate, "complete", "Newer typing should prevent the read")
+                        held.fulfill()
+                        XCTAssertEqual(release.wait(timeout: .now() + 6), .success)
+                        if gate == "failed" { return #"{"version":1,"error":{"code":"offline","message":"Offline"}}"# }
+                        return #"{"version":1,"instance":"next","screen":{"route":"/sent","title":"Sent"}}"#
+                    case "ack":
+                        XCTAssertNil((command["values"] as? [String: String])?["body"])
+                        XCTAssertEqual((command["receipt"] as? [String: String])?["status"], gate == "failed" ? "failed" : "cancelled")
+                        settled.fulfill()
+                    case "render-screen": return #"{"version":1,"instance":"chat","screen":\#(screen)}"#
+                    default: break
+                    }
+                    return #"{"version":1,"revision":0}"#
+                }))
+            let chat = NativeScreenController(try XCTUnwrap(opened.screen), host: host, reply: opened)
+            let nav = UINavigationController(rootViewController: chat)
+            let window = try await mount(nav)
+            defer { window.isHidden = true }
+            let bar = try XCTUnwrap(descendants(chat.view).compactMap { $0 as? MobileComposerBar }.first)
+            let input = try XCTUnwrap(descendants(bar).first { $0.accessibilityIdentifier == "native.composer.input" })
+            let send = try XCTUnwrap(descendants(bar).first { $0.accessibilityIdentifier == "native.composer.send" } as? UIButton)
+            func typeMessage(_ message: String) {
+                if let field = input as? UITextField {
+                    field.text = message
+                    field.sendActions(for: .editingChanged)
+                } else if let view = input as? UITextView {
+                    view.text = message
+                    bar.textViewDidChange(view)
+                }
+            }
+            typeMessage("A")
+            send.sendActions(for: .touchUpInside)
+            await fulfillment(of: [held], timeout: 3)
+            XCTAssertEqual(bar.currentSerializedText, gate == "complete" ? "A" : "")
+            if gate != "failed" { typeMessage("B") }
+            release.signal()
+            await fulfillment(of: [settled], timeout: 3)
+            XCTAssertTrue(nav.topViewController === chat)
+            if gate == "failed" {
+                let alert = try XCTUnwrap(chat.presentedViewController as? UIAlertController)
+                try await waitUntil { alert.transitionCoordinator == nil }
+                alert.dismiss(animated: false)
+                try await waitUntil { chat.presentedViewController == nil }
+                typeMessage("B")
+            }
+            XCTAssertNil(chat.presentedViewController)
+            XCTAssertEqual(bar.currentSerializedText, "B")
+            XCTAssertTrue(send.isEnabled)
+            send.sendActions(for: .touchUpInside)
+            try await waitUntil { !chat.navigationBlocked }
+            XCTAssertEqual(sent, ["A", "B"])
+            XCTAssertTrue(bar.currentSerializedText.isEmpty)
+            chat.closeSession()
         }
     }
 

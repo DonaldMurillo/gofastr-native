@@ -6,13 +6,26 @@ new dependencies, new GoFastr core behavior, or native Android support.
 
 ## Opening a destination after a save
 
-Keep the starting action and input revisions until the final response.
-Each continuation captures its foreground generation before submission.
-A late reply after suspension cannot show a protected screen. When the
-destination fails or is interrupted, the same unchanged form cannot
-repeat the save. An edit, including one in a secure control, keeps the
-editor on screen. Checkpoint newer typing without waiting for a replacement
-read, even when its source instance is needed to transfer draft ownership.
+Keep the source instance, action, input revisions and foreground generation
+through every presentation, file and service continuation. A successful
+`complete` with `committed: true` confirms a write even without `saved`. Keep
+that confirmation across later continuations and read-only recovery. If
+opening the destination fails or is interrupted, block the same unchanged
+submission. Never replay a write to recover navigation.
+
+Resuming the app does not authorize a late open. An authentication prompt
+may temporarily deactivate the scene. Only a successful authentication result
+from the service active at that interruption can restore navigation. Entering
+the background revokes this exception. Check the foreground and input revisions
+again when the destination arrives. Count user edits in secure controls and
+both composer layouts independently of programmatic clearing. The revision
+guard stores no message text.
+
+For an action-driven push or sheet, send the source in `open.retaining` so
+Go can refuse a competing draft owner. A replacement uses `open.instance`.
+Keep checkpointing newer typing while the read runs. If the result is stale,
+close only the unused destination. Send the receipt for the originating
+instance without resubmitting the buffer or invalidating its checkpoint.
 
 ## Lifecycle and parent glue
 
@@ -110,7 +123,18 @@ GOFASTR_UIKIT_DEVICE="$SIMULATOR_ID" go test -count=1 -run '^TestNavigationAndSh
 
 The mounted suite checks Leave in compact and standard layouts. Keep the
 navigation checkpoint successful so the child can open, then exercise each
-save state at suspension and resume before the pop finishes.
+save state at suspension and resume before the pop finishes. It also gates
+destination reads and completion replies, including a lost continuation
+reply, a confirmation sheet, a file extension fixture and device information.
+It checks receipt outcomes, concurrent checkpoints and typing the next
+message during an open. Authentication results and lifecycle interruptions
+are simulated. The file fixture does not exercise an OS provider.
+
+`TestUIKitRetainedDraftAfterCommittingService` runs the Catalyst renderer
+against the Go command runtime and a file draft store. A service commits
+without returning `saved`, then a push conflicts with the same draft key.
+Check for one write, one failed navigation receipt and a stored subsequent
+edit on the original screen.
 
 `TestReliabilitySwiftCheckpointOrderingAndRestoration` executes the actual
 Foundation sequencing, fencing, deferral, one-shot expiration, and restoration

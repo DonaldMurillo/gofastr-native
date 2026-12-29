@@ -5,6 +5,8 @@
 - UIKit and Android can [replace a finished form](../mobile-runtime.md#leaving-a-completed-form)
   and load an action destination once. UIKit shows progress during slow
   actions without changing the title. Long grouped labels wrap beside switches.
+  Command completions report successful writes across picker and confirmation
+  steps. A push or sheet can retain its source without taking over its draft.
 - In the UIKit [block editor](../blockeditor-uikit-pictures.md), picture
   actions sit on the picture. The full-screen viewer keeps its zoom and
   stays open through ordinary refreshes. Multiline UIKit composers can use

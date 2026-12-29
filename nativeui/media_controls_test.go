@@ -176,7 +176,7 @@ func TestMediaControlsRequiresExplicitNonCommittingActionAndRefusesContinuation(
 			} else if err == nil || err.Error() != tc.want {
 				t.Fatalf("Dispatch error = %v, want %q", err, tc.want)
 			}
-			if _, err := app.result(t.Context(), route, Result{Service: request}, nil, false); err == nil ||
+			if _, err := app.commandResult(t.Context(), route, Result{Service: request}, nil, false); err == nil ||
 				err.Error() != "nativeui: media controls require an explicit action that preserves the screen and editor" {
 				t.Fatalf("continuation media-controls request was not refused: %v", err)
 			}

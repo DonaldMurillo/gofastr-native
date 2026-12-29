@@ -145,11 +145,11 @@ func (app *App) dispatch(ctx context.Context, destination, action string, values
 			return Response{}, errors.New("nativeui: media pick requires a non-committing action")
 		}
 	}
-	form := screen.Form
 	if previous != nil {
-		form = previous.Form
+		return app.commandResult(ctx, route, result, previous.Form, true)
 	}
-	return app.result(ctx, route, result, form, true)
+	// Direct dispatch has no subsequent open, even inside a command handler.
+	return app.result(ctx, route, result, screen.Form, true, false)
 }
 
 func (app *App) actionRequest(ctx context.Context, destination, action string, values map[string]string, previous *Screen, submitSecure bool) (Screen, Request, error) {
@@ -195,7 +195,13 @@ func unavailableAction(action string) *ActionError {
 	return &ActionError{Code: "forbidden", Message: "This action is no longer available.", Fields: map[string]string{"action": "Choose an action on the current screen."}, Err: fmt.Errorf("%w %q", ErrUnknownAction, action)}
 }
 
-func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+func (app *App) commandResult(ctx context.Context, route Route, result Result, form *Form, explicitAction bool) (Response, error) {
+	contract, _ := RendererContract(ctx)
+	deferred := contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable
+	return app.result(ctx, route, result, form, explicitAction, deferred)
+}
+
+func (app *App) result(ctx context.Context, route Route, result Result, form *Form, explicitAction, deferred bool) (Response, error) {
 	if result.DraftAppend != nil {
 		return Response{}, errors.New("nativeui: a draft append requires a completed contact picker")
 	}
@@ -395,7 +401,7 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 	if result.Navigation != nil {
 		switch result.Navigation.Kind {
 		case "push", "sheet", "replace":
-			screen, err := app.navigationScreen(ctx, result.Navigation.Route)
+			screen, err := app.navigationScreen(ctx, result.Navigation.Route, deferred)
 			if err != nil {
 				return Response{}, err
 			}
@@ -413,9 +419,8 @@ func (app *App) result(ctx context.Context, route Route, result Result, form *Fo
 	return response, nil
 }
 
-func (app *App) navigationScreen(ctx context.Context, route string) (*Screen, error) {
-	contract, _ := RendererContract(ctx)
-	if contract.OperationSupport(CapabilityNavigation, "deferred-open") == SupportAvailable {
+func (app *App) navigationScreen(ctx context.Context, route string, deferred bool) (*Screen, error) {
+	if deferred {
 		_, err := app.Resolve(route)
 		return nil, err
 	}

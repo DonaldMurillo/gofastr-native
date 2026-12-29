@@ -596,6 +596,7 @@ func (runtime *Runtime) serviceResult(ctx context.Context, session *runtimeSessi
 		sharebridge.Release(pending.id)
 	}
 	definition, screen := pending.definition, session.screen
+	record.recordCommit(definition.Commit, outcome.Status)
 	var draftAppend *DraftAppend
 	response := Response{Version: 1}
 	runtime.runMutation(session, definition.Commit, func() {
@@ -741,7 +742,7 @@ func (runtime *Runtime) continueService(ctx context.Context, pending *runtimeSer
 		}
 		draftAppend = &edit
 	}
-	response, err := runtime.app.result(ctx, route, result, screen.Form, false)
+	response, err := runtime.app.commandResult(ctx, route, result, screen.Form, false)
 	return response, draftAppend, err
 }
 

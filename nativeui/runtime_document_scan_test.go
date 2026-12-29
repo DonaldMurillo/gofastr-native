@@ -74,7 +74,7 @@ func TestDocumentScanAdmission(t *testing.T) {
 		{route, Result{Files: &req, Share: "text"}, true},
 		{Route{}, Result{Files: &req}, true},
 	} {
-		if _, err := app.result(t.Context(), bad.r, bad.res, nil, bad.explicit); err == nil {
+		if _, err := app.commandResult(t.Context(), bad.r, bad.res, nil, bad.explicit); err == nil {
 			t.Fatalf("invalid scan result accepted: %+v", bad.res)
 		}
 	}

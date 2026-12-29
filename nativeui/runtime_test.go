@@ -284,7 +284,7 @@ func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
 			cmd.Kind = "complete"
 			for range 2 {
 				r := rt.Handle(t.Context(), cmd)
-				if r.Error != nil || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil || reads != 0 || writes != 1 {
+				if r.Error != nil || !r.Committed || r.Response == nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil || reads != 0 || writes != 1 {
 					t.Fatalf("completion with %d reads and %d writes: %+v", reads, writes, r)
 				}
 				open.Route = r.Response.Navigation.Route
@@ -311,7 +311,11 @@ func TestRuntimeOpensDestinationOnceAfterSettling(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := app.result(withRendererContract(t.Context(), &contract), Route{}, Result{Navigation: &Navigation{Kind: kind, Route: "/missing"}}, nil, true); err == nil {
+			nested := withRendererContract(t.Context(), &contract)
+			if r, err := app.Dispatch(nested, "/new", "save", cmd.Values); err != nil || r.Screen == nil || r.Screen.Title != "Item" {
+				t.Fatalf("nested direct dispatch lost its destination: %+v %v", r, err)
+			}
+			if _, err := app.commandResult(nested, Route{}, Result{Navigation: &Navigation{Kind: kind, Route: "/missing"}}, nil, true); err == nil {
 				t.Fatal("deferred open accepted an unregistered destination")
 			}
 		})
@@ -334,6 +338,14 @@ func TestReplacementLeavesTheSourceDraftWritableUntilMounted(t *testing.T) {
 				t.Fatalf("a refused open returned the source as its destination: %+v", reply)
 			}
 			open.Route = "/items/42"
+			retain := open
+			retain.Instance, retain.Retaining = "", first.Instance
+			if r := presentationCommand(t, rt, retain); r.Error == nil || r.Error.Code != "conflict" || r.Instance != "" {
+				t.Fatalf("pushing another owner of the retained draft: %+v", r)
+			}
+			if r := rt.Handle(t.Context(), Command{Version: 1, Kind: "checkpoint", Connection: conn, Instance: first.Instance, Values: map[string]string{"title": "edited"}}); r.Error != nil || !r.Editor.DraftStored {
+				t.Fatalf("retained editor lost the draft: %+v", r)
+			}
 			second := rt.Handle(t.Context(), open)
 			if second.Error != nil || second.Instance == "" || second.Instance == first.Instance {
 				t.Fatalf("replace: %+v", second)
@@ -371,6 +383,55 @@ func TestReplacementLeavesTheSourceDraftWritableUntilMounted(t *testing.T) {
 				t.Fatalf("surviving draft = %+v, %v", got, err)
 			}
 		})
+	}
+}
+
+func TestRetainedOpenRequiresAnActiveSourceOnTheSameConnection(t *testing.T) {
+	rt, conn, source := runtimeFixture(t, func(context.Context, Request) (Result, error) { return Result{}, nil })
+	open := Command{Kind: "open", Connection: conn, Retaining: source, Route: "/items/7"}
+	if r := presentationCommand(t, rt, open); r.Error != nil || r.Instance == "" || r.Instance == source {
+		t.Fatalf("open without a draft collision: %+v", r)
+	}
+	open.Instance = source
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "invalid_request", "both retain and replace")
+	open.Instance, open.Connection = "", connectServiceFixture(t, rt, serviceHello("android"))
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "expired", "other connection")
+	open.Connection = conn
+	presentationCommand(t, rt, Command{Kind: "close", Connection: conn, Instance: source})
+	assertAudioErrCode(t, presentationCommand(t, rt, open), "expired", "source closed")
+}
+
+func TestCommittedContinuationSurvivesDeferredNavigationRecovery(t *testing.T) {
+	for _, renderer := range []string{"uikit", "android"} {
+		for _, kind := range []string{"push", "sheet", "replace"} {
+			t.Run(renderer+"/"+kind, func(t *testing.T) {
+				hello := serviceHello(renderer)
+				hello.Operations = map[Capability][]string{CapabilityNavigation: {"deferred-open", "replace"}}
+				request := &ServiceRequest{ID: "device", Commit: true, Network: &network.Request{Operation: network.Status}}
+				writes := 0
+				rt, command := serviceFixtureWithHello(t, request, func(context.Context, Request, ServiceResult) (Result, error) {
+					writes++
+					return Result{Navigation: &Navigation{Kind: kind, Route: "/device"}}, nil
+				}, nil, hello)
+				command.Values["body"] = "saved"
+				asked := admitService(t, rt, command)
+				if asked.Committed {
+					t.Fatal("the action only requested a service")
+				}
+				command.Kind, command.RequestID, command.ServiceID = "service-result", "returned", asked.ServiceID
+				command.ServiceResult = &ServiceResult{Status: EffectCompleted, Network: &network.Result{Transport: "none"}}
+				if r := presentationCommand(t, rt, command); r.Error != nil || r.Committed {
+					t.Fatalf("unexpected admission: %+v", r)
+				}
+				command.Kind, command.ServiceResult = "complete", nil
+				for range 2 {
+					r := presentationCommand(t, rt, command)
+					if r.Error != nil || !r.Committed || writes != 1 || r.Response == nil || r.Response.Saved != nil || r.Response.Navigation == nil || r.Response.Navigation.Kind != kind || r.Response.Screen != nil {
+						t.Fatalf("lost commit after %d writes: %+v", writes, r)
+					}
+				}
+			})
+		}
 	}
 }
 

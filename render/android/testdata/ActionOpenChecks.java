@@ -5,7 +5,14 @@ import java.util.concurrent.Executor;
 import java.util.function.Consumer;
 import org.json.*;
 
-public final class ActionOpenChecks {
+class ActivityStub {
+    static final class Intent {}
+    public void startActivityForResult(Intent intent, int requestCode) {}
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {}
+}
+
+public final class ActionOpenChecks extends ActivityStub {
+    private static final JSONObject checkpointTraces = new JSONObject();
     private final OpenGate opens = new OpenGate();
     private final Map<String,ArrayList<Frame>> stacks = new LinkedHashMap<>();
     private final List<JSONObject> commands = new ArrayList<>();
@@ -15,8 +22,8 @@ public final class ActionOpenChecks {
     private final ArrayDeque<Runnable> pendingReads = new ArrayDeque<>();
     private JSONObject nextResponse = new JSONObject(), nextRead;
     private String receiptId = "", lastWrite = "", lastActionID = "";
-    private Runnable duringWrite, duringComplete, duringRead;
-    private boolean loseReply, leftSinceAction, topResumed = true;
+    private Runnable duringWrite, duringComplete, duringRead, duringBuild;
+    private boolean loseReply, loseComplete, committed, leftSinceAction, topResumed = true;
     private final Frame parent = new Frame(), form = new Frame();
     private Frame current = form;
     private String connection = "conn", activeTab = "items", pendingRoute = "";
@@ -45,12 +52,18 @@ public final class ActionOpenChecks {
 
     private static final class ScreenViewport { JSONObject wire() { return new JSONObject(); } }
     private static final class Backend { String root() { return "/"; } }
-    private static final class Services { boolean busy() { return false; } }
+    private static final class Services {
+        boolean waiting;
+        boolean busy() { return waiting; }
+        void activityResult(int requestCode, int resultCode, Intent data) {}
+    }
     private static final class KeepAwake {
         static final class Scope {}
         Scope capture(Frame f) { return null; }
     }
     private static final class ClipboardAccess { static final class Owner {} }
+    private static final class WindowBrightness { static final long INELIGIBLE = -1; }
+    private static final class ScreenOrientation { static final long INELIGIBLE = -1; }
     private static final class Orientation { long actionLease(boolean eligible) { return 0; } }
     private static final class Log {
         static void e(String tag, String text, Exception e) { throw new AssertionError(e); }
@@ -92,8 +105,8 @@ public final class ActionOpenChecks {
         String instance = "", dataVersion = "", message = "";
         final Set<String> savedActions = new HashSet<>();
         boolean retired, modal, disposed, recovered, checkpointDeferred, updating, uncertain, busy, settling;
-        long revision, viewRevision, secureRevision;
-        JSONObject screen = new JSONObject(), editor;
+        long revision, viewRevision, secureRevision, composerRevision;
+        JSONObject screen = new JSONObject(), editor, deferredResponse, deferredReply;
         ActionOpen actionOpen;
         Submission continuation;
         Map<String,String> values = new HashMap<>(), secureValues = new HashMap<>();
@@ -102,7 +115,33 @@ public final class ActionOpenChecks {
         final ListRenderer listRenderer = new ListRenderer();
         final Errors fieldErrors = new Errors();
         final Runnable checkpointTask = () -> checkpoint(this, null);
-        void build() { builds++; if (screen.has("badBuild")) throw new IllegalArgumentException(); }
+        boolean composerUpdatingInput, composerSending, composerAutoScrollPending, sendEnabled;
+        String composerDismissedTriggerKey, composerLastActionTriggerKey, composerLastQueryKey;
+        Object composerActiveTrigger;
+        final class Input {
+            String text = "";
+            void setText(CharSequence value) {
+                text = value.toString();
+                if (composerChanged()) updateComposerSendState();
+            }
+            String getText() { return text; }
+            void setSelection(int index) {}
+            android.text.InputFilter[] getFilters() { return null; }
+            void setFilters(android.text.InputFilter[] filters) {}
+        }
+        final Input composerInput = new Input();
+        final ComposerEditState composerEdits = new ComposerEditState();
+        final ComposerField composerField = new ComposerField() {
+            @Override public CharSequence draft() { return composerInput.getText(); }
+            // Composer field methods
+        String composerSerializedInput() { return composerInput.getText(); }
+        void dismissComposerTriggerUI(boolean remember) {}
+        void updateComposerSendState() { sendEnabled = canSendComposer(screen.optJSONObject("composer"), composerSerializedInput()); }
+        void build() {
+            builds++;
+            if (duringBuild != null) duringBuild.run();
+            if (screen.has("badBuild")) throw new IllegalArgumentException();
+        }
         void dispose() { disposed = true; }
         void status(String text) { message = text; }
         void update() {}
@@ -132,11 +171,17 @@ public final class ActionOpenChecks {
             case "complete":
                 check(!lastWrite.isEmpty() && lastWrite.equals(cmd.optString("requestId")), "wrong completion");
                 if (duringComplete != null) { duringComplete.run(); duringComplete = null; }
+                if (loseComplete) return JSON.object("error", JSON.object("code", "transport"));
                 JSONObject response = nextResponse;
                 nextResponse = new JSONObject();
                 if (response.has("navigation")) receiptId = lastWrite;
-                return JSON.object("response", response, "effectIds", JSON.object("navigation", "nav-1"),
+                JSONObject reply = JSON.object("response", response, "effectIds", JSON.object("navigation", "nav-1"),
                         "instance", "form", "requestId", lastWrite);
+                if (response.has("service")) reply.put("serviceId", "service-1");
+                if (response.has("files")) reply.put("fileId", "file-1");
+                if (committed) reply.put("committed", true);
+                committed = false;
+                return reply;
             default: throw new AssertionError(kind);
         }
     }
@@ -148,14 +193,13 @@ public final class ActionOpenChecks {
     private ClipboardAccess.Owner clipboardOwner(Frame f) { return null; }
     private boolean orientationForeground(Frame f) { return false; }
     private long eligibleBrightnessGeneration(Frame f) { return 0; }
-    private boolean composerSettledAccepted(JSONObject reply) { return false; }
     private void discardQueuedViewActions(Frame f) {}
     private boolean isFinishing() { return false; }
     private void leave(Frame f, String choice, Runnable r) { throw new AssertionError(choice); }
     private ArrayList<Frame> stack() { return stacks.computeIfAbsent(activeTab, key -> new ArrayList<>()); }
     private void stopWatch() {}
     private void watch(Frame f) {}
-    private void toolbar() {}
+    private void toolbar() { current.updateComposerSendState(); }
     private void refresh(Frame f) {}
     private void navigate(String route) { throw new AssertionError(route); }
     private void finish() { throw new AssertionError("unexpected finish"); }
@@ -178,6 +222,11 @@ public final class ActionOpenChecks {
     }
     private void applyMutation(Frame f, JSONObject response, JSONObject reply, JSONObject sent, long actionGeneration,
             long generation, boolean brightness, KeepAwake.Scope scope, ClipboardAccess.Owner owner, long lease, boolean orientation) {
+        apply(f, response, reply, actionGeneration, generation, brightness, scope, owner, lease, orientation);
+    }
+    private void apply(Frame f, JSONObject response, JSONObject reply, long actionGeneration, long generation,
+            boolean brightness, KeepAwake.Scope scope, ClipboardAccess.Owner owner, long lease, boolean orientation) {
+        // Deferred response
         Map<String,String> effects = JSON.values(reply.optJSONObject("effectIds"));
         // Navigation effects
     }
@@ -218,14 +267,15 @@ public final class ActionOpenChecks {
         boolean replace = kind.equals("replace");
         check("/items/1".equals(cmd.optString("route")), "destination route");
         check(replace ? "form".equals(cmd.optString("instance")) : !cmd.has("instance"), "wrong replacement owner");
+        check(replace ? !cmd.has("retaining") : "form".equals(cmd.optString("retaining")), "wrong retained owner");
         check(!navigationPending && current.instance.equals("next") && current.modal == kind.equals("sheet"), "destination not mounted");
         check(form.disposed == replace && closed("form") == replace && !closed("next"), "closed wrong frame");
         check(!replace || commands.get(3).optString("kind").equals("ack"), "source retired before receipt");
         back();
         check(current == (replace ? parent : form) && form.savedActions.isEmpty(), "Back returned to the wrong state");
     }
-    private void edited(boolean secure) {
-        start("replace", "save");
+    private void edited(String kind, boolean secure) {
+        start(kind, "save");
         duringRead = () -> {
             if (secure) form.secureChanged("secret", "private");
             else {
@@ -236,13 +286,14 @@ public final class ActionOpenChecks {
                         && "Latest".equals(cp.getJSONObject("values").optString("title")), "read blocked newer checkpoint");
             }
         };
-        deliver(destination());
+        boolean conflict = !secure && !kind.equals("replace");
+        deliver(conflict ? JSON.object("error", JSON.object("code", "conflict")) : destination());
         checkReceipt("cancelled");
-        check(current == form && !form.disposed && !navigationPending && closed("next") && !closed("form") && builds == 0, "lost editor");
-        JSONObject cp = commands.get(commands.size() - 1);
+        check(current == form && !form.disposed && !navigationPending && closed("next") != conflict && !closed("form") && builds == 0, "lost editor");
+        JSONObject cp = commands.stream().filter(c -> c.optString("kind").equals("checkpoint")).findFirst().orElseThrow();
         check("checkpoint".equals(cp.optString("kind")) && "form".equals(cp.optString("instance")) && !cp.toString().contains("private"), "missing checkpoint");
         check(secure ? "private".equals(form.secureValues.get("secret")) : "Latest".equals(cp.getJSONObject("values").optString("title")), "lost typing");
-        if (!secure) System.out.println(new JSONArray(commands));
+        if (!secure) checkpointTraces.put(kind, new JSONArray(commands));
     }
     private void stale(String kind, String reason) {
         start(kind, "save");
@@ -280,10 +331,32 @@ public final class ActionOpenChecks {
         }
         check(navigationPending && current == form && !closed("form"), "lost pending tab");
         JSONObject cmd = deliver(JSON.object("instance", "notes", "screen", JSON.object("route", "/notes")));
-        check(!cmd.has("instance") && "/notes".equals(cmd.optString("route")), "tab inherited replacement owner");
+        check(!cmd.has("instance") && !cmd.has("retaining") && "/notes".equals(cmd.optString("route")), "tab inherited action owner");
         check(!navigationPending && activeTab.equals("notes") && current.instance.equals("notes"), "tab failed");
         switchTab(JSON.object("id", "items"));
         check(current == form && !form.disposed, "tab did not retain form");
+    }
+    private void interruptedBuild(String kind) {
+        start(kind, "save");
+        duringBuild = () -> foregroundGeneration++;
+        deliver(destination());
+        checkReceipt("cancelled");
+        check(current == form && stack().size() == 2 && !closed("form") && closed("next"), "mounted after losing foreground");
+    }
+    private void uncertain(boolean recover) {
+        loseReply = recover;
+        loseComplete = true;
+        begin("push", "save");
+        form.secureChanged("secret", "private");
+        action(form, "save", null);
+        check(form.uncertain && !navigationPending && screenReads.isEmpty() && writes == 1 && commands.size() == 2,
+                "replayed an unconfirmed write");
+    }
+    private void retired(boolean recover) {
+        loseReply = recover;
+        duringComplete = () -> form.retired = true;
+        begin("sheet", "save");
+        check(commands.size() == 2 && form.actionOpen == null && screenReads.isEmpty(), "used a retired editor");
     }
     private void failed(String kind, String reason, boolean commit) {
         String action = commit ? "save" : "preview";
@@ -303,7 +376,7 @@ public final class ActionOpenChecks {
         action(form, action, null);
         check(writes == (commit ? 2 : 3), "blocked new input");
     }
-    private void earlyEdit(boolean secure, boolean recover, boolean duringSettlement) {
+    private void earlyEdit(String kind, boolean secure, boolean recover, boolean duringSettlement) {
         loseReply = recover;
         form.secureChanged("secret", "private");
         Runnable edit = () -> {
@@ -312,13 +385,44 @@ public final class ActionOpenChecks {
         };
         if (duringSettlement) duringComplete = edit;
         else duringWrite = edit;
-        begin("replace", "save");
+        begin(kind, "save");
         checkReceipt("cancelled");
         check(writes == 1 && screenReads.isEmpty() && !navigationPending && current == form && !form.disposed, "replaced newer input");
         check("private".equals(commands.get(0).getJSONObject("values").optString("secret")), "wrong submitted secret");
         check(secure ? "private-new".equals(form.secureValues.get("secret")) : "Latest".equals(form.values.get("title")), "lost newer edit");
         action(form, "save", null);
         check(writes == 2, "newer input did not release save");
+    }
+    private void continueTask(String step) {
+        if (step.equals("service")) settleService(form, "service-1", JSON.object("status", "completed"));
+        else if (step.equals("files")) mutate(form, "file-result", JSON.object("fileId", "file-1", "fileResult", JSON.object("status", "completed")), null, null, null);
+        else mutate(form, "respond", JSON.object("presentationId", "dialog-1", "choice", "yes"), null, null, null);
+    }
+    private void continuation(String kind, String step, boolean recover, String pause) {
+        if (pause.equals("origin")) duringComplete = () -> foregroundGeneration++;
+        nextResponse = JSON.object(step, step.equals("service") ? JSON.object("deviceInfo", new JSONObject()) : new JSONObject());
+        loseReply = recover;
+        action(form, "preview", null);
+        String origin = lastWrite;
+        if (pause.equals("between")) foregroundGeneration++;
+        if (pause.equals("result")) duringComplete = () -> foregroundGeneration++;
+        nextResponse = navigation(kind);
+        committed = true;
+        loseReply = recover;
+        continueTask(step);
+        check(!origin.equals(receiptId) && writes == 2, "wrong continuation identity");
+        if (pause.isEmpty()) {
+            deliver(JSON.object("error", JSON.object("message", "Could not read.")));
+            checkReceipt("failed");
+        } else {
+            checkReceipt("cancelled");
+            check(screenReads.isEmpty() && builds == 0 && !navigationPending, "stale open after " + step + " " + pause);
+        }
+        action(form, "preview", null);
+        check(writes == 2 && form.message.startsWith("Saved."), "replayed committed " + step);
+        form.changed("title", "Another change", false);
+        action(form, "preview", null);
+        check(writes == 3, "new edit blocked after " + step);
     }
     private void service(String kind, boolean recover, boolean edit) {
         nextResponse = JSON.object("service", JSON.object("commit", true));
@@ -342,15 +446,91 @@ public final class ActionOpenChecks {
         action(form, "preview", null);
         check(writes == 3, "secure edit did not release service action");
     }
-    private void chained() {
-        nextResponse = JSON.object("presentation", new JSONObject(), "saved", JSON.object("route", "/items/1"));
+    private void picker(String kind, String mode) {
+        nextResponse = JSON.object("files", JSON.object("pick", new JSONObject()));
+        if (mode.equals("stale")) duringComplete = () -> foregroundGeneration++;
         action(form, "preview", null);
+        services.waiting = true;
+        startActivityForResult(new Intent(), 401);
+        foregroundGeneration++;
+        onActivityResult(mode.equals("unrelated") ? 302 : 401, -1, new Intent());
+        if (mode.equals("again")) {
+            foregroundGeneration++;
+            onActivityResult(401, -1, new Intent());
+        }
+        services.waiting = false;
+        nextResponse = navigation(kind);
+        committed = true;
+        if (mode.equals("wrong-task"))
+            mutate(form, "file-result", JSON.object("fileId", "other", "fileResult", JSON.object("status", "completed")), null, null, null);
+        else continueTask("files");
+        if (mode.equals("allowed") || mode.equals("interrupted")) {
+            boolean interrupted = mode.equals("interrupted");
+            if (interrupted) foregroundGeneration++;
+            JSONObject next = destination();
+            next.getJSONObject("screen").put("protection", JSON.object("lockRoute", "/locked"));
+            deliver(next);
+            checkReceipt(interrupted ? "cancelled" : "completed");
+            check(closed("next") == interrupted && builds == (interrupted ? 0 : 1), "picker return " + mode);
+        } else {
+            checkReceipt("cancelled");
+            check(screenReads.isEmpty() && builds == 0, "unexpected picker return " + mode);
+        }
+        check(writes == 2, "replayed picker");
+    }
+    private void permission(boolean matched) {
+        nextResponse = JSON.object("service", JSON.object("extension", new JSONObject()));
+        action(form, "preview", null);
+        services.waiting = true;
+        expectSystemResult(401, true);
+        foregroundGeneration++;
+        receivedSystemResult(401, matched);
+        services.waiting = false;
+        nextResponse = navigation("sheet");
+        continueTask("service");
+        if (matched) deliver(destination());
+        checkReceipt(matched ? "completed" : "cancelled");
+        check(screenReads.isEmpty() && writes == 2, "permission result replayed the service");
+    }
+    private void credential(String type, String mode, boolean recover) {
+        if (mode.equals("stale")) duringComplete = () -> foregroundGeneration++;
+        nextResponse = JSON.object("service", JSON.object(type, new JSONObject()));
+        action(form, "preview", null);
+        foreground = false;
+        foregroundGeneration++;
+        JSONObject result = JSON.object("status", mode.equals("cancelled") ? "cancelled" : "completed");
+        if (!mode.equals("missing")) result.put(type, new JSONObject());
+        if (mode.equals("during")) duringComplete = () -> foregroundGeneration++;
+        nextResponse = navigation("replace");
+        loseReply = recover;
+        settleService(form, mode.equals("unrelated") ? "other" : "service-1", result);
+        check(screenReads.isEmpty() && form.deferredResponse != null, "read before resume");
+        foreground = true;
+        applyDeferred(form);
+        if (mode.equals("matched")) {
+            deliver(destination());
+            checkReceipt("completed");
+        } else {
+            checkReceipt("cancelled");
+            check(screenReads.isEmpty() && builds == 0, "revived navigation after " + type + " " + mode);
+        }
+        check(writes == 2 && form.deferredResponse == null, "replayed credential result");
+    }
+    private void chained(boolean intermediateCommit, boolean pause) {
+        nextResponse = JSON.object("presentation", new JSONObject());
+        if (!intermediateCommit) nextResponse.put("saved", JSON.object("route", "/items/1"));
+        action(form, "preview", null);
+        if (pause) duringComplete = () -> foregroundGeneration++;
+        loseReply = committed = intermediateCommit;
         nextResponse = JSON.object("files", new JSONObject());
-        mutate(form, "respond", JSON.object("presentationId", "dialog", "choice", "yes"), null, null, null);
+        continueTask("presentation");
         nextResponse = navigation("push");
-        mutate(form, "file-result", JSON.object("fileId", "file", "fileResult", JSON.object("status", "completed")), null, null, null);
-        cancelAskedOpen();
-        deliver(destination());
+        continueTask("files");
+        if (pause) check(screenReads.isEmpty(), "revived a chained action");
+        else {
+            cancelAskedOpen();
+            deliver(destination());
+        }
         checkReceipt("cancelled");
         action(form, "preview", null);
         check(writes == 3 && form.message.startsWith("Saved."), "lost earlier save across continuations");
@@ -384,6 +564,45 @@ public final class ActionOpenChecks {
         action(form, "preview", null);
         check(writes == 5, "editing did not release both actions");
     }
+    private void composer(String kind, String when, boolean recover) {
+        form.screen = JSON.object("composer", JSON.object("action", "send", "allowEmpty", true));
+        form.values.clear();
+        form.composerInput.setText("private-A");
+        long initial = form.composerRevision;
+        loseReply = recover;
+        nextResponse = navigation(kind);
+        if (when.equals("complete")) duringComplete = () -> form.composerInput.setText("private-B");
+        form.submitComposer();
+        check(writes == 1 && "private-A".equals(commands.get(0).getJSONObject("values").optString("body")), "first send");
+        if (!when.equals("complete")) {
+            check(form.composerRevision == initial && form.composerInput.getText().isEmpty(), "clear counted as typing");
+            check(screenReads.size() == 1, "send did not start navigation");
+            if (when.equals("read")) {
+                form.composerInput.setText("private-B");
+                check(form.sendEnabled && !navigationPending, "new send waited on obsolete open");
+                checkReceipt("cancelled");
+            }
+            if (when.equals("failed")) deliver(JSON.object("error", new JSONObject()));
+        }
+        if (when.equals("failed")) {
+            checkReceipt("failed");
+            check(!form.sendEnabled, "failed open enabled an unchanged send");
+            form.submitComposer();
+            check(writes == 1, "replayed send");
+            form.composerInput.setText("private-B");
+        } else {
+            checkReceipt("cancelled");
+            check(builds == 0, "mounted over composer");
+        }
+        check(current == form && form.sendEnabled && "private-B".equals(form.composerInput.getText()), "lost or blocked new message");
+        form.submitComposer();
+        check(writes == 2 && "private-B".equals(commands.get(commands.size() - 2).getJSONObject("values").optString("body")), "second send");
+        if (when.equals("read")) {
+            deliver(destination());
+            checkReceipt("cancelled");
+            check(current == form && closed("next") && builds == 0 && form.savedActions.isEmpty(), "stale read took over the second send");
+        }
+    }
     private void shutdown() {
         start("replace", "save");
         destroyed = true;
@@ -397,14 +616,37 @@ public final class ActionOpenChecks {
         checkReceipt("cancelled");
     }
     public static void main(String[] args) {
+        for (boolean recover : new boolean[]{false, true}) {
+            new ActionOpenChecks().uncertain(recover);
+            new ActionOpenChecks().retired(recover);
+        }
+        for (boolean matched : new boolean[]{false, true}) new ActionOpenChecks().permission(matched);
+        for (String type : List.of("authentication", "passkey")) {
+            for (String mode : List.of("matched", "stale", "unrelated", "cancelled", "missing", "during")) {
+                for (boolean recover : new boolean[]{false, true}) new ActionOpenChecks().credential(type, mode, recover);
+            }
+        }
         for (String kind : List.of("push", "sheet", "replace")) {
+            for (String mode : List.of("allowed", "stale", "unrelated", "again", "interrupted", "wrong-task")) new ActionOpenChecks().picker(kind, mode);
+            for (boolean recover : new boolean[]{false, true}) {
+                for (String when : List.of("read", "complete", "failed")) new ActionOpenChecks().composer(kind, when, recover);
+                for (String step : List.of("service", "files", "presentation")) {
+                    for (String pause : List.of("origin", "between", "result", "")) new ActionOpenChecks().continuation(kind, step, recover, pause);
+                }
+                new ActionOpenChecks().service(kind, recover, true);
+                new ActionOpenChecks().service(kind, recover, false);
+                for (boolean secure : new boolean[]{false, true}) {
+                    for (boolean settling : new boolean[]{false, true}) new ActionOpenChecks().earlyEdit(kind, secure, recover, settling);
+                }
+            }
+            for (boolean secure : new boolean[]{false, true}) new ActionOpenChecks().edited(kind, secure);
             new ActionOpenChecks().success(kind);
+            new ActionOpenChecks().interruptedBuild(kind);
             for (String reason : List.of("pause", "resume", "frame", "instance", "tab", "privacy")) new ActionOpenChecks().stale(kind, reason);
             for (String reason : List.of("error", "missing", "badBuild", "badShow")) {
                 new ActionOpenChecks().failed(kind, reason, true);
                 new ActionOpenChecks().failed(kind, reason, false);
             }
-            for (boolean recover : new boolean[]{false, true}) new ActionOpenChecks().service(kind, recover, false);
         }
         for (String kind : List.of("pop", "dismiss")) {
             ActionOpenChecks host = new ActionOpenChecks();
@@ -412,15 +654,10 @@ public final class ActionOpenChecks {
             host.checkReceipt("completed");
             check(host.current == host.parent && host.closed("form"), kind);
         }
-        for (boolean secure : new boolean[]{false, true}) new ActionOpenChecks().edited(secure);
         for (boolean tab : new boolean[]{false, true}) new ActionOpenChecks().leaving(tab);
-        for (boolean recover : new boolean[]{false, true}) {
-            new ActionOpenChecks().service("replace", recover, true);
-            for (boolean secure : new boolean[]{false, true}) {
-                for (boolean settling : new boolean[]{false, true}) new ActionOpenChecks().earlyEdit(secure, recover, settling);
-            }
+        for (boolean commit : new boolean[]{false, true}) {
+            for (boolean pause : new boolean[]{false, true}) new ActionOpenChecks().chained(commit, pause);
         }
-        new ActionOpenChecks().chained();
         new ActionOpenChecks().replaceAgain();
         new ActionOpenChecks().multipleSaves();
         new ActionOpenChecks().shutdown();
@@ -429,5 +666,6 @@ public final class ActionOpenChecks {
         resumed.begin("push", "preview");
         resumed.checkReceipt("cancelled");
         check(resumed.screenReads.isEmpty(), "opened for a previous foreground generation");
+        System.out.println(checkpointTraces);
     }
 }

@@ -18,6 +18,7 @@ type Command struct {
 	Kind                    string                      `json:"kind"`
 	Connection              string                      `json:"connection,omitempty"`
 	Instance                string                      `json:"instance,omitempty"`
+	Retaining               string                      `json:"retaining,omitempty"` // Source instance kept under a push or sheet.
 	RequestID               string                      `json:"requestId,omitempty"`
 	Route                   string                      `json:"route,omitempty"`
 	Action                  string                      `json:"action,omitempty"`
@@ -115,6 +116,7 @@ type Reply struct {
 	ServiceID      string            `json:"serviceId,omitempty"`
 	DataVersion    string            `json:"dataVersion,omitempty"`
 	Changed        bool              `json:"changed"`
+	Committed      bool              `json:"committed,omitempty"` // Complete settled a committing action or continuation successfully.
 	// ViewPatch carries an incremental view/v1 diff for "refresh-view" when the
 	// renderer negotiated CapabilityViewPatch.
 	ViewPatch *ViewPatch `json:"viewPatch,omitempty"`

@@ -677,26 +677,37 @@ func TestAndroidActionOpenJVM(t *testing.T) {
 	section := func(start, end string) string { return javaSectionBetween(t, host, start, end) }
 	src := string(mustVal(os.ReadFile("testdata/ActionOpenChecks.java"))(t))
 	src = strings.Replace(src, "// Activity methods", section("    private JSONObject request(Frame", "    private void syncDisplayRoot(")+
+		section("    @Override public void startActivityForResult(", "    /** Static, because Android gives the answer")+
 		section("    private void mutate(Frame", "    private long eligibleBrightnessGeneration(")+
+		section("    private void applyDeferred(", "    private void apply(Frame f,")+
 		section("    private void settleService(", "    private void present(")+
 		section("    private boolean canAct(Frame", "    @Override public boolean leftSinceAction()")+
+		section("    static String composerValueKey(", "    static boolean composerAllowsTextChange(")+
+		section("    static boolean composerSettledAccepted(", "    /** Puts the errors")+
+		section("    static final class ComposerEditState ", "    static int composerPinnedScrollY(")+
 		section("    private void checkpoint(Frame", "    private void refresh(Frame")+
 		section("    private void switchTab(", "    @Override public void onBackPressed()")+
 		section("    private void back()", "    private void leave("), 1)
 	src = strings.Replace(src, "// Navigation effects", section("        JSONObject nav=response.optJSONObject(\"navigation\");", "        if(response.has(\"presentation\"))"), 1)
-	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        void syncSliderInteractivity("), 1)
+	src = strings.Replace(src, "// Deferred response", section("        if(!foreground){f.deferredResponse=", "        JSONObject saved=response."), 1)
+	src = strings.Replace(src, "// Frame methods", section("        void changed(", "        void syncSliderInteractivity(")+
+		section("        private void setComposerText(", "        void syncComposerBar("), 1)
+	src = strings.Replace(src, "// Composer field methods", section("            @Override public void show(CharSequence text)", "        boolean composerSending,"), 1)
 	dir := t.TempDir()
 	files := append(writeJavaFiles(t, dir, orgJSONStubs), "JSON.java", "OpenGate.java",
 		writeJavaFile(t, dir, "android/os/Build.java", baseBuildStub),
+		writeJavaFile(t, dir, "android/text/InputFilter.java", "package android.text; public interface InputFilter {}"),
 		writeJavaFile(t, dir, "ActionOpenChecks.java", src))
 	out := runJavaClass(t, compileJava(t, dir, files), "dev.gofastr.nativeui.ActionOpenChecks", nil, nil)
-	var commands []nativeui.Command
-	must(t, json.Unmarshal([]byte(out), &commands))
-	verifyAndroidCheckpointDuringOpen(t, commands)
+	var traces map[string][]nativeui.Command
+	must(t, json.Unmarshal([]byte(out), &traces))
+	for _, kind := range []string{"push", "sheet", "replace"} {
+		t.Run(kind, func(t *testing.T) { verifyAndroidCheckpointDuringOpen(t, kind, traces[kind]) })
+	}
 }
 
 // Replay the host's commands against two editors sharing a durable draft key.
-func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command) {
+func verifyAndroidCheckpointDuringOpen(t *testing.T, kind string, commands []nativeui.Command) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -716,7 +727,7 @@ func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command
 	}
 	actions := map[string]nativeui.Handle{"save": func(context.Context, nativeui.Request) (nativeui.Result, error) {
 		writes++
-		return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "replace", Route: "/items/1"}}, nil
+		return nativeui.Result{Navigation: &nativeui.Navigation{Kind: kind, Route: "/items/1"}}, nil
 	}}
 	app := mustVal(nativeui.New("/new", nativeui.Route{Path: "/new", Screen: editor, Actions: actions},
 		nativeui.Route{Path: "/items/1", Screen: editor, Actions: actions}))(t)
@@ -731,14 +742,16 @@ func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command
 	instances := map[string]string{"form": first.Instance}
 	opened := make(chan nativeui.Reply, 1)
 	var effect string
+	checkedOpen := false
 	for _, cmd := range commands {
 		cmd.Version, cmd.Connection, cmd.Instance = 1, hello.Connection, instances[cmd.Instance]
 		if cmd.Kind == "open" {
+			cmd.Retaining = instances[cmd.Retaining]
 			go func() { opened <- rt.Handle(ctx, cmd) }()
 			select {
 			case <-started:
 			case <-ctx.Done():
-				t.Fatal("replacement did not start")
+				t.Fatal("destination read did not start")
 			}
 			continue
 		}
@@ -749,7 +762,7 @@ func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command
 		if cmd.Kind == "complete" {
 			effect = reply.EffectIDs["navigation"]
 		}
-		if cmd.Kind == "checkpoint" && instances["next"] == "" {
+		if cmd.Kind == "checkpoint" && !checkedOpen {
 			draft, found, err := store.Load(ctx, "shared")
 			if err != nil || !found || draft.Current["title"] != "Latest" || reply.Editor == nil || !reply.Editor.DraftStored || ctx.Err() != nil {
 				t.Fatalf("draft not durable during open: %+v, %v", draft, err)
@@ -757,17 +770,22 @@ func verifyAndroidCheckpointDuringOpen(t *testing.T, commands []nativeui.Command
 			close(release)
 			select {
 			case next := <-opened:
-				if next.Error != nil || next.Instance == "" {
+				if kind != "replace" {
+					if next.Error == nil || next.Error.Code != "conflict" || next.Instance != "" {
+						t.Fatalf("expected a retained draft conflict, got %+v", next)
+					}
+				} else if next.Error != nil || next.Instance == "" {
 					t.Fatalf("replacement failed: %+v", next.Error)
 				}
+				checkedOpen = true
 				instances["next"] = next.Instance
 			case <-ctx.Done():
-				t.Fatal("replacement did not return after the checkpoint")
+				t.Fatal("destination read did not return after the checkpoint")
 			}
 		}
 	}
-	if writes != 1 || instances["next"] == "" {
-		t.Fatalf("expected one write and a cancelled replacement, got %d writes and %v", writes, instances)
+	if writes != 1 || !checkedOpen {
+		t.Fatalf("expected one write and a cancelled open, got %d writes and %v", writes, instances)
 	}
 }
 

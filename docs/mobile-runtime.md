@@ -38,18 +38,27 @@ the action and loads the screen only when the host sends `open` after
 `complete`. This applies to push, sheet and replace. Destination checks
 and reads still run during open. An open failure after a successful write
 must never repeat that write. Direct `App.Dispatch` still returns the
-rendered destination.
+rendered destination, even when called with a runtime handler's context.
 
 When opening a replacement, send the source screen's instance in
 `open.instance`. If both forms use the same draft key, the source can
 still checkpoint until the host closes it or starts using the new editor.
-Close the unused destination on cancellation. A failed open never returns
+Close the unused destination on cancellation. For an action-driven push
+or sheet use `open.retaining` with the source instance instead. The source
+must still belong to this connection. A new editor cannot claim an active
+draft while retaining the old screen. A failed open never returns
 the source as an instance to close. If a confirmed save leaves the source
 visible because the destination failed or the app went into the background,
 UIKit and Android prevent another submission of the same unchanged form.
 The action identity survives a confirmation, file picker or device service.
-Changing a secure field also counts as an edit. Clearing a submitted secret
-programmatically does not. A destination read runs independently of later
+The optional `committed` flag on a successful `complete` reply records a
+committing action or continuation. Keep that outcome through the rest of
+the submission, even if the response omitted `Saved`. Repeating `complete`
+recovers the outcome without running the handler again.
+
+Keep the original foreground generation through settlement. Count changes
+to secure fields and composer text as edits. Ignore programmatic clearing
+of submitted values. A destination read runs independently of later
 source checkpoints so typing can reach storage while navigation waits.
 
 ## Compiled renderer protocol

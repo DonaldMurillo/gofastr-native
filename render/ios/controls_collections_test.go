@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/DonaldMurillo/gofastr-native/behavior"
+	"github.com/DonaldMurillo/gofastr-native/device/deviceinfo"
 	"github.com/DonaldMurillo/gofastr-native/device/files"
 	"github.com/DonaldMurillo/gofastr-native/device/links"
 	"github.com/DonaldMurillo/gofastr-native/examples/gallery/gallery"
@@ -208,6 +209,48 @@ func TestFormAndProgressUIKitSourceContracts(t *testing.T) {
 func TestUIKitSecureSettlementAndNegotiatedPreflight(t *testing.T) {
 	t.Parallel()
 	runUIKitCatalystChecks(t, secureSettlementPreflightChecks)
+}
+
+func TestUIKitRetainedDraftAfterCommittingService(t *testing.T) {
+	t.Parallel()
+	writes, failed := 0, 0
+	route := nativeui.Route{
+		Path: "/controls",
+		Screen: func(context.Context, nativeui.Request) (nativeui.Screen, error) {
+			return nativeui.Screen{Title: "Item", Actions: []nativeui.Action{{ID: "start", Label: "Start"}},
+				Form: &nativeui.Form{Fields: []nativeui.Field{{Key: "title", Label: "Title", Kind: "text", Value: "First"}}, Draft: &nativeui.Draft{Key: "item"}}}, nil
+		},
+		Actions: map[string]nativeui.Handle{"start": func(context.Context, nativeui.Request) (nativeui.Result, error) {
+			return nativeui.Result{Service: &nativeui.ServiceRequest{ID: "check", Commit: true, DeviceInfo: &deviceinfo.Request{Operation: deviceinfo.ReadInfo}}}, nil
+		}},
+		Services: map[string]nativeui.ServiceRespond{"check": func(context.Context, nativeui.Request, nativeui.ServiceResult) (nativeui.Result, error) {
+			writes++
+			return nativeui.Result{Navigation: &nativeui.Navigation{Kind: "push", Route: "/controls"}}, nil
+		}},
+	}
+	store := mustVal(behavior.NewFileDraftStore(t.TempDir()))(t)
+	var source string
+	command := formControlsRuntimeCommand(t, route, nativeui.RuntimeOptions{Drafts: store}, func(cmd nativeui.Command, reply nativeui.Reply) {
+		if cmd.Kind == "open" && source != "" {
+			if cmd.Retaining != source || cmd.Instance != "" || reply.Error == nil || reply.Error.Code != "conflict" || reply.Instance != "" {
+				t.Error("a push must not claim the source draft")
+			}
+			return
+		}
+		if reply.Error != nil {
+			t.Errorf("%s: %v", cmd.Kind, reply.Error)
+		}
+		if cmd.Kind == "open" {
+			source = reply.Instance
+		}
+		if cmd.Kind == "ack" && cmd.Instance == source && cmd.Receipt != nil && cmd.Receipt.Status == nativeui.EffectFailed {
+			failed++
+		}
+	})
+	runUIKitCatalystCommandChecks(t, formControlsRuntimeChecks, command, "retained")
+	if draft, found, err := store.Load(t.Context(), "item"); err != nil || !found || draft.Current["title"] != "Next" || writes != 1 || failed != 1 {
+		t.Fatalf("retained draft = %+v, found = %t, error = %v, writes = %d, failed receipts = %d", draft, found, err, writes, failed)
+	}
 }
 
 func TestUIKitSuspensionBeforeStreamActionReply(t *testing.T) {
@@ -1658,6 +1701,25 @@ enum FormControlsRuntimeChecks {
         wait("The app did not become active") { UIApplication.shared.applicationState == .active }
         window.layoutIfNeeded()
     }
+    static func checkRetainedDraft(_ host: MobileHost, window: UIWindow) {
+        let controller = open(host)
+        show(controller, in: window)
+        controller.perform("start")
+        wait("The conflicting editor was not refused") { controller.presentedViewController?.isBeingPresented == false }
+        expect(controller.presentedViewController?.title == "Saved, but couldn’t open", "Missing continuation commit")
+        controller.dismiss(animated: false)
+        wait("The alert did not close") { controller.presentedViewController == nil && !controller.navigationBlocked }
+        var repeated: Bool?
+        controller.perform("start") { repeated = $0 }
+        expect(repeated == false, "An unchanged submission could repeat the write")
+        let title: UITextField = control(in: controller.view) { $0.accessibilityIdentifier == "native.field.title" }!
+        title.text = "Next"
+        title.sendActions(for: .editingChanged)
+        var stored: Bool?
+        controller.checkpointForBackground { stored = $0 }
+        wait("The retained checkpoint did not settle") { stored != nil }
+        expect(stored == true, "The source lost its draft after the conflict")
+    }
     static func checkRefusedForm(_ host: MobileHost, window: UIWindow) {
         let past = "Choose a time in the future."
         let controller = open(host)
@@ -1698,7 +1760,7 @@ enum FormControlsRuntimeChecks {
         expect((controller.presentedViewController as! UIAlertController).message == all, "The alert shows another text")
     }
     static func main() {
-        if ["stream", "dialog", "refused-form", "refused-list"].contains(CommandLine.arguments[1]) {
+        if ["stream", "dialog", "refused-form", "refused-list", "retained"].contains(CommandLine.arguments[1]) {
             UIApplicationMain(CommandLine.argc, CommandLine.unsafeArgv, nil, NSStringFromClass(StreamApplication.self))
         } else { run() }
     }
@@ -1722,11 +1784,16 @@ enum FormControlsRuntimeChecks {
             }))
         let capabilities = refused ? ["navigation/v1", "editor/v1", "presentation/v1"] : dialog ? ["view/v1", "navigation/v1", "editor/v1", "live/v1"] : window == nil ? ["number-field/v1", "navigation/v1", "editor/v1", "drafts/v1", "progress/v1", "live/v1", "open-url/v1"]
                                          : ["navigation/v1", "editor/v1", "files/v1"]
-        let negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }), operations: window == nil || dialog || refused ? [:] : ["files/v1": ["stream"]])
+        var negotiation = MobileHelloNegotiation(capabilities: Dictionary(uniqueKeysWithValues: capabilities.map { ($0, "available") }), operations: window == nil || dialog || refused ? [:] : ["files/v1": ["stream"]])
+        if mode == "retained" {
+            negotiation = MobileHelloNegotiation(capabilities: ["navigation/v1":"available", "editor/v1":"available", "drafts/v1":"available", "deviceinfo/v1":"available"],
+                                                operations: ["navigation/v1":["deferred-open", "replace"], "deviceinfo/v1":["info"]])
+        }
         var connected = false
         host.connect(negotiation) { connected = (try? $0.get().connection) != nil }
         wait("The runtime did not negotiate capabilities") { connected }
         if CommandLine.arguments[1] == "number" { checkNumber(host) }
+        else if let window, mode == "retained" { checkRetainedDraft(host, window: window) }
         else if let window, mode == "refused-form" { checkRefusedForm(host, window: window) }
         else if let window, refused { checkRefusedList(host, window: window) }
         else if let window, dialog { checkDialog(host, window: window) { pipe.withLock { watches } } }

@@ -33,6 +33,7 @@ type runtimeAction struct {
 	serviceFailure             *ActionError
 	admittingService           bool
 	finished                   bool
+	commit                     bool
 	settled                    bool
 	unknown                    bool
 	effectIDs                  map[string]string
@@ -42,6 +43,10 @@ type runtimeAction struct {
 	fileID                     string
 	serviceID                  string
 	clipboardImageContinuation bool
+}
+
+func (record *runtimeAction) recordCommit(commit bool, status EffectStatus) {
+	record.commit = commit && status == EffectCompleted
 }
 
 func (record *runtimeAction) matchesContinuation(command Command, fingerprint string) bool {
@@ -217,6 +222,7 @@ func (runtime *Runtime) action(ctx context.Context, session *runtimeSession, com
 		return reply
 	}
 	record := &runtimeAction{action: command.Action, actionValues: inputHash, values: actionValues, sourceAction: command.Action, inputValues: maps.Clone(values), effectIDs: make(map[string]string)}
+	record.commit = definition.Commit
 	omitSecureValues(session.screen, record.inputValues)
 	omitSecureViewValue(session.screen, command.Action, record.inputValues)
 	if command.FileDrop {
@@ -420,10 +426,15 @@ func (runtime *Runtime) complete(ctx context.Context, session *runtimeSession, c
 		}
 	}
 	reply.Response, reply.EffectIDs = &response, maps.Clone(record.effectIDs)
-	runtime.present(session, record, &reply)
-	runtime.presentFiles(session, record, &reply)
-	runtime.presentService(ctx, session, record, command, &reply)
+	runtime.completeEffects(ctx, session, record, command, &reply)
 	return reply
+}
+
+func (runtime *Runtime) completeEffects(ctx context.Context, session *runtimeSession, record *runtimeAction, command Command, reply *Reply) {
+	runtime.present(session, record, reply)
+	runtime.presentFiles(session, record, reply)
+	runtime.presentService(ctx, session, record, command, reply)
+	reply.Committed = record.commit && reply.Error == nil
 }
 
 func (runtime *Runtime) ack(session *runtimeSession, command Command, reply Reply) Reply {

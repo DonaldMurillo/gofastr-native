@@ -38,6 +38,7 @@ final class MobileForegroundCoordinator {
     }
 
     var isActive: Bool { active != nil }
+    var activeServiceID: String? { (active as? MobileServiceTask)?.identifier }
 
     func cancel() {
         guard let active else { return }
