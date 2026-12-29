@@ -2447,6 +2447,7 @@ const patchScreen = async (handle, options = {}) => {
       f.root.append(panel);
     },
     beforeRuntime(inner) {
+      options.beforeRuntime?.(inner);
       // A full live refresh reads the screen's HTML; record it instead.
       inner.context.fetch = async (url) => { fetched.push(url); return { ok: false }; };
       if (!options.viewport) return;
@@ -2751,7 +2752,7 @@ test('a ViewMotion release with no move after its node or screen changed sends n
 
 // A two-column board in the fake DOM: each column is a positional drop
 // target whose items are the cards of its inner stack.
-const boardFixture = async (respond) => {
+const boardFixture = async (respond, options = {}) => {
   const actions = [];
   const fixture = await connected(async (cmd) => {
     if (cmd.kind === 'action') {
@@ -2761,8 +2762,9 @@ const boardFixture = async (respond) => {
       if (failure) return failure;
     }
     if (cmd.kind === 'action' || cmd.kind === 'complete') return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Moved' } };
+    if (cmd.kind === 'refresh-view' && options.refresh) return options.refresh(cmd);
     return {};
-  }, { config: { route: '/board', routes: [{ path: '/board', actions: ['move', 'open'] }] } });
+  }, { config: { route: '/board', routes: [{ path: '/board', actions: ['move', 'open'] }] }, ...options.connect });
   const doc = fixture.document;
   const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
   const columns = {};
@@ -2851,6 +2853,70 @@ test('a positional drop that fails or cannot be sent moves the node back with a 
   await board.drag('a', 50, 399);
   assert.equal(board.order('todo'), 'b c a');
   board.fixture.depart();
+});
+
+test('a move that Go accepts without changing the board goes back to its place', async () => {
+  const board = await boardFixture(null, {
+    refresh: (cmd) => ({ changed: false, viewRevision: cmd.viewRevision }),
+    connect: { openScreen: { view: { kind: 'hstack', id: 'board', children: [] } }, openReply: { viewRevision: 1 } },
+  });
+  await board.drag('a', 170, 20);
+  await flush();
+  assert.equal(board.actions.length, 1, 'the move reached Go');
+  assert.equal(board.fixture.commands.filter((cmd) => cmd.kind === 'refresh-view').length, 1);
+  assert.equal(board.order('todo'), 'a b c');
+  assert.equal(board.order('done'), '');
+  board.fixture.depart();
+});
+
+test('the reading place follows the rows that kept their order, not one that moved', async () => {
+  const page = { scrollTop: 0, scrollHeight: 4000, clientHeight: 400 };
+  const row = (id) => ({ kind: 'text', id, text: id });
+  let ops = [];
+  const { fixture, stack, press } = await patchScreen(async (cmd) => (cmd.kind === 'refresh-view' ? patchReply(cmd, ops) : answered(cmd)), {
+    beforeRuntime: (fx) => { fx.document.scrollingElement = page; fx.window.innerHeight = 400; },
+  });
+  const rows = Array.from({ length: 30 }, (_, i) => 'r' + i);
+  const proto = Object.getPrototypeOf(stack);
+  const original = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function rect() {
+    const parent = this.parentElement;
+    const place = parent === stack ? parent.children.indexOf(this) : -1;
+    const top = (place < 0 ? 0 : place * 50) - page.scrollTop;
+    const height = place < 0 ? stack.children.length * 50 : 50;
+    return { left: 0, right: 300, width: 300, top, bottom: top + height, height };
+  };
+  try {
+    const top = (id) => stack.children.find((child) => child.dataset.gfwVid === id).getBoundingClientRect().top;
+    ops = rows.map((id, index) => ({ op: 'insert', path: [], index: index + 2, node: row(id) }));
+    await press();
+    assert.equal(stack.children.length, 32);
+    page.scrollTop = 510;
+    const order = Array.from({ length: 32 }, (_, i) => i);
+    // The first row in view, r9 at place 11, moves to the end.
+    let before = top('r10');
+    ops = [{ op: 'reorder', path: [], order: [...order.filter((i) => i !== 11), 11] }];
+    await press();
+    assert.equal(top('r10'), before, 'a row that moved to the end does not take the reader along');
+    assert.equal(page.scrollTop, 460);
+    // The first row in view, now r10, moves to the top.
+    before = top('r12');
+    const first = stack.children.findIndex((child) => child.getBoundingClientRect().top >= 0);
+    ops = [{ op: 'reorder', path: [], order: [first, ...order.filter((i) => i !== first)] }];
+    await press();
+    assert.equal(top('r12'), before, 'a row that moved to the top does not take the reader along');
+    // Rows added above still keep the place, and so does removing the first row in view.
+    before = top('r15');
+    ops = [{ op: 'insert', path: [], index: 0, node: row('new') }];
+    await press();
+    assert.equal(top('r15'), before);
+    ops = [{ op: 'remove', path: [], index: stack.children.findIndex((child) => child.getBoundingClientRect().top >= 0) }];
+    await press();
+    assert.equal(top('r15'), before, 'the next row keeps its place when the first one in view goes');
+  } finally {
+    proto.getBoundingClientRect = original;
+    fixture.depart();
+  }
 });
 
 test('with a hold delay a mouse drags after a short move, a touch only after a still press, and a tap stays a tap', async () => {
@@ -3080,6 +3146,20 @@ test('LoadEarlier runs once for each page near the top, quietly, and tries again
   page.scrollTop = 0;
   await scroll();
   assert.equal(actions.length, 1, 'the same page is asked for once');
+  // Another screen, then this one again: a new visit may load the same page.
+  const config = fixture.root.dataset.gfwConfig;
+  const show = async (next) => {
+    fixture.root.dataset.gfwConfig = next;
+    fixture.mutate();
+    await flush();
+    await scroll();
+  };
+  await show(JSON.stringify({ ...JSON.parse(config), title: 'Refreshed' }));
+  assert.equal(actions.length, 1, 'a refresh of the same screen is the same visit');
+  await show(JSON.stringify({ ...JSON.parse(config), route: '/log?topic=2' }));
+  assert.equal(actions.length, 2, 'another query is another screen');
+  await show(config);
+  assert.equal(actions.length, 3, 'coming back is a new visit');
   fixture.depart();
 
   // A failed run shows its error and may run again after a pause, not on every scroll.

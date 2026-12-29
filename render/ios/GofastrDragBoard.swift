@@ -106,6 +106,35 @@ enum MobileDragBoard {
         return best ?? fallback
     }
 
+    /// The items that kept their order between two lists of IDs: the longest
+    /// run of surviving items whose places still rise. Added and removed items
+    /// do not count, and an item that moved elsewhere is not among them.
+    static func keptInOrder(before: [String], after: [String]) -> Set<String> {
+        let places = Dictionary(after.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        var seen = Set<String>()
+        let items = before.filter { places[$0] != nil && seen.insert($0).inserted }
+        var ends: [Int] = []
+        var previous = [Int](repeating: -1, count: items.count)
+        for i in items.indices {
+            let place = places[items[i]]!
+            var low = 0
+            var high = ends.count
+            while low < high {
+                let middle = (low + high) / 2
+                if places[items[ends[middle]]]! < place { low = middle + 1 } else { high = middle }
+            }
+            if low > 0 { previous[i] = ends[low - 1] }
+            if low == ends.count { ends.append(i) } else { ends[low] = i }
+        }
+        var kept = Set<String>()
+        var at = ends.last ?? -1
+        while at >= 0 {
+            kept.insert(items[at])
+            at = previous[at]
+        }
+        return kept
+    }
+
     /// The identity of a ScrollTo request; a refresh with the same key moves nothing.
     static func scrollKey(id: String?, position: String?, highlight: Bool?, token: String?) -> String {
         guard let id, !id.isEmpty else { return "" }
