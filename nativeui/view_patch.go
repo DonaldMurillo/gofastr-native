@@ -739,6 +739,10 @@ func cloneViewGestures(g ViewGestures) ViewGestures {
 	if g.DropTarget != nil {
 		cp := *g.DropTarget
 		cp.Values = maps.Clone(g.DropTarget.Values)
+		if g.DropTarget.Positions != nil {
+			positions := *g.DropTarget.Positions
+			cp.Positions = &positions
+		}
 		out.DropTarget = &cp
 	}
 	if g.Motion != nil {

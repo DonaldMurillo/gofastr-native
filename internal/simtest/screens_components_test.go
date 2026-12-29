@@ -2,7 +2,9 @@ package simtest
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -651,4 +653,355 @@ func runNotesBehaviorShowcase(t *testing.T, platform mobileui.Platform) {
 
 func presentationClosed() chromedp.Action[chromedp.Void] {
 	return chromedp.Poll[chromedp.Void](`!document.querySelector('[data-gfw-presentation]')`)
+}
+
+// boardTouch sends one finger through CDP, so Chromium runs its real touch,
+// pointer, scroll and click pipeline.
+type boardTouch struct {
+	t   *testing.T
+	ctx context.Context
+}
+
+func (touch boardTouch) send(kind input.DispatchTouchEventType, points ...*input.TouchPoint) {
+	touch.t.Helper()
+	if points == nil {
+		points = []*input.TouchPoint{}
+	}
+	mustErr(touch.t, chromedp.Do(touch.ctx, command(input.DispatchTouchEvent, input.DispatchTouchEventParams{Type: kind, TouchPoints: points})))
+}
+
+func (touch boardTouch) down(x, y float64) {
+	touch.send(input.DispatchTouchEventTypeTouchStart, &input.TouchPoint{X: x, Y: y})
+}
+func (touch boardTouch) up() { touch.send(input.DispatchTouchEventTypeTouchEnd) }
+
+// move slides the finger to x, y in small steps, a frame apart.
+func (touch boardTouch) move(fromX, fromY, x, y float64) {
+	touch.t.Helper()
+	const steps = 8
+	for step := 1; step <= steps; step++ {
+		touch.send(input.DispatchTouchEventTypeTouchMove, &input.TouchPoint{X: fromX + (x-fromX)*float64(step)/steps, Y: fromY + (y-fromY)*float64(step)/steps})
+		time.Sleep(16 * time.Millisecond)
+	}
+}
+
+// galleryPhone opens the gallery in a phone-sized Chromium with touch input
+// and returns helpers that read the page.
+type galleryPhone struct {
+	t        *testing.T
+	ctx      context.Context
+	session  *browsersim.Session
+	recorder *devtrace.Recorder
+	shots    string
+}
+
+func openGalleryPhone(t *testing.T) *galleryPhone {
+	t.Helper()
+	if browsersim.Browser("") == "" {
+		t.Skip("no Chromium found; set SIM_CHROME")
+	}
+	t.Cleanup(func() { owner.SetExtractor(nil) })
+	recorder := devtrace.NewRecorder(devtrace.MaxSize)
+	host, _, err := galleryweb.Build(t.TempDir(), mobileui.IOS, nativeui.RuntimeOptions{Observer: recorder.Observe})
+	mustErr(t, err)
+	mustErr(t, host.Start())
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := host.Stop(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	session, err := browsersim.Open(context.Background(), host, browsersim.Options{Platform: mobileui.IOS, Headless: true, Timeout: 3 * time.Minute})
+	mustErr(t, err)
+	t.Cleanup(session.Close)
+	return &galleryPhone{t: t, ctx: session.Context(), session: session, recorder: recorder, shots: shotsDir(t)}
+}
+
+func (phone *galleryPhone) shot(name string) {
+	phone.t.Helper()
+	mustErr(phone.t, phone.session.Screenshot(filepath.Join(phone.shots, name+".png")))
+}
+
+func (phone *galleryPhone) eval(expression string, out any) {
+	phone.t.Helper()
+	raw, err := chromedp.Run(phone.ctx, chromedp.Evaluate[json.RawMessage](expression))
+	mustErrf(phone.t, err, "evaluate %s", expression)
+	if out != nil {
+		mustErrf(phone.t, json.Unmarshal(raw, out), "decode %s from %s", expression, raw)
+	}
+}
+
+func (phone *galleryPhone) poll(what, expression string) {
+	phone.t.Helper()
+	if err := chromedp.Do(phone.ctx, chromedp.Poll[chromedp.Void](expression, chromedp.WithPollingTimeout(8*time.Second))); err != nil {
+		var body string
+		_ = chromedp.Do(phone.ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
+		phone.shot("failed")
+		phone.t.Fatalf("%s: %v\nerrors: %v\n%s", what, err, phone.session.Errors(), body[:min(len(body), 600)])
+	}
+}
+
+func (phone *galleryPhone) open(path, ready string) {
+	phone.t.Helper()
+	mustErr(phone.t, chromedp.Do(phone.ctx, chromedp.Navigate(origin+path), waitForPath(path, 10*time.Second), chromedp.WaitVisible(chromedp.CSS(ready))))
+}
+
+// calls counts the runs of one action on one route.
+func (phone *galleryPhone) calls(route, action string) int {
+	count := 0
+	for _, event := range phone.recorder.Events() {
+		if event.Kind == "action" && event.Route == route && event.Action == action {
+			count++
+		}
+	}
+	return count
+}
+
+type pageBox struct{ X, Y, W, H float64 }
+
+func (phone *galleryPhone) rect(selector string) pageBox {
+	phone.t.Helper()
+	var found pageBox
+	phone.eval(fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return {X: r.left, Y: r.top, W: r.width, H: r.height}; })()`, mustJSON(selector)), &found)
+	return found
+}
+
+func TestGalleryBoardWebView(t *testing.T) {
+	phone := openGalleryPhone(t)
+	ctx, session := phone.ctx, phone.session
+	shot := func(name string) { t.Helper(); phone.shot("board-" + name) }
+	eval, poll, rect := phone.eval, phone.poll, phone.rect
+	card := func(id string) string { return `[data-gfw-vid="card-` + id + `"]` }
+	order := func(column string) string {
+		t.Helper()
+		var ids string
+		eval(fmt.Sprintf(`Array.from(document.querySelectorAll('[data-gfw-vid="cards-%s"] > [data-gfw-draggable]')).map(el => el.dataset.gfwDraggable).join(' ')`, column), &ids)
+		return ids
+	}
+	moves := func() int { return phone.calls("/lists/board", "move") }
+	finger := boardTouch{t: t, ctx: ctx}
+	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
+	shot("open")
+	// A picture that finished loading before the page's scripts ran is shown, not left as its placeholder.
+	poll("the picture is shown after a full page load", `(() => { const box = document.querySelector('[data-gfw-vid="board-mark"]'); const img = box?.querySelector('img'); return !!img && img.complete && box.getAttribute('data-gfw-image-state') === 'loaded' && getComputedStyle(img).opacity === '1'; })()`)
+	// A sideways scroll keeps its columns at their own width and scrolls.
+	var columns struct{ Width, Scroll, Client float64 }
+	eval(`(() => { const row = document.querySelector('[data-gfw-vid="board-columns"]'); return {Width: document.querySelector('[data-gfw-vid="column-doing"]').getBoundingClientRect().width, Scroll: row.scrollWidth, Client: row.clientWidth}; })()`, &columns)
+	mustErrIf(t, columns.Width != 232 || columns.Scroll < 4*232 || columns.Scroll <= columns.Client, "columns were squeezed instead of scrolling: %+v", columns)
+	scroll := func() (page, columns float64) {
+		t.Helper()
+		var got struct{ Page, Columns float64 }
+		eval(`({Page: document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop, Columns: document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft})`, &got)
+		return got.Page, got.Columns
+	}
+	lifted := `!!document.querySelector('[data-gfw-drag-ghost]')`
+	settle := func() {
+		t.Helper()
+		poll("drag state cleared", `!document.querySelector('[data-gfw-drag-ghost]') && !document.querySelector('[data-gfw-drop-line]') && !document.querySelector('[data-gfw-drag-source]')`)
+		poll("action finished", `!document.querySelector('[data-gfw-screen]').hasAttribute('aria-busy') && !/Working/.test(document.querySelector('[data-gfw-status]')?.textContent || '')`)
+	}
+	center := func(selector string) (float64, float64) {
+		t.Helper()
+		found := rect(selector)
+		return found.X + found.W/2, found.Y + found.H/2
+	}
+	// hold presses a card until it lifts and returns where the finger is.
+	hold := func(id string) (float64, float64) {
+		t.Helper()
+		x, y := center(card(id))
+		finger.down(x, y)
+		poll("card "+id+" lifted", lifted)
+		return x, y
+	}
+
+	// Before the lift a card scrolls both ways and opens on a tap.
+	x, y := center(card("t03"))
+	finger.down(x, y)
+	finger.move(x, y, x, y-220)
+	finger.up()
+	poll("the page scrolled under a card", `document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop > 100`)
+	x, y = center(card("t04"))
+	finger.down(x, y)
+	finger.move(x, y, x-180, y)
+	finger.up()
+	poll("the columns scrolled under a card", `document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft > 80`)
+	if moves() != 0 || order("todo")[:11] != "t01 t02 t03" {
+		t.Fatalf("scrolling moved a card: %d moves, %s", moves(), order("todo"))
+	}
+	var dragState bool
+	eval(lifted, &dragState)
+	mustErrIf(t, dragState, "a scroll lifted a card")
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="board-page"]').scrollTop = 0, document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft = 0, true)`, nil)
+	x, y = center(card("t02"))
+	// A tap during a fling only stops the fling, so let the last one end.
+	time.Sleep(900 * time.Millisecond)
+	finger.down(x, y)
+	time.Sleep(60 * time.Millisecond)
+	finger.up()
+	if err := chromedp.Do(ctx, waitForPath("/lists/board/cards/t02", 10*time.Second)); err != nil {
+		var body string
+		_ = chromedp.Do(ctx, keep(chromedp.Text(chromedp.CSS("body")), &body))
+		t.Fatalf("a tap did not open the card: %v\nerrors: %v\n%s", err, session.Errors(), body[:min(len(body), 300)])
+	}
+	mustErr(t, chromedp.Do(ctx, chromedp.Navigate(origin+"/lists/board"), waitForPath("/lists/board", 10*time.Second), chromedp.WaitVisible(chromedp.CSS(card("t01")))))
+
+	// A held card lifts, shows where it would land, and lands there.
+	x, y = hold("t01")
+	shot("lifted")
+	third := rect(card("t03"))
+	finger.move(x, y, x+6, third.Y+third.H-6)
+	poll("insertion line after the third card", `document.querySelector('[data-gfw-drop-line]')?.getAttribute('data-gfw-drop-line') === 'card-t04'`)
+	shot("line")
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t02 t03 t01 t04") || moves() != 1 {
+		t.Fatalf("after the first drop: %s, %d moves", got, moves())
+	}
+	shot("dropped")
+
+	// Dropping a card where it is sends nothing.
+	x, y = hold("t03")
+	finger.move(x, y, x+4, y+10)
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t02 t03 t01 t04") || moves() != 1 {
+		t.Fatalf("a drop in place changed the board: %s, %d moves", got, moves())
+	}
+
+	// Held at the right edge the columns scroll; an empty column takes the card.
+	x, y = hold("t02")
+	finger.move(x, y, 380, y+40)
+	poll("columns scrolled at the right edge", `document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft > 200`)
+	shot("edge-right")
+	review := rect(`[data-gfw-vid="column-review"]`)
+	for review.X > 300 || review.X+review.W < 200 {
+		time.Sleep(50 * time.Millisecond)
+		review = rect(`[data-gfw-vid="column-review"]`)
+	}
+	finger.move(380, y+40, 200, y+60)
+	review = rect(`[data-gfw-vid="column-review"]`)
+	finger.move(200, y+60, review.X+review.W/2, review.Y+140)
+	poll("line in the empty column", `!!document.querySelector('[data-gfw-drop-line]')`)
+	shot("empty-column")
+	finger.up()
+	settle()
+	if order("review") != "t02" || moves() != 2 {
+		t.Fatalf("empty column drop: review=%q moves=%d", order("review"), moves())
+	}
+
+	// Held at the bottom edge the page scrolls and stops at its end.
+	eval(`(document.querySelector('[data-gfw-vid="board-columns"]').scrollLeft = 0, true)`, nil)
+	x, y = hold("t03")
+	finger.move(x, y, x+10, 836)
+	poll("page scrolled at the bottom edge", `document.scrollingElement.scrollTop + document.querySelector('[data-gfw-vid="board-page"]').scrollTop > 300`)
+	shot("edge-bottom")
+	before, _ := scroll()
+	finger.move(x+10, 836, x+10, 400)
+	time.Sleep(200 * time.Millisecond)
+	after, _ := scroll()
+	time.Sleep(200 * time.Millisecond)
+	later, _ := scroll()
+	mustErrIf(t, later != after || after < before, "the page kept scrolling away from the edge: %v %v %v", before, after, later)
+	// A second finger cancels the drag: the card stays where it was.
+	first, second := 0.0, 1.0
+	finger.send(input.DispatchTouchEventTypeTouchStart, &input.TouchPoint{X: x + 10, Y: 400, ID: &first}, &input.TouchPoint{X: 300, Y: 500, ID: &second})
+	finger.up()
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t03 t01 t04") || moves() != 2 {
+		t.Fatalf("a second finger did not cancel: %s, %d moves", got, moves())
+	}
+
+	// A refused move goes back with the message.
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="board-page"]').scrollTop = 0, true)`, nil)
+	mustErr(t, chromedp.Do(ctx, chromedp.Click(chromedp.CSS(`[data-gfw-view-switch]`))))
+	poll("switch on", `document.querySelector('[data-gfw-view-switch]').checked === true || document.querySelector('[data-gfw-view-switch]').getAttribute('aria-checked') === 'true'`)
+	settle()
+	x, y = hold("t03")
+	fourth := rect(card("t04"))
+	finger.move(x, y, x+6, fourth.Y+fourth.H-6)
+	finger.up()
+	poll("refusal message", `document.body.innerText.includes('That move was refused. The card is back where it was.')`)
+	settle()
+	if got := order("todo"); !strings.HasPrefix(got, "t03 t01 t04") {
+		t.Fatalf("a refused move stayed: %s", got)
+	}
+	shot("refused")
+	mustErrIf(t, len(session.Errors()) != 0, "browser errors: %v", session.Errors())
+}
+
+func TestGalleryReadingPlaceWebView(t *testing.T) {
+	phone := openGalleryPhone(t)
+	eval, poll, rect := phone.eval, phone.poll, phone.rect
+	row := func(number int) string { return fmt.Sprintf(`[data-gfw-row="entry-%d"]`, number) }
+	top := func(selector string) float64 { t.Helper(); return rect(selector).Y }
+	scrollTop := `document.scrollingElement.scrollTop`
+	idle := func() {
+		t.Helper()
+		poll("screen idle", `!!document.querySelector('[data-gfw-screen]') && !/Working/.test(document.querySelector('[data-gfw-status]')?.textContent || '')`)
+	}
+
+	// The list opens with entry 100 in the middle, tinted, and loads nothing yet.
+	phone.open("/lists/history", row(100))
+	poll("entry 100 centered", fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); return Math.abs((r.top + r.bottom) / 2 - (60 + innerHeight) / 2) < 40; })()`, mustJSON(row(100))))
+	poll("entry 100 highlighted", fmt.Sprintf(`document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight')`, mustJSON(row(100))))
+	phone.shot("history-open")
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 0, "opening away from the top loaded an earlier page")
+
+	// Near the top the earlier page loads once, and the rows on screen stay put.
+	eval(`(document.scrollingElement.scrollTop = 40, true)`, nil)
+	before := top(row(82))
+	poll("earlier page loaded", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(row(61))))
+	idle()
+	after := top(row(82))
+	mustErrIf(t, before != after, "rows moved when earlier rows arrived: %v then %v", before, after)
+	var offset float64
+	eval(scrollTop, &offset)
+	mustErrIf(t, offset < 500, "the page did not keep its place: scrollTop %v", offset)
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 1, "earlier ran %d times for one page", phone.calls("/lists/history", "earlier"))
+	// The same ScrollTo on that refresh did not pull the reader back to entry 100.
+	mustErrIf(t, top(row(100)) < 844, "the refresh scrolled back to entry 100")
+	// Scrolling around away from the top asks for nothing more.
+	eval(`(document.scrollingElement.scrollTop += 300, true)`, nil)
+	time.Sleep(300 * time.Millisecond)
+	mustErrIf(t, phone.calls("/lists/history", "earlier") != 1, "earlier ran again away from the top")
+	phone.shot("history-earlier")
+
+	// A new ScrollTo value scrolls again: entry 110 lands under the bar.
+	mustErr(t, chromedp.Do(phone.ctx, clickMobileAction("Go to entry 110")))
+	poll("entry 110 at the top", fmt.Sprintf(`(() => { const r = document.querySelector(%s).getBoundingClientRect(); const bar = document.querySelector('.gfm-nav').getBoundingClientRect().bottom; return Math.abs(r.top - bar) < 3 && document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight'); })()`, mustJSON(row(110)), mustJSON(row(110))))
+	phone.shot("history-jump")
+
+	// The thread opens at its newest message and follows a sent one.
+	message := func(number int) string { return fmt.Sprintf(`[data-gfw-vid="message-%d"]`, number) }
+	atEnd := `(() => { const s = document.querySelector('[data-gfw-vid="thread-messages"]'); const page = document.scrollingElement; return (s.scrollHeight - s.clientHeight - s.scrollTop < 4) && (page.scrollHeight - innerHeight - page.scrollTop < 4); })()`
+	phone.open("/lists/thread", message(60))
+	poll("thread opens at the end", atEnd)
+	mustErrIf(t, phone.calls("/lists/thread", "earlier") != 0, "the thread loaded older messages at the end")
+	mustErr(t, chromedp.Do(phone.ctx, setMobileField(`[data-gfw-composer-input]`, "Hello"), chromedp.Click(chromedp.CSS(`[data-gfw-composer] [type="submit"]`))))
+	poll("sent message shown", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(message(61))))
+	poll("thread follows the new message", atEnd)
+	phone.shot("thread-end")
+
+	// Scrolled to the top, older messages load and the visible ones stay put.
+	eval(`(document.scrollingElement.scrollTop = 0, document.querySelector('[data-gfw-vid="thread-messages"]').scrollTop = 0, true)`, nil)
+	before = top(message(41))
+	poll("older messages loaded", fmt.Sprintf(`!!document.querySelector(%s)`, mustJSON(message(21))))
+	idle()
+	after = top(message(41))
+	// Chromium rounds a scroll offset to a whole pixel and these rows have fractional heights.
+	mustErrIf(t, math.Abs(before-after) >= 1, "messages moved when older ones arrived: %v then %v", before, after)
+	mustErrIf(t, phone.calls("/lists/thread", "earlier") != 1, "earlier ran %d times for one page", phone.calls("/lists/thread", "earlier"))
+	phone.shot("thread-earlier")
+
+	// A reader in history stays there when a message is sent; Find scrolls to a message.
+	mustErr(t, chromedp.Do(phone.ctx, clickMobileAction("Find message 45")))
+	poll("message 45 centered", fmt.Sprintf(`(() => { const el = document.querySelector(%s); const r = el.getBoundingClientRect(); return el.hasAttribute('data-gfw-scroll-highlight') && r.top > 200 && r.bottom < 700; })()`, mustJSON(message(45))))
+	time.Sleep(250 * time.Millisecond)
+	var tinted bool
+	eval(fmt.Sprintf(`document.querySelector(%s).hasAttribute('data-gfw-scroll-highlight')`, mustJSON(message(45))), &tinted)
+	mustErrIf(t, !tinted, "the tint was lost when the view was reconciled")
+	phone.shot("thread-find")
+	poll("the tint ends", `!document.querySelector('[data-gfw-scroll-highlight]')`)
+	mustErrIf(t, len(phone.session.Errors()) != 0, "browser errors: %v", phone.session.Errors())
 }

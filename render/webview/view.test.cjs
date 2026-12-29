@@ -2447,6 +2447,7 @@ const patchScreen = async (handle, options = {}) => {
       f.root.append(panel);
     },
     beforeRuntime(inner) {
+      options.beforeRuntime?.(inner);
       // A full live refresh reads the screen's HTML; record it instead.
       inner.context.fetch = async (url) => { fetched.push(url); return { ok: false }; };
       if (!options.viewport) return;
@@ -2747,4 +2748,507 @@ test('a ViewMotion release with no move after its node or screen changed sends n
     await flush();
     assert.equal(fixture.navigations.length, 1);
   }));
+});
+
+// A two-column board in the fake DOM: each column is a positional drop
+// target whose items are the cards of its inner stack.
+const boardFixture = async (respond, options = {}) => {
+  const actions = [];
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      const { title: _title, ...values } = cmd.values || {};
+      actions.push({ action: cmd.action, values });
+      const failure = respond?.(cmd);
+      if (failure) return failure;
+    }
+    if (cmd.kind === 'complete' && options.complete) return options.complete(cmd);
+    if (['action', 'complete', 'respond'].includes(cmd.kind)) return { version: 1, revision: cmd.revision, response: { version: 1, announcement: 'Moved' } };
+    if (cmd.kind === 'refresh-view' && options.refresh) return options.refresh(cmd);
+    return {};
+  }, { config: { route: '/board', routes: [{ path: '/board', actions: ['move', 'open'] }] }, ...options.connect });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const columns = {};
+  const cards = {};
+  const layout = () => {
+    for (const [index, name] of ['todo', 'done'].entries()) {
+      const left = index * 120;
+      columns[name].zone.getBoundingClientRect = () => ({ left, top: 0, right: left + 100, bottom: 400, width: 100, height: 400 });
+      columns[name].stack.getBoundingClientRect = () => ({ left, top: 40, right: left + 100, bottom: 400, width: 100, height: 360 });
+      columns[name].stack.children.filter((child) => child.hasAttribute('data-gfw-draggable')).forEach((card, place) => {
+        const top = 40 + place * 50;
+        card.getBoundingClientRect = () => ({ left, top, right: left + 100, bottom: top + 40, width: 100, height: 40 });
+      });
+    }
+  };
+  for (const [name, ids] of [['todo', ['a', 'b', 'c']], ['done', []]]) {
+    const zone = el(doc, 'div', { 'data-gfw-vid': 'column-' + name, 'aria-label': name === 'todo' ? 'To do' : 'Done', 'data-gfw-droptarget': 'move', 'data-gfw-drop-id': 'column-' + name,
+      'data-gfw-drop-values': JSON.stringify({ column: name }),
+      'data-gfw-drop-positions': JSON.stringify({ containerId: 'cards-' + name, beforeLabel: 'Drop before this card' }) });
+    const stack = el(doc, 'div', { 'data-gfw-vid': 'cards-' + name });
+    zone.append(el(doc, 'div', { 'data-gfw-vkind': 'text' }, name), stack);
+    for (const id of ids) {
+      const card = el(doc, 'div', { 'data-gfw-vid': 'card-' + id, 'data-gfw-vkind': 'box', role: 'group', 'data-gfw-a11y-host': '', 'aria-label': 'Card ' + id,
+        'data-gfw-view-action': 'open', 'data-gfw-draggable': id, 'data-gfw-drag-hold': '350', 'data-gfw-move-label': 'Move card', 'data-gfw-move-hint': 'Card picked up.' });
+      stack.append(card);
+      cards[id] = card;
+    }
+    columns[name] = { zone, stack };
+    viewRoot.append(zone);
+  }
+  fixture.root.append(viewRoot);
+  fixture.mutate();
+  await flush();
+  layout();
+  const order = (name) => columns[name].stack.children.filter((child) => child.hasAttribute('data-gfw-draggable')).map((card) => card.dataset.gfwDraggable).join(' ');
+  const pointer = (type, target, x, y, extra = {}) => doc.dispatchEvent({ type, target, pointerId: 1, button: 0, clientX: x, clientY: y, pointerType: 'mouse', preventDefault() {}, ...extra });
+  const drag = async (id, x, y) => {
+    const rect = cards[id].getBoundingClientRect();
+    pointer('pointerdown', cards[id], rect.left + 50, rect.top + 20);
+    pointer('pointermove', cards[id], x, y);
+    pointer('pointerup', cards[id], x, y);
+    layout();
+    await flush();
+    await flush();
+    layout();
+  };
+  return { fixture, doc, actions, columns, cards, order, pointer, drag, layout, viewRoot };
+};
+
+test('a positional drop names its neighbors, moves the node at once and sends nothing for the same place', async () => {
+  const board = await boardFixture();
+  // Between b and c: before the midpoint of c.
+  await board.drag('a', 50, 150);
+  assert.equal(board.actions.length, 1);
+  assert.deepEqual(board.actions[0], { action: 'move', values: { column: 'todo', dragPayload: 'a', dropTarget: 'column-todo', count: '1', remove: 'false', dropBefore: 'card-c', dropAfter: 'card-b' } });
+  assert.equal(board.order('todo'), 'b a c', 'the card sits in its new place before Go answers');
+  // Below the last card is the end.
+  await board.drag('b', 50, 390);
+  assert.deepEqual([board.actions[1].values.dropBefore, board.actions[1].values.dropAfter], ['', 'card-c']);
+  assert.equal(board.order('todo'), 'a c b');
+  // Its own place, from either side, sends nothing.
+  await board.drag('c', 50, 95);
+  await board.drag('c', 50, 125);
+  await board.drag('b', 50, 399);
+  assert.equal(board.actions.length, 2);
+  assert.equal(board.order('todo'), 'a c b');
+  // An empty column takes the card with no neighbors.
+  await board.drag('a', 170, 20);
+  assert.deepEqual(board.actions[2].values, { column: 'done', dragPayload: 'a', dropTarget: 'column-done', count: '1', remove: 'false', dropBefore: '', dropAfter: '' });
+  assert.equal(board.order('done'), 'a');
+  assert.equal(board.order('todo'), 'c b');
+  assert.equal(board.doc.querySelector('[data-gfw-drop-line]'), null, 'the insertion line leaves with the drag');
+  assert.equal(board.doc.querySelector('[data-gfw-drag-source]'), null);
+  board.fixture.depart();
+});
+
+test('a positional drop that fails or cannot be sent moves the node back with a message', async () => {
+  let refuse = true;
+  const board = await boardFixture(() => (refuse ? { error: { code: 'conflict', message: 'That move was refused.' } } : null));
+  await board.drag('a', 170, 20);
+  assert.equal(board.actions.length, 1);
+  assert.equal(board.order('todo'), 'a b c', 'a refused move returns to its place');
+  assert.equal(board.order('done'), '');
+  assert.match(board.fixture.root.querySelector('[data-gfw-status]').textContent, /That move was refused\./);
+  refuse = false;
+  await board.drag('a', 50, 399);
+  assert.equal(board.order('todo'), 'b c a');
+  board.fixture.depart();
+});
+
+test('a move that Go accepts without changing the board goes back to its place', async () => {
+  const board = await boardFixture(null, {
+    refresh: (cmd) => ({ changed: false, viewRevision: cmd.viewRevision }),
+    connect: { openScreen: { view: { kind: 'hstack', id: 'board', children: [] } }, openReply: { viewRevision: 1 } },
+  });
+  await board.drag('a', 170, 20);
+  await flush();
+  assert.equal(board.actions.length, 1, 'the move reached Go');
+  assert.equal(board.fixture.commands.filter((cmd) => cmd.kind === 'refresh-view').length, 1);
+  assert.equal(board.order('todo'), 'a b c');
+  assert.equal(board.order('done'), '');
+  board.fixture.depart();
+});
+
+test('a move that Go answers with a question stays in place until the board says otherwise', async () => {
+  let opened = null;
+  const refreshes = [];
+  let asks = true;
+  const board = await boardFixture(null, {
+    complete: (cmd) => ({ version: 1, revision: cmd.revision, ...(asks ? { presentationId: 'ask', response: { version: 1, presentation: { kind: 'alert', title: 'Move it?' } } } : { response: { version: 1, announcement: 'Left alone' } }) }),
+    refresh: (cmd) => { refreshes.push(cmd); return { changed: false, viewRevision: cmd.viewRevision }; },
+    connect: { openScreen: { view: { kind: 'hstack', id: 'board', children: [] } }, openReply: { viewRevision: 1 },
+      beforeRuntime: (fx) => { Object.assign(fx.window.__gofastr_presentations ||= {}, { has: () => false, close() {}, open(request) { opened = request; } }); } },
+  });
+  await board.drag('a', 170, 20);
+  await board.drag('b', 50, 399);
+  assert.equal(board.order('done'), 'a', 'the card waits where it was dropped while the question is open');
+  assert.equal(board.order('todo'), 'c b');
+  assert.equal(refreshes.length, 0);
+  // The person says no: Go leaves the board alone and says so.
+  asks = false;
+  await opened.respond('cancel', [], null);
+  await flush();
+  await flush();
+  assert.equal(refreshes.length > 0, true, 'the answer reads the board again');
+  assert.equal(board.order('done'), '');
+  assert.equal(board.order('todo'), 'a b c', 'both cards are back where Go has them');
+  board.fixture.depart();
+});
+
+test('the lifted copy of a card keeps its fixed position when styles are applied again', async () => {
+  const board = await boardFixture();
+  const { a } = board.cards;
+  a.setAttribute('data-gfw-drag-snapshot', 'true');
+  a.setAttribute('data-gfw-vstyle', 'position:relative;padding:4px');
+  board.fixture.mutate();
+  await flush();
+  assert.equal(a.style.position, 'relative');
+  a.cloneNode = () => {
+    const copy = el(board.doc, 'div', { 'data-gfw-draggable': 'a' });
+    for (const name of a.getAttributeNames()) copy.setAttribute(name, a.getAttribute(name));
+    if (a.dataset.gfwVstyleApplied) copy.setAttribute('data-gfw-vstyle-applied', a.dataset.gfwVstyleApplied);
+    copy.style = { ...a.style };
+    return copy;
+  };
+  board.pointer('pointerdown', a, 50, 60);
+  board.pointer('pointermove', a, 60, 90);
+  const copy = board.doc.querySelector('[data-gfw-drag-ghost]');
+  assert.ok(copy, 'the drag lifts a copy');
+  board.fixture.mutate();
+  await flush();
+  assert.equal(copy.style.position, 'fixed');
+  board.pointer('pointercancel', a, 60, 90);
+  board.fixture.depart();
+});
+
+test('the reading place follows the rows that kept their order, not one that moved', async () => {
+  const page = { scrollTop: 0, scrollHeight: 4000, clientHeight: 400 };
+  const row = (id) => ({ kind: 'text', id, text: id });
+  let ops = [];
+  const { fixture, stack, press } = await patchScreen(async (cmd) => (cmd.kind === 'refresh-view' ? patchReply(cmd, ops) : answered(cmd)), {
+    beforeRuntime: (fx) => { fx.document.scrollingElement = page; fx.window.innerHeight = 400; },
+  });
+  const rows = Array.from({ length: 30 }, (_, i) => 'r' + i);
+  const proto = Object.getPrototypeOf(stack);
+  const original = proto.getBoundingClientRect;
+  proto.getBoundingClientRect = function rect() {
+    const parent = this.parentElement;
+    const place = parent === stack ? parent.children.indexOf(this) : -1;
+    const top = (place < 0 ? 0 : place * 50) - page.scrollTop;
+    const height = place < 0 ? stack.children.length * 50 : 50;
+    return { left: 0, right: 300, width: 300, top, bottom: top + height, height };
+  };
+  try {
+    const top = (id) => stack.children.find((child) => child.dataset.gfwVid === id).getBoundingClientRect().top;
+    ops = rows.map((id, index) => ({ op: 'insert', path: [], index: index + 2, node: row(id) }));
+    await press();
+    assert.equal(stack.children.length, 32);
+    page.scrollTop = 510;
+    const order = Array.from({ length: 32 }, (_, i) => i);
+    // The first row in view, r9 at place 11, moves to the end.
+    let before = top('r10');
+    ops = [{ op: 'reorder', path: [], order: [...order.filter((i) => i !== 11), 11] }];
+    await press();
+    assert.equal(top('r10'), before, 'a row that moved to the end does not take the reader along');
+    assert.equal(page.scrollTop, 460);
+    // The first row in view, now r10, moves to the top.
+    before = top('r12');
+    const first = stack.children.findIndex((child) => child.getBoundingClientRect().top >= 0);
+    ops = [{ op: 'reorder', path: [], order: [first, ...order.filter((i) => i !== first)] }];
+    await press();
+    assert.equal(top('r12'), before, 'a row that moved to the top does not take the reader along');
+    // Rows added above still keep the place, and so does removing the first row in view.
+    before = top('r15');
+    ops = [{ op: 'insert', path: [], index: 0, node: row('new') }];
+    await press();
+    assert.equal(top('r15'), before);
+    ops = [{ op: 'remove', path: [], index: stack.children.findIndex((child) => child.getBoundingClientRect().top >= 0) }];
+    await press();
+    assert.equal(top('r15'), before, 'the next row keeps its place when the first one in view goes');
+  } finally {
+    proto.getBoundingClientRect = original;
+    fixture.depart();
+  }
+});
+
+test('with a hold delay a mouse drags after a short move, a touch only after a still press, and a tap stays a tap', async () => {
+  const board = await boardFixture();
+  const { cards, pointer, doc } = board;
+  // Mouse: press and release without moving is a click, not a drop on the column under it.
+  pointer('pointerdown', cards.a, 50, 60);
+  pointer('pointerup', cards.a, 50, 60);
+  doc.dispatchEvent({ type: 'click', target: cards.a, clientX: 50, clientY: 60, detail: 1, preventDefault() {} });
+  await flush();
+  await flush();
+  assert.deepEqual(board.actions.map((a) => a.action), ['open']);
+  // Touch: moving before the delay cancels the lift, so the browser scrolls.
+  const touch = { pointerType: 'touch' };
+  pointer('pointerdown', cards.a, 50, 60, touch);
+  pointer('pointermove', cards.a, 50, 90, touch);
+  assert.equal(board.fixture.tick(350), false, 'the hold timer is gone once the finger moved');
+  pointer('pointerup', cards.a, 50, 150, touch);
+  await flush();
+  assert.equal(board.actions.length, 1);
+  // Touch: a still press lifts; a small wobble inside the slop does not cancel.
+  pointer('pointerdown', cards.a, 50, 60, touch);
+  pointer('pointermove', cards.a, 52, 64, touch);
+  assert.equal(cards.a.hasAttribute('data-gfw-drag-source'), false);
+  assert.equal(board.fixture.tick(350), true);
+  assert.equal(cards.a.hasAttribute('data-gfw-drag-source'), true, 'the source dims once lifted');
+  pointer('pointermove', cards.a, 50, 150, touch);
+  assert.equal(doc.querySelector('[data-gfw-drop-line]').getAttribute('data-gfw-drop-line'), 'card-c');
+  assert.equal(board.columns.todo.zone.getAttribute('data-gfw-drop-hover'), 'drop');
+  // A second finger cancels: no drop, nothing left behind.
+  doc.dispatchEvent({ type: 'pointerdown', target: cards.c, pointerId: 2, button: 0, clientX: 50, clientY: 160, pointerType: 'touch', preventDefault() {} });
+  pointer('pointerup', cards.a, 50, 150, touch);
+  await flush();
+  assert.equal(board.actions.length, 1);
+  assert.equal(board.order('todo'), 'a b c');
+  assert.equal(doc.querySelector('[data-gfw-drop-line]'), null);
+  assert.equal(cards.a.hasAttribute('data-gfw-drag-source'), false);
+  assert.equal(board.columns.todo.zone.hasAttribute('data-gfw-drop-hover'), false);
+  // pointercancel, a hidden page and Escape cancel a lifted drag too.
+  for (const cancel of [
+    () => pointer('pointercancel', cards.a, 50, 150, touch),
+    () => { doc.hidden = true; doc.dispatchEvent({ type: 'visibilitychange' }); doc.hidden = false; },
+    () => doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.body }),
+  ]) {
+    pointer('pointerdown', cards.a, 50, 60, touch);
+    assert.equal(board.fixture.tick(350), true);
+    pointer('pointermove', cards.a, 50, 150, touch);
+    cancel();
+    pointer('pointerup', cards.a, 50, 150, touch);
+    await flush();
+    assert.equal(board.actions.length, 1);
+    assert.equal(doc.querySelector('[data-gfw-drop-line]'), null);
+  }
+  board.fixture.depart();
+});
+
+test('a tree change under a held drag keeps the drag, re-reads the place and ends it when the source leaves', async () => {
+  const board = await boardFixture();
+  const { cards, pointer, doc, columns } = board;
+  const touch = { pointerType: 'touch' };
+  const lift = () => {
+    pointer('pointerdown', cards.a, 50, 60, touch);
+    board.fixture.tick(350);
+    pointer('pointermove', cards.a, 50, 150, touch);
+  };
+  lift();
+  assert.equal(doc.querySelector('[data-gfw-drop-line]').getAttribute('data-gfw-drop-line'), 'card-c');
+  // Go removes card c while a is held over it: the line follows the new neighbors.
+  cards.c.remove();
+  board.layout();
+  board.fixture.mutate();
+  await flush();
+  assert.equal(cards.a.hasAttribute('data-gfw-drag-source'), true, 'the drag survives the refresh');
+  assert.equal(doc.querySelector('[data-gfw-drop-line]').getAttribute('data-gfw-drop-line'), '');
+  pointer('pointerup', cards.a, 50, 150, touch);
+  await flush();
+  await flush();
+  assert.deepEqual([board.actions[0].values.dropBefore, board.actions[0].values.dropAfter], ['', 'card-b'], 'the drop names neighbors that still exist');
+  board.layout();
+  // The target column disappears: the drop lands nowhere and sends nothing.
+  lift();
+  columns.todo.zone.removeAttribute('data-gfw-droptarget');
+  board.fixture.mutate();
+  await flush();
+  assert.equal(doc.querySelector('[data-gfw-drop-line]'), null);
+  pointer('pointerup', cards.a, 50, 150, touch);
+  await flush();
+  assert.equal(board.actions.length, 1);
+  columns.todo.zone.setAttribute('data-gfw-droptarget', 'move');
+  // The held card itself is removed: the drag ends without a drop.
+  lift();
+  cards.a.remove();
+  board.fixture.mutate();
+  await flush();
+  assert.equal(doc.querySelector('[data-gfw-drop-line]'), null);
+  pointer('pointerup', cards.a, 170, 20, touch);
+  await flush();
+  assert.equal(board.actions.length, 1);
+  board.fixture.depart();
+});
+
+test('the actions bar moves a node to any column and place: pick up, then drop before or after an item', async () => {
+  const board = await boardFixture();
+  const { cards, doc } = board;
+  const run = async (button) => {
+    button.focus();
+    button.click();
+    await flush();
+    await flush();
+    board.layout();
+  };
+  assert.deepEqual(barLabels(cards.a), ['Card a', 'Drop on To do', 'Drop on Done', 'Move card']);
+  // Drop on a positional column is a drop at its end; the same place sends nothing.
+  await run(barButton(cards.c, 'Drop on To do'));
+  assert.equal(board.actions.length, 0);
+  await run(barButton(cards.a, 'Drop on Done'));
+  assert.deepEqual(board.actions[0].values, { column: 'done', dragPayload: 'a', dropTarget: 'column-done', count: '1', remove: 'false', dropBefore: '', dropAfter: '' });
+  assert.equal(board.order('done'), 'a');
+  // Pick b up: the other cards offer both sides, b offers the way back.
+  await run(barButton(cards.b, 'Move card'));
+  assert.equal(cards.b.hasAttribute('data-gfw-move-picked'), true);
+  assert.match(board.fixture.root.querySelector('[data-gfw-status]').textContent, /Card picked up\./);
+  assert.deepEqual(barLabels(cards.b), ['Card b', 'Drop on To do', 'Drop on Done', 'Cancel move']);
+  assert.deepEqual(barLabels(cards.a), ['Card a', 'Drop on To do', 'Drop on Done', 'Move card', 'Drop before this card', 'Drop after']);
+  await run(barButton(cards.b, 'Cancel move'));
+  assert.equal(cards.b.hasAttribute('data-gfw-move-picked'), false);
+  assert.deepEqual(barLabels(cards.a), ['Card a', 'Drop on To do', 'Drop on Done', 'Move card']);
+  // Pick b up again and drop it before a in the other column.
+  await run(barButton(cards.b, 'Move card'));
+  await run(barButton(cards.a, 'Drop before this card'));
+  assert.deepEqual(board.actions[1].values, { column: 'done', dragPayload: 'b', dropTarget: 'column-done', count: '1', remove: 'false', dropBefore: 'card-a', dropAfter: '' });
+  assert.equal(board.order('done'), 'b a');
+  assert.equal(cards.b.hasAttribute('data-gfw-move-picked'), false);
+  assert.ok(doc.activeElement === barButton(cards.b, 'Move card'), 'focus follows the moved card');
+  // Dropping after its own neighbor is the same place: nothing is sent.
+  await run(barButton(cards.b, 'Move card'));
+  await run(barButton(cards.a, 'Drop before this card'));
+  assert.equal(board.actions.length, 2);
+  // Escape puts a picked-up card back.
+  await run(barButton(cards.c, 'Move card'));
+  doc.dispatchEvent({ type: 'keydown', key: 'Escape', target: doc.body });
+  assert.equal(cards.c.hasAttribute('data-gfw-move-picked'), false);
+  assert.deepEqual(barLabels(cards.a), ['Card a', 'Drop on To do', 'Drop on Done', 'Move card']);
+  board.fixture.depart();
+});
+
+test('the JS view builder emits the board drag attributes the Go markup emits', async () => {
+  const nextView = {
+    kind: 'scroll', id: 'row', axis: 'horizontal', children: [
+      { kind: 'vstack', id: 'col', gestures: { dropTarget: { action: 'tap', positions: { containerId: 'col', axis: 'horizontal', indicatorHex: '#3366FF', beforeLabel: 'Put before', afterLabel: 'Put after' } } },
+        children: [{ kind: 'text', id: 'chip', text: 'Chip', gestures: { draggable: { payload: 'chip', holdDelayMs: 350, snapshotSource: true, edgeScroll: true, moveLabel: 'Move chip', cancelLabel: 'Put chip back', moveHint: 'Chip picked up.' } } }] },
+      { kind: 'vstack', id: 'plain', gestures: { dropTarget: { action: 'tap' } }, children: [{ kind: 'text', id: 'old', text: 'Old', gestures: { draggable: { payload: 'old' } } }] },
+    ],
+  };
+  const fixture = await connected(async (cmd, fx) => {
+    if (cmd.kind === 'refresh-view') return { changed: true, viewRevision: 2, viewPatch: { baseRevision: 1, ops: [{ op: 'replace', path: [], node: nextView }] } };
+    return actionResponder([])(cmd, fx);
+  }, {
+    config: { route: '/build', routes: [{ path: '/build', actions: ['tap'] }] },
+    openScreen: { view: { kind: 'vstack', id: 'root', children: [{ kind: 'button', id: 'go', label: 'Go', action: 'tap' }] } },
+    openReply: { viewRevision: 1 },
+  });
+  const doc = fixture.document;
+  const viewRoot = el(doc, 'div', { 'data-gfw-view': '' });
+  const stack = el(doc, 'div', { 'data-gfw-vkind': 'vstack', 'data-gfw-vid': 'root' });
+  const go = el(doc, 'button', { type: 'button', 'data-gfw-vkind': 'button', 'data-gfw-vid': 'go', 'data-gfw-view-action': 'tap' }, 'Go');
+  stack.append(go);
+  viewRoot.append(stack);
+  fixture.root.append(viewRoot);
+  go.click();
+  await flush();
+  await flush();
+  const byId = (id) => viewRoot.querySelector(`[data-gfw-vid="${id}"]`);
+  assert.equal(byId('row').getAttribute('data-gfw-scroll-axis'), 'horizontal');
+  assert.deepEqual(JSON.parse(byId('col').getAttribute('data-gfw-drop-positions')),
+    { containerId: 'col', axis: 'horizontal', indicatorHex: '#3366FF', beforeLabel: 'Put before', afterLabel: 'Put after' });
+  const chip = byId('chip');
+  for (const [name, value] of [['data-gfw-drag-hold', '350'], ['data-gfw-drag-snapshot', 'true'], ['data-gfw-drag-edge-scroll', 'true'],
+    ['data-gfw-move-label', 'Move chip'], ['data-gfw-cancel-label', 'Put chip back'], ['data-gfw-move-hint', 'Chip picked up.']]) {
+    assert.equal(chip.getAttribute(name), value, name);
+  }
+  assert.deepEqual(barLabels(chip), ['Drop on col', 'Drop on plain', 'Move chip']);
+  // A source and a target without the new fields carry none of the new attributes.
+  for (const name of ['data-gfw-drag-hold', 'data-gfw-drag-snapshot', 'data-gfw-drag-edge-scroll', 'data-gfw-move-label', 'data-gfw-cancel-label', 'data-gfw-move-hint']) {
+    assert.equal(byId('old').hasAttribute(name), false, name);
+  }
+  assert.equal(byId('plain').hasAttribute('data-gfw-drop-positions'), false);
+  fixture.depart();
+});
+
+test('LoadEarlier runs once for each page near the top, quietly, and tries again after a failed run', async () => {
+  const actions = [];
+  let fail = false;
+  let clock = 1000;
+  const page = { scrollTop: 900, scrollHeight: 4000, clientHeight: 800 };
+  const fixture = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...cmd.values } });
+      if (fail) return { error: { code: 'internal', message: 'Could not load earlier rows.' } };
+    }
+    if (cmd.kind === 'action' || cmd.kind === 'complete') return { version: 1, revision: cmd.revision, response: { version: 1 } };
+    return {};
+  }, {
+    config: { route: '/log', routes: [{ path: '/log', actions: ['earlier'] }], loadEarlier: { action: 'earlier', values: { thread: '7' }, page: 'p2' } },
+    beforeRuntime: (fx) => {
+      fx.document.scrollingElement = page;
+      fx.context.Date = { now: () => clock };
+    },
+  });
+  const scroll = async () => {
+    fixture.document.dispatchEvent({ type: 'scroll', target: fixture.document });
+    fixture.tick(16);
+    await flush();
+    await flush();
+  };
+  await scroll();
+  assert.equal(actions.length, 0, 'nothing loads away from the top');
+  page.scrollTop = 120;
+  fixture.status.textContent = 'Ready';
+  await scroll();
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].action, 'earlier');
+  assert.equal(actions[0].values.earlierPage, 'p2');
+  assert.equal(actions[0].values.thread, '7');
+  assert.equal(fixture.status.textContent, 'Ready', 'a run the screen started itself reports nothing');
+  await scroll();
+  page.scrollTop = 0;
+  await scroll();
+  assert.equal(actions.length, 1, 'the same page is asked for once');
+  // Another screen, then this one again: a new visit may load the same page.
+  const config = fixture.root.dataset.gfwConfig;
+  const show = async (next) => {
+    fixture.root.dataset.gfwConfig = next;
+    fixture.mutate();
+    await flush();
+    await scroll();
+  };
+  await show(JSON.stringify({ ...JSON.parse(config), title: 'Refreshed' }));
+  assert.equal(actions.length, 1, 'a refresh of the same screen is the same visit');
+  await show(JSON.stringify({ ...JSON.parse(config), route: '/log?topic=2' }));
+  assert.equal(actions.length, 2, 'another query is another screen');
+  await show(config);
+  assert.equal(actions.length, 3, 'coming back is a new visit');
+  // The same with a screen in between that loads nothing, so no other page replaces the remembered one.
+  await show(JSON.stringify({ ...JSON.parse(config), route: '/about', loadEarlier: undefined }));
+  assert.equal(actions.length, 3, 'a screen without earlier pages asks for nothing');
+  await show(config);
+  assert.equal(actions.length, 4, 'coming back from a screen without earlier pages is a new visit');
+  fixture.depart();
+
+  // A failed run shows its error and may run again after a pause, not on every scroll.
+  fail = true;
+  const failing = await connected(async (cmd) => {
+    if (cmd.kind === 'action') {
+      actions.push({ action: cmd.action, values: { ...cmd.values } });
+      return { error: { code: 'internal', message: 'Could not load earlier rows.' } };
+    }
+    return {};
+  }, {
+    config: { route: '/other', routes: [{ path: '/other', actions: ['earlier'] }], loadEarlier: { action: 'earlier', page: 'p9' } },
+    beforeRuntime: (fx) => {
+      fx.document.scrollingElement = { scrollTop: 0, scrollHeight: 4000, clientHeight: 800 };
+      fx.context.Date = { now: () => clock };
+    },
+  });
+  const again = async () => {
+    failing.document.dispatchEvent({ type: 'scroll', target: failing.document });
+    failing.tick(16);
+    await flush();
+    await flush();
+  };
+  await again();
+  const afterFirst = actions.length;
+  assert.ok(afterFirst >= 2, 'the hook ran on the new screen');
+  assert.match(failing.status.textContent, /Could not load earlier rows\./);
+  await again();
+  assert.equal(actions.length, afterFirst, 'no retry on the next scroll');
+  clock += 2500;
+  await again();
+  assert.equal(actions.length, afterFirst + 1, 'one retry after the pause');
+  failing.depart();
 });

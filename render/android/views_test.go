@@ -867,3 +867,83 @@ func TestAndroidViewHiddenControlKeepsItsSlot(t *testing.T) {
         System.out.println("PASS");
     }`)
 }
+
+func TestAndroidDragBoardRulesJVM(t *testing.T) {
+	t.Parallel()
+	requireJDK(t)
+	dir := t.TempDir()
+	files := writeJavaFiles(t, dir, map[string]string{
+		"dev/gofastr/nativeui/DragBoard.java": readAndroidSrc(t, "DragBoard.java"),
+		"dev/gofastr/nativeui/DragBoardCheck.java": `package dev.gofastr.nativeui;
+import java.util.*;
+public class DragBoardCheck {
+    static void check(boolean ok, String m) { if (!ok) throw new AssertionError(m); }
+    static String show(DragBoard.Slot s) { return s.index + ":" + s.before + ":" + s.after + ":" + s.same; }
+    static String flags(boolean[] kept) { StringBuilder b = new StringBuilder(); for (boolean k : kept) b.append(k ? '1' : '0'); return b.toString(); }
+    public static void main(String[] args) {
+        // Three cards stacked from 40 to 180, 40 tall with a 10 gap.
+        float[] starts = {40, 90, 140}, ends = {80, 130, 180};
+        check(DragBoard.indexAt(starts, ends, 0, false) == 0, "above the first");
+        check(DragBoard.indexAt(starts, ends, 59, false) == 0 && DragBoard.indexAt(starts, ends, 61, false) == 1, "the middle of a card decides");
+        check(DragBoard.indexAt(starts, ends, 150, false) == 2 && DragBoard.indexAt(starts, ends, 161, false) == 3, "last card");
+        check(DragBoard.indexAt(starts, ends, 9000, false) == 3, "past the last card is the end");
+        check(DragBoard.indexAt(new float[0], new float[0], 50, false) == 0, "an empty target");
+        // A right-to-left row runs from the right: positions past a middle come first.
+        float[] rtlStarts = {200, 100, 0}, rtlEnds = {280, 180, 80};
+        check(DragBoard.indexAt(rtlStarts, rtlEnds, 260, true) == 0 && DragBoard.indexAt(rtlStarts, rtlEnds, 150, true) == 1 && DragBoard.indexAt(rtlStarts, rtlEnds, 10, true) == 3, "right to left");
+
+        List<String> ids = List.of("a", "b", "c");
+        check(show(DragBoard.slot(ids, "a", 2)).equals("2::c:false"), "end: " + show(DragBoard.slot(ids, "a", 2)));
+        check(show(DragBoard.slot(ids, "a", 1)).equals("1:c:b:false"), "between: " + show(DragBoard.slot(ids, "a", 1)));
+        check(show(DragBoard.slot(ids, "a", 0)).equals("0:b::true"), "its own place at the start");
+        check(show(DragBoard.slot(ids, "b", 1)).equals("1:c:a:true"), "its own place in the middle");
+        check(show(DragBoard.slot(ids, "c", 2)).equals("2::b:true") && DragBoard.slot(ids, "c", -1).same && DragBoard.slot(ids, "c", 99).same, "its own place at the end");
+        check(show(DragBoard.slot(ids, "x", 0)).equals("0:a::false") && show(DragBoard.slot(ids, "x", -1)).equals("3::c:false"), "a node from another target is never in place");
+        check(show(DragBoard.slot(List.of(), "x", -1)).equals("0:::false"), "an empty target has no neighbors");
+
+        check(DragBoard.edgeSpeed(64, 64, 900) == 0f && DragBoard.edgeSpeed(100, 64, 900) == 0f, "outside the zone");
+        check(DragBoard.edgeSpeed(0, 64, 900) == 900f && DragBoard.edgeSpeed(-20, 64, 900) == 900f, "full speed at and past the edge");
+        check(DragBoard.edgeSpeed(16, 64, 900) > DragBoard.edgeSpeed(32, 64, 900) && DragBoard.edgeSpeed(32, 64, 900) > DragBoard.edgeSpeed(60, 64, 900), "faster nearer the edge");
+        check(DragBoard.edgeSpeed(63, 64, 900) >= 60f && DragBoard.edgeSpeed(10, 0, 900) == 0f, "a floor inside the zone, nothing without one");
+        check(DragBoard.edgeVelocity(790, 0, 800, 64, 900) > 0 && DragBoard.edgeVelocity(10, 0, 800, 64, 900) < 0 && DragBoard.edgeVelocity(400, 0, 800, 64, 900) == 0f, "direction");
+        check(DragBoard.edgeVelocity(820, 0, 800, 64, 900) == 900f && DragBoard.edgeVelocity(900, 0, 800, 64, 900) == 0f, "just past the edge still drives, far past does not");
+        check(DragBoard.edgeVelocity(50, 0, 90, 64, 900) == 0f && DragBoard.edgeVelocity(5, 0, 90, 64, 900) < 0, "a small area keeps a middle that does not scroll");
+        check(DragBoard.edgeVelocity(5, 10, 10, 64, 900) == 0f, "an area that is not visible");
+
+        // The page, a list inside it and its rows: the first row that starts in view anchors, not its containers.
+        check(DragBoard.anchorIndex(new int[]{-500, -480, -30, 50, 130}, new int[]{2000, 1900, 80, 80, 80}, 600) == 3, "first row starting in view");
+        check(DragBoard.anchorIndex(new int[]{0, 0, 0, 80}, new int[]{900, 880, 80, 80}, 600) == 2, "at the top the innermost item wins");
+        check(DragBoard.anchorIndex(new int[]{-500, -900}, new int[]{2000, 2000}, 600) == 0, "only containers in view: the lowest start");
+        check(DragBoard.anchorIndex(new int[]{700, -90}, new int[]{80, 80}, 600) == -1 && DragBoard.anchorIndex(new int[0], new int[0], 600) == -1, "nothing in view");
+        check(DragBoard.anchorIndex(new int[]{10}, new int[]{0}, 600) == -1, "an item without height");
+        check(DragBoard.revealDelta("", 300, 40, 600) == 300 && DragBoard.revealDelta("top", -50, 40, 600) == -50, "top");
+        check(DragBoard.revealDelta("center", 300, 40, 600) == 20 && DragBoard.revealDelta("center", 0, 40, 600) == -280, "center");
+        check(DragBoard.scrollKey("", "top", true, "t").isEmpty() && DragBoard.scrollKey(null, "", false, "").isEmpty(), "no id, no request");
+        check(DragBoard.scrollKey("row", "", false, "").equals(DragBoard.scrollKey("row", null, false, null)), "the same request");
+        check(!DragBoard.scrollKey("row", "", false, "1").equals(DragBoard.scrollKey("row", "", false, "2"))
+            && !DragBoard.scrollKey("row", "center", false, "").equals(DragBoard.scrollKey("row", "", false, ""))
+            && !DragBoard.scrollKey("row", "", true, "").equals(DragBoard.scrollKey("row", "", false, "")), "a new value is a new request");
+
+        // Reading place after a reorder: only items that kept their order can anchor it.
+        String[] was = {"a", "b", "c", "d", "e"};
+        check(flags(DragBoard.keptOrder(was, was)).equals("11111") && flags(DragBoard.keptOrder(was, new String[]{"x", "y", "a", "b", "c", "d", "e"})).equals("11111"), "rows added above keep every row");
+        check(flags(DragBoard.keptOrder(was, new String[]{"a", "c", "d", "e", "b"})).equals("10111"), "a row moved to the end: " + flags(DragBoard.keptOrder(was, new String[]{"a", "c", "d", "e", "b"})));
+        check(flags(DragBoard.keptOrder(was, new String[]{"d", "a", "b", "c", "e"})).equals("11101"), "a row moved to the top");
+        check(flags(DragBoard.keptOrder(was, new String[]{"a", "c", "e"})).equals("10101") && flags(DragBoard.keptOrder(was, new String[0])).equals("00000") && DragBoard.keptOrder(new String[0], was).length == 0, "removed rows are not kept");
+        check(flags(DragBoard.keptOrder(was, new String[]{"e", "d", "c", "b", "a"})).chars().filter(ch -> ch == '1').count() == 1, "a full reversal keeps one");
+        int[] seenTops = {-110, -30, 50, 130, 210}, seenHeights = {80, 80, 80, 80, 80};
+        boolean[] all = {true, true, true, true, true};
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, was, all) == 2, "nothing moved: the first row in view");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"a", "b", "d", "e", "c"}, all) == 3
+            && DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"c", "a", "b", "d", "e"}, all) == 3, "the first row in view moved away: the next one anchors");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"x", "a", "b", "d", "e"}, all) == 3, "the first row in view was removed while one was added above");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, was, new boolean[]{true, true, false, true, true}) == 3, "a row with no place on screen now is skipped");
+        check(DragBoard.keptAnchorIndex(was, seenTops, seenHeights, 600, new String[]{"x"}, all) == -1, "nothing survived");
+        check(DragBoard.compareOrder(new int[]{0, 2}, new int[]{0, 10}) < 0 && DragBoard.compareOrder(new int[]{1}, new int[]{0, 9}) > 0, "siblings in order");
+        check(DragBoard.compareOrder(new int[]{0}, new int[]{0, 0}) < 0 && DragBoard.compareOrder(new int[]{3, 1}, new int[]{3, 1}) == 0, "a container comes before its children");
+        check(DragBoard.clampOffset(700, 400) == 400 && DragBoard.clampOffset(-20, 400) == 0 && DragBoard.clampOffset(120, 400) == 120 && DragBoard.clampOffset(50, -10) == 0, "an offset stays in the scroll range");
+    }
+}`,
+	})
+	runJavaClass(t, compileJava(t, dir, files), "dev.gofastr.nativeui.DragBoardCheck", nil, nil)
+}

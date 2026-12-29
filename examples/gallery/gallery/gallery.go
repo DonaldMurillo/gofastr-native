@@ -108,6 +108,9 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 			{ID: "live", Title: "Live list", Subtitle: "Refreshes when Go data changes", Destination: "/lists/live"},
 			{ID: "reorder", Title: "Reorder a list", Subtitle: "Move steps up or down", Destination: "/lists/reorder"},
 			{ID: "sections", Title: "Sectioned list", Subtitle: "Select tasks across sections", Destination: "/lists/sections"},
+			{ID: "board", Title: "Card board", Subtitle: "Drag cards between and inside columns", Destination: "/lists/board"},
+			{ID: "history", Title: "Open at an item", Subtitle: "Scroll to a row and load earlier rows", Destination: "/lists/history"},
+			{ID: "thread", Title: "Message thread", Subtitle: "Keeps the reading place as messages load", Destination: "/lists/thread"},
 		}, called),
 		browseRoute(called),
 		gridRoute(called),
@@ -190,6 +193,8 @@ func newApp(onCall func(string)) (*nativeui.App, error) {
 		}},
 	}
 	routes = append(routes, reorderRoutes(called)...)
+	routes = append(routes, boardRoutes(called)...)
+	routes = append(routes, historyRoutes(called)...)
 	routes = append(routes, navigationRoutes(called)...)
 	return platformApp(routes)
 }

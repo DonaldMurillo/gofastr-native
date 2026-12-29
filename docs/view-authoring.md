@@ -120,7 +120,8 @@ The options are `TapHaptic`, `TapFlash`, `TapGuard`, `TapGuardEdges`,
 `TapParam(s)`; `HoldDelay`, `HoldRepeat`, `HoldDragCancel`, `HoldHaptic`,
 `HoldParam(s)`; `DragPreview`, `DragMultiTouchRemove`, `DragSwirl`,
 `DragBanners`, `DragExcludeTarget`, `DragSnapshotSource`, `DragHoldDelay`,
-`DragExtractFrom`; `DropHighlight`, `DropBanner`, `DropParam(s)`; and
+`DragExtractFrom`, `DragEdgeScroll`, `DragMoveLabels`; `DropHighlight`,
+`DropBanner`, `DropParam(s)`, `DropAtPositions`; and
 `AnimDelay`, `AnimDamping`, `AnimRepeat`, `AnimInfinite`, `AnimAutoReverse`.
 `WithMotion` still attaches a motion driver next to them, and
 `OnScrub(ScrubAction{...})` attaches a press-and-hold vertical scrub gauge.
@@ -156,9 +157,18 @@ and skips the extraction, while Android, which has no snapshot preview, still
 dims and shrinks the node. UIKit also skips it when the node has no image and
 cannot be rendered (zero size).
 
-WebView, desktop GPU, and `nativeframe` ignore both fields, so drags there
-still start on pointer move. The VoiceOver and TalkBack "Drop on" custom
-actions are unchanged and ignore both fields.
+WebView honors `HoldDelayMs` for touch: a still press lifts the node, and a
+touch that moves first scrolls. A mouse starts the drag after it moves 6 px.
+WebView ignores `ExtractFromID`. Desktop GPU and `nativeframe` ignore both
+fields, so drags there still start on pointer move. The VoiceOver and
+TalkBack "Drop on" custom actions ignore both fields.
+
+### A place among items (`DropAtPositions`)
+
+`DropAtPositions` lets a target take a drop between its items and send
+`dropBefore` and `dropAfter`; `DragEdgeScroll` scrolls the areas under a
+held drag; `DragMoveLabels` names the actions that move a node without
+dragging. See [Dragging to a place among items](board-drag.md).
 
 ### Press-and-hold scrub (`OnScrub`)
 

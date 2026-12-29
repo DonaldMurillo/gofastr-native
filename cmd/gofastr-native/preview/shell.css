@@ -28,6 +28,7 @@ body { display: flex; flex-direction: column; background: var(--stage); }
   display: flex; flex-direction: column; flex: none;
   border: 12px solid var(--bezel); border-radius: 48px; overflow: hidden;
   background: var(--bezel); box-shadow: 0 12px 40px rgb(0 0 0 / 0.25);
+  transform-origin: top center;
 }
 .device.responsive { border: 0; border-radius: 0; box-shadow: none; width: 100% !important; height: 100% !important; }
 .stage:has(.device.responsive) { padding: 0; align-items: stretch; }

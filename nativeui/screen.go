@@ -39,6 +39,11 @@ type Screen struct {
 	Composer    *Composer             `json:"composer,omitempty"`
 	Components  []extension.Component `json:"components,omitempty"`
 	Protection  *ScreenProtection     `json:"protection,omitempty"`
+	// ScrollTo opens the screen at one row or node; see ScrollTo.
+	ScrollTo *ScrollTo `json:"scrollTo,omitempty"`
+	// LoadEarlier loads older content when the reader nears the top; see
+	// LoadEarlier.
+	LoadEarlier *LoadEarlier `json:"loadEarlier,omitempty"`
 	// FileDropAction opts the pane into single-file drops on renderers with
 	// files/v1 drop support. Name a declared non-commit action that returns
 	// a StreamPick. Commit imported content in the file continuation. The
